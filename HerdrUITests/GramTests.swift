@@ -900,8 +900,9 @@ final class GramTests: XCTestCase {
         let file = app.buttons["composer-attach-file"]
         XCTAssertTrue(file.exists(within: 5), "the paperclip should open the attach sheet")
         file.tap()
-        let chip = app.staticTexts["picked-notes.txt"]
+        let chip = app.descendants(matching: .any)["gram-attachment"].firstMatch
         XCTAssertTrue(chip.exists(within: 10), "the picked file should stage a chip")
+        XCTAssertTrue(chip.staticTexts["picked-notes.txt"].exists, "the staged chip should name the picked file")
         let field = app.textViews["gram-composer-input"]
         XCTAssertTrue(field.exists(within: 5))
         field.tap()
