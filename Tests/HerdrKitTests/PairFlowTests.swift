@@ -545,4 +545,128 @@ final class PairFlowTests: XCTestCase {
         try await approval.stillOpen()
         XCTAssertEqual(AccountServiceStub.requests(to: base).count, before + 3)
     }
+
+    private final class MutableClock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var current: Date
+        init(_ initial: Date) { self.current = initial }
+        var now: Date { lock.withLock { current } }
+        func advance(by seconds: TimeInterval) {
+            lock.withLock { current = current.addingTimeInterval(seconds) }
+        }
+    }
+
+    /// #885: `PairApproval.approve` treats an exhausted `429 rate_limited` finish as definitely
+    /// not recorded (`NotRecorded`), retaining `OutcomeUnknown` only when an earlier finish
+    /// genuinely had an unknown outcome.
+    func testExhaustedRateLimitedPairFinishIsNotRecordedUnlessEarlierFinishWasUnknown() async throws {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let base = "/v1/approvals/\(FakePairService.requestID)"
+
+        // Case 1: fresh finish gets exhausted 429 rate_limited -> NotRecorded.
+        let clock1 = MutableClock(t0)
+        let requester1 = try await PairRequester.start(
+            session: service.session(FakePairService.requesterSession),
+            identity: service.requester, keyComment: "MacBook Air", poll: fastPoll
+        )
+        let approverSession = service.session(FakePairService.approverSession)
+        let inbox1 = try await PairApproval.inbox(session: approverSession)
+        let req1 = try XCTUnwrap(inbox1.pairs.first)
+        let approval1 = try await PairApproval.start(
+            session: approverSession, identity: service.approver, request: req1,
+            now: { clock1.now }, poll: fastPoll
+        )
+        async let shown1 = requester1.awaitCode()
+        try await approval1.awaitReveal()
+        let (code1, _) = try await shown1
+        _ = try await approval1.checkCode(code1)
+        clock1.advance(by: 700)
+        service.queued = [
+            "POST \(base)/finish": [.error(429, "rate_limited")],
+            "GET \(base)": [.error(429, "rate_limited")],
+        ]
+        do {
+            try await approval1.approve(PairEnvelope(machines: []))
+            XCTFail("expected NotRecorded")
+        } catch {
+            XCTAssertTrue(error is BrowserApproval.NotRecorded, "expected NotRecorded, got \(error)")
+        }
+
+        // Case 2: earlier 500 followed by exhausted 429 rate_limited -> OutcomeUnknown.
+        service = FakePairService()
+        service.install()
+        let clock2 = MutableClock(t0)
+        let requester2 = try await PairRequester.start(
+            session: service.session(FakePairService.requesterSession),
+            identity: service.requester, keyComment: "MacBook Air", poll: fastPoll
+        )
+        let approverSession2 = service.session(FakePairService.approverSession)
+        let inbox2 = try await PairApproval.inbox(session: approverSession2)
+        let req2 = try XCTUnwrap(inbox2.pairs.first)
+        let approval2 = try await PairApproval.start(
+            session: approverSession2, identity: service.approver, request: req2,
+            now: { clock2.now }, poll: fastPoll
+        )
+        async let shown2 = requester2.awaitCode()
+        try await approval2.awaitReveal()
+        let (code2, _) = try await shown2
+        _ = try await approval2.checkCode(code2)
+        service.queued = ["POST \(base)/finish": [.error(500, "internal")]]
+        do {
+            try await approval2.approve(PairEnvelope(machines: []))
+            XCTFail("expected OutcomeUnknown")
+        } catch {
+            XCTAssertTrue(error is BrowserApproval.OutcomeUnknown, "expected OutcomeUnknown, got \(error)")
+        }
+        clock2.advance(by: 700)
+        service.queued = [
+            "POST \(base)/finish": [.error(429, "rate_limited")],
+            "GET \(base)": [.error(429, "rate_limited")],
+        ]
+        do {
+            try await approval2.approve(PairEnvelope(machines: []))
+            XCTFail("expected OutcomeUnknown")
+        } catch {
+            XCTAssertTrue(error is BrowserApproval.OutcomeUnknown, "expected OutcomeUnknown after earlier 500, got \(error)")
+        }
+    }
+
+    /// #887: when `stillOpen()` exhausts the request's live-check deadline under `429 rate_limited`,
+    /// it ends the approval and throws `BrowserApproval.Failure.ended` (never a raw 429 that
+    /// callers could swallow as a generic read error and proceed to add SSH keys).
+    func testStillOpenEndsTheApprovalWhenRateLimitExhaustsTheDeadline() async throws {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let clock = MutableClock(t0)
+        let requester = try await PairRequester.start(
+            session: service.session(FakePairService.requesterSession),
+            identity: service.requester, keyComment: "MacBook Air", poll: fastPoll
+        )
+        let approverSession = service.session(FakePairService.approverSession)
+        let inbox = try await PairApproval.inbox(session: approverSession)
+        let request = try XCTUnwrap(inbox.pairs.first)
+        let approval = try await PairApproval.start(
+            session: approverSession, identity: service.approver, request: request,
+            now: { clock.now }, poll: fastPoll
+        )
+        async let shown = requester.awaitCode()
+        try await approval.awaitReveal()
+        let (code, _) = try await shown
+        _ = try await approval.checkCode(code)
+
+        clock.advance(by: 700)
+        let base = "/v1/approvals/\(FakePairService.requestID)"
+        service.queued = ["GET \(base)": [.error(429, "rate_limited")]]
+        do {
+            try await approval.stillOpen()
+            XCTFail("expected BrowserApproval.Failure.ended")
+        } catch {
+            XCTAssertEqual(error as? BrowserApproval.Failure, .ended)
+        }
+        do {
+            try await approval.ready()
+            XCTFail("approval should now be ended")
+        } catch {
+            XCTAssertEqual(error as? BrowserApproval.Failure, .ended)
+        }
+    }
 }

@@ -162,12 +162,12 @@ enum PastedFile {
                 continue
             }
             let staged = await stage(provider, as: type)
-            guard let file = staged.attachment else {
+            guard let file = staged.attachment, let stagedFile = file.staged else {
                 if let refusal = staged.refusal { refusals.append(refusal) } else { bad += 1 }
                 continue
             }
             outcome.files.append(ComposerPickedFile(name: file.name, mime: file.mime,
-                                                    isImage: file.isImage, staged: file.staged))
+                                                    isImage: file.isImage, staged: stagedFile))
         }
         var parts: [String] = []
         if bad > 0 { parts.append(bad == 1 ? "1 item too large or unreadable" : "\(bad) items too large or unreadable") }

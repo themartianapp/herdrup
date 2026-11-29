@@ -94,7 +94,8 @@ extension ComposerUploader {
     /// Uploads a file's staged bytes to `client`'s host, reporting byte progress.
     static func upload(to client: HerdrClient) -> Upload {
         { file, progress in
-            try await client.gramUploadFile(fileURL: file.staged.url, onProgress: progress)
+            guard let staged = file.staged else { throw CocoaError(.fileNoSuchFile) }
+            return try await client.gramUploadFile(fileURL: staged.url, onProgress: progress)
         }
     }
 

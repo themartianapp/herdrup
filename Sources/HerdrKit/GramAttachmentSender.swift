@@ -10,15 +10,15 @@ public struct ComposerAttachment: Identifiable, Sendable, Equatable {
     /// Chooses the chip glyph and the wording of the prompt reference; the delivery path
     /// is identical either way.
     public let isImage: Bool
-    /// The bytes on disk, in app-owned staging. Removed once the gram posts.
-    public let staged: StagedAttachment
+    /// The bytes on disk, in app-owned staging. Removed and cleared once the gram posts.
+    public var staged: StagedAttachment?
+    /// Size in bytes (retained after `staged` is cleared on delivery).
+    public let size: Int
     /// The host's id for the uploaded bytes, kept so a retry posts them without uploading
     /// again. Nil until the upload finishes, and again once the host says it has lost it.
     public var uploadID: String?
     /// The posted gram, kept so a retry skips this file. Nil until the post lands.
     public var messageID: String?
-
-    public var size: Int { staged.size }
 
     public init(
         id: UUID = UUID(), name: String, mime: String, isImage: Bool,
@@ -29,6 +29,7 @@ public struct ComposerAttachment: Identifiable, Sendable, Equatable {
         self.mime = mime
         self.isImage = isImage
         self.staged = staged
+        self.size = staged.size
         self.uploadID = uploadID
         self.messageID = messageID
     }
@@ -167,7 +168,11 @@ public struct GramAttachmentSender {
         file.messageID = messageID
         update(file)
         await keep(file)
-        try? FileManager.default.removeItem(at: file.staged.dir)
+        if let staged = file.staged {
+            try? FileManager.default.removeItem(at: staged.dir)
+            file.staged = nil
+            update(file)
+        }
     }
 
     /// Posts an uploaded file, retrying the POST — never the upload — while the daemon

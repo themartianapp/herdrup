@@ -1861,7 +1861,7 @@ private struct TopicChat: View {
         // A file still uploading can go: removing it cancels its upload. Only a send in
         // flight holds the strip, so the batch it is delivering stays whole.
         return ComposerAttachmentChip(
-            name: file.name, size: file.staged.size, isImage: file.isImage, state: state,
+            name: file.name, size: file.size, isImage: file.isImage, state: state,
             canRemove: !draft.sending,
             onRemove: { removeAttachment(file) },
             onRetry: { draft.uploader.retry(file.id) }

@@ -1,3 +1,4 @@
+import Foundation
 import XCTest
 @testable import HerdrKit
 
@@ -266,6 +267,39 @@ final class GramTextTests: XCTestCase {
         let fourSpaceLiteral = "    ~~~\n    echo hi\n\n```sh\npwd\n```"
         XCTAssertEqual(segments(fourSpaceLiteral), [
             .text("    ~~~\n    echo hi\n"),
+            .code("pwd", language: "sh"),
+        ])
+    }
+
+    /// #931: alternating outer 4-tilde / inner 3-tilde unclosed openers must not evict a
+    /// fence-scan memo or degrade into quadratic suffix rescanning.
+    func testNestedAlternatingTildeOpenersStayBoundedTime() {
+        let block = "  ~~~~sh\n  - Inner\n    ~~~sh\n"
+        let doc = "- Outer\n" + String(repeating: block, count: 800) + "  ~~~"
+        let start = Date()
+        let parsed = segments(doc)
+        let elapsed = Date().timeIntervalSince(start)
+        XCTAssertEqual(parsed, [.text(doc)])
+        XCTAssertLessThan(elapsed, 0.5, "800-repetition alternating nested tilde input took \(elapsed)s")
+    }
+
+    /// #932: a literal bullet inside an indented code block (4+ spaces relative to the enclosing
+    /// block) must not push a list container or promote following tildes into a code card.
+    func testLiteralBulletInsideIndentedCodeDoesNotOpenTildeFence() {
+        let topLevel = "    - literal bullet\n      ~~~sh\n      echo literal\n      ~~~"
+        XCTAssertEqual(segments(topLevel), [.text(topLevel)])
+
+        let nestedCode = "- Outer\n\n      - literal inside outer code\n        ~~~sh\n        echo literal\n        ~~~"
+        XCTAssertEqual(segments(nestedCode), [.text(nestedCode)])
+    }
+
+    /// #933: 5+ spaces after a list marker begin an indented code block inside the item, so
+    /// only 1 space counts as marker padding (continuation column stays 2, not 6) and a nested
+    /// unclosed tilde fence cannot swallow a later top-level code card.
+    func testWideListMarkerPaddingKeepsContinuationColumnAtTwo() {
+        let input = "-     literal\n\n  ~~~sh\n  echo nested\n\n# Next\n\n```sh\npwd\n```"
+        XCTAssertEqual(segments(input), [
+            .text("-     literal\n\n  ~~~sh\n  echo nested\n\n# Next\n"),
             .code("pwd", language: "sh"),
         ])
     }

@@ -418,8 +418,11 @@ public final class TranscriptStore {
     /// The next older page, prepended. A failure is thrown for the caller to show where
     /// the reader asked for it (the top of the list); a page fetched before a reload
     /// replaced the list is dropped. Returns whether this page merged any new older entries.
+    /// When `beforeMerge` is provided, it runs synchronously right before the fetched page is
+    /// merged so callers can measure the visible change caused by applying this page rather than
+    /// changes that landed during the network wait (#897).
     @discardableResult
-    public func loadOlder(client: HerdrClient) async throws -> Bool {
+    public func loadOlder(client: HerdrClient, beforeMerge: (@MainActor () -> Void)? = nil) async throws -> Bool {
         guard hasOlder, !loadingOlder, let before = beforeCursor else { return false }
         loadingOlder = true
         onChange?()
@@ -448,6 +451,7 @@ public final class TranscriptStore {
         }
         guard version == generation else { return false }
         loadingOlder = false
+        beforeMerge?()
         return mergeOlder(page)
     }
 

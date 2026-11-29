@@ -365,22 +365,22 @@ public actor BrowserApproval {
     /// Checks with the service, just before grants are made, that the request is still
     /// revealed to this device with at least `min` left, so no machine gets a grant the service
     /// would then refuse to record. Returns the request's deadline, counted from before the
-    /// read (the service rounds the time left up to a second, so one second less).
+    /// successful read attempt (the service rounds the time left up to a second, so one second
+    /// less), without double-counting any prior rate-limit backoff (#884).
     public func live(min: TimeInterval) async throws -> Date {
         try ready()
-        let start = now()
-        let status: ApprovalStatus
+        let timed: TimedApprovalStatus
         do {
-            status = try await state()
+            timed = try await stateWithAttemptStart()
         } catch let error as AccountError where Self.gone(error) {
             end()
             throw Failure.ended
         }
-        guard status.state == .revealed else {
+        guard timed.status.state == .revealed else {
             end()
             throw Failure.ended
         }
-        let deadline = start.addingTimeInterval(TimeInterval(status.expiresIn - 1))
+        let deadline = timed.startedAt.addingTimeInterval(TimeInterval(timed.status.expiresIn - 1))
         guard deadline.timeIntervalSince(now()) >= min else { throw Failure.ending }
         return deadline
     }
@@ -413,9 +413,10 @@ public actor BrowserApproval {
         do {
             try await paced { try await session.authorized { try await client.approveBrowser(id: id, report: report, accessToken: $0) } }
         } catch {
-            // A refusal (a 4xx other than 429: the finish is one transaction, herdrup #792)
-            // didn't record this finish; anything else may yet be recorded.
-            let refused = (error as? AccountError).flatMap(\.status).map { (400..<500).contains($0) && $0 != 429 } ?? false
+            // A definite refusal (any 4xx other than 429, or 429 rate_limited which rejects
+            // before the finish handler can write, herdrup #792/#885) did not record this finish;
+            // anything else may yet be recorded.
+            let refused = Self.definiteFinishRefusal(error)
             let earlier = unsure
             unsure = unsure || !refused
             if refused && !earlier {
@@ -476,11 +477,27 @@ public actor BrowserApproval {
 
     // MARK: Helpers
 
+    private struct TimedApprovalStatus: Sendable {
+        let startedAt: Date
+        let status: ApprovalStatus
+    }
+
     private func state() async throws -> ApprovalStatus {
+        try await stateWithAttemptStart().status
+    }
+
+    private func stateWithAttemptStart() async throws -> TimedApprovalStatus {
         let client = session.client
         let session = session
         let id = request.id
-        return try await paced { try await session.authorized { try await client.approvalState(id: id, accessToken: $0) } }
+        let now = now
+        return try await paced {
+            try await session.authorized { token in
+                let startedAt = now()
+                let status = try await client.approvalState(id: id, accessToken: token)
+                return TimedApprovalStatus(startedAt: startedAt, status: status)
+            }
+        }
     }
 
     /// `call`, sent again while the account's approval budget is spent, until the request expires.
@@ -524,8 +541,18 @@ public actor BrowserApproval {
         return min(wait * pow(2, Double(failures)), backoffMax)
     }
 
+    /// A finish refusal where the service definitely did not record this attempt: any 4xx
+    /// other than 429 (the finish is one transaction, herdrup #792), plus `429 rate_limited`
+    /// (which rejects before the finish handler can write, herdrup #885).
+    static func definiteFinishRefusal(_ error: Error) -> Bool {
+        if rateLimited(error) { return true }
+        return (error as? AccountError).flatMap(\.status).map { (400..<500).contains($0) && $0 != 429 } ?? false
+    }
+
     /// Runs `call`, and again after a backed-off wait each time it is answered
-    /// `429 rate_limited`, until `deadline`; once that passes the last answer is thrown.
+    /// `429 rate_limited`, until `deadline`; if the required delay cannot fit before
+    /// `deadline` or `deadline` has passed after waking, the last answer is thrown
+    /// without sending another attempt (#886).
     static func retryingRateLimit<T: Sendable>(until deadline: Date, now: () -> Date, poll: (TimeInterval) -> TimeInterval,
                                                _ call: @Sendable () async throws -> T) async throws -> T {
         let start = now()
@@ -534,11 +561,14 @@ public actor BrowserApproval {
             do {
                 return try await call()
             } catch let error as AccountError where rateLimited(error) {
-                let left = deadline.timeIntervalSince(now())
+                let current = now()
+                let left = deadline.timeIntervalSince(current)
                 guard left > 0 else { throw error }
                 failures = min(failures + 1, 5)
-                let wait = backoff(poll(now().timeIntervalSince(start)), failures: failures, after: error)
-                try await Task.sleep(nanoseconds: UInt64(max(0, min(wait, left)) * 1_000_000_000))
+                let wait = max(0, backoff(poll(current.timeIntervalSince(start)), failures: failures, after: error))
+                guard wait < left else { throw error }
+                try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                guard now() < deadline else { throw error }
             }
         }
     }

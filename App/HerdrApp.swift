@@ -664,9 +664,9 @@ struct RootView: View {
             PagingTestHarness(client: mockClient)
         case .gram:
             // The Gram page over a mock that answers gram.list with a canned owner view. The
-            // harness owns the Inbox/Saved binding (see GramScreenshotHarness); the messages +
-            // claim states are the FYI.
-            GramScreenshotHarness(client: mockClient)
+            // harness owns the Inbox/Saved binding and its MockTransport-backed client so the
+            // per-transport post-failure budget survives SwiftUI re-renders (see GramScreenshotHarness).
+            GramScreenshotHarness()
         case .guestAccept:
             // Accept is injected: it returns the mock share without touching the network,
             // then lands on guest home exactly like a live accept.
@@ -7591,7 +7591,9 @@ struct TerminalPaneContent: View {
         // staged bytes exist, and a future concurrent paste path would otherwise append
         // past the cap and leak the temp file.
         guard replyAttachments.count < ComposerStaging.maxAttachments else {
-            try? FileManager.default.removeItem(at: attachment.staged.dir)
+            if let staged = attachment.staged {
+                try? FileManager.default.removeItem(at: staged.dir)
+            }
             actionNote = "Up to \(ComposerStaging.maxAttachments) attachments at a time."
             return
         }
@@ -10638,7 +10640,7 @@ extension View {
 /// split-view sidebar), and `mockView` is a function that cannot hold `@State` — so this holds
 /// it, exactly as `PagingTestHarness` holds the pane slots for its harness.
 struct GramScreenshotHarness: View {
-    let client: HerdrClient
+    @State private var client = HerdrClient(transport: MockTransport())
     @State private var showingSaved = false
 
     var body: some View {
@@ -10949,6 +10951,9 @@ struct MockTransport: HerdrTransport {
     /// the all-panes events.subscribe); other requests fall through to the canned
     /// answers below.
     var liveEventsDriver: LiveEventsDriver?
+    /// Per-instance `HERDR_MOCK_GRAM_POST_FAIL=N` refusal budget so separate transports arm
+    /// independently instead of sharing a process-global counter (herdrup#469).
+    let gramPostFailures = GramPostFailureCounter()
 
     func roundTrip(_ requestLine: String) async throws -> String {
         if let interactionDriver {
@@ -11005,7 +11010,8 @@ struct MockTransport: HerdrTransport {
             return answer
         }
         if requestLine.contains("gram.post") {
-            return Self.recordGramPost(requestLine) ? MockWireFixtures.gramPosted : Self.gramPostRefused
+            let hasFile = Self.recordGramPost(requestLine)
+            return gramPostFailures.shouldRefuse(hasFile: hasFile) ? Self.gramPostRefused : MockWireFixtures.gramPosted
         }
         if requestLine.contains("gram.get_file") {
             let id = Self.recordGramGetFile(requestLine)
@@ -11423,15 +11429,16 @@ struct MockTransport: HerdrTransport {
         }.joined(separator: ",")
     }
 
-    /// Records a `gram.post`; false when the post is to be refused.
+    /// Records a `gram.post`; returns whether the post carried a file attachment.
     private static func recordGramPost(_ requestLine: String) -> Bool {
         let object = (try? JSONSerialization.jsonObject(with: Data(requestLine.utf8))) as? [String: Any]
         let params = object?["params"] as? [String: Any] ?? [:]
         let file = (params["file"] as? [String: Any]).map {
             "\($0["name"] as? String ?? "")@\($0["upload_id"] as? String ?? "")"
         }
-        return gramPostRecorder.append(
+        gramPostRecorder.append(
             to: params["to"] as? String, text: params["text"] as? String ?? "", file: file)
+        return file != nil
     }
 
     /// The `gram.get_file` reply for the list fixture's image (g3): a 32 x 18 gradient PNG,
@@ -11493,18 +11500,32 @@ struct MockTransport: HerdrTransport {
 final class GramPostRecorder: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: [(to: String?, text: String, file: String?)] = []
-    /// `HERDR_MOCK_GRAM_POST_FAIL=N`: the first N attachment posts are refused.
-    private var failures = Int(ProcessInfo.processInfo.environment["HERDR_MOCK_GRAM_POST_FAIL"] ?? "") ?? 0
 
     var posts: [(to: String?, text: String, file: String?)] { lock.withLock { stored } }
 
-    /// Records the post; false when `HERDR_MOCK_GRAM_POST_FAIL` refuses it.
-    func append(to: String?, text: String, file: String?) -> Bool {
+    func append(to: String?, text: String, file: String?) {
         lock.withLock {
             stored.append((to: to, text: text, file: file))
-            guard file != nil, failures > 0 else { return true }
-            failures -= 1
-            return false
+        }
+    }
+}
+
+/// Per-`MockTransport` `HERDR_MOCK_GRAM_POST_FAIL=N` refusal counter: the first N attachment
+/// posts on this transport are refused, without leaking across transport instances (herdrup#469).
+final class GramPostFailureCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var remaining: Int
+
+    init(remaining: Int = Int(ProcessInfo.processInfo.environment["HERDR_MOCK_GRAM_POST_FAIL"] ?? "") ?? 0) {
+        self.remaining = remaining
+    }
+
+    /// True when this post should be refused (only attachment posts decrement the counter).
+    func shouldRefuse(hasFile: Bool) -> Bool {
+        lock.withLock {
+            guard hasFile, remaining > 0 else { return false }
+            remaining -= 1
+            return true
         }
     }
 }

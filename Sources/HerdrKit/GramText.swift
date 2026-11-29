@@ -46,7 +46,7 @@ public enum GramText {
         }
 
         var enclosingIndents: [Int] = []
-        var failedTildeBlock: (end: Int, blockIndent: Int, minCount: Int)?
+        var tildeIndex: TildeFenceIndex?
         var index = lines.startIndex
         while index < lines.endIndex {
             let line = lines[index]
@@ -64,7 +64,7 @@ public enum GramText {
                     from: index + 1,
                     blockIndent: blockIndent,
                     in: lines,
-                    failedTildeBlock: &failedTildeBlock
+                    tildeIndex: &tildeIndex
                 ) {
                     flushProse()
                     segments.append(.code(lines[(index + 1)..<close].joined(separator: "\n"),
@@ -81,7 +81,9 @@ public enum GramText {
                 prose.append(contentsOf: lines[index...])
                 break
             }
-            if !isBlank, let col = Self.listContentColumn(line) {
+            // CommonMark §5.2: a list marker at 4+ spaces relative to the enclosing block is
+            // indented code, not a list item (#932).
+            if !isBlank, lineIndent - blockIndent <= 3, let col = Self.listContentColumn(line) {
                 enclosingIndents.append(col)
             }
             prose.append(line)
@@ -128,41 +130,92 @@ public enum GramText {
     /// Finds the closing fence line index for `fence`, bounded by `blockIndent` when inside an
     /// indented list item so unclosed nested tilde fences never swallow later code cards (#915),
     /// while preserving top-level 1..3-space fences and list-indented 4+-space fences (#922).
-    /// Failed nested tilde scans record `(end, blockIndent, minCount)` so repeated unclosed
-    /// openers inside the same block stay O(N) (#923).
+    /// Nested tilde searches query a lazily built `TildeFenceIndex` so overlapping unclosed
+    /// openers at any nesting depth stay O(N log N) without memo eviction (#923, #931).
     private static func findClose(
         for fence: Fence,
         from start: Int,
         blockIndent: Int,
         in lines: [Substring],
-        failedTildeBlock: inout (end: Int, blockIndent: Int, minCount: Int)?
+        tildeIndex: inout TildeFenceIndex?
     ) -> Int? {
         if fence.marker == "~", blockIndent > 0 {
-            if let failed = failedTildeBlock,
-               start <= failed.end,
-               blockIndent >= failed.blockIndent,
-               fence.count >= failed.minCount {
-                return nil
+            let index: TildeFenceIndex
+            if let existing = tildeIndex {
+                index = existing
+            } else {
+                let built = TildeFenceIndex(lines: lines)
+                tildeIndex = built
+                index = built
             }
-            var maxCloserCount = 0
-            var scan = start
-            while scan < lines.endIndex {
-                let candidate = lines[scan]
-                if candidate.contains(where: { !$0.isWhitespace }),
-                   leadingSpaceCount(candidate) < blockIndent {
-                    break
-                }
-                let trimmed = candidate.trimmingCharacters(in: .whitespaces)
-                if trimmed.count >= 3, trimmed.allSatisfy({ $0 == "~" }) {
-                    if trimmed.count >= fence.count { return scan }
-                    maxCloserCount = max(maxCloserCount, trimmed.count)
-                }
-                scan += 1
-            }
-            failedTildeBlock = (end: scan, blockIndent: blockIndent, minCount: max(3, maxCloserCount + 1))
-            return nil
+            let limit = index.blockEnd(from: start, blockIndent: blockIndent)
+            return index.firstCloser(in: start..<limit, minCount: fence.count)
         }
         return lines[start...].firstIndex(where: fence.isClosed(by:))
+    }
+
+    /// Lazy O(N)-build, O(log N)-query segment trees for nested tilde fence closing searches:
+    /// `minIndent` finds the first non-blank line dedented below `blockIndent`, and `maxCloser`
+    /// finds the first eligible tilde closer inside that range (#931).
+    private struct TildeFenceIndex {
+        private let lineCount: Int
+        private let treeSize: Int
+        private let minIndent: [Int]
+        private let maxCloser: [Int]
+
+        init(lines: [Substring]) {
+            let n = lines.count
+            self.lineCount = n
+            var size = 1
+            while size < n { size <<= 1 }
+            self.treeSize = size
+            var minTree = Array(repeating: Int.max, count: 2 * size)
+            var maxTree = Array(repeating: 0, count: 2 * size)
+            for i in 0..<n {
+                let line = lines[i]
+                if line.contains(where: { !$0.isWhitespace }) {
+                    minTree[size + i] = GramText.leadingSpaceCount(line)
+                    let trimmed = line.trimmingCharacters(in: .whitespaces)
+                    if trimmed.count >= 3, trimmed.allSatisfy({ $0 == "~" }) {
+                        maxTree[size + i] = trimmed.count
+                    }
+                }
+            }
+            if size > 1 {
+                for node in stride(from: size - 1, through: 1, by: -1) {
+                    minTree[node] = min(minTree[2 * node], minTree[2 * node + 1])
+                    maxTree[node] = max(maxTree[2 * node], maxTree[2 * node + 1])
+                }
+            }
+            self.minIndent = minTree
+            self.maxCloser = maxTree
+        }
+
+        func blockEnd(from start: Int, blockIndent: Int) -> Int {
+            guard start < lineCount else { return lineCount }
+            func search(_ node: Int, _ lo: Int, _ hi: Int) -> Int {
+                if hi < start || minIndent[node] >= blockIndent { return lineCount }
+                if lo == hi { return lo }
+                let mid = (lo + hi) / 2
+                let left = search(2 * node, lo, mid)
+                if left < lineCount { return left }
+                return search(2 * node + 1, mid + 1, hi)
+            }
+            return search(1, 0, treeSize - 1)
+        }
+
+        func firstCloser(in range: Range<Int>, minCount: Int) -> Int? {
+            guard range.lowerBound < range.upperBound else { return nil }
+            let end = range.upperBound - 1
+            func search(_ node: Int, _ lo: Int, _ hi: Int) -> Int? {
+                if hi < range.lowerBound || lo > end || maxCloser[node] < minCount { return nil }
+                if lo == hi { return lo }
+                let mid = (lo + hi) / 2
+                if let left = search(2 * node, lo, mid) { return left }
+                return search(2 * node + 1, mid + 1, hi)
+            }
+            return search(1, 0, treeSize - 1)
+        }
     }
 
     private static func listContentColumn(_ line: Substring) -> Int? {
@@ -189,9 +242,12 @@ public enum GramText {
             afterMarker = rest.dropFirst()
         }
         let padding = afterMarker.prefix { $0 == " " || $0 == "\t" }
-        let padWidth = afterMarker.dropFirst(padding.count).isEmpty
+        let rawPadWidth = afterMarker.dropFirst(padding.count).isEmpty
             ? 1
             : padding.reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
+        // CommonMark §5.2: 5+ spaces after the marker start an indented code block inside
+        // the item, so only 1 space counts as marker padding (#933).
+        let padWidth = rawPadWidth > 4 ? 1 : rawPadWidth
         return leading + markerLen + padWidth
     }
 

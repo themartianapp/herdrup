@@ -99,8 +99,11 @@ final class GramAttachmentSenderTests: XCTestCase {
         XCTAssertEqual(delivered.map(\.isImage), [false, true])
         XCTAssertEqual(delivered.map(\.messageID), ["m1", "m2"])
         XCTAssertEqual(staged.map(\.messageID), ["m1", "m2"])
+        XCTAssertEqual(staged.map(\.staged), [nil, nil], "delivered attachments clear their deleted staging reference (#469)")
+        XCTAssertEqual(staged.map(\.size), [8, 8], "size remains readable after staging is cleared")
         for file in batch {
-            XCTAssertFalse(FileManager.default.fileExists(atPath: file.staged.dir.path),
+            let dir = try XCTUnwrap(file.staged?.dir)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: dir.path),
                            "a posted file's staged bytes are not read again")
         }
     }
@@ -120,7 +123,9 @@ final class GramAttachmentSenderTests: XCTestCase {
         XCTAssertEqual(failure.note("send failed"), "Sent 1 of 3. send failed")
         XCTAssertEqual(staged.map(\.messageID), ["m1", nil, nil])
         XCTAssertEqual(staged.map(\.uploadID), ["u1", "u2", nil])
-        XCTAssertTrue(FileManager.default.fileExists(atPath: staged[1].staged.url.path),
+        XCTAssertNil(staged[0].staged, "delivered file drops its deleted staging reference")
+        let failedURL = try XCTUnwrap(staged[1].staged?.url)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: failedURL.path),
                       "the failed file's bytes stay staged for the retry")
 
         calls = []

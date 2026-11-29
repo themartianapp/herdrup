@@ -136,4 +136,54 @@ final class ChatMarkdownTests: XCTestCase {
             ]),
         ])
     }
+
+    /// #933: 5+ spaces after a bullet start an indented code block inside the item; marker
+    /// padding stays 1 space (continuation column 2), so a 2-space child stays in the parent list.
+    func testWideListMarkerPaddingKeepsChildInsideParentList() {
+        let blocks = ChatMarkdown.blocks("-     literal\n\n  - Child\n- Next")
+        XCTAssertEqual(blocks, [
+            .list(ordered: false, start: 1, items: [
+                ChatMarkdownListItem(text: "literal", depth: 0, marker: "•"),
+                ChatMarkdownListItem(text: "Child", depth: 1, marker: "•"),
+                ChatMarkdownListItem(text: "Next", depth: 0, marker: "•"),
+            ]),
+        ])
+    }
+
+    /// #934: dedenting out of an inner list item (across a blank line or at a thematic break)
+    /// unwinds only inner items whose content column exceeds the line's indent, keeping the
+    /// outer list intact when an enclosing ancestor still owns the line.
+    func testDedentingOutOfInnerItemPreservesOuterList() {
+        let siblingUnderOuter = "1. Outer\n\n   100. Inner\n\n    - Sibling under Outer\n9. Final"
+        let siblingBlocks = ChatMarkdown.blocks(siblingUnderOuter)
+        guard siblingBlocks.count == 1, case .list(let ordered, let start, let items) = siblingBlocks[0] else {
+            return XCTFail("expected single outer list, got \(siblingBlocks)")
+        }
+        XCTAssertTrue(ordered)
+        XCTAssertEqual(start, 1)
+        XCTAssertEqual(items.map(\.marker), ["1.", "100.", "•", "2."])
+
+        let ruleUnderOuter = "1. Outer\n   - Inner\n   - - -\n9. Final"
+        let ruleBlocks = ChatMarkdown.blocks(ruleUnderOuter)
+        guard ruleBlocks.count == 1, case .list(let rOrdered, let rStart, let rItems) = ruleBlocks[0] else {
+            return XCTFail("expected single outer list owning inner rule, got \(ruleBlocks)")
+        }
+        XCTAssertTrue(rOrdered)
+        XCTAssertEqual(rStart, 1)
+        XCTAssertEqual(rItems.map(\.marker), ["1.", "•", "2."])
+
+        // A thematic break dedented before ALL ancestors (2 spaces < Outer's column 3) still
+        // terminates the outer list and emits a root rule.
+        let rootRule = "1. Outer\n   - Inner\n  - - -\n9. New"
+        XCTAssertEqual(ChatMarkdown.blocks(rootRule), [
+            .list(ordered: true, start: 1, items: [
+                ChatMarkdownListItem(text: "Outer", depth: 0, marker: "1."),
+                ChatMarkdownListItem(text: "Inner", depth: 1, marker: "•"),
+            ]),
+            .rule,
+            .list(ordered: true, start: 9, items: [
+                ChatMarkdownListItem(text: "New", depth: 0, marker: "9."),
+            ]),
+        ])
+    }
 }

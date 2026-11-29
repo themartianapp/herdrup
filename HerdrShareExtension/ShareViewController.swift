@@ -217,7 +217,8 @@ private final class ShareModel: ObservableObject {
             } else {
                 let first = files.first?.id
                 let sender = GramAttachmentSender(upload: { [weak self] file in
-                    try await recipient.client.gramUploadFile(fileURL: file.staged.url, onProgress: { [weak self] sent, total in
+                    guard let staged = file.staged else { throw ShareFailure("Attachment is no longer staged.") }
+                    return try await recipient.client.gramUploadFile(fileURL: staged.url, onProgress: { [weak self] sent, total in
                         self?.progress = total == 0 ? 0 : Double(sent) / Double(total)
                     })
                 }, post: { [weak self] file, attachment in
