@@ -42,6 +42,10 @@ struct PaneKeepAliveContainer: View {
     let onClose: () -> Void
     /// Swipe to the prev/next agent: (the slot the swipe came from, ±1).
     let onNavigate: (PaneSlot, Int) -> Void
+    /// Optional prompt log store & navigation for the pane header capsule clock button.
+    var promptLog: PromptLogStore? = nil
+    var rosterAgents: [AgentInfo] = []
+    var onOpenPromptLog: ((PromptLogItem) -> Void)? = nil
 
     var body: some View {
         ZStack {
@@ -58,7 +62,10 @@ struct PaneKeepAliveContainer: View {
                     // frontID still set) from holding key focus + the PTY width-lock.
                     isForeground: isForeground,
                     onNavigate: { onNavigate(slot, $0) },
-                    onClose: onClose)
+                    onClose: onClose,
+                    promptLog: promptLog,
+                    rosterAgents: rosterAgents,
+                    onOpenPromptLog: onOpenPromptLog)
                     // STABLE identity — the pane id, NEVER a swipe-varying `currentID`. So a
                     // swipe or an LRU reorder flips visibility without giving the subtree a new
                     // identity (which would dismantle it and re-stream from a cold handshake).

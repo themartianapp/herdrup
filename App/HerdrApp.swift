@@ -502,6 +502,9 @@ struct RootView: View {
         case .archivedClose:
             TerminalHomeView(client: HerdrClient(transport: ForgetCapableMockTransport()), onDisconnect: {},
                              onTrustHostKey: { _ in false }, livePaneIDs: MockWireFixtures.demoLivePaneIDs)
+        case .promptLog:
+            TerminalHomeView(client: HerdrClient(transport: PromptLogMockTransport()), onDisconnect: {},
+                             onTrustHostKey: { _ in false }, livePaneIDs: MockWireFixtures.demoLivePaneIDs)
         case .needsYou:
             VStack(spacing: 0) {
                 if NeedsYouMockTransport.manualWaiting {
@@ -2445,6 +2448,10 @@ struct TerminalHomeView: View {
     /// Only the badge/sidebar readers observe this object: publishing a count must not
     /// rebuild the tab host while a message's context menu is handling a touch.
     @State private var gramUnread = GramUnreadTracker()
+    /// Session-scoped prompt history store; observed only by the clock button and its sheet.
+    @State private var promptLog = PromptLogStore()
+    @AppStorage(PromptLogPreference.includeGuestsKey) private var promptLogIncludeGuests = false
+    @State private var promptLogSavedMachines: [SavedMachineStatus] = []
     /// Gram's Inbox/Saved selection, owned HERE rather than inside `GramView` because on regular
     /// width the selector is rendered in the split view's sidebar — a sibling column of the page
     /// it drives. Shared by both layouts, so the phone's header toggle and the sidebar rows read
@@ -2854,7 +2861,10 @@ struct TerminalHomeView: View {
                             agentList
                         }
                     case .settings:
-                        SectionTopBar(title: "Settings") { hideSidebarButton }
+                        SectionTopBar(title: "Settings") {
+                            hideSidebarButton
+                            promptLogButton(identifier: "settings-prompt-log-button")
+                        }
                         settingsIndex   // the section index; each jumps the detail pane
                     case .gram:
                         // Gram's Inbox/Saved selector belongs in THIS column, beside the section
@@ -3032,7 +3042,10 @@ struct TerminalHomeView: View {
                             client: client, slots: slots, frontID: frontID,
                             isPresented: selectedTab == .agents,
                             onClose: { frontID = nil; Task { await load() } },
-                            onNavigate: { slot, delta in navigate(from: slot, delta: delta) })
+                            onNavigate: { slot, delta in navigate(from: slot, delta: delta) },
+                            promptLog: promptLog,
+                            rosterAgents: agents,
+                            onOpenPromptLog: { openPromptLogItem($0) })
                             .opacity(frontID != nil ? 1 : 0)
                             .offset(x: frontID != nil ? 0 : 40)
                             .allowsHitTesting(frontID != nil)
@@ -3048,7 +3061,9 @@ struct TerminalHomeView: View {
                              readAllToken: gramReadAllToken,
                              searchText: $gramSearch,
                              newestToken: gramNewestToken,
-                             roster: orderedSiblings)
+                             roster: orderedSiblings,
+                             promptLog: promptLog,
+                             onOpenPromptLog: { openPromptLogItem($0) })
                         .safeAreaInset(edge: .bottom, spacing: 0) { phoneTopicsSwitchNotice }
                         .tag(HomeTab.gram)
                         .tabItem { Label(HomeTab.gram.label, systemImage: HomeTab.gram.icon) }
@@ -3063,7 +3078,9 @@ struct TerminalHomeView: View {
                         canReconnect: rejectedFingerprint == nil,
                         onReconnect: onReconnect,
                         detail: hSizeClass == .regular ? (settingsAnchor ?? .machines) : nil,
-                        serverUpdate: serverUpdate)
+                        serverUpdate: serverUpdate,
+                        promptLog: promptLog,
+                        onOpenPromptLog: { openPromptLogItem($0) })
                         .safeAreaInset(edge: .bottom, spacing: 0) { phoneTopicsSwitchNotice }
                         .tag(HomeTab.settings)
                         .badge(settingsBadge)
@@ -3137,6 +3154,7 @@ struct TerminalHomeView: View {
                 }) {
                     hideSidebarButton
                     SectionBackSlot(.trailing) { sectionBackButton }
+                    promptLogButton(identifier: "gram-prompt-log-button")
                     if !gramShowingSaved, count > 0 {
                         SectionBarButton(icon: "envelope.open", label: "Read all") { gramReadAllToken += 1 }
                     }
@@ -3704,6 +3722,26 @@ struct TerminalHomeView: View {
             seedFromContentCache()
         }
         .task { await watchSessions() }
+        // Prompt history: initial fetch, live `prompt_log.changed` stream, and 30 s backstop poll.
+        .task(id: scenePhase != .background) {
+            guard scenePhase != .background else { return }
+            if let saved = try? await client.machineStatuses() {
+                promptLogSavedMachines = saved
+            }
+            await refreshPromptLog()
+            guard promptLog.supported, !Task.isCancelled else { return }
+            await promptLog.runLiveLoop(client: client)
+        }
+        .onChange(of: promptLogIncludeGuests) { _, includeGuests in
+            Task {
+                await promptLog.setIncludeGuests(includeGuests, client: client,
+                                                 machines: promptLogMachines())
+            }
+        }
+        .onChange(of: PeerSummary.peerSummaries(from: agents).map(\.alias)) { _, _ in
+            guard promptLog.supported else { return }
+            Task { await refreshPromptLog() }
+        }
         // First launch: show the gestures tutorial once — but NOT over a pending push
         // deep-link (openGramIfPending / applyDeepLink would dismiss it to show Gram or
         // the pane, wasting the one-shot). Burn the seen-flag ONLY when we present.
@@ -4099,6 +4137,7 @@ struct TerminalHomeView: View {
         }) {
             if hSizeClass == .regular { hideSidebarButton }
             SectionBackSlot(.trailing) { sectionBackButton }
+            promptLogButton(identifier: "prompt-log-button")
             // A plain shell terminal: a small icon so agents stay the priority (the
             // re-entry guard in createTerminal absorbs an eager double-tap).
             SectionBarButton(icon: "terminal", label: "New terminal") {
@@ -4106,6 +4145,51 @@ struct TerminalHomeView: View {
             }
             SectionBarButton(icon: "plus", label: "New agent") { activeCover = .newAgent }
         }
+    }
+
+    private func promptLogButton(identifier: String) -> some View {
+        PromptLogToolbarButton(
+            store: promptLog,
+            client: client,
+            agents: agents,
+            onOpen: { openPromptLogItem($0) },
+            inSectionBar: true,
+            identifier: identifier
+        )
+    }
+
+    private func promptLogMachines() -> [GuestMachine] {
+        GuestMachine.directory(
+            localLabel: host.isEmpty ? "This machine" : host,
+            savedMachines: promptLogSavedMachines,
+            agentPeers: PeerSummary.peerSummaries(from: agents)
+        )
+    }
+
+    private func refreshPromptLog() async {
+        await promptLog.refresh(
+            client: client,
+            machines: promptLogMachines(),
+            includeGuests: promptLogIncludeGuests
+        )
+    }
+
+    private func openPromptLogItem(_ item: PromptLogItem) {
+        let qualified = item.qualifiedPaneID
+        let info = displayedRoster.agents.first { $0.paneID == qualified }
+            ?? (!item.entry.terminalID.isEmpty
+                ? displayedRoster.agents.first {
+                    $0.terminalID == item.entry.terminalID && $0.machineID == item.machineAlias
+                }
+                : nil)
+        let targetPaneID = info?.paneID ?? qualified
+        open(PaneSlot(
+            paneID: targetPaneID,
+            title: info?.displayName ?? item.entry.displayAgentName,
+            agent: info,
+            initialReply: "",
+            siblings: orderedSiblings
+        ))
     }
 
     private var sectionBackButton: some View {
@@ -6327,6 +6411,9 @@ struct TerminalPaneContent: View {
     @AppStorage("tui.classicPrompted") private var tuiClassicPrompted = false
 
     private let router = InputRouter()
+    private let promptLog: PromptLogStore?
+    private let rosterAgents: [AgentInfo]
+    private let onOpenPromptLog: ((PromptLogItem) -> Void)?
 
     /// `initialReply` pre-fills the reply box — used when opening a freshly-spawned
     /// agent's pane with the new-agent task ready to send. The agent is not
@@ -6336,13 +6423,18 @@ struct TerminalPaneContent: View {
     /// state.
     init(client: HerdrClient, paneID: String, title: String, agent: AgentInfo? = nil,
          initialReply: String = "", isForeground: Bool = true,
-         onNavigate: @escaping (Int) -> Void = { _ in }, onClose: @escaping () -> Void = {}) {
+         onNavigate: @escaping (Int) -> Void = { _ in }, onClose: @escaping () -> Void = {},
+         promptLog: PromptLogStore? = nil, rosterAgents: [AgentInfo] = [],
+         onOpenPromptLog: ((PromptLogItem) -> Void)? = nil) {
         self.client = client
         self.paneID = paneID
         self.title = title
         self.isForeground = isForeground
         self.onNavigate = onNavigate
         self.onClose = onClose
+        self.promptLog = promptLog
+        self.rosterAgents = rosterAgents
+        self.onOpenPromptLog = onOpenPromptLog
         _agent = State(initialValue: agent)
         _reply = State(initialValue: initialReply)
         _pendingPrefill = State(initialValue: !initialReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -6888,6 +6980,16 @@ struct TerminalPaneContent: View {
                 if !showingTopics {
                     InlineSearchToggle(isOpen: findOpen, identifier: "terminal-find",
                                        target: CGSize(width: 40, height: 44)) { toggleFind() }
+                }
+                if let promptLog, let onOpenPromptLog {
+                    PromptLogToolbarButton(
+                        store: promptLog,
+                        client: client,
+                        agents: rosterAgents,
+                        onOpen: onOpenPromptLog,
+                        inSectionBar: false,
+                        identifier: "pane-prompt-log-button"
+                    )
                 }
                 PaneHeaderRefreshButton(identifier: "terminal-refresh",
                                         refreshing: showingChat && chatModel.manualRefreshing) {
@@ -8261,6 +8363,9 @@ struct SettingsView: View {
     /// suggestions, groups, inline pickers). Its page rows write the selection the detail
     /// column renders, and the selected row is filled `surfaceRaised`.
     var sidebarSelection: Binding<SettingsSection?>? = nil
+    /// Prompt history store and open handler for the compact Settings top bar.
+    var promptLog: PromptLogStore? = nil
+    var onOpenPromptLog: ((PromptLogItem) -> Void)? = nil
 
     @AppStorage("notify.needsInput") private var notifyNeedsInput = true
     @AppStorage("notify.dies") private var notifyDies = true
@@ -9034,6 +9139,8 @@ struct SettingsView: View {
             }
             glyphDivider
             previewsRow
+            glyphDivider
+            includeGuestPromptsRow
         }
     }
 
@@ -9327,6 +9434,16 @@ struct SettingsView: View {
     // modal presentation gets the close button, and swipe-down also dismisses it.
     private var header: some View {
         SectionTopBar(title: "Settings") {
+            if case .owner(let client) = mode, let promptLog, let onOpenPromptLog {
+                PromptLogToolbarButton(
+                    store: promptLog,
+                    client: client,
+                    agents: agents,
+                    onOpen: onOpenPromptLog,
+                    inSectionBar: true,
+                    identifier: "settings-prompt-log-button"
+                )
+            }
             if let onClose {
                 SectionBarButton(icon: "xmark", label: "Close", action: onClose)
             }
@@ -10088,6 +10205,24 @@ struct SettingsView: View {
     /// Whether a RECEIVED html/svg preview may run script. OFF by default — see
     /// `previewsRow` and `HtmlWebView`.
     @AppStorage(WebViewPolicy.javaScriptDefaultsKey) private var previewJavaScript = false
+    @AppStorage(PromptLogPreference.includeGuestsKey) private var includeGuestPrompts = false
+
+    private var includeGuestPromptsRow: some View {
+        Button { includeGuestPrompts.toggle() } label: {
+            glyphRow("Include guest prompts",
+                     systemImage: "person.2",
+                     subtitle: "Show prompts sent by guests in prompt history.") {
+                Toggle("", isOn: .constant(includeGuestPrompts))
+                    .labelsHidden()
+                    .tint(Palette.brand)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(Text(includeGuestPrompts ? "on" : "off"))
+        .accessibilityIdentifier("settings-prompt-log-include-guests")
+    }
 
     /// "Run JavaScript in previews" — the one switch that loosens how a RECEIVED html/svg attachment
     /// is rendered. Off by default and stated plainly, because the document is written
@@ -10758,6 +10893,9 @@ enum ScreenshotMock {
     // The HerdrUp account (#698): the first-launch sign-in (1B) in front of the machine list,
     // and Settings › HerdrUp account, over `MockAccountService` (`HERDR_MOCK_ACCOUNT_*`).
     case account
+    // Prompt history: the Agents home over a daemon advertising `prompt_log` with canned
+    // Needs you / Working / New replies / Earlier entries.
+    case promptLog
 
     static var mode: ScreenshotMock? {
         let env = ProcessInfo.processInfo.environment["HERDR_SCREENSHOT_MOCK"]?.lowercased()
@@ -10843,6 +10981,7 @@ enum ScreenshotMock {
         case "chatview": return .chatView
         case "account": return .account
         case "guestchat": return .guestChat
+        case "promptlog": return .promptLog
         default: return .list
         }
     }
@@ -10860,6 +10999,108 @@ struct ForgetCapableMockTransport: HerdrTransport {
         return try await base.roundTrip(requestLine)
     }
     func stream(_ requestLine: String) -> AsyncThrowingStream<String, Error> { base.stream(requestLine) }
+}
+
+/// `MockTransport` behind a daemon advertising `prompt_log`, with stateful read tracking for
+/// `prompt_log.list` and `prompt_log.mark_read` so UI tests can exercise the D3 sheet.
+final class PromptLogMockTransport: HerdrTransport, @unchecked Sendable {
+    private let base = MockTransport()
+    private let lock = NSLock()
+    private var readIDs: Set<String> = []
+    private var revision: UInt64 = 1
+
+    func roundTrip(_ requestLine: String) async throws -> String {
+        if requestLine.contains(#""method":"ping""#) {
+            return #"{"id":"mock","result":{"type":"pong","version":"0.9.9","protocol":22,"capabilities":{"prompt_log":true}}}"#
+        }
+        if requestLine.contains(#""method":"prompt_log.list""#) {
+            let includeGuests = Self.boolParam("include_guests", in: requestLine)
+            let (marked, rev) = lock.withLock { (readIDs, revision) }
+            var entries = MockWireFixtures.promptLogOwnerEntries()
+            if includeGuests {
+                entries.insert(MockWireFixtures.promptLogGuestEntry(), at: 0)
+            }
+            var open = 0
+            var unread = 0
+            entries = entries.map { raw in
+                var entry = raw
+                let id = entry["id"] as? String ?? ""
+                let state = entry["state"] as? String ?? "gone"
+                if marked.contains(id) {
+                    entry["read"] = true
+                }
+                if state == "working" || state == "queued" {
+                    open += 1
+                } else if (entry["read"] as? Bool ?? false) == false {
+                    unread += 1
+                }
+                return entry
+            }
+            let payload: [String: Any] = [
+                "id": "mock",
+                "result": [
+                    "entries": entries,
+                    "open": open,
+                    "unread": unread,
+                    "revision": rev,
+                ],
+            ]
+            let data = try JSONSerialization.data(withJSONObject: payload)
+            return String(decoding: data, as: UTF8.self)
+        }
+        if requestLine.contains(#""method":"prompt_log.mark_read""#) {
+            let markAll = Self.boolParam("all", in: requestLine)
+            let ids = Self.stringArrayParam("ids", in: requestLine)
+            let (markedCount, rev) = lock.withLock { () -> (Int, UInt64) in
+                var count = 0
+                if markAll {
+                    for entry in MockWireFixtures.promptLogOwnerEntries() + [MockWireFixtures.promptLogGuestEntry()] {
+                        let state = entry["state"] as? String ?? ""
+                        let alreadyRead = entry["read"] as? Bool ?? false
+                        if state != "working" && state != "queued", !alreadyRead,
+                           let id = entry["id"] as? String, readIDs.insert(id).inserted {
+                            count += 1
+                        }
+                    }
+                } else {
+                    for id in ids where readIDs.insert(id).inserted {
+                        count += 1
+                    }
+                }
+                revision += 1
+                return (count, revision)
+            }
+            return #"{"id":"mock","result":{"marked":\#(markedCount),"revision":\#(rev)}}"#
+        }
+        return try await base.roundTrip(requestLine)
+    }
+
+    func stream(_ requestLine: String) -> AsyncThrowingStream<String, Error> {
+        if requestLine.contains("prompt_log.changed") {
+            return AsyncThrowingStream { continuation in
+                continuation.yield(#"{"id":"mock","result":{"type":"subscription_started"}}"#)
+                // Keep open until cancelled.
+                continuation.onTermination = { _ in }
+            }
+        }
+        return base.stream(requestLine)
+    }
+
+    private static func boolParam(_ key: String, in requestLine: String) -> Bool {
+        guard let data = requestLine.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let params = json["params"] as? [String: Any]
+        else { return false }
+        return params[key] as? Bool ?? false
+    }
+
+    private static func stringArrayParam(_ key: String, in requestLine: String) -> [String] {
+        guard let data = requestLine.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let params = json["params"] as? [String: Any]
+        else { return [] }
+        return params[key] as? [String] ?? []
+    }
 }
 
 /// The `sessions` mock's stand-in for RootView's session switch (#386): a tap on a pill
