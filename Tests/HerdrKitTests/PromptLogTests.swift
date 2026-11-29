@@ -1,0 +1,213 @@
+import Foundation
+import XCTest
+@testable import HerdrKit
+
+final class PromptLogTests: XCTestCase {
+
+    private func decodeCapabilities(_ json: String) throws -> ServerCapabilities {
+        try JSONDecoder().decode(ServerCapabilities.self, from: Data(json.utf8))
+    }
+
+    // MARK: - Capability
+
+    func testCapabilityDecodesAndDefaultsOff() throws {
+        XCTAssertTrue(try decodeCapabilities(#"{"prompt_log":true}"#).promptLog)
+        XCTAssertFalse(try decodeCapabilities(#"{"prompt_log":false}"#).promptLog)
+        XCTAssertFalse(try decodeCapabilities(#"{}"#).promptLog,
+                       "older daemons omit prompt_log and must default false")
+    }
+
+    // MARK: - Entry decoding
+
+    func testDecodeAllStatesAndUnknownStateToleratedAsGone() throws {
+        let json = #"""
+        {
+          "entries": [
+            {"id":"pl-1","created_unix_ms":1000,"pane_id":"w1:p1","terminal_id":"t1","agent":"omp","agent_name":"atlas","author":"owner","via":"chat","text":"Ship it","text_truncated":false,"state":"queued","read":false,"needs_you":false},
+            {"id":"pl-2","created_unix_ms":2000,"pane_id":"w1:p2","terminal_id":"t2","agent":"claude","agent_name":"nova","author":"owner","via":"chat","text":"Run tests","text_truncated":true,"state":"working","read":false,"needs_you":true},
+            {"id":"pl-3","created_unix_ms":3000,"pane_id":"w1:p3","terminal_id":"t3","agent":"codex","agent_name":"quill","author":"owner","via":"chat","text":"Draft changelog","text_truncated":false,"state":"replied","replied_unix_ms":3500,"reply":"Done: 14 entries","read":false,"needs_you":false},
+            {"id":"pl-4","created_unix_ms":4000,"pane_id":"w1:p4","terminal_id":"t4","author":"owner","via":"terminal","text_truncated":false,"state":"stopped","read":true},
+            {"id":"pl-5","created_unix_ms":5000,"pane_id":"w1:p5","terminal_id":"t5","author":"guest","guest":{"id":"g1","name":"Alex"},"via":"chat","text":"Check staging","text_truncated":false,"state":"gone","read":false},
+            {"id":"pl-6","created_unix_ms":6000,"pane_id":"w1:p6","terminal_id":"t6","author":"owner","via":"chat","state":"some_future_state","read":false}
+          ],
+          "open": 2,
+          "unread": 3,
+          "revision": 42
+        }
+        """#
+        let result = try JSONDecoder().decode(PromptLogListResult.self, from: Data(json.utf8))
+        XCTAssertEqual(result.open, 2)
+        XCTAssertEqual(result.unread, 3)
+        XCTAssertEqual(result.revision, 42)
+        XCTAssertEqual(result.entries.count, 6)
+
+        XCTAssertEqual(result.entries[0].state, .queued)
+        XCTAssertEqual(result.entries[0].displayAgentName, "atlas")
+        XCTAssertEqual(result.entries[0].displayPrompt, "Ship it")
+
+        XCTAssertEqual(result.entries[1].state, .working)
+        XCTAssertTrue(result.entries[1].needsYou)
+        XCTAssertTrue(result.entries[1].textTruncated)
+
+        XCTAssertEqual(result.entries[2].state, .replied)
+        XCTAssertEqual(result.entries[2].repliedUnixMs, 3500)
+        XCTAssertEqual(result.entries[2].reply, "Done: 14 entries")
+        XCTAssertTrue(result.entries[2].canMarkRead)
+
+        XCTAssertEqual(result.entries[3].state, .stopped)
+        XCTAssertEqual(result.entries[3].via, .terminal)
+        XCTAssertNil(result.entries[3].text)
+        XCTAssertEqual(result.entries[3].displayPrompt, "Typed in terminal")
+        XCTAssertTrue(result.entries[3].isUntitledTerminalPrompt)
+        XCTAssertEqual(result.entries[3].displayAgentName, "w1:p4")
+        XCTAssertFalse(result.entries[3].canMarkRead)
+
+        XCTAssertEqual(result.entries[4].state, .gone)
+        XCTAssertEqual(result.entries[4].author, .guest)
+        XCTAssertEqual(result.entries[4].guest, PromptLogGuest(id: "g1", name: "Alex"))
+
+        XCTAssertEqual(result.entries[5].state, .gone,
+                       "unknown future states must decode as .gone instead of failing")
+    }
+
+    func testDecodeMinimalEntryWithOptionalFieldsAbsent() throws {
+        let json = #"{"id":"pl-min","created_unix_ms":100,"pane_id":"w1:p1","terminal_id":"t1","state":"working"}"#
+        let entry = try JSONDecoder().decode(PromptLogEntry.self, from: Data(json.utf8))
+        XCTAssertEqual(entry.id, "pl-min")
+        XCTAssertNil(entry.agent)
+        XCTAssertNil(entry.agentName)
+        XCTAssertEqual(entry.author, .owner)
+        XCTAssertNil(entry.guest)
+        XCTAssertEqual(entry.via, .chat)
+        XCTAssertNil(entry.text)
+        XCTAssertFalse(entry.textTruncated)
+        XCTAssertEqual(entry.state, .working)
+        XCTAssertNil(entry.repliedUnixMs)
+        XCTAssertNil(entry.reply)
+        XCTAssertFalse(entry.read)
+        XCTAssertFalse(entry.needsYou)
+    }
+
+    // MARK: - Stream event decoding
+
+    func testStreamLineDecoding() throws {
+        XCTAssertEqual(
+            try PromptLogStreamLine.decode(#"{"id":"1","result":{"type":"subscription_started"}}"#),
+            .started
+        )
+        XCTAssertEqual(
+            try PromptLogStreamLine.decode(#"{"event":"prompt_log.changed","data":{"revision":9}}"#),
+            .changed(PromptLogChanged(revision: 9))
+        )
+        XCTAssertEqual(
+            try PromptLogStreamLine.decode(#"{"event":"prompt_log_changed","data":{"revision":10}}"#),
+            .changed(PromptLogChanged(revision: 10))
+        )
+        XCTAssertEqual(
+            try PromptLogStreamLine.decode(#"{"event":"heartbeat","data":{}}"#),
+            .other
+        )
+        XCTAssertThrowsError(
+            try PromptLogStreamLine.decode(#"{"id":"1","error":{"code":"forbidden","message":"owner only"}}"#)
+        ) { error in
+            XCTAssertEqual((error as? APIError)?.code, "forbidden")
+        }
+    }
+
+    // MARK: - Client request routing
+
+    func testClientPromptLogAndMarkReadRequests() async throws {
+        let transport = RecordingTransport { method, _ in
+            switch method {
+            case "prompt_log.list":
+                return #"{"id":"x","result":{"entries":[],"open":0,"unread":0,"revision":3}}"#
+            case "prompt_log.mark_read":
+                return #"{"id":"x","result":{"marked":2,"revision":4}}"#
+            default:
+                return RecordingTransport.emptyResult
+            }
+        }
+        let client = HerdrClient(transport: transport)
+
+        let list = try await client.promptLog(machine: "hetzner-1", includeGuests: true, limit: 50, beforeID: "pl-9")
+        XCTAssertEqual(list.revision, 3)
+        let listReq = try transport.last()
+        XCTAssertEqual(listReq.method, "prompt_log.list")
+        XCTAssertEqual(listReq.params["machine"] as? String, "hetzner-1")
+        XCTAssertEqual(listReq.params["include_guests"] as? Bool, true)
+        XCTAssertEqual(listReq.params["limit"] as? Int, 50)
+        XCTAssertEqual(listReq.params["before_id"] as? String, "pl-9")
+
+        let marked = try await client.promptLogMarkRead(machine: "hetzner-1", ids: ["pl-1", "pl-2"])
+        XCTAssertEqual(marked.marked, 2)
+        XCTAssertEqual(marked.revision, 4)
+        let markReq = try transport.last()
+        XCTAssertEqual(markReq.method, "prompt_log.mark_read")
+        XCTAssertEqual(markReq.params["machine"] as? String, "hetzner-1")
+        XCTAssertEqual(markReq.params["ids"] as? [String], ["pl-1", "pl-2"])
+        XCTAssertNil(markReq.params["all"])
+
+        _ = try await client.promptLogMarkRead(all: true)
+        let allReq = try transport.last()
+        XCTAssertEqual(allReq.params["all"] as? Bool, true)
+        XCTAssertNil(allReq.params["machine"])
+        XCTAssertNil(allReq.params["ids"])
+    }
+
+    // MARK: - Merge, sort, filter, and sectioning
+
+    func testBoardMergesSortsFiltersGuestsAndSections() {
+        let localBatch = PromptLogMachineBatch(
+            machineAlias: nil,
+            machineLabel: "mac-studio",
+            entries: [
+                PromptLogEntry(id: "pl-1", createdUnixMs: 100, paneID: "w1:p1", terminalID: "t1",
+                               agentName: "atlas", state: .working, needsYou: true),
+                PromptLogEntry(id: "pl-2", createdUnixMs: 200, paneID: "w1:p2", terminalID: "t2",
+                               agentName: "nova", state: .working, needsYou: false),
+                PromptLogEntry(id: "pl-3", createdUnixMs: 300, paneID: "w1:p3", terminalID: "t3",
+                               agentName: "vega", state: .queued, needsYou: false),
+                PromptLogEntry(id: "pl-4", createdUnixMs: 150, paneID: "w1:p4", terminalID: "t4",
+                               agentName: "quill", state: .replied, reply: "Done", read: false),
+                PromptLogEntry(id: "pl-5", createdUnixMs: 50, paneID: "w1:p5", terminalID: "t5",
+                               agentName: "orion", state: .replied, reply: "Old", read: true),
+                PromptLogEntry(id: "pl-guest", createdUnixMs: 500, paneID: "w1:p2", terminalID: "t2",
+                               agentName: "nova", author: .guest, guest: PromptLogGuest(id: "g1", name: "Alex"),
+                               state: .replied, reply: "Hi Alex", read: false),
+            ]
+        )
+        let remoteBatch = PromptLogMachineBatch(
+            machineAlias: "hetzner-1",
+            machineLabel: "Hetzner",
+            entries: [
+                PromptLogEntry(id: "pl-r1", createdUnixMs: 400, paneID: "w2:p1", terminalID: "tr1",
+                               agentName: "scout", state: .working, needsYou: false),
+                PromptLogEntry(id: "pl-r2", createdUnixMs: 250, paneID: "hetzner-1/w2:p2", terminalID: "tr2",
+                               agentName: "ci", state: .stopped, read: false),
+                PromptLogEntry(id: "pl-r3", createdUnixMs: 75, paneID: "w2:p3", terminalID: "tr3",
+                               agentName: "old-ci", state: .gone, read: true),
+            ]
+        )
+
+        let ownerOnly = PromptLogBoard.build(from: [localBatch, remoteBatch], includeGuests: false)
+        XCTAssertEqual(ownerOnly.needsYou.map(\.entry.id), ["pl-1"])
+        XCTAssertEqual(ownerOnly.working.map(\.entry.id), ["pl-r1", "pl-3", "pl-2"],
+                       "working + queued merged across machines, sorted newest first")
+        XCTAssertEqual(ownerOnly.newReplies.map(\.entry.id), ["pl-r2", "pl-4"],
+                       "unread replied/stopped/gone sorted newest first; guest excluded")
+        XCTAssertEqual(ownerOnly.earlier.map(\.entry.id), ["pl-r3", "pl-5"],
+                       "read replied/stopped/gone sorted newest first")
+        XCTAssertEqual(ownerOnly.badgeCount, 6)
+        XCTAssertTrue(ownerOnly.hasUnreadReplies)
+
+        // Qualified pane IDs for federated navigation.
+        XCTAssertEqual(ownerOnly.needsYou[0].qualifiedPaneID, "w1:p1")
+        XCTAssertEqual(ownerOnly.working[0].qualifiedPaneID, "hetzner-1/w2:p1")
+        XCTAssertEqual(ownerOnly.newReplies[0].qualifiedPaneID, "hetzner-1/w2:p2",
+                       "already-prefixed pane id must not be double-prefixed")
+
+        let withGuests = PromptLogBoard.build(from: [localBatch, remoteBatch], includeGuests: true)
+        XCTAssertEqual(withGuests.newReplies.map(\.entry.id), ["pl-guest", "pl-r2", "pl-4"])
+        XCTAssertEqual(withGuests.badgeCount, 7)
+    }
+}

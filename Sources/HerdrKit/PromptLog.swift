@@ -1,0 +1,461 @@
+import Foundation
+
+// Server-side prompt log (`prompt_log.list`, `prompt_log.mark_read`, `prompt_log.changed`).
+// Pure Swift / Foundation so decoding, machine fan-out merge, sorting, and sectioning are
+// unit-tested on Linux in `Tests/HerdrKitTests/PromptLogTests.swift`.
+
+/// Who sent the prompt. Unknown future values decode as `.owner`.
+public enum PromptLogAuthor: String, Decodable, Equatable, Hashable, Sendable {
+    case owner
+    case guest
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = PromptLogAuthor(rawValue: raw) ?? .owner
+    }
+}
+
+/// How the prompt entered the pane. Unknown future values decode as `.chat`.
+public enum PromptLogVia: String, Decodable, Equatable, Hashable, Sendable {
+    case chat
+    case terminal
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = PromptLogVia(rawValue: raw) ?? .chat
+    }
+}
+
+/// Lifecycle state of a logged prompt. Unknown future values are tolerated and treated as `.gone`
+/// so a newer daemon never breaks decoding or leaves an unrecognised entry stuck in Working.
+public enum PromptLogState: String, Decodable, Equatable, Hashable, Sendable {
+    case queued
+    case working
+    case replied
+    case stopped
+    case gone
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = PromptLogState(rawValue: raw) ?? .gone
+    }
+
+    /// True while the agent has not yet finished the turn (`queued` or `working`).
+    public var isOpen: Bool {
+        self == .queued || self == .working
+    }
+
+    /// True once the prompt reached a terminal state (`replied`, `stopped`, or `gone`).
+    public var isFinished: Bool { !isOpen }
+}
+
+/// Guest metadata attached when `author == .guest`.
+public struct PromptLogGuest: Decodable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let name: String
+
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+}
+
+/// One logged prompt entry from `prompt_log.list`.
+public struct PromptLogEntry: Decodable, Equatable, Hashable, Identifiable, Sendable {
+    public let id: String
+    public let createdUnixMs: UInt64
+    public let paneID: String
+    public let terminalID: String
+    public let agent: String?
+    public let agentName: String?
+    public let author: PromptLogAuthor
+    public let guest: PromptLogGuest?
+    public let via: PromptLogVia
+    public let text: String?
+    public let textTruncated: Bool
+    public let state: PromptLogState
+    public let repliedUnixMs: UInt64?
+    public let reply: String?
+    public var read: Bool
+    /// Live, non-persisted flag computed by `prompt_log.list`: true when the pane is blocked
+    /// or waiting for input and this is the pane's oldest open entry.
+    public let needsYou: Bool
+
+    public init(
+        id: String,
+        createdUnixMs: UInt64,
+        paneID: String,
+        terminalID: String,
+        agent: String? = nil,
+        agentName: String? = nil,
+        author: PromptLogAuthor = .owner,
+        guest: PromptLogGuest? = nil,
+        via: PromptLogVia = .chat,
+        text: String? = nil,
+        textTruncated: Bool = false,
+        state: PromptLogState,
+        repliedUnixMs: UInt64? = nil,
+        reply: String? = nil,
+        read: Bool = false,
+        needsYou: Bool = false
+    ) {
+        self.id = id
+        self.createdUnixMs = createdUnixMs
+        self.paneID = paneID
+        self.terminalID = terminalID
+        self.agent = agent
+        self.agentName = agentName
+        self.author = author
+        self.guest = guest
+        self.via = via
+        self.text = text
+        self.textTruncated = textTruncated
+        self.state = state
+        self.repliedUnixMs = repliedUnixMs
+        self.reply = reply
+        self.read = read
+        self.needsYou = needsYou
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case createdUnixMs = "created_unix_ms"
+        case paneID = "pane_id"
+        case terminalID = "terminal_id"
+        case agent
+        case agentName = "agent_name"
+        case author
+        case guest
+        case via
+        case text
+        case textTruncated = "text_truncated"
+        case state
+        case repliedUnixMs = "replied_unix_ms"
+        case reply
+        case read
+        case needsYou = "needs_you"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        createdUnixMs = try c.decodeIfPresent(UInt64.self, forKey: .createdUnixMs) ?? 0
+        paneID = try c.decodeIfPresent(String.self, forKey: .paneID) ?? ""
+        terminalID = try c.decodeIfPresent(String.self, forKey: .terminalID) ?? ""
+        agent = try c.decodeIfPresent(String.self, forKey: .agent)
+        agentName = try c.decodeIfPresent(String.self, forKey: .agentName)
+        author = try c.decodeIfPresent(PromptLogAuthor.self, forKey: .author) ?? .owner
+        guest = try c.decodeIfPresent(PromptLogGuest.self, forKey: .guest)
+        via = try c.decodeIfPresent(PromptLogVia.self, forKey: .via) ?? .chat
+        text = try c.decodeIfPresent(String.self, forKey: .text)
+        textTruncated = try c.decodeIfPresent(Bool.self, forKey: .textTruncated) ?? false
+        state = try c.decodeIfPresent(PromptLogState.self, forKey: .state) ?? .gone
+        repliedUnixMs = try c.decodeIfPresent(UInt64.self, forKey: .repliedUnixMs)
+        reply = try c.decodeIfPresent(String.self, forKey: .reply)
+        read = try c.decodeIfPresent(Bool.self, forKey: .read) ?? false
+        needsYou = try c.decodeIfPresent(Bool.self, forKey: .needsYou) ?? false
+    }
+
+    /// Best human-readable name for the target agent.
+    public var displayAgentName: String {
+        if let agentName = agentName?.trimmingCharacters(in: .whitespacesAndNewlines), !agentName.isEmpty {
+            return agentName
+        }
+        if let agent = agent?.trimmingCharacters(in: .whitespacesAndNewlines), !agent.isEmpty {
+            return agent
+        }
+        return paneID
+    }
+
+    /// Single-line prompt text, falling back to "Typed in terminal" for terminal prompts without text.
+    public var displayPrompt: String {
+        if let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+            return text.replacingOccurrences(of: "\n", with: " ")
+        }
+        return via == .terminal ? "Typed in terminal" : ""
+    }
+
+    /// True when this entry has no prompt text and came from terminal keystrokes.
+    public var isUntitledTerminalPrompt: Bool {
+        via == .terminal && (text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
+
+    /// Whether this entry is an unread finished reply that can be marked read.
+    public var canMarkRead: Bool {
+        state.isFinished && !read
+    }
+}
+
+/// Response of `prompt_log.list`.
+public struct PromptLogListResult: Decodable, Equatable, Sendable {
+    public let entries: [PromptLogEntry]
+    public let open: Int
+    public let unread: Int
+    public let revision: UInt64
+
+    public init(entries: [PromptLogEntry], open: Int, unread: Int, revision: UInt64) {
+        self.entries = entries
+        self.open = open
+        self.unread = unread
+        self.revision = revision
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case entries, open, unread, revision
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        entries = try c.decodeIfPresent([PromptLogEntry].self, forKey: .entries) ?? []
+        open = try c.decodeIfPresent(Int.self, forKey: .open) ?? 0
+        unread = try c.decodeIfPresent(Int.self, forKey: .unread) ?? 0
+        revision = try c.decodeIfPresent(UInt64.self, forKey: .revision) ?? 0
+    }
+}
+
+/// Response of `prompt_log.mark_read`.
+public struct PromptLogMarkReadResult: Decodable, Equatable, Sendable {
+    public let marked: Int
+    public let revision: UInt64
+
+    public init(marked: Int, revision: UInt64) {
+        self.marked = marked
+        self.revision = revision
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case marked, revision
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        marked = try c.decodeIfPresent(Int.self, forKey: .marked) ?? 0
+        revision = try c.decodeIfPresent(UInt64.self, forKey: .revision) ?? 0
+    }
+}
+
+/// Payload of the `prompt_log.changed` subscription event.
+public struct PromptLogChanged: Decodable, Equatable, Sendable {
+    public let revision: UInt64
+
+    public init(revision: UInt64) {
+        self.revision = revision
+    }
+
+    enum CodingKeys: String, CodingKey { case revision }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        revision = try c.decodeIfPresent(UInt64.self, forKey: .revision) ?? 0
+    }
+}
+
+/// One line of `HerdrClient.subscribePromptLogChanges()`.
+public enum PromptLogStreamLine: Sendable, Equatable {
+    case started
+    case changed(PromptLogChanged)
+    case other
+
+    /// Decodes one stream line. Throws `APIError` for a server error envelope; unknown shapes
+    /// decode as `.other` so a newer server cannot break the stream.
+    public static func decode(_ line: String) throws -> PromptLogStreamLine {
+        let data = Data(line.utf8)
+        let decoder = JSONDecoder()
+        if let failure = try? decoder.decode(ErrorEnvelope.self, from: data) { throw failure.error }
+        guard let probe = try? decoder.decode(Probe.self, from: data) else { return .other }
+        if probe.result?.type == "subscription_started" { return .started }
+        guard let event = probe.event?.replacingOccurrences(of: ".", with: "_"),
+              event == "prompt_log_changed",
+              let change = try? decoder.decode(Payload.self, from: data).data
+        else { return .other }
+        return .changed(change)
+    }
+
+    private struct Probe: Decodable {
+        struct Result: Decodable { let type: String? }
+        let event: String?
+        let result: Result?
+
+        enum CodingKeys: String, CodingKey { case event, result }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            event = (try? c.decodeIfPresent(String.self, forKey: .event)) ?? nil
+            result = (try? c.decodeIfPresent(Result.self, forKey: .result)) ?? nil
+        }
+    }
+
+    private struct Payload: Decodable {
+        let data: PromptLogChanged
+    }
+}
+
+// MARK: - Request params (machine routing kept in one place)
+
+/// Wire routing key shared by `prompt_log.list` and `prompt_log.mark_read` (same `machine`
+/// field as `guest.list`).
+enum PromptLogRouting {
+    static func encodeMachine(_ machine: String?, into container: inout KeyedEncodingContainer<PromptLogListParams.CodingKeys>) throws {
+        try container.encodeIfPresent(machine, forKey: .machine)
+    }
+
+    static func encodeMachine(_ machine: String?, into container: inout KeyedEncodingContainer<PromptLogMarkReadParams.CodingKeys>) throws {
+        try container.encodeIfPresent(machine, forKey: .machine)
+    }
+}
+
+struct PromptLogListParams: Encodable {
+    let includeGuests: Bool
+    let limit: Int
+    let beforeID: String?
+    let machine: String?
+
+    enum CodingKeys: String, CodingKey {
+        case includeGuests = "include_guests"
+        case limit
+        case beforeID = "before_id"
+        case machine
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        if includeGuests { try c.encode(true, forKey: .includeGuests) }
+        try c.encode(limit, forKey: .limit)
+        try c.encodeIfPresent(beforeID, forKey: .beforeID)
+        try PromptLogRouting.encodeMachine(machine, into: &c)
+    }
+}
+
+struct PromptLogMarkReadParams: Encodable {
+    let ids: [String]?
+    let all: Bool?
+    let machine: String?
+
+    enum CodingKeys: String, CodingKey {
+        case ids, all, machine
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(ids, forKey: .ids)
+        try c.encodeIfPresent(all, forKey: .all)
+        try PromptLogRouting.encodeMachine(machine, into: &c)
+    }
+}
+
+// MARK: - Multi-machine merge, sort, and sectioning (pure, Linux-testable)
+
+/// Entries fetched from one machine (`machineAlias == nil` is the connected machine).
+public struct PromptLogMachineBatch: Equatable, Sendable {
+    public let machineAlias: String?
+    public let machineLabel: String
+    public let entries: [PromptLogEntry]
+
+    public init(machineAlias: String?, machineLabel: String, entries: [PromptLogEntry]) {
+        self.machineAlias = machineAlias
+        self.machineLabel = machineLabel
+        self.entries = entries
+    }
+}
+
+/// One prompt log entry paired with the machine it came from.
+public struct PromptLogItem: Equatable, Hashable, Identifiable, Sendable {
+    public let entry: PromptLogEntry
+    /// Nil for the connected machine; peer alias for a federated machine.
+    public let machineAlias: String?
+    public let machineLabel: String
+
+    public init(entry: PromptLogEntry, machineAlias: String?, machineLabel: String) {
+        self.entry = entry
+        self.machineAlias = machineAlias
+        self.machineLabel = machineLabel
+    }
+
+    public var id: String { "\(machineAlias ?? "")|\(entry.id)" }
+
+    /// The pane id to open in the app: alias-qualified (`<alias>/<pane_id>`) when the entry
+    /// belongs to a federated machine and is not already prefixed.
+    public var qualifiedPaneID: String {
+        guard let alias = machineAlias, !alias.isEmpty else { return entry.paneID }
+        let prefix = "\(alias)/"
+        return entry.paneID.hasPrefix(prefix) ? entry.paneID : "\(prefix)\(entry.paneID)"
+    }
+}
+
+/// Section classification matching the D3 "Sections" layout.
+public enum PromptLogSection: Equatable, Sendable {
+    case needsYou
+    case working
+    case newReplies
+    case earlier
+
+    public static func classify(_ entry: PromptLogEntry) -> PromptLogSection {
+        if entry.state.isOpen {
+            return entry.needsYou ? .needsYou : .working
+        }
+        return entry.read ? .earlier : .newReplies
+    }
+}
+
+/// Merged, sorted, and sectioned prompt log across all machines.
+public struct PromptLogBoard: Equatable, Sendable {
+    public let needsYou: [PromptLogItem]
+    public let working: [PromptLogItem]
+    public let newReplies: [PromptLogItem]
+    public let earlier: [PromptLogItem]
+
+    public static let empty = PromptLogBoard(needsYou: [], working: [], newReplies: [], earlier: [])
+
+    public init(
+        needsYou: [PromptLogItem],
+        working: [PromptLogItem],
+        newReplies: [PromptLogItem],
+        earlier: [PromptLogItem]
+    ) {
+        self.needsYou = needsYou
+        self.working = working
+        self.newReplies = newReplies
+        self.earlier = earlier
+    }
+
+    /// Open + unread count shown in the top bar clock badge.
+    public var badgeCount: Int { needsYou.count + working.count + newReplies.count }
+    public var hasUnreadReplies: Bool { !newReplies.isEmpty }
+    public var isEmpty: Bool {
+        needsYou.isEmpty && working.isEmpty && newReplies.isEmpty && earlier.isEmpty
+    }
+
+    /// Merges per-machine batches, filters guests unless `includeGuests` is true, sorts newest
+    /// first (`createdUnixMs` descending, tie-breaking by `id` descending), and partitions into
+    /// the four D3 sections.
+    public static func build(from batches: [PromptLogMachineBatch], includeGuests: Bool) -> PromptLogBoard {
+        var items: [PromptLogItem] = []
+        for batch in batches {
+            for entry in batch.entries {
+                if entry.author == .guest && !includeGuests { continue }
+                items.append(PromptLogItem(entry: entry, machineAlias: batch.machineAlias,
+                                           machineLabel: batch.machineLabel))
+            }
+        }
+        items.sort { lhs, rhs in
+            if lhs.entry.createdUnixMs != rhs.entry.createdUnixMs {
+                return lhs.entry.createdUnixMs > rhs.entry.createdUnixMs
+            }
+            return lhs.id > rhs.id
+        }
+        var needsYou: [PromptLogItem] = []
+        var working: [PromptLogItem] = []
+        var newReplies: [PromptLogItem] = []
+        var earlier: [PromptLogItem] = []
+        for item in items {
+            switch PromptLogSection.classify(item.entry) {
+            case .needsYou: needsYou.append(item)
+            case .working: working.append(item)
+            case .newReplies: newReplies.append(item)
+            case .earlier: earlier.append(item)
+            }
+        }
+        return PromptLogBoard(needsYou: needsYou, working: working,
+                              newReplies: newReplies, earlier: earlier)
+    }
+}
