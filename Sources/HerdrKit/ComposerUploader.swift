@@ -188,7 +188,9 @@ public final class ComposerUploader {
     /// copy, and discards a finished upload on the host. A file that already posted
     /// (`messageID`) has nothing staged to discard.
     public func remove(_ file: ComposerAttachment) {
-        try? FileManager.default.removeItem(at: file.staged.dir)
+        if let staged = file.staged {
+            try? FileManager.default.removeItem(at: staged.dir)
+        }
         let phase = phases[file.id]
         let discard = jobs[file.id]?.discard
         drop(file.id, discardIfItLands: file.messageID == nil)

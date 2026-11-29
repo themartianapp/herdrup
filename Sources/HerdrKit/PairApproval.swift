@@ -223,7 +223,7 @@ public actor PairApproval {
         do {
             try await paced { try await session.authorized { try await client.approvePair(id: id, seq: 1, sealed: sealed, accessToken: $0) } }
         } catch {
-            let refused = (error as? AccountError).flatMap(\.status).map { (400..<500).contains($0) && $0 != 429 } ?? false
+            let refused = BrowserApproval.definiteFinishRefusal(error)
             let earlier = unsure
             unsure = unsure || !refused
             if refused && !earlier {
@@ -315,14 +315,16 @@ public actor PairApproval {
     /// Reads the request and throws once it is over: `.cancelled` when the new device withdrew
     /// it, `.ended` when it was denied, expired or is gone. Run before adding keys and while the
     /// sheet waits on the user, so a withdrawn request adds nothing. A spent approval budget is
-    /// waited out (backing off) until the request expires; any other failed read is thrown as is.
+    /// waited out (backing off) until the request expires; if that live-check deadline is
+    /// exhausted, the approval ends (`.ended`) so callers do not proceed to add keys (#887).
+    /// Any other failed read is thrown as is.
     public func stillOpen() async throws {
         if withdrawn { throw BrowserApproval.Failure.cancelled }
         if done { throw BrowserApproval.Failure.ended }
         let status: ApprovalStatus
         do {
             status = try await state()
-        } catch let error as AccountError where BrowserApproval.gone(error) {
+        } catch let error as AccountError where BrowserApproval.gone(error) || BrowserApproval.rateLimited(error) {
             end()
             throw BrowserApproval.Failure.ended
         }

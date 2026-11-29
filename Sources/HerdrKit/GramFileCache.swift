@@ -152,8 +152,8 @@ public enum GramFileCache {
     /// back over the network.
     @discardableResult
     public static func keep(_ file: ComposerAttachment, in root: URL, maxBytes: Int = defaultMaxBytes) -> CachedGramFile? {
-        guard let id = file.messageID, !id.isEmpty else { return nil }
-        return store(movingFile: file.staged.url, id: id, name: file.name, mime: file.mime,
+        guard let id = file.messageID, !id.isEmpty, let staged = file.staged else { return nil }
+        return store(movingFile: staged.url, id: id, name: file.name, mime: file.mime,
                      in: root, maxBytes: maxBytes)
     }
 

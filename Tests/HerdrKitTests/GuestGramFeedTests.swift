@@ -211,6 +211,45 @@ final class GuestGramFeedTests: XCTestCase {
         XCTAssertNil(feed.pageError, "a refresh that replaced the end clears the moot failure")
     }
 
+    /// #340: a head refresh that overlaps already-loaded tail rows merges by boundary cursor
+    /// rather than strict `< oldestTimestamp`, so a tail message sharing the boundary
+    /// millisecond is preserved instead of silently dropped.
+    func testARefreshKeepsTailMessagesSharingTheBoundaryTimestamp() async throws {
+        let initial = #"{"id":"$ID","result":{"type":"guest_gram_list","has_more":true,"messages":[{"id":"m4","direction":"agent_to_owner","from":"a","text":"m4","created_unix_ms":1000,"read":false},{"id":"m3","direction":"agent_to_owner","from":"a","text":"m3","created_unix_ms":1000,"read":false}]}}"#
+        let older = #"{"id":"$ID","result":{"type":"guest_gram_list","has_more":false,"messages":[{"id":"m2","direction":"agent_to_owner","from":"a","text":"m2","created_unix_ms":1000,"read":true},{"id":"m1","direction":"agent_to_owner","from":"a","text":"m1","created_unix_ms":900,"read":true}]}}"#
+        let refreshed = #"{"id":"$ID","result":{"type":"guest_gram_list","has_more":true,"messages":[{"id":"m5","direction":"agent_to_owner","from":"a","text":"m5","created_unix_ms":1100,"read":false},{"id":"m4","direction":"agent_to_owner","from":"a","text":"m4","created_unix_ms":1000,"read":false},{"id":"m3","direction":"agent_to_owner","from":"a","text":"m3","created_unix_ms":1000,"read":false}]}}"#
+        let client = HerdrClient(transport: ScriptedHost([initial, older, refreshed]))
+        let feed = GuestGramFeed()
+        await feed.refresh(client: client)
+        try await feed.loadMore(client: client)
+        XCTAssertEqual(feed.messages.map(\.id), ["m4", "m3", "m2", "m1"])
+        XCTAssertFalse(feed.hasMore)
+
+        await feed.refresh(client: client)
+        XCTAssertEqual(feed.messages.map(\.id), ["m5", "m4", "m3", "m2", "m1"],
+                       "tail message m2 shares createdUnixMs=1000 with boundary m3 and must not be dropped")
+        XCTAssertFalse(feed.hasMore, "kept tail preserves exhausted hasMore=false")
+    }
+
+    /// #340: when a head refresh has no overlap with the loaded list (e.g. a full page of new
+    /// messages arrived), disjoint tail rows are dropped and `hasMore` resets to the refreshed
+    /// page's value so nothing is skipped across a silent gap.
+    func testARefreshWithoutCursorOverlapDropsDisjointTailAndResetsHasMore() async throws {
+        let initial = #"{"id":"$ID","result":{"type":"guest_gram_list","has_more":true,"messages":[{"id":"m3","direction":"agent_to_owner","from":"a","text":"m3","created_unix_ms":1000,"read":false}]}}"#
+        let older = #"{"id":"$ID","result":{"type":"guest_gram_list","has_more":false,"messages":[{"id":"m2","direction":"agent_to_owner","from":"a","text":"m2","created_unix_ms":900,"read":true}]}}"#
+        let disjoint = #"{"id":"$ID","result":{"type":"guest_gram_list","has_more":true,"messages":[{"id":"m9","direction":"agent_to_owner","from":"a","text":"m9","created_unix_ms":2000,"read":false},{"id":"m8","direction":"agent_to_owner","from":"a","text":"m8","created_unix_ms":1900,"read":false}]}}"#
+        let client = HerdrClient(transport: ScriptedHost([initial, older, disjoint]))
+        let feed = GuestGramFeed()
+        await feed.refresh(client: client)
+        try await feed.loadMore(client: client)
+        XCTAssertEqual(feed.messages.map(\.id), ["m3", "m2"])
+        XCTAssertFalse(feed.hasMore)
+
+        await feed.refresh(client: client)
+        XCTAssertEqual(feed.messages.map(\.id), ["m9", "m8"])
+        XCTAssertTrue(feed.hasMore)
+    }
+
     /// Answers each call with the next scripted line.
     private final class ScriptedHost: HerdrTransport, @unchecked Sendable {
         private var lines: [String]

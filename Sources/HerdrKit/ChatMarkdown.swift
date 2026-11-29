@@ -158,12 +158,12 @@ public enum ChatMarkdown {
                     let next = lines[i]
                     if next.trimmingCharacters(in: .whitespaces).isEmpty {
                         // A blank line inside a list continues it when another top-level item of
-                        // the same kind follows, or a child item indented to the active parent's
-                        // content column follows (#916, #924).
+                        // the same kind follows, or a child item indented to any enclosing parent's
+                        // content column follows (unwinding narrower/deeper inner items, #916/#924/#934).
                         if i + 1 < lines.count, let after = listItem(lines[i + 1]) {
+                            let afterLeading = leadingWidth(lines[i + 1])
                             let sameTopLevel = after.ordered == first.ordered && after.item.depth == first.item.depth
-                            let parentCol = parentColumns.last(where: { $0.depth < after.item.depth })?.contentColumn
-                            let nestedChild = parentCol.map { leadingWidth(lines[i + 1]) >= $0 } ?? false
+                            let nestedChild = parentColumns.contains { afterLeading >= $0.contentColumn }
                             if sameTopLevel || nestedChild {
                                 i += 1
                                 continue
@@ -172,7 +172,15 @@ public enum ChatMarkdown {
                         break
                     }
                     if let item = listItem(next) {
+                        let itemLeading = leadingWidth(next)
                         guard item.ordered == first.ordered || item.item.depth > 0 else { break }
+                        while let lastParent = parentColumns.last,
+                              lastParent.depth > first.item.depth,
+                              lastParent.depth != item.item.depth,
+                              itemLeading < lastParent.contentColumn {
+                            let popped = parentColumns.removeLast()
+                            nextByDepth.removeValue(forKey: popped.depth)
+                        }
                         let marker = resolveMarker(ordered: item.ordered, depth: item.item.depth, number: item.number)
                         items.append(ChatMarkdownListItem(
                             text: item.item.text, depth: item.item.depth, checked: item.item.checked, marker: marker
@@ -185,11 +193,20 @@ public enum ChatMarkdown {
                         continue
                     }
                     let nextTrimmed = next.trimmingCharacters(in: .whitespaces)
-                    let activeContentColumn = parentColumns.last?.contentColumn ?? first.contentColumn
-                    // A thematic break dedented before the active item's content column ends the
-                    // list instead of becoming lazy continuation text (#925).
-                    if isRule(nextTrimmed), leadingWidth(next) < activeContentColumn {
-                        break
+                    let nextLeading = leadingWidth(next)
+                    // A thematic break dedented out of every active list item ends the list instead
+                    // of becoming lazy continuation text (#925, #934); unwinding inner items by
+                    // content column preserves an outer list when an ancestor still contains it.
+                    if isRule(nextTrimmed) {
+                        while let lastParent = parentColumns.last, nextLeading < lastParent.contentColumn {
+                            let popped = parentColumns.removeLast()
+                            if popped.depth > first.item.depth {
+                                nextByDepth.removeValue(forKey: popped.depth)
+                            }
+                        }
+                        if parentColumns.isEmpty {
+                            break
+                        }
                     }
                     // A lazy continuation line belongs to the previous item.
                     if leadingWidth(next) > 0 || !startsBlock(nextTrimmed, parseFences: parseFences) {
@@ -339,9 +356,12 @@ public enum ChatMarkdown {
             rest = after.dropFirst(2)
         }
         let extraPadding = rest.prefix { $0 == " " || $0 == "\t" }
-        let extraWidth = rest.dropFirst(extraPadding.count).isEmpty
+        let rawExtraWidth = rest.dropFirst(extraPadding.count).isEmpty
             ? 0
             : extraPadding.reduce(0) { $0 + ($1 == "\t" ? 2 : 1) }
+        // CommonMark §5.2: 5+ spaces after the marker start an indented code block inside
+        // the item, so only 1 space counts as marker padding (#933).
+        let extraWidth = (1 + rawExtraWidth) > 4 ? 0 : rawExtraWidth
         let contentColumn = leading + markerLen + 1 + extraWidth
         rest = rest.dropFirst(extraPadding.count)
         // `[ ]` / `[x]` followed by a space or nothing: an empty task item is still one.

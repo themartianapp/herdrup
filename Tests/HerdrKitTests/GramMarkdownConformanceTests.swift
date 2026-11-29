@@ -201,6 +201,12 @@ final class GramMarkdownConformanceTests: XCTestCase {
         "Plain text **bold** *italic* `code`",
         "- bullet item",
         "  - nested bullet",
+        "    - literal bullet",
+        "-     literal",
+        "   100. Inner",
+        "    - Sibling",
+        "   - - -",
+        "  ~~~~sh",
         "- [x] done",
         "- [ ] todo",
         "1. first\n2. second",
@@ -258,5 +264,13 @@ final class GramMarkdownConformanceTests: XCTestCase {
             XCTAssertFalse(parsed.tags.isEmpty)
             XCTAssertLessThan(elapsed, 2.0, "GramText production pipeline took \(elapsed)s on \(repeats * 3)-line adversarial input")
         }
+
+        // #931: alternating 4-tilde / 3-tilde nested unclosed openers ending in `  ~~~` (800 reps).
+        let alternating = "- Outer\n" + String(repeating: "  ~~~~sh\n  - Inner\n    ~~~sh\n", count: 800) + "  ~~~"
+        let altStart = Date()
+        let altParsed = parseGramProduction(alternating)
+        let altElapsed = Date().timeIntervalSince(altStart)
+        XCTAssertFalse(altParsed.hasCode)
+        XCTAssertLessThan(altElapsed, 1.0, "GramText took \(altElapsed)s on 800-rep alternating nested tilde input (#931)")
     }
 }

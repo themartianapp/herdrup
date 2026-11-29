@@ -181,11 +181,22 @@ final class ChatModel: ObservableObject {
         refreshReceipt = failure.map { "Refresh failed: \($0)" } ?? "Up to date"
     }
 
+    /// Snapshot of visible row IDs captured synchronously right before `store.loadOlder` merges
+    /// its fetched page, so scroll-anchor restoration reflects only the visible change caused by
+    /// applying that page rather than updates that arrived across the network wait (#897).
+    private var rowIDsBeforeOlderMerge: [String]?
+
     @discardableResult
     func loadOlder(client: HerdrClient) async -> Bool {
         olderFailed = false
+        rowIDsBeforeOlderMerge = nil
+        defer { rowIDsBeforeOlderMerge = nil }
         do {
-            return try await store.loadOlder(client: client)
+            let stored = try await store.loadOlder(client: client) { [weak self] in
+                self?.rowIDsBeforeOlderMerge = self?.rows.map(\.id)
+            }
+            guard stored, let before = rowIDsBeforeOlderMerge else { return false }
+            return rows.map(\.id) != before
         } catch {
             olderFailed = true
             return false
@@ -1841,9 +1852,9 @@ struct ChatView: View {
                 if added { revealStrandedOlder(proxy) }
                 return
             }
-            // Only claim a scroll-anchor restore when this request actually merged new older
-            // entries, not when it failed or returned an empty/duplicate-only page while another
-            // update shifted row indices during the wait.
+            // Only claim a scroll-anchor restore when applying this page actually changed the
+            // visible rows (measured at the merge, not across the network wait), not when it
+            // failed, returned duplicates, or merged only non-rendering entries (#897).
             guard added, let anchor, let index = model.rowIndex[anchor] else { return }
             restoreOlderWindow(proxy, to: anchor, targetStart: index - Self.renderWindow,
                                navigation: navigation, initialFollowUp: .none)

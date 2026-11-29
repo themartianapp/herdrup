@@ -408,4 +408,154 @@ final class BrowserApprovalTests: XCTestCase {
             XCTAssertEqual(error as? BrowserApproval.Failure, .ended)
         }
     }
+
+    private final class MutableClock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var current: Date
+        init(_ initial: Date) { self.current = initial }
+        var now: Date { lock.withLock { current } }
+        func advance(by seconds: TimeInterval) {
+            lock.withLock { current = current.addingTimeInterval(seconds) }
+        }
+    }
+
+    /// #884: `live(min:)` timestamps the attempt that returns the successful state response
+    /// rather than the first read before rate-limit backoff, preserving the 1-second rounding
+    /// allowance.
+    func testLiveTimestampsTheWinningReadAttemptAfterRateLimitBackoff() async throws {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let clock = MutableClock(t0)
+        service.expiresIn = 120
+        let pending = try await BrowserApproval.pending(session: session)
+        let request = try XCTUnwrap(pending.first)
+        let approval = try await BrowserApproval.start(
+            session: session, identity: identity, request: request,
+            now: { clock.now }, poll: { _ in 0.001 }
+        )
+        try await approval.awaitReveal()
+        _ = try await approval.checkCode(service.code(approverPub: identity.publicKey))
+
+        service.stateReplies = [.error(429, "rate_limited")]
+        service.expiresIn = 60
+        let baseHandler = try XCTUnwrap(AccountServiceStub.handler)
+        AccountServiceStub.handler = { req in
+            let reply = baseHandler(req)
+            if req.method == "GET", req.path == "/v1/approvals/\(FakeApprovalService.requestID)", reply.status == 429 {
+                clock.advance(by: 35)
+            }
+            return reply
+        }
+
+        let deadline = try await approval.live(min: 55)
+        XCTAssertEqual(deadline.timeIntervalSince1970, t0.addingTimeInterval(35 + 59).timeIntervalSince1970, accuracy: 0.001)
+    }
+
+    /// #885: `429 rate_limited` on finish rejects before the finish handler can write anything,
+    /// so an exhausted finish retry throws `NotRecorded` unless an earlier finish had a genuine
+    /// unknown outcome.
+    func testExhaustedRateLimitedFinishIsNotRecordedUnlessEarlierFinishWasUnknown() async throws {
+        // Fresh approval: every finish gets 429 rate_limited until deadline is exhausted -> NotRecorded.
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let clock = MutableClock(t0)
+        service.expiresIn = 10
+        let pending1 = try await BrowserApproval.pending(session: session)
+        let req1 = try XCTUnwrap(pending1.first)
+        let approval1 = try await BrowserApproval.start(
+            session: session, identity: identity, request: req1,
+            now: { clock.now }, poll: fastPoll
+        )
+        try await approval1.awaitReveal()
+        _ = try await approval1.checkCode(service.code(approverPub: identity.publicKey))
+        clock.advance(by: 20)
+        service.finishReplies = [.error(429, "rate_limited")]
+        service.stateReplies = [.error(429, "rate_limited")]
+        do {
+            try await approval1.approve(scope: "chat", expiresMs: 1, seq: 1, envelope: Data("{}".utf8))
+            XCTFail("expected NotRecorded")
+        } catch {
+            XCTAssertTrue(error is BrowserApproval.NotRecorded, "expected NotRecorded, got \(error)")
+        }
+
+        // Earlier 500 left outcome unknown: a subsequent exhausted 429 rate_limited retains OutcomeUnknown.
+        service = FakeApprovalService()
+        service.install()
+        session = makeStubSession()
+        let clock2 = MutableClock(t0)
+        service.expiresIn = 10
+        let pending2 = try await BrowserApproval.pending(session: session)
+        let req2 = try XCTUnwrap(pending2.first)
+        let approval2 = try await BrowserApproval.start(
+            session: session, identity: identity, request: req2,
+            now: { clock2.now }, poll: fastPoll
+        )
+        try await approval2.awaitReveal()
+        _ = try await approval2.checkCode(service.code(approverPub: identity.publicKey))
+        service.finishReplies = [.error(500, "internal")]
+        do {
+            try await approval2.approve(scope: "chat", expiresMs: 1, seq: 1, envelope: Data("{}".utf8))
+            XCTFail("expected OutcomeUnknown")
+        } catch {
+            XCTAssertTrue(error is BrowserApproval.OutcomeUnknown, "expected OutcomeUnknown, got \(error)")
+        }
+        clock2.advance(by: 20)
+        service.finishReplies = [.error(429, "rate_limited")]
+        service.stateReplies = [.error(429, "rate_limited")]
+        do {
+            try await approval2.approve(scope: "chat", expiresMs: 1, seq: 1, envelope: Data("{}".utf8))
+            XCTFail("expected OutcomeUnknown")
+        } catch {
+            XCTAssertTrue(error is BrowserApproval.OutcomeUnknown, "expected OutcomeUnknown after earlier 500, got \(error)")
+        }
+    }
+
+    /// #886: `retryingRateLimit` never truncates sleep below `Retry-After` or issues another
+    /// write after `deadline` has passed.
+    func testRetryingRateLimitRefusesToSendPastDeadlineOrBeforeRetryAfter() async throws {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
+        // Case 1: Retry-After (1 s) cannot fit before deadline (0.5 s) -> return refusal immediately, 1 call only.
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func inc() -> Int { lock.withLock { value += 1; return value } }
+            var count: Int { lock.withLock { value } }
+        }
+        let calls1 = Counter()
+        do {
+            let _: Int = try await BrowserApproval.retryingRateLimit(
+                until: t0.addingTimeInterval(0.5),
+                now: { t0 },
+                poll: fastPoll
+            ) {
+                _ = calls1.inc()
+                throw AccountError.refused(status: 429, code: "rate_limited", retryAfter: 1)
+            }
+            XCTFail("expected rate_limited")
+        } catch {
+            XCTAssertEqual(error as? AccountError, .refused(status: 429, code: "rate_limited", retryAfter: 1))
+        }
+        XCTAssertEqual(calls1.count, 1, "must not truncate Retry-After sleep or issue a second call")
+
+        // Case 2: required delay fits before sleeping, but deadline passes while asleep -> recheck before sending.
+        let calls2 = Counter()
+        let nowCalls = Counter()
+        do {
+            let _: Int = try await BrowserApproval.retryingRateLimit(
+                until: t0.addingTimeInterval(1.0),
+                now: {
+                    let n = nowCalls.inc()
+                    // Call 1 = start, Call 2 = before sleep (0.02 < 1.0), Call 3 = after waking (past deadline).
+                    return n <= 2 ? t0 : t0.addingTimeInterval(2.0)
+                },
+                poll: { _ in 0.01 }
+            ) {
+                _ = calls2.inc()
+                throw AccountError.refused(status: 429, code: "rate_limited")
+            }
+            XCTFail("expected rate_limited")
+        } catch {
+            XCTAssertEqual(error as? AccountError, .refused(status: 429, code: "rate_limited"))
+        }
+        XCTAssertEqual(calls2.count, 1, "must recheck deadline after waking before sending another attempt")
+    }
 }

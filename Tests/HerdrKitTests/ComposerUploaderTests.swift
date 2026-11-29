@@ -134,8 +134,10 @@ final class ComposerUploaderTests: XCTestCase {
         uploader.remove(c)
         uploader.remove(a)
         await until("removing the running file cancels its upload") { cancelled == ["a.txt"] }
-        XCTAssertFalse(FileManager.default.fileExists(atPath: a.staged.dir.path), "its local copy goes")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: c.staged.dir.path))
+        let aDir = try XCTUnwrap(a.staged?.dir)
+        let cDir = try XCTUnwrap(c.staged?.dir)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: aDir.path), "its local copy goes")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cDir.path))
         XCTAssertNil(uploader.phase(of: a.id))
         XCTAssertNil(uploader.phase(of: c.id))
 

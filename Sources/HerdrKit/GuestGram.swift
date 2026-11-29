@@ -330,9 +330,13 @@ public final class GuestGramFeed {
                 return message
             }
             let headIDs = Set(head.map(\.id))
-            let oldest = head.last?.createdUnixMs ?? .max
-            let older = page.hasMore
-                ? messages.filter { !headIDs.contains($0.id) && $0.createdUnixMs < oldest } : []
+            let older: [GuestGramMessage]
+            if page.hasMore, let cursor = head.last?.id,
+               let overlap = messages.firstIndex(where: { $0.id == cursor }) {
+                older = messages[(overlap + 1)...].filter { !headIDs.contains($0.id) }
+            } else {
+                older = []
+            }
             let end = messages.last?.id
             messages = head + older
             if older.isEmpty { hasMore = page.hasMore }

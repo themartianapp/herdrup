@@ -806,6 +806,46 @@ final class TranscriptStoreTests: XCTestCase {
         XCTAssertEqual(store.entries.map(\.id), ["u1", "u2", "r2"])
     }
 
+    /// #897: `loadOlder` keeps its `Bool` as a storage result while `beforeMerge` lets callers
+    /// measure the visible change caused by applying the page right at the merge (rather than
+    /// across the network wait), so non-rendering entries (`turn_end` with no open work, unknown
+    /// kinds) do not look like visible row insertions.
+    func testLoadOlderBeforeMergeMeasuresVisibleChangeAtMerge() async throws {
+        let (client, _) = scripted { params in
+            switch params["before"] as? String {
+            case nil:
+                return Self.page([Self.entry("u2", "user", extra: #""text":"b""#), Self.entry("r2")], before: "c2")
+            case "c2":
+                // Non-rendering entries: stored in `entries` (returns true), zero visible turn change.
+                return Self.page([
+                    Self.entry("e0", "turn_end", extra: #""status":"done""#),
+                    Self.entry("x0", "hologram", extra: #""text":"future""#),
+                ], before: "c1")
+            default:
+                return Self.page([Self.entry("u1", "user", extra: #""text":"a""#)], before: nil)
+            }
+        }
+        let store = TranscriptStore(target: "w1:p1")
+        await store.refresh(client: client)
+
+        @MainActor final class Snapshot { var turns: [TranscriptTurn]? }
+
+        let beforeNonVisible = Snapshot()
+        let storedNonVisible = try await store.loadOlder(client: client) {
+            beforeNonVisible.turns = store.turns
+        }
+        XCTAssertTrue(storedNonVisible, "storage Bool remains true when non-rendering entries were stored")
+        XCTAssertEqual(beforeNonVisible.turns, store.turns, "applying turn_end(done)+unknown produces zero visible change")
+
+        let beforeVisible = Snapshot()
+        let storedVisible = try await store.loadOlder(client: client) {
+            beforeVisible.turns = store.turns
+        }
+        XCTAssertTrue(storedVisible)
+        XCTAssertNotEqual(beforeVisible.turns, store.turns, "applying a real older turn changes visible turns at the merge")
+        XCTAssertEqual(store.turns.map(\.id), ["u1", "u2"])
+    }
+
     func testNewestPageAsksForFiveTurnsAndOlderPagesForTwenty() async throws {
         let (client, transport) = scripted { params in
             params["before"] == nil
