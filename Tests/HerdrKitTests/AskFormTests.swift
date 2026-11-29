@@ -411,6 +411,109 @@ final class AskFormSelectionsTests: XCTestCase {
         XCTAssertEqual(line("notes", "Other: keep the existing deployment"), "Other: keep the existing deployment")
         XCTAssertEqual(line("gone", "Other: x"), "Other: x", "a field the form does not have")
     }
+
+    func testAnsweredSummarySingleQuestionWithAndWithoutIntro() {
+        let field = AskFormField(name: "where", kind: .choice, title: "Where to build",
+                                 options: [AskFormOption(value: "preview", label: "preview.lenscale.ai")])
+        let answer = AskFormAnswer(name: "where", question: "Where to build", answer: "preview.lenscale.ai")
+
+        let withoutIntro = AskForm(intro: nil, fields: [field]).answeredSummary(answers: [answer])
+        XCTAssertEqual(withoutIntro.heading, "Where to build")
+        XCTAssertEqual(withoutIntro.rows, [
+            AskFormSummary.Row(number: 1, question: nil, answer: "preview.lenscale.ai"),
+        ], "single-question form without intro keeps the question as the card heading without repeating it")
+
+        let withIntro = AskForm(intro: "Before starting the build.", fields: [field]).answeredSummary(answers: [answer])
+        XCTAssertEqual(withIntro.heading, "Before starting the build.")
+        XCTAssertEqual(withIntro.rows, [
+            AskFormSummary.Row(number: 1, question: "Where to build", answer: "preview.lenscale.ai"),
+        ], "when intro is the heading, row 1 still carries the question title")
+
+        let whitespaceIntro = AskForm(intro: "   \n ", fields: [field]).answeredSummary(answers: [
+            AskFormAnswer(name: "where", question: "   ", answer: "preview.lenscale.ai"),
+        ])
+        XCTAssertEqual(whitespaceIntro.heading, "Where to build")
+        XCTAssertEqual(whitespaceIntro.rows, [
+            AskFormSummary.Row(number: 1, question: nil, answer: "preview.lenscale.ai"),
+        ])
+    }
+
+    func testAnsweredSummaryMultiQuestionWithAndWithoutIntro() {
+        let fields = [
+            AskFormField(name: "where", kind: .choice, title: "Where to build",
+                         options: [AskFormOption(value: "preview", label: "preview.lenscale.ai")]),
+            AskFormField(name: "form", kind: .choice, title: "Where 'Book a demo' requests go", other: true,
+                         options: [AskFormOption(value: "dashboard", label: "Team dashboard")]),
+            AskFormField(name: "notes", kind: .text, title: "Anything else?"),
+        ]
+        let answers = [
+            AskFormAnswer(name: "where", question: "Where to build",
+                          answer: "preview.lenscale.ai: already hidden, no Cloudflare change"),
+            AskFormAnswer(name: "form", question: "   ", answer: "Team dashboard"),
+            AskFormAnswer(name: "notes", question: "Anything else for this release?",
+                          answer: "Keep the 1 Nov palette.\nNo stock photos."),
+        ]
+
+        let withoutIntro = AskForm(intro: nil, fields: fields).answeredSummary(answers: answers)
+        XCTAssertNil(withoutIntro.heading, "multi-question form without intro omits a card-level heading")
+        XCTAssertEqual(withoutIntro.rows, [
+            AskFormSummary.Row(number: 1, question: "Where to build",
+                               answer: "preview.lenscale.ai: already hidden, no Cloudflare change"),
+            AskFormSummary.Row(number: 2, question: "Where 'Book a demo' requests go",
+                               answer: "Team dashboard"),
+            AskFormSummary.Row(number: 3, question: "Anything else for this release?",
+                               answer: "Keep the 1 Nov palette.\nNo stock photos."),
+        ])
+
+        let withIntro = AskForm(intro: "Three choices before build.", fields: fields).answeredSummary(answers: answers)
+        XCTAssertEqual(withIntro.heading, "Three choices before build.")
+        XCTAssertEqual(withIntro.rows, withoutIntro.rows)
+    }
+
+    func testAnsweredSummaryStripsOtherPrefixAndFiltersEmptyAnswers() {
+        let fields = [
+            AskFormField(name: "where", kind: .choice, title: "Where to build", other: true,
+                         options: [AskFormOption(value: "preview", label: "preview.lenscale.ai")]),
+            AskFormField(name: "tone", kind: .choice, title: "Tone", other: true,
+                         options: [AskFormOption(value: "calm", label: "Calm")]),
+            AskFormField(name: "notes", kind: .text, title: "Notes"),
+        ]
+        let form = AskForm(intro: nil, fields: fields)
+
+        let summary = form.answeredSummary(answers: [
+            AskFormAnswer(name: "where", question: "Where to build", answer: "Other: staging.lenscale.ai"),
+            AskFormAnswer(name: "tone", question: "Tone", answer: "Other:   "),
+            AskFormAnswer(name: "notes", question: "Notes", answer: "Other: keep existing copy"),
+        ])
+        XCTAssertNil(summary.heading)
+        XCTAssertEqual(summary.rows, [
+            AskFormSummary.Row(number: 1, question: "Where to build", answer: "staging.lenscale.ai"),
+            AskFormSummary.Row(number: 2, question: "Notes", answer: "Other: keep existing copy"),
+        ], "choice Other strips prefix, blank Other is filtered out, text field keeps Other: prefix")
+
+        // When only a later field is answered on a multi-field form without intro,
+        // the unanswered first field's title is not promoted as the heading.
+        let secondOnly = form.answeredSummary(answers: [
+            AskFormAnswer(name: "where", question: "Where to build", answer: ""),
+            AskFormAnswer(name: "notes", question: "Notes", answer: "Ship on Monday"),
+        ])
+        XCTAssertNil(secondOnly.heading)
+        XCTAssertEqual(secondOnly.rows, [
+            AskFormSummary.Row(number: 1, question: "Notes", answer: "Ship on Monday"),
+        ])
+
+        // Fallback lines (older transcripts without form_answer) also drop empty lines.
+        let fallback = form.answeredSummary(answers: nil, fallbackLines: [
+            "Where to build: preview.lenscale.ai",
+            "   ",
+            "Notes: Ship on Monday",
+        ])
+        XCTAssertNil(fallback.heading)
+        XCTAssertEqual(fallback.rows, [
+            AskFormSummary.Row(number: 1, question: nil, answer: "Where to build: preview.lenscale.ai"),
+            AskFormSummary.Row(number: 2, question: nil, answer: "Notes: Ship on Monday"),
+        ])
+    }
 }
 
 @MainActor
