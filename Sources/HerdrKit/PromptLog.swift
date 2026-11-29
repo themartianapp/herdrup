@@ -189,19 +189,26 @@ public struct PromptLogEntry: Decodable, Equatable, Hashable, Identifiable, Send
 /// Response of `prompt_log.list`.
 public struct PromptLogListResult: Decodable, Equatable, Sendable {
     public let entries: [PromptLogEntry]
+    /// herdr's count of the whole log's open prompts and unread replies (for the
+    /// `include_guests` asked), entries on older pages included.
     public let open: Int
     public let unread: Int
     public let revision: UInt64
+    /// Cursor for the next older page (`before_id`); nil when the entries reach the oldest.
+    public let nextBeforeID: String?
 
-    public init(entries: [PromptLogEntry], open: Int, unread: Int, revision: UInt64) {
+    public init(entries: [PromptLogEntry], open: Int, unread: Int, revision: UInt64,
+                nextBeforeID: String? = nil) {
         self.entries = entries
         self.open = open
         self.unread = unread
         self.revision = revision
+        self.nextBeforeID = nextBeforeID
     }
 
     enum CodingKeys: String, CodingKey {
         case entries, open, unread, revision
+        case nextBeforeID = "next_before_id"
     }
 
     public init(from decoder: Decoder) throws {
@@ -210,6 +217,43 @@ public struct PromptLogListResult: Decodable, Equatable, Sendable {
         open = try c.decodeIfPresent(Int.self, forKey: .open) ?? 0
         unread = try c.decodeIfPresent(Int.self, forKey: .unread) ?? 0
         revision = try c.decodeIfPresent(UInt64.self, forKey: .revision) ?? 0
+        let next = try c.decodeIfPresent(String.self, forKey: .nextBeforeID)
+        nextBeforeID = (next?.isEmpty ?? true) ? nil : next
+    }
+
+    /// How many pages `paged` follows on its own: herdr keeps 500 prompts, a page holds up to 200.
+    public static let autoPages = 5
+
+    /// One machine's log read from the newest page, following `before_id` (up to `autoPages`)
+    /// while the entries hold fewer open prompts or unread replies than herdr counts. An older
+    /// page that fails ends the read with the pages before it. Entries are de-duplicated by id:
+    /// a prompt added between two pages moves the older ones down.
+    public static func paged(
+        _ fetch: @Sendable (_ beforeID: String?) async throws -> PromptLogListResult
+    ) async throws -> PromptLogListResult {
+        var page = try await fetch(nil)
+        var entries = page.entries
+        var seen = Set(entries.map(\.id))
+        var pages = 1
+        while let before = page.nextBeforeID, pages < autoPages, !holdsCounted(entries, page) {
+            guard let next = try? await fetch(before) else { break }
+            for entry in next.entries where seen.insert(entry.id).inserted {
+                entries.append(entry)
+            }
+            page = next
+            pages += 1
+        }
+        return PromptLogListResult(entries: entries, open: page.open, unread: page.unread,
+                                   revision: page.revision, nextBeforeID: page.nextBeforeID)
+    }
+
+    static func holdsCounted(_ entries: [PromptLogEntry], _ counts: PromptLogListResult) -> Bool {
+        var open = 0
+        var unread = 0
+        for entry in entries {
+            if entry.state.isOpen { open += 1 } else if !entry.read { unread += 1 }
+        }
+        return open >= counts.open && unread >= counts.unread
     }
 }
 
@@ -350,11 +394,90 @@ public struct PromptLogMachineBatch: Equatable, Sendable {
     public let machineAlias: String?
     public let machineLabel: String
     public let entries: [PromptLogEntry]
+    /// herdr's open/unread totals for the whole log (nil when not read from herdr).
+    public let open: Int?
+    public let unread: Int?
+    /// The `include_guests` the totals were read with.
+    public let countedGuests: Bool
 
-    public init(machineAlias: String?, machineLabel: String, entries: [PromptLogEntry]) {
+    public init(machineAlias: String?, machineLabel: String, entries: [PromptLogEntry],
+                open: Int? = nil, unread: Int? = nil, countedGuests: Bool = false) {
         self.machineAlias = machineAlias
         self.machineLabel = machineLabel
         self.entries = entries
+        self.open = open
+        self.unread = unread
+        self.countedGuests = countedGuests
+    }
+
+    /// This machine's open prompts and unread replies: herdr's totals when they were read with
+    /// the guest filter shown, else (until the read the filter's change asks for) those among
+    /// the entries.
+    public func badgeCount(includeGuests: Bool) -> Int {
+        if let open, let unread, countedGuests == includeGuests { return open + unread }
+        return entries.filter {
+            (includeGuests || $0.author != .guest) && ($0.state.isOpen || !$0.read)
+        }.count
+    }
+
+    /// The batch with `ids` (every unread finished entry when nil) read, herdr's unread total
+    /// lowered to match.
+    public func markingRead(_ ids: [String]?) -> PromptLogMachineBatch {
+        let wanted = ids.map(Set.init)
+        var marked = 0
+        var updated = entries
+        for index in updated.indices where updated[index].canMarkRead {
+            if let wanted, !wanted.contains(updated[index].id) { continue }
+            updated[index].read = true
+            marked += 1
+        }
+        let lowered = unread.map { ids == nil ? 0 : max(0, $0 - marked) }
+        return PromptLogMachineBatch(machineAlias: machineAlias, machineLabel: machineLabel,
+                                     entries: updated, open: open, unread: lowered,
+                                     countedGuests: countedGuests)
+    }
+}
+
+/// One `prompt_log.mark_read` sent to a machine: `ids`, or `all: true` when nil.
+public struct PromptLogMark: Equatable, Sendable {
+    public let machineAlias: String?
+    public let ids: [String]?
+
+    public init(machineAlias: String?, ids: [String]?) {
+        self.machineAlias = machineAlias
+        self.ids = ids
+    }
+
+    /// Batches keyed by `machineAlias ?? ""` with `marks` applied: the last reads with the marks
+    /// still in flight over them (what is shown), or with the marks herdr took (what is kept: a
+    /// refused one leaves its replies unread).
+    public static func apply(
+        _ marks: [PromptLogMark],
+        to batches: [String: PromptLogMachineBatch]
+    ) -> [String: PromptLogMachineBatch] {
+        var out = batches
+        for mark in marks {
+            let key = mark.machineAlias ?? ""
+            if let batch = out[key] { out[key] = batch.markingRead(mark.ids) }
+        }
+        return out
+    }
+
+    /// What "Mark all read" sends to each machine with an unread reply shown: `all: true` when
+    /// guests' prompts are included, else the ids of the shown unread replies, as `all` would
+    /// also mark the hidden guests' ones read.
+    public static func markAll(
+        _ batches: [PromptLogMachineBatch],
+        includeGuests: Bool
+    ) -> [PromptLogMark] {
+        batches.compactMap { batch -> PromptLogMark? in
+            let ids = batch.entries
+                .filter { $0.canMarkRead && (includeGuests || $0.author != .guest) }
+                .map(\.id)
+            guard !ids.isEmpty else { return nil }
+            return PromptLogMark(machineAlias: batch.machineAlias, ids: includeGuests ? nil : ids)
+        }
+        .sorted { ($0.machineAlias ?? "") < ($1.machineAlias ?? "") }
     }
 }
 
@@ -379,6 +502,20 @@ public struct PromptLogItem: Equatable, Hashable, Identifiable, Sendable {
         guard let alias = machineAlias, !alias.isEmpty else { return entry.paneID }
         let prefix = "\(alias)/"
         return entry.paneID.hasPrefix(prefix) ? entry.paneID : "\(prefix)\(entry.paneID)"
+    }
+
+    /// The agent the prompt was sent to on the current board: by terminal id first (a pane
+    /// keeps its terminal across a workspace move, while its pane id changes and may be
+    /// reused), else by pane id.
+    public func matchedAgent(in agents: [AgentInfo]) -> AgentInfo? {
+        if !entry.terminalID.isEmpty,
+           let byTerminal = agents.first(where: {
+               $0.terminalID == entry.terminalID && $0.machineID == machineAlias
+           }) {
+            return byTerminal
+        }
+        let qualified = qualifiedPaneID
+        return agents.first { $0.paneID == qualified }
     }
 }
 

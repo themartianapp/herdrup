@@ -22,8 +22,14 @@ final class PromptLogStore: ObservableObject {
     @Published private(set) var loaded = false
     @Published private(set) var badgeCount = 0
 
-    /// Cached per-machine batches keyed by `machine.alias ?? ""`.
+    /// Last read per-machine batches keyed by `machine.alias ?? ""`, with the marks herdr took
+    /// since applied.
     private var batchesByMachine: [String: PromptLogMachineBatch] = [:]
+    /// Marks being sent, shown read over the batches until herdr answers (a refused one goes,
+    /// so its replies show unread again even when no read follows) and, once taken, until the
+    /// read after it. Tagged with the send they belong to.
+    private var pendingMarks: [(send: Int, mark: PromptLogMark)] = []
+    private var markSends = 0
     private var lastMachines: [GuestMachine] = []
     private var lastIncludeGuests = false
     /// Generation counter so a slower earlier load cannot overwrite a newer one.
@@ -31,7 +37,7 @@ final class PromptLogStore: ObservableObject {
 
     private struct MachineResult: Sendable {
         let machine: GuestMachine
-        let entries: [PromptLogEntry]?
+        let list: PromptLogListResult?
         let error: Error?
     }
 
@@ -57,14 +63,18 @@ final class PromptLogStore: ObservableObject {
             for (index, machine) in targets.enumerated() {
                 group.addTask {
                     do {
-                        let list = try await client.promptLog(
-                            machine: machine.alias,
-                            includeGuests: includeGuests,
-                            limit: 200
-                        )
-                        return (index, MachineResult(machine: machine, entries: list.entries, error: nil))
+                        let alias = machine.alias
+                        let list = try await PromptLogListResult.paged { beforeID in
+                            try await client.promptLog(
+                                machine: alias,
+                                includeGuests: includeGuests,
+                                limit: 200,
+                                beforeID: beforeID
+                            )
+                        }
+                        return (index, MachineResult(machine: machine, list: list, error: nil))
                     } catch {
-                        return (index, MachineResult(machine: machine, entries: nil, error: error))
+                        return (index, MachineResult(machine: machine, list: nil, error: error))
                     }
                 }
             }
@@ -87,11 +97,14 @@ final class PromptLogStore: ObservableObject {
                 // Transient error: keep any stale batch for this machine.
                 continue
             }
-            if let entries = result.entries {
+            if let list = result.list {
                 batchesByMachine[key] = PromptLogMachineBatch(
                     machineAlias: result.machine.alias,
                     machineLabel: result.machine.label,
-                    entries: entries
+                    entries: list.entries,
+                    open: list.open,
+                    unread: list.unread,
+                    countedGuests: includeGuests
                 )
             }
         }
@@ -100,73 +113,66 @@ final class PromptLogStore: ObservableObject {
     }
 
     /// Re-filters locally right away (so turning off hides guests immediately) and refetches
-    /// from the servers (so turning on brings guest entries in).
+    /// from the servers (herdr's totals are for the filter they were read with, and turning on
+    /// brings guest entries in).
     func setIncludeGuests(_ includeGuests: Bool, client: HerdrClient, machines: [GuestMachine]) async {
         lastIncludeGuests = includeGuests
         rebuildBoard()
         await refresh(client: client, machines: machines, includeGuests: includeGuests)
     }
 
-    /// Optimistically marks one entry read, then sends `prompt_log.mark_read` to its machine.
+    /// Marks one entry read, shown at once, then sends `prompt_log.mark_read` to its machine.
     func markRead(_ item: PromptLogItem, client: HerdrClient) {
         guard item.entry.canMarkRead else { return }
-        let key = item.machineAlias ?? ""
-        if let batch = batchesByMachine[key] {
-            var updated = batch.entries
-            if let idx = updated.firstIndex(where: { $0.id == item.entry.id }) {
-                updated[idx].read = true
-                batchesByMachine[key] = PromptLogMachineBatch(
-                    machineAlias: batch.machineAlias,
-                    machineLabel: batch.machineLabel,
-                    entries: updated
-                )
-                rebuildBoard()
-            }
-        }
-        let alias = item.machineAlias
-        let entryID = item.entry.id
-        Task {
-            _ = try? await client.promptLogMarkRead(machine: alias, ids: [entryID])
-        }
+        send([PromptLogMark(machineAlias: item.machineAlias, ids: [item.entry.id])], client: client)
     }
 
-    /// Optimistically marks every unread finished entry read across all machines, then tells
-    /// each machine that had unread entries. With guest prompts included that is
-    /// `prompt_log.mark_read { all: true }`; with them hidden it names the shown entries, so
-    /// guest prompts the owner cannot see stay unread.
+    /// Marks every unread finished entry shown read across all machines. With guest prompts
+    /// included that is `prompt_log.mark_read { all: true }`; with them hidden it names the
+    /// shown entries, so guest prompts the owner cannot see stay unread.
     func markAllRead(client: HerdrClient) {
-        var toMark: [(alias: String?, ids: [String])] = []
-        for (key, batch) in batchesByMachine {
-            var ids: [String] = []
-            var updated = batch.entries
-            for idx in updated.indices where updated[idx].canMarkRead {
-                updated[idx].read = true
-                ids.append(updated[idx].id)
-            }
-            if !ids.isEmpty {
-                batchesByMachine[key] = PromptLogMachineBatch(
-                    machineAlias: batch.machineAlias,
-                    machineLabel: batch.machineLabel,
-                    entries: updated
-                )
-                toMark.append((batch.machineAlias, ids))
-            }
-        }
-        guard !toMark.isEmpty else { return }
+        let shown = PromptLogMark.apply(pendingMarks.map(\.mark), to: batchesByMachine)
+        send(PromptLogMark.markAll(Array(shown.values), includeGuests: lastIncludeGuests),
+             client: client)
+    }
+
+    /// Shows `marks` read, sends them, keeps the ones herdr took and drops the refused ones,
+    /// then reads the log again (a saved machine's change raises no event here).
+    private func send(_ marks: [PromptLogMark], client: HerdrClient) {
+        guard !marks.isEmpty else { return }
+        markSends += 1
+        let sendID = markSends
+        pendingMarks += marks.map { (send: sendID, mark: $0) }
         rebuildBoard()
-        let includeGuests = lastIncludeGuests
         Task {
-            await withTaskGroup(of: Void.self) { group in
-                for target in toMark {
+            let taken = await withTaskGroup(of: PromptLogMark?.self) { group -> [PromptLogMark] in
+                for mark in marks {
                     group.addTask {
-                        if includeGuests {
-                            _ = try? await client.promptLogMarkRead(machine: target.alias, all: true)
-                        } else {
-                            _ = try? await client.promptLogMarkRead(machine: target.alias, ids: target.ids)
+                        do {
+                            if let ids = mark.ids {
+                                try await client.promptLogMarkRead(machine: mark.machineAlias, ids: ids)
+                            } else {
+                                try await client.promptLogMarkRead(machine: mark.machineAlias, all: true)
+                            }
+                            return mark
+                        } catch {
+                            return nil
                         }
                     }
                 }
+                var out: [PromptLogMark] = []
+                for await result in group {
+                    if let result { out.append(result) }
+                }
+                return out
             }
+            self.batchesByMachine = PromptLogMark.apply(taken, to: self.batchesByMachine)
+            self.pendingMarks.removeAll { $0.send == sendID && !taken.contains($0.mark) }
+            self.rebuildBoard()
+            await self.refresh(client: client, machines: self.lastMachines,
+                               includeGuests: self.lastIncludeGuests)
+            self.pendingMarks.removeAll { $0.send == sendID }
+            self.rebuildBoard()
         }
     }
 
@@ -213,13 +219,12 @@ final class PromptLogStore: ObservableObject {
         }
     }
 
+    /// Builds what is shown from the last reads with the marks being sent over them; the badge
+    /// is herdr's open/unread totals, entries on pages not read included.
     private func rebuildBoard() {
-        let built = PromptLogBoard.build(
-            from: Array(batchesByMachine.values),
-            includeGuests: lastIncludeGuests
-        )
-        board = built
-        badgeCount = built.badgeCount
+        let shown = Array(PromptLogMark.apply(pendingMarks.map(\.mark), to: batchesByMachine).values)
+        board = PromptLogBoard.build(from: shown, includeGuests: lastIncludeGuests)
+        badgeCount = shown.reduce(0) { $0 + $1.badgeCount(includeGuests: lastIncludeGuests) }
     }
 
     private static func isMissingFeature(_ error: Error) -> Bool {
@@ -468,28 +473,13 @@ struct PromptLogSheet: View {
     }
 
     private func row(for item: PromptLogItem) -> some View {
-        let matched = matchedAgent(for: item)
-        return PromptLogRow(
+        PromptLogRow(
             item: item,
-            agent: matched,
+            agent: item.matchedAgent(in: agents),
             swipes: rowSwipes,
             onMarkRead: { store.markRead(item, client: client) },
             onOpen: { onOpen(item) }
         )
-    }
-
-    private func matchedAgent(for item: PromptLogItem) -> AgentInfo? {
-        let qualified = item.qualifiedPaneID
-        if let byPane = agents.first(where: { $0.paneID == qualified }) {
-            return byPane
-        }
-        if !item.entry.terminalID.isEmpty,
-           let byTerminal = agents.first(where: {
-               $0.terminalID == item.entry.terminalID && $0.machineID == item.machineAlias
-           }) {
-            return byTerminal
-        }
-        return nil
     }
 }
 

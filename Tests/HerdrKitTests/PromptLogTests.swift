@@ -210,4 +210,126 @@ final class PromptLogTests: XCTestCase {
         XCTAssertEqual(withGuests.newReplies.map(\.entry.id), ["pl-guest", "pl-r2", "pl-4"])
         XCTAssertEqual(withGuests.badgeCount, 7)
     }
+
+    // MARK: - Totals, paging, marks, and agent matching
+
+    func testListDecodesNextBeforeID() throws {
+        let paged = try JSONDecoder().decode(PromptLogListResult.self, from: Data(
+            #"{"entries":[],"open":1,"unread":2,"revision":3,"next_before_id":"pl-9"}"#.utf8))
+        XCTAssertEqual(paged.nextBeforeID, "pl-9")
+        let last = try JSONDecoder().decode(PromptLogListResult.self, from: Data(
+            #"{"entries":[],"open":0,"unread":0,"revision":3,"next_before_id":""}"#.utf8))
+        XCTAssertNil(last.nextBeforeID)
+    }
+
+    func testPagedFollowsOlderPagesUntilCountedAndDeduplicates() async throws {
+        let pages: [String: PromptLogListResult] = [
+            "": PromptLogListResult(entries: [entry("a", .replied)], open: 1, unread: 2,
+                                    revision: 1, nextBeforeID: "a"),
+            "a": PromptLogListResult(entries: [entry("a", .replied), entry("b", .working)],
+                                     open: 1, unread: 2, revision: 1, nextBeforeID: "b"),
+            "b": PromptLogListResult(entries: [entry("c", .replied)], open: 1, unread: 2,
+                                     revision: 1, nextBeforeID: "c"),
+            "c": PromptLogListResult(entries: [entry("d", .replied)], open: 1, unread: 2,
+                                     revision: 1, nextBeforeID: nil),
+        ]
+        let read = try await PromptLogListResult.paged { pages[$0 ?? ""]! }
+        // Stops once the entries hold herdr's 1 open + 2 unread: page "c" is not asked for.
+        XCTAssertEqual(read.entries.map(\.id), ["a", "b", "c"])
+        XCTAssertEqual(read.nextBeforeID, "c")
+    }
+
+    func testPagedStopsAtCapAndKeepsPagesBeforeAFailure() async throws {
+        struct Refused: Error {}
+        let endless = try await PromptLogListResult.paged { before in
+            let n = Int(before ?? "0")! + 1
+            return PromptLogListResult(entries: [entry("e\(n)", .stopped, read: true)],
+                                       open: 0, unread: 9, revision: 1, nextBeforeID: "\(n)")
+        }
+        XCTAssertEqual(endless.entries.count, PromptLogListResult.autoPages)
+
+        let failed = try await PromptLogListResult.paged { before in
+            if before != nil { throw Refused() }
+            return PromptLogListResult(entries: [entry("x", .replied)], open: 0, unread: 5,
+                                       revision: 1, nextBeforeID: "x")
+        }
+        XCTAssertEqual(failed.entries.map(\.id), ["x"])
+    }
+
+    func testBadgeUsesHerdrTotalsForTheFilterTheyWereReadWith() {
+        let batch = PromptLogMachineBatch(
+            machineAlias: nil, machineLabel: "",
+            entries: [entry("a", .working), entry("b", .replied),
+                      entry("g", .replied, author: .guest), entry("c", .replied, read: true)],
+            open: 4, unread: 30, countedGuests: false)
+        XCTAssertEqual(batch.badgeCount(includeGuests: false), 34)
+        // Filter changed before the read it asks for: count the entries shown.
+        XCTAssertEqual(batch.badgeCount(includeGuests: true), 3)
+        let untotalled = PromptLogMachineBatch(machineAlias: nil, machineLabel: "",
+                                               entries: batch.entries)
+        XCTAssertEqual(untotalled.badgeCount(includeGuests: false), 2)
+    }
+
+    func testMarksLowerUnreadAndARefusedMarkLeavesTheReplyUnread() {
+        let batches = [
+            "": PromptLogMachineBatch(machineAlias: nil, machineLabel: "",
+                                      entries: [entry("a", .replied), entry("b", .replied),
+                                                entry("w", .working)],
+                                      open: 1, unread: 10, countedGuests: false),
+            "peer": PromptLogMachineBatch(machineAlias: "peer", machineLabel: "Peer",
+                                          entries: [entry("p", .replied)],
+                                          open: 0, unread: 1, countedGuests: false),
+        ]
+        let one = PromptLogMark(machineAlias: nil, ids: ["a", "w"])
+        let marked = PromptLogMark.apply([one], to: batches)
+        XCTAssertEqual(marked[""]?.entries.filter(\.read).map(\.id), ["a"])
+        XCTAssertEqual(marked[""]?.unread, 9)
+        XCTAssertEqual(marked[""]?.badgeCount(includeGuests: false), 10)
+
+        let all = PromptLogMark.apply([PromptLogMark(machineAlias: "peer", ids: nil)], to: batches)
+        XCTAssertEqual(all["peer"]?.unread, 0)
+        XCTAssertEqual(all["peer"]?.entries.first?.read, true)
+
+        // Only the marks herdr took are kept: a refused one leaves the batch as read.
+        XCTAssertEqual(PromptLogMark.apply([], to: batches), batches)
+    }
+
+    func testMarkAllNamesShownRepliesUnlessGuestsIncluded() {
+        let batches = [
+            PromptLogMachineBatch(machineAlias: "peer", machineLabel: "Peer",
+                                  entries: [entry("p", .replied), entry("g", .replied, author: .guest)]),
+            PromptLogMachineBatch(machineAlias: nil, machineLabel: "",
+                                  entries: [entry("w", .working), entry("r", .replied, read: true)]),
+        ]
+        XCTAssertEqual(PromptLogMark.markAll(batches, includeGuests: false),
+                       [PromptLogMark(machineAlias: "peer", ids: ["p"])])
+        XCTAssertEqual(PromptLogMark.markAll(batches, includeGuests: true),
+                       [PromptLogMark(machineAlias: "peer", ids: nil)])
+    }
+
+    func testMatchedAgentPrefersTerminalAfterAWorkspaceMove() throws {
+        func agent(_ pane: String, terminal: String) throws -> AgentInfo {
+            try JSONDecoder().decode(AgentInfo.self, from: Data(
+                #"{"pane_id":"\#(pane)","terminal_id":"\#(terminal)"}"#.utf8))
+        }
+        // The prompt went to w1:p1 (terminal t1), since moved to w2:p5; w1:p1 now holds t9.
+        let moved = try agent("w2:p5", terminal: "t1")
+        let reused = try agent("w1:p1", terminal: "t9")
+        let item = PromptLogItem(
+            entry: PromptLogEntry(id: "x", createdUnixMs: 1, paneID: "w1:p1", terminalID: "t1",
+                                  state: .replied),
+            machineAlias: nil, machineLabel: "")
+        XCTAssertEqual(item.matchedAgent(in: [reused, moved])?.paneID, "w2:p5")
+        let noTerminal = PromptLogItem(
+            entry: PromptLogEntry(id: "y", createdUnixMs: 1, paneID: "w1:p1", terminalID: "",
+                                  state: .replied),
+            machineAlias: nil, machineLabel: "")
+        XCTAssertEqual(noTerminal.matchedAgent(in: [reused, moved])?.paneID, "w1:p1")
+    }
+}
+
+private func entry(_ id: String, _ state: PromptLogState, read: Bool = false,
+                   author: PromptLogAuthor = .owner) -> PromptLogEntry {
+    PromptLogEntry(id: id, createdUnixMs: 1, paneID: "w1:\(id)", terminalID: "",
+                   author: author, state: state, read: read)
 }

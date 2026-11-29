@@ -4175,14 +4175,8 @@ struct TerminalHomeView: View {
     }
 
     private func openPromptLogItem(_ item: PromptLogItem) {
-        let qualified = item.qualifiedPaneID
-        let info = displayedRoster.agents.first { $0.paneID == qualified }
-            ?? (!item.entry.terminalID.isEmpty
-                ? displayedRoster.agents.first {
-                    $0.terminalID == item.entry.terminalID && $0.machineID == item.machineAlias
-                }
-                : nil)
-        let targetPaneID = info?.paneID ?? qualified
+        let info = item.matchedAgent(in: displayedRoster.agents)
+        let targetPaneID = info?.paneID ?? item.qualifiedPaneID
         open(PaneSlot(
             paneID: targetPaneID,
             title: info?.displayName ?? item.entry.displayAgentName,
