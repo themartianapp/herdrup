@@ -36,9 +36,12 @@ final class PromptLogTests: XCTestCase {
         XCTAssertTrue(app.buttons["prompt-log-row-pl-earlier-1"].exists(within: 4),
                       "tapping Earlier should expand read replies")
 
-        // Mark all read clears New replies and folds the unread reply into Earlier.
-        let markAllRead = app.buttons["prompt-log-mark-all-read"]
-        XCTAssertTrue(markAllRead.exists(within: 4), "Mark all read should show while unread replies exist")
+        // Mark all read clears New replies and folds the unread reply into Earlier. The header
+        // button is visible here but XCUITest does not report it as a `.button`, so match it by
+        // identifier across element types.
+        let markAllRead = app.descendants(matching: .any)["prompt-log-mark-all-read"].firstMatch
+        XCTAssertTrue(markAllRead.exists(within: 4),
+                      "Mark all read should show while unread replies exist; tree: \(app.debugDescription)")
         markAllRead.tap()
         XCTAssertTrue(markAllRead.gone(within: 4), "Mark all read should disappear once all replies are read")
     }
