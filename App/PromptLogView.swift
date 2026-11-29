@@ -130,33 +130,40 @@ final class PromptLogStore: ObservableObject {
         }
     }
 
-    /// Optimistically marks every unread finished entry read across all machines, then sends
-    /// `prompt_log.mark_read { all: true }` to each machine that had unread entries.
+    /// Optimistically marks every unread finished entry read across all machines, then tells
+    /// each machine that had unread entries. With guest prompts included that is
+    /// `prompt_log.mark_read { all: true }`; with them hidden it names the shown entries, so
+    /// guest prompts the owner cannot see stay unread.
     func markAllRead(client: HerdrClient) {
-        var machinesToMark: [String?] = []
+        var toMark: [(alias: String?, ids: [String])] = []
         for (key, batch) in batchesByMachine {
-            var changed = false
+            var ids: [String] = []
             var updated = batch.entries
             for idx in updated.indices where updated[idx].canMarkRead {
                 updated[idx].read = true
-                changed = true
+                ids.append(updated[idx].id)
             }
-            if changed {
+            if !ids.isEmpty {
                 batchesByMachine[key] = PromptLogMachineBatch(
                     machineAlias: batch.machineAlias,
                     machineLabel: batch.machineLabel,
                     entries: updated
                 )
-                machinesToMark.append(batch.machineAlias)
+                toMark.append((batch.machineAlias, ids))
             }
         }
-        guard !machinesToMark.isEmpty else { return }
+        guard !toMark.isEmpty else { return }
         rebuildBoard()
+        let includeGuests = lastIncludeGuests
         Task {
             await withTaskGroup(of: Void.self) { group in
-                for alias in machinesToMark {
+                for target in toMark {
                     group.addTask {
-                        _ = try? await client.promptLogMarkRead(machine: alias, all: true)
+                        if includeGuests {
+                            _ = try? await client.promptLogMarkRead(machine: target.alias, all: true)
+                        } else {
+                            _ = try? await client.promptLogMarkRead(machine: target.alias, ids: target.ids)
+                        }
                     }
                 }
             }
