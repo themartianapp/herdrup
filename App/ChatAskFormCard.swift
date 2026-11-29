@@ -160,41 +160,35 @@ struct ChatAskFormCard: View {
         }
     }
 
-    /// One line per field, from omp's `details.answers` (else herdr's "<title>: <answer>").
-    private var answerLines: [String] {
-        if let answers = ask.formAnswer { return answers.map(form.summaryLine) }
-        return ask.answer ?? []
-    }
-
-    private var heading: String? {
-        form.intro ?? form.fields.first?.title
+    private var endedHeading: String? {
+        if let intro = form.intro?.trimmingCharacters(in: .whitespacesAndNewlines), !intro.isEmpty {
+            return intro
+        }
+        if let title = form.fields.first?.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+            return title
+        }
+        return nil
     }
 
     private var answered: some View {
-        let lines = answerLines
+        let summary = form.answeredSummary(answers: ask.formAnswer, fallbackLines: ask.answer)
         return VStack(alignment: .leading, spacing: 0) {
-            if let heading {
+            if let heading = summary.heading {
                 Text(heading).font(Typography.app(14 * textScale, .medium)).foregroundStyle(Palette.textDim)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.bottom, 6)
             }
             HStack(spacing: 7) {
                 AskFormIcon.check.view(size: 13, weight: 3).foregroundStyle(ChatStyle.ok)
-                Text("\(answeredBy) \(lines.count) of \(max(form.fields.count, lines.count))")
+                Text("\(answeredBy) \(summary.rows.count) of \(max(form.fields.count, summary.rows.count))")
                     .font(Typography.app(14.5 * textScale)).foregroundStyle(Palette.textDim)
             }
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("chat-ask-form-answered")
-            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Text("\(index + 1)").font(Typography.machine(12 * textScale)).foregroundStyle(Palette.textFaint)
-                        .frame(width: 8 * textScale, alignment: .leading)
-                    Text(line).font(Typography.app(14.5 * textScale, .medium)).foregroundStyle(Palette.text)
-                        .lineLimit(1)
-                }
-                .padding(.top, 6)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("chat-ask-form-answer-\(index)")
+            ForEach(Array(summary.rows.enumerated()), id: \.offset) { index, row in
+                summaryRow(row, dimmed: false)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("chat-ask-form-answer-\(index)")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -205,8 +199,9 @@ struct ChatAskFormCard: View {
     /// Sent from here, not confirmed yet (`sent_unconfirmed`): what was sent, dimmed, until
     /// the transcript's `form_answer` replaces it.
     private func sentState(_ sent: [AskFormAnswer]) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if let heading {
+        let summary = form.answeredSummary(answers: sent)
+        return VStack(alignment: .leading, spacing: 0) {
+            if let heading = summary.heading {
                 Text(heading).font(Typography.app(14 * textScale, .medium)).foregroundStyle(Palette.textDim)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.bottom, 6)
@@ -218,15 +213,9 @@ struct ChatAskFormCard: View {
             }
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("chat-ask-form-sent")
-            ForEach(Array(sent.enumerated()), id: \.offset) { index, answer in
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Text("\(index + 1)").font(Typography.machine(12 * textScale)).foregroundStyle(Palette.textFaint)
-                        .frame(width: 8 * textScale, alignment: .leading)
-                    Text(form.summaryLine(answer))
-                        .font(Typography.app(14.5 * textScale, .medium)).foregroundStyle(Palette.textDim)
-                        .lineLimit(1)
-                }
-                .padding(.top, 6)
+            ForEach(Array(summary.rows.enumerated()), id: \.offset) { _, row in
+                summaryRow(row, dimmed: true)
+                    .accessibilityElement(children: .combine)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -234,10 +223,32 @@ struct ChatAskFormCard: View {
         .background(AskFormStyle.card)
     }
 
+    private func summaryRow(_ row: AskFormSummary.Row, dimmed: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text("\(row.number)").font(Typography.machine(12 * textScale)).foregroundStyle(Palette.textFaint)
+                .fixedSize()
+                .frame(minWidth: 10 * textScale, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                if let question = row.question {
+                    Text(question)
+                        .font(Typography.app(13 * textScale))
+                        .foregroundStyle(dimmed ? Palette.textFaint : Palette.textDim)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text(row.answer)
+                    .font(Typography.app(14.5 * textScale, .medium))
+                    .foregroundStyle(dimmed ? Palette.textDim : Palette.text)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.top, row.question != nil ? 8 : 6)
+    }
+
     /// Timed out, cancelled, or no longer pending without an answer: one compact line.
     private func ended(_ status: AskFormStatus?) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            if let heading {
+            if let heading = endedHeading {
                 Text(heading).font(Typography.app(14 * textScale, .medium)).foregroundStyle(Palette.textDim)
                     .lineLimit(2)
             }

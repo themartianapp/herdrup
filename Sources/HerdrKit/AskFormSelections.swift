@@ -181,6 +181,31 @@ public struct AskFormSelections: Sendable, Equatable {
     }
 }
 
+/// The card's read-only answered/sent summary: an optional card-level heading and one
+/// structured row per non-empty answer, so multi-question forms show every question above its
+/// answer while single-question forms without an intro don't repeat the header inside row 1.
+public struct AskFormSummary: Sendable, Equatable {
+    public struct Row: Sendable, Equatable {
+        public let number: Int
+        public let question: String?
+        public let answer: String
+
+        public init(number: Int, question: String?, answer: String) {
+            self.number = number
+            self.question = question
+            self.answer = answer
+        }
+    }
+
+    public let heading: String?
+    public let rows: [Row]
+
+    public init(heading: String?, rows: [Row]) {
+        self.heading = heading
+        self.rows = rows
+    }
+}
+
 extension AskForm {
     /// One answer as the card's answered and sent summaries show it. omp records a choice
     /// field's Other as "Other: <text>", which shows as the text, as the review showed it.
@@ -193,5 +218,60 @@ extension AskForm {
               field.kind == .choice, field.other,
               !field.options.contains(where: { $0.label == answer.answer }) else { return answer.answer }
         return String(answer.answer.dropFirst(prefix.count))
+    }
+
+    /// Maps `form_answer` (or older transcripts' fallback `answer` lines) into the card's
+    /// heading and per-answer rows.
+    ///
+    /// - `heading` is `intro` when non-empty, else the first field's `title` only when there is
+    ///   a single answered row that doesn't belong to a different field, so a single-question form
+    ///   uses the question as its header without repeating it inside row 1, while a
+    ///   multi-question form without `intro` shows each question above its own answer.
+    /// - Empty/whitespace-only answers (including stripped `Other:`) are omitted.
+    public func answeredSummary(answers: [AskFormAnswer]?, fallbackLines: [String]? = nil) -> AskFormSummary {
+        let rawRows: [(question: String?, answer: String)]
+        if let answers {
+            rawRows = answers.compactMap { answer in
+                let text = summaryLine(answer).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { return nil }
+                return (resolvedQuestion(for: answer), text)
+            }
+        } else {
+            rawRows = (fallbackLines ?? []).compactMap { line in
+                let text = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { return nil }
+                return (nil, text)
+            }
+        }
+
+        let nonEmptyIntro = Self.trimmedNonEmpty(intro)
+        let firstFieldTitle = Self.trimmedNonEmpty(fields.first?.title)
+        let heading: String?
+        if let nonEmptyIntro {
+            heading = nonEmptyIntro
+        } else if rawRows.count == 1, fields.count <= 1 || rawRows[0].question == firstFieldTitle {
+            heading = firstFieldTitle
+        } else {
+            heading = nil
+        }
+
+        let rows = rawRows.enumerated().map { index, raw in
+            let question = (rawRows.count > 1 || raw.question != heading) ? raw.question : nil
+            return AskFormSummary.Row(number: index + 1, question: question, answer: raw.answer)
+        }
+        return AskFormSummary(heading: heading, rows: rows)
+    }
+
+    private func resolvedQuestion(for answer: AskFormAnswer) -> String? {
+        if let question = Self.trimmedNonEmpty(answer.question) { return question }
+        let title = fields.first(where: { $0.name == answer.name })?.title
+        return Self.trimmedNonEmpty(title)
+    }
+
+    private static func trimmedNonEmpty(_ text: String?) -> String? {
+        guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
     }
 }
