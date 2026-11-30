@@ -538,19 +538,19 @@ struct GuestPaneView: View {
     private var statusPill: some View {
         switch availability {
         case .connecting:
-            GuestStatusPill(label: "CONNECTING", color: Palette.textDim, dot: Palette.textFaint,
+            GuestStatusPill(label: "CONNECTING", color: Palette.textDim, dot: .idle,
                             fill: Palette.surfaceRaised, working: false)
         case .paused, .offline, .lost:
             GuestStatusPill(label: availability == .offline ? "OFFLINE" : availability == .lost ? "ACCESS REMOVED" : "NOT RUNNING",
-                            color: Palette.textDim, dot: Palette.textFaint, fill: Palette.surfaceRaised,
+                            color: Palette.textDim, dot: .idle, fill: Palette.surfaceRaised,
                             working: false)
         case .running:
             if waitingForOwner {
                 GuestStatusPill(label: "NEEDS \(access.ownerName.uppercased())", color: Palette.waiting,
-                                dot: Palette.waiting, fill: Palette.waiting.opacity(0.14), working: false)
+                                dot: .waiting, fill: Palette.waiting.opacity(0.14), working: false)
             } else {
                 let group = agent.map { AgentRow(info: $0).group } ?? .working
-                GuestStatusPill(label: group.sectionTitle, color: group.color, dot: group.color,
+                GuestStatusPill(label: group.sectionTitle, color: group.color, dot: GuestStatusPill.dot(for: group),
                                 fill: group.color.opacity(0.13), working: group == .working)
             }
         }
@@ -609,7 +609,7 @@ struct GuestPaneView: View {
                     // drag hovers it; never hit-tests.
                     .overlay {
                         if terminalDropTargeted && showingTerminal {
-                            RoundedRectangle(cornerRadius: 12)
+                            RoundedRectangle(cornerRadius: DesignTokens.Radius.selection)
                                 .strokeBorder(Palette.brand, lineWidth: 2)
                                 .allowsHitTesting(false)
                                 .accessibilityIdentifier("guest-terminal-drop-highlight")
@@ -1204,16 +1204,27 @@ extension AgentInfo {
 private struct GuestStatusPill: View {
     let label: String
     let color: Color
-    let dot: Color
+    let dot: StatusDot.Status
     let fill: Color
     let working: Bool
+
+    /// A roster group's dot: amber for needs-you and unrecognised (as the group colours), red
+    /// for stopped, faint for idle.
+    static func dot(for group: AgentGroup) -> StatusDot.Status {
+        switch group {
+        case .needsYou, .unrecognised: return .waiting
+        case .stopped: return .died
+        case .working: return .working
+        case .idle: return .idle
+        }
+    }
 
     var body: some View {
         HStack(spacing: 7) {
             if working {
                 ActivitySpinner()
             } else {
-                Circle().fill(dot).frame(width: 7, height: 7)
+                StatusDot(dot)
             }
             Text(label).font(Typography.machine(12, .semibold)).tracking(1.2)
                 .foregroundStyle(color)
@@ -1264,8 +1275,8 @@ private struct GuestCenterMessage: View {
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
         .padding(.vertical, 22).padding(.horizontal, 20)
-        .background(RoundedRectangle(cornerRadius: 20).fill(Palette.surface))
-        .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Palette.hairline, lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).fill(Palette.surface))
+        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).strokeBorder(Palette.hairline, lineWidth: 1))
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("guest-center-message")
     }

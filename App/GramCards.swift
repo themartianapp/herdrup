@@ -698,7 +698,7 @@ struct GramCodeBlock: View {
 
     private var copied: Bool { receipt.text == code }
     private var isOneLine: Bool { !code.contains("\n") }
-    private static let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+    private static let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous)
 
     var body: some View {
         Group {
@@ -730,7 +730,7 @@ struct GramCodeBlock: View {
                             HStack(spacing: 4) {
                                 copyGlyph(size: 11, tint: Palette.text)
                                 Text(copied ? "Copied" : "Copy")
-                                    .foregroundStyle(copied ? Palette.done : Palette.text)
+                                    .foregroundStyle(Palette.text)
                             }
                         }
                         .buttonStyle(.capsule(.plain, .compact))
@@ -775,11 +775,15 @@ struct GramCodeBlock: View {
     private func copyGlyph(size: CGFloat, tint: Color) -> some View {
         Image(systemName: copied ? "checkmark" : "doc.on.doc")
             .font(.system(size: size, weight: .semibold))
-            .foregroundStyle(copied ? Palette.done : tint)
+            .foregroundStyle(copied ? Palette.text : tint)
     }
 
+    /// Copy, then say so: the label turning to "Copied" is not read on its own.
     private func copyButton<Label: View>(@ViewBuilder label: () -> Label) -> some View {
-        Button(action: { receipt.record(code) }, label: label)
+        Button(action: {
+            receipt.record(code)
+            AccessibilityNotification.Announcement("Copied").post()
+        }, label: label)
             .accessibilityLabel(Text(copied ? "Copied" : "Copy code"))
             .accessibilityIdentifier("gram-code-copy")
     }
@@ -1221,7 +1225,8 @@ struct GramUnreadRule: View {
 
 /// One conversation in the iPad/Mac sidebar, like a Messages row: stacked avatars of the
 /// latest senders (or a symbol, e.g. Saved's bookmark), the title and time, and a two-line
-/// preview. Selected rows fill with your bubble's violet; unread ones get the amber dot.
+/// preview. The selected row sits on a neutral `surfaceRaised` pill with its text unchanged
+/// (a list row, owner 2026-11-30: never the brand fill); unread ones get the waiting dot.
 /// The row is only the label: the caller wraps it in a Button and owns its identifier and
 /// selected trait. `avatarNames` are most recent first.
 struct GramConversationRow: View {
@@ -1235,8 +1240,10 @@ struct GramConversationRow: View {
     /// How many are unread, drawn as a neutral count pill by the preview; 0 draws none.
     var unreadCount = 0
 
-    private static let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-    private var secondary: Color { selected ? Palette.onAccentDim : Palette.textDim }
+    /// `Radius.card`, the shape the callers' pointer highlight uses too.
+    private static let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
+    /// The row's own fill: what the front avatar's ring cuts out of.
+    private var fill: Color { selected ? Palette.surfaceRaised : Palette.ground }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -1245,13 +1252,13 @@ struct GramConversationRow: View {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(title)
                         .font(Typography.app(16, .semibold))
-                        .foregroundStyle(selected ? Palette.onAccent : Palette.text)
+                        .foregroundStyle(Palette.text)
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     if let time {
                         Text(GramDates.rowTime(for: time))
                             .font(Typography.app(14))
-                            .foregroundStyle(selected ? Palette.onAccentDim : Palette.textFaint)
+                            .foregroundStyle(Palette.textFaint)
                             .lineLimit(1)
                             .fixedSize()
                     }
@@ -1260,15 +1267,15 @@ struct GramConversationRow: View {
                     Text(preview)
                         .font(GramType.preview)
                         .lineSpacing(GramType.previewLineSpacing)
-                        .foregroundStyle(secondary)
+                        .foregroundStyle(Palette.textDim)
                         .lineLimit(2)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if unreadCount > 0 {
                         Text("\(unreadCount)")
                             .font(Typography.machine(11, .bold))
-                            .foregroundStyle(selected ? Palette.onAccent : Palette.text)
+                            .foregroundStyle(Palette.text)
                             .padding(.horizontal, 6).frame(minWidth: 20, minHeight: 20)
-                            .background(Capsule().fill(Palette.surfaceRaised))
+                            .background(Capsule().fill(selected ? Palette.highlight : Palette.surfaceRaised))
                             .fixedSize()
                     }
                 }
@@ -1278,14 +1285,12 @@ struct GramConversationRow: View {
         .padding(.trailing, 12)
         .frame(maxWidth: .infinity, minHeight: 74, maxHeight: 74)
         .background {
-            if selected { Self.shape.fill(GramBubble.outFill) }
+            if selected { Self.shape.fill(Palette.surfaceRaised) }
         }
         .overlay(alignment: .leading) {
             if unread {
-                Circle().fill(Palette.waiting)
-                    .frame(width: 10, height: 10)
-                    .padding(.leading, 7)
-                    .accessibilityHidden(true)
+                StatusDot(.waiting)
+                    .padding(.leading, DesignTokens.Space.stackMedium)
             }
         }
         .contentShape(Self.shape)
@@ -1304,7 +1309,7 @@ struct GramConversationRow: View {
             ZStack(alignment: .topLeading) {
                 GramAvatar(name: names[0], size: 29)
                 GramAvatar(name: names[1], size: 29)
-                    .gramRing(selected ? GramBubble.outFill : Palette.ground, width: 2)
+                    .gramRing(fill, width: 2)
                     .offset(x: 15, y: 15)
             }
             .frame(width: 44, height: 44, alignment: .topLeading)
@@ -1320,7 +1325,7 @@ struct GramConversationRow: View {
             .font(.system(size: 19, weight: .semibold))
             .foregroundStyle(Palette.brand)
             .frame(width: 44, height: 44)
-            .background(Palette.surfaceRaised, in: Circle())
+            .background(selected ? Palette.highlight : Palette.surfaceRaised, in: Circle())
             .accessibilityHidden(true)
     }
 }
