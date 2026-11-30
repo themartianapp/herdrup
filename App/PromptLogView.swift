@@ -137,7 +137,9 @@ final class PromptLogStore: ObservableObject {
 
     /// Marks every unread finished entry shown read across all machines. With guest prompts
     /// included that is `prompt_log.mark_read { all: true }`; with them hidden it names the
-    /// shown entries, so guest prompts the owner cannot see stay unread.
+    /// shown entries, so guest prompts the owner cannot see stay unread. Either way only the
+    /// entries shown now show read until a read confirms it: a reply that finishes after the
+    /// write stays new.
     func markAllRead(client: HerdrClient) {
         let shown = PromptLogMark.apply(pendingMarks.map(\.mark), to: batchesByMachine)
         send(PromptLogMark.markAll(Array(shown.values), includeGuests: lastIncludeGuests),
@@ -158,10 +160,10 @@ final class PromptLogStore: ObservableObject {
                 for mark in marks {
                     group.addTask {
                         do {
-                            if let ids = mark.ids {
-                                try await client.promptLogMarkRead(machine: mark.machineAlias, ids: ids)
-                            } else {
+                            if mark.all {
                                 try await client.promptLogMarkRead(machine: mark.machineAlias, all: true)
+                            } else {
+                                try await client.promptLogMarkRead(machine: mark.machineAlias, ids: mark.ids)
                             }
                             return mark
                         } catch {

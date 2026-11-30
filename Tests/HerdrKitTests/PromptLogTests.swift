@@ -286,9 +286,11 @@ final class PromptLogTests: XCTestCase {
         XCTAssertEqual(marked[""]?.unread, 9)
         XCTAssertEqual(marked[""]?.badgeCount(includeGuests: false), 10)
 
-        let all = PromptLogMark.apply([PromptLogMark(machineAlias: "peer", ids: nil)], to: batches)
-        XCTAssertEqual(all["peer"]?.unread, 0)
-        XCTAssertEqual(all["peer"]?.entries.first?.read, true)
+        // Sent as all: still only its ids, and herdr's total of those on pages not read stays.
+        let all = PromptLogMark.apply([PromptLogMark(machineAlias: nil, ids: ["a", "b"], all: true)],
+                                      to: batches)
+        XCTAssertEqual(all[""]?.entries.filter(\.read).map(\.id), ["a", "b"])
+        XCTAssertEqual(all[""]?.unread, 8)
 
         // Only the marks herdr took are kept: a refused one leaves the batch as read.
         XCTAssertEqual(PromptLogMark.apply([], to: batches), batches)
@@ -304,7 +306,7 @@ final class PromptLogTests: XCTestCase {
         XCTAssertEqual(PromptLogMark.markAll(batches, includeGuests: false),
                        [PromptLogMark(machineAlias: "peer", ids: ["p"])])
         XCTAssertEqual(PromptLogMark.markAll(batches, includeGuests: true),
-                       [PromptLogMark(machineAlias: "peer", ids: nil)])
+                       [PromptLogMark(machineAlias: "peer", ids: ["p", "g"], all: true)])
     }
 
     func testAckedMarkStaysUntilAReadStartedAfterItLands() {
@@ -329,6 +331,41 @@ final class PromptLogTests: XCTestCase {
                        [sending])
         // A machine no longer loaded drops its acked marks.
         XCTAssertEqual(PromptLogPendingMark.settle(pending, loaded: [], fresh: [], started: 4), [])
+    }
+
+    func testAckedMarkAllLeavesAReplyThatFinishedAfterTheWriteNew() {
+        // Mark all read with guests shown: all goes to herdr, only the reply shown shows read.
+        let shown = PromptLogMachineBatch(machineAlias: nil, machineLabel: "",
+                                          entries: [entry("w", .working), entry("r", .replied)],
+                                          open: 1, unread: 1, countedGuests: true)
+        let marks = PromptLogMark.markAll([shown], includeGuests: true)
+        XCTAssertEqual(marks, [PromptLogMark(machineAlias: nil, ids: ["r"], all: true)])
+        // A read started before the ack lands with a later snapshot (w finished after the write,
+        // unread), and the read after fails: that snapshot stays, and the mark over it.
+        let pending = PromptLogPendingMark.settle(
+            marks.map { PromptLogPendingMark(mark: $0, send: 1, acked: 2) },
+            loaded: [""], fresh: [""], started: 1)
+        XCTAssertEqual(pending.count, 1)
+        let later = ["": PromptLogMachineBatch(machineAlias: nil, machineLabel: "",
+                                               entries: [entry("w", .replied),
+                                                         entry("r", .replied, read: true)],
+                                               open: 0, unread: 1, countedGuests: true)]
+        let after = Array(PromptLogMark.apply(pending.map(\.mark), to: later).values)
+        let board = PromptLogBoard.build(from: after, includeGuests: true)
+        XCTAssertEqual(board.newReplies.map(\.entry.id), ["w"])
+        XCTAssertEqual(board.earlier.map(\.entry.id), ["r"])
+        XCTAssertEqual(after.reduce(0) { $0 + $1.badgeCount(includeGuests: true) }, 1)
+        // A snapshot from before the write still shows r unread: shown read, off herdr's total.
+        let stale = ["": shown]
+        XCTAssertEqual(PromptLogMark.apply(pending.map(\.mark), to: stale)[""]?
+            .badgeCount(includeGuests: true), 1)
+        // Pages read across the write: r unread on the older page, w finished on the newer one,
+        // whose total is herdr's. The total is never below the unread replies shown.
+        let mixed = ["": PromptLogMachineBatch(machineAlias: nil, machineLabel: "",
+                                               entries: [entry("r", .replied), entry("w", .replied)],
+                                               open: 0, unread: 1, countedGuests: true)]
+        XCTAssertEqual(PromptLogMark.apply(pending.map(\.mark), to: mixed)[""]?
+            .badgeCount(includeGuests: true), 1)
     }
 
     func testMatchedAgentPrefersTerminalAfterAWorkspaceMove() throws {

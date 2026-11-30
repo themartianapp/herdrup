@@ -420,32 +420,43 @@ public struct PromptLogMachineBatch: Equatable, Sendable {
         }.count
     }
 
-    /// The batch with `ids` (every unread finished entry when nil) read, herdr's unread total
-    /// lowered to match.
-    public func markingRead(_ ids: [String]?) -> PromptLogMachineBatch {
-        let wanted = ids.map(Set.init)
+    /// The batch with the finished replies `ids` read. herdr's unread total is lowered by those
+    /// the batch still shows unread (herdr never unmarks a reply: one shown read is off its total
+    /// already), and never below the unread replies still shown, which pages read at different
+    /// revisions can leave it.
+    public func markingRead(_ ids: [String]) -> PromptLogMachineBatch {
+        let wanted = Set(ids)
         var marked = 0
+        var stillUnread = 0
         var updated = entries
         for index in updated.indices where updated[index].canMarkRead {
-            if let wanted, !wanted.contains(updated[index].id) { continue }
-            updated[index].read = true
-            marked += 1
+            if wanted.contains(updated[index].id) {
+                updated[index].read = true
+                marked += 1
+            } else {
+                stillUnread += 1
+            }
         }
-        let lowered = unread.map { ids == nil ? 0 : max(0, $0 - marked) }
+        let lowered = unread.map { max($0 - marked, stillUnread) }
         return PromptLogMachineBatch(machineAlias: machineAlias, machineLabel: machineLabel,
                                      entries: updated, open: open, unread: lowered,
                                      countedGuests: countedGuests)
     }
 }
 
-/// One `prompt_log.mark_read` sent to a machine: `ids`, or `all: true` when nil.
+/// One `prompt_log.mark_read` sent to a machine: the finished replies shown read here, by id,
+/// sent as those ids or, when `all`, as `all: true`. herdr's `all` marks every reply finished
+/// when it runs the write; only those shown when it was sent show read here, so a reply that
+/// finishes after it stays new.
 public struct PromptLogMark: Equatable, Sendable {
     public let machineAlias: String?
-    public let ids: [String]?
+    public let ids: [String]
+    public let all: Bool
 
-    public init(machineAlias: String?, ids: [String]?) {
+    public init(machineAlias: String?, ids: [String], all: Bool = false) {
         self.machineAlias = machineAlias
         self.ids = ids
+        self.all = all
     }
 
     /// Batches keyed by `machineAlias ?? ""` with `marks` applied: the last reads with the marks
@@ -463,9 +474,9 @@ public struct PromptLogMark: Equatable, Sendable {
         return out
     }
 
-    /// What "Mark all read" sends to each machine with an unread reply shown: `all: true` when
-    /// guests' prompts are included, else the ids of the shown unread replies, as `all` would
-    /// also mark the hidden guests' ones read.
+    /// What "Mark all read" sends to each machine with an unread reply shown: the shown unread
+    /// replies' ids, sent as `all: true` when guests' prompts are included (else `all` would also
+    /// mark the hidden guests' ones read). Either way only those show read here.
     public static func markAll(
         _ batches: [PromptLogMachineBatch],
         includeGuests: Bool
@@ -475,7 +486,7 @@ public struct PromptLogMark: Equatable, Sendable {
                 .filter { $0.canMarkRead && (includeGuests || $0.author != .guest) }
                 .map(\.id)
             guard !ids.isEmpty else { return nil }
-            return PromptLogMark(machineAlias: batch.machineAlias, ids: includeGuests ? nil : ids)
+            return PromptLogMark(machineAlias: batch.machineAlias, ids: ids, all: includeGuests)
         }
         .sorted { ($0.machineAlias ?? "") < ($1.machineAlias ?? "") }
     }
