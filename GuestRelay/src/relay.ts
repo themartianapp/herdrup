@@ -57,6 +57,11 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
   if (request.method === "GET" && pathname === "/v1/health") {
     return json(200, { ok: true, version: VERSION });
   }
+  if ((request.method === "GET" || request.method === "HEAD") && pathname === "/") {
+    // The site's root is the browser app. Relative, so each custom domain stays on itself;
+    // temporary like /web -> /web/, so browsers do not pin it.
+    return new Response(null, { status: 307, headers: { Location: "/web/" } });
+  }
   if (request.method === "GET" && INVITE_PATH.test(pathname)) {
     // The same page as /i; its script reads the payload from the path. The asset request
     // carries neither the path nor the original headers, and nothing here logs.

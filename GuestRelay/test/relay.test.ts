@@ -365,6 +365,14 @@ describe("routing", () => {
     await expectError(await SELF.fetch(`${ORIGIN}/i/${payload}`, { method: "POST" }), 404, "not_found");
   });
 
+  it("redirects the site's root to the browser app, keeping the host", async () => {
+    for (const method of ["GET", "HEAD"]) {
+      const response = await SELF.fetch(`${ORIGIN}/`, { method, redirect: "manual" });
+      expect([method, response.status, response.headers.get("location")]).toEqual([method, 307, "/web/"]);
+    }
+    await expectError(await SELF.fetch(`${ORIGIN}/`, { method: "POST" }), 404, "not_found");
+  });
+
   it("rejects unknown paths, malformed host ids and other methods with not_found", async () => {
     const hostId = newHostId();
     await expectError(await SELF.fetch(`${ORIGIN}/v1/nope`), 404, "not_found");
