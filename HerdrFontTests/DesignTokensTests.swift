@@ -44,6 +44,14 @@ final class DesignTokensTests: XCTestCase {
         XCTAssertEqual(DesignTokens.Group.idle, 0x666D91)
     }
 
+    /// Component colours: the highlight inside raised surfaces is the hairline, the modal
+    /// scrim is groundMachine at 0.72.
+    func testComponentColoursArePinned() {
+        XCTAssertEqual(DesignTokens.Color.Dark.highlight, 0x2E3358)
+        XCTAssertEqual(DesignTokens.Color.Dark.scrim, 0x0B0D1C)
+        XCTAssertEqual(DesignTokens.Color.Dark.scrimOpacity, 0.72)
+    }
+
     func testAgentGradientsAreUnchanged() {
         XCTAssertEqual(AgentIdentity.stops(for: "claude"), [0xCE58A4, 0xA32E77])
         XCTAssertEqual(AgentIdentity.stops(for: "codex"), [0xE8923C, 0xC5622A])
@@ -140,6 +148,14 @@ final class DesignTokensTests: XCTestCase {
             ("size.sidebarMax", DesignTokens.Size.sidebarMax, 460),
             ("size.rail", DesignTokens.Size.rail, 64),
             ("size.hairline", DesignTokens.Size.hairline, 1),
+            ("size.control", DesignTokens.Size.control, 36),
+            ("size.focusRing", DesignTokens.Size.focusRing, 2),
+            ("size.statusDot", DesignTokens.Size.statusDot, 8),
+            ("size.check", DesignTokens.Size.check, 18),
+            ("size.switchWidth", DesignTokens.Size.switchWidth, 40),
+            ("size.icon", DesignTokens.Size.icon, 18),
+            ("size.menuMin", DesignTokens.Size.menuMin, 220),
+            ("size.dialog", DesignTokens.Size.dialog, 420),
         ]
         for (name, now, was) in before {
             XCTAssertEqual(now, was, name)

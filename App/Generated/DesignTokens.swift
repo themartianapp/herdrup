@@ -22,6 +22,9 @@ enum DesignTokens {
             static let brand: UInt32 = 0x7A6FF0
             static let onAccent: UInt32 = 0xFFFFFF
             static let onAccentDimOpacity: Double = 0.82
+            static let highlight: UInt32 = 0x2E3358  // {color.dark.hairline}
+            static let scrim: UInt32 = 0x0B0D1C  // {color.dark.groundMachine}
+            static let scrimOpacity: Double = 0.72
         }
     }
     enum Status {
@@ -181,6 +184,14 @@ enum DesignTokens {
         static let machineCardAvatar: CGFloat = 60
         static let rail: CGFloat = 64
         static let hairline: CGFloat = 1
+        static let control: CGFloat = 36
+        static let focusRing: CGFloat = 2
+        static let statusDot: CGFloat = 8
+        static let check: CGFloat = 18
+        static let switchWidth: CGFloat = 40
+        static let icon: CGFloat = 18
+        static let menuMin: CGFloat = 220
+        static let dialog: CGFloat = 420
     }
     enum Text {
         enum BarTitle {
