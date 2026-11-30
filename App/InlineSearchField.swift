@@ -31,8 +31,9 @@ struct InlineSearchField: View {
                 .textFieldStyle(.plain)
                 .font(Typography.app(14))
                 .foregroundStyle(Palette.text)
-                .tint(Palette.text)
+                .tint(Palette.brand)
                 .focused(focus)
+                .clearsOnEscape($text)
                 .submitLabel(.search)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
@@ -60,6 +61,17 @@ struct InlineSearchField: View {
                 }
             }
 
+            if !text.isEmpty {
+                Button { text = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(Palette.textFaint)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("\(identifierPrefix)-clear")
+                .accessibilityLabel("Clear search")
+            }
+
             if let onPrevious {
                 stepButton("chevron.up", label: "Previous match",
                            identifier: "\(identifierPrefix)-previous", action: onPrevious)
@@ -69,9 +81,9 @@ struct InlineSearchField: View {
                            identifier: "\(identifierPrefix)-next", action: onNext)
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, DesignTokens.Space.stackLarge)
         .padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Palette.surface))
+        .searchFieldChrome(focused: focus.wrappedValue)
     }
 
     private func stepButton(_ symbol: String, label: String,

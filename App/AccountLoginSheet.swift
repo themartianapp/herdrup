@@ -40,6 +40,7 @@ struct AccountLoginSheet: View {
     @State private var paneID: String?
     @State private var signInURL: URL?
     @State private var code: String = ""
+    @FocusState private var codeFocused: Bool
     @State private var status: String = "Starting sign-in…"
     @State private var phase: Phase = .starting
     @State private var signedIn = false
@@ -121,7 +122,7 @@ struct AccountLoginSheet: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Palette.textDim)
             }
-            .buttonStyle(.circle(diameter: 36))
+            .buttonStyle(.circle())
             .accessibilityLabel("Close")
         }
         .padding(.horizontal, 16)
@@ -315,17 +316,12 @@ struct AccountLoginSheet: View {
                 }
                 TextField("code or URL from the browser", text: $code, axis: .vertical)
                     .font(Typography.machine(12))
-                    .foregroundStyle(Palette.text)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .lineLimit(1...3)
-                    .padding(10)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Palette.surfaceRaised))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8)
-                            .stroke(phase == .rejected ? Palette.waiting.opacity(0.4) : Color.clear,
-                                    lineWidth: 1)
-                    )
+                    .focused($codeFocused)
+                    .padding(.vertical, DesignTokens.Space.stackSmall)
+                    .herdrField(invalid: phase == .rejected, focused: codeFocused)
                 let ready = !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 inkControl("Sign in") { Task { await sendCode() } }
                     .disabled(!ready)

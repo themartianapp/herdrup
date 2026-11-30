@@ -21,6 +21,7 @@ struct AddAccountSheet: View {
     @State private var label = ""
     @State private var busy = false
     @State private var errorText: String?
+    @FocusState private var labelFocused: Bool
 
     private let kinds = ["claude", "codex", "kimi"]
 
@@ -35,10 +36,7 @@ struct AddAccountSheet: View {
                         kindSection
                         labelSection
                         if let errorText {
-                            Text(errorText)
-                                .font(Typography.machine(12))
-                                .foregroundStyle(Palette.died)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                            FieldErrorLine(errorText)
                                 .padding(.horizontal, 16)
                         }
                         createSection
@@ -66,7 +64,7 @@ struct AddAccountSheet: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Palette.textDim)
             }
-            .buttonStyle(.circle(diameter: 36))
+            .buttonStyle(.circle())
             .accessibilityLabel("Close")
         }
         .padding(.horizontal, 16)
@@ -139,12 +137,10 @@ struct AddAccountSheet: View {
             sectionLabel("LABEL")
             TextField("Claude · work", text: $label)
                 .font(Typography.machine(13))
-                .foregroundStyle(Palette.text)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
-                .padding(12)
-                .background(RoundedRectangle(cornerRadius: 11).fill(Palette.surface))
-                .overlay(RoundedRectangle(cornerRadius: 11).stroke(Palette.hairline, lineWidth: 1))
+                .focused($labelFocused)
+                .herdrField(focused: labelFocused)
                 .padding(.horizontal, 16)
             Text("how it reads in accounts, and in an agent's menu")
                 .font(Typography.machine(10))
@@ -156,13 +152,8 @@ struct AddAccountSheet: View {
     private var createSection: some View {
         VStack(spacing: 8) {
             let ready = !label.trimmingCharacters(in: .whitespaces).isEmpty && !busy
-            Button { Task { await create() } } label: {
-                HStack(spacing: 8) {
-                    if busy { TurningRing(color: Palette.ground) }
-                    Text(busy ? "Adding…" : "Add account")
-                }
-            }
-            .buttonStyle(.capsule(.filled, .large, fullWidth: true))
+            Button("Add account") { Task { await create() } }
+                .buttonStyle(.capsule(.filled, .large, fullWidth: true, busy: busy))
             .disabled(!ready)
             Text("sign in to it next, or later, from accounts")
                 .font(Typography.machine(10))

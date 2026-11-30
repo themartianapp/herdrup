@@ -480,7 +480,7 @@ struct GuestGramConversation: View {
         let to = resolvedTarget(merge)
         return VStack(alignment: .leading, spacing: 6) {
             if let sendError {
-                Text(sendError).font(Typography.app(12.5)).foregroundStyle(Palette.textDim)
+                FieldErrorLine(sendError)
                     .accessibilityIdentifier("guest-gram-send-error")
             }
             if selection == .all, inbox.shares.count > 1 {
@@ -506,11 +506,11 @@ struct GuestGramConversation: View {
             HStack(alignment: .bottom, spacing: 8) {
                 TextField(to.map { "Message \(inbox.label($0))" } ?? "Message", text: $draft, axis: .vertical)
                     .font(Typography.app(15))
+                    .tint(Palette.brand)
                     .lineLimit(1...5)
                     .focused($composerFocused)
                     .padding(.horizontal, 14).padding(.vertical, 9)
-                    .background(RoundedRectangle(cornerRadius: 20).fill(Palette.surface))
-                    .overlay(RoundedRectangle(cornerRadius: 20).stroke(Palette.hairline, lineWidth: 1))
+                    .composerChrome(focused: composerFocused)
                     .accessibilityIdentifier("guest-gram-composer")
                 Button { send(to: to) } label: {
                     Image(systemName: "arrow.up")

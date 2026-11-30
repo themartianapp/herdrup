@@ -2522,10 +2522,19 @@ private struct ChatRowView: View, Equatable {
             .lineSpacing(1)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 14).padding(.top, 9).padding(.bottom, 10)
-            .background(UnevenRoundedRectangle(topLeadingRadius: 18, bottomLeadingRadius: 18,
-                                               bottomTrailingRadius: 6, topTrailingRadius: 18)
-                .fill(Palette.surfaceRaised))
-            .stableContextMenu(previewCornerRadius: 18) { messageMenu(text, markdown: false) }
+            // Gram's bubble (`GramBubble`): a continuous `Radius.group` rectangle in the
+            // agents' fill, with `BubbleTail` out of the bottom trailing corner.
+            .background(RoundedRectangle(cornerRadius: GramBubble.radius, style: .continuous)
+                .fill(GramBubble.inFill))
+            .background(alignment: .bottomTrailing) {
+                BubbleTail()
+                    .fill(GramBubble.inFill)
+                    .frame(width: 24, height: 22)
+                    .scaleEffect(x: -1, y: 1)
+                    .offset(x: 6)
+                    .accessibilityHidden(true)
+            }
+            .stableContextMenu(previewCornerRadius: GramBubble.radius) { messageMenu(text, markdown: false) }
             .frame(maxWidth: sizeClass == .regular ? 480 : 296, alignment: .trailing)
             .accessibilityIdentifier("chat-user-bubble")
     }

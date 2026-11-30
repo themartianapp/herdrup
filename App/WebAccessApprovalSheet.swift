@@ -105,9 +105,9 @@ struct WebAccessApprovalSheet: View {
         let active = model.phase == .enterCode && index == digits.count && codeFocused
         let matched = model.phase == .matched || model.phase == .working && model.typed.count == 4
         return ZStack {
-            RoundedRectangle(cornerRadius: 10)
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous)
                 .fill(Palette.ground)
-            RoundedRectangle(cornerRadius: 10)
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous)
                 .stroke(active ? Palette.text : matched ? Palette.brand : Palette.hairline, lineWidth: active ? 2 : 1)
             if index < digits.count {
                 Text(String(digits[index])).font(Typography.app(28, .medium)).monospacedDigit()
@@ -124,24 +124,20 @@ struct WebAccessApprovalSheet: View {
     @ViewBuilder
     private var status: some View {
         if let error = model.codeError {
-            HStack(spacing: 6) {
-                Circle().fill(Palette.died).frame(width: 7, height: 7)
-                Text(error).font(Typography.app(14)).foregroundStyle(Palette.text)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("web-approve-error")
+            FieldErrorLine(error)
+                .accessibilityIdentifier("web-approve-error")
         }
         HStack(spacing: 6) {
             switch model.phase {
             case .starting, .waitingForBrowser:
-                ProgressView().controlSize(.mini).tint(Palette.textFaint)
+                Spinner(diameter: 10, lineWidth: 1.5)
                 Text("Waiting for the browser to show its code").font(Typography.app(13)).foregroundStyle(Palette.textFaint)
             case .matched:
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(Palette.brand)
                 Text("The code matches").font(Typography.app(13)).foregroundStyle(Palette.textDim)
                     .accessibilityIdentifier("web-approve-matched")
             default:
-                ProgressView().controlSize(.mini).tint(Palette.textFaint)
+                Spinner(diameter: 10, lineWidth: 1.5)
             }
             countdown
         }
@@ -326,9 +322,9 @@ struct WebAccessApprovalSheet: View {
                 Button {
                     Task { await model.approve() }
                 } label: {
-                    if model.phase == .working { ProgressView().tint(Palette.ground) } else { Text(model.unsure ? "Approve again" : "Approve") }
+                    Text(model.unsure ? "Approve again" : "Approve")
                 }
-                .buttonStyle(.capsule(.filled, .large, fullWidth: true))
+                .buttonStyle(.capsule(.filled, .large, fullWidth: true, busy: model.phase == .working))
                 .disabled(!model.canApprove)
                 .accessibilityIdentifier("web-approve-approve")
                 Button("Deny") {
