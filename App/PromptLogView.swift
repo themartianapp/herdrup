@@ -386,6 +386,9 @@ struct PromptLogSheet: View {
             }
         }
         .background(Palette.ground.ignoresSafeArea())
+        // A container keeps its children's identifiers: without it the sheet's identifier
+        // replaced theirs (Mark all read, the scroll view), and UI tests could not find them.
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("prompt-log-sheet")
     }
 
