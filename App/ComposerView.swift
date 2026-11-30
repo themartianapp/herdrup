@@ -719,7 +719,7 @@ struct ComposerAttachmentChip: View {
                 Image(state.isSent || state == .uploaded ? "ComposerCheck"
                       : state.isFailed ? "ComposerAlert" : isImage ? "ComposerPhoto" : "ComposerFile")
                     .resizable().renderingMode(.template).frame(width: 19, height: 19)
-                    .foregroundStyle(state.isFailed ? Palette.died : state.isSent ? Palette.text : Palette.textDim)
+                    .foregroundStyle(state.isFailed || state.isSent ? Palette.text : Palette.textDim)
             }
             .padding(2)
             .frame(width: 38, height: 38)
@@ -730,10 +730,13 @@ struct ComposerAttachmentChip: View {
                     .foregroundStyle(Palette.text)
                     .lineLimit(1).truncationMode(.tail)
                     .frame(height: 18 * Typography.scale, alignment: .leading)
-                Text(state.label(size: size)).font(Typography.app(10))
-                    .foregroundStyle(state.isFailed ? Palette.died : Palette.textDim)
-                    .monospacedDigit().lineLimit(1)
-                    .frame(height: 15 * Typography.scale, alignment: .leading)
+                HStack(spacing: 5) {
+                    if state.isFailed { StatusDot(.died) }
+                    Text(state.label(size: size)).font(Typography.app(10))
+                        .foregroundStyle(state.isFailed ? Palette.text : Palette.textDim)
+                        .monospacedDigit().lineLimit(1)
+                }
+                .frame(height: 15 * Typography.scale, alignment: .leading)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 

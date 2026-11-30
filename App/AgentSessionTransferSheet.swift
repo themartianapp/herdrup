@@ -219,7 +219,7 @@ struct AgentSessionTransferSheet: View {
                 )
             case .failed:
                 outcomePanel(
-                    icon: "exclamationmark.triangle.fill", color: Palette.died,
+                    icon: "exclamationmark.triangle.fill", color: Palette.text,
                     title: "Transfer failed",
                     text: transfer.error ?? "Herdr refused the transfer. Check the agent before trying again."
                 )
@@ -376,7 +376,7 @@ struct AgentSessionTransferSheet: View {
 
     private func progressPanel(_ title: String, _ text: String) -> some View {
         HStack(alignment: .top, spacing: 13) {
-            TurningRing(color: Palette.working, diameter: 22, lineWidth: 2)
+            Spinner(diameter: 22, lineWidth: 2).foregroundStyle(Palette.textDim)
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: 6) {
                 Text(title).font(Typography.app(16, .semibold)).foregroundStyle(Palette.text)
@@ -410,7 +410,7 @@ struct AgentSessionTransferSheet: View {
 
     private func errorPanel(_ text: String) -> some View {
         outcomePanel(
-            icon: "exclamationmark.triangle.fill", color: Palette.died,
+            icon: "exclamationmark.triangle.fill", color: Palette.text,
             title: "Could not verify the transfer", text: text
         )
     }

@@ -318,7 +318,7 @@ struct GuestGramConversation: View {
                             if let pageError {
                                 GramPageFailureLabel(message: pageError)
                             } else {
-                                ProgressView().controlSize(.small)
+                                Spinner(diameter: 12, lineWidth: 1.5)
                                 Text("Loading older messages…")
                             }
                         }
@@ -436,7 +436,7 @@ struct GuestGramConversation: View {
                     if let failure {
                         GramPageFailureLabel(message: failure)
                     } else {
-                        ProgressView().controlSize(.small)
+                        Spinner(diameter: 12, lineWidth: 1.5)
                         Text("Loading older messages…")
                     }
                 }

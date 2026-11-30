@@ -106,7 +106,7 @@ struct AccountSignInButtons: View {
                 Button { Task { await account.signIn(.google) } } label: {
                     HStack(spacing: 10) {
                         if account.busy == .signingIn(.google) {
-                            ProgressView().tint(.black)
+                            Spinner().foregroundStyle(.black)
                         } else {
                             Text("G").font(.system(size: 19, weight: .bold, design: .rounded))
                                 .foregroundStyle(Color(red: 0.26, green: 0.52, blue: 0.96))
@@ -170,7 +170,7 @@ private struct AccountProgressLine: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            ProgressView().tint(Palette.textDim)
+            Spinner().foregroundStyle(Palette.textDim)
             Text(text).font(Typography.app(15)).foregroundStyle(Palette.textDim)
         }
         .frame(maxWidth: .infinity, minHeight: 50)
@@ -294,7 +294,7 @@ struct HerdrUpAccountContent: View {
             Button { account.syncNow() } label: {
                 row(account.syncing ? "Syncing…" : "Sync now", systemImage: "arrow.triangle.2.circlepath",
                     subtitle: lastSyncLine) {
-                    if account.syncing { ProgressView().tint(Palette.textDim) }
+                    if account.syncing { Spinner().foregroundStyle(Palette.textDim) }
                 }
             }
             .buttonStyle(.plain)
@@ -320,7 +320,7 @@ struct HerdrUpAccountContent: View {
                 deviceRow(device)
             }
             if account.devices.isEmpty, account.enrolment == .enrolling || account.enrolment == .unknown {
-                row("Loading devices…", systemImage: "iphone") { ProgressView().tint(Palette.textDim) }
+                row("Loading devices…", systemImage: "iphone") { Spinner().foregroundStyle(Palette.textDim) }
             }
         }
         if pairs.available {
@@ -350,7 +350,7 @@ struct HerdrUpAccountContent: View {
         group(nil) {
             Button { confirmSignOut = true } label: {
                 row("Sign out", systemImage: "rectangle.portrait.and.arrow.right") {
-                    if account.busy == .signingOut { ProgressView().tint(Palette.textDim) }
+                    if account.busy == .signingOut { Spinner(label: "Signing out").foregroundStyle(Palette.textDim) }
                 }
             }
             .buttonStyle(.plain)

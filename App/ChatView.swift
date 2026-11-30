@@ -2447,12 +2447,17 @@ private struct ChatRowView: View, Equatable {
             }
         case .turnFailed(_, let status, let error):
             HStack(alignment: .firstTextBaseline, spacing: 7) {
-                Image(systemName: status == .aborted ? "stop.circle" : "exclamationmark.circle")
-                    .font(.system(size: 12, weight: .semibold))
+                if status == .aborted {
+                    Image(systemName: "stop.circle")
+                        .font(.system(size: 12, weight: .semibold))
+                } else {
+                    StatusDot(.died)
+                        .alignmentGuide(.firstTextBaseline) { $0[.bottom] }
+                }
                 Text(status == .aborted ? "Stopped" : "Failed\(error.map { " · \($0)" } ?? "")")
                     .font(Typography.app(14 * textScale)).lineLimit(3)
             }
-            .foregroundStyle(status == .aborted ? Palette.textFaint : Palette.died)
+            .foregroundStyle(status == .aborted ? Palette.textFaint : Palette.text)
             .accessibilityIdentifier("chat-turn-failed")
         case .summary(_, let text):
             HStack(spacing: 10) {

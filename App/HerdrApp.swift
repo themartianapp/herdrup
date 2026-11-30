@@ -3228,7 +3228,7 @@ struct TerminalHomeView: View {
                                              @ViewBuilder row: () -> Row) -> some View {
             Button(action: select, label: row)
                 .buttonStyle(.plain)
-                .contentShape(.hoverEffect, RoundedRectangle(cornerRadius: 14))
+                .contentShape(.hoverEffect, RoundedRectangle(cornerRadius: DesignTokens.Radius.selection))
                 .hoverEffect(.highlight)
                 .accessibilityIdentifier(identifier)
                 .accessibilityAddTraits(selected ? .isSelected : [])
@@ -5074,7 +5074,7 @@ struct TerminalHomeView: View {
             AgentFolderRow(summary: summary, sidebar: hSizeClass == .regular,
                            separator: aboveOpen != Self.folderKey(folder.id))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.listRow)
         .accessibilityIdentifier("agent-folder-\(folder.id)")
         .accessibilityLabel("\(folder.name), \(summary.agentCountText), \(summary.summaryLine)")
         .accessibilityValue("\(summary.isOpen ? "expanded" : "collapsed"), \(summary.waitingCount) waiting, \(summary.stoppedCount) stopped")
@@ -5395,8 +5395,11 @@ struct TerminalHomeView: View {
                 herdrInstallGuidance
             } else if let host = unavailableDaemonHost {
                 VStack(spacing: 10) {
-                    Text("herdr isn't running on \(host)")
-                        .font(Typography.app(18, .semibold)).foregroundStyle(Palette.died)
+                    HStack(spacing: DesignTokens.Space.stackSmall) {
+                        StatusDot(.died)
+                        Text("herdr isn't running on \(host)")
+                            .font(Typography.app(18, .semibold)).foregroundStyle(Palette.text)
+                    }
                     Text("herdr is installed, but it isn't running. Start it on that computer, then retry:")
                         .font(Typography.app(13)).foregroundStyle(Palette.textDim)
                         .multilineTextAlignment(.center)
@@ -9012,9 +9015,12 @@ struct SettingsView: View {
                     Text(machineName)
                         .font(Typography.app(title.size, title.weight)).foregroundStyle(Palette.text)
                         .lineLimit(1).truncationMode(.middle)
-                    Text(machineCardStatus)
-                        .font(Typography.app(15)).foregroundStyle(connected ? Palette.textDim : Palette.died)
-                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        if !connected { StatusDot(.died) }
+                        Text(machineCardStatus)
+                            .font(Typography.app(15)).foregroundStyle(Palette.textDim)
+                            .lineLimit(1)
+                    }
                     if let machineVersionLine {
                         Text(machineVersionLine)
                             .font(Typography.machine(DesignTokens.Text.CardSubtitle.size))
@@ -9660,7 +9666,7 @@ struct SettingsView: View {
             Spacer(minLength: 8)
             if let peer { peerBadge(peer.reachability) }
             if federationBusyID == machine.profileID {
-                ProgressView()
+                Spinner(label: "Updating")
             } else {
                 Button(machine.hasFederationPolicy ? "Unfederate" : "Federate") {
                     if machine.hasFederationPolicy {
@@ -9884,14 +9890,16 @@ struct SettingsView: View {
             if account.active {
                 StatusDot(.done, label: "active")
             } else {
-                Text("exhausted")
-                    .font(Typography.app(11, .semibold)).foregroundStyle(Palette.died)
-                    .lineLimit(1)
-                    .fixedSize()
-                    .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(Capsule().fill(Palette.died.opacity(0.12)))
-                    .overlay(Capsule().stroke(Palette.died.opacity(0.5), lineWidth: 1))
-                    .accessibilityLabel(Text("exhausted"))
+                HStack(spacing: 5) {
+                    StatusDot(.died)
+                    Text("exhausted").foregroundStyle(Palette.text)
+                }
+                .font(Typography.app(11, .semibold))
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(Capsule().fill(Palette.surfaceRaised))
+                .overlay(Capsule().stroke(Palette.hairline, lineWidth: 1))
             }
         }
     }
@@ -9974,14 +9982,10 @@ struct SettingsView: View {
         usageResetLabel(resetsAt: raw)
     }
 
-    /// Usage colour by headroom: comfortable green, amber as it tightens, red at the
-    /// cap. The same meaning-carrying palette as the agent status badges.
+    /// Usage colour by headroom: comfortable green, amber once it tightens. The cap itself is
+    /// the readout and the account's "exhausted" pill (a `died` dot), never a red bar.
     private func usageColor(_ percent: Double) -> Color {
-        switch percent {
-        case ..<75:  return Palette.done
-        case ..<95:  return Palette.waiting
-        default:     return Palette.died
-        }
+        percent < 75 ? Palette.done : Palette.waiting
     }
 
     private var notifySection: some View {
@@ -10466,8 +10470,7 @@ struct SettingsView: View {
                 .font(Typography.app(12, .medium)).foregroundStyle(Palette.done)
                 .padding(.horizontal, 20).padding(.top, 8)
         case .failed(let message):
-            Text(message)
-                .font(Typography.app(12)).foregroundStyle(Palette.died)
+            FieldErrorLine(message)
                 .padding(.horizontal, 20).padding(.top, 8)
         case .idle, .purchasing:
             EmptyView()
@@ -10485,7 +10488,7 @@ struct SettingsView: View {
                     .font(Typography.app(15)).foregroundStyle(Palette.text)
                 Spacer()
                 if isPurchasing(product) {
-                    ProgressView().tint(Palette.textDim)
+                    Spinner(label: "Purchasing").foregroundStyle(Palette.textDim)
                 } else {
                     Text(product.displayPrice)
                         .font(Typography.machine(13, .semibold)).foregroundStyle(Palette.text)

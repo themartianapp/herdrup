@@ -89,6 +89,8 @@ struct GuestPersonPage: View {
     /// removal instead of going blank under the pop.
     @State private var shown: GuestAccessModel.Person?
     @State private var confirming: Confirmation?
+    /// The device the person's menu asked to remove, confirmed before it goes.
+    @State private var deviceCandidate: GuestDeviceInfo?
     @State private var working = false
     @State private var actionError: String?
 
@@ -126,6 +128,19 @@ struct GuestPersonPage: View {
             Button("Cancel", role: .cancel) {}
         } message: { confirm in
             if let item { Text(message(confirm, item: item)) }
+        }
+        .confirmationDialog("Remove \(deviceCandidate.map(GuestPeopleText.deviceName) ?? "device")?",
+                            isPresented: $deviceCandidate.isPresent(), titleVisibility: .visible,
+                            presenting: deviceCandidate) { device in
+            if let item {
+                Button("Remove device", role: .destructive) {
+                    Task { await removeDevice(device, item: item) }
+                }
+                .accessibilityIdentifier("guest-confirm-remove-device")
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("It can no longer open the agents shared with \(item?.person.name ?? "this person").")
         }
         .alert("Shared access", isPresented: $actionError.isPresent()) {
             Button("OK", role: .cancel) {}
@@ -326,7 +341,7 @@ struct GuestPersonPage: View {
             if item.person.accountBound {
                 Menu {
                     Button(role: .destructive) {
-                        Task { await removeDevice(device, item: item) }
+                        deviceCandidate = device
                     } label: {
                         Label("Remove device", systemImage: "minus.circle")
                     }

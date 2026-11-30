@@ -289,7 +289,7 @@ private struct SpinnerRing: View {
 }
 
 /// The "working" status shape: the `Spinner` ring in a status colour (the working blue on an
-/// agent's avatar badge; larger in the sign-in flow's "starting" composition, 30/2).
+/// agent's avatar badge). Plain loading uses `Spinner` in the text colour, never this.
 struct TurningRing: View {
     var color: Color
     var diameter: CGFloat = 13

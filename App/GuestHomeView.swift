@@ -302,7 +302,7 @@ struct GuestHomeView: View {
         } else {
             switch status {
             case .loading:
-                ProgressView().tint(Palette.textDim).frame(height: 64).padding(.top, 26)
+                AgentRowsSkeleton(sidebar: false, rows: 1)
             case .live(let row):
                 HStack(spacing: 0) {
                     Button {

@@ -111,16 +111,16 @@ struct ServerUpdateCardView: View {
     private func failed(old: String, failure: ServerUpdateFailure, canRetry: Bool) -> some View {
         switch failure {
         case .needsAttention:
-            header("exclamationmark.triangle.fill", Palette.died, "herdr may need a hand on \(host)")
+            header("exclamationmark.triangle.fill", Palette.text, "herdr may need a hand on \(host)")
             dim("Open a terminal there and run herdr status server. Nothing was closed.")
         case .rolledBack:
-            header("exclamationmark.triangle.fill", Palette.died, "Update didn't finish")
+            header("exclamationmark.triangle.fill", Palette.text, "Update didn't finish")
             dim("The new version didn't pass its checks, so herdr switched back to \(old). Your terminals are fine.")
         case .lostTrack:
-            header("exclamationmark.triangle.fill", Palette.died, "Lost track of the update")
+            header("exclamationmark.triangle.fill", Palette.text, "Lost track of the update")
             dim("\(host) stopped answering while it switched. Your terminals keep running there.")
         case .downloadStopped, .noChange, .refused:
-            header("exclamationmark.triangle.fill", Palette.died, "Update didn't finish")
+            header("exclamationmark.triangle.fill", Palette.text, "Update didn't finish")
             dim(old.isEmpty
                 ? "Nothing changed. Your terminals are fine."
                 : "Nothing changed. herdr \(old) is still running, and your terminals are fine.")
@@ -251,10 +251,11 @@ struct ServerUpdateCardView: View {
         .padding(.top, 14)
     }
 
+    /// A done or waiting card's status edge. A failed card keeps the quiet hairline: its
+    /// header says what went wrong, with no red in the drawing.
     private func edge(_ card: ServerUpdateCard) -> Color? {
         switch card {
         case .done: return Palette.done
-        case .failed: return Palette.died
         case .restartPending: return Palette.waiting
         default: return nil
         }

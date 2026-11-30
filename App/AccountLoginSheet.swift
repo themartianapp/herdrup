@@ -157,7 +157,7 @@ struct AccountLoginSheet: View {
 
     private var startingBoard: some View {
         VStack(spacing: 14) {
-            TurningRing(color: Palette.working, diameter: 30, lineWidth: 2)
+            Spinner(diameter: 30, lineWidth: 2).foregroundStyle(Palette.textDim)
             VStack(spacing: 6) {
                 Text(status)
                     .font(Typography.app(16, .semibold))
@@ -290,7 +290,7 @@ struct AccountLoginSheet: View {
                 // The input is REPLACED, not disabled, and the wait names who it is
                 // waiting on and for how long.
                 HStack(spacing: 9) {
-                    TurningRing(color: Palette.working)
+                    Spinner().foregroundStyle(Palette.textDim)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Signing you in…")
                             .font(Typography.app(14))

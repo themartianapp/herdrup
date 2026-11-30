@@ -313,9 +313,7 @@ struct AgentAvatarSheet: View {
                     mascotGrid
                     actions
                     if let error {
-                        Text(error)
-                            .font(Typography.app(13.5)).foregroundStyle(Palette.died)
-                            .multilineTextAlignment(.center)
+                        FieldErrorLine(error)
                             .accessibilityIdentifier("agent-avatar-error")
                     }
                     Text("Guests you share this agent with will see this picture.")
@@ -513,8 +511,7 @@ struct AgentAvatarCropView: View {
                 }
 
                 if failed {
-                    Text("That photo couldn't be made small enough.")
-                        .font(Typography.app(13.5)).foregroundStyle(Palette.died)
+                    FieldErrorLine("That photo couldn't be made small enough.")
                 }
                 Text("Drag to move, pinch to zoom.")
                     .font(Typography.app(13)).foregroundStyle(Palette.textFaint)

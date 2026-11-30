@@ -44,7 +44,7 @@ struct PaneHeaderRefreshButton: View {
     var body: some View {
         Button(action: action) {
             Group {
-                if refreshing { ProgressView().controlSize(.small) }
+                if refreshing { Spinner() }
                 else { Image(systemName: "arrow.clockwise").font(.system(size: 15, weight: .medium)) }
             }
                 .foregroundStyle(Palette.text)
@@ -148,7 +148,7 @@ struct TerminalHistoryCapsule: View {
             EmptyView()
         case .loading:
             capsule {
-                ProgressView().controlSize(.small).tint(Palette.textFaint)
+                Spinner(diameter: 12, lineWidth: 1.5).foregroundStyle(Palette.textFaint)
                 Text("Loading earlier output…")
             }
             .foregroundStyle(Palette.textFaint)

@@ -1078,7 +1078,7 @@ private struct TopicsList: View {
                 Button { Task { await model.organise(client: client) } } label: {
                     ZStack {
                         Text("Organise").opacity(model.organising ? 0 : 1)
-                        if model.organising { ProgressView().controlSize(.mini).tint(Palette.textDim) }
+                        if model.organising { Spinner(diameter: 12, lineWidth: 1.5) }
                     }
                 }
                 .buttonStyle(.capsule(.secondary, .compact))
@@ -1112,11 +1112,7 @@ private struct TopicsList: View {
                 .textInputAutocapitalization(.never)
                 .accessibilityIdentifier("topics-search-field")
                 // Esc (a hardware keyboard) clears the search.
-                .onKeyPress(.escape) {
-                    guard !search.isEmpty else { return .ignored }
-                    search = ""
-                    return .handled
-                }
+                .clearsOnEscape($search)
         }
         .padding(.horizontal, compact ? 10 : 9)
         .frame(height: metrics.searchHeight)
@@ -1849,7 +1845,7 @@ private struct TopicChat: View {
                     ForEach(draft.attachments) { attachmentChip($0) }
                     if draft.loadingAttachment {
                         HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
+                            Spinner(diameter: 12, lineWidth: 1.5)
                             Text("Adding attachment…").font(Typography.app(12))
                         }
                         .foregroundStyle(Palette.textDim)

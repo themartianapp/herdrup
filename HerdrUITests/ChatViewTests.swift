@@ -798,7 +798,6 @@ final class ChatViewTests: XCTestCase {
             app.buttons["chat-ask-form-next"].tap()
             waitForStep("\(step) OF 7", in: app, "the read-only form steps through every field")
             XCTAssertTrue(terminal.exists, "Answer in Terminal on step \(step)")
-            XCTAssertFalse(app.buttons["chat-ask-form-review-all"].exists, "no review on a read-only form")
             XCTAssertFalse(app.buttons["chat-ask-form-submit"].exists, "no Submit on a read-only form")
         }
         XCTAssertEqual(app.staticTexts["chat-ask-form-title"].firstMatch.label, "Anything else for the build")

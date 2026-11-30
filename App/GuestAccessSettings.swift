@@ -208,6 +208,7 @@ struct GuestAccessSection: View {
     let reload: () async -> Void
 
     @AppStorage(GuestOwnerName.storageKey) private var ownerName = ""
+    @FocusState private var ownerNameFocused: Bool
     @State private var actionError: String?
 
     var body: some View {
@@ -382,11 +383,9 @@ struct GuestAccessSection: View {
     private var ownerNameField: some View {
         VStack(alignment: .leading, spacing: 6) {
             TextField("", text: $ownerName, prompt: Text("Your name").foregroundStyle(Palette.textFaint))
-                .font(Typography.app(16)).foregroundStyle(Palette.text)
                 .textInputAutocapitalization(.words).autocorrectionDisabled()
-                .padding(.horizontal, 14).frame(height: 50)
-                .background(RoundedRectangle(cornerRadius: 14).fill(Palette.surface))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Palette.hairline, lineWidth: 1))
+                .focused($ownerNameFocused)
+                .herdrField(focused: ownerNameFocused)
                 .accessibilityIdentifier("guest-settings-owner-name")
             Text("People you share with see “Shared by \(GuestOwnerName.normalized(ownerName) ?? "you")”. New invites use it.")
                 .font(Typography.app(12.5)).foregroundStyle(Palette.textFaint)
