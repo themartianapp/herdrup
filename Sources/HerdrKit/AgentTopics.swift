@@ -767,6 +767,123 @@ public final class TopicsListRounds {
     }
 }
 
+/// The Topics view's list state across session-file seeding, live/cached `agent.topics.list`
+/// snapshots (`stale`, `as_of_unix_ms`), and optimistic topic creation.
+///
+/// Kept in `HerdrKit` so `TopicsModel` and Linux unit tests exercise the exact decision rules:
+/// - Responses whose `asOfUnixMs` is older than a previously accepted `asOfUnixMs` are ignored.
+/// - Stale empty cached responses (`stale == true && topics.isEmpty`) keep seeded/existing rows
+///   and do not flip `listAnswered` to true (so `"No topics yet."` is never shown while stale).
+/// - Optimistically created topics insert a `.starting` placeholder immediately so a slow,
+///   failed, or stale refresh cannot drop the reader back to the topics list.
+public struct TopicsListState: Sendable, Equatable {
+    /// Topics to display, in `AgentTopicList.ordered` order.
+    public private(set) var topics: [AgentTopic] = []
+    /// An authoritative (non-stale-empty) list has answered this page's life: the server's
+    /// lists, not `topic_sessions`, decide the rows, and an empty list may show `"No topics yet."`.
+    public private(set) var listAnswered = false
+    /// The session file holds topics (`topic_sessions`).
+    public private(set) var sessionTopicsKnown = false
+    /// Newest accepted `as_of_unix_ms` (0 when none has been reported).
+    public private(set) var lastAsOfUnixMs: UInt64 = 0
+    /// Whether the latest accepted list was served from a stale cache.
+    public private(set) var stale = false
+    /// Topics created locally (`agent.topics.new`) that have not yet been superseded by a fresh
+    /// (non-stale) list or observed in a server list.
+    private var optimistic: [String: AgentTopic] = [:]
+
+    public enum ApplyOutcome: Sendable, Equatable {
+        /// `list.asOfUnixMs` was older than `lastAsOfUnixMs`: ignored completely.
+        case ignoredOlder
+        /// `list.stale && list.topics.isEmpty`: existing/seeded rows and `listAnswered` kept.
+        case staleEmpty
+        /// `list` updated `topics` (and marked `listAnswered = true`).
+        case applied
+    }
+
+    public init() {}
+
+    /// Whether the Topics list may show its `"No topics yet."` empty state.
+    public func showsEmptyState(loaded: Bool, problem: String?) -> Bool {
+        loaded && listAnswered && topics.isEmpty && problem == nil
+    }
+
+    /// Seeds the list from `agent.list`'s `topic_sessions` until an authoritative list answers.
+    public mutating func seed(sessions: [AgentTopicSession]) {
+        let rows = AgentTopicList.seeded(from: sessions)
+        sessionTopicsKnown = !rows.isEmpty
+        guard !listAnswered, !rows.isEmpty else { return }
+        let merged = mergeOptimistic(into: rows)
+        if merged != topics { topics = merged }
+    }
+
+    /// Optimistically inserts a newly created topic (`.starting`) if not already listed, so the
+    /// chat opens at once and survives a slow, failed, or stale refresh.
+    @discardableResult
+    public mutating func insertOptimistic(id: String, title: String, nowUnixMs: UInt64) -> Bool {
+        guard !id.isEmpty else { return false }
+        guard !topics.contains(where: { $0.id == id }) else { return false }
+        let placeholder = AgentTopic(
+            id: id,
+            title: title.trimmingCharacters(in: .whitespacesAndNewlines),
+            state: .starting,
+            turns: 0,
+            queued: 0,
+            createdUnixMs: nowUnixMs,
+            lastActivityUnixMs: nowUnixMs
+        )
+        optimistic[id] = placeholder
+        topics = AgentTopicList(agent: "", paneID: "", topics: [placeholder] + topics).ordered
+        return true
+    }
+
+    /// Applies one `agent.topics.list` response, honouring `asOfUnixMs` ordering and `stale`.
+    @discardableResult
+    public mutating func apply(_ list: AgentTopicList) -> ApplyOutcome {
+        let asOf = list.asOfUnixMs ?? 0
+        // An answer older than the list shown (a cache behind the refresh that brought it):
+        // the newer list stays (matching herdrup-desktop desk_topics.go / web/desk.ts).
+        if asOf > 0 && asOf < lastAsOfUnixMs {
+            return .ignoredOlder
+        }
+        let ordered = list.ordered
+        if list.stale && ordered.isEmpty {
+            stale = true
+            if asOf > 0 { lastAsOfUnixMs = asOf }
+            return .staleEmpty
+        }
+        listAnswered = true
+        stale = list.stale
+        if asOf > 0 { lastAsOfUnixMs = asOf }
+        if !list.stale {
+            optimistic.removeAll()
+            if ordered != topics { topics = ordered }
+        } else {
+            // Retire optimistic placeholders already present in the stale list; keep any still
+            // absent so a stale cache cannot drop a topic created moments ago.
+            for topic in ordered { optimistic.removeValue(forKey: topic.id) }
+            let merged = mergeOptimistic(into: ordered)
+            if merged != topics { topics = merged }
+        }
+        return .applied
+    }
+
+    /// Resets freshness tracking when the agent permanently stops offering topics.
+    public mutating func resetFreshness() {
+        lastAsOfUnixMs = 0
+        stale = false
+        optimistic.removeAll()
+    }
+
+    private func mergeOptimistic(into base: [AgentTopic]) -> [AgentTopic] {
+        guard !optimistic.isEmpty else { return base }
+        let ids = Set(base.map(\.id))
+        let missing = optimistic.values.filter { !ids.contains($0.id) }
+        guard !missing.isEmpty else { return base }
+        return AgentTopicList(agent: "", paneID: "", topics: missing + base).ordered
+    }
+}
+
 extension AgentTopicsError {
     /// The agent will not offer topics for the rest of this page's life: `topics_unsupported`
     /// or a server without `agent_topics`. Anything else may pass, `agent_not_found` too: a

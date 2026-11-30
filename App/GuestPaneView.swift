@@ -150,11 +150,18 @@ struct GuestPaneView: View {
                                      unsupported: chatModel.unsupportedRecoverable)
     }
     private var showingChat: Bool { showsChat && tab == .chat }
-    /// The Topics tab: a shared omp agent that offers topics, on a host with `agent_topics`.
+    /// The Topics tab: a shared omp agent on a host with `agent_topics` that answered its
+    /// topic list this session, or whose session file already holds topics.
     private var showsTopics: Bool {
-        topicsCapable && ChatPreference.isOmp(agent?.agent) && topicsModel.offered
+        topicsCapable && ChatPreference.isOmp(agent?.agent)
+            && (topicsModel.offered || agent?.topicSessions?.contains { !$0.topicID.isEmpty } == true)
     }
     private var showingTopics: Bool { showsTopics && tab == .topics }
+    /// iPhone, a topic open: the topic is its own screen, with its own "‹ Topics" and
+    /// "Terminal" header, so the guest page's header, status row and tab strip step aside.
+    private var topicFullScreen: Bool {
+        sizeClass == .compact && showingTopics && topicsModel.topic(topicsModel.selectedTopicID) != nil
+    }
     /// Neither Chat nor Topics covers the terminal.
     private var showingTerminal: Bool { !showingChat && !showingTopics }
 
@@ -163,9 +170,11 @@ struct GuestPaneView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header
-            statusRow
-            if showsGram || showsChat || showsTopics { tabStrip }
+            if !topicFullScreen {
+                header
+                statusRow
+                if showsGram || showsChat || showsTopics { tabStrip }
+            }
             ZStack(alignment: .bottom) {
                 // The terminal stays mounted under the Gram and Chat tabs, so its stream and
                 // scrollback survive a look at them.
@@ -270,10 +279,16 @@ struct GuestPaneView: View {
         // share comes back running after a pause, a reconnect or the host going offline, and
         // when the agent's status changes. The Topics tab then polls the list every 15 s.
         .task(id: [topicsCapable ? "topics" : "", ChatPreference.isOmp(agent?.agent) ? "omp" : "",
-                   availability == .running ? "running" : "", agent?.agentStatus ?? ""]) {
+                   availability == .running ? "running" : "", agent?.agentStatus ?? "",
+                   (agent?.topicSessions ?? []).map(\.topicID).joined(separator: ",")]) {
             guard topicsCapable, ChatPreference.isOmp(agent?.agent), availability == .running,
                   !topicsModel.offered else { return }
             await topicsModel.discover(client: client)
+        }
+        // The session file's topics fill the list until the agent's first list answers, so a
+        // busy or slow agent never leaves Topics with only the Inbox.
+        .onChange(of: agent?.topicSessions ?? [], initial: true) { _, sessions in
+            topicsModel.seed(sessions: sessions)
         }
         // While the host refuses this chat-capable agent a transcript (`transcript_unsupported`),
         // ask again at pane scope: soon after it starts, then less often, and immediately when
