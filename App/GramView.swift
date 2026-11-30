@@ -54,6 +54,9 @@ struct GramView: View {
     /// The board's agents (live, local and federated), so the "@" list and the sheet offer
     /// every agent Gram can write to, not only those that wrote in the loaded messages.
     var roster: [AgentInfo] = []
+    /// Prompt history store and open handler for the compact Gram top bar.
+    var promptLog: PromptLogStore? = nil
+    var onOpenPromptLog: ((PromptLogItem) -> Void)? = nil
 
     /// The last server snapshot (newest first) and the owner's just-posted messages
     /// not yet reflected in a snapshot. `messages` composes them so a background poll
@@ -753,9 +756,19 @@ struct GramView: View {
             .foregroundStyle(Palette.waiting)
     }
 
-    /// Search (when there is something to filter) and the Inbox / Saved toggle.
+    /// Search (when there is something to filter), prompt history (compact), and Inbox / Saved.
     private var headerTrailing: some View {
         HStack(spacing: 0) {
+            if hSizeClass != .regular, let promptLog, let onOpenPromptLog {
+                PromptLogToolbarButton(
+                    store: promptLog,
+                    client: client,
+                    agents: roster,
+                    onOpen: onOpenPromptLog,
+                    inSectionBar: false,
+                    identifier: "gram-prompt-log-button"
+                )
+            }
             if offersOwnSearch {
                 InlineSearchToggle(isOpen: searchFieldIsOpen, identifier: "gram-search",
                                    target: CGSize(width: 40, height: 44)) { toggleSearch() }

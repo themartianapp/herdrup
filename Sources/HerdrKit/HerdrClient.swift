@@ -2429,6 +2429,43 @@ public actor HerdrClient {
                        as: GuestAuditResult.self).entries
     }
 
+    // MARK: - Prompt log (owner)
+
+    /// List recent prompts and their reply state (`prompt_log.list`), newest first.
+    /// For a federated peer pass its alias as `machine` (same routing as `guestList(machine:)`).
+    public func promptLog(
+        machine: String? = nil,
+        includeGuests: Bool = false,
+        limit: Int = 200,
+        beforeID: String? = nil
+    ) async throws -> PromptLogListResult {
+        try await call("prompt_log.list",
+                       PromptLogListParams(includeGuests: includeGuests, limit: limit,
+                                           beforeID: beforeID, machine: machine),
+                       as: PromptLogListResult.self)
+    }
+
+    /// Mark one or more prompt log entries (or all unread finished entries) read (`prompt_log.mark_read`).
+    @discardableResult
+    public func promptLogMarkRead(
+        machine: String? = nil,
+        ids: [String]? = nil,
+        all: Bool? = nil
+    ) async throws -> PromptLogMarkReadResult {
+        try await call("prompt_log.mark_read",
+                       PromptLogMarkReadParams(ids: ids, all: all, machine: machine),
+                       as: PromptLogMarkReadResult.self)
+    }
+
+    /// Subscribe to prompt log revisions (`prompt_log.changed`). Call only when the server
+    /// advertises `prompt_log`.
+    public nonisolated func subscribePromptLogChanges() -> AsyncThrowingStream<PromptLogStreamLine, Error> {
+        openLineStream(id: "herdrkit:events.subscribe:prompt-log", method: "events.subscribe",
+                       params: SubscribeParams(subscriptions: [Subscription(.promptLogChanged)])) {
+            { try PromptLogStreamLine.decode($0) }
+        }
+    }
+
     // MARK: - Owner access for browsers (web owner access WIRE-PLAN §1.4)
 
     /// This machine's relay identity and owner-access protocol (`owner_access.info`). A herdr

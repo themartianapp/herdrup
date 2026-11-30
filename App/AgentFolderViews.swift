@@ -113,11 +113,18 @@ struct AgentFolderPicture: View {
     }
 }
 
-/// One action behind an agent row, revealed by swiping right.
+/// Which edge of a row holds its swipe actions.
+enum RowSwipeEdge {
+    case leading
+    case trailing
+}
+
+/// One action behind a row, revealed by swiping.
 struct RowSwipeAction: Identifiable {
     let title: String
     let systemImage: String
     let tint: Color
+    var ink: Color = Palette.ground
     let identifier: String
     let action: () -> Void
     var id: String { identifier }
@@ -129,11 +136,18 @@ extension View {
     /// row observes only its own `RowSwipeController.Box`, so a swipe redraws that row only.
     func leadingSwipeActions(_ actions: [RowSwipeAction], id: String,
                              in swipes: RowSwipeController) -> some View {
-        modifier(LeadingSwipeActions(actions: actions, id: id, swipes: swipes))
+        modifier(RowSwipeActionsModifier(edge: .leading, actions: actions, id: id, swipes: swipes))
+    }
+
+    /// Swipe left to reveal `actions` at the row's trailing edge.
+    func trailingSwipeActions(_ actions: [RowSwipeAction], id: String,
+                              in swipes: RowSwipeController) -> some View {
+        modifier(RowSwipeActionsModifier(edge: .trailing, actions: actions, id: id, swipes: swipes))
     }
 }
 
-private struct LeadingSwipeActions: ViewModifier {
+private struct RowSwipeActionsModifier: ViewModifier {
+    let edge: RowSwipeEdge
     let actions: [RowSwipeAction]
     let id: String
     let swipes: RowSwipeController
@@ -147,12 +161,18 @@ private struct LeadingSwipeActions: ViewModifier {
         } else {
             let box = swipes.box(id)
             let width = revealWidth
-            let offset = min(max(0, (box.revealed ? width : 0) + box.drag), width + 24)
-            // The actions sit behind the row, as tall as it, and show as it slides right.
+            let offset: CGFloat = switch edge {
+            case .leading:
+                min(max(0, (box.revealed ? width : 0) + box.drag), width + 24)
+            case .trailing:
+                max(min(0, (box.revealed ? -width : 0) + box.drag), -(width + 24))
+            }
+            let revealedNow = edge == .leading ? offset > 0 : offset < 0
+            // The actions sit behind the row, as tall as it, and show as it slides.
             content
                 .offset(x: offset)
-                .background(alignment: .leading) {
-                    if offset > 0 || box.revealed {
+                .background(alignment: edge == .leading ? .leading : .trailing) {
+                    if revealedNow || box.revealed {
                         HStack(spacing: 0) {
                             ForEach(actions) { action in
                                 Button {
@@ -165,7 +185,7 @@ private struct LeadingSwipeActions: ViewModifier {
                                         Text(action.title)
                                             .font(Typography.app(12, .semibold))
                                     }
-                                    .foregroundStyle(Palette.ground)
+                                    .foregroundStyle(action.ink)
                                     .frame(width: Self.actionWidth)
                                     .frame(maxHeight: .infinity)
                                     .background(action.tint)
@@ -213,6 +233,7 @@ final class RowSwipeController: NSObject, UIGestureRecognizerDelegate {
         var revealed = false
     }
 
+    private let edge: RowSwipeEdge
     private var boxes: [String: Box] = [:]
     /// The swipeable rows' markers now in a window.
     private let markers = NSHashTable<RowSwipeMarkerView>.weakObjects()
@@ -222,6 +243,11 @@ final class RowSwipeController: NSObject, UIGestureRecognizerDelegate {
     private var swiping: (id: String, revealWidth: CGFloat)?
 
     private static let spring = Animation.spring(response: 0.3, dampingFraction: 0.86)
+
+    init(edge: RowSwipeEdge = .leading) {
+        self.edge = edge
+        super.init()
+    }
 
     /// The row's box, made on first use. A plain dictionary write: it invalidates nothing.
     func box(_ id: String) -> Box {
@@ -286,8 +312,12 @@ final class RowSwipeController: NSObject, UIGestureRecognizerDelegate {
             // Where a flick would carry the row, as SwiftUI's predictedEndTranslation does.
             let predicted = translation + pan.velocity(in: pan.view).x * 0.2
             let box = self.box(id)
+            let shouldReveal: Bool = switch edge {
+            case .leading: (box.revealed ? width : 0) + predicted > width / 2
+            case .trailing: (box.revealed ? -width : 0) + predicted < -width / 2
+            }
             withAnimation(Self.spring) {
-                box.revealed = (box.revealed ? width : 0) + predicted > width / 2
+                box.revealed = shouldReveal
                 box.drag = 0
             }
         case .cancelled, .failed:

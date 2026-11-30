@@ -745,6 +745,8 @@ public enum SubscriptionType: String, Codable, Sendable {
     case layoutUpdated = "layout.updated"
     /// An omp agent's topic changed (servers advertising `agent_topics`); no `pane_id`.
     case agentTopicsChanged = "agent.topics.changed"
+    /// The server's prompt log changed (servers advertising `prompt_log`); no `pane_id`.
+    case promptLogChanged = "prompt_log.changed"
 }
 
 /// A single subscription entry. Pane-scoped kinds require `paneID`; the server
@@ -1236,6 +1238,9 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
     /// `pair.add_key`: the owner's own connection can add another device's SSH key (pairing
     /// from another device). False: the approver lists the machine as needing a herdr update.
     public let pairAddKey: Bool
+    /// `prompt_log.list` / `prompt_log.mark_read` and the `prompt_log.changed` event:
+    /// server-side log of the owner's prompts and their reply state.
+    public let promptLog: Bool
 
     enum CodingKeys: String, CodingKey {
         case liveHandoff = "live_handoff"
@@ -1262,6 +1267,7 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         case transcriptRelayEntries = "transcript_relay_entries"
         case transcriptAgy = "transcript_agy"
         case pairAddKey = "pair_add_key"
+        case promptLog = "prompt_log"
     }
 
     public init(from decoder: Decoder) throws {
@@ -1293,6 +1299,7 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         transcriptRelayEntries = try c.decodeIfPresent(Bool.self, forKey: .transcriptRelayEntries) ?? false
         transcriptAgy = try c.decodeIfPresent(Bool.self, forKey: .transcriptAgy) ?? false
         pairAddKey = try c.decodeIfPresent(Bool.self, forKey: .pairAddKey) ?? false
+        promptLog = try c.decodeIfPresent(Bool.self, forKey: .promptLog) ?? false
     }
 }
 
