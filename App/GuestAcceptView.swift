@@ -206,7 +206,7 @@ struct GuestAcceptView: View {
         Button { Task { await run(bind: bind) } } label: {
             ZStack {
                 Text(title).opacity(accepting == bind ? 0 : 1)
-                if accepting == bind { ProgressView().tint(variant.ink) }
+                if accepting == bind { ProgressView().tint(variant.ink(.disabled)) }
             }
             .frame(minHeight: 50)
         }

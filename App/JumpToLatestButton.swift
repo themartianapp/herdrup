@@ -24,10 +24,10 @@ struct JumpToLatestButton: View {
         Button(action: action) {
             Group {
                 if busy {
-                    ProgressView().controlSize(.small).tint(Palette.text)
+                    Spinner().foregroundStyle(Palette.text)
                 } else {
                     Image(systemName: systemImage)
-                        .font(.system(size: 18 * diameter / 44, weight: .medium))
+                        .font(.system(size: DesignTokens.Size.icon * diameter / 44, weight: .medium))
                         .foregroundStyle(Palette.text)
                 }
             }
@@ -38,6 +38,7 @@ struct JumpToLatestButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
+        .help(label)
         .accessibilityValue(busy ? "Loading earlier messages" : "")
         .accessibilityIdentifier(identifier)
     }

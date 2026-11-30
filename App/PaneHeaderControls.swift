@@ -7,17 +7,18 @@ import UIKit
 // button, the top-right capsule and its buttons, the ⋯ menu's label and the sections both
 // pages offer, and the "Latest" pill over the terminal.
 
-/// The 44 pt round back button at the header's leading edge.
+/// The back button at the header's leading edge: the ghost icon button (`.circle()`).
 struct PaneHeaderBackButton: View {
     var identifier: String?
     let action: () -> Void
 
     @ViewBuilder var body: some View {
         let button = Button(action: action) {
-            Image(systemName: "chevron.left").font(.system(size: 16, weight: .semibold))
+            Image(systemName: "chevron.left")
         }
-        .buttonStyle(.circle(diameter: 44))
+        .buttonStyle(.circle())
         .accessibilityLabel("Back")
+        .help("Back")
         if let identifier { button.accessibilityIdentifier(identifier) } else { button }
     }
 }
@@ -50,10 +51,12 @@ struct PaneHeaderRefreshButton: View {
                 .frame(width: 40, height: 44)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.barIcon)
+        .hoverEffect(.highlight)
         .disabled(refreshing)
         .accessibilityIdentifier(identifier)
         .accessibilityLabel(refreshing ? "Refreshing" : "Refresh")
+        .help("Refresh")
     }
 }
 
@@ -68,6 +71,8 @@ struct PaneActionsMenuLabel: View {
             .foregroundStyle(notificationsOff ? Palette.waiting : Palette.text)
             .frame(width: 40, height: 44)
             .contentShape(Rectangle())
+            .accessibilityLabel("More actions")
+            .help("More actions")
     }
 }
 

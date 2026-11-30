@@ -3297,8 +3297,8 @@ struct TerminalHomeView: View {
 
     private var hideSidebarButton: some View {
         SectionBarButton(icon: "sidebar.leading", label: "Minimise sidebar",
-                         identifier: "terminal-sidebar-toggle", action: toggleSidebar)
-            .help("Minimise sidebar (⌘K)")
+                         identifier: "terminal-sidebar-toggle", help: "Minimise sidebar (⌘K)",
+                         action: toggleSidebar)
     }
     /// The sections as the iPhone tab bar, at the bottom of the sidebar (#360): the same
     /// items, `.fill` symbols, 10 pt labels, white selected tab (`.tint(Palette.text)` on
@@ -3394,13 +3394,12 @@ struct TerminalHomeView: View {
     /// The minimise / restore control. ⌘K was the only trigger before, bound to a
     /// zero-opacity button, and the navigation bar is hidden in both columns — so on
     /// an iPad without a hardware keyboard, or on the Mac build where a click is the
-    /// expected gesture, there was nothing to hit. A 44 pt round button (#360).
+    /// expected gesture, there was nothing to hit. The ghost icon button (#360).
     private func sidebarToggleButton(icon: String, hint: String, minimize: Bool) -> some View {
         Button { toggleSidebar() } label: {
-            Image(systemName: icon).font(.system(size: 16, weight: .medium))
+            Image(systemName: icon)
         }
-        .buttonStyle(.circle(diameter: 44))
-        .hoverEffect(.highlight)
+        .buttonStyle(.circle())
         .accessibilityLabel(minimize ? "Minimise sidebar" : "Expand sidebar")
         .accessibilityIdentifier("terminal-sidebar-toggle")
         .help(hint)
@@ -9212,11 +9211,7 @@ struct SettingsView: View {
         } label: {
             glyphRow("Share anonymous usage count", systemImage: "chart.bar",
                      subtitle: "A random ID, the app version, the platform and crashes. Nothing about your agents or machines.") {
-                Toggle("", isOn: .constant(shareUsageCount))
-                    .labelsHidden()
-                    .tint(Palette.brand)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                SwitchTrack(isOn: shareUsageCount)
             }
         }
         .buttonStyle(.plain)
@@ -10007,11 +10002,7 @@ struct SettingsView: View {
             HStack {
                 Text(label).font(Typography.app(17)).foregroundStyle(Palette.text)
                 Spacer()
-                Toggle("", isOn: .constant(value.wrappedValue))
-                    .labelsHidden()
-                    .tint(Palette.brand)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                SwitchTrack(isOn: value.wrappedValue)
             }
             .padding(.horizontal, 18).padding(.vertical, 8)
             .frame(minHeight: 52)
@@ -10206,11 +10197,7 @@ struct SettingsView: View {
             glyphRow("Include guest prompts",
                      systemImage: "person.2",
                      subtitle: "Show prompts sent by guests in prompt history.") {
-                Toggle("", isOn: .constant(includeGuestPrompts))
-                    .labelsHidden()
-                    .tint(Palette.brand)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                SwitchTrack(isOn: includeGuestPrompts)
             }
         }
         .buttonStyle(.plain)
@@ -10231,11 +10218,7 @@ struct SettingsView: View {
                      subtitle: previewJavaScript
                          ? "On: scripts in a previewed file will run. A file written to do so could signal that you opened it."
                          : "Off: scripts in a previewed file are ignored.") {
-                Toggle("", isOn: .constant(previewJavaScript))
-                    .labelsHidden()
-                    .tint(Palette.brand)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                SwitchTrack(isOn: previewJavaScript)
             }
         }
         .buttonStyle(.plain)

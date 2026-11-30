@@ -25,7 +25,7 @@ struct CopyableCommand: View {
                     .multilineTextAlignment(.leading)
                 Image(systemName: copied ? "checkmark" : "doc.on.doc")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(copied ? Palette.done : Palette.textFaint)
+                    .foregroundStyle(copied ? Palette.text : Palette.textFaint)
                     .padding(.top, 2)
             }
             .padding(.horizontal, 14).padding(.vertical, 10)

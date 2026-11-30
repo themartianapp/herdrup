@@ -305,7 +305,7 @@ struct GuestShareSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .tint(Palette.brand)
+        .toggleStyle(.herdrSwitch)
         .padding(.horizontal, 16).padding(.vertical, 12)
         .accessibilityIdentifier("guest-share-gram")
     }

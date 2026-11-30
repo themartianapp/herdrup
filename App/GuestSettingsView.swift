@@ -59,16 +59,10 @@ struct SharedWithYouContent: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 30).padding(.top, 8)
 
-            Button { confirmingLeave = true } label: {
-                Text("Leave share")
-                    .font(Typography.app(15, .semibold)).foregroundStyle(Palette.died)
-                    .frame(maxWidth: .infinity).frame(height: 46)
-                    .overlay(Capsule().stroke(Palette.died.opacity(0.45), lineWidth: 1))
-                    .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .padding(.horizontal, 16).padding(.top, 30)
-            .accessibilityIdentifier("guest-leave")
+            Button("Leave share") { confirmingLeave = true }
+                .buttonStyle(.capsule(.secondary, .large, fullWidth: true))
+                .padding(.horizontal, 16).padding(.top, 30)
+                .accessibilityIdentifier("guest-leave")
             Text(access.accountBound
                  ? "You stop seeing \(access.agentName) on all your devices. To come back, \(access.ownerName) has to send a new invite."
                  : "You stop seeing \(access.agentName). To come back, \(access.ownerName) has to send a new invite.")

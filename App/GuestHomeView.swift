@@ -336,14 +336,9 @@ struct GuestHomeView: View {
     }
 
     private var removeShareButton: some View {
-        Button { confirmingRemove = true } label: {
-            Text("Remove share")
-                .font(Typography.app(13.5, .semibold)).foregroundStyle(Palette.died)
-                .padding(.horizontal, 14).frame(height: 34)
-                .overlay(Capsule().stroke(Palette.died.opacity(0.45), lineWidth: 1))
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("guest-remove-share")
+        Button("Remove share") { confirmingRemove = true }
+            .buttonStyle(.capsule(.secondary))
+            .accessibilityIdentifier("guest-remove-share")
     }
 
     /// Whether the host lists the shared agent as running; otherwise its row reads

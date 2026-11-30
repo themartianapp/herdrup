@@ -174,7 +174,7 @@ struct GuestPersonPage: View {
                      ? "A device is added when \(person.name) signs in to HerdrUp there and opens a share. It shows here and in the activity log."
                      : "\(person.name) accepted on this device only. Another device needs a new invite.")
             Button("Remove \(person.name)") { confirming = .person }
-                .buttonStyle(.capsule(.destructive, .large, fullWidth: true))
+                .buttonStyle(.capsule(.secondary, .large, fullWidth: true))
                 .disabled(working)
                 .padding(.horizontal, 16).padding(.top, 24)
                 .accessibilityIdentifier("guest-person-remove")
@@ -258,7 +258,7 @@ struct GuestPersonPage: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .tint(Palette.brand)
+            .toggleStyle(.herdrSwitch)
             .padding(.leading, 42)
             .accessibilityIdentifier("guest-share-gram-\(agent)")
         }

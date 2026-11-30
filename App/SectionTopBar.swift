@@ -268,10 +268,13 @@ private struct SectionBarLayout: Layout {
     }
 }
 
+/// An icon button in a `SectionTopBar` capsule (`.barIcon`), named by `label` for VoiceOver and
+/// the pointer's tooltip (`help`, when the tooltip says more, such as a shortcut).
 struct SectionBarButton: View {
     let icon: String
     let label: String
     var identifier: String = ""
+    var help: String? = nil
     var action: () -> Void
 
     var body: some View {
@@ -281,10 +284,11 @@ struct SectionBarButton: View {
                 .foregroundStyle(Palette.text)
                 .sectionBarSlot()
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.barIcon)
         .hoverEffect(.highlight)
         .accessibilityLabel(label)
         .accessibilityIdentifier(identifier)
+        .help(help ?? label)
     }
 }
 
