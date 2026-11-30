@@ -9,6 +9,9 @@ both Herdrup apps:
 Neither app keeps its own copy of a colour or a font name. To change one, change it here.
 Layout numbers are being moved over surface by surface (see [Layout tokens](#layout-tokens)).
 
+How to use the tokens (look, banned patterns, components, the screenshot check for UI PRs) is in
+[STYLE.md](STYLE.md).
+
 ## Changing a token
 
 1. Edit `design/tokens.json`.
