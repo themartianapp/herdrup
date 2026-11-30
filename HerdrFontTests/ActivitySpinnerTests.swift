@@ -1,4 +1,5 @@
 import XCTest
+import SwiftUI
 @testable import Herdr
 
 /// The spinner ring (`Spinner`, drawn by `ActivitySpinner` and `TurningRing` too) turns only where
