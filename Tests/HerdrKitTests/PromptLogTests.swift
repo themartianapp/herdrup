@@ -197,7 +197,7 @@ final class PromptLogTests: XCTestCase {
                        "unread replied/stopped/gone sorted newest first; guest excluded")
         XCTAssertEqual(ownerOnly.earlier.map(\.entry.id), ["pl-r3", "pl-5"],
                        "read replied/stopped/gone sorted newest first")
-        XCTAssertEqual(ownerOnly.badgeCount, 6)
+        XCTAssertEqual(ownerOnly.badgeCount, 3, "needs you + new replies; working prompts don't count")
         XCTAssertTrue(ownerOnly.hasUnreadReplies)
 
         // Qualified pane IDs for federated navigation.
@@ -208,7 +208,7 @@ final class PromptLogTests: XCTestCase {
 
         let withGuests = PromptLogBoard.build(from: [localBatch, remoteBatch], includeGuests: true)
         XCTAssertEqual(withGuests.newReplies.map(\.entry.id), ["pl-guest", "pl-r2", "pl-4"])
-        XCTAssertEqual(withGuests.badgeCount, 7)
+        XCTAssertEqual(withGuests.badgeCount, 4)
     }
 
     // MARK: - Totals, paging, marks, and agent matching
@@ -262,12 +262,18 @@ final class PromptLogTests: XCTestCase {
             entries: [entry("a", .working), entry("b", .replied),
                       entry("g", .replied, author: .guest), entry("c", .replied, read: true)],
             open: 4, unread: 30, countedGuests: false)
-        XCTAssertEqual(batch.badgeCount(includeGuests: false), 34)
-        // Filter changed before the read it asks for: count the entries shown.
-        XCTAssertEqual(batch.badgeCount(includeGuests: true), 3)
+        XCTAssertEqual(batch.badgeCount(includeGuests: false), 30, "herdr's unread; working not counted")
+        // Filter changed before the read it asks for: count the unread replies shown.
+        XCTAssertEqual(batch.badgeCount(includeGuests: true), 2)
         let untotalled = PromptLogMachineBatch(machineAlias: nil, machineLabel: "",
                                                entries: batch.entries)
-        XCTAssertEqual(untotalled.badgeCount(includeGuests: false), 2)
+        XCTAssertEqual(untotalled.badgeCount(includeGuests: false), 1)
+        let waiting = PromptLogMachineBatch(
+            machineAlias: nil, machineLabel: "",
+            entries: [PromptLogEntry(id: "n", createdUnixMs: 1, paneID: "w1:n", terminalID: "",
+                                     state: .working, needsYou: true), entry("q", .queued)],
+            open: 2, unread: 0, countedGuests: false)
+        XCTAssertEqual(waiting.badgeCount(includeGuests: false), 1, "only the prompt needing you")
     }
 
     func testMarksLowerUnreadAndARefusedMarkLeavesTheReplyUnread() {
@@ -284,7 +290,7 @@ final class PromptLogTests: XCTestCase {
         let marked = PromptLogMark.apply([one], to: batches)
         XCTAssertEqual(marked[""]?.entries.filter(\.read).map(\.id), ["a"])
         XCTAssertEqual(marked[""]?.unread, 9)
-        XCTAssertEqual(marked[""]?.badgeCount(includeGuests: false), 10)
+        XCTAssertEqual(marked[""]?.badgeCount(includeGuests: false), 9)
 
         // Sent as all: still only its ids, and herdr's total of those on pages not read stays.
         let all = PromptLogMark.apply([PromptLogMark(machineAlias: nil, ids: ["a", "b"], all: true)],
@@ -358,7 +364,7 @@ final class PromptLogTests: XCTestCase {
         // A snapshot from before the write still shows r unread: shown read, off herdr's total.
         let stale = ["": shown]
         XCTAssertEqual(PromptLogMark.apply(pending.map(\.mark), to: stale)[""]?
-            .badgeCount(includeGuests: true), 1)
+            .badgeCount(includeGuests: true), 0)
         // Pages read across the write: r unread on the older page, w finished on the newer one,
         // whose total is herdr's. The total is never below the unread replies shown.
         let mixed = ["": PromptLogMachineBatch(machineAlias: nil, machineLabel: "",

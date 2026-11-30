@@ -410,14 +410,15 @@ public struct PromptLogMachineBatch: Equatable, Sendable {
         self.countedGuests = countedGuests
     }
 
-    /// This machine's open prompts and unread replies: herdr's totals when they were read with
-    /// the guest filter shown, else (until the read the filter's change asks for) those among
-    /// the entries.
+    /// What this machine has waiting on the owner: herdr's unread total when it was read with
+    /// the guest filter shown, else (until the read the filter's change asks for) the unread
+    /// replies among the entries, plus the prompts shown needing the owner. Working and queued
+    /// prompts are not counted; herdr reports no needs-you total.
     public func badgeCount(includeGuests: Bool) -> Int {
-        if let open, let unread, countedGuests == includeGuests { return open + unread }
-        return entries.filter {
-            (includeGuests || $0.author != .guest) && ($0.state.isOpen || !$0.read)
-        }.count
+        let shown = entries.filter { includeGuests || $0.author != .guest }
+        let needsYou = shown.filter { $0.state.isOpen && $0.needsYou }.count
+        if open != nil, let unread, countedGuests == includeGuests { return unread + needsYou }
+        return needsYou + shown.filter { !$0.state.isOpen && !$0.read }.count
     }
 
     /// The batch with the finished replies `ids` read. herdr's unread total is lowered by those
@@ -597,8 +598,8 @@ public struct PromptLogBoard: Equatable, Sendable {
         self.earlier = earlier
     }
 
-    /// Open + unread count shown in the top bar clock badge.
-    public var badgeCount: Int { needsYou.count + working.count + newReplies.count }
+    /// What the top bar clock badge counts: prompts needing the owner and unread replies.
+    public var badgeCount: Int { needsYou.count + newReplies.count }
     public var hasUnreadReplies: Bool { !newReplies.isEmpty }
     public var isEmpty: Bool {
         needsYou.isEmpty && working.isEmpty && newReplies.isEmpty && earlier.isEmpty
