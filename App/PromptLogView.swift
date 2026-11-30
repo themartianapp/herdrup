@@ -296,7 +296,8 @@ struct PromptLogToolbarButton: View {
                     },
                     onClose: { showing = false }
                 )
-                .frame(idealWidth: 380, idealHeight: 520)
+                // iPad: a popover about 320 wide (desktop `.popover`); iPhone: a sheet.
+                .frame(idealWidth: 320, idealHeight: 520)
                 .presentationCompactAdaptation(.sheet)
                 .presentationDetents([.medium, .large])
             }

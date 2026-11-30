@@ -1313,7 +1313,9 @@ struct GramView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(Palette.textFaint)
                 }
-                .buttonStyle(.circle(diameter: 26))
+                .buttonStyle(.circle())
+                .accessibilityLabel("Dismiss")
+                .help("Dismiss")
             }
             Text(Self.setupCommand)
                 .font(Typography.machine(11))
@@ -1352,6 +1354,7 @@ struct GramView: View {
     private var composer: some View {
         let address = draftAddress
         let matches = mentionMatches
+        let mentionOpen = mentionQueryOpen
         VStack(spacing: 0) {
             if matches.isEmpty, let hint = Self.hint(for: address.route) {
                 Text(hint)
@@ -1389,7 +1392,8 @@ struct GramView: View {
                     onSelectionChange: { offset, length in
                         let fromEnd = max(0, length - offset)
                         if fromEnd != draftCaretFromEnd { draftCaretFromEnd = fromEnd }
-                    }
+                    },
+                    listKeys: mentionOpen ? mentionListKeys(matches) : nil
                 )
                 .frame(minWidth: 0, maxWidth: .infinity)
             } accessory: {
@@ -1449,7 +1453,7 @@ struct GramView: View {
         .background(Palette.ground)
         // The @-mention list floats 8 pt above the composer, over the feed, without moving it.
         .overlay(alignment: .topLeading) {
-            if !matches.isEmpty {
+            if mentionOpen {
                 mentionList(matches)
                     .padding(.leading, 12)
                     .alignmentGuide(.top) { $0[.bottom] + 8 }
@@ -1457,10 +1461,39 @@ struct GramView: View {
         }
         // A pick holds only while the draft's addressing mention still names that agent.
         .onChange(of: draft) { _, text in
+            mentionHighlight = 0
+            mentionListClosed = false
             guard let picked = pickedAgent else { return }
             let named = GramMention.resolve(text, knownNames: mentionNames).recipient
             if named?.caseInsensitiveCompare(picked.name) != .orderedSame { pickedAgent = nil }
         }
+    }
+
+    /// The row of the @-mention list a hardware keyboard's Up and Down have reached; Return
+    /// picks it. Back to the first row whenever the draft changes.
+    @State private var mentionHighlight = 0
+    /// Esc closed the @-mention list; typing opens it again.
+    @State private var mentionListClosed = false
+
+    /// An "@" is being typed at the caret and Esc has not closed the list: the list shows,
+    /// with its agents or "No agents match".
+    private var mentionQueryOpen: Bool {
+        !mentionListClosed && GramMention.activeQuery(in: draft, cursor: draftCaret) != nil
+    }
+
+    private func mentionListKeys(_ agents: [GramRecipient]) -> ComposerTextField.ListKeys {
+        ComposerTextField.ListKeys(
+            up: { if !agents.isEmpty { mentionHighlight = (mentionHighlight - 1 + agents.count) % agents.count } },
+            down: { if !agents.isEmpty { mentionHighlight = (mentionHighlight + 1) % agents.count } },
+            pick: {
+                if agents.indices.contains(mentionHighlight) {
+                    pickMention(agents[mentionHighlight])
+                } else {
+                    mentionListClosed = true
+                }
+            },
+            close: { mentionListClosed = true }
+        )
     }
 
     /// Mock D's list: "Send to one agent", the agents matching the "@" being typed (avatar,
@@ -1474,7 +1507,8 @@ struct GramView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 6)
                 .padding(.bottom, 4)
-            ForEach(agents) { agent in
+            ForEach(Array(agents.enumerated()), id: \.element.id) { index, agent in
+                let highlighted = index == mentionHighlight
                 Button { pickMention(agent) } label: {
                     HStack(spacing: 12) {
                         GramAvatar(name: agent.from, size: 32)
@@ -1493,10 +1527,26 @@ struct GramView: View {
                     }
                     .padding(.horizontal, 16)
                     .frame(minHeight: 50)
+                    .background {
+                        if highlighted {
+                            RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous)
+                                .fill(Palette.highlight)
+                                .padding(.horizontal, 6)
+                        }
+                    }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(highlighted ? .isSelected : [])
                 .accessibilityIdentifier("gram-mention-\(agentKey(agent, shared: shared))")
+            }
+            if agents.isEmpty {
+                Text("No agents match")
+                    .font(Typography.app(15))
+                    .foregroundStyle(Palette.textDim)
+                    .padding(.horizontal, 16)
+                    .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                    .accessibilityIdentifier("gram-mention-empty")
             }
             Text("No @ and it goes to the shared queue.")
                 .font(Typography.app(13))
@@ -1512,7 +1562,6 @@ struct GramView: View {
         .frame(width: 300)
         .background(RoundedRectangle(cornerRadius: 18).fill(Palette.surfaceRaised))
         .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Palette.hairline, lineWidth: 1))
-        .shadow(color: .black.opacity(0.5), radius: 17, y: 14)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("gram-mention-list")
     }

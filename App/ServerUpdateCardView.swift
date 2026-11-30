@@ -137,7 +137,7 @@ struct ServerUpdateCardView: View {
             let details = model.details
             Button { receipt.record(details) } label: {
                 Text(receipt.text == details ? "Copied" : "Copy details")
-                    .foregroundStyle(receipt.text == details ? Palette.done : Palette.text)
+                    .foregroundStyle(Palette.text)
             }
             .buttonStyle(.capsule(.plain))
             .accessibilityIdentifier("server-update-copy-details")
@@ -363,7 +363,7 @@ private struct CardCommand: View {
                         .font(.system(size: 12, weight: .semibold))
                     Text(copied ? "Copied" : "Copy")
                 }
-                .foregroundStyle(copied ? Palette.done : Palette.text)
+                .foregroundStyle(Palette.text)
                 .modifier(CapsuleLook(variant: .plain, size: .compact))
             }
             .padding(.horizontal, 14).padding(.vertical, 10)

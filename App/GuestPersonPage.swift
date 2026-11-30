@@ -334,7 +334,7 @@ struct GuestPersonPage: View {
                     Image(systemName: "ellipsis")
                 }
                 .menuStyle(.button)
-                .buttonStyle(.circle(diameter: 30))
+                .buttonStyle(.circle())
                 .disabled(working)
                 .accessibilityLabel("\(name) actions")
                 .accessibilityIdentifier("guest-device-menu-\(name)")

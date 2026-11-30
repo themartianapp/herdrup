@@ -73,6 +73,7 @@ struct SharedWithYouContent: View {
         .padding(.bottom, 8)
         .confirmationDialog("Leave \(access.machineLabel)?", isPresented: $confirmingLeave, titleVisibility: .visible) {
             Button("Leave share", role: .destructive, action: share.onLeave)
+            Button("Cancel", role: .cancel) {}
         } message: {
             Text(leaveMessage)
         }
@@ -147,10 +148,13 @@ struct GuestNotificationsControl: View {
             GuestShellStyle.section("Notifications").padding(.top, 26).padding(.bottom, 8)
             GuestShellStyle.card {
                 GuestShellStyle.keyValue("Notifications") {
-                    Text(label(status))
-                        .font(Typography.app(15, .semibold))
-                        .foregroundStyle(status == .on ? Palette.done : Palette.text)
-                        .accessibilityIdentifier("guest-push-status")
+                    HStack(spacing: DesignTokens.Space.stackSmall) {
+                        if status == .on { StatusDot(.done) }
+                        Text(label(status))
+                            .font(Typography.app(15, .semibold))
+                            .foregroundStyle(Palette.text)
+                            .accessibilityIdentifier("guest-push-status")
+                    }
                 }
                 if let action = status.action {
                     GuestShellStyle.divider
@@ -168,13 +172,17 @@ struct GuestNotificationsControl: View {
                     .accessibilityIdentifier("guest-push-action")
                 }
             }
-            Text(detail(status))
-                .font(Typography.app(13))
-                .foregroundStyle(isFailure(status) ? Palette.died : Palette.textFaint)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 30).padding(.top, 8)
-                .accessibilityIdentifier("guest-push-detail")
+            HStack(alignment: .top, spacing: DesignTokens.Space.stackSmall) {
+                // A failure is an error line: a small died dot, then the words in ink, never red.
+                if isFailure(status) { StatusDot(.died).padding(.top, 4) }
+                Text(detail(status))
+                    .font(Typography.app(13))
+                    .foregroundStyle(isFailure(status) ? Palette.text : Palette.textFaint)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("guest-push-detail")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 30).padding(.top, 8)
         }
         .task(id: client.map { ObjectIdentifier($0) }) { await push.refresh(access, client: client) }
         .onChange(of: scenePhase) { _, phase in

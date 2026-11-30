@@ -3970,6 +3970,28 @@ struct TerminalHomeView: View {
                 )
             }
             .confirmationDialog(
+                stopCandidate.map { "Stop \($0.title)?" } ?? "Stop agent?",
+                isPresented: $stopCandidate.isPresent(),
+                titleVisibility: .visible,
+                presenting: stopCandidate
+            ) { row in
+                Button("Stop agent", role: .destructive) { menuAction = .stop(row) }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text("Closes its pane and ends the current turn. Start it again to resume.")
+            }
+            .confirmationDialog(
+                archiveCandidate.map { "Archive \($0.title)?" } ?? "Archive agent?",
+                isPresented: $archiveCandidate.isPresent(),
+                titleVisibility: .visible,
+                presenting: archiveCandidate
+            ) { row in
+                Button("Archive") { menuAction = .archive(row) }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text("Releases its pane and keeps the session. Unarchive it from the Archived list.")
+            }
+            .confirmationDialog(
                 "Swap subscription?",
                 isPresented: $swapCandidate.isPresent(),
                 presenting: swapCandidate
@@ -4676,6 +4698,12 @@ struct TerminalHomeView: View {
         }
     }
 
+    /// The agent a pending "Stop agent" confirmation is about (nil = no dialog). Stop closes the
+    /// pane mid-turn, so the context menu stages it here and `agentActions` confirms it.
+    @State private var stopCandidate: AgentRow?
+    /// The agent a pending "Archive" confirmation is about (nil = no dialog), like Stop.
+    @State private var archiveCandidate: AgentRow?
+
     // MARK: archived
 
     /// The Archived section (issue #173): agents whose pane was released but whose
@@ -4897,11 +4925,6 @@ struct TerminalHomeView: View {
         // Long-press an agent → quick actions. Items only write state (see
         // `menuAction`); never rebuilt while open (StableContextMenu.swift).
         .stableContextMenu {
-            // Stop = close the pane (`pane.close`, the only stop RPC — its
-            // inverse is start), then reload.
-            StableMenuItem("Stop agent", systemImage: "stop.circle", role: .destructive) {
-                menuAction = .stop(row)
-            }
             // Rename = set the agent's daemon `name`, which becomes a resolvable
             // mention target (another agent can `herdr agent read <name>`).
             StableMenuItem("Rename", systemImage: "pencil") {
@@ -5009,12 +5032,17 @@ struct TerminalHomeView: View {
                 }
             }
             // Archive = release the pane but PRESERVE the session so it can be
-            // resumed later (`agent.archive`, issue #173). Reversible via the
-            // Archived section's Unarchive, so it fires directly (no confirm).
-            // The daemon REJECTS archiving a mid-turn agent unless forced, so a
-            // working agent surfaces that error rather than being torn off a turn.
+            // resumed later (`agent.archive`, issue #173). It confirms first
+            // (`archiveCandidate`); the daemon REJECTS archiving a mid-turn agent
+            // unless forced, so a working agent surfaces that error.
             StableMenuItem("Archive", systemImage: "archivebox") {
-                menuAction = .archive(row)
+                archiveCandidate = row
+            }
+            // Stop = close the pane (`pane.close`, the only stop RPC — its
+            // inverse is start), then reload. Destructive, so last, and confirmed
+            // (`stopCandidate`).
+            StableMenuItem("Stop agent", systemImage: "stop.circle", role: .destructive) {
+                stopCandidate = row
             }
         }
         // Swipe right: Star / Unstar and Move to folder, on a server with folders.
@@ -5847,6 +5875,17 @@ struct ComposerTextField: UIViewRepresentable {
     /// distance from the end of the text when the host replaces the text (Gram's @
     /// completion), instead of only following the end.
     var onSelectionChange: ((_ offset: Int, _ textLength: Int) -> Void)?
+    /// A list the field drives from a hardware keyboard while it is open (Gram's @-mention
+    /// list): Up and Down move its highlight, Return picks, Esc closes. Nil (no list open)
+    /// leaves those keys to the text view.
+    var listKeys: ListKeys?
+
+    struct ListKeys {
+        var up: () -> Void
+        var down: () -> Void
+        var pick: () -> Void
+        var close: () -> Void
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -5854,6 +5893,7 @@ struct ComposerTextField: UIViewRepresentable {
         let view = ReplyTextView()
         view.onPasteFile = onPasteFile
         view.onCommandReturn = onCommandReturn
+        view.listKeys = listKeys
         view.delegate = context.coordinator
         view.backgroundColor = .clear
         view.textColor = UIColor(Palette.text)
@@ -5889,6 +5929,7 @@ struct ComposerTextField: UIViewRepresentable {
         if !isPresented { context.coordinator.nativeFocusPendingStateSync = false }
         view.onPasteFile = onPasteFile
         view.onCommandReturn = onCommandReturn
+        view.listKeys = listKeys
         view.configureTypography()
         view.setPlaceholder(placeholder)
         if view.text != text {
@@ -6027,18 +6068,40 @@ struct ComposerTextField: UIViewRepresentable {
     final class ReplyTextView: UITextView {
         var onPasteFile: ((NSItemProvider) -> Bool)?
         var onCommandReturn: (() -> Void)?
+        var listKeys: ListKeys?
         private lazy var sendKeyCommand: UIKeyCommand = {
             let command = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(commandReturn))
             command.wantsPriorityOverSystemBehavior = true
             return command
         }()
+        /// Up, Down, Return and Esc for `listKeys`, ahead of the text view's own caret and
+        /// newline handling.
+        private lazy var listKeyCommands: [UIKeyCommand] = {
+            let keys: [(String, Selector)] = [
+                (UIKeyCommand.inputUpArrow, #selector(listUp)),
+                (UIKeyCommand.inputDownArrow, #selector(listDown)),
+                ("\r", #selector(listPick)),
+                (UIKeyCommand.inputEscape, #selector(listClose)),
+            ]
+            return keys.map { input, action in
+                let command = UIKeyCommand(input: input, modifierFlags: [], action: action)
+                command.wantsPriorityOverSystemBehavior = true
+                return command
+            }
+        }()
 
         override var keyCommands: [UIKeyCommand]? {
-            guard onCommandReturn != nil else { return super.keyCommands }
-            return (super.keyCommands ?? []) + [sendKeyCommand]
+            var commands = super.keyCommands ?? []
+            if onCommandReturn != nil { commands.append(sendKeyCommand) }
+            if listKeys != nil { commands += listKeyCommands }
+            return commands
         }
 
         @objc private func commandReturn() { onCommandReturn?() }
+        @objc private func listUp() { listKeys?.up() }
+        @objc private func listDown() { listKeys?.down() }
+        @objc private func listPick() { listKeys?.pick() }
+        @objc private func listClose() { listKeys?.close() }
         private let placeholder = UILabel()
         private(set) var lineHeight: CGFloat = 24
         var fixedHeight: CGFloat?
@@ -10632,6 +10695,7 @@ struct RenameSheet: View {
     var onSave: (String) -> Void
 
     @State private var value: String
+    @FocusState private var focused: Bool
     @Environment(\.dismiss) private var dismiss
 
     init(title: String, fieldLabel: String, placeholder: String, current: String, footnote: String,
@@ -10656,27 +10720,27 @@ struct RenameSheet: View {
             ZStack {
                 Palette.ground.ignoresSafeArea()
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(fieldLabel).font(Typography.microLabel).foregroundStyle(Palette.textFaint)
-                            .padding(.leading, 4)
-                        TextField(placeholder, text: $value)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                            .font(Typography.app(15)).foregroundStyle(Palette.text)
-                            .padding(.horizontal, 16).padding(.vertical, 14)
-                            .background(Palette.surface).clipShape(RoundedRectangle(cornerRadius: 12))
+                    VStack(alignment: .leading, spacing: DesignTokens.Space.stackLarge) {
+                        FormField(fieldLabel, hint: footnote) {
+                            TextField(placeholder, text: $value)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                                .focused($focused)
+                                .submitLabel(.done)
+                                .onSubmit { if canSave { onSave(effective); dismiss() } }
+                                .herdrField(focused: focused)
+                        }
                         if showPreview {
                             Text("Will be saved as \(effective)")
                                 .font(Typography.machine(12)).foregroundStyle(Palette.textDim)
-                                .padding(.leading, 4)
                         }
-                        Text(footnote).font(Typography.app(12)).foregroundStyle(Palette.textFaint)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.leading, 4).padding(.top, 2)
                         Button("Save") { onSave(effective); dismiss() }
                             .buttonStyle(.capsule(.filled, .large, fullWidth: true))
                             .disabled(!canSave).padding(.top, 6)
                     }
                     .padding(20)
+                    // iPad: a form-width dialog, not a full-width page (`Size.dialog`).
+                    .frame(maxWidth: DesignTokens.Size.dialog)
+                    .frame(maxWidth: .infinity)
                 }
             }
             .navigationTitle(title)
@@ -10686,6 +10750,7 @@ struct RenameSheet: View {
                     Button("Cancel") { dismiss() }.foregroundStyle(Palette.textDim)
                 }
             }
+            .onAppear { focused = true }
         }
     }
 }

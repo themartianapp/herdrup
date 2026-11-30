@@ -363,9 +363,10 @@ struct HerdrUpAccountContent: View {
                     Image(systemName: "trash").font(.system(size: 18)).frame(width: 24, height: 24)
                     Text("Delete account").font(Typography.app(17))
                     Spacer(minLength: 8)
-                    if account.busy == .deleting { ProgressView().tint(Palette.died) }
+                    if account.busy == .deleting { Spinner(label: "Deleting").foregroundStyle(Palette.textDim) }
                 }
-                .foregroundStyle(Palette.died)
+                // Destructive, but drawn in ink: the confirmation dialog carries the system red.
+                .foregroundStyle(Palette.text)
                 .padding(.horizontal, 16).frame(minHeight: 52)
                 .contentShape(Rectangle())
             }

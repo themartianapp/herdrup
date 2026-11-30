@@ -117,7 +117,10 @@ struct SavePromptSheet: View {
 
     @State private var nickname = ""
     @State private var text = ""
+    @FocusState private var focus: Field?
     @Environment(\.dismiss) private var dismiss
+
+    private enum Field: Hashable { case nickname, prompt }
 
     private var canSave: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
@@ -126,28 +129,30 @@ struct SavePromptSheet: View {
             ZStack {
                 Palette.ground.ignoresSafeArea()
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("NICKNAME").font(Typography.microLabel).foregroundStyle(Palette.textFaint)
-                            .padding(.leading, 4)
-                        TextField("e.g. daily standup", text: $nickname)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                            .font(Typography.app(15)).foregroundStyle(Palette.text)
-                            .padding(.horizontal, 16).padding(.vertical, 14)
-                            .background(Palette.surface).clipShape(RoundedRectangle(cornerRadius: 12))
-
-                        Text("PROMPT").font(Typography.microLabel).foregroundStyle(Palette.textFaint)
-                            .padding(.leading, 4).padding(.top, 6)
-                        TextField("what to send the agent…", text: $text, axis: .vertical)
-                            .lineLimit(3...10)
-                            .font(Typography.machine(14)).foregroundStyle(Palette.text)
-                            .padding(.horizontal, 16).padding(.vertical, 14)
-                            .background(Palette.surface).clipShape(RoundedRectangle(cornerRadius: 12))
+                    VStack(alignment: .leading, spacing: DesignTokens.Space.stackLarge) {
+                        FormField("Nickname") {
+                            TextField("e.g. daily standup", text: $nickname)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                                .focused($focus, equals: .nickname)
+                                .herdrField(focused: focus == .nickname)
+                        }
+                        FormField("Prompt") {
+                            TextField("what to send the agent…", text: $text, axis: .vertical)
+                                .lineLimit(3...10)
+                                .font(Typography.machine(14))
+                                .focused($focus, equals: .prompt)
+                                .padding(.vertical, DesignTokens.Space.stackMedium)
+                                .herdrField(focused: focus == .prompt)
+                        }
 
                         Button("Save prompt") { onSave(nickname, text); dismiss() }
                             .buttonStyle(.capsule(.filled, .large, fullWidth: true))
                             .disabled(!canSave).padding(.top, 6)
                     }
                     .padding(20)
+                    // iPad: a form-width dialog (`Size.dialog`), not a full-width page.
+                    .frame(maxWidth: DesignTokens.Size.dialog)
+                    .frame(maxWidth: .infinity)
                 }
             }
             .navigationTitle("Save prompt")

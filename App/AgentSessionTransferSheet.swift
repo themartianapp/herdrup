@@ -88,9 +88,9 @@ struct AgentSessionTransferSheet: View {
             .navigationTitle("Switch harness")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }
-                        .foregroundStyle(Palette.textDim)
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                        .foregroundStyle(Palette.text)
                 }
             }
             .safeAreaInset(edge: .bottom) { actionBar }
@@ -322,12 +322,11 @@ struct AgentSessionTransferSheet: View {
     ) -> some View {
         Button(action: action) {
             HStack(spacing: 8) {
-                if disabled && busy { ProgressView().tint(Palette.ground) }
                 if let systemImage { Image(systemName: systemImage) }
                 Text(title)
             }
         }
-        .buttonStyle(.capsule(.filled, .large, fullWidth: true))
+        .buttonStyle(.capsule(.filled, .large, fullWidth: true, busy: disabled && busy))
         .disabled(disabled)
     }
 

@@ -285,6 +285,7 @@ struct GuestHomeView: View {
             .confirmationDialog("Remove \(access.agentName)?", isPresented: $confirmingRemove,
                                 titleVisibility: .visible) {
                 Button("Remove share", role: .destructive) { leave() }
+                Button("Cancel", role: .cancel) {}
             } message: {
                 if case .lost(let why) = status {
                     Text(why)
