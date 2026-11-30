@@ -250,7 +250,7 @@ struct ChatAskFormCard: View {
         VStack(alignment: .leading, spacing: 4) {
             if let heading = endedHeading {
                 Text(heading).font(Typography.app(14 * textScale, .medium)).foregroundStyle(Palette.textDim)
-                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             // herdr's schema: on a timeout omp submitted the defaults.
             Text(status == .timedOut ? "Timed out · recommendations used" : status == .cancelled ? "Cancelled" : "Not answered")
@@ -417,6 +417,7 @@ struct AskFormStepper: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(option.label).font(Typography.app(15 * textScale, .medium))
                         .lineSpacing(0.5)
+                        .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
                     if option.checked {
                         Text("Recommended").font(Typography.app(12.5 * textScale, .medium))
@@ -551,11 +552,16 @@ struct AskFormStepper: View {
                         draft.edit(index)
                     } label: {
                         HStack(spacing: 10) {
-                            VStack(alignment: .leading, spacing: 0) {
+                            VStack(alignment: .leading, spacing: 2) {
                                 Text(field.title ?? field.name).font(Typography.app(13 * textScale))
-                                    .foregroundStyle(Palette.textDim).lineLimit(1)
+                                    .foregroundStyle(Palette.textDim)
+                                    .lineSpacing(0.5)
+                                    .multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: true)
                                 Text(draft.answerText(field)).font(Typography.app(14.5 * textScale, .medium))
-                                    .foregroundStyle(Palette.text).lineLimit(2)
+                                    .foregroundStyle(Palette.text)
+                                    .lineSpacing(0.5)
+                                    .multilineTextAlignment(.leading)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -563,6 +569,7 @@ struct AskFormStepper: View {
                                 if draft.isChanged(field) {
                                     Text("Changed").font(Typography.app(12.5 * textScale, .semibold))
                                         .foregroundStyle(Palette.text)
+                                        .fixedSize()
                                         .accessibilityIdentifier("chat-ask-form-changed")
                                 }
                                 AskFormIcon.chevronRight.view(size: 15).foregroundStyle(Palette.textFaint)

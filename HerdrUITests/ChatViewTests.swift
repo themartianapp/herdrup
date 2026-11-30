@@ -564,6 +564,15 @@ final class ChatViewTests: XCTestCase {
                       "expected step \(label), got \(formStep(app)). \(message)")
     }
 
+    /// The review opens at its top; a lower row or Submit may sit below the screen once every
+    /// question and answer wraps in full (a drag ends the reveal, so the chat stays put).
+    private func scrollInForm(_ element: XCUIElement, in app: XCUIApplication) {
+        XCTAssertTrue(element.exists(within: 5))
+        if element.waitForHittable(timeout: 1) { return }
+        let card = app.otherElements["chat-ask-form"]
+        for _ in 0..<4 where !element.isHittable { card.swipeUp(velocity: .slow) }
+    }
+
     /// Step through, change one field, answer another with Other, review (two "Changed"
     /// marks), submit: the card turns into the answered summary carrying both changes, which
     /// the mock server computed from the `agent.answer_form` values it received.
@@ -619,16 +628,19 @@ final class ChatViewTests: XCTestCase {
             .contains("Both: a dashboard row and email to demo@lenscale.ai"))
         attach(app, "form-review")
 
-        // Tap an answer to change it, then come straight back to the review. The last row
-        // sits just above Submit, on screen; the first can be under the navigation bar.
+        // Tap an answer to change it, then come straight back to the review. With unwrapped
+        // questions and answers, the last row and Submit can sit below the fold until scrolled.
         let lastRow = app.buttons["chat-ask-form-review-5"]
+        scrollInForm(lastRow, in: app)
         XCTAssertTrue(lastRow.waitForHittable(timeout: 5))
         lastRow.tap()
         waitForStep("6 OF 6", in: app)
         app.buttons["chat-ask-form-next"].tap()
         waitForStep("REVIEW", in: app, "an answer edited from the review returns to it")
 
-        app.buttons["chat-ask-form-submit"].tap()
+        let submit = app.buttons["chat-ask-form-submit"]
+        scrollInForm(submit, in: app)
+        submit.tap()
         let answered = app.descendants(matching: .any)["chat-ask-form-answered"]
         XCTAssertTrue(answered.exists(within: 10), "Submit shows the answered summary")
         XCTAssertTrue(answered.label.contains("You answered 6 of 6"), answered.label)
@@ -697,7 +709,9 @@ final class ChatViewTests: XCTestCase {
         let app = launchForm(["HERDR_MOCK_CHAT_FORM_ANSWER": "ask_form_moved"])
         app.buttons["chat-ask-form-review-all"].tap()
         waitForStep("REVIEW", in: app)
-        app.buttons["chat-ask-form-submit"].tap()
+        let submit = app.buttons["chat-ask-form-submit"]
+        scrollInForm(submit, in: app)
+        submit.tap()
         let terminal = app.buttons["chat-ask-terminal"]
         XCTAssertTrue(terminal.exists(within: 8), "ask_form_moved offers Answer in Terminal")
         terminal.tap()
@@ -708,7 +722,10 @@ final class ChatViewTests: XCTestCase {
     func testFormInvalidShowsTheErrorOnItsStep() {
         let app = launchForm(["HERDR_MOCK_CHAT_FORM_ANSWER": "ask_form_invalid"])
         app.buttons["chat-ask-form-review-all"].tap()
-        app.buttons["chat-ask-form-submit"].tap()
+        waitForStep("REVIEW", in: app)
+        let submit = app.buttons["chat-ask-form-submit"]
+        scrollInForm(submit, in: app)
+        submit.tap()
         let error = app.staticTexts["chat-ask-form-error"]
         XCTAssertTrue(error.exists(within: 8), "the refused field shows herdr's reason")
         XCTAssertEqual(formStep(app), "5 OF 6", "on the refused field's step")
@@ -786,6 +803,7 @@ final class ChatViewTests: XCTestCase {
         let notesRow = app.buttons["chat-ask-form-review-6"]
         XCTAssertTrue(notesRow.exists(within: 5), "the review lists the textarea")
         XCTAssertTrue(notesRow.label.contains("Keep the 1 Nov palette."), "the review shows the prefill: \(notesRow.label)")
+        scrollInForm(notesRow, in: app)
         notesRow.tap()
         waitForStep("7 OF 7", in: app)
         let text = app.textViews["chat-ask-form-text"].exists ? app.textViews["chat-ask-form-text"]
@@ -796,7 +814,9 @@ final class ChatViewTests: XCTestCase {
         text.typeText("\nNo new fonts either.")
         app.buttons["chat-ask-form-next"].tap()
         waitForStep("REVIEW", in: app, "the edited textarea returns to the review")
-        app.buttons["chat-ask-form-submit"].tap()
+        let submit = app.buttons["chat-ask-form-submit"]
+        scrollInForm(submit, in: app)
+        submit.tap()
         let error = app.staticTexts["chat-ask-form-error"]
         XCTAssertTrue(error.exists(within: 8), "the refused textarea shows herdr's reason")
         XCTAssertTrue(error.label.contains("answer in the terminal"), error.label)
@@ -976,7 +996,9 @@ final class ChatViewTests: XCTestCase {
         XCTAssertFalse(waiting.exists, "nothing is known yet about who answers")
         app.buttons["chat-ask-form-review-all"].tap()
         waitForStep("REVIEW", in: app)
-        app.buttons["chat-ask-form-submit"].tap()
+        let submit = app.buttons["chat-ask-form-submit"]
+        scrollInForm(submit, in: app)
+        submit.tap()
         XCTAssertTrue(waiting.exists(within: 8), "the refused guest sees the form waiting for the owner")
         XCTAssertTrue(waiting.label.contains("WAITING FOR JERRY TO ANSWER"), waiting.label)
         XCTAssertFalse(app.buttons["chat-ask-form-submit"].exists)
