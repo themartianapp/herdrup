@@ -103,7 +103,7 @@ struct GuestAcceptView: View {
                 Button(action: onCancel) {
                     Image(systemName: "xmark")
                 }
-                .buttonStyle(.circle(diameter: 36))
+                .buttonStyle(.circle())
                 .disabled(accepting != nil)
                 .padding(.leading, 16).padding(.top, 8)
                 .accessibilityLabel("Not now")
@@ -156,10 +156,7 @@ struct GuestAcceptView: View {
     private var footer: some View {
         VStack(spacing: 10) {
             if let error {
-                Text(error)
-                    .font(Typography.app(14)).foregroundStyle(Palette.died)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
+                FieldErrorLine(error)
                     .padding(.horizontal, 8)
                     .accessibilityIdentifier("guest-accept-error")
             }
@@ -204,13 +201,9 @@ struct GuestAcceptView: View {
     /// and Google beside them. A sign-in or first sync still running holds every choice.
     private func choice(_ title: String, _ variant: CapsuleVariant, bind: Bool, identifier: String) -> some View {
         Button { Task { await run(bind: bind) } } label: {
-            ZStack {
-                Text(title).opacity(accepting == bind ? 0 : 1)
-                if accepting == bind { ProgressView().tint(variant.ink(.disabled)) }
-            }
-            .frame(minHeight: 50)
+            Text(title).frame(minHeight: 50)
         }
-        .buttonStyle(.capsule(variant, .large, fullWidth: true))
+        .buttonStyle(.capsule(variant, .large, fullWidth: true, busy: accepting == bind))
         .disabled(accepting != nil || account.busy != nil)
         .accessibilityLabel(title)
         .accessibilityIdentifier(identifier)
@@ -255,10 +248,14 @@ struct GuestInviteScanSheet: View {
                         QRScannerView(onFound: found, onUnavailable: { unavailable = $0 })
                             .id(generation)
                             .clipShape(RoundedRectangle(cornerRadius: 16))
-                        Text(failure ?? "Point the camera at the invite code someone shared with you.")
-                            .font(Typography.app(14))
-                            .foregroundStyle(failure == nil ? Palette.textDim : Palette.died)
-                            .multilineTextAlignment(.center)
+                        if let failure {
+                            FieldErrorLine(failure)
+                        } else {
+                            Text("Point the camera at the invite code someone shared with you.")
+                                .font(Typography.app(14))
+                                .foregroundStyle(Palette.textDim)
+                                .multilineTextAlignment(.center)
+                        }
                     }
                     .padding(20)
                 }

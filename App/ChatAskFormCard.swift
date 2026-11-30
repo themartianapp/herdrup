@@ -379,8 +379,7 @@ struct AskFormStepper: View {
         }
         .padding(.top, 10)
         if let error = draft.errors[field.name] {
-            Text(error).font(Typography.app(13 * textScale)).foregroundStyle(Palette.waiting)
-                .fixedSize(horizontal: false, vertical: true)
+            FieldErrorLine(error, textScale: textScale)
                 .padding(.top, 8)
                 .accessibilityIdentifier("chat-ask-form-error")
         }
@@ -403,17 +402,23 @@ struct AskFormStepper: View {
                 .accessibilityIdentifier("chat-ask-form-context")
         }
     }
-
+    /// An option: a radio (single choice) or a checkbox (a list). Neutral selection: the row
+    /// takes the `highlight` fill and a hairline edge, its words keep their colour, and the
+    /// leading mark (`Size.check`) fills `brand` with a dot or a check. A pick never moves
+    /// on by itself; the footer's Next/Review/Done does.
     private func optionRow(_ option: AskFormOption, index: Int, in field: AskFormField) -> some View {
         let selected = mode == .answer && draft.state(field).options.contains(option.value)
         let readOnly = mode != .answer
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.selection, style: .continuous)
         return Button {
             draft.choose(option.value, in: field)
             focused = false
-            // A radio is answered by the tap; a checkbox group waits for Next.
-            if !field.multi { draft.advance() }
         } label: {
-            HStack(alignment: .top, spacing: 10) {
+            HStack(alignment: .top, spacing: DesignTokens.Space.stackLarge) {
+                if !readOnly {
+                    AskFormMark(multi: field.multi, checked: selected, enabled: interactive && !option.disabled)
+                        .padding(.top, 1)
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(option.label).font(Typography.app(15 * textScale, .medium))
                         .lineSpacing(0.5)
@@ -421,22 +426,18 @@ struct AskFormStepper: View {
                         .fixedSize(horizontal: false, vertical: true)
                     if option.checked {
                         Text("Recommended").font(Typography.app(12.5 * textScale, .medium))
-                            .foregroundStyle(selected ? Palette.ground.opacity(0.55) : Palette.textFaint)
+                            .foregroundStyle(Palette.textFaint)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                if field.multi, selected {
-                    AskFormIcon.check.view(size: 15, weight: 3).padding(.top, 2)
-                }
             }
-            .foregroundStyle(selected ? Palette.ground : readOnly ? Palette.textDim : Palette.text)
-            .padding(.horizontal, 14).padding(.vertical, 10)
+            .foregroundStyle(readOnly ? Palette.textDim : Palette.text)
+            .padding(.horizontal, DesignTokens.Space.stackLarge).padding(.vertical, 10)
             .frame(minHeight: 40)
-            .background(RoundedRectangle(cornerRadius: 12)
-                .fill(selected ? Palette.text : readOnly ? Color.clear : Palette.surfaceRaised))
-            .overlay(RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(readOnly ? Palette.hairlineQuiet : Color.clear, lineWidth: 1))
-            .contentShape(RoundedRectangle(cornerRadius: 12))
+            .background(shape.fill(selected ? Palette.highlight : readOnly ? Color.clear : Palette.surfaceRaised))
+            .overlay(shape.strokeBorder(readOnly ? Palette.hairlineQuiet : selected ? Palette.hairline : Color.clear,
+                                        lineWidth: DesignTokens.Size.hairline))
+            .contentShape(shape)
         }
         .buttonStyle(AskFormRowStyle())
         .disabled(!interactive || option.disabled)
@@ -449,27 +450,19 @@ struct AskFormStepper: View {
         if mode == .answer, let other = draft.state(field).other {
             VStack(alignment: .leading, spacing: 7) {
                 Text("Other").font(Typography.app(12.5 * textScale, .medium)).foregroundStyle(Palette.textDim)
-                // Wraps like the mockup's field, so Return arrives as a newline: it means Next.
+                // Wraps like the mockup's field, so Return arrives as a newline: it only puts
+                // the keyboard away; Next moves on.
                 TextField("", text: Binding(get: { other }, set: { text in
                     guard text.contains("\n") else { return draft.setOther(text, in: field) }
                     draft.setOther(text.replacingOccurrences(of: "\n", with: ""), in: field)
-                    // The field can deliver the newline more than once; only the first moves on,
-                    // and only while its own step is on screen.
-                    if draft.currentField?.name == field.name, draft.isComplete(field) {
-                        focused = false
-                        draft.advance()
-                    }
+                    focused = false
                 }), axis: .vertical)
                     .font(Typography.app(15 * textScale))
-                    .foregroundStyle(Palette.text)
-                    .tint(Palette.brand)
                     .focused($focused)
                     .disabled(!interactive)
-                    .submitLabel(.next)
-                    .padding(.horizontal, 10).padding(.vertical, 7)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Palette.ground))
-                    .overlay(RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(focused ? Palette.textDim : Palette.hairline, lineWidth: 1))
+                    .submitLabel(.done)
+                    .padding(.vertical, DesignTokens.Space.stackMedium)
+                    .herdrField(invalid: draft.errors[field.name] != nil, focused: focused)
                     .accessibilityIdentifier("chat-ask-form-other-field")
             }
             .padding(.horizontal, 12).padding(.top, 9).padding(.bottom, 12)
@@ -505,17 +498,13 @@ struct AskFormStepper: View {
                       prompt: Text(field.placeholder ?? "").foregroundColor(Palette.textFaint),
                       axis: field.inputType == "textarea" ? .vertical : .horizontal)
                 .font(Typography.app(15 * textScale))
-                .foregroundStyle(Palette.text)
-                .tint(Palette.brand)
                 .keyboardType(Self.keyboard(field.inputType))
                 .textInputAutocapitalization(["email", "url"].contains(field.inputType ?? "")
                                              ? TextInputAutocapitalization.never : .sentences)
                 .focused($focused)
                 .disabled(!interactive)
-                .padding(.horizontal, 10).padding(.vertical, 7)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Palette.ground))
-                .overlay(RoundedRectangle(cornerRadius: 8)
-                    .strokeBorder(focused ? Palette.textDim : Palette.hairline, lineWidth: 1))
+                .padding(.vertical, DesignTokens.Space.stackMedium)
+                .herdrField(invalid: draft.errors[field.name] != nil, focused: focused)
                 .accessibilityIdentifier("chat-ask-form-text")
         } else {
             // Read-only: omp's prefilled value in full (a textarea's every line), else
@@ -526,8 +515,9 @@ struct AskFormStepper: View {
                 .foregroundStyle(value.isEmpty ? Palette.textFaint : Palette.textDim)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 10).padding(.vertical, 7)
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.hairlineQuiet, lineWidth: 1))
+                .padding(.horizontal, DesignTokens.Space.stackLarge).padding(.vertical, 7)
+                .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous)
+                    .strokeBorder(Palette.hairlineQuiet, lineWidth: DesignTokens.Size.hairline))
                 .accessibilityIdentifier("chat-ask-form-text")
         }
     }
@@ -588,12 +578,9 @@ struct AskFormStepper: View {
             }
             .padding(.top, 8).padding(.bottom, 12)
             Button(action: onSubmit) {
-                HStack(spacing: 8) {
-                    if answering { ProgressView().tint(Palette.ground).controlSize(.small) }
-                    Text(answering ? "Submitting…" : "Submit")
-                }
+                Text(answering ? "Submitting…" : "Submit")
             }
-            .buttonStyle(.capsule(.filled, .large, fullWidth: true, textScale: textScale))
+            .buttonStyle(.capsule(.filled, .large, fullWidth: true, textScale: textScale, busy: answering))
             .disabled(answering || !draft.isComplete)
             .accessibilityIdentifier("chat-ask-form-submit")
         }
@@ -633,7 +620,7 @@ struct AskFormStepper: View {
             // Every field is read on its own step; the owner answers.
             navigation(next: .link("Next"))
             HStack(spacing: 8) {
-                Circle().fill(Palette.waiting).frame(width: 7, height: 7)
+                StatusDot(.waiting)
                 Text("WAITING FOR \(owner.uppercased()) TO ANSWER")
                     .font(Typography.machine(10.5 * textScale, .semibold)).tracking(1.2).foregroundStyle(Palette.waiting)
             }
@@ -663,19 +650,18 @@ struct AskFormStepper: View {
                 .padding(.top, 12)
                 .frame(minHeight: 34 + 12)
             } else if let field = draft.currentField {
-                // A radio answered by a tap moves on by itself, so its step offers the review;
-                // a step that needs a confirmation (Other's text, a checkbox group, a text field)
-                // offers Next.
-                navigation(next: field.kind == .choice && !field.multi && draft.state(field).other == nil
-                           ? .reviewAll : .button(enabled: draft.isComplete(field)))
+                // Nothing moves on by itself: one forward button, Done back to the review when
+                // the step was opened from it, Review on the last step, else Next.
+                let title = draft.editingFromReview ? "Done"
+                    : draft.step == draft.fields.count - 1 ? "Review" : "Next"
+                navigation(next: .button(title, enabled: draft.isComplete(field)))
             }
         }
     }
 
     private enum Next {
         case link(String)
-        case reviewAll
-        case button(enabled: Bool)
+        case button(String, enabled: Bool)
     }
 
     private func navigation(next: Next) -> some View {
@@ -690,21 +676,12 @@ struct AskFormStepper: View {
                     .buttonStyle(.capsule(.plain, .compact, textScale: textScale))
                     .disabled(!enabled)
                     .accessibilityIdentifier("chat-ask-form-next")
-            case .reviewAll:
-                Button {
-                    focused = false
-                    draft.editingFromReview = false
-                    draft.step = draft.reviewStep
-                } label: { link("Review all", chevron: .chevronRight) }
-                    .buttonStyle(.capsule(.plain, .compact, textScale: textScale))
-                    .disabled(!interactive)
-                    .accessibilityIdentifier("chat-ask-form-review-all")
-            case .button(let enabled):
+            case .button(let title, let enabled):
                 Button {
                     focused = false
                     draft.advance()
                 } label: {
-                    Text("Next")
+                    Text(title)
                 }
                 .buttonStyle(.capsule(.filled, textScale: textScale))
                 .disabled(!enabled || !interactive)
@@ -769,6 +746,38 @@ struct AskFormStepper: View {
 
 // MARK: - Style
 
+/// An option's leading mark (desktop `.ask-form-mark`): a `Size.check` circle (radio) or
+/// rounded square (checkbox) with a faint edge on `surface`; checked, it fills `brand` with an
+/// `onAccent` dot or check. Hidden from VoiceOver: the row carries `.isSelected`.
+struct AskFormMark: View {
+    let multi: Bool
+    let checked: Bool
+    let enabled: Bool
+
+    var body: some View {
+        let side = DesignTokens.Size.check
+        let shape = multi
+            ? AnyShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.badgeSquare, style: .continuous))
+            : AnyShape(Circle())
+        let edge = !enabled ? Palette.hairline : checked ? Palette.brand : Palette.textFaint
+        let fill = !enabled ? Palette.ground : checked ? Palette.brand : Palette.surface
+        shape.fill(fill)
+            .overlay(shape.stroke(edge, lineWidth: DesignTokens.Size.hairline))
+            .overlay {
+                if checked {
+                    if multi {
+                        AskFormIcon.check.view(size: side * 0.7, weight: 3).foregroundStyle(Palette.onAccent)
+                    } else {
+                        Circle().fill(Palette.onAccent)
+                            .frame(width: DesignTokens.Size.statusDot, height: DesignTokens.Size.statusDot)
+                    }
+                }
+            }
+            .frame(width: side, height: side)
+            .accessibilityHidden(true)
+    }
+}
+
 /// An option row: a light press, and no fade when disabled. The plain style fades a
 /// disabled label, but a read-only form (a guest, an older server) is drawn in the design's
 /// own read-only colours, which the row sets itself.
@@ -780,8 +789,9 @@ struct AskFormRowStyle: ButtonStyle {
 
 enum AskFormStyle {
     static var card: some View {
-        RoundedRectangle(cornerRadius: 16).fill(Palette.surface)
-            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Palette.hairline, lineWidth: 1))
+        RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous).fill(Palette.surface)
+            .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
+                .strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
     }
 }
 

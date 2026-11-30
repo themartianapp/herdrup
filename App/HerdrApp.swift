@@ -1583,6 +1583,9 @@ struct NewAgentView: View {
     @State private var task = ""
     @State private var starting = false
     @State private var errorMessage: String?
+    /// The field being typed in: its edge turns `brand` (`herdrField`).
+    @FocusState private var focusedField: NewAgentField?
+    private enum NewAgentField: Hashable { case folder, task }
     /// The harnesses actually installed on the connected machine (`agent.kinds`), fetched on appear.
     /// Empty until loaded, or on a daemon too old to report them — then the static fallback is used.
     @State private var installedKinds: [String] = []
@@ -1638,8 +1641,7 @@ struct NewAgentView: View {
                         sectionLabel("WHAT")
                         taskEditor
                         if let errorMessage {
-                            Text(errorMessage).font(Typography.machine(12)).foregroundStyle(Palette.died)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                            FieldErrorLine(errorMessage)
                                 .padding(.horizontal, 16).padding(.top, 10)
                         }
                         startButton
@@ -1698,24 +1700,21 @@ struct NewAgentView: View {
     }
 
     private var folderRow: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        FormField("Folder",
+                  error: folderValid ? nil
+                      : "Use an absolute path (starts with /), or leave blank to use the current folder") {
             HStack(spacing: 8) {
-                Text("Folder").font(Typography.app(15)).foregroundStyle(Palette.textDim)
                 TextField("/root/project", text: $folder)
-                    .multilineTextAlignment(.trailing)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .font(Typography.machine(15)).foregroundStyle(Palette.text)
+                    .font(Typography.machine(15))
+                    .focused($focusedField, equals: .folder)
+                    .herdrField(invalid: !folderValid, focused: focusedField == .folder)
                 // Browse the machine's folders instead of typing (fs.list_dir). Manual entry stays.
                 Button { showFolderBrowser = true } label: {
-                    Image(systemName: "folder").font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Palette.textDim)
+                    Image(systemName: "folder")
                 }
+                .buttonStyle(.circle())
                 .accessibilityLabel("Browse folders")
-            }
-            .rowShell()
-            if !folderValid {
-                Text("use an absolute path (starts with /), or leave blank to use the current folder")
-                    .font(Typography.app(12)).foregroundStyle(Palette.died).padding(.horizontal, 4)
             }
         }
         .padding(.horizontal, 16)
@@ -1740,34 +1739,26 @@ struct NewAgentView: View {
 
     private var taskEditor: some View {
         TextEditor(text: $task)
-            .font(Typography.app(15)).foregroundStyle(Palette.text)
+            .font(Typography.app(15))
             .scrollContentBackground(.hidden)
             .frame(minHeight: 90)
-            .padding(8)
-            .background(Palette.card).clipShape(RoundedRectangle(cornerRadius: 12))   // filled card, per the mockup
+            .focused($focusedField, equals: .task)
+            .padding(.vertical, DesignTokens.Space.stackSmall)
+            .herdrField(focused: focusedField == .task)
             .overlay(alignment: .topLeading) {
                 if task.isEmpty {
                     Text("What should it do?").font(Typography.app(15)).foregroundStyle(Palette.textFaint)
-                        .padding(.horizontal, 13).padding(.top, 16).allowsHitTesting(false)
+                        .padding(.horizontal, 17).padding(.top, 14).allowsHitTesting(false)
                 }
             }
             .padding(.horizontal, 16).padding(.top, 10)
     }
 
     private var startButton: some View {
-        Button { start() } label: {
-            HStack(spacing: 8) {
-                if starting { ProgressView().tint(.white) }
-                Text(starting ? "Starting…" : "Start")
-                    .font(Typography.app(16, .semibold))
-            }
-            .frame(maxWidth: .infinity).padding(.vertical, 15)
-            .background(canStart ? Palette.text : Palette.surface)
-            .foregroundStyle(canStart ? Palette.ground : Palette.textFaint)
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-        }
-        .disabled(!canStart)
-        .padding(.horizontal, 16).padding(.top, 16)
+        Button("Start") { start() }
+            .buttonStyle(.capsule(.filled, .large, fullWidth: true, busy: starting))
+            .disabled(!canStart)
+            .padding(.horizontal, 16).padding(.top, 16)
     }
 
     /// The spawn: split a pane in the folder, then start the agent once the new
@@ -1872,11 +1863,11 @@ struct FolderBrowser: View {
     @ViewBuilder
     private var content: some View {
         if loading {
-            VStack { ProgressView().tint(Palette.textDim) }
+            VStack { Spinner(label: "Loading folders", diameter: 22, lineWidth: 2) }
                 .frame(maxWidth: .infinity, maxHeight: .infinity).padding(.top, 40)
         } else if let error {
             VStack(spacing: 8) {
-                Text(error).font(Typography.app(13)).foregroundStyle(Palette.died).multilineTextAlignment(.center)
+                FieldErrorLine(error)
                 Text("Type a path in the folder field instead.")
                     .font(Typography.app(12)).foregroundStyle(Palette.textFaint)
             }
@@ -4291,7 +4282,8 @@ struct TerminalHomeView: View {
     /// A sidebar search field: magnifier, text, and Clear once there is text. Shared by the
     /// agents list and Gram's sidebar. Deliberately no mic on either (owner rule): dictating a
     /// filter was useless, and the Gram composer below keeps dictation where it helps.
-    /// `outlined` adds the 1 pt hairline the Gram design draws around its field.
+    /// `outlined` adds the 1 pt hairline the Gram design draws around its field at rest; the
+    /// look is `searchFieldChrome`, Esc clears.
     private func sidebarSearchField(text: Binding<String>, focus: FocusState<Bool>.Binding,
                                     identifier: String, height: CGFloat = DesignTokens.Size.searchField,
                                     outlined: Bool = false) -> some View {
@@ -4303,8 +4295,10 @@ struct TerminalHomeView: View {
             TextField("Search", text: text)
                 .font(Typography.app(DesignTokens.Text.Search.size, DesignTokens.Text.Search.weight))
                 .foregroundStyle(Palette.text)
+                .tint(Palette.brand)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
                 .focused(focus)
+                .clearsOnEscape(text)
                 .accessibilityIdentifier(identifier)
             if !text.wrappedValue.isEmpty {
                 Button { text.wrappedValue = "" } label: {
@@ -4319,11 +4313,7 @@ struct TerminalHomeView: View {
         .padding(.horizontal, 10)
         .frame(height: height)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Palette.surface)
-        .clipShape(Capsule())
-        .overlay {
-            if outlined { Capsule().strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline) }
-        }
+        .searchFieldChrome(focused: focus.wrappedValue, outlined: outlined)
         .padding(.horizontal, DesignTokens.Space.screenInset).padding(.bottom, 6)
     }
 
@@ -5373,8 +5363,7 @@ struct TerminalHomeView: View {
                         .buttonStyle(.capsule(.secondary))
                 }
             } else {
-                Text(error).font(Typography.machine(13)).foregroundStyle(Palette.died)
-                    .multilineTextAlignment(.center)
+                FieldErrorLine(error)
                 if let fingerprint = rejectedFingerprint {
                     VStack(spacing: 8) {
                         Text("the host key changed. the server now presents:")
@@ -5385,10 +5374,9 @@ struct TerminalHomeView: View {
                             .font(Typography.app(12)).foregroundStyle(Palette.textDim).multilineTextAlignment(.center)
                     }
                     Button("trust this key & reconnect") { trustFailed = !onTrustHostKey(fingerprint) }
-                        .font(Typography.app(15, .semibold)).foregroundStyle(Palette.died)
+                        .buttonStyle(.capsule(.secondary))
                     if trustFailed {
-                        Text("could not save the verified key to the keychain; not reconnecting. try again.")
-                            .font(Typography.app(12)).foregroundStyle(Palette.died).multilineTextAlignment(.center)
+                        FieldErrorLine("could not save the verified key to the keychain; not reconnecting. try again.")
                     }
                 }
                 // Plain retry ONLY for non-host-key errors. After a host-key

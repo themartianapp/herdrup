@@ -703,10 +703,7 @@ struct GramView: View {
     @ViewBuilder
     private var bannerView: some View {
         if let text = sendError ?? markAllNote ?? refreshAck ?? refreshNote {
-            Text(text)
-                .font(Typography.app(12))
-                .foregroundStyle(Palette.died)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            FieldErrorLine(text)
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
         }
@@ -3320,7 +3317,7 @@ struct GramRow: View, Equatable {
 
 /// Metrics for Gram's message bubbles (round 3: option D's layout in herdr's colours).
 enum GramBubble {
-    static let radius: CGFloat = 18
+    static let radius: CGFloat = DesignTokens.Radius.group
     /// Agents' bubbles: surfaceRaised.
     static let inFill = Palette.surfaceRaised
     /// Your bubbles: the brand violet darkened so white text passes contrast.

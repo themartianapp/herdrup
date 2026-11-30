@@ -133,7 +133,7 @@ struct MarkdownTableStyle {
             minColumnWidth: 96 * textScale,
             horizontalPadding: 12,
             verticalPadding: 7,
-            cornerRadius: 12,
+            cornerRadius: DesignTokens.Radius.tile,
             headerBackground: Palette.surface,
             borderColor: Palette.hairline,
             dividerColor: Palette.hairlineQuiet,

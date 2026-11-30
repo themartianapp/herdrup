@@ -158,7 +158,9 @@ struct VoiceGlowBorder: View {
                 }
             }
         }
-        .shadow(color: Palette.died.opacity(0.12 + 0.35 * level), radius: 8 + 24 * level)
+        // The glow follows the voice's level (a live meter, not a panel shadow); it is drawn
+        // in `brand` rather than the `died` red: no red in our own drawing.
+        .shadow(color: Palette.brand.opacity(0.12 + 0.35 * level), radius: 8 + 24 * level)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
