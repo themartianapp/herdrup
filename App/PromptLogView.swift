@@ -22,14 +22,16 @@ final class PromptLogStore: ObservableObject {
     @Published private(set) var loaded = false
     @Published private(set) var badgeCount = 0
 
-    /// Last read per-machine batches keyed by `machine.alias ?? ""`, with the marks herdr took
-    /// since applied.
+    /// Last read per-machine batches keyed by `machine.alias ?? ""`.
     private var batchesByMachine: [String: PromptLogMachineBatch] = [:]
-    /// Marks being sent, shown read over the batches until herdr answers (a refused one goes,
-    /// so its replies show unread again even when no read follows) and, once taken, until the
-    /// read after it. Tagged with the send they belong to.
-    private var pendingMarks: [(send: Int, mark: PromptLogMark)] = []
+    /// Marks shown read over the batches: while being sent (a refused one goes at once, so its
+    /// replies show unread again even when no read follows) and, once taken, until a successful
+    /// read of their machine started after the ack (see `PromptLogPendingMark.settle`).
+    private var pendingMarks: [PromptLogPendingMark] = []
     private var markSends = 0
+    /// One sequence for read starts and mark acks, so a read started before an ack cannot
+    /// confirm it.
+    private var sequence = 0
     private var lastMachines: [GuestMachine] = []
     private var lastIncludeGuests = false
     /// Generation counter so a slower earlier load cannot overwrite a newer one.
@@ -57,6 +59,8 @@ final class PromptLogStore: ObservableObject {
 
         generation += 1
         let mine = generation
+        sequence += 1
+        let started = sequence
         let targets = machines.isEmpty ? [GuestMachine(alias: nil, label: "")] : machines
 
         let results = await withTaskGroup(of: (Int, MachineResult).self) { group in
@@ -87,6 +91,7 @@ final class PromptLogStore: ObservableObject {
         let activeKeys = Set(targets.map { $0.alias ?? "" })
         batchesByMachine = batchesByMachine.filter { activeKeys.contains($0.key) }
 
+        var fresh = Set<String>()
         for result in results {
             let key = result.machine.alias ?? ""
             if let error = result.error {
@@ -98,6 +103,7 @@ final class PromptLogStore: ObservableObject {
                 continue
             }
             if let list = result.list {
+                fresh.insert(key)
                 batchesByMachine[key] = PromptLogMachineBatch(
                     machineAlias: result.machine.alias,
                     machineLabel: result.machine.label,
@@ -108,6 +114,8 @@ final class PromptLogStore: ObservableObject {
                 )
             }
         }
+        pendingMarks = PromptLogPendingMark.settle(pendingMarks, loaded: Set(batchesByMachine.keys),
+                                                   fresh: fresh, started: started)
         loaded = true
         rebuildBoard()
     }
@@ -136,13 +144,14 @@ final class PromptLogStore: ObservableObject {
              client: client)
     }
 
-    /// Shows `marks` read, sends them, keeps the ones herdr took and drops the refused ones,
-    /// then reads the log again (a saved machine's change raises no event here).
+    /// Shows `marks` read, sends them, drops the refused ones and keeps the ones herdr took until
+    /// a read started after confirms them, then reads the log again (a saved machine's change
+    /// raises no event here).
     private func send(_ marks: [PromptLogMark], client: HerdrClient) {
         guard !marks.isEmpty else { return }
         markSends += 1
         let sendID = markSends
-        pendingMarks += marks.map { (send: sendID, mark: $0) }
+        pendingMarks += marks.map { PromptLogPendingMark(mark: $0, send: sendID) }
         rebuildBoard()
         Task {
             let taken = await withTaskGroup(of: PromptLogMark?.self) { group -> [PromptLogMark] in
@@ -166,13 +175,18 @@ final class PromptLogStore: ObservableObject {
                 }
                 return out
             }
-            self.batchesByMachine = PromptLogMark.apply(taken, to: self.batchesByMachine)
-            self.pendingMarks.removeAll { $0.send == sendID && !taken.contains($0.mark) }
+            self.sequence += 1
+            let acked = self.sequence
+            self.pendingMarks = self.pendingMarks.compactMap { pending in
+                guard pending.send == sendID else { return pending }
+                guard taken.contains(pending.mark) else { return nil }
+                var settled = pending
+                settled.acked = acked
+                return settled
+            }
             self.rebuildBoard()
             await self.refresh(client: client, machines: self.lastMachines,
                                includeGuests: self.lastIncludeGuests)
-            self.pendingMarks.removeAll { $0.send == sendID }
-            self.rebuildBoard()
         }
     }
 

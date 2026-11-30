@@ -481,6 +481,37 @@ public struct PromptLogMark: Equatable, Sendable {
     }
 }
 
+/// A mark shown read over the reads: `acked` is when herdr took it, on the sequence reads are
+/// started on (nil while it is being sent; a refused one is dropped at once).
+public struct PromptLogPendingMark: Equatable, Sendable {
+    public let mark: PromptLogMark
+    public let send: Int
+    public var acked: Int?
+
+    public init(mark: PromptLogMark, send: Int, acked: Int? = nil) {
+        self.mark = mark
+        self.send = send
+        self.acked = acked
+    }
+
+    /// The marks still shown once a read started at `started` is merged: those being sent, and
+    /// those herdr took until a read of their machine started after the ack lands (`fresh`). A
+    /// read started before may still show the replies unread, and a failed read keeps such a
+    /// batch. A mark on a machine no longer loaded (`loaded`) goes.
+    public static func settle(
+        _ marks: [PromptLogPendingMark],
+        loaded: Set<String>,
+        fresh: Set<String>,
+        started: Int
+    ) -> [PromptLogPendingMark] {
+        marks.filter { pending in
+            guard let acked = pending.acked else { return true }
+            let key = pending.mark.machineAlias ?? ""
+            return loaded.contains(key) && !(fresh.contains(key) && started > acked)
+        }
+    }
+}
+
 /// One prompt log entry paired with the machine it came from.
 public struct PromptLogItem: Equatable, Hashable, Identifiable, Sendable {
     public let entry: PromptLogEntry

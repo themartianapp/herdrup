@@ -307,6 +307,30 @@ final class PromptLogTests: XCTestCase {
                        [PromptLogMark(machineAlias: "peer", ids: nil)])
     }
 
+    func testAckedMarkStaysUntilAReadStartedAfterItLands() {
+        let unread = ["": PromptLogMachineBatch(machineAlias: nil, machineLabel: "",
+                                                entries: [entry("a", .replied)],
+                                                open: 0, unread: 1, countedGuests: false)]
+        let mark = PromptLogMark(machineAlias: nil, ids: ["a"])
+        // A read starts (1), the mark is sent and herdr takes it (2).
+        let staleStart = 1
+        var pending = [PromptLogPendingMark(mark: mark, send: 1, acked: 2)]
+        // The stale read lands after the ack with the reply still unread: the mark stays.
+        pending = PromptLogPendingMark.settle(pending, loaded: [""], fresh: [""], started: staleStart)
+        XCTAssertEqual(pending.count, 1)
+        // The follow-up read (3) fails: no fresh batch, the mark stays and the reply shows read.
+        pending = PromptLogPendingMark.settle(pending, loaded: [""], fresh: [], started: 3)
+        XCTAssertEqual(PromptLogMark.apply(pending.map(\.mark), to: unread)[""]?.entries.first?.read,
+                       true)
+        // A mark still being sent stays whatever the read; a read started after the ack settles it.
+        let sending = PromptLogPendingMark(mark: mark, send: 2)
+        XCTAssertEqual(PromptLogPendingMark.settle(pending + [sending], loaded: [""], fresh: [""],
+                                                   started: 4),
+                       [sending])
+        // A machine no longer loaded drops its acked marks.
+        XCTAssertEqual(PromptLogPendingMark.settle(pending, loaded: [], fresh: [], started: 4), [])
+    }
+
     func testMatchedAgentPrefersTerminalAfterAWorkspaceMove() throws {
         func agent(_ pane: String, terminal: String) throws -> AgentInfo {
             try JSONDecoder().decode(AgentInfo.self, from: Data(
