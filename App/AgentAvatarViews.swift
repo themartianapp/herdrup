@@ -396,12 +396,12 @@ struct AgentAvatarSheet: View {
         VStack(spacing: 10) {
             Button { showingPicker = true } label: {
                 HStack(spacing: 8) {
-                    if loadingPhoto { ProgressView().tint(Palette.textDim) }
+                    if loadingPhoto { Spinner().foregroundStyle(Palette.textDim) }
                     else { Image(systemName: "photo.on.rectangle") }
                     Text("Choose photo")
                 }
                 .frame(maxWidth: .infinity, minHeight: 44)
-                .background(Palette.surfaceRaised, in: RoundedRectangle(cornerRadius: 12))
+                .background(Palette.surfaceRaised, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.selection))
             }
             .buttonStyle(.plain)
             .foregroundStyle(Palette.text)
@@ -500,7 +500,7 @@ struct AgentAvatarCropView: View {
                     Circle().stroke(Color.white.opacity(0.8), lineWidth: 1).allowsHitTesting(false)
                 }
                 .frame(width: viewport, height: viewport)
-                .clipShape(RoundedRectangle(cornerRadius: 14))
+                .clipShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.card))
                 .contentShape(Rectangle())
                 .gesture(drag.simultaneously(with: pinch))
                 .accessibilityIdentifier("agent-avatar-crop")

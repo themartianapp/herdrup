@@ -856,7 +856,7 @@ struct GramView: View {
                         HStack {
                             Label("Refresh", systemImage: "arrow.clockwise")
                             Spacer(minLength: 0)
-                            if manualRefreshing { ProgressView().controlSize(.small) }
+                            if manualRefreshing { Spinner() }
                         }
                     }
                     .disabled(manualRefreshing)
@@ -972,12 +972,9 @@ struct GramView: View {
                         .foregroundStyle(Palette.textFaint)
                         .multilineTextAlignment(.center)
                     Button { searchOlderMessages() } label: {
-                        HStack(spacing: 6) {
-                            if searchingOlder { ProgressView().controlSize(.small).tint(Palette.ground) }
-                            Text(searchingOlder ? "Searching older messages…" : "Search older messages")
-                        }
+                        Text(searchingOlder ? "Searching older messages…" : "Search older messages")
                     }
-                    .buttonStyle(.capsule(.filled))
+                    .buttonStyle(.capsule(.filled, busy: searchingOlder))
                     .disabled(searchingOlder)
                     .padding(.top, 6)
                     .accessibilityIdentifier("gram-search-older")
@@ -1059,7 +1056,7 @@ struct GramView: View {
     private var inboxContent: some View {
         switch effectivePhase {
         case .loading:
-            centered { ProgressView().tint(Palette.textDim) }
+            GramFeedSkeleton().accessibilityIdentifier("gram-loading")
         case .unavailable(let message):
             centered {
                 VStack(spacing: 12) {
@@ -1222,7 +1219,7 @@ struct GramView: View {
                         "No older matches in \($0) messages. Tap or scroll up to search further"
                     } ?? "Tap or scroll up to search older messages")
                 } else {
-                    ProgressView().controlSize(.small)
+                    Spinner()
                     Text(sentinelSearchesOlder ? "Searching older messages…" : "Loading older messages…")
                 }
             }
@@ -2803,7 +2800,7 @@ private struct GramSavedFeed: View {
                 onSentinelArrival: revealOlder,
                 sentinel: {
                     HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
+                        Spinner()
                         Text("Loading older saved messages…")
                     }
                     .font(Typography.app(12))

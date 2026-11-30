@@ -117,8 +117,8 @@ struct ChatTopicSuggestionCard: View {
         }
         .padding(.horizontal, 14).padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 16).fill(Palette.surface))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Palette.hairline, lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).fill(Palette.surface))
+        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).strokeBorder(Palette.hairline, lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-topic-suggestion-\(id)")
     }

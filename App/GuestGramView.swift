@@ -569,7 +569,10 @@ struct GuestGramConversation: View {
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("guest-gram-empty")
         } else if !inbox.loaded(selection) {
-            ProgressView().tint(Palette.textDim).padding(.top, 60)
+            // The feed's shape at the foot of the scroll view, where the newest messages land.
+            GramFeedSkeleton()
+                .containerRelativeFrame(.vertical, alignment: .bottom)
+                .accessibilityIdentifier("guest-gram-loading")
         }
     }
 

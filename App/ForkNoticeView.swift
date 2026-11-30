@@ -94,7 +94,7 @@ struct ForkNoticeView: View {
                 .font(.system(size: 18, weight: .medium))
                 .foregroundStyle(Palette.brand)
                 .frame(width: 40, height: 40)
-                .background(RoundedRectangle(cornerRadius: 11).fill(Palette.surfaceRaised))
+                .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.tile).fill(Palette.surfaceRaised))
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.name).font(Typography.app(15, .semibold)).foregroundStyle(Palette.text)
                 Text(item.detail).font(Typography.app(13)).foregroundStyle(Palette.textDim)
@@ -103,7 +103,8 @@ struct ForkNoticeView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Palette.surface))
+        .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).fill(Palette.surface))
+        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).strokeBorder(Palette.hairline, lineWidth: 1))
     }
 }
 

@@ -421,7 +421,7 @@ struct PairThisDeviceCard: View {
 
     private func status(_ text: String) -> some View {
         HStack(spacing: 8) {
-            ProgressView().controlSize(.small).tint(Palette.textDim)
+            Spinner().foregroundStyle(Palette.textDim)
             Text(text).font(Typography.app(14)).foregroundStyle(Palette.textDim)
         }
     }
@@ -440,12 +440,12 @@ struct PairThisDeviceCard: View {
         HStack(spacing: 10) {
             ForEach(0..<4, id: \.self) { index in
                 ZStack {
-                    RoundedRectangle(cornerRadius: 10).fill(Palette.surfaceRaised)
+                    RoundedRectangle(cornerRadius: DesignTokens.Radius.tile).fill(Palette.surfaceRaised)
                     if let code, index < code.count {
                         Text(String(Array(code)[index])).font(Typography.app(30, .medium)).monospacedDigit()
                             .foregroundStyle(Palette.text)
                     } else {
-                        Circle().fill(Palette.textFaint).frame(width: 6, height: 6)
+                        StatusDot(.idle)
                     }
                 }
                 .frame(width: 52, height: 62)

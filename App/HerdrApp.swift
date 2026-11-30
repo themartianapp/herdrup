@@ -1192,7 +1192,7 @@ struct ConnectView: View {
             Spacer(minLength: 8)
             ZStack {
                 if connecting {
-                    ProgressView().controlSize(.small).tint(Palette.textDim)
+                    Spinner().foregroundStyle(Palette.textDim)
                         .transition(.opacity)
                 } else {
                     Image(systemName: "chevron.right")
@@ -1872,8 +1872,8 @@ struct FolderBrowser: View {
     @ViewBuilder
     private var content: some View {
         if loading {
-            VStack { ProgressView().tint(Palette.textDim) }
-                .frame(maxWidth: .infinity, maxHeight: .infinity).padding(.top, 40)
+            FolderRowsSkeleton()
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         } else if let error {
             VStack(spacing: 8) {
                 Text(error).font(Typography.app(13)).foregroundStyle(Palette.died).multilineTextAlignment(.center)
@@ -2856,7 +2856,9 @@ struct TerminalHomeView: View {
                         if let error {
                             errorView(error)
                         } else if loading && agents.isEmpty {
-                            Spacer(); ProgressView().tint(Palette.textDim); Spacer()
+                            AgentRowsSkeleton(sidebar: hSizeClass == .regular)
+                                .accessibilityIdentifier("agents-loading")
+                            Spacer()
                         } else {
                             agentList
                         }
@@ -3483,8 +3485,8 @@ struct TerminalHomeView: View {
             // The same fold is why the wording spec (`AgentList.needsYouSummary`) hedges
             // unrecognised agents as "N may need you": they are unconfirmed, not facts. A
             // bare number cannot carry that hedge, so the rail shows only what IS confirmed.
-            railCount(fullList.needsYouCount, tone: Palette.waiting, label: "need you")
-            railCount(activity.workingCount, tone: Palette.working, label: "working")
+            railCount(fullList.needsYouCount, tone: .waiting, label: "need you")
+            railCount(activity.workingCount, tone: .working, label: "working")
             Spacer()
         }
         .frame(width: DesignTokens.Size.rail)
@@ -3541,10 +3543,10 @@ struct TerminalHomeView: View {
 
     /// One activity count. Rendered only when non-zero: a rail of zeroes is noise.
     @ViewBuilder
-    private func railCount(_ count: Int, tone: Color, label: String) -> some View {
+    private func railCount(_ count: Int, tone: StatusDot.Status, label: String) -> some View {
         if count > 0 {
             VStack(spacing: 2) {
-                Circle().fill(tone).frame(width: 6, height: 6)
+                StatusDot(tone)
                 Text("\(count)")
                     .font(Typography.machine(13, .semibold))
                     .foregroundStyle(Palette.text)
@@ -4061,10 +4063,12 @@ struct TerminalHomeView: View {
                     if let error {
                         errorView(error)
                     } else if loading && agents.isEmpty {
-                        // Spinner ONLY on a genuine first load (or after reconnect clears
+                        // Skeleton rows ONLY on a genuine first load (or after reconnect clears
                         // `agents`). A re-entry with data in hand refreshes silently rather
-                        // than blanking the still-valid list to a spinner.
-                        Spacer(); ProgressView().tint(Palette.textDim); Spacer()
+                        // than blanking the still-valid list to placeholders.
+                        AgentRowsSkeleton(sidebar: hSizeClass == .regular)
+                            .accessibilityIdentifier("agents-loading")
+                        Spacer()
                     } else {
                         agentList
                     }
@@ -5162,8 +5166,9 @@ struct TerminalHomeView: View {
         }
     }
 
-    /// A plain roster row that opens or closes a group (#352): label, count and a chevron,
-    /// on the ground with an inset divider like the agent rows.
+    /// A plain roster row that opens or closes a group (#352): label, count and a chevron that
+    /// turns down while open, on the ground with an inset divider like the agent rows; held, the
+    /// list row's raised pill.
     private func disclosureRow(_ title: String, count: Int, open: Bool, separator: Bool = true,
                                _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -5176,8 +5181,12 @@ struct TerminalHomeView: View {
                     .font(Typography.app(DesignTokens.Text.DisclosureCount.size, DesignTokens.Text.DisclosureCount.weight))
                     .foregroundStyle(Palette.textDim)
                     .monospacedDigit()
-                Image(systemName: open ? "chevron.down" : "chevron.right")
+                // The folder row's chevron: right when closed, turned 90° while open.
+                Image(systemName: "chevron.right")
                     .font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.textFaint)
+                    .rotationEffect(.degrees(open ? 90 : 0))
+                    .animation(AgentFolderMotion.chevron(reduceMotion: reduceMotion), value: open)
+                    .accessibilityHidden(true)
             }
             .padding(.leading, DesignTokens.Space.rowLead).padding(.trailing, DesignTokens.Space.rowTrail)
             .frame(minHeight: DesignTokens.Size.disclosureRow)
@@ -5189,9 +5198,11 @@ struct TerminalHomeView: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.listRow)
         .accessibilityLabel("\(title), \(count)")
         .accessibilityValue(open ? "expanded" : "collapsed")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityHint(open ? "Hides the \(title.lowercased()) agents" : "Shows the \(title.lowercased()) agents")
     }
 
     /// #352: a Messages-style row. Full width on the ground (no card), a 52 pt round avatar
@@ -5271,7 +5282,7 @@ struct TerminalHomeView: View {
                 ) {
                     Text(account)
                         .font(Typography.machine(DesignTokens.Text.AccountLabel.size))
-                        .foregroundStyle(row.info.hasUnresolvedAccount ? Palette.died : Palette.textFaint)
+                        .foregroundStyle(row.info.hasUnresolvedAccount ? Palette.textDim : Palette.textFaint)
                         .lineLimit(1)
                 }
             }
@@ -5299,20 +5310,23 @@ struct TerminalHomeView: View {
         .accessibilityAddTraits(isOpen ? .isSelected : [])
     }
 
-    /// The no-account and stale pills, after the name.
+    /// The no-account and stale pills, after the name: neutral pills, never a status fill.
     @ViewBuilder
     private func rowMarkers(_ row: AgentRow) -> some View {
             // The recorded account is gone from the registry, so this agent REFUSES to
             // resume rather than come back on the default account and write to the wrong
             // transcript. A person has to re-register the account, so it is a pill with
-            // text, not a colour cue: shape and colour, never colour alone.
+            // text, not a colour cue: the died dot and words, never colour alone.
             if row.info.hasUnresolvedAccount {
-                Text("no account")
-                    .font(Typography.app(DesignTokens.Text.MarkerPill.size, DesignTokens.Text.MarkerPill.weight))
-                    .foregroundStyle(Palette.died)
-                    .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(Capsule().fill(Palette.died.opacity(0.12)))
-                    .overlay(Capsule().stroke(Palette.died.opacity(0.5), lineWidth: DesignTokens.Size.hairline))
+                HStack(spacing: DesignTokens.Space.stackSmall) {
+                    StatusDot(.died)
+                    Text("no account")
+                        .font(Typography.app(DesignTokens.Text.MarkerPill.size, DesignTokens.Text.MarkerPill.weight))
+                        .foregroundStyle(Palette.text)
+                }
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(Capsule().fill(Palette.surfaceRaised))
+                .overlay(Capsule().stroke(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
             }
             // A DEGRADED peer (the daemon's 1 to 2 missed polls) still renders a live
             // status badge, and `resolvedGroup` can surface a LAST-KNOWN blocked row into
@@ -7023,7 +7037,7 @@ struct TerminalPaneContent: View {
                 HStack(spacing: 6) {
                     switch group {
                     case .working: ActivitySpinner()
-                    case .needsYou: Circle().fill(Palette.waiting).frame(width: 7, height: 7)
+                    case .needsYou: StatusDot(.waiting)
                     case .idle, .stopped, .unrecognised: EmptyView()
                     }
                     Text(group.sentenceLabel).font(Typography.app(13))
@@ -7440,7 +7454,7 @@ struct TerminalPaneContent: View {
                     }
                     if loadingReplyAttachment {
                         HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
+                            Spinner()
                             Text("Adding attachment…").font(Typography.app(12))
                         }
                         .foregroundStyle(Palette.textDim)
@@ -9451,7 +9465,7 @@ struct SettingsView: View {
                 .lineLimit(1).truncationMode(.middle)
                 .padding(.top, 12)
             HStack(spacing: 6) {
-                Circle().fill(connected ? Palette.done : Palette.died).frame(width: 8, height: 8)
+                StatusDot(connected ? .done : .died)
                 Text(connected ? "Connected" : "Disconnected")
                     .font(Typography.app(15)).foregroundStyle(Palette.textDim)
             }
@@ -9660,11 +9674,9 @@ struct SettingsView: View {
                 .overlay(RoundedRectangle(cornerRadius: 7).stroke(Palette.textDim.opacity(0.55), lineWidth: 1.5))
                 .accessibilityLabel(Text("offline"))
         case .degraded:
-            Circle().fill(Palette.waiting).frame(width: 8, height: 8)
-                .accessibilityLabel(Text("degraded"))
+            StatusDot(.waiting, label: "degraded")
         case .reachable:
-            Circle().fill(Palette.done).frame(width: 8, height: 8)
-                .accessibilityLabel(Text("reachable"))
+            StatusDot(.done, label: "reachable")
         }
     }
 
@@ -9819,8 +9831,7 @@ struct SettingsView: View {
                 }
             }
             if account.active {
-                Circle().fill(Palette.done).frame(width: 8, height: 8)
-                    .accessibilityLabel(Text("active"))
+                StatusDot(.done, label: "active")
             } else {
                 Text("exhausted")
                     .font(Typography.app(11, .semibold)).foregroundStyle(Palette.died)
@@ -9843,8 +9854,7 @@ struct SettingsView: View {
         let fill = CGFloat(max(2.0, 34.0 * clamped / 100.0))
         return HStack(spacing: 6) {
             if live {
-                Circle().fill(Palette.done).frame(width: 4, height: 4)
-                    .accessibilityLabel(Text("live"))
+                StatusDot(.done, label: "live")
             }
             ZStack(alignment: .leading) {
                 Capsule().fill(Palette.hairline).frame(width: 34, height: 4)
