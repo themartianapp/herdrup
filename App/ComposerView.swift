@@ -379,9 +379,11 @@ struct AdaptiveComposer<Field: View, Accessory: View, Leading: View, Actions: Vi
         .animation(rearrange, value: showsLeading)
         .transaction(value: showsHandle) { resize(&$0, otherwise: rearrange) }
         .onChange(of: wrapsNow) { _, now in wrapped = now }
-        .composerChrome(focused: isFocused && !isRecording)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("composer-card")
+        // After the identifier: the focus ring draws 1 pt outside the card, and the card's
+        // frame (what layout and the UI tests measure) stays the card's own.
+        .composerChrome(focused: isFocused && !isRecording)
         .overlay {
             if isRecording {
                 VoiceGlowBorder(cornerRadius: ComposerStyle.cornerRadius)
