@@ -160,18 +160,14 @@ struct PairApprovalSheet: View {
             }
             .onTapGesture { codeFocused = true }
             if let error = model.codeError {
-                HStack(spacing: 6) {
-                    Circle().fill(Palette.died).frame(width: 7, height: 7)
-                    Text(error).font(Typography.app(14)).foregroundStyle(Palette.text)
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("pair-approve-error")
+                FieldErrorLine(error)
+                    .accessibilityIdentifier("pair-approve-error")
             }
             HStack(spacing: 6) {
                 if model.phase == .enterCode {
                     Text("Step 1 of 2").font(Typography.app(13)).foregroundStyle(Palette.textFaint)
                 } else {
-                    ProgressView().controlSize(.mini).tint(Palette.textFaint)
+                    Spinner(diameter: 10, lineWidth: 1.5)
                     Text("Waiting for \(name) to show its code").font(Typography.app(13)).foregroundStyle(Palette.textFaint)
                 }
                 countdown
@@ -183,9 +179,9 @@ struct PairApprovalSheet: View {
         let digits = Array(model.typed)
         let active = model.phase == .enterCode && index == digits.count && codeFocused
         return ZStack {
-            RoundedRectangle(cornerRadius: 10).fill(Palette.ground)
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(active ? Palette.text : Palette.hairline, lineWidth: active ? 2 : 1)
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous).fill(Palette.ground)
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous)
+                .stroke(active ? Palette.brand : Palette.hairline, lineWidth: active ? 2 : 1)
             if index < digits.count {
                 Text(String(digits[index])).font(Typography.app(28, .medium)).monospacedDigit()
                     .foregroundStyle(Palette.text)
@@ -290,14 +286,14 @@ struct PairApprovalSheet: View {
                 .font(.system(size: 20))
                 .foregroundStyle(ticked ? Palette.text : Palette.textFaint)
         case .checking:
-            ProgressView().controlSize(.small).tint(Palette.textFaint)
+            Spinner(diameter: 16, lineWidth: 1.5)
         case .unreachable, .needsUpdate, .noSecret:
             Image(systemName: "circle").font(.system(size: 20)).foregroundStyle(Palette.hairline)
         case .waiting:
             Text("Waiting").font(Typography.app(14)).foregroundStyle(Palette.textDim)
         case .adding:
             HStack(spacing: 6) {
-                ProgressView().controlSize(.mini).tint(Palette.textDim)
+                Spinner(diameter: 10, lineWidth: 1.5)
                 Text("Adding…").font(Typography.app(14)).foregroundStyle(Palette.textDim)
             }
         case .done(let status, let reason):
@@ -306,7 +302,7 @@ struct PairApprovalSheet: View {
             case .already: Text("Already had it").font(Typography.app(14)).foregroundStyle(Palette.textDim)
             case .failed:
                 HStack(spacing: 6) {
-                    Circle().fill(Palette.died).frame(width: 7, height: 7)
+                    StatusDot(.died)
                     Text("Failed: \(reason ?? "failed")").font(Typography.app(14)).foregroundStyle(Palette.textDim)
                         .lineLimit(1)
                 }
@@ -365,12 +361,10 @@ struct PairApprovalSheet: View {
                     .buttonStyle(.capsule(.filled, .large, fullWidth: true))
                     .accessibilityIdentifier("pair-approve-done")
                 if let failed = model.failedEntry {
-                    Button {
+                    Button("Try \(failed.label) again") {
                         Task { await model.retry(failed) }
-                    } label: {
-                        if model.retrying != nil { ProgressView().tint(Palette.text) } else { Text("Try \(failed.label) again") }
                     }
-                    .buttonStyle(.capsule(.secondary, .large, fullWidth: true))
+                    .buttonStyle(.capsule(.secondary, .large, fullWidth: true, busy: model.retrying != nil))
                     .disabled(model.retrying != nil)
                     .accessibilityIdentifier("pair-approve-retry")
                 }
@@ -388,15 +382,13 @@ struct PairApprovalSheet: View {
                 Button {
                     Task { await model.approve() }
                 } label: {
-                    if model.phase == .working {
-                        ProgressView().tint(Palette.ground)
-                    } else if model.unsure {
+                    if model.unsure {
                         Text("Approve again")
                     } else {
                         Text("Approve \(model.chosen.count) \(model.chosen.count == 1 ? "machine" : "machines")")
                     }
                 }
-                .buttonStyle(.capsule(.filled, .large, fullWidth: true))
+                .buttonStyle(.capsule(.filled, .large, fullWidth: true, busy: model.phase == .working))
                 .disabled(!model.canApprove)
                 .accessibilityIdentifier("pair-approve-approve")
                 denyButton

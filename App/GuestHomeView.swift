@@ -285,6 +285,7 @@ struct GuestHomeView: View {
             .confirmationDialog("Remove \(access.agentName)?", isPresented: $confirmingRemove,
                                 titleVisibility: .visible) {
                 Button("Remove share", role: .destructive) { leave() }
+                Button("Cancel", role: .cancel) {}
             } message: {
                 if case .lost(let why) = status {
                     Text(why)
@@ -301,7 +302,7 @@ struct GuestHomeView: View {
         } else {
             switch status {
             case .loading:
-                ProgressView().tint(Palette.textDim).frame(height: 64).padding(.top, 26)
+                AgentRowsSkeleton(sidebar: false, rows: 1)
             case .live(let row):
                 HStack(spacing: 0) {
                     Button {
@@ -336,14 +337,9 @@ struct GuestHomeView: View {
     }
 
     private var removeShareButton: some View {
-        Button { confirmingRemove = true } label: {
-            Text("Remove share")
-                .font(Typography.app(13.5, .semibold)).foregroundStyle(Palette.died)
-                .padding(.horizontal, 14).frame(height: 34)
-                .overlay(Capsule().stroke(Palette.died.opacity(0.45), lineWidth: 1))
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("guest-remove-share")
+        Button("Remove share") { confirmingRemove = true }
+            .buttonStyle(.capsule(.secondary))
+            .accessibilityIdentifier("guest-remove-share")
     }
 
     /// Whether the host lists the shared agent as running; otherwise its row reads

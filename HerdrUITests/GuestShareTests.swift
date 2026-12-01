@@ -377,6 +377,9 @@ final class GuestShareTests: XCTestCase {
         let remove = app.buttons["Remove device"].firstMatch
         XCTAssertTrue(remove.exists(within: Self.actionTimeout), "⋯ offers Remove device")
         remove.tap()
+        let confirm = element("guest-confirm-remove-device")
+        XCTAssertTrue(confirm.exists(within: Self.actionTimeout), "removing a device asks first")
+        confirm.tap()
         XCTAssertTrue(element("guest-device-MacBook").gone(within: Self.actionTimeout), "the MacBook is removed")
         XCTAssertTrue(element("guest-device-iPhone").exists && element("guest-device-Browser (Chrome on macOS)").exists,
                       "the other devices keep the share")

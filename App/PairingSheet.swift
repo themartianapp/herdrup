@@ -85,6 +85,7 @@ struct PairingSheet: View {
     @State private var scannerGeneration = 0
     /// The typed or pasted code in the fallback field.
     @State private var typedCode = ""
+    @FocusState private var codeFocused: Bool
 
     /// `initialPayload`: a code that arrived as a link or a paste; the sheet opens on its
     /// confirmation instead of the camera.
@@ -148,7 +149,7 @@ struct PairingSheet: View {
             confirmation(payload)
         case .pairing:
             VStack(spacing: 14) {
-                ProgressView().controlSize(.large).tint(Palette.text)
+                Spinner(diameter: 28, lineWidth: 2.5)
                 Text("Connecting…").font(Typography.app(15)).foregroundStyle(Palette.textDim)
             }
         case .failed(let why):
@@ -156,7 +157,7 @@ struct PairingSheet: View {
                 title: "Pairing didn't work",
                 body: why,
                 systemImage: "exclamationmark.triangle.fill",
-                tint: Palette.died,
+                tint: Palette.textDim,
                 primary: ("Try again", { phase = .scanning; scannerGeneration += 1 }))
         case .paired(let nickname):
             // Pairing only authorises this phone; it doesn't start herdr, so say how.
@@ -223,9 +224,8 @@ struct PairingSheet: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .font(Typography.machine(13))
-                    .foregroundStyle(Palette.text)
-                    .padding(.horizontal, 12).padding(.vertical, 10)
-                    .background(Palette.surface, in: RoundedRectangle(cornerRadius: 10))
+                    .focused($codeFocused)
+                    .herdrField(focused: codeFocused)
                     .submitLabel(.go)
                     .onSubmit(useTypedCode)
                     .accessibilityIdentifier("pairing-code-field")

@@ -115,7 +115,6 @@ struct NeedsYouPill: View {
             .frame(height: DesignTokens.Size.needsYouPill)
             .background(Capsule().fill(Self.fill.opacity(0.96)))
             .overlay(Capsule().strokeBorder(Palette.waiting.opacity(0.55), lineWidth: DesignTokens.Size.hairline))
-            .shadow(color: .black.opacity(0.45), radius: 12, y: 8)
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)

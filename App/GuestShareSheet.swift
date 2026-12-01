@@ -167,8 +167,7 @@ struct GuestShareSheet: View {
                 GuestStyle.sectionLabel("THEIR NAME", top: 0)
                 nameField
                 if !trimmedGuestName.isEmpty && !nameValid {
-                    Text("Up to 32 letters, digits, dots, dashes or underscores, starting with a letter or digit.")
-                        .font(Typography.app(12.5)).foregroundStyle(Palette.died)
+                    FieldErrorLine("Up to 32 letters, digits, dots, dashes or underscores, starting with a letter or digit.")
                         .padding(.horizontal, 18).padding(.top, 6)
                         .accessibilityIdentifier("guest-share-name-error")
                 }
@@ -177,19 +176,16 @@ struct GuestShareSheet: View {
                 GuestStyle.sectionLabel("ACCESS")
                 accessCard
 
-                Button {
+                Button("Create invite") {
                     Task { await create() }
-                } label: {
-                    if creating { ProgressView().tint(Palette.ground) } else { Text("Create invite") }
                 }
-                .buttonStyle(.capsule(.filled, .large, fullWidth: true))
+                .buttonStyle(.capsule(.filled, .large, fullWidth: true, busy: creating))
                 .disabled(!nameValid || !ownerValid || creating)
                 .padding(.horizontal, 16).padding(.top, 16)
                 .accessibilityIdentifier("guest-share-create")
 
                 if let failure {
-                    Text(failure)
-                        .font(Typography.app(13)).foregroundStyle(Palette.died)
+                    FieldErrorLine(failure)
                         .padding(.horizontal, 18).padding(.top, 10)
                         .accessibilityIdentifier("guest-share-error")
                 }
@@ -211,15 +207,15 @@ struct GuestShareSheet: View {
 
     private var nameField: some View {
         field(text: $guestName, placeholder: "Their name", identifier: "guest-share-name",
-              invalid: !trimmedGuestName.isEmpty && !nameValid)
+              invalid: !trimmedGuestName.isEmpty && !nameValid, focused: nameFocused)
             .focused($nameFocused)
     }
 
     private func field(text: Binding<String>, placeholder: String, identifier: String,
-                       invalid: Bool = false) -> some View {
+                       invalid: Bool = false, focused: Bool = false) -> some View {
         HStack(spacing: 10) {
             TextField("", text: text, prompt: Text(placeholder).foregroundStyle(Palette.textFaint))
-                .font(Typography.app(16)).foregroundStyle(Palette.text)
+                .font(Typography.app(16))
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
                 .submitLabel(.done)
                 .accessibilityIdentifier(identifier)
@@ -227,11 +223,7 @@ struct GuestShareSheet: View {
                 .foregroundStyle(Palette.textFaint)
                 .accessibilityHidden(true)
         }
-        .padding(.horizontal, 14)
-        .frame(height: 50)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Palette.surface))
-        .overlay(RoundedRectangle(cornerRadius: 14)
-            .stroke(invalid ? Palette.died : Palette.textFaint, lineWidth: 1))
+        .herdrField(invalid: invalid, focused: focused)
         .padding(.horizontal, 16)
     }
 
@@ -305,7 +297,7 @@ struct GuestShareSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .tint(Palette.brand)
+        .toggleStyle(.herdrSwitch)
         .padding(.horizontal, 16).padding(.vertical, 12)
         .accessibilityIdentifier("guest-share-gram")
     }

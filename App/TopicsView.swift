@@ -995,9 +995,9 @@ private struct TopicsList: View {
             head
             searchField
             if let note = actionNote ?? model.listedProblem {
-                HStack(spacing: 6) {
-                    Circle().fill(Palette.died).frame(width: 6, height: 6)
-                    Text(note).font(Typography.app(12)).foregroundStyle(Palette.textDim).lineLimit(2)
+                HStack(spacing: DesignTokens.Space.stackSmall) {
+                    StatusDot(.died)
+                    Text(note).font(Typography.app(12)).foregroundStyle(Palette.text).lineLimit(2)
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 16).padding(.bottom, 6)
@@ -1095,7 +1095,7 @@ private struct TopicsList: View {
                 Button { Task { await model.organise(client: client) } } label: {
                     ZStack {
                         Text("Organise").opacity(model.organising ? 0 : 1)
-                        if model.organising { ProgressView().controlSize(.mini).tint(Palette.textDim) }
+                        if model.organising { Spinner(diameter: 12, lineWidth: 1.5) }
                     }
                 }
                 .buttonStyle(.capsule(.secondary, .compact))
@@ -1128,10 +1128,18 @@ private struct TopicsList: View {
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
                 .accessibilityIdentifier("topics-search-field")
+                // Esc (a hardware keyboard) clears the search.
+                .clearsOnEscape($search)
         }
         .padding(.horizontal, compact ? 10 : 9)
         .frame(height: metrics.searchHeight)
         .background(RoundedRectangle(cornerRadius: metrics.searchRadius).fill(Palette.surface))
+        .overlay {
+            if searchFocused {
+                RoundedRectangle(cornerRadius: metrics.searchRadius)
+                    .strokeBorder(Palette.brand, lineWidth: DesignTokens.Size.hairline)
+            }
+        }
         .contentShape(Rectangle())
         .onTapGesture { searchFocused = true }
         .padding(.horizontal, 16).padding(.bottom, 8)
@@ -1326,7 +1334,8 @@ extension TopicsList {
         .accessibilityIdentifier("topics.about")
         .popover(isPresented: $showingAbout, arrowEdge: .top) {
             AboutTopicsView()
-                .frame(idealWidth: 380, idealHeight: 560)
+                // iPad: a popover about 320 wide on the raised surface; iPhone: a sheet.
+                .frame(idealWidth: 320, idealHeight: 560)
                 .presentationCompactAdaptation(.sheet)
                 .presentationDetents([.medium, .large])
         }
@@ -1367,7 +1376,7 @@ private struct AboutTopicsView: View {
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .background(Palette.ground.ignoresSafeArea())
+            .background(Palette.surfaceRaised.ignoresSafeArea())
             .navigationTitle("About topics")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1391,6 +1400,7 @@ private struct NewTopicSheet: View {
     @State private var message = ""
     @State private var starting = false
     @State private var problem: String?
+    @FocusState private var focus: Field?
 
     private var trimmedTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var trimmedMessage: String { message.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -1398,23 +1408,26 @@ private struct NewTopicSheet: View {
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 14) {
-                field("TITLE") {
+                FormField("Title") {
                     TextField("e.g. Q4 board pack", text: $title)
                         .accessibilityIdentifier("topics-new-title")
+                        .focused($focus, equals: .title)
+                        .herdrField(focused: focus == .title)
                 }
-                field("FIRST MESSAGE") {
+                FormField("First message", error: problem) {
                     TextField("What should this topic work on?", text: $message, axis: .vertical)
                         .lineLimit(4...10)
                         .accessibilityIdentifier("topics-new-message")
-                }
-                if let problem {
-                    Text(problem).font(Typography.app(13)).foregroundStyle(Palette.textDim)
-                        .accessibilityIdentifier("topics-new-problem")
+                        .focused($focus, equals: .message)
+                        .padding(.vertical, DesignTokens.Space.stackMedium)
+                        .herdrField(invalid: problem != nil, focused: focus == .message)
                 }
                 Spacer(minLength: 0)
             }
             .padding(16)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            // iPad: a form-width dialog (`Size.dialog`), not a full-width page.
+            .frame(maxWidth: DesignTokens.Size.dialog, maxHeight: .infinity, alignment: .topLeading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(Palette.ground.ignoresSafeArea())
             .navigationTitle("New topic")
             .navigationBarTitleDisplayMode(.inline)
@@ -1441,16 +1454,7 @@ private struct NewTopicSheet: View {
         .tint(Palette.text)
     }
 
-    private func field<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(label).font(Typography.microLabel).tracking(1).foregroundStyle(Palette.textFaint)
-            content()
-                .font(Typography.app(16)).foregroundStyle(Palette.text)
-                .padding(.horizontal, 12).padding(.vertical, 10)
-                .background(RoundedRectangle(cornerRadius: 12).fill(Palette.surface))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.hairline, lineWidth: 1))
-        }
-    }
+    private enum Field: Hashable { case title, message }
 }
 
 /// One topic's composer draft: its text, its files and their uploads. The page's model keeps
@@ -1750,8 +1754,9 @@ private struct TopicChat: View {
             Image(systemName: "ellipsis")
         }
         .menuStyle(.button)
-        .buttonStyle(.circle(diameter: 30))
+        .buttonStyle(.circle())
         .accessibilityLabel("Topic actions")
+        .help("Topic actions")
         .accessibilityIdentifier("topic-actions")
     }
 
@@ -1861,7 +1866,7 @@ private struct TopicChat: View {
                     ForEach(draft.attachments) { attachmentChip($0) }
                     if draft.loadingAttachment {
                         HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
+                            Spinner(diameter: 12, lineWidth: 1.5)
                             Text("Adding attachment…").font(Typography.app(12))
                         }
                         .foregroundStyle(Palette.textDim)

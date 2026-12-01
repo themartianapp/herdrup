@@ -90,12 +90,11 @@ enum TopicsSwitchStatus: Equatable {
     }
 }
 
-/// The switch's progress and result, 12 pt above the tab bar (the sidebar's section bar on iPad):
-/// a centred neutral capsule (surface + hairline, owner picks 2026-11-24 item 16) with at most one
-/// mark (the activity spinner while working, a red dot on failure) and a "Cancel" capsule while
-/// herdr holds a switch for when the agent finishes. The home places it as a bottom safe-area
-/// inset, so the roster, Gram and Settings end above it, and owns how long a result stays
-/// (`TerminalHomeView.expireTopicsSwitchResult`): each tab has its own copy of the notice.
+/// The Topics switch's progress and result as a `Notice`, 12 pt above the tab bar (the sidebar's
+/// section bar on iPad), with a "Cancel" action while herdr holds a switch for when the agent
+/// finishes. The home places it as a bottom safe-area inset, so the roster, Gram and Settings end
+/// above it, and owns how long a result stays (`TerminalHomeView.expireTopicsSwitchResult`): each
+/// tab has its own copy of the notice.
 struct TopicsSwitchBanner: View {
     let status: TopicsSwitchStatus?
     /// Drops a switch herdr holds for when the agent finishes; nil where it cannot be cancelled.
@@ -103,30 +102,90 @@ struct TopicsSwitchBanner: View {
 
     var body: some View {
         if let status {
-            HStack(spacing: 8) {
-                if status.isWorking {
-                    ActivitySpinner(diameter: 12)
-                } else if case .failed = status {
-                    Circle().fill(Palette.died).frame(width: 6, height: 6)
-                }
-                Text(status.text).font(Typography.app(13)).foregroundStyle(Palette.text)
-                    .lineSpacing(3)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("topics-switch-status")
-                if case .scheduled(let request) = status, let onCancel {
-                    Button("Cancel") { onCancel(request) }
-                        .buttonStyle(.capsule(.secondary, .compact))
-                        .accessibilityIdentifier("topics-switch-cancel")
-                }
-            }
-            .padding(.horizontal, 14).padding(.vertical, 9)
-            .background(Capsule().fill(Palette.surface))
-            .overlay(Capsule().strokeBorder(Palette.hairline, lineWidth: 1))
-            .padding(.horizontal, 16)
-            .padding(.bottom, 12)   // the gap to the tab bar below
-            .frame(maxWidth: .infinity)
-            .accessibilityElement(children: .contain)
+            Notice(status.text, mark: mark(status), textIdentifier: "topics-switch-status", action: action(status))
         }
+    }
+
+    private func mark(_ status: TopicsSwitchStatus) -> Notice.Mark {
+        switch status {
+        case .working: return .working
+        case .done: return .status(.done)
+        case .scheduled: return .status(.waiting)
+        case .noLongerPending: return .status(.idle)
+        case .failed: return .status(.died)
+        }
+    }
+
+    private func action(_ status: TopicsSwitchStatus) -> Notice.Action? {
+        guard case .scheduled(let request) = status, let onCancel else { return nil }
+        return Notice.Action(title: "Cancel", identifier: "topics-switch-cancel") { onCancel(request) }
+    }
+}
+
+/// A non-blocking result or progress line (desktop `.toast`): a `surface` card with a hairline at
+/// `Radius.card`, one mark (a `StatusDot`, or the spinner while working), the words, and at most
+/// one action in brand text. The caller places it (a bottom safe-area inset, so lists end above
+/// it) and owns how long it stays; VoiceOver hears each new text announced. Blocking errors stay
+/// alerts.
+struct Notice: View {
+    enum Mark: Equatable {
+        case working
+        case status(StatusDot.Status)
+    }
+
+    struct Action {
+        let title: String
+        var identifier: String?
+        let run: () -> Void
+    }
+
+    let text: String
+    var mark: Mark?
+    /// The text's accessibility identifier, for UI tests that read it.
+    var textIdentifier: String?
+    var action: Action?
+
+    init(_ text: String, mark: Mark? = nil, textIdentifier: String? = nil, action: Action? = nil) {
+        self.text = text
+        self.mark = mark
+        self.textIdentifier = textIdentifier
+        self.action = action
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
+        HStack(spacing: DesignTokens.Space.stackLarge) {
+            switch mark {
+            case .working?:
+                Spinner(diameter: 12, lineWidth: 1.5).foregroundStyle(Palette.textDim)
+            case .status(let status)?:
+                StatusDot(status)
+            case nil:
+                EmptyView()
+            }
+            Text(text)
+                .font(Typography.app(DesignTokens.Text.PillDetail.size))
+                .foregroundStyle(Palette.text)
+                .lineSpacing(3)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier(textIdentifier ?? "")
+            if let action {
+                Button(action.title, action: action.run)
+                    .buttonStyle(.capsule(.text, .compact))
+                    .accessibilityIdentifier(action.identifier ?? "")
+            }
+        }
+        .padding(.leading, DesignTokens.Space.rowTrail)
+        .padding(.trailing, action == nil ? DesignTokens.Space.rowTrail : DesignTokens.Space.stackSmall)
+        .padding(.vertical, DesignTokens.Space.stackLarge)
+        .background(shape.fill(Palette.surface))
+        .overlay(shape.strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
+        .padding(.horizontal, DesignTokens.Space.screenInset)
+        .padding(.bottom, DesignTokens.Space.stackLarge)   // the gap to the tab bar below
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .contain)
+        .onAppear { AccessibilityNotification.Announcement(text).post() }
+        .onChange(of: text) { _, new in AccessibilityNotification.Announcement(new).post() }
     }
 }

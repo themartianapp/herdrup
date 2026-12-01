@@ -53,7 +53,7 @@ struct ChatAttachmentBundle: View {
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 0)
                             if downloadingID == file.id {
-                                ProgressView().controlSize(.small)
+                                Spinner()
                             } else if file.messageID != nil {
                                 Image(systemName: "arrow.down.circle")
                             }
@@ -67,8 +67,8 @@ struct ChatAttachmentBundle: View {
                 }
             }
             if let progress, progress.total > 0 {
-                ProgressView(value: Double(progress.received), total: Double(progress.total))
-                    .accessibilityLabel("Downloading attachment")
+                ProgressBar(label: "Downloading attachment",
+                            fraction: Double(progress.received) / Double(progress.total))
             }
             if let failure {
                 Text(failure).font(Typography.app(12 * textScale)).foregroundStyle(Palette.textDim)
@@ -76,7 +76,9 @@ struct ChatAttachmentBundle: View {
             }
         }
         .padding(12)
-        .background(Palette.surfaceRaised, in: RoundedRectangle(cornerRadius: 15))
+        .background(Palette.surface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card))
+        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card)
+            .strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
         .gramFileViewer($preview)
         .onDisappear { openTask?.cancel() }
     }

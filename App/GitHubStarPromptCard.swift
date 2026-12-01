@@ -68,7 +68,6 @@ struct GitHubStarPromptCard: View {
         .onGeometryChange(for: Bool.self) { $0.size.width < Self.compactWidth } action: { compact = $0 }
         .background(Palette.surfaceRaised, in: Capsule())
         .overlay(Capsule().stroke(Palette.hairline, lineWidth: 1))
-        .shadow(color: .black.opacity(0.45), radius: 15, y: 10)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Enjoying HerdrUp? Star it on GitHub")
         .accessibilityIdentifier("github-star-card")

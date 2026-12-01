@@ -31,7 +31,7 @@ struct ChatMermaidView: View {
     /// DEBUG: why the render failed (`MermaidRenderer.failureNote`), on the error caption.
     @State private var failureNote = ""
 
-    private static let shape = RoundedRectangle(cornerRadius: 12)
+    private static let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous)
     private static let inset: CGFloat = 10
 
     private var isSVG: Bool { kind == "svg" }
@@ -132,9 +132,11 @@ struct ChatMermaidView: View {
                 .foregroundStyle(Palette.textDim)
             Spacer(minLength: 0)
             // Text actions, so plain capsules (all capsules, owner 2026-11-24).
-            Button { receipt.record(source) } label: {
+            Button {
+                receipt.record(source)
+                AccessibilityNotification.Announcement("Copied").post()
+            } label: {
                 Text(copied ? "Copied" : "Copy source")
-                    .foregroundStyle(copied ? Palette.done : Palette.text)
             }
             .buttonStyle(.capsule(.plain, .compact))
             .accessibilityIdentifier("\(tag)-copy")
@@ -163,11 +165,9 @@ struct ChatMermaidView: View {
             .accessibilityHint(isSVG ? "Opens the image full screen" : "Opens the diagram full screen")
             .accessibilityIdentifier("\(tag)-image")
         } else {
-            ProgressView()
-                .tint(Palette.textDim)
+            Spinner(label: isSVG ? "Rendering image" : "Rendering diagram")
                 .frame(maxWidth: .infinity)
                 .frame(height: max(120, (width - 2 * Self.inset) * 0.5))
-                .accessibilityLabel(isSVG ? "Rendering image" : "Rendering diagram")
                 .accessibilityIdentifier("\(tag)-placeholder")
         }
     }

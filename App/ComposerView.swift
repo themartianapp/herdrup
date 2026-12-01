@@ -21,7 +21,8 @@ enum ComposerStyle {
     static let textLeadingInset: CGFloat = 5
     static let actionHover = Color(red: 38 * 1.15 / 255, green: 42 * 1.15 / 255, blue: 69 * 1.15 / 255)
     static let primaryKeyHover = Color(red: 238 * 0.9 / 255, green: 240 * 0.9 / 255, blue: 247 * 0.9 / 255)
-    static let cornerRadius: CGFloat = 28
+    /// One composer shape for the agent and Gram composers (desktop `.composer`).
+    static let cornerRadius: CGFloat = DesignTokens.Radius.card
     /// Lines the field shows before its text scrolls. The pull-to-expand editor is the
     /// way to see more at once.
     static let visibleLines = 5
@@ -35,6 +36,37 @@ enum ComposerStyle {
     /// exactly this much layout height; everything taller draws upward over the content
     /// above it, so typing never resizes that content.
     static var restingHeight: CGFloat { max(lineHeight, actionSize) + 2 * surfacePadding }
+}
+
+extension View {
+    /// The composer's card (desktop `.composer`), shared by the agent composer and the guest
+    /// Gram composer: a `surface` fill at `Radius.card` with a hairline edge; focused, a
+    /// `brand` edge with a 1 pt `brand` ring outside it.
+    func composerChrome(focused: Bool) -> some View {
+        composerSurface(focused: focused).composerFocusRing(focused: focused)
+    }
+
+    /// The card itself: the fill and its edge, inside the card's frame.
+    func composerSurface(focused: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: ComposerStyle.cornerRadius, style: .continuous)
+        return background(Palette.surface, in: shape)
+            .overlay {
+                shape.strokeBorder(focused ? Palette.brand : Palette.hairline, lineWidth: DesignTokens.Size.hairline)
+                    .allowsHitTesting(false)
+            }
+    }
+
+    /// The focused card's 1 pt `brand` ring, drawn outside the card's frame.
+    func composerFocusRing(focused: Bool) -> some View {
+        overlay {
+            if focused {
+                RoundedRectangle(cornerRadius: ComposerStyle.cornerRadius, style: .continuous)
+                    .inset(by: -DesignTokens.Size.hairline)
+                    .strokeBorder(Palette.brand, lineWidth: DesignTokens.Size.hairline)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
 }
 
 /// The attributes the composer text view renders with, shared with the layout so the
@@ -357,17 +389,16 @@ struct AdaptiveComposer<Field: View, Accessory: View, Leading: View, Actions: Vi
         .animation(rearrange, value: showsLeading)
         .transaction(value: showsHandle) { resize(&$0, otherwise: rearrange) }
         .onChange(of: wrapsNow) { _, now in wrapped = now }
-        .background(Palette.surface, in: RoundedRectangle(cornerRadius: ComposerStyle.cornerRadius, style: .continuous))
+        .composerSurface(focused: isFocused && !isRecording)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("composer-card")
+        // The ring after the identifier: it draws 1 pt outside the card, and the card's frame
+        // (what layout and the UI tests measure) stays the card's own.
+        .composerFocusRing(focused: isFocused && !isRecording)
         .overlay {
             if isRecording {
                 VoiceGlowBorder(cornerRadius: ComposerStyle.cornerRadius)
                     .transition(.opacity)
-            } else {
-                RoundedRectangle(cornerRadius: ComposerStyle.cornerRadius, style: .continuous)
-                    .strokeBorder(isFocused ? Palette.textFaint : Palette.hairline, lineWidth: 1)
-                    .allowsHitTesting(false)
             }
         }
         .overlay(alignment: .top) {
@@ -701,7 +732,7 @@ struct ComposerAttachmentChip: View {
                 Image(state.isSent || state == .uploaded ? "ComposerCheck"
                       : state.isFailed ? "ComposerAlert" : isImage ? "ComposerPhoto" : "ComposerFile")
                     .resizable().renderingMode(.template).frame(width: 19, height: 19)
-                    .foregroundStyle(state.isFailed ? Palette.died : state.isSent ? Palette.text : Palette.textDim)
+                    .foregroundStyle(state.isFailed || state.isSent ? Palette.text : Palette.textDim)
             }
             .padding(2)
             .frame(width: 38, height: 38)
@@ -712,10 +743,13 @@ struct ComposerAttachmentChip: View {
                     .foregroundStyle(Palette.text)
                     .lineLimit(1).truncationMode(.tail)
                     .frame(height: 18 * Typography.scale, alignment: .leading)
-                Text(state.label(size: size)).font(Typography.app(10))
-                    .foregroundStyle(state.isFailed ? Palette.died : Palette.textDim)
-                    .monospacedDigit().lineLimit(1)
-                    .frame(height: 15 * Typography.scale, alignment: .leading)
+                HStack(spacing: 5) {
+                    if state.isFailed { StatusDot(.died) }
+                    Text(state.label(size: size)).font(Typography.app(10))
+                        .foregroundStyle(state.isFailed ? Palette.text : Palette.textDim)
+                        .monospacedDigit().lineLimit(1)
+                }
+                .frame(height: 15 * Typography.scale, alignment: .leading)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 

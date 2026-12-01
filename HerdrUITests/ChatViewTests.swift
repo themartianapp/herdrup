@@ -564,6 +564,25 @@ final class ChatViewTests: XCTestCase {
                       "expected step \(label), got \(formStep(app)). \(message)")
     }
 
+    /// The forward button (Next, Review on the last step, Done from the review) moves on: a
+    /// pick never does by itself.
+    private func forward(to label: String, in app: XCUIApplication, _ message: String = "") {
+        let next = app.buttons["chat-ask-form-next"]
+        XCTAssertTrue(next.waitForHittable(timeout: 5), "the forward button should be on screen")
+        next.tap()
+        waitForStep(label, in: app, message)
+    }
+
+    /// Next through every step, keeping each answer, to the review.
+    private func forwardToReview(in app: XCUIApplication) {
+        for _ in 0..<12 where formStep(app) != "REVIEW" {
+            let before = formStep(app)
+            app.buttons["chat-ask-form-next"].tap()
+            XCTAssertTrue(poll(5, every: 0.2) { self.formStep(app) != before }, "Next should move on from \(before)")
+        }
+        waitForStep("REVIEW", in: app)
+    }
+
     /// The review opens at its top; a lower row or Submit may sit below the screen once every
     /// question and answer wraps in full (a drag ends the reveal, so the chat stays put).
     private func scrollInForm(_ element: XCUIElement, in app: XCUIApplication) {
@@ -585,20 +604,22 @@ final class ChatViewTests: XCTestCase {
                       "the agent's default is marked: \(app.buttons["chat-ask-form-option-0"].label)")
         attach(app, "form-open")
 
-        // Steps 1–3: keep the recommendation (a tap on a radio answers it and moves on).
+        // Steps 1–3: keep the recommendation. A tap on a radio picks it and stays; Next moves on.
         for step in 1...3 {
             app.buttons["chat-ask-form-option-0"].tap()
-            waitForStep("\(step + 1) OF 6", in: app)
+            XCTAssertEqual(formStep(app), "\(step) OF 6", "a pick does not move on by itself")
+            forward(to: "\(step + 1) OF 6", in: app)
         }
         // Step 4: change it.
         app.buttons["chat-ask-form-option-1"].tap()
-        waitForStep("5 OF 6", in: app)
+        XCTAssertTrue(app.buttons["chat-ask-form-option-1"].isSelected)
+        XCTAssertFalse(app.buttons["chat-ask-form-option-0"].isSelected, "a radio holds one answer")
+        forward(to: "5 OF 6", in: app)
         app.buttons["chat-ask-form-back"].tap()
         waitForStep("4 OF 6", in: app, "Back returns to the changed step")
         XCTAssertTrue(app.buttons["chat-ask-form-option-1"].isSelected, "the change is kept")
         attach(app, "form-mid1")
-        app.buttons["chat-ask-form-option-1"].tap()
-        waitForStep("5 OF 6", in: app)
+        forward(to: "5 OF 6", in: app)
 
         // Step 5: Other opens a text field with the keyboard.
         app.buttons["chat-ask-form-other"].tap()
@@ -611,7 +632,8 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(app.buttons["chat-ask-form-next"].isEnabled)
         attach(app, "form-mid2")
         other.typeText("\n")
-        waitForStep("6 OF 6", in: app, "Return moves on like Next")
+        XCTAssertEqual(formStep(app), "5 OF 6", "Return only puts the keyboard away")
+        forward(to: "6 OF 6", in: app)
 
         // Step 6: the checkbox group keeps its two recommendations; Next goes to the review.
         XCTAssertTrue(app.buttons["chat-ask-form-option-0"].isSelected)
@@ -657,7 +679,7 @@ final class ChatViewTests: XCTestCase {
     func testFormSelectionsSurviveLeavingTheChat() {
         let app = launchForm()
         app.buttons["chat-ask-form-option-1"].tap()
-        waitForStep("2 OF 6", in: app)
+        forward(to: "2 OF 6", in: app)
         app.buttons["chat-switch-terminal"].tap()
         XCTAssertTrue(app.buttons["chat-switch-terminal"].isSelected)
         XCTAssertTrue(app.otherElements["chat-view"].firstMatch.gone(within: 6), "Terminal tears the chat down")
@@ -673,8 +695,7 @@ final class ChatViewTests: XCTestCase {
     /// and left empty is no answer, so Next still moves on (review of #650, F3).
     func testEmptyOtherOnAnOptionalRadioCanBeLeftUnanswered() {
         let app = launchForm(["HERDR_MOCK_CHAT_FORM_OPTIONAL": "1"])
-        app.buttons["chat-ask-form-review-all"].tap()
-        waitForStep("REVIEW", in: app)
+        forwardToReview(in: app)
         // The review opens at its top; its last row may be below the screen (a drag ends the
         // reveal, so the chat stays where it is put).
         let card = app.otherElements["chat-ask-form"]
@@ -707,8 +728,7 @@ final class ChatViewTests: XCTestCase {
     /// card offers the Terminal.
     func testFormMovedInTheTerminalOffersTheTerminal() {
         let app = launchForm(["HERDR_MOCK_CHAT_FORM_ANSWER": "ask_form_moved"])
-        app.buttons["chat-ask-form-review-all"].tap()
-        waitForStep("REVIEW", in: app)
+        forwardToReview(in: app)
         let submit = app.buttons["chat-ask-form-submit"]
         scrollInForm(submit, in: app)
         submit.tap()
@@ -721,8 +741,7 @@ final class ChatViewTests: XCTestCase {
     /// herdr refuses a value: the card goes to that field's step and says why.
     func testFormInvalidShowsTheErrorOnItsStep() {
         let app = launchForm(["HERDR_MOCK_CHAT_FORM_ANSWER": "ask_form_invalid"])
-        app.buttons["chat-ask-form-review-all"].tap()
-        waitForStep("REVIEW", in: app)
+        forwardToReview(in: app)
         let submit = app.buttons["chat-ask-form-submit"]
         scrollInForm(submit, in: app)
         submit.tap()
@@ -742,13 +761,13 @@ final class ChatViewTests: XCTestCase {
         XCTAssertFalse(card.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "five choices")).firstMatch.exists,
                        "the Markdown replaces the plain intro")
         attach(app, "form-context-table")
-        // Step 1 is a radio: answering it moves on (its footer offers Review all, not Next).
+        // Step 1 is a radio: a pick stays on the step; Next moves on.
         // The table makes the step tall, so its options can start below the screen.
         let keep = app.buttons["chat-ask-form-option-0"]
         for _ in 0..<4 where !(keep.exists && keep.isHittable) { card.swipeUp(velocity: .slow) }
         XCTAssertTrue(keep.exists && keep.isHittable, "the first step's options should come on screen")
         keep.tap()
-        waitForStep("2 OF 6", in: app)
+        forward(to: "2 OF 6", in: app)
         XCTAssertFalse(table.exists, "the context belongs to the first step")
     }
 
@@ -779,7 +798,6 @@ final class ChatViewTests: XCTestCase {
             app.buttons["chat-ask-form-next"].tap()
             waitForStep("\(step) OF 7", in: app, "the read-only form steps through every field")
             XCTAssertTrue(terminal.exists, "Answer in Terminal on step \(step)")
-            XCTAssertFalse(app.buttons["chat-ask-form-review-all"].exists, "no review on a read-only form")
             XCTAssertFalse(app.buttons["chat-ask-form-submit"].exists, "no Submit on a read-only form")
         }
         XCTAssertEqual(app.staticTexts["chat-ask-form-title"].firstMatch.label, "Anything else for the build")
@@ -798,8 +816,7 @@ final class ChatViewTests: XCTestCase {
     /// refused on its step, which then offers the Terminal.
     func testTextareaTooLongForTheAppOffersTheTerminal() {
         let app = launchForm(["HERDR_MOCK_CHAT_FORM_TEXTAREA": "1"])
-        app.buttons["chat-ask-form-review-all"].tap()
-        waitForStep("REVIEW", in: app)
+        forwardToReview(in: app)
         let notesRow = app.buttons["chat-ask-form-review-6"]
         XCTAssertTrue(notesRow.exists(within: 5), "the review lists the textarea")
         XCTAssertTrue(notesRow.label.contains("Keep the 1 Nov palette."), "the review shows the prefill: \(notesRow.label)")
@@ -947,10 +964,11 @@ final class ChatViewTests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any)["chat-ask-needs-terminal"].exists)
         attach(app, "form-guest-three")
         app.buttons["chat-ask-form-option-1"].tap()
-        waitForStep("2 OF 3", in: app)
+        forward(to: "2 OF 3", in: app)
         app.buttons["chat-ask-form-option-1"].tap()
-        waitForStep("3 OF 3", in: app)
+        forward(to: "3 OF 3", in: app)
         app.buttons["chat-ask-form-option-0"].tap()
+        app.buttons["chat-ask-form-next"].tap()
         waitForStep("REVIEW", in: app)
         let hostCalls = app.descendants(matching: .any)["guest-host-calls"]
         XCTAssertFalse(hostCalls.label.contains("agent.answer_form"), "nothing is sent before Submit")
@@ -994,8 +1012,7 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(app.otherElements["chat-ask-form"].exists(within: 12))
         let waiting = app.descendants(matching: .any)["chat-ask-waiting"]
         XCTAssertFalse(waiting.exists, "nothing is known yet about who answers")
-        app.buttons["chat-ask-form-review-all"].tap()
-        waitForStep("REVIEW", in: app)
+        forwardToReview(in: app)
         let submit = app.buttons["chat-ask-form-submit"]
         scrollInForm(submit, in: app)
         submit.tap()

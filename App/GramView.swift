@@ -703,10 +703,7 @@ struct GramView: View {
     @ViewBuilder
     private var bannerView: some View {
         if let text = sendError ?? markAllNote ?? refreshAck ?? refreshNote {
-            Text(text)
-                .font(Typography.app(12))
-                .foregroundStyle(Palette.died)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            FieldErrorLine(text)
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
         }
@@ -856,7 +853,7 @@ struct GramView: View {
                         HStack {
                             Label("Refresh", systemImage: "arrow.clockwise")
                             Spacer(minLength: 0)
-                            if manualRefreshing { ProgressView().controlSize(.small) }
+                            if manualRefreshing { Spinner() }
                         }
                     }
                     .disabled(manualRefreshing)
@@ -972,12 +969,9 @@ struct GramView: View {
                         .foregroundStyle(Palette.textFaint)
                         .multilineTextAlignment(.center)
                     Button { searchOlderMessages() } label: {
-                        HStack(spacing: 6) {
-                            if searchingOlder { ProgressView().controlSize(.small).tint(Palette.ground) }
-                            Text(searchingOlder ? "Searching older messages…" : "Search older messages")
-                        }
+                        Text(searchingOlder ? "Searching older messages…" : "Search older messages")
                     }
-                    .buttonStyle(.capsule(.filled))
+                    .buttonStyle(.capsule(.filled, busy: searchingOlder))
                     .disabled(searchingOlder)
                     .padding(.top, 6)
                     .accessibilityIdentifier("gram-search-older")
@@ -1059,7 +1053,7 @@ struct GramView: View {
     private var inboxContent: some View {
         switch effectivePhase {
         case .loading:
-            centered { ProgressView().tint(Palette.textDim) }
+            GramFeedSkeleton().accessibilityIdentifier("gram-loading")
         case .unavailable(let message):
             centered {
                 VStack(spacing: 12) {
@@ -1222,7 +1216,7 @@ struct GramView: View {
                         "No older matches in \($0) messages. Tap or scroll up to search further"
                     } ?? "Tap or scroll up to search older messages")
                 } else {
-                    ProgressView().controlSize(.small)
+                    Spinner()
                     Text(sentinelSearchesOlder ? "Searching older messages…" : "Loading older messages…")
                 }
             }
@@ -1313,7 +1307,9 @@ struct GramView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(Palette.textFaint)
                 }
-                .buttonStyle(.circle(diameter: 26))
+                .buttonStyle(.circle())
+                .accessibilityLabel("Dismiss")
+                .help("Dismiss")
             }
             Text(Self.setupCommand)
                 .font(Typography.machine(11))
@@ -1352,6 +1348,7 @@ struct GramView: View {
     private var composer: some View {
         let address = draftAddress
         let matches = mentionMatches
+        let mentionOpen = mentionQueryOpen
         VStack(spacing: 0) {
             if matches.isEmpty, let hint = Self.hint(for: address.route) {
                 Text(hint)
@@ -1389,7 +1386,9 @@ struct GramView: View {
                     onSelectionChange: { offset, length in
                         let fromEnd = max(0, length - offset)
                         if fromEnd != draftCaretFromEnd { draftCaretFromEnd = fromEnd }
-                    }
+                    },
+                    listKeys: mentionOpen ? mentionListKeys(matches) : nil,
+                    placeCaretFromEnd: mentionCompletion.flatMap { draft == $0.text ? $0.caretFromEnd : nil }
                 )
                 .frame(minWidth: 0, maxWidth: .infinity)
             } accessory: {
@@ -1449,7 +1448,7 @@ struct GramView: View {
         .background(Palette.ground)
         // The @-mention list floats 8 pt above the composer, over the feed, without moving it.
         .overlay(alignment: .topLeading) {
-            if !matches.isEmpty {
+            if mentionOpen {
                 mentionList(matches)
                     .padding(.leading, 12)
                     .alignmentGuide(.top) { $0[.bottom] + 8 }
@@ -1457,16 +1456,60 @@ struct GramView: View {
         }
         // A pick holds only while the draft's addressing mention still names that agent.
         .onChange(of: draft) { _, text in
+            mentionHighlight.reset(to: mentionMatches)
+            // The pick's own text keeps the list closed; the next edit is typing again.
+            if text == mentionCompletion?.text {
+                mentionListClosed = true
+            } else {
+                mentionCompletion = nil
+                mentionListClosed = false
+            }
             guard let picked = pickedAgent else { return }
             let named = GramMention.resolve(text, knownNames: mentionNames).recipient
             if named?.caseInsensitiveCompare(picked.name) != .orderedSame { pickedAgent = nil }
         }
+        // Typing keeps the caret's distance from the end, so a change of it is the caret moving
+        // on its own: the list follows typing, and coming back to a mention already written
+        // (to add a line after it) leaves Return to the text.
+        .onChange(of: draftCaretFromEnd) { _, _ in mentionListClosed = true }
+        // A Gram arriving can take the highlighted agent out of the list: it is forgotten.
+        .onChange(of: matches.map(\.id)) { _, _ in mentionHighlight.keep(in: mentionMatches) }
+    }
+
+    /// The agent of the @-mention list a hardware keyboard's Up and Down have reached; Return
+    /// picks it. The first agent again whenever the draft changes; a Gram that reorders the
+    /// list keeps it on the same agent (GramMentionHighlight).
+    @State private var mentionHighlight = GramMentionHighlight()
+    /// Esc, a caret move or a pick closed the @-mention list; typing opens it again.
+    @State private var mentionListClosed = false
+    /// The last pick's text and where its caret goes (after the inserted name), while the
+    /// draft is still that text.
+    @State private var mentionCompletion: (text: String, caretFromEnd: Int)?
+
+    /// An "@" is being typed at the caret and Esc has not closed the list: the list shows,
+    /// with its agents or "No agents match".
+    private var mentionQueryOpen: Bool {
+        !mentionListClosed && GramMention.activeQuery(in: draft, cursor: draftCaret) != nil
+    }
+
+    private func mentionListKeys(_ agents: [GramRecipient]) -> ComposerTextField.ListKeys {
+        let picked = mentionHighlight.pick(in: agents)
+        return ComposerTextField.ListKeys(
+            // "No agents match" has nothing to move to: the arrows stay the text view's.
+            up: agents.isEmpty ? nil : { mentionHighlight.move(-1, in: agents) },
+            down: agents.isEmpty ? nil : { mentionHighlight.move(1, in: agents) },
+            // Return is the list's only while it picks someone; with no highlighted agent (it
+            // left the list) it stays the text view's until Up or Down chooses again.
+            pick: picked.map { agent in { pickMention(agent) } },
+            close: { mentionListClosed = true }
+        )
     }
 
     /// Mock D's list: "Send to one agent", the agents matching the "@" being typed (avatar,
     /// name, machine), and the reminder that no "@" means the shared queue.
     private func mentionList(_ agents: [GramRecipient]) -> some View {
         let shared = sharedNames
+        let highlightedIndex = mentionHighlight.index(in: agents)
         return VStack(alignment: .leading, spacing: 0) {
             Text("Send to one agent")
                 .font(Typography.app(12, .semibold))
@@ -1474,7 +1517,8 @@ struct GramView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 6)
                 .padding(.bottom, 4)
-            ForEach(agents) { agent in
+            ForEach(Array(agents.enumerated()), id: \.element.id) { index, agent in
+                let highlighted = index == highlightedIndex
                 Button { pickMention(agent) } label: {
                     HStack(spacing: 12) {
                         GramAvatar(name: agent.from, size: 32)
@@ -1493,10 +1537,26 @@ struct GramView: View {
                     }
                     .padding(.horizontal, 16)
                     .frame(minHeight: 50)
+                    .background {
+                        if highlighted {
+                            RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous)
+                                .fill(Palette.highlight)
+                                .padding(.horizontal, 6)
+                        }
+                    }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(highlighted ? .isSelected : [])
                 .accessibilityIdentifier("gram-mention-\(agentKey(agent, shared: shared))")
+            }
+            if agents.isEmpty {
+                Text("No agents match")
+                    .font(Typography.app(15))
+                    .foregroundStyle(Palette.textDim)
+                    .padding(.horizontal, 16)
+                    .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                    .accessibilityIdentifier("gram-mention-empty")
             }
             Text("No @ and it goes to the shared queue.")
                 .font(Typography.app(13))
@@ -1512,7 +1572,6 @@ struct GramView: View {
         .frame(width: 300)
         .background(RoundedRectangle(cornerRadius: 18).fill(Palette.surfaceRaised))
         .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Palette.hairline, lineWidth: 1))
-        .shadow(color: .black.opacity(0.5), radius: 17, y: 14)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("gram-mention-list")
     }
@@ -1568,12 +1627,16 @@ struct GramView: View {
         return starting + containing
     }
 
-    /// Replaces the "@" being typed at the caret with the picked agent's "@name ", and binds
-    /// the mention to that exact agent. The field keeps the caret's distance from the end, so
-    /// it lands after the inserted name.
+    /// Replaces the name at the caret with the picked agent's "@name ", binds the mention to
+    /// that exact agent, puts the caret after the inserted name and ends the completion.
     private func pickMention(_ agent: GramRecipient) {
         guard let active = GramMention.activeQuery(in: draft, cursor: draftCaret) else { return }
-        draft = GramMention.complete(draft, replacing: active.range, with: agent.name)
+        let completed = GramMention.completion(draft, replacing: active.range, with: agent.name)
+        mentionCompletion = completed
+        // A pick ends the completion, also one that leaves the text as it was (the name was
+        // already typed in full): Return and the arrows go back to the text.
+        mentionListClosed = true
+        draft = completed.text
         pickedAgent = agent
     }
 
@@ -2803,7 +2866,7 @@ private struct GramSavedFeed: View {
                 onSentinelArrival: revealOlder,
                 sentinel: {
                     HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
+                        Spinner()
                         Text("Loading older saved messages…")
                     }
                     .font(Typography.app(12))
@@ -3320,7 +3383,7 @@ struct GramRow: View, Equatable {
 
 /// Metrics for Gram's message bubbles (round 3: option D's layout in herdr's colours).
 enum GramBubble {
-    static let radius: CGFloat = 18
+    static let radius: CGFloat = DesignTokens.Radius.group
     /// Agents' bubbles: surfaceRaised.
     static let inFill = Palette.surfaceRaised
     /// Your bubbles: the brand violet darkened so white text passes contrast.

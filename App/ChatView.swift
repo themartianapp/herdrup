@@ -1197,7 +1197,7 @@ struct ChatView: View {
         }
         .overlay {
             if !model.loaded {
-                ProgressView().tint(Palette.textDim).accessibilityIdentifier("chat-loading")
+                ChatSkeleton().accessibilityIdentifier("chat-loading")
             } else if model.rows.isEmpty, model.failure == nil {
                 Text("No messages yet").font(Typography.app(14 * textScale)).foregroundStyle(Palette.textFaint)
             }
@@ -1417,7 +1417,7 @@ struct ChatView: View {
     @ViewBuilder private var refreshStatus: some View {
         if model.manualRefreshing || model.refreshReceipt != nil {
             HStack(spacing: 10) {
-                if model.manualRefreshing { ProgressView().controlSize(.small) }
+                if model.manualRefreshing { Spinner() }
                 Text(model.manualRefreshing ? "Refreshing chat…" : model.refreshReceipt ?? "")
                     .font(Typography.app(13 * textScale))
                     .fixedSize(horizontal: false, vertical: true)
@@ -1429,7 +1429,7 @@ struct ChatView: View {
                 }
             }
             .padding(.horizontal, 12).padding(.vertical, 6)
-            .background(Palette.surfaceRaised, in: RoundedRectangle(cornerRadius: 12))
+            .background(Palette.surfaceRaised, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.tile))
             .padding(8)
             .accessibilityIdentifier("chat-refresh-result")
         }
@@ -1697,7 +1697,7 @@ struct ChatView: View {
         Group {
             if model.loadingOlder {
                 HStack(spacing: 8) {
-                    ProgressView().controlSize(.small).tint(Palette.textDim)
+                    Spinner().foregroundStyle(Palette.textDim)
                     Text("Loading earlier messages").font(Typography.app(13 * textScale)).foregroundStyle(Palette.textDim)
                 }
                 .accessibilityIdentifier("chat-older-loading")
@@ -1938,8 +1938,8 @@ struct ChatView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 12).padding(.vertical, 10)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Palette.surface))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Palette.hairline, lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).fill(Palette.surface))
+        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).strokeBorder(Palette.hairline, lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-plan")
     }
@@ -2000,8 +2000,8 @@ struct ChatView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 12).padding(.vertical, 10)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Palette.surface))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Palette.hairline, lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).fill(Palette.surface))
+        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).strokeBorder(Palette.hairline, lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-subagents")
     }
@@ -2449,12 +2449,17 @@ private struct ChatRowView: View, Equatable {
             }
         case .turnFailed(_, let status, let error):
             HStack(alignment: .firstTextBaseline, spacing: 7) {
-                Image(systemName: status == .aborted ? "stop.circle" : "exclamationmark.circle")
-                    .font(.system(size: 12, weight: .semibold))
+                if status == .aborted {
+                    Image(systemName: "stop.circle")
+                        .font(.system(size: 12, weight: .semibold))
+                } else {
+                    StatusDot(.died)
+                        .alignmentGuide(.firstTextBaseline) { $0[.bottom] }
+                }
                 Text(status == .aborted ? "Stopped" : "Failed\(error.map { " · \($0)" } ?? "")")
                     .font(Typography.app(14 * textScale)).lineLimit(3)
             }
-            .foregroundStyle(status == .aborted ? Palette.textFaint : Palette.died)
+            .foregroundStyle(status == .aborted ? Palette.textFaint : Palette.text)
             .accessibilityIdentifier("chat-turn-failed")
         case .summary(_, let text):
             HStack(spacing: 10) {
@@ -2524,10 +2529,19 @@ private struct ChatRowView: View, Equatable {
             .lineSpacing(1)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 14).padding(.top, 9).padding(.bottom, 10)
-            .background(UnevenRoundedRectangle(topLeadingRadius: 18, bottomLeadingRadius: 18,
-                                               bottomTrailingRadius: 6, topTrailingRadius: 18)
-                .fill(Palette.surfaceRaised))
-            .stableContextMenu(previewCornerRadius: 18) { messageMenu(text, markdown: false) }
+            // Gram's bubble (`GramBubble`): a continuous `Radius.group` rectangle in the
+            // agents' fill, with `BubbleTail` out of the bottom trailing corner.
+            .background(RoundedRectangle(cornerRadius: GramBubble.radius, style: .continuous)
+                .fill(GramBubble.inFill))
+            .background(alignment: .bottomTrailing) {
+                BubbleTail()
+                    .fill(GramBubble.inFill)
+                    .frame(width: 24, height: 22)
+                    .scaleEffect(x: -1, y: 1)
+                    .offset(x: 6)
+                    .accessibilityHidden(true)
+            }
+            .stableContextMenu(previewCornerRadius: GramBubble.radius) { messageMenu(text, markdown: false) }
             .frame(maxWidth: sizeClass == .regular ? 480 : 296, alignment: .trailing)
             .accessibilityIdentifier("chat-user-bubble")
     }
@@ -2757,7 +2771,7 @@ private struct ChatRowView: View, Equatable {
                 Image(systemName: ChatNoteStyle.icon(note.source))
                     .font(.system(size: 14, weight: .medium)).foregroundStyle(Palette.textDim)
                     .frame(width: 30, height: 30)
-                    .background(RoundedRectangle(cornerRadius: 9).fill(Palette.surfaceRaised))
+                    .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.tile).fill(Palette.surfaceRaised))
                 VStack(alignment: .leading, spacing: 1) {
                     Text(ChatNoteStyle.kicker(note, tsMs: tsMs))
                         .font(Typography.machine(10.5 * textScale, .semibold)).tracking(1.2)
@@ -2769,9 +2783,9 @@ private struct ChatRowView: View, Equatable {
                     .foregroundStyle(Palette.textFaint)
             }
             .padding(.horizontal, 12).padding(.vertical, 10)
-            .background(RoundedRectangle(cornerRadius: 14).fill(Palette.surface))
-            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Palette.hairline, lineWidth: 1))
-            .contentShape(RoundedRectangle(cornerRadius: 14))
+            .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).fill(Palette.surface))
+            .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).strokeBorder(Palette.hairline, lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.card))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(ChatNoteStyle.sourceName(note.source)) note: \(note.title)")
@@ -2939,7 +2953,7 @@ struct ChatAskCard: View {
     private var footer: some View {
         if let owner = waitingForOwner {
             HStack(spacing: 8) {
-                Circle().fill(Palette.waiting).frame(width: 7, height: 7)
+                StatusDot(.waiting)
                 Text("WAITING FOR \(owner.uppercased()) TO ANSWER")
                     .font(Typography.machine(10.5 * textScale, .semibold)).tracking(1.2).foregroundStyle(Palette.waiting)
             }
@@ -3018,16 +3032,16 @@ struct ChatAskCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 14).padding(.vertical, 10)
             .frame(minHeight: 40)
-            .background(RoundedRectangle(cornerRadius: 12)
+            .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.selection)
                 .fill(readOnly ? Color.clear : primary ? Palette.text : Palette.surfaceRaised))
-            .overlay(RoundedRectangle(cornerRadius: 12)
+            .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.selection)
                 .strokeBorder(readOnly ? Palette.hairlineQuiet : Color.clear, lineWidth: 1))
-            .contentShape(RoundedRectangle(cornerRadius: 12))
+            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.selection))
     }
 
     private var card: some View {
-        RoundedRectangle(cornerRadius: 16).fill(Palette.surface)
-            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Palette.hairline, lineWidth: 1))
+        RoundedRectangle(cornerRadius: DesignTokens.Radius.card).fill(Palette.surface)
+            .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).strokeBorder(Palette.hairline, lineWidth: 1))
     }
 }
 

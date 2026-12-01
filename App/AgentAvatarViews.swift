@@ -313,9 +313,7 @@ struct AgentAvatarSheet: View {
                     mascotGrid
                     actions
                     if let error {
-                        Text(error)
-                            .font(Typography.app(13.5)).foregroundStyle(Palette.died)
-                            .multilineTextAlignment(.center)
+                        FieldErrorLine(error)
                             .accessibilityIdentifier("agent-avatar-error")
                     }
                     Text("Guests you share this agent with will see this picture.")
@@ -396,12 +394,12 @@ struct AgentAvatarSheet: View {
         VStack(spacing: 10) {
             Button { showingPicker = true } label: {
                 HStack(spacing: 8) {
-                    if loadingPhoto { ProgressView().tint(Palette.textDim) }
+                    if loadingPhoto { Spinner().foregroundStyle(Palette.textDim) }
                     else { Image(systemName: "photo.on.rectangle") }
                     Text("Choose photo")
                 }
                 .frame(maxWidth: .infinity, minHeight: 44)
-                .background(Palette.surfaceRaised, in: RoundedRectangle(cornerRadius: 12))
+                .background(Palette.surfaceRaised, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.selection))
             }
             .buttonStyle(.plain)
             .foregroundStyle(Palette.text)
@@ -500,7 +498,7 @@ struct AgentAvatarCropView: View {
                     Circle().stroke(Color.white.opacity(0.8), lineWidth: 1).allowsHitTesting(false)
                 }
                 .frame(width: viewport, height: viewport)
-                .clipShape(RoundedRectangle(cornerRadius: 14))
+                .clipShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.card))
                 .contentShape(Rectangle())
                 .gesture(drag.simultaneously(with: pinch))
                 .accessibilityIdentifier("agent-avatar-crop")
@@ -513,8 +511,7 @@ struct AgentAvatarCropView: View {
                 }
 
                 if failed {
-                    Text("That photo couldn't be made small enough.")
-                        .font(Typography.app(13.5)).foregroundStyle(Palette.died)
+                    FieldErrorLine("That photo couldn't be made small enough.")
                 }
                 Text("Drag to move, pinch to zoom.")
                     .font(Typography.app(13)).foregroundStyle(Palette.textFaint)

@@ -33,19 +33,22 @@ enum Palette {
     static let hairlineQuiet = Color(hex: Dark.hairlineQuiet)   // rule-quiet — section rules and dividers
 
     // Text tiers (ink).
-    static let text = Color(hex: Dark.text)                     // ink — what matters; also the only fill on acting controls
+    static let text = Color(hex: Dark.text)                     // ink — what matters
     static let textDim = Color(hex: Dark.textDim)               // ink-second — supporting text, terminal body
     static let textFaint = Color(hex: Dark.textFaint)           // ink-third — machine metadata, ages, folder names
 
-    // The design has NO accent colour: acting controls (Connect, Approve) are filled
-    // with `text` (ink). `brand` (violet) is retired per-screen in the layout slices;
-    // kept here unchanged until those call sites migrate to the ink fill.
+    // `brand` (violet) is the ONE accent: the primary button's fill, a switch that is on,
+    // a focused field's edge, a progress bar. Nothing else is coloured but status.
     static let brand = Color(hex: Dark.brand)
     /// Text and glyphs ON a coloured fill (Gram's violet bubble, its send button, the selected
     /// conversation row, an agent avatar's gradient): pure white (spec #FFFFFF).
     static let onAccent = Color(hex: Dark.onAccent)
     /// Secondary text on the same fills (a selected row's preview and time): white at 82 %.
     static let onAccentDim = onAccent.opacity(Dark.onAccentDimOpacity)
+    /// Hover and pressed fill of a ghost control (an icon button, a menu row).
+    static let highlight = Color(hex: Dark.highlight)
+    /// The dim layer under a modal panel: `groundMachine` ink at its token opacity.
+    static let scrim = Color(hex: Dark.scrim).opacity(Dark.scrimOpacity)
 
     // Status = meaning. The ONLY palette that carries colour.
     static let waiting = Color(hex: Status.waiting)             // amber — an agent is asking you
@@ -220,31 +223,80 @@ extension EnvironmentValues {
     }
 }
 
-/// The "working" status shape — a thin broken ring, turning. Colour carries the
-/// meaning (the working blue); the motion says "live" without claiming a duration.
-/// It holds still while `statusMotion` is off.
+/// The one activity indicator (owner-approved component redesign): a quarter arc in the
+/// foreground colour turning on a faint track of the same colour, `Size.icon` across with a
+/// `Size.focusRing` stroke by default; herdrup-desktop draws the same (`.spinner`).
+///
+/// With a `label` it is a status VoiceOver reads ("Loading messages"); without one it is
+/// decoration beside words that already say what is happening, and hidden. Reduce Motion
+/// slows the turn (`period`) and never stops it: a still ring would read as "stuck". It holds
+/// still while `statusMotion` is off (built but not on screen) and in UI tests run with
+/// animations off (a turn that never ends would hold up XCUITest's idle wait).
+struct Spinner: View {
+    var label: String? = nil
+    var diameter: CGFloat = DesignTokens.Size.icon
+    var lineWidth: CGFloat = DesignTokens.Size.focusRing
+
+    /// Whether the ring turns: only on screen, and not in UI tests that hold motion still.
+    nonisolated static func turns(statusMotion: Bool, testsHoldStill: Bool) -> Bool {
+        statusMotion && !testsHoldStill
+    }
+
+    /// Seconds per turn: 0.8, or 2.4 under Reduce Motion (desktop's `--motion-reduced` pace).
+    nonisolated static func period(reduceMotion: Bool) -> Double {
+        reduceMotion ? 2.4 : 0.8
+    }
+
+    var body: some View {
+        let ring = SpinnerRing(diameter: diameter, lineWidth: lineWidth)
+        if let label {
+            ring.accessibilityElement().accessibilityLabel(label)
+        } else {
+            ring.accessibilityHidden(true)
+        }
+    }
+}
+
+/// `Spinner`'s drawing and motion, without its accessibility: the status shapes below add
+/// their own (their call sites name them).
+private struct SpinnerRing: View {
+    var diameter: CGFloat
+    var lineWidth: CGFloat
+    @Environment(\.statusMotion) private var statusMotion
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// The track: desktop's 25 % of the arc's colour.
+    private static let trackOpacity = 0.25
+
+    var body: some View {
+        let ring = ZStack {
+            Circle().stroke(lineWidth: lineWidth).opacity(Self.trackOpacity)
+            Circle().trim(from: 0, to: 0.25)
+                .stroke(style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+        }
+        .padding(lineWidth / 2)
+        .frame(width: diameter, height: diameter)
+        // Stopping means removing the motion: a repeatForever animation keeps running
+        // after its value is set back without one. Each start is a new `Spinning`, fresh
+        // state; a new pace (Reduce Motion switched) is a new identity, so a new start.
+        if Spinner.turns(statusMotion: statusMotion, testsHoldStill: UITestMotion.off) {
+            let period = Spinner.period(reduceMotion: reduceMotion)
+            ring.modifier(Spinning(period: period)).id(period)
+        } else {
+            ring
+        }
+    }
+}
+
+/// The "working" status shape: the `Spinner` ring in a status colour (the working blue on an
+/// agent's avatar badge). Plain loading uses `Spinner` in the text colour, never this.
 struct TurningRing: View {
     var color: Color
-    /// The defaults are the inline badge size, so the
-    /// agent-list call site is unchanged. The sign-in flow's "starting" composition asks
-    /// for a larger ring (30/2) because it is the only thing on the screen, and the same
-    /// ring inline (13/1.6) while a code is in flight.
     var diameter: CGFloat = 13
     var lineWidth: CGFloat = 1.6
-    @Environment(\.statusMotion) private var statusMotion
     var body: some View {
-        let ring = Circle().trim(from: 0, to: 0.72)
-            .stroke(color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
-            .frame(width: diameter, height: diameter)
-        // Stopping means removing the motion: a repeatForever animation keeps running
-        // after its value is set back without one. Each start is a new `Spinning`, fresh state.
-        Group {
-            if statusMotion {
-                ring.modifier(Spinning())
-            } else {
-                ring
-            }
-        }
+        SpinnerRing(diameter: diameter, lineWidth: lineWidth)
+            .foregroundStyle(color)
         #if DEBUG
         .modifier(StatusShapeID(id: "status-ring"))
         #endif
@@ -252,12 +304,13 @@ struct TurningRing: View {
 }
 
 private struct Spinning: ViewModifier {
+    var period: Double
     @State private var spin = false
     func body(content: Content) -> some View {
         content
             .rotationEffect(.degrees(spin ? 360 : 0))
             .onAppear {
-                StatusMotion.start(.linear(duration: 0.9).repeatForever(autoreverses: false)) { spin = true }
+                StatusMotion.start(.linear(duration: period).repeatForever(autoreverses: false)) { spin = true }
             }
             #if DEBUG
             .modifier(StatusMotionTally())
@@ -344,61 +397,19 @@ struct AgentAvatar: View {
     }
 }
 
-/// The activity indicator (owner picks 2026-11-24, items 6, 12 and 16): eight spokes in the
-/// working blue, fading round behind the leading one, one step per spoke, 0.8 s a turn. The
-/// in-progress mark beside "Working" in the agent's header (`titleBlock`), on a guest's status
-/// pill (`GuestStatusPill`), in the topic rows and the topic's header (`TopicStatusText`), 11 pt,
-/// and in the Topics switch notice (`TopicsSwitchBanner`), 12 pt; herdrup-desktop draws the same
-/// (`.activity-spinner`, src/buttons.css). It holds still (the wheel at rest) under Reduce
-/// Motion, while `statusMotion` is off, and in UI tests run with animations off (a clock that
-/// ticks forever would hold up XCUITest's idle wait).
+/// The in-progress mark in the working blue: the `Spinner` ring beside "Working" in the agent's
+/// header (`titleBlock`), on a guest's status pill (`GuestStatusPill`), in the topic rows and
+/// the topic's header (`TopicStatusText`), 11 pt, and in the Topics switch notice
+/// (`TopicsSwitchBanner`), 12 pt. It turns, slows and holds still as `Spinner` does.
 struct ActivitySpinner: View {
     var diameter: CGFloat = 11
-    @Environment(\.statusMotion) private var statusMotion
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    /// The spokes' opacities, leading spoke first (desktop's conic stops).
-    private static let fades: [Double] = [1, 0.86, 0.72, 0.58, 0.46, 0.36, 0.28, 0.22]
-    private static let step: TimeInterval = 0.1
-
-    /// Whether the wheel steps round: only on screen (`statusMotion`), never under Reduce Motion,
-    /// and not in UI tests that hold motion still.
-    nonisolated static func turns(statusMotion: Bool, reduceMotion: Bool, testsHoldStill: Bool) -> Bool {
-        statusMotion && !reduceMotion && !testsHoldStill
-    }
 
     var body: some View {
-        Group {
-            if Self.turns(statusMotion: statusMotion, reduceMotion: reduceMotion, testsHoldStill: UITestMotion.off) {
-                TimelineView(.periodic(from: .now, by: Self.step)) { context in
-                    spokes(Int(context.date.timeIntervalSinceReferenceDate / Self.step) % 8)
-                }
-                #if DEBUG
-                .modifier(StatusMotionTally())
-                #endif
-            } else {
-                spokes(0)
-            }
-        }
-        .frame(width: diameter, height: diameter)
+        SpinnerRing(diameter: diameter, lineWidth: DesignTokens.Size.focusRing)
+            .foregroundStyle(Palette.working)
         #if DEBUG
         .modifier(StatusShapeID(id: "status-spinner"))
         #endif
-    }
-
-    /// The wheel with its leading spoke at `lead` (0 = 12 o'clock), the fade trailing anticlockwise.
-    private func spokes(_ lead: Int) -> some View {
-        let d = diameter
-        return ZStack {
-            ForEach(0..<8, id: \.self) { index in
-                Capsule()
-                    .fill(Palette.working.opacity(Self.fades[index]))
-                    .frame(width: max(1.5, d * 0.17), height: d * 0.3)
-                    .offset(y: -d * 0.33)
-                    .rotationEffect(.degrees(Double(lead - index) * 45))
-            }
-        }
-        .frame(width: d, height: d)
     }
 }
 
@@ -412,10 +423,9 @@ private enum StatusMotion {
 }
 
 #if DEBUG
-/// For the UI tests: how many `TurningRing`s and `ActivitySpinner`s are moving right now (their
-/// `Spinning` motion or the spinner's clock is in the view tree), so a test can hold a screen to
-/// "nothing hidden animates" (`status-motion`). Whether a shown shape really moves, the
-/// tests see on screen.
+/// For the UI tests: how many status shapes are moving right now (a `Spinning`, a pulse or a
+/// progress sweep is in the view tree), so a test can hold a screen to "nothing hidden
+/// animates" (`status-motion`). Whether a shown shape really moves, the tests see on screen.
 @MainActor
 enum StatusMotionCount {
     fileprivate(set) static var count = 0
@@ -466,47 +476,72 @@ struct StatusMotionProbe: View {
 
 // MARK: - Buttons
 
-/// The one button (owner, 2026-11-24: "Lets make all capsules"): every labelled button and text
-/// action is a capsule at rest, weight 600, in the heights herdrup-desktop uses (`src/buttons.css`):
-/// regular 34 pt / 14, large 44 pt / 15 (a sheet's or dialog's actions), compact 28 pt / 13 (an
-/// action in a line of text or a dense bar). The variant changes the fill, never the shape.
-/// Icon-only buttons are circles (`CircleIconButtonStyle`). List rows, menu items, cards, inputs
-/// and the segments of a segmented control draw their own shapes; system dialogs and toolbar
-/// items are drawn by iOS.
+/// The one button (owner-approved component redesign; herdrup-desktop `src/buttons.css`): every
+/// labelled button and text action is a rounded rectangle (`Radius.tile`), weight 600, in three
+/// heights from `Size.control`: regular 36 pt / 14, large 44 pt / 15 (a sheet's or dialog's
+/// actions), compact 28 pt / 14 (an action in a line of text or a dense bar). The variant changes
+/// the fill, never the shape. The names still say "capsule", the shape before the redesign, so
+/// the call sites stay as they are.
+///
+/// Icon-only buttons are squares (`CircleIconButtonStyle`). List rows, menu items, cards, inputs
+/// and the segments of a segmented control draw their own shapes; system menus, alerts and
+/// confirmation dialogs are drawn by iOS, and their `role: .destructive` red is iOS's. Our own
+/// buttons are never red: a destructive confirmation is a `filled` button whose label names the
+/// verb ("Remove share"). Hover is the iPadOS pointer's own highlight.
 enum CapsuleVariant {
-    /// Ink fill, ground label: the place's main action (Start, Create, Approve, Submit).
+    /// Violet `brand` fill, `onAccent` label: the place's main action (Start, Create, Approve).
     case filled
     /// Raised fill, hairline, ink label: the default.
     case secondary
-    /// A see-through ink tint, no border: text-weight actions (Copy, Dismiss, Back).
+    /// Ghost: no fill or edge, a dim label that brightens while held (Copy, Dismiss, Back).
     case plain
-    /// No fill, the died ink on the label and a tinted hairline (Revoke).
-    case destructive
+    /// A `brand` label and no fill: a link-weight action.
+    case text
 
-    var ink: Color {
+    /// The label's ink.
+    func ink(_ state: CapsuleState) -> Color {
+        if state == .disabled { return Palette.textFaint }
         switch self {
-        case .filled: return Palette.ground
-        case .secondary, .plain: return Palette.text
-        case .destructive: return Palette.died
+        case .filled: return Palette.onAccent
+        case .secondary: return Palette.text
+        case .plain: return state == .pressed ? Palette.text : Palette.textDim
+        case .text: return Palette.brand
         }
     }
 
-    var fill: Color {
-        switch self {
-        case .filled: return Palette.text
-        case .secondary: return Palette.surfaceRaised
-        case .plain: return Palette.text.opacity(0.08)
-        case .destructive: return .clear
+    func fill(_ state: CapsuleState) -> Color {
+        switch (self, state) {
+        case (.filled, .disabled), (.secondary, .disabled): return Palette.surface
+        case (.filled, _): return Palette.brand
+        case (.secondary, .pressed), (.plain, .pressed): return Palette.surface
+        case (.secondary, _): return Palette.surfaceRaised
+        case (.text, .pressed): return Palette.highlight
+        case (.plain, _), (.text, _): return .clear
         }
     }
 
-    var stroke: Color? {
-        switch self {
-        case .secondary: return Palette.hairline
-        case .destructive: return Palette.died.opacity(0.45)
-        case .filled, .plain: return nil
+    /// The 1 pt edge; clear where the variant has none.
+    func edge(_ state: CapsuleState) -> Color {
+        switch (self, state) {
+        case (.filled, .disabled), (.secondary, .disabled): return Palette.hairlineQuiet
+        case (.secondary, _): return Palette.hairline
+        case (.filled, _), (.plain, _), (.text, _): return .clear
         }
     }
+
+    /// Held, the filled and text buttons dim to the `onAccentDim` opacity; the others change
+    /// their fill instead.
+    func opacity(_ state: CapsuleState) -> Double {
+        switch (self, state) {
+        case (.filled, .pressed), (.text, .pressed): return DesignTokens.Color.Dark.onAccentDimOpacity
+        default: return 1
+        }
+    }
+}
+
+/// How a button is drawn: at rest, held down, or unusable (disabled, or busy).
+enum CapsuleState {
+    case rest, pressed, disabled
 }
 
 enum CapsuleSize {
@@ -514,71 +549,83 @@ enum CapsuleSize {
 
     var height: CGFloat {
         switch self {
-        case .compact: return 28
-        case .regular: return 34
-        case .large: return 44
+        case .compact: return DesignTokens.Size.control - DesignTokens.Space.stackMedium
+        case .regular: return DesignTokens.Size.control
+        case .large: return DesignTokens.Size.control + DesignTokens.Space.stackMedium
         }
     }
 
     var fontSize: CGFloat {
         switch self {
-        case .compact: return 13
-        case .regular: return 14
-        case .large: return 15
+        case .compact, .regular: return DesignTokens.Text.PillDetail.size
+        case .large: return DesignTokens.Text.PillName.size
         }
     }
 
     var paddingX: CGFloat {
         switch self {
-        case .compact: return 12
-        case .regular: return 16
-        case .large: return 22
+        case .compact: return DesignTokens.Space.stackLarge
+        case .regular: return DesignTokens.Space.rowTrail
+        case .large: return DesignTokens.Space.rowLead
         }
     }
 }
 
-/// The capsule's look on any label: `CapsuleButtonStyle`'s body, and the label of a control whose
+/// The button's look on any label: `CapsuleButtonStyle`'s body, and the label of a control whose
 /// button is something larger (the install command's Copy, inside the command's card).
 struct CapsuleLook: ViewModifier {
     var variant: CapsuleVariant
     var size: CapsuleSize
     var fullWidth = false
-    /// A place with its own text size (the chat's) scales the capsule with it.
+    /// A place with its own text size (the chat's) scales the button with it.
     var textScale: CGFloat = 1
-
-    func body(content: Content) -> some View {
-        let height = (size.height * Typography.scale * textScale).rounded()
-        content
-            .font(Typography.app(size.fontSize * textScale, .semibold))
-            .padding(.horizontal, size.paddingX)
-            .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: height)
-            // At least 44 pt to touch: the compact and regular capsules reach past their edges,
-            // up and down only, so a neighbour in the same row never loses its taps.
-            .modifier(CapsuleSurface(variant: variant, touch: TouchTarget(dy: max(0, (44 - height) / 2))))
-    }
-}
-
-/// What a capsule and a circle share: the variant's ink, fill and hairline on a `Capsule` (a
-/// circle when the frame is square), the touch area, and the disabled fade.
-private struct CapsuleSurface: ViewModifier {
-    var variant: CapsuleVariant
-    var touch: TouchTarget
+    /// Held down: `CapsuleButtonStyle` passes its configuration's.
+    var pressed = false
+    /// Working: the disabled look, a `Spinner` before the kept label, "Loading" to VoiceOver,
+    /// and no taps.
+    var busy = false
     @Environment(\.isEnabled) private var isEnabled
 
     func body(content: Content) -> some View {
-        content
-            .foregroundStyle(variant.ink)
-            .background(Capsule().fill(variant.fill))
-            .overlay {
-                if let stroke = variant.stroke { Capsule().strokeBorder(stroke, lineWidth: 1) }
-            }
-            .contentShape(.interaction, touch)
-            .opacity(isEnabled ? 1 : 0.5)
+        let height = (size.height * Typography.scale * textScale).rounded()
+        let fontSize = size.fontSize * textScale
+        let state: CapsuleState = (!isEnabled || busy) ? .disabled : (pressed ? .pressed : .rest)
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous)
+        HStack(spacing: DesignTokens.Space.stackSmall) {
+            if busy { Spinner(diameter: (fontSize * Typography.scale).rounded()) }
+            content
+        }
+        .font(Typography.app(fontSize, DesignTokens.Text.PillName.weight))
+        .foregroundStyle(variant.ink(state))
+        .padding(.horizontal, variant == .text ? DesignTokens.Space.stackMedium : size.paddingX)
+        .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: height)
+        .background(shape.fill(variant.fill(state)))
+        .overlay(shape.strokeBorder(variant.edge(state), lineWidth: DesignTokens.Size.hairline))
+        // At least 44 pt to touch: the compact and regular buttons reach past their edges,
+        // up and down only, so a neighbour in the same row never loses its taps.
+        .contentShape(.interaction, TouchTarget(dy: max(0, (44 - height) / 2)))
+        .contentShape(.hoverEffect, shape)
+        .opacity(variant.opacity(state))
+        .allowsHitTesting(!busy)
+        .modifier(BusyValue(busy: busy))
+    }
+}
+
+/// "Loading" as the value of a busy button; a button at rest keeps whatever value its call
+/// site gives it.
+private struct BusyValue: ViewModifier {
+    let busy: Bool
+    @ViewBuilder func body(content: Content) -> some View {
+        if busy {
+            content.accessibilityValue(Text("Loading"))
+        } else {
+            content
+        }
     }
 }
 
 /// A touch area: the view's frame, `dx` wider on each side and `dy` taller above and below. For
-/// a control drawn smaller than 44 pt (a capsule, a segment) that must still be 44 pt to touch.
+/// a control drawn smaller than 44 pt (a button, a segment) that must still be 44 pt to touch.
 struct TouchTarget: Shape {
     var dx: CGFloat = 0
     var dy: CGFloat = 0
@@ -592,44 +639,414 @@ struct CapsuleButtonStyle: ButtonStyle {
     var size: CapsuleSize = .regular
     var fullWidth = false
     var textScale: CGFloat = 1
+    var busy = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .modifier(CapsuleLook(variant: variant, size: size, fullWidth: fullWidth, textScale: textScale))
-            .opacity(configuration.isPressed ? 0.75 : 1)
+            .modifier(CapsuleLook(variant: variant, size: size, fullWidth: fullWidth, textScale: textScale,
+                                  pressed: configuration.isPressed, busy: busy))
     }
 }
 
 extension ButtonStyle where Self == CapsuleButtonStyle {
     /// `.buttonStyle(.capsule(.filled, .large))`: the one button, see `CapsuleVariant`.
+    ///
+    /// `busy` draws the working state, but a style cannot stop VoiceOver or a keyboard from
+    /// activating the button: pair it with `.disabled(busy)` or a guard in the action.
     static func capsule(_ variant: CapsuleVariant = .secondary, _ size: CapsuleSize = .regular,
-                        fullWidth: Bool = false, textScale: CGFloat = 1) -> CapsuleButtonStyle {
-        CapsuleButtonStyle(variant: variant, size: size, fullWidth: fullWidth, textScale: textScale)
+                        fullWidth: Bool = false, textScale: CGFloat = 1,
+                        busy: Bool = false) -> CapsuleButtonStyle {
+        CapsuleButtonStyle(variant: variant, size: size, fullWidth: fullWidth, textScale: textScale, busy: busy)
     }
 }
 
-/// An icon-only button: the capsule with equal width and height, a circle (owner, 2026-11-24).
+/// An icon-only button: a square `diameter` on a side (`Size.control` by default; the name is
+/// from when it was a circle) at `Radius.tile`, the glyph at `Size.icon` for that side. The
+/// ghost (`plain`, the default) has no fill at rest, `highlight` behind it while held, and the
+/// iPadOS pointer's highlight on hover; `secondary` is the raised square with a hairline.
 /// Touchable over at least 44 pt. The glyph's own `.font` and `.foregroundStyle`, when it sets
-/// them, win over the style's.
+/// them, win over the style's. Name it: `.accessibilityLabel(label)` and `.help(label)`.
 struct CircleIconButtonStyle: ButtonStyle {
-    var variant: CapsuleVariant = .secondary
-    var diameter: CGFloat = 28
+    var variant: CapsuleVariant = .plain
+    var diameter: CGFloat = DesignTokens.Size.control
 
     func makeBody(configuration: Configuration) -> some View {
-        let size = (diameter * Typography.scale).rounded()
-        let outset = max(0, (44 - size) / 2)
         configuration.label
-            .font(.system(size: (size * 0.43).rounded(), weight: .semibold))
+            .modifier(IconLook(variant: variant, side: diameter, pressed: configuration.isPressed))
+    }
+}
+
+private struct IconLook: ViewModifier {
+    var variant: CapsuleVariant
+    var side: CGFloat
+    var pressed: Bool
+    @Environment(\.isEnabled) private var isEnabled
+
+    func body(content: Content) -> some View {
+        let size = (side * Typography.scale).rounded()
+        let outset = max(0, (44 - size) / 2)
+        let state: CapsuleState = !isEnabled ? .disabled : (pressed ? .pressed : .rest)
+        let fill = variant == .plain && state == .pressed ? Palette.highlight : variant.fill(state)
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous)
+        content
+            .font(.system(size: (DesignTokens.Size.icon * size / DesignTokens.Size.control).rounded(),
+                          weight: .medium))
+            .foregroundStyle(variant.ink(state))
             .frame(width: size, height: size)
-            .modifier(CapsuleSurface(variant: variant, touch: TouchTarget(dx: outset, dy: outset)))
-            .opacity(configuration.isPressed ? 0.75 : 1)
+            .background(shape.fill(fill))
+            .overlay(shape.strokeBorder(variant.edge(state), lineWidth: DesignTokens.Size.hairline))
+            .contentShape(.interaction, TouchTarget(dx: outset, dy: outset))
+            .contentShape(.hoverEffect, shape)
+            .hoverEffect(.highlight)
+            .opacity(variant.opacity(state))
     }
 }
 
 extension ButtonStyle where Self == CircleIconButtonStyle {
     /// `.buttonStyle(.circle())`: an icon-only button, see `CircleIconButtonStyle`.
-    static func circle(_ variant: CapsuleVariant = .secondary, diameter: CGFloat = 28) -> CircleIconButtonStyle {
+    static func circle(_ variant: CapsuleVariant = .plain,
+                       diameter: CGFloat = DesignTokens.Size.control) -> CircleIconButtonStyle {
         CircleIconButtonStyle(variant: variant, diameter: diameter)
+    }
+}
+
+/// An icon button in a top bar's raised cluster (`SectionTopBar`, `PaneHeaderCapsule`): the label
+/// sizes itself (`sectionBarSlot`, or the pane header's 40 × 44) and sets its own glyph; held, a
+/// `highlight` fill at `Radius.group` fills the slot inside the cluster's rim. Hover is the
+/// iPadOS pointer's highlight (`.hoverEffect(.highlight)` at the call site).
+struct BarIconButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background {
+                if configuration.isPressed {
+                    RoundedRectangle(cornerRadius: DesignTokens.Radius.group, style: .continuous)
+                        .fill(Palette.highlight)
+                        .padding(.vertical, DesignTokens.Space.stackTight)
+                }
+            }
+    }
+}
+
+extension ButtonStyle where Self == BarIconButtonStyle {
+    /// `.buttonStyle(.barIcon)`: see `BarIconButtonStyle`.
+    static var barIcon: BarIconButtonStyle { BarIconButtonStyle() }
+}
+
+// MARK: - Status, progress, loading
+
+/// A status as a dot (`Size.statusDot`), in the status colours, the only place they fill
+/// anything. Named (`label`) it is read by VoiceOver; unnamed it sits beside words that already
+/// say the status, and is hidden.
+struct StatusDot: View {
+    enum Status {
+        case idle, working, waiting, done, died
+
+        var color: Color {
+            switch self {
+            case .idle: return Color(hex: DesignTokens.Group.idle)
+            case .working: return Palette.working
+            case .waiting: return Palette.waiting
+            case .done: return Palette.done
+            case .died: return Palette.died
+            }
+        }
+    }
+
+    let status: Status
+    var label: String?
+
+    init(_ status: Status, label: String? = nil) {
+        self.status = status
+        self.label = label
+    }
+
+    var body: some View {
+        let dot = Circle().fill(status.color)
+            .frame(width: DesignTokens.Size.statusDot, height: DesignTokens.Size.statusDot)
+        if let label {
+            dot.accessibilityElement().accessibilityLabel(Text(label))
+        } else {
+            dot.accessibilityHidden(true)
+        }
+    }
+}
+
+/// A progress bar (desktop `.progress`): `Space.stackSmall` tall, a `surfaceRaised` track and a
+/// `brand` fill at `Radius.badgeSquare`. `fraction` 0...1; nil while the amount is unknown, when
+/// a segment slides along the track (slower under Reduce Motion, at rest where `Spinner` rests).
+/// The bar draws no words: `label` and the percentage are for VoiceOver.
+struct ProgressBar: View {
+    let label: String
+    var fraction: Double?
+    @Environment(\.statusMotion) private var statusMotion
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(label: String, fraction: Double? = nil) {
+        self.label = label
+        self.fraction = fraction
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.badgeSquare, style: .continuous)
+        let share = fraction.map { min(max($0, 0), 1) }
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            ZStack(alignment: .leading) {
+                shape.fill(Palette.surfaceRaised)
+                if let share {
+                    shape.fill(Palette.brand).frame(width: width * share)
+                } else if Spinner.turns(statusMotion: statusMotion, testsHoldStill: UITestMotion.off) {
+                    let period: Double = reduceMotion ? 4 : 1.4
+                    ProgressSweep(width: width, period: period).id(period)
+                } else {
+                    shape.fill(Palette.brand).frame(width: width * ProgressSweep.share)
+                }
+            }
+        }
+        .frame(height: DesignTokens.Space.stackSmall)
+        .clipShape(shape)
+        .accessibilityElement()
+        .accessibilityLabel(Text(label))
+        .accessibilityValue(Text(share.map { "\(Int(($0 * 100).rounded())) percent" } ?? "In progress"))
+    }
+}
+
+/// The unknown-amount segment: 30 % of the track, sliding from just off its start to past its end.
+private struct ProgressSweep: View {
+    static let share: CGFloat = 0.3
+    let width: CGFloat
+    let period: Double
+    @State private var along = false
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: DesignTokens.Radius.badgeSquare, style: .continuous)
+            .fill(Palette.brand)
+            .frame(width: width * Self.share)
+            .offset(x: along ? width : -width * Self.share)
+            .onAppear {
+                StatusMotion.start(.easeInOut(duration: period).repeatForever(autoreverses: false)) { along = true }
+            }
+            #if DEBUG
+            .modifier(StatusMotionTally())
+            #endif
+    }
+}
+
+/// One placeholder shape for content still loading: `surfaceRaised` at `Radius.badgeSquare`, or a
+/// disc (`circle`, an avatar's place). Always hidden from VoiceOver; put the shapes in a
+/// `Skeleton`, which names what is loading. `width` nil fills the width offered.
+struct SkeletonBlock: View {
+    var width: CGFloat? = nil
+    var height: CGFloat
+    var circle = false
+
+    var body: some View {
+        Group {
+            if circle {
+                Circle().fill(Palette.surfaceRaised)
+                    .frame(width: width ?? height, height: height)
+            } else {
+                RoundedRectangle(cornerRadius: DesignTokens.Radius.badgeSquare, style: .continuous)
+                    .fill(Palette.surfaceRaised)
+                    .frame(width: width, height: height)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// A loading region drawn as `SkeletonBlock`s: one VoiceOver element saying `label` ("Loading
+/// messages"), the shapes silent. The shapes pulse together (1 → 0.55 → 1, 1.6 s); under
+/// Reduce Motion, off screen (`statusMotion`) and in UI tests that hold motion still they rest,
+/// still drawn.
+struct Skeleton<Content: View>: View {
+    let label: String
+    @ViewBuilder var content: () -> Content
+    @Environment(\.statusMotion) private var statusMotion
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(label: String, @ViewBuilder content: @escaping () -> Content) {
+        self.label = label
+        self.content = content
+    }
+
+    nonisolated static func pulses(statusMotion: Bool, reduceMotion: Bool, testsHoldStill: Bool) -> Bool {
+        statusMotion && !reduceMotion && !testsHoldStill
+    }
+
+    var body: some View {
+        Group {
+            if Self.pulses(statusMotion: statusMotion, reduceMotion: reduceMotion, testsHoldStill: UITestMotion.off) {
+                content().modifier(Pulsing())
+            } else {
+                content()
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(label))
+    }
+}
+
+private struct Pulsing: ViewModifier {
+    /// The dim end of the pulse, and half its cycle.
+    private static let low = 0.55
+    private static let half = 0.8
+    @State private var dim = false
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(dim ? Self.low : 1)
+            .onAppear {
+                StatusMotion.start(.easeInOut(duration: Self.half).repeatForever(autoreverses: true)) { dim = true }
+            }
+            #if DEBUG
+            .modifier(StatusMotionTally())
+            #endif
+    }
+}
+
+// MARK: - Switch
+
+/// The switch (desktop `.switch`): a 40 × 22 track, `hairline` off and `brand` on, its 18 pt
+/// thumb `text` off and `onAccent` on, sliding in 0.15 s (no slide under Reduce Motion);
+/// disabled, a `surfaceRaised` track and a `textFaint` thumb. For a labelled row: the label
+/// leads, the switch trails, and the whole row toggles. VoiceOver and UI tests meet a system
+/// switch (its value "0" / "1").
+struct HerdrSwitchStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button {
+            configuration.isOn.toggle()
+        } label: {
+            HStack(spacing: DesignTokens.Space.stackLarge) {
+                configuration.label
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                SwitchTrack(isOn: configuration.isOn)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityRepresentation {
+            Toggle(isOn: configuration.$isOn) { configuration.label }
+                .toggleStyle(.switch)
+        }
+    }
+}
+
+extension ToggleStyle where Self == HerdrSwitchStyle {
+    /// `.toggleStyle(.herdrSwitch)`: see `HerdrSwitchStyle`.
+    static var herdrSwitch: HerdrSwitchStyle { HerdrSwitchStyle() }
+}
+
+/// The switch's drawing alone, for a row that is itself the button and only shows the state.
+/// Hidden from VoiceOver: the row says on or off.
+struct SwitchTrack: View {
+    let isOn: Bool
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let thumb = DesignTokens.Size.check
+        let inset = DesignTokens.Space.stackTight
+        Capsule()
+            .fill(!isEnabled ? Palette.surfaceRaised : (isOn ? Palette.brand : Palette.hairline))
+            .frame(width: DesignTokens.Size.switchWidth, height: thumb + 2 * inset)
+            .overlay(alignment: isOn ? .trailing : .leading) {
+                Circle()
+                    .fill(!isEnabled ? Palette.textFaint : (isOn ? Palette.onAccent : Palette.text))
+                    .frame(width: thumb, height: thumb)
+                    .padding(inset)
+            }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isOn)
+            .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Fields
+
+extension View {
+    /// The text field's look (desktop `.field`): `Size.searchField` tall, a `surface` fill and a
+    /// hairline edge at `Radius.tile`, `Text.Empty` type, a `brand` caret. Focused: a `brand` edge
+    /// with a 1 pt `brand` ring outside it. Invalid: a `textDim` edge, never red; the words go
+    /// in `FormField`'s error line. Disabled: the `ground` fill, a quiet edge, faint ink. Pass
+    /// `focused` from the caller's `@FocusState`; the system keeps its own focus halo.
+    func herdrField(invalid: Bool = false, focused: Bool = false) -> some View {
+        modifier(HerdrField(invalid: invalid, focused: focused))
+    }
+}
+
+private struct HerdrField: ViewModifier {
+    let invalid: Bool
+    let focused: Bool
+    @Environment(\.isEnabled) private var isEnabled
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous)
+        let ring = isEnabled && focused
+        let edge = !isEnabled ? Palette.hairlineQuiet
+            : ring ? Palette.brand
+            : invalid ? Palette.textDim
+            : Palette.hairline
+        content
+            .font(Typography.app(DesignTokens.Text.Empty.size, DesignTokens.Text.Empty.weight))
+            .foregroundStyle(isEnabled ? Palette.text : Palette.textFaint)
+            .tint(Palette.brand)
+            .padding(.horizontal, DesignTokens.Space.stackLarge)
+            .frame(minHeight: DesignTokens.Size.searchField)
+            .background(shape.fill(isEnabled ? Palette.surface : Palette.ground))
+            .overlay(shape.strokeBorder(edge, lineWidth: DesignTokens.Size.hairline))
+            .overlay {
+                if ring {
+                    shape.inset(by: -DesignTokens.Size.hairline)
+                        .strokeBorder(Palette.brand, lineWidth: DesignTokens.Size.hairline)
+                }
+            }
+    }
+}
+
+/// A field with its words (desktop `.form-field`): the label above, then the hint below, or in
+/// its place the error line: a small `died` dot and the message in `text` ink (never red
+/// words, never a red edge; give the field `.herdrField(invalid: true)`). VoiceOver reads the
+/// field by the label with the error or hint as its hint, and hears a new error announced.
+struct FormField<Field: View>: View {
+    let label: String
+    var hint: String?
+    var error: String?
+    @ViewBuilder var field: () -> Field
+    @Environment(\.isEnabled) private var isEnabled
+
+    init(_ label: String, hint: String? = nil, error: String? = nil,
+         @ViewBuilder field: @escaping () -> Field) {
+        self.label = label
+        self.hint = hint
+        self.error = error
+        self.field = field
+    }
+
+    var body: some View {
+        let words = Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight)
+        VStack(alignment: .leading, spacing: DesignTokens.Space.stackSmall) {
+            Text(label)
+                .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillName.weight))
+                .foregroundStyle(isEnabled ? Palette.text : Palette.textFaint)
+                .accessibilityHidden(true)
+            field()
+                .accessibilityLabel(Text(label))
+                .accessibilityHint(Text(error ?? hint ?? ""))
+            if let error {
+                HStack(spacing: DesignTokens.Space.stackSmall) {
+                    StatusDot(.died)
+                    Text(error).foregroundStyle(Palette.text)
+                }
+                .font(words)
+                .accessibilityHidden(true)
+            } else if let hint {
+                Text(hint).font(words).foregroundStyle(Palette.textDim)
+                    .accessibilityHidden(true)
+            }
+        }
+        .onChange(of: error) { _, newError in
+            if let newError { AccessibilityNotification.Announcement(newError).post() }
+        }
     }
 }
 

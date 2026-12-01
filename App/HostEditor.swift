@@ -50,6 +50,12 @@ struct HostEditor: View {
     /// Starts empty and is cleared the instant a key is accepted, so the only thing ever
     /// on screen is what the person just put there.
     @State private var manualKey = ""
+    /// The field being typed in: its edge turns `brand` (`herdrField`).
+    @FocusState private var focus: Field?
+
+    private enum Field: Hashable {
+        case nickname, host, user, password, pastedKey
+    }
 
     private let editing: SavedHost?
     /// Editing a host whose stored secret is absent: the secret is required again and
@@ -114,13 +120,13 @@ struct HostEditor: View {
                                     + "added on, so add it here to connect.", color: Palette.textDim)
                                 .padding(.bottom, 4)
                         }
-                        fieldRow("Nickname", text: $nickname, placeholder: "My Mac")
-                        fieldRow("Host", text: $host, placeholder: "mac.tail-scale.ts.net")
-                        if hostInvalid { caption("check host or host:port", color: Palette.died) }
-                        fieldRow("User", text: $username, placeholder: "jerry")
+                        fieldRow("Nickname", text: $nickname, placeholder: "My Mac", field: .nickname)
+                        fieldRow("Host", text: $host, placeholder: "mac.tail-scale.ts.net", field: .host,
+                                 error: hostInvalid ? "Check the host or host:port" : nil)
+                        fieldRow("User", text: $username, placeholder: "jerry", field: .user)
                         authPicker
                         if authKind == .key { keyRow } else { passwordRow }
-                        if let error { caption(error, color: Palette.died) }
+                        if let error { FieldErrorLine(error) }
 
                         if editing == nil || secretMissing {
                             primaryButton("Save & Connect") { saveAndConnect() }
@@ -178,17 +184,15 @@ struct HostEditor: View {
     }
 
     // MARK: - rows
-
-    private func fieldRow(_ label: String, text: Binding<String>, placeholder: String) -> some View {
-        HStack {
-            Text(label).font(Typography.app(15)).foregroundStyle(Palette.textDim)
+    private func fieldRow(_ label: String, text: Binding<String>, placeholder: String, field: Field,
+                          error: String? = nil) -> some View {
+        FormField(label, error: error) {
             TextField(placeholder, text: text)
-                .multilineTextAlignment(.trailing)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
-                .font(Typography.machine(15)).foregroundStyle(Palette.text)
+                .font(Typography.machine(15))
+                .focused($focus, equals: field)
+                .herdrField(invalid: error != nil, focused: focus == field)
         }
-        .padding(.horizontal, 16).padding(.vertical, 14)
-        .background(Palette.surface).clipShape(RoundedRectangle(cornerRadius: 12))
     }
 
     /// Choose how this host authenticates. Switching hides/shows the key vs password row.
@@ -205,15 +209,13 @@ struct HostEditor: View {
     /// to enter inline; on edit it starts blank and the stored password is kept unless a
     /// new one is typed. Stored in the Keychain (device-only), same as the key.
     private var passwordRow: some View {
-        HStack {
-            Text("Password").font(Typography.app(15)).foregroundStyle(Palette.textDim)
+        FormField("Password") {
             SecureField(hasSavedSecret ? "saved · type to replace" : "password", text: $password)
-                .multilineTextAlignment(.trailing)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
-                .font(Typography.machine(15)).foregroundStyle(Palette.text)
+                .font(Typography.machine(15))
+                .focused($focus, equals: .password)
+                .herdrField(focused: focus == .password)
         }
-        .padding(.horizontal, 16).padding(.vertical, 14)
-        .background(Palette.surface).clipShape(RoundedRectangle(cornerRadius: 12))
     }
 
     /// The key row NEVER renders the key itself — only whether one is set (the connect
@@ -234,8 +236,12 @@ struct HostEditor: View {
                     Text("Add private key").font(Typography.app(15)).foregroundStyle(Palette.textFaint)
                 }
             }
-            .padding(.horizontal, 16).padding(.vertical, 14)
-            .background(Palette.surface).clipShape(RoundedRectangle(cornerRadius: 12))
+            .padding(.horizontal, DesignTokens.Space.stackLarge)
+            .frame(minHeight: DesignTokens.Size.searchField)
+            .background(Palette.surface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous)
+                .strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -273,12 +279,8 @@ struct HostEditor: View {
                         // is already at ~/.ssh/id_ed25519, and reading it renders nothing.
                         Button { showingKeyImporter = true } label: {
                             Label("Choose key file…", systemImage: "folder")
-                                .font(Typography.app(16, .semibold))
-                                .frame(maxWidth: .infinity).padding(.vertical, 15)
-                                .background(Palette.text).foregroundStyle(Palette.ground)
-                                .clipShape(RoundedRectangle(cornerRadius: 12))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.capsule(.filled, .large, fullWidth: true))
 
                         caption("Your key is usually at ~/.ssh/id_ed25519. That folder is "
                                 + "hidden — in the file picker press ⇧⌘. to show hidden files, "
@@ -311,26 +313,22 @@ struct HostEditor: View {
                             Rectangle().fill(Palette.surface).frame(height: 1)
                         }
                         .padding(.vertical, 2)
-
                         TextEditor(text: $manualKey)
                             .font(Typography.machine(12))
                             .frame(height: 110)
                             .scrollContentBackground(.hidden)
-                            .background(Palette.surface)
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
+                            .focused($focus, equals: .pastedKey)
+                            .padding(.vertical, DesignTokens.Space.stackSmall)
+                            .herdrField(focused: focus == .pastedKey)
 
                         Button("Use pasted key") {
                             ingestKey(manualKey)
                             // Drop the visible copy as soon as it is accepted.
                             if keyError == nil { manualKey = "" }
                         }
-                        .font(Typography.app(15, .semibold))
-                        .foregroundStyle(manualKey.isEmpty ? Palette.textFaint : Palette.text)
-                        .frame(maxWidth: .infinity).padding(.vertical, 12)
-                        .background(Palette.surface)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .buttonStyle(.capsule(.secondary, .large, fullWidth: true))
                         .disabled(manualKey.isEmpty)
 
                         if !keyPEM.isEmpty {
@@ -339,12 +337,12 @@ struct HostEditor: View {
                                 Text("Key set").font(Typography.app(15)).foregroundStyle(Palette.text)
                                 Spacer(minLength: 8)
                                 Button("Clear") { keyPEM = ""; keyError = nil }
-                                    .font(Typography.app(14)).foregroundStyle(Palette.died)
+                                    .buttonStyle(.capsule(.plain, .compact))
                             }
                             .padding(.horizontal, 14).padding(.vertical, 12)
-                            .background(Palette.surface).clipShape(RoundedRectangle(cornerRadius: 12))
+                            .background(Palette.surface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous))
                         }
-                        if let keyError { caption(keyError, color: Palette.died) }
+                        if let keyError { FieldErrorLine(keyError) }
                         Spacer(minLength: 0)
                     }
                     .padding(20)
@@ -422,16 +420,10 @@ struct HostEditor: View {
     }
 
     private func primaryButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(Typography.app(16, .semibold))
-                .frame(maxWidth: .infinity).padding(.vertical, 15)
-                .background(canSave ? Palette.text : Palette.surface)
-                .foregroundStyle(canSave ? Palette.ground : Palette.textFaint)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-        }
-        .disabled(!canSave)
-        .padding(.top, 6)
+        Button(title, action: action)
+            .buttonStyle(.capsule(.filled, .large, fullWidth: true))
+            .disabled(!canSave)
+            .padding(.top, 6)
     }
 
     private func caption(_ text: String, color: Color) -> some View {

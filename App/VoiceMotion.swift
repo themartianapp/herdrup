@@ -132,7 +132,7 @@ struct VoiceWaveformStrip: View {
     }
 }
 
-/// The composer border while recording: a slowly turning red–ink–amber gradient whose
+/// The composer border while recording: a slowly turning brand–ink gradient whose
 /// glow grows with the voice. The ripples are `VoiceRipples`, behind the stop button.
 struct VoiceGlowBorder: View {
     let cornerRadius: CGFloat
@@ -144,21 +144,23 @@ struct VoiceGlowBorder: View {
         let level = meter?.level ?? 0
         Group {
             if reduceMotion {
-                shape.strokeBorder(Palette.died.opacity(0.8), lineWidth: 1.5)
+                shape.strokeBorder(Palette.brand.opacity(0.8), lineWidth: 1.5)
             } else {
                 TimelineView(.animation) { timeline in
                     let seconds = timeline.date.timeIntervalSinceReferenceDate
                     // The turn speeds up with the voice: about 40°/s at rest, 180°/s loud.
                     let angle = Angle.degrees((seconds * (40 + 140 * Double(level))).truncatingRemainder(dividingBy: 360))
                     shape.strokeBorder(
-                        AngularGradient(colors: [Palette.died, Palette.text.opacity(0.55), Palette.died.opacity(0.25),
-                                                 Palette.waiting.opacity(0.7), Palette.died],
+                        AngularGradient(colors: [Palette.brand, Palette.text.opacity(0.55), Palette.brand.opacity(0.25),
+                                                 Palette.text.opacity(0.3), Palette.brand],
                                         center: .center, angle: angle),
                         lineWidth: 1.5)
                 }
             }
         }
-        .shadow(color: Palette.died.opacity(0.12 + 0.35 * level), radius: 8 + 24 * level)
+        // The glow follows the voice's level (a live meter, not a panel shadow); it is drawn
+        // in `brand` rather than the `died` red: no red in our own drawing.
+        .shadow(color: Palette.brand.opacity(0.12 + 0.35 * level), radius: 8 + 24 * level)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -195,7 +197,7 @@ struct VoiceRipples: View {
 
         var body: some View {
             Circle()
-                .stroke(Palette.died, lineWidth: 1.5)
+                .stroke(Palette.brand, lineWidth: 1.5)
                 .frame(width: 40, height: 40)
                 .scaleEffect(grown ? 2.3 : 0.8)
                 .opacity(grown ? 0 : 0.55)

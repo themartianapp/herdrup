@@ -318,7 +318,7 @@ struct GuestGramConversation: View {
                             if let pageError {
                                 GramPageFailureLabel(message: pageError)
                             } else {
-                                ProgressView().controlSize(.small)
+                                Spinner(diameter: 12, lineWidth: 1.5)
                                 Text("Loading older messages…")
                             }
                         }
@@ -436,7 +436,7 @@ struct GuestGramConversation: View {
                     if let failure {
                         GramPageFailureLabel(message: failure)
                     } else {
-                        ProgressView().controlSize(.small)
+                        Spinner(diameter: 12, lineWidth: 1.5)
                         Text("Loading older messages…")
                     }
                 }
@@ -480,7 +480,7 @@ struct GuestGramConversation: View {
         let to = resolvedTarget(merge)
         return VStack(alignment: .leading, spacing: 6) {
             if let sendError {
-                Text(sendError).font(Typography.app(12.5)).foregroundStyle(Palette.textDim)
+                FieldErrorLine(sendError)
                     .accessibilityIdentifier("guest-gram-send-error")
             }
             if selection == .all, inbox.shares.count > 1 {
@@ -506,11 +506,11 @@ struct GuestGramConversation: View {
             HStack(alignment: .bottom, spacing: 8) {
                 TextField(to.map { "Message \(inbox.label($0))" } ?? "Message", text: $draft, axis: .vertical)
                     .font(Typography.app(15))
+                    .tint(Palette.brand)
                     .lineLimit(1...5)
                     .focused($composerFocused)
                     .padding(.horizontal, 14).padding(.vertical, 9)
-                    .background(RoundedRectangle(cornerRadius: 20).fill(Palette.surface))
-                    .overlay(RoundedRectangle(cornerRadius: 20).stroke(Palette.hairline, lineWidth: 1))
+                    .composerChrome(focused: composerFocused)
                     .accessibilityIdentifier("guest-gram-composer")
                 Button { send(to: to) } label: {
                     Image(systemName: "arrow.up")
@@ -569,7 +569,10 @@ struct GuestGramConversation: View {
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("guest-gram-empty")
         } else if !inbox.loaded(selection) {
-            ProgressView().tint(Palette.textDim).padding(.top, 60)
+            // The feed's shape at the foot of the scroll view, where the newest messages land.
+            GramFeedSkeleton()
+                .containerRelativeFrame(.vertical, alignment: .bottom)
+                .accessibilityIdentifier("guest-gram-loading")
         }
     }
 

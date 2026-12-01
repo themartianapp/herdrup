@@ -140,7 +140,7 @@ final class DesktopGramReferenceShots: DesktopReferenceCaptureCase {
     func testGramLoadingReference() throws {
         let (app, device) = try launch("gram-loading", served: "gram-loading", sha256: Self.gramLoadingSHA256)
         openGramReference(app)
-        XCTAssertTrue(app.activityIndicators.firstMatch.exists(within: 10))
+        XCTAssertTrue(app.descendants(matching: .any)["gram-loading"].exists(within: 10))
         XCTAssertFalse(app.staticTexts["No messages yet"].exists)
         XCTAssertFalse(app.scrollViews["gram-feed"].exists)
         capture(app, device: device, state: "gram-loading")

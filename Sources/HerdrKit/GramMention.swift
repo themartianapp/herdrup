@@ -20,7 +20,9 @@ import Foundation
 public enum GramMention {
     /// The `@token` being typed: the run before `cursor` (the end of the text when nil) back
     /// to an `@` at the start of the text or after whitespace. `query` is the token without
-    /// the `@` (empty right after typing `@`); `range` covers the `@` and the token.
+    /// the `@` up to `cursor` (empty right after typing `@`); `range` covers the `@` and the
+    /// name through any part of it after `cursor`, to where a name ends (`endsName`), so a
+    /// completion replaces the whole name and keeps what follows it (`@sc|out, go`).
     /// Nil when the run holds no such `@`, so `me@host` and `a b` have no query.
     public static func activeQuery(
         in text: String, cursor: String.Index? = nil
@@ -35,19 +37,37 @@ public enum GramMention {
                 guard previous == text.startIndex || text[text.index(before: previous)].isWhitespace else {
                     return nil
                 }
-                return (previous..<end, String(text[text.index(after: previous)..<end]))
+                var nameEnd = end
+                while !endsName(text, at: nameEnd) {
+                    nameEnd = text.index(after: nameEnd)
+                }
+                return (previous..<nameEnd, String(text[text.index(after: previous)..<end]))
             }
             index = previous
         }
         return nil
     }
 
-    /// `text` with `range` (an `activeQuery` range) replaced by `@name `, keeping the text
-    /// before and after it as it was.
+    /// `text` with `range` (an `activeQuery` range) replaced by `@name` and a space, keeping
+    /// the text before and after it as it was: a space right after the range is the one the
+    /// completion ends with, and punctuation right after it (`@name, go`) gets none.
     public static func complete(
         _ text: String, replacing range: Range<String.Index>, with name: String
     ) -> String {
-        String(text[..<range.lowerBound]) + "@" + name + " " + String(text[range.upperBound...])
+        completion(text, replacing: range, with: name).text
+    }
+
+    /// `complete`, with where the caret belongs: right after `@name` and its space, counted
+    /// in UTF-16 units from the end of the text (as the composer keeps its caret).
+    public static func completion(
+        _ text: String, replacing range: Range<String.Index>, with name: String
+    ) -> (text: String, caretFromEnd: Int) {
+        let before = String(text[..<range.lowerBound]) + "@" + name
+        let rest = String(text[range.upperBound...])
+        guard let next = rest.first else { return (before + " ", 0) }
+        if next == " " { return (before + rest, rest.utf16.count - 1) }
+        if next.isWhitespace { return (before + " " + rest, rest.utf16.count) }
+        return (before + rest, rest.utf16.count)
     }
 
     /// Who a composed message goes to and what it says. The first known mention gives the

@@ -1192,7 +1192,7 @@ struct ConnectView: View {
             Spacer(minLength: 8)
             ZStack {
                 if connecting {
-                    ProgressView().controlSize(.small).tint(Palette.textDim)
+                    Spinner().foregroundStyle(Palette.textDim)
                         .transition(.opacity)
                 } else {
                     Image(systemName: "chevron.right")
@@ -1583,6 +1583,9 @@ struct NewAgentView: View {
     @State private var task = ""
     @State private var starting = false
     @State private var errorMessage: String?
+    /// The field being typed in: its edge turns `brand` (`herdrField`).
+    @FocusState private var focusedField: NewAgentField?
+    private enum NewAgentField: Hashable { case folder, task }
     /// The harnesses actually installed on the connected machine (`agent.kinds`), fetched on appear.
     /// Empty until loaded, or on a daemon too old to report them — then the static fallback is used.
     @State private var installedKinds: [String] = []
@@ -1638,8 +1641,7 @@ struct NewAgentView: View {
                         sectionLabel("WHAT")
                         taskEditor
                         if let errorMessage {
-                            Text(errorMessage).font(Typography.machine(12)).foregroundStyle(Palette.died)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                            FieldErrorLine(errorMessage)
                                 .padding(.horizontal, 16).padding(.top, 10)
                         }
                         startButton
@@ -1698,24 +1700,21 @@ struct NewAgentView: View {
     }
 
     private var folderRow: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        FormField("Folder",
+                  error: folderValid ? nil
+                      : "Use an absolute path (starts with /), or leave blank to use the current folder") {
             HStack(spacing: 8) {
-                Text("Folder").font(Typography.app(15)).foregroundStyle(Palette.textDim)
                 TextField("/root/project", text: $folder)
-                    .multilineTextAlignment(.trailing)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .font(Typography.machine(15)).foregroundStyle(Palette.text)
+                    .font(Typography.machine(15))
+                    .focused($focusedField, equals: .folder)
+                    .herdrField(invalid: !folderValid, focused: focusedField == .folder)
                 // Browse the machine's folders instead of typing (fs.list_dir). Manual entry stays.
                 Button { showFolderBrowser = true } label: {
-                    Image(systemName: "folder").font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Palette.textDim)
+                    Image(systemName: "folder")
                 }
+                .buttonStyle(.circle())
                 .accessibilityLabel("Browse folders")
-            }
-            .rowShell()
-            if !folderValid {
-                Text("use an absolute path (starts with /), or leave blank to use the current folder")
-                    .font(Typography.app(12)).foregroundStyle(Palette.died).padding(.horizontal, 4)
             }
         }
         .padding(.horizontal, 16)
@@ -1740,34 +1739,26 @@ struct NewAgentView: View {
 
     private var taskEditor: some View {
         TextEditor(text: $task)
-            .font(Typography.app(15)).foregroundStyle(Palette.text)
+            .font(Typography.app(15))
             .scrollContentBackground(.hidden)
             .frame(minHeight: 90)
-            .padding(8)
-            .background(Palette.card).clipShape(RoundedRectangle(cornerRadius: 12))   // filled card, per the mockup
+            .focused($focusedField, equals: .task)
+            .padding(.vertical, DesignTokens.Space.stackSmall)
+            .herdrField(focused: focusedField == .task)
             .overlay(alignment: .topLeading) {
                 if task.isEmpty {
                     Text("What should it do?").font(Typography.app(15)).foregroundStyle(Palette.textFaint)
-                        .padding(.horizontal, 13).padding(.top, 16).allowsHitTesting(false)
+                        .padding(.horizontal, 17).padding(.top, 14).allowsHitTesting(false)
                 }
             }
             .padding(.horizontal, 16).padding(.top, 10)
     }
 
     private var startButton: some View {
-        Button { start() } label: {
-            HStack(spacing: 8) {
-                if starting { ProgressView().tint(.white) }
-                Text(starting ? "Starting…" : "Start")
-                    .font(Typography.app(16, .semibold))
-            }
-            .frame(maxWidth: .infinity).padding(.vertical, 15)
-            .background(canStart ? Palette.text : Palette.surface)
-            .foregroundStyle(canStart ? Palette.ground : Palette.textFaint)
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-        }
-        .disabled(!canStart)
-        .padding(.horizontal, 16).padding(.top, 16)
+        Button("Start") { start() }
+            .buttonStyle(.capsule(.filled, .large, fullWidth: true, busy: starting))
+            .disabled(!canStart)
+            .padding(.horizontal, 16).padding(.top, 16)
     }
 
     /// The spawn: split a pane in the folder, then start the agent once the new
@@ -1872,11 +1863,11 @@ struct FolderBrowser: View {
     @ViewBuilder
     private var content: some View {
         if loading {
-            VStack { ProgressView().tint(Palette.textDim) }
-                .frame(maxWidth: .infinity, maxHeight: .infinity).padding(.top, 40)
+            FolderRowsSkeleton()
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         } else if let error {
             VStack(spacing: 8) {
-                Text(error).font(Typography.app(13)).foregroundStyle(Palette.died).multilineTextAlignment(.center)
+                FieldErrorLine(error)
                 Text("Type a path in the folder field instead.")
                     .font(Typography.app(12)).foregroundStyle(Palette.textFaint)
             }
@@ -2856,7 +2847,9 @@ struct TerminalHomeView: View {
                         if let error {
                             errorView(error)
                         } else if loading && agents.isEmpty {
-                            Spacer(); ProgressView().tint(Palette.textDim); Spacer()
+                            AgentRowsSkeleton(sidebar: hSizeClass == .regular)
+                                .accessibilityIdentifier("agents-loading")
+                            Spacer()
                         } else {
                             agentList
                         }
@@ -3235,7 +3228,7 @@ struct TerminalHomeView: View {
                                              @ViewBuilder row: () -> Row) -> some View {
             Button(action: select, label: row)
                 .buttonStyle(.plain)
-                .contentShape(.hoverEffect, RoundedRectangle(cornerRadius: 14))
+                .contentShape(.hoverEffect, RoundedRectangle(cornerRadius: DesignTokens.Radius.selection))
                 .hoverEffect(.highlight)
                 .accessibilityIdentifier(identifier)
                 .accessibilityAddTraits(selected ? .isSelected : [])
@@ -3297,8 +3290,8 @@ struct TerminalHomeView: View {
 
     private var hideSidebarButton: some View {
         SectionBarButton(icon: "sidebar.leading", label: "Minimise sidebar",
-                         identifier: "terminal-sidebar-toggle", action: toggleSidebar)
-            .help("Minimise sidebar (⌘K)")
+                         identifier: "terminal-sidebar-toggle", help: "Minimise sidebar (⌘K)",
+                         action: toggleSidebar)
     }
     /// The sections as the iPhone tab bar, at the bottom of the sidebar (#360): the same
     /// items, `.fill` symbols, 10 pt labels, white selected tab (`.tint(Palette.text)` on
@@ -3394,13 +3387,12 @@ struct TerminalHomeView: View {
     /// The minimise / restore control. ⌘K was the only trigger before, bound to a
     /// zero-opacity button, and the navigation bar is hidden in both columns — so on
     /// an iPad without a hardware keyboard, or on the Mac build where a click is the
-    /// expected gesture, there was nothing to hit. A 44 pt round button (#360).
+    /// expected gesture, there was nothing to hit. The ghost icon button (#360).
     private func sidebarToggleButton(icon: String, hint: String, minimize: Bool) -> some View {
         Button { toggleSidebar() } label: {
-            Image(systemName: icon).font(.system(size: 16, weight: .medium))
+            Image(systemName: icon)
         }
-        .buttonStyle(.circle(diameter: 44))
-        .hoverEffect(.highlight)
+        .buttonStyle(.circle())
         .accessibilityLabel(minimize ? "Minimise sidebar" : "Expand sidebar")
         .accessibilityIdentifier("terminal-sidebar-toggle")
         .help(hint)
@@ -3484,8 +3476,8 @@ struct TerminalHomeView: View {
             // The same fold is why the wording spec (`AgentList.needsYouSummary`) hedges
             // unrecognised agents as "N may need you": they are unconfirmed, not facts. A
             // bare number cannot carry that hedge, so the rail shows only what IS confirmed.
-            railCount(fullList.needsYouCount, tone: Palette.waiting, label: "need you")
-            railCount(activity.workingCount, tone: Palette.working, label: "working")
+            railCount(fullList.needsYouCount, tone: .waiting, label: "need you")
+            railCount(activity.workingCount, tone: .working, label: "working")
             Spacer()
         }
         .frame(width: DesignTokens.Size.rail)
@@ -3542,10 +3534,10 @@ struct TerminalHomeView: View {
 
     /// One activity count. Rendered only when non-zero: a rail of zeroes is noise.
     @ViewBuilder
-    private func railCount(_ count: Int, tone: Color, label: String) -> some View {
+    private func railCount(_ count: Int, tone: StatusDot.Status, label: String) -> some View {
         if count > 0 {
             VStack(spacing: 2) {
-                Circle().fill(tone).frame(width: 6, height: 6)
+                StatusDot(tone)
                 Text("\(count)")
                     .font(Typography.machine(13, .semibold))
                     .foregroundStyle(Palette.text)
@@ -3971,6 +3963,28 @@ struct TerminalHomeView: View {
                 )
             }
             .confirmationDialog(
+                stopCandidate.map { "Stop \($0.title)?" } ?? "Stop agent?",
+                isPresented: $stopCandidate.isPresent(),
+                titleVisibility: .visible,
+                presenting: stopCandidate
+            ) { row in
+                Button("Stop agent", role: .destructive) { menuAction = .stop(row) }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text("Closes its pane and ends the current turn. Start it again to resume.")
+            }
+            .confirmationDialog(
+                archiveCandidate.map { "Archive \($0.title)?" } ?? "Archive agent?",
+                isPresented: $archiveCandidate.isPresent(),
+                titleVisibility: .visible,
+                presenting: archiveCandidate
+            ) { row in
+                Button("Archive") { menuAction = .archive(row) }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text("Releases its pane and keeps the session. Unarchive it from the Archived list.")
+            }
+            .confirmationDialog(
                 "Swap subscription?",
                 isPresented: $swapCandidate.isPresent(),
                 presenting: swapCandidate
@@ -4062,10 +4076,12 @@ struct TerminalHomeView: View {
                     if let error {
                         errorView(error)
                     } else if loading && agents.isEmpty {
-                        // Spinner ONLY on a genuine first load (or after reconnect clears
+                        // Skeleton rows ONLY on a genuine first load (or after reconnect clears
                         // `agents`). A re-entry with data in hand refreshes silently rather
-                        // than blanking the still-valid list to a spinner.
-                        Spacer(); ProgressView().tint(Palette.textDim); Spacer()
+                        // than blanking the still-valid list to placeholders.
+                        AgentRowsSkeleton(sidebar: hSizeClass == .regular)
+                            .accessibilityIdentifier("agents-loading")
+                        Spacer()
                     } else {
                         agentList
                     }
@@ -4292,7 +4308,8 @@ struct TerminalHomeView: View {
     /// A sidebar search field: magnifier, text, and Clear once there is text. Shared by the
     /// agents list and Gram's sidebar. Deliberately no mic on either (owner rule): dictating a
     /// filter was useless, and the Gram composer below keeps dictation where it helps.
-    /// `outlined` adds the 1 pt hairline the Gram design draws around its field.
+    /// `outlined` adds the 1 pt hairline the Gram design draws around its field at rest; the
+    /// look is `searchFieldChrome`, Esc clears.
     private func sidebarSearchField(text: Binding<String>, focus: FocusState<Bool>.Binding,
                                     identifier: String, height: CGFloat = DesignTokens.Size.searchField,
                                     outlined: Bool = false) -> some View {
@@ -4304,8 +4321,10 @@ struct TerminalHomeView: View {
             TextField("Search", text: text)
                 .font(Typography.app(DesignTokens.Text.Search.size, DesignTokens.Text.Search.weight))
                 .foregroundStyle(Palette.text)
+                .tint(Palette.brand)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
                 .focused(focus)
+                .clearsOnEscape(text)
                 .accessibilityIdentifier(identifier)
             if !text.wrappedValue.isEmpty {
                 Button { text.wrappedValue = "" } label: {
@@ -4320,11 +4339,7 @@ struct TerminalHomeView: View {
         .padding(.horizontal, 10)
         .frame(height: height)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Palette.surface)
-        .clipShape(Capsule())
-        .overlay {
-            if outlined { Capsule().strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline) }
-        }
+        .searchFieldChrome(focused: focus.wrappedValue, outlined: outlined)
         .padding(.horizontal, DesignTokens.Space.screenInset).padding(.bottom, 6)
     }
 
@@ -4677,6 +4692,12 @@ struct TerminalHomeView: View {
         }
     }
 
+    /// The agent a pending "Stop agent" confirmation is about (nil = no dialog). Stop closes the
+    /// pane mid-turn, so the context menu stages it here and `agentActions` confirms it.
+    @State private var stopCandidate: AgentRow?
+    /// The agent a pending "Archive" confirmation is about (nil = no dialog), like Stop.
+    @State private var archiveCandidate: AgentRow?
+
     // MARK: archived
 
     /// The Archived section (issue #173): agents whose pane was released but whose
@@ -4898,11 +4919,6 @@ struct TerminalHomeView: View {
         // Long-press an agent → quick actions. Items only write state (see
         // `menuAction`); never rebuilt while open (StableContextMenu.swift).
         .stableContextMenu {
-            // Stop = close the pane (`pane.close`, the only stop RPC — its
-            // inverse is start), then reload.
-            StableMenuItem("Stop agent", systemImage: "stop.circle", role: .destructive) {
-                menuAction = .stop(row)
-            }
             // Rename = set the agent's daemon `name`, which becomes a resolvable
             // mention target (another agent can `herdr agent read <name>`).
             StableMenuItem("Rename", systemImage: "pencil") {
@@ -5010,12 +5026,17 @@ struct TerminalHomeView: View {
                 }
             }
             // Archive = release the pane but PRESERVE the session so it can be
-            // resumed later (`agent.archive`, issue #173). Reversible via the
-            // Archived section's Unarchive, so it fires directly (no confirm).
-            // The daemon REJECTS archiving a mid-turn agent unless forced, so a
-            // working agent surfaces that error rather than being torn off a turn.
+            // resumed later (`agent.archive`, issue #173). It confirms first
+            // (`archiveCandidate`); the daemon REJECTS archiving a mid-turn agent
+            // unless forced, so a working agent surfaces that error.
             StableMenuItem("Archive", systemImage: "archivebox") {
-                menuAction = .archive(row)
+                archiveCandidate = row
+            }
+            // Stop = close the pane (`pane.close`, the only stop RPC — its
+            // inverse is start), then reload. Destructive, so last, and confirmed
+            // (`stopCandidate`).
+            StableMenuItem("Stop agent", systemImage: "stop.circle", role: .destructive) {
+                stopCandidate = row
             }
         }
         // Swipe right: Star / Unstar and Move to folder, on a server with folders.
@@ -5053,7 +5074,7 @@ struct TerminalHomeView: View {
             AgentFolderRow(summary: summary, sidebar: hSizeClass == .regular,
                            separator: aboveOpen != Self.folderKey(folder.id))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.listRow)
         .accessibilityIdentifier("agent-folder-\(folder.id)")
         .accessibilityLabel("\(folder.name), \(summary.agentCountText), \(summary.summaryLine)")
         .accessibilityValue("\(summary.isOpen ? "expanded" : "collapsed"), \(summary.waitingCount) waiting, \(summary.stoppedCount) stopped")
@@ -5163,8 +5184,9 @@ struct TerminalHomeView: View {
         }
     }
 
-    /// A plain roster row that opens or closes a group (#352): label, count and a chevron,
-    /// on the ground with an inset divider like the agent rows.
+    /// A plain roster row that opens or closes a group (#352): label, count and a chevron that
+    /// turns down while open, on the ground with an inset divider like the agent rows; held, the
+    /// list row's raised pill.
     private func disclosureRow(_ title: String, count: Int, open: Bool, separator: Bool = true,
                                _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -5177,8 +5199,12 @@ struct TerminalHomeView: View {
                     .font(Typography.app(DesignTokens.Text.DisclosureCount.size, DesignTokens.Text.DisclosureCount.weight))
                     .foregroundStyle(Palette.textDim)
                     .monospacedDigit()
-                Image(systemName: open ? "chevron.down" : "chevron.right")
+                // The folder row's chevron: right when closed, turned 90° while open.
+                Image(systemName: "chevron.right")
                     .font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.textFaint)
+                    .rotationEffect(.degrees(open ? 90 : 0))
+                    .animation(AgentFolderMotion.chevron(reduceMotion: reduceMotion), value: open)
+                    .accessibilityHidden(true)
             }
             .padding(.leading, DesignTokens.Space.rowLead).padding(.trailing, DesignTokens.Space.rowTrail)
             .frame(minHeight: DesignTokens.Size.disclosureRow)
@@ -5190,9 +5216,11 @@ struct TerminalHomeView: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.listRow)
         .accessibilityLabel("\(title), \(count)")
         .accessibilityValue(open ? "expanded" : "collapsed")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityHint(open ? "Hides the \(title.lowercased()) agents" : "Shows the \(title.lowercased()) agents")
     }
 
     /// #352: a Messages-style row. Full width on the ground (no card), a 52 pt round avatar
@@ -5272,7 +5300,7 @@ struct TerminalHomeView: View {
                 ) {
                     Text(account)
                         .font(Typography.machine(DesignTokens.Text.AccountLabel.size))
-                        .foregroundStyle(row.info.hasUnresolvedAccount ? Palette.died : Palette.textFaint)
+                        .foregroundStyle(row.info.hasUnresolvedAccount ? Palette.textDim : Palette.textFaint)
                         .lineLimit(1)
                 }
             }
@@ -5300,20 +5328,23 @@ struct TerminalHomeView: View {
         .accessibilityAddTraits(isOpen ? .isSelected : [])
     }
 
-    /// The no-account and stale pills, after the name.
+    /// The no-account and stale pills, after the name: neutral pills, never a status fill.
     @ViewBuilder
     private func rowMarkers(_ row: AgentRow) -> some View {
             // The recorded account is gone from the registry, so this agent REFUSES to
             // resume rather than come back on the default account and write to the wrong
             // transcript. A person has to re-register the account, so it is a pill with
-            // text, not a colour cue: shape and colour, never colour alone.
+            // text, not a colour cue: the died dot and words, never colour alone.
             if row.info.hasUnresolvedAccount {
-                Text("no account")
-                    .font(Typography.app(DesignTokens.Text.MarkerPill.size, DesignTokens.Text.MarkerPill.weight))
-                    .foregroundStyle(Palette.died)
-                    .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(Capsule().fill(Palette.died.opacity(0.12)))
-                    .overlay(Capsule().stroke(Palette.died.opacity(0.5), lineWidth: DesignTokens.Size.hairline))
+                HStack(spacing: DesignTokens.Space.stackSmall) {
+                    StatusDot(.died)
+                    Text("no account")
+                        .font(Typography.app(DesignTokens.Text.MarkerPill.size, DesignTokens.Text.MarkerPill.weight))
+                        .foregroundStyle(Palette.text)
+                }
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(Capsule().fill(Palette.surfaceRaised))
+                .overlay(Capsule().stroke(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
             }
             // A DEGRADED peer (the daemon's 1 to 2 missed polls) still renders a live
             // status badge, and `resolvedGroup` can surface a LAST-KNOWN blocked row into
@@ -5364,8 +5395,11 @@ struct TerminalHomeView: View {
                 herdrInstallGuidance
             } else if let host = unavailableDaemonHost {
                 VStack(spacing: 10) {
-                    Text("herdr isn't running on \(host)")
-                        .font(Typography.app(18, .semibold)).foregroundStyle(Palette.died)
+                    HStack(spacing: DesignTokens.Space.stackSmall) {
+                        StatusDot(.died)
+                        Text("herdr isn't running on \(host)")
+                            .font(Typography.app(18, .semibold)).foregroundStyle(Palette.text)
+                    }
                     Text("herdr is installed, but it isn't running. Start it on that computer, then retry:")
                         .font(Typography.app(13)).foregroundStyle(Palette.textDim)
                         .multilineTextAlignment(.center)
@@ -5374,8 +5408,7 @@ struct TerminalHomeView: View {
                         .buttonStyle(.capsule(.secondary))
                 }
             } else {
-                Text(error).font(Typography.machine(13)).foregroundStyle(Palette.died)
-                    .multilineTextAlignment(.center)
+                FieldErrorLine(error)
                 if let fingerprint = rejectedFingerprint {
                     VStack(spacing: 8) {
                         Text("the host key changed. the server now presents:")
@@ -5386,10 +5419,9 @@ struct TerminalHomeView: View {
                             .font(Typography.app(12)).foregroundStyle(Palette.textDim).multilineTextAlignment(.center)
                     }
                     Button("trust this key & reconnect") { trustFailed = !onTrustHostKey(fingerprint) }
-                        .font(Typography.app(15, .semibold)).foregroundStyle(Palette.died)
+                        .buttonStyle(.capsule(.secondary))
                     if trustFailed {
-                        Text("could not save the verified key to the keychain; not reconnecting. try again.")
-                            .font(Typography.app(12)).foregroundStyle(Palette.died).multilineTextAlignment(.center)
+                        FieldErrorLine("could not save the verified key to the keychain; not reconnecting. try again.")
                     }
                 }
                 // Plain retry ONLY for non-host-key errors. After a host-key
@@ -5848,6 +5880,24 @@ struct ComposerTextField: UIViewRepresentable {
     /// distance from the end of the text when the host replaces the text (Gram's @
     /// completion), instead of only following the end.
     var onSelectionChange: ((_ offset: Int, _ textLength: Int) -> Void)?
+    /// A list the field drives from a hardware keyboard while it is open (Gram's @-mention
+    /// list): Up and Down move its highlight, Return picks, Esc closes. Nil (no list open)
+    /// leaves those keys to the text view.
+    var listKeys: ListKeys?
+    /// Where the caret goes when the host replaces the text, counted in UTF-16 units from the
+    /// end (Gram's @ completion: after the name it inserted); nil keeps its distance from the
+    /// end, as `onSelectionChange` describes.
+    var placeCaretFromEnd: Int?
+
+    /// Each key is the list's only while its action is set; Esc always is.
+    struct ListKeys {
+        /// Up and Down; nil when the list has no row to move to ("No agents match").
+        var up: (() -> Void)?
+        var down: (() -> Void)?
+        /// Return; nil when no row is highlighted to pick.
+        var pick: (() -> Void)?
+        var close: () -> Void
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -5855,6 +5905,7 @@ struct ComposerTextField: UIViewRepresentable {
         let view = ReplyTextView()
         view.onPasteFile = onPasteFile
         view.onCommandReturn = onCommandReturn
+        view.listKeys = listKeys
         view.delegate = context.coordinator
         view.backgroundColor = .clear
         view.textColor = UIColor(Palette.text)
@@ -5890,6 +5941,7 @@ struct ComposerTextField: UIViewRepresentable {
         if !isPresented { context.coordinator.nativeFocusPendingStateSync = false }
         view.onPasteFile = onPasteFile
         view.onCommandReturn = onCommandReturn
+        view.listKeys = listKeys
         view.configureTypography()
         view.setPlaceholder(placeholder)
         if view.text != text {
@@ -5957,7 +6009,11 @@ struct ComposerTextField: UIViewRepresentable {
                 view.updatePlaceholder()
                 view.invalidateIntrinsicContentSize()
                 view.refreshScrollMode()
-                if followsEnd {
+                if let requested = self.parent.placeCaretFromEnd {
+                    let length = (text as NSString).length
+                    view.selectedRange = NSRange(location: min(length, max(0, length - requested)), length: 0)
+                    view.requestCaretReveal()
+                } else if followsEnd {
                     view.selectedRange = NSRange(location: (text as NSString).length, length: 0)
                     view.requestCaretReveal()
                 } else if self.parent.onSelectionChange != nil {
@@ -6028,18 +6084,43 @@ struct ComposerTextField: UIViewRepresentable {
     final class ReplyTextView: UITextView {
         var onPasteFile: ((NSItemProvider) -> Bool)?
         var onCommandReturn: (() -> Void)?
+        var listKeys: ListKeys?
         private lazy var sendKeyCommand: UIKeyCommand = {
             let command = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(commandReturn))
             command.wantsPriorityOverSystemBehavior = true
             return command
         }()
+        /// Up and Down for a `listKeys` that can move and Return for one that can pick, ahead of
+        /// the text view's own caret and newline handling; Esc for any open list.
+        private lazy var listMoveCommands: [UIKeyCommand] = [
+            Self.priorityCommand(UIKeyCommand.inputUpArrow, #selector(listUp)),
+            Self.priorityCommand(UIKeyCommand.inputDownArrow, #selector(listDown)),
+        ]
+        private lazy var listPickCommand = Self.priorityCommand("\r", #selector(listPick))
+        private lazy var listCloseCommand = Self.priorityCommand(UIKeyCommand.inputEscape, #selector(listClose))
+
+        private static func priorityCommand(_ input: String, _ action: Selector) -> UIKeyCommand {
+            let command = UIKeyCommand(input: input, modifierFlags: [], action: action)
+            command.wantsPriorityOverSystemBehavior = true
+            return command
+        }
 
         override var keyCommands: [UIKeyCommand]? {
-            guard onCommandReturn != nil else { return super.keyCommands }
-            return (super.keyCommands ?? []) + [sendKeyCommand]
+            var commands = super.keyCommands ?? []
+            if onCommandReturn != nil { commands.append(sendKeyCommand) }
+            if let listKeys {
+                if listKeys.up != nil { commands += listMoveCommands }
+                if listKeys.pick != nil { commands.append(listPickCommand) }
+                commands.append(listCloseCommand)
+            }
+            return commands
         }
 
         @objc private func commandReturn() { onCommandReturn?() }
+        @objc private func listUp() { listKeys?.up?() }
+        @objc private func listDown() { listKeys?.down?() }
+        @objc private func listPick() { listKeys?.pick?() }
+        @objc private func listClose() { listKeys?.close() }
         private let placeholder = UILabel()
         private(set) var lineHeight: CGFloat = 24
         var fixedHeight: CGFloat?
@@ -7024,7 +7105,7 @@ struct TerminalPaneContent: View {
                 HStack(spacing: 6) {
                     switch group {
                     case .working: ActivitySpinner()
-                    case .needsYou: Circle().fill(Palette.waiting).frame(width: 7, height: 7)
+                    case .needsYou: StatusDot(.waiting)
                     case .idle, .stopped, .unrecognised: EmptyView()
                     }
                     Text(group.sentenceLabel).font(Typography.app(13))
@@ -7441,7 +7522,7 @@ struct TerminalPaneContent: View {
                     }
                     if loadingReplyAttachment {
                         HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
+                            Spinner()
                             Text("Adding attachment…").font(Typography.app(12))
                         }
                         .foregroundStyle(Palette.textDim)
@@ -8948,9 +9029,12 @@ struct SettingsView: View {
                     Text(machineName)
                         .font(Typography.app(title.size, title.weight)).foregroundStyle(Palette.text)
                         .lineLimit(1).truncationMode(.middle)
-                    Text(machineCardStatus)
-                        .font(Typography.app(15)).foregroundStyle(connected ? Palette.textDim : Palette.died)
-                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        if !connected { StatusDot(.died) }
+                        Text(machineCardStatus)
+                            .font(Typography.app(15)).foregroundStyle(Palette.textDim)
+                            .lineLimit(1)
+                    }
                     if let machineVersionLine {
                         Text(machineVersionLine)
                             .font(Typography.machine(DesignTokens.Text.CardSubtitle.size))
@@ -9212,11 +9296,7 @@ struct SettingsView: View {
         } label: {
             glyphRow("Share anonymous usage count", systemImage: "chart.bar",
                      subtitle: "A random ID, the app version, the platform and crashes. Nothing about your agents or machines.") {
-                Toggle("", isOn: .constant(shareUsageCount))
-                    .labelsHidden()
-                    .tint(Palette.brand)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                SwitchTrack(isOn: shareUsageCount)
             }
         }
         .buttonStyle(.plain)
@@ -9456,7 +9536,7 @@ struct SettingsView: View {
                 .lineLimit(1).truncationMode(.middle)
                 .padding(.top, 12)
             HStack(spacing: 6) {
-                Circle().fill(connected ? Palette.done : Palette.died).frame(width: 8, height: 8)
+                StatusDot(connected ? .done : .died)
                 Text(connected ? "Connected" : "Disconnected")
                     .font(Typography.app(15)).foregroundStyle(Palette.textDim)
             }
@@ -9600,7 +9680,7 @@ struct SettingsView: View {
             Spacer(minLength: 8)
             if let peer { peerBadge(peer.reachability) }
             if federationBusyID == machine.profileID {
-                ProgressView()
+                Spinner(label: "Updating")
             } else {
                 Button(machine.hasFederationPolicy ? "Unfederate" : "Federate") {
                     if machine.hasFederationPolicy {
@@ -9665,11 +9745,9 @@ struct SettingsView: View {
                 .overlay(RoundedRectangle(cornerRadius: 7).stroke(Palette.textDim.opacity(0.55), lineWidth: 1.5))
                 .accessibilityLabel(Text("offline"))
         case .degraded:
-            Circle().fill(Palette.waiting).frame(width: 8, height: 8)
-                .accessibilityLabel(Text("degraded"))
+            StatusDot(.waiting, label: "degraded")
         case .reachable:
-            Circle().fill(Palette.done).frame(width: 8, height: 8)
-                .accessibilityLabel(Text("reachable"))
+            StatusDot(.done, label: "reachable")
         }
     }
 
@@ -9824,17 +9902,18 @@ struct SettingsView: View {
                 }
             }
             if account.active {
-                Circle().fill(Palette.done).frame(width: 8, height: 8)
-                    .accessibilityLabel(Text("active"))
+                StatusDot(.done, label: "active")
             } else {
-                Text("exhausted")
-                    .font(Typography.app(11, .semibold)).foregroundStyle(Palette.died)
-                    .lineLimit(1)
-                    .fixedSize()
-                    .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(Capsule().fill(Palette.died.opacity(0.12)))
-                    .overlay(Capsule().stroke(Palette.died.opacity(0.5), lineWidth: 1))
-                    .accessibilityLabel(Text("exhausted"))
+                HStack(spacing: 5) {
+                    StatusDot(.died)
+                    Text("exhausted").foregroundStyle(Palette.text)
+                }
+                .font(Typography.app(11, .semibold))
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(Capsule().fill(Palette.surfaceRaised))
+                .overlay(Capsule().stroke(Palette.hairline, lineWidth: 1))
             }
         }
     }
@@ -9848,8 +9927,7 @@ struct SettingsView: View {
         let fill = CGFloat(max(2.0, 34.0 * clamped / 100.0))
         return HStack(spacing: 6) {
             if live {
-                Circle().fill(Palette.done).frame(width: 4, height: 4)
-                    .accessibilityLabel(Text("live"))
+                StatusDot(.done, label: "live")
             }
             ZStack(alignment: .leading) {
                 Capsule().fill(Palette.hairline).frame(width: 34, height: 4)
@@ -9918,14 +9996,10 @@ struct SettingsView: View {
         usageResetLabel(resetsAt: raw)
     }
 
-    /// Usage colour by headroom: comfortable green, amber as it tightens, red at the
-    /// cap. The same meaning-carrying palette as the agent status badges.
+    /// Usage colour by headroom: comfortable green, amber once it tightens. The cap itself is
+    /// the readout and the account's "exhausted" pill (a `died` dot), never a red bar.
     private func usageColor(_ percent: Double) -> Color {
-        switch percent {
-        case ..<75:  return Palette.done
-        case ..<95:  return Palette.waiting
-        default:     return Palette.died
-        }
+        percent < 75 ? Palette.done : Palette.waiting
     }
 
     private var notifySection: some View {
@@ -10007,11 +10081,7 @@ struct SettingsView: View {
             HStack {
                 Text(label).font(Typography.app(17)).foregroundStyle(Palette.text)
                 Spacer()
-                Toggle("", isOn: .constant(value.wrappedValue))
-                    .labelsHidden()
-                    .tint(Palette.brand)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                SwitchTrack(isOn: value.wrappedValue)
             }
             .padding(.horizontal, 18).padding(.vertical, 8)
             .frame(minHeight: 52)
@@ -10206,11 +10276,7 @@ struct SettingsView: View {
             glyphRow("Include guest prompts",
                      systemImage: "person.2",
                      subtitle: "Show prompts sent by guests in prompt history.") {
-                Toggle("", isOn: .constant(includeGuestPrompts))
-                    .labelsHidden()
-                    .tint(Palette.brand)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                SwitchTrack(isOn: includeGuestPrompts)
             }
         }
         .buttonStyle(.plain)
@@ -10231,11 +10297,7 @@ struct SettingsView: View {
                      subtitle: previewJavaScript
                          ? "On: scripts in a previewed file will run. A file written to do so could signal that you opened it."
                          : "Off: scripts in a previewed file are ignored.") {
-                Toggle("", isOn: .constant(previewJavaScript))
-                    .labelsHidden()
-                    .tint(Palette.brand)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                SwitchTrack(isOn: previewJavaScript)
             }
         }
         .buttonStyle(.plain)
@@ -10422,8 +10484,7 @@ struct SettingsView: View {
                 .font(Typography.app(12, .medium)).foregroundStyle(Palette.done)
                 .padding(.horizontal, 20).padding(.top, 8)
         case .failed(let message):
-            Text(message)
-                .font(Typography.app(12)).foregroundStyle(Palette.died)
+            FieldErrorLine(message)
                 .padding(.horizontal, 20).padding(.top, 8)
         case .idle, .purchasing:
             EmptyView()
@@ -10441,7 +10502,7 @@ struct SettingsView: View {
                     .font(Typography.app(15)).foregroundStyle(Palette.text)
                 Spacer()
                 if isPurchasing(product) {
-                    ProgressView().tint(Palette.textDim)
+                    Spinner(label: "Purchasing").foregroundStyle(Palette.textDim)
                 } else {
                     Text(product.displayPrice)
                         .font(Typography.machine(13, .semibold)).foregroundStyle(Palette.text)
@@ -10649,6 +10710,7 @@ struct RenameSheet: View {
     var onSave: (String) -> Void
 
     @State private var value: String
+    @FocusState private var focused: Bool
     @Environment(\.dismiss) private var dismiss
 
     init(title: String, fieldLabel: String, placeholder: String, current: String, footnote: String,
@@ -10673,27 +10735,27 @@ struct RenameSheet: View {
             ZStack {
                 Palette.ground.ignoresSafeArea()
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(fieldLabel).font(Typography.microLabel).foregroundStyle(Palette.textFaint)
-                            .padding(.leading, 4)
-                        TextField(placeholder, text: $value)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                            .font(Typography.app(15)).foregroundStyle(Palette.text)
-                            .padding(.horizontal, 16).padding(.vertical, 14)
-                            .background(Palette.surface).clipShape(RoundedRectangle(cornerRadius: 12))
+                    VStack(alignment: .leading, spacing: DesignTokens.Space.stackLarge) {
+                        FormField(fieldLabel, hint: footnote) {
+                            TextField(placeholder, text: $value)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                                .focused($focused)
+                                .submitLabel(.done)
+                                .onSubmit { if canSave { onSave(effective); dismiss() } }
+                                .herdrField(focused: focused)
+                        }
                         if showPreview {
                             Text("Will be saved as \(effective)")
                                 .font(Typography.machine(12)).foregroundStyle(Palette.textDim)
-                                .padding(.leading, 4)
                         }
-                        Text(footnote).font(Typography.app(12)).foregroundStyle(Palette.textFaint)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.leading, 4).padding(.top, 2)
                         Button("Save") { onSave(effective); dismiss() }
                             .buttonStyle(.capsule(.filled, .large, fullWidth: true))
                             .disabled(!canSave).padding(.top, 6)
                     }
                     .padding(20)
+                    // iPad: a form-width dialog, not a full-width page (`Size.dialog`).
+                    .frame(maxWidth: DesignTokens.Size.dialog)
+                    .frame(maxWidth: .infinity)
                 }
             }
             .navigationTitle(title)
@@ -10703,6 +10765,7 @@ struct RenameSheet: View {
                     Button("Cancel") { dismiss() }.foregroundStyle(Palette.textDim)
                 }
             }
+            .onAppear { focused = true }
         }
     }
 }

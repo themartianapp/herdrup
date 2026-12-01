@@ -19,7 +19,7 @@ struct CachedContentBadge: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            ProgressView().controlSize(.mini).tint(Palette.textDim)
+            Spinner(diameter: 12, lineWidth: 1.5).foregroundStyle(Palette.textDim)
             Text("Updating…")
                 .font(Typography.app(12, .medium))
                 .foregroundStyle(Palette.textDim)

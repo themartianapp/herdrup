@@ -17,8 +17,8 @@ final class DesktopReferenceShots: DesktopReferenceCaptureCase {
 
     func testLoading() throws {
         let (app, device) = try launch("loading")
-        XCTAssertTrue(app.activityIndicators.firstMatch.exists(within: 20),
-                      "the sidebar should show its spinner while agent.list has not answered")
+        XCTAssertTrue(app.descendants(matching: .any)["agents-loading"].exists(within: 20),
+                      "the sidebar should show its skeleton rows while agent.list has not answered")
         capture(app, device: device, state: "loading")
     }
 
@@ -193,7 +193,7 @@ final class DesktopReferenceShots: DesktopReferenceCaptureCase {
         XCTAssertTrue(app.buttons["Archived, 1"].exists, "Archived should be a closed row of one")
         XCTAssertEqual(app.buttons["Archived, 1"].value as? String, "collapsed")
         XCTAssertFalse(row(app, "w2:p2").exists, "closed Idle should hide release")
-        XCTAssertFalse(app.activityIndicators.firstMatch.exists, "a loaded roster shows no spinner")
+        XCTAssertFalse(app.descendants(matching: .any)["agents-loading"].exists, "a loaded roster shows no skeleton")
     }
 
     private func expand(_ app: XCUIApplication, _ label: String, showing rows: [XCUIElement]) {

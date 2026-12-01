@@ -368,12 +368,12 @@ struct MicButton: View {
         } label: {
             ZStack {
                 if dictator.state == .requesting {
-                    ProgressView().controlSize(.small).tint(Palette.textDim)
+                    Spinner().foregroundStyle(Palette.textDim)
                         .frame(width: 44, height: 44)
                 } else {
                     ComposerActionIcon(
                         image: dictator.isRecording ? Image(systemName: "stop.circle.fill") : Image("ComposerMic"),
-                        tint: dictator.isRecording ? Palette.died : tint
+                        tint: dictator.isRecording ? Palette.brand : tint
                     )
                     .contentTransition(.symbolEffect(.replace))
                 }
