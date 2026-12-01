@@ -925,7 +925,15 @@ final class GramTests: XCTestCase {
             .compactMap { $0.components(separatedBy: " file=").dropFirst().first }
         XCTAssertEqual(uploads.count, 2, "\(probe.label)")
         XCTAssertEqual(uploads.first, uploads.last, "the retry posts the upload it already has: \(uploads)")
-        XCTAssertTrue(poll(10, every: 0.25) { !chip.exists }, "a posted file leaves the strip")
+        // herdrup#987: when the chip stays, say whether the retry was refused again (the busy
+        // notice still up) or posted and the strip kept it, and what the probe logged.
+        let left = poll(10, every: 0.25) { !chip.exists }
+        XCTAssertTrue(left, """
+            a posted file leaves the strip; busy notice shown: \
+            \(app.staticTexts["The gram store is busy."].exists), send enabled: \
+            \(send.isEnabled), chips: \(app.descendants(matching: .any).matching(identifier: "gram-attachment").count), \
+            probe: \(probe.label)
+            """)
     }
 
     /// The header floats over the feed with no band, but the feed's top stops below it: scrolled
