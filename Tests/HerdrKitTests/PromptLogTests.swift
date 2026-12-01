@@ -211,6 +211,41 @@ final class PromptLogTests: XCTestCase {
         XCTAssertEqual(withGuests.badgeCount, 4)
     }
 
+    func testBoardShowsOneOpenPromptPerAgent() {
+        func open(_ id: String, _ ms: UInt64, _ terminal: String, _ state: PromptLogState,
+                  needsYou: Bool = false, pane: String = "w1:p1") -> PromptLogEntry {
+            PromptLogEntry(id: id, createdUnixMs: ms, paneID: pane, terminalID: terminal,
+                           state: state, needsYou: needsYou)
+        }
+        let local = PromptLogMachineBatch(machineAlias: nil, machineLabel: "", entries: [
+            open("a-old", 100, "ta", .working, needsYou: true),
+            open("a-new", 300, "ta", .queued),
+            open("b-1", 150, "tb", .queued),
+            open("b-2", 250, "tb", .queued),
+            open("p-1", 120, "", .queued, pane: "w1:p9"),
+            open("p-2", 130, "", .queued, pane: "w1:p9"),
+            PromptLogEntry(id: "b-done", createdUnixMs: 50, paneID: "w1:p2", terminalID: "tb",
+                           state: .replied, read: false),
+        ])
+        // Another machine's agent with the same terminal id is another agent.
+        let remote = PromptLogMachineBatch(machineAlias: "hetzner-1", machineLabel: "", entries: [
+            open("r-1", 200, "ta", .queued),
+        ])
+        let board = PromptLogBoard.build(from: [local, remote], includeGuests: false)
+        XCTAssertEqual(board.needsYou.map(\.entry.id), ["a-old"],
+                       "the prompt needing you stands for its agent over a newer one")
+        XCTAssertEqual(board.working.map(\.entry.id), ["b-2", "r-1", "p-2"],
+                       "otherwise the agent's newest; prompts without a terminal group by pane")
+        XCTAssertEqual(board.newReplies.map(\.entry.id), ["b-done"], "finished replies all stay")
+
+        let waiting = PromptLogMachineBatch(machineAlias: nil, machineLabel: "", entries: [
+            open("x", 1, "ta", .working, needsYou: true),
+            open("y", 2, "ta", .queued, needsYou: true),
+            open("z", 3, "tb", .working, needsYou: true),
+        ])
+        XCTAssertEqual(waiting.badgeCount(includeGuests: false), 2, "each agent needing you counts once")
+    }
+
     // MARK: - Totals, paging, marks, and agent matching
 
     func testListDecodesNextBeforeID() throws {
