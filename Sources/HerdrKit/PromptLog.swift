@@ -184,6 +184,12 @@ public struct PromptLogEntry: Decodable, Equatable, Hashable, Identifiable, Send
     public var canMarkRead: Bool {
         state.isFinished && !read
     }
+
+    /// The agent this prompt went to on its machine: its terminal (a pane keeps its terminal
+    /// across a workspace move), else its pane.
+    public var agentKey: String {
+        terminalID.isEmpty ? "pane:\(paneID)" : "terminal:\(terminalID)"
+    }
 }
 
 /// Response of `prompt_log.list`.
@@ -413,10 +419,11 @@ public struct PromptLogMachineBatch: Equatable, Sendable {
     /// What this machine has waiting on the owner: herdr's unread total when it was read with
     /// the guest filter shown, else (until the read the filter's change asks for) the unread
     /// replies among the entries, plus the prompts shown needing the owner. Working and queued
-    /// prompts are not counted; herdr reports no needs-you total.
+    /// prompts are not counted; herdr reports no needs-you total. An agent needing the owner
+    /// counts once, however many of its prompts wait.
     public func badgeCount(includeGuests: Bool) -> Int {
         let shown = entries.filter { includeGuests || $0.author != .guest }
-        let needsYou = shown.filter { $0.state.isOpen && $0.needsYou }.count
+        let needsYou = Set(shown.filter { $0.state.isOpen && $0.needsYou }.map(\.agentKey)).count
         if open != nil, let unread, countedGuests == includeGuests { return unread + needsYou }
         return needsYou + shown.filter { !$0.state.isOpen && !$0.read }.count
     }
@@ -539,6 +546,9 @@ public struct PromptLogItem: Equatable, Hashable, Identifiable, Sendable {
 
     public var id: String { "\(machineAlias ?? "")|\(entry.id)" }
 
+    /// The agent the prompt went to, across machines.
+    var agentID: String { "\(machineAlias ?? "")|\(entry.agentKey)" }
+
     /// The pane id to open in the app: alias-qualified (`<alias>/<pane_id>`) when the entry
     /// belongs to a federated machine and is not already prefixed.
     public var qualifiedPaneID: String {
@@ -607,7 +617,9 @@ public struct PromptLogBoard: Equatable, Sendable {
 
     /// Merges per-machine batches, filters guests unless `includeGuests` is true, sorts newest
     /// first (`createdUnixMs` descending, tie-breaking by `id` descending), and partitions into
-    /// the four D3 sections.
+    /// the four D3 sections. The open sections show one prompt per agent (owner, 2026-12-01:
+    /// you wait on an agent, not on each prompt sent while it worked): the one that needs you
+    /// if any, else its newest. The others come back as replies once the agent answers them.
     public static func build(from batches: [PromptLogMachineBatch], includeGuests: Bool) -> PromptLogBoard {
         var items: [PromptLogItem] = []
         for batch in batches {
@@ -623,11 +635,19 @@ public struct PromptLogBoard: Equatable, Sendable {
             }
             return lhs.id > rhs.id
         }
+        var shown: [String: PromptLogItem] = [:]
+        for item in items where item.entry.state.isOpen {
+            let current = shown[item.agentID]
+            if current == nil || item.entry.needsYou && current?.entry.needsYou == false {
+                shown[item.agentID] = item
+            }
+        }
         var needsYou: [PromptLogItem] = []
         var working: [PromptLogItem] = []
         var newReplies: [PromptLogItem] = []
         var earlier: [PromptLogItem] = []
         for item in items {
+            if item.entry.state.isOpen && shown[item.agentID]?.id != item.id { continue }
             switch PromptLogSection.classify(item.entry) {
             case .needsYou: needsYou.append(item)
             case .working: working.append(item)
