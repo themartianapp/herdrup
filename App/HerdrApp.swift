@@ -5897,8 +5897,10 @@ struct ComposerTextField: UIViewRepresentable {
         /// Up and Down; nil when the list has no row to move to ("No agents match").
         var up: (() -> Void)?
         var down: (() -> Void)?
-        /// Return; nil when no row is highlighted to pick.
-        var pick: (() -> Void)?
+        /// Return is the list's only while `canPick` says a row is highlighted, asked when
+        /// Return lands, so a highlight that changed since the last update decides it.
+        var canPick: () -> Bool
+        var pick: () -> Void
         var close: () -> Void
     }
 
@@ -5949,6 +5951,8 @@ struct ComposerTextField: UIViewRepresentable {
         view.setPlaceholder(placeholder)
         if view.text != text {
             context.coordinator.scheduleTextUpdate(in: view)
+        } else {
+            context.coordinator.applyCaretRequest(in: view)
         }
         view.applyAccents(accentRanges)
         if view.fixedHeight != fixedHeight {
@@ -6012,6 +6016,7 @@ struct ComposerTextField: UIViewRepresentable {
                 view.updatePlaceholder()
                 view.invalidateIntrinsicContentSize()
                 view.refreshScrollMode()
+                self.appliedCaretRequest = self.parent.placeCaretFromEnd
                 if let requested = self.parent.placeCaretFromEnd {
                     let length = (text as NSString).length
                     view.selectedRange = NSRange(location: min(length, max(0, length - requested)), length: 0)
@@ -6066,6 +6071,26 @@ struct ComposerTextField: UIViewRepresentable {
         /// own idea of the caret, and the reader's next move must reach it even if equal.
         var reportedCaret: (offset: Int, length: Int)?
 
+        /// The `placeCaretFromEnd` already applied, so a request moves the caret once and the
+        /// reader's own moves afterwards stand. Forgotten when the host stops asking.
+        private var appliedCaretRequest: Int?
+
+        /// Applies a caret request that came without a text change: a completion whose text
+        /// is the draft as it was (the name was already typed in full) still puts the caret
+        /// after the name, where Return then ends the line instead of splitting the mention.
+        func applyCaretRequest(in view: ReplyTextView) {
+            guard let requested = parent.placeCaretFromEnd else {
+                appliedCaretRequest = nil
+                return
+            }
+            guard requested != appliedCaretRequest else { return }
+            appliedCaretRequest = requested
+            let length = (view.text as NSString).length
+            view.selectedRange = NSRange(location: min(length, max(0, length - requested)), length: 0)
+            reportedCaret = nil
+            view.requestCaretReveal()
+        }
+
         private func reportSelection(of textView: UITextView) {
             guard let onSelectionChange = parent.onSelectionChange,
                   (textView as? ReplyTextView)?.isApplyingUpdate != true else { return }
@@ -6113,7 +6138,7 @@ struct ComposerTextField: UIViewRepresentable {
             if onCommandReturn != nil { commands.append(sendKeyCommand) }
             if let listKeys {
                 if listKeys.up != nil { commands += listMoveCommands }
-                if listKeys.pick != nil { commands.append(listPickCommand) }
+                if listKeys.canPick() { commands.append(listPickCommand) }
                 commands.append(listCloseCommand)
             }
             return commands
@@ -6122,7 +6147,7 @@ struct ComposerTextField: UIViewRepresentable {
         @objc private func commandReturn() { onCommandReturn?() }
         @objc private func listUp() { listKeys?.up?() }
         @objc private func listDown() { listKeys?.down?() }
-        @objc private func listPick() { listKeys?.pick?() }
+        @objc private func listPick() { listKeys?.pick() }
         @objc private func listClose() { listKeys?.close() }
         private let placeholder = UILabel()
         private(set) var lineHeight: CGFloat = 24

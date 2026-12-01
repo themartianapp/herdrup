@@ -699,10 +699,23 @@ struct GramView: View {
 
     /// A load error / send error, shown ABOVE the composer in every phase — the
     /// composer is enabled in all states, so a failure must be visible in all states
-    /// (empty inbox, pre-deploy daemon, or a loaded list alike).
+    /// (empty inbox, pre-deploy daemon, or a loaded list alike). A manual refresh's
+    /// progress and success ("Refreshing…", "Up to date", "Refreshed") are not failures:
+    /// they take a neutral line without the failure dot.
     @ViewBuilder
     private var bannerView: some View {
-        if let text = sendError ?? markAllNote ?? refreshAck ?? refreshNote {
+        if let text = sendError ?? markAllNote {
+            FieldErrorLine(text)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+        } else if let text = refreshAck {
+            Text(text)
+                .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
+                .foregroundStyle(Palette.textDim)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+        } else if let text = refreshNote {
             FieldErrorLine(text)
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
@@ -1500,9 +1513,11 @@ struct GramView: View {
             // "No agents match" has nothing to move to: the arrows stay the text view's.
             up: agents.isEmpty ? nil : { mentionHighlight.move(-1, in: mentionMatches) },
             down: agents.isEmpty ? nil : { mentionHighlight.move(1, in: mentionMatches) },
-            // Return is the list's only while it picks someone; with no highlighted agent (it
-            // left the list) it stays the text view's until Up or Down chooses again.
-            pick: mentionHighlight.pick(in: agents) == nil ? nil : {
+            // Return is the list's only while it picks someone, decided when Return lands:
+            // with no highlighted agent (it left the list) it stays the text view's until Up
+            // or Down chooses again.
+            canPick: { mentionHighlight.pick(in: mentionMatches) != nil },
+            pick: {
                 if let agent = mentionHighlight.pick(in: mentionMatches) { pickMention(agent) }
             },
             close: { mentionListClosed = true }
