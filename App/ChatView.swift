@@ -2007,7 +2007,8 @@ struct ChatView: View {
     }
 
     private func subagentRow(_ subagent: TranscriptSubagent) -> some View {
-        ChatSubagentRow(subagent: subagent, opens: !viewer.isGuest && subagent.hasTranscript) {
+        ChatSubagentRow(subagent: subagent,
+                        opens: !viewer.isGuest && subagent.hasTranscript && model.store.topic == nil) {
             model.presentation.sheet = .subagent(subagent)
         }
         .equatable()
@@ -2200,6 +2201,7 @@ private struct ChatQuestionSheet: View {
                                 answering: model.answeringAskID == id,
                                 problem: model.answerProblem?.askID == id ? model.answerProblem : nil,
                                 answersRefused: model.answersRefused,
+                                canAnswer: model.answersQuestions,
                                 onAnswer: { option in
                                     Task { await model.answer(client: client, askID: id, option: option) }
                                 },
@@ -2387,7 +2389,7 @@ private struct ChatRowView: View, Equatable {
 
     private func askCard(id: String, ask: TranscriptAsk, pending: TranscriptPendingAsk?) -> some View {
         ChatAskCard(id: id, ask: ask, pending: pending, viewer: viewer, answering: answering, problem: problem,
-                    answersRefused: answersRefused,
+                    answersRefused: answersRefused, canAnswer: actions.canAnswer,
                     onAnswer: { option in actions.answer(id, option) },
                     onDismiss: actions.canAnswer ? { actions.dismissAsk(id) } : nil,
                     onOpenTerminal: actions.openTerminal)
@@ -2845,6 +2847,8 @@ struct ChatAskCard: View {
     let problem: ChatAnswerProblem?
     /// The guest's host refused guest answers (`ChatModel.answersRefused`).
     let answersRefused: Bool
+    /// Questions can be answered from this chat (false in a topic or subagent transcript).
+    let canAnswer: Bool
     let onAnswer: (String) -> Void
     /// Dismiss the pending ask (`agent.dismiss_ask`); shown only when herdr marks it
     /// `dismissable` for this caller. Nil in a read-only transcript.
@@ -2907,8 +2911,8 @@ struct ChatAskCard: View {
         }
     }
 
-    private var canAnswer: Bool {
-        waitingForOwner == nil && pending?.answerable == true && question != nil
+    private var isAnswerable: Bool {
+        canAnswer && waitingForOwner == nil && pending?.answerable == true && question != nil
     }
 
     private var open: some View {
@@ -2921,7 +2925,7 @@ struct ChatAskCard: View {
             let primary = question?.recommended ?? 0
             VStack(spacing: 8) {
                 ForEach(Array(options.enumerated()), id: \.offset) { index, option in
-                    if canAnswer {
+                    if isAnswerable {
                         Button { onAnswer(option) } label: {
                             optionLabel(option, primary: index == primary, readOnly: false)
                         }
@@ -2971,7 +2975,7 @@ struct ChatAskCard: View {
                 if problem.offersTerminal { terminalButton }
             }
             .padding(.top, 10)
-        } else if !canAnswer {
+        } else if !isAnswerable {
             // A multi-part or multi-select question: the chat shows it, the terminal answers it.
             VStack(alignment: .leading, spacing: 8) {
                 if viewer.isGuest {

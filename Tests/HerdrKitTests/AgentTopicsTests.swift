@@ -552,6 +552,282 @@ final class AgentTopicsTests: XCTestCase {
         XCTAssertEqual(subscriptions?.first?["type"] as? String, "agent.topics.changed")
         XCTAssertNil(subscriptions?.first?["pane_id"], "the topics event takes no pane id")
     }
+
+    // MARK: List state (stale, as_of_unix_ms, optimistic create)
+
+    func testListStateStaleEmptyPreservesSeededAndDoesNotShowEmptyState() {
+        var state = TopicsListState()
+        state.seed(sessions: [
+            AgentTopicSession(topicID: "t1", title: "Board pack", createdUnixMs: 100),
+            AgentTopicSession(topicID: "t2", title: "Audit", createdUnixMs: 200),
+        ])
+        XCTAssertEqual(state.topics.map(\.id), ["t2", "t1"])
+        XCTAssertTrue(state.sessionTopicsKnown)
+        XCTAssertFalse(state.listAnswered)
+
+        let staleEmpty = AgentTopicList(agent: "enyo", paneID: "w1:p1", topics: [], stale: true, asOfUnixMs: nil)
+        XCTAssertEqual(state.apply(staleEmpty), .staleEmpty)
+        XCTAssertEqual(state.topics.map(\.id), ["t2", "t1"], "stale empty list must not wipe seeded rows")
+        XCTAssertFalse(state.listAnswered, "stale empty list must not flip listAnswered")
+        XCTAssertTrue(state.stale)
+        XCTAssertFalse(state.showsEmptyState(loaded: true, problem: nil))
+
+        // Session file updates still apply while no authoritative list has answered.
+        state.seed(sessions: [
+            AgentTopicSession(topicID: "t1", title: "Board pack", createdUnixMs: 100),
+            AgentTopicSession(topicID: "t3", title: "Hiring", createdUnixMs: 300),
+        ])
+        XCTAssertEqual(state.topics.map(\.id), ["t3", "t1"])
+    }
+
+    func testListStateStaleEmptyWithoutSeededDoesNotShowEmptyStateUntilFreshEmpty() {
+        var state = TopicsListState()
+        let staleEmpty = AgentTopicList(agent: "enyo", paneID: "w1:p1", topics: [], stale: true, asOfUnixMs: 1000)
+        XCTAssertEqual(state.apply(staleEmpty), .staleEmpty)
+        XCTAssertTrue(state.topics.isEmpty)
+        XCTAssertFalse(state.listAnswered)
+        XCTAssertFalse(state.showsEmptyState(loaded: true, problem: nil),
+                       "must not show 'No topics yet.' while cache is stale")
+
+        let freshEmpty = AgentTopicList(agent: "enyo", paneID: "w1:p1", topics: [], stale: false, asOfUnixMs: 2000)
+        XCTAssertEqual(state.apply(freshEmpty), .applied)
+        XCTAssertTrue(state.listAnswered)
+        XCTAssertFalse(state.stale)
+        XCTAssertTrue(state.showsEmptyState(loaded: true, problem: nil))
+        XCTAssertFalse(state.showsEmptyState(loaded: true, problem: "Agent not reachable"))
+        XCTAssertFalse(state.showsEmptyState(loaded: false, problem: nil))
+    }
+
+    func testListStateStaleEmptyPreservesExistingTopics() {
+        var state = TopicsListState()
+        let t1 = AgentTopic(id: "a", title: "Alpha", state: .idle, createdUnixMs: 10, lastActivityUnixMs: 20)
+        XCTAssertEqual(state.apply(AgentTopicList(agent: "enyo", paneID: "w1:p1", topics: [t1], stale: false, asOfUnixMs: 2000)), .applied)
+        XCTAssertEqual(state.topics, [t1])
+
+        XCTAssertEqual(state.apply(AgentTopicList(agent: "enyo", paneID: "w1:p1", topics: [], stale: true, asOfUnixMs: 3000)), .staleEmpty)
+        XCTAssertEqual(state.topics, [t1], "stale empty list must preserve existing topics")
+        XCTAssertEqual(state.lastAsOfUnixMs, 3000)
+    }
+
+    /// Matches herdrup-desktop `TestTopicsListSurvivesAMissedAgentAndFollowsItsFreshness`:
+    /// stale non-empty snapshots are shown, and any response older than `lastAsOfUnixMs` is ignored.
+    func testListStateIgnoresOlderAsOfUnixMsAndAcceptsStaleNonEmpty() {
+        var state = TopicsListState()
+        let topic = { (id: String) in
+            AgentTopic(id: id, title: id, state: .idle, turns: 1, createdUnixMs: 1, lastActivityUnixMs: 1)
+        }
+        XCTAssertEqual(
+            state.apply(AgentTopicList(agent: "enyo", paneID: "w1:p1", topics: [topic("a")], stale: false, asOfUnixMs: 2000)),
+            .applied
+        )
+        XCTAssertEqual(state.topics.map(\.id), ["a"])
+        XCTAssertFalse(state.stale)
+        XCTAssertEqual(state.lastAsOfUnixMs, 2000)
+
+        XCTAssertEqual(
+            state.apply(AgentTopicList(agent: "enyo", paneID: "w1:p1", topics: [topic("a"), topic("b")], stale: true, asOfUnixMs: 3000)),
+            .applied
+        )
+        XCTAssertEqual(state.topics.map(\.id), ["a", "b"])
+        XCTAssertTrue(state.stale)
+        XCTAssertEqual(state.lastAsOfUnixMs, 3000)
+
+        // Older snapshot (even if marked non-stale) must not replace the newer list.
+        XCTAssertEqual(
+            state.apply(AgentTopicList(agent: "enyo", paneID: "w1:p1", topics: [topic("c")], stale: false, asOfUnixMs: 2500)),
+            .ignoredOlder
+        )
+        XCTAssertEqual(state.topics.map(\.id), ["a", "b"])
+        XCTAssertTrue(state.stale)
+        XCTAssertEqual(state.lastAsOfUnixMs, 3000)
+
+        // Equal timestamp fresh snapshot overrides stale cleanly.
+        XCTAssertEqual(
+            state.apply(AgentTopicList(agent: "enyo", paneID: "w1:p1", topics: [topic("a"), topic("b")], stale: false, asOfUnixMs: 3000)),
+            .applied
+        )
+        XCTAssertFalse(state.stale)
+        XCTAssertEqual(state.lastAsOfUnixMs, 3000)
+    }
+
+    func testListStateAllowsAbsentAsOfUnixMsAndResetFreshness() {
+        var state = TopicsListState()
+        let t1 = AgentTopic(id: "a", title: "A", state: .idle, createdUnixMs: 1, lastActivityUnixMs: 10)
+        let t2 = AgentTopic(id: "b", title: "B", state: .idle, createdUnixMs: 1, lastActivityUnixMs: 20)
+
+        XCTAssertEqual(state.apply(AgentTopicList(agent: "enyo", paneID: "w1:p1", topics: [t1], stale: false, asOfUnixMs: 5000)), .applied)
+        XCTAssertEqual(state.lastAsOfUnixMs, 5000)
+
+        // An older herdr omitting `as_of_unix_ms` (nil / 0) is still accepted without zeroing lastAsOfUnixMs.
+        XCTAssertEqual(state.apply(AgentTopicList(agent: "enyo", paneID: "w1:p1", topics: [t2], stale: false, asOfUnixMs: nil)), .applied)
+        XCTAssertEqual(state.topics, [t2])
+        XCTAssertEqual(state.lastAsOfUnixMs, 5000)
+
+        // Permanent refusal resets freshness so a later smaller timestamp is accepted.
+        state.resetFreshness()
+        XCTAssertEqual(state.lastAsOfUnixMs, 0)
+        XCTAssertEqual(state.apply(AgentTopicList(agent: "enyo", paneID: "w1:p1", topics: [t1], stale: false, asOfUnixMs: 100)), .applied)
+        XCTAssertEqual(state.topics, [t1])
+        XCTAssertEqual(state.lastAsOfUnixMs, 100)
+    }
+
+    func testListStateOptimisticCreateSurvivesSeedStaleAndOlderThenYieldsToFresh() {
+        var state = TopicsListState()
+        let existing = AgentTopic(id: "t-old", title: "Old", state: .idle, turns: 2, createdUnixMs: 100, lastActivityUnixMs: 100)
+        state.seed(sessions: [AgentTopicSession(topicID: "t-old", title: "Old", createdUnixMs: 100)])
+
+        // Empty id is ignored.
+        XCTAssertFalse(state.insertOptimistic(id: "", title: "Nope", nowUnixMs: 500))
+        // Existing id does not overwrite existing row.
+        XCTAssertFalse(state.insertOptimistic(id: "t-old", title: "Overwrite", nowUnixMs: 500))
+        XCTAssertEqual(state.topics.first?.title, "Old")
+
+        // New id inserts a `.starting` placeholder with trimmed title at the top.
+        XCTAssertTrue(state.insertOptimistic(id: "t-new", title: "  Solar plan  ", nowUnixMs: 500))
+        XCTAssertEqual(state.topics.map(\.id), ["t-new", "t-old"])
+        XCTAssertEqual(state.topics.first, AgentTopic(
+            id: "t-new", title: "Solar plan", state: .starting, turns: 0, queued: 0,
+            createdUnixMs: 500, lastActivityUnixMs: 500
+        ))
+
+        // Session-file re-seed before first list does not drop the optimistic topic.
+        state.seed(sessions: [AgentTopicSession(topicID: "t-old", title: "Old", createdUnixMs: 100)])
+        XCTAssertEqual(state.topics.map(\.id), ["t-new", "t-old"])
+
+        // Stale empty list does not drop the optimistic topic.
+        XCTAssertEqual(state.apply(AgentTopicList(agent: "enyo", paneID: "w1:p1", topics: [], stale: true, asOfUnixMs: 400)), .staleEmpty)
+        XCTAssertEqual(state.topics.map(\.id), ["t-new", "t-old"])
+
+        // Stale non-empty cache that predates creation preserves the optimistic topic alongside cached rows.
+        XCTAssertEqual(state.apply(AgentTopicList(agent: "enyo", paneID: "w1:p1", topics: [existing], stale: true, asOfUnixMs: 600)), .applied)
+        XCTAssertEqual(state.topics.map(\.id), ["t-new", "t-old"])
+
+        // Older response is ignored and keeps the optimistic topic.
+        XCTAssertEqual(state.apply(AgentTopicList(agent: "enyo", paneID: "w1:p1", topics: [existing], stale: false, asOfUnixMs: 550)), .ignoredOlder)
+        XCTAssertEqual(state.topics.map(\.id), ["t-new", "t-old"])
+
+        // Fresh authoritative list replaces the placeholder with the server's real row.
+        let liveNew = AgentTopic(id: "t-new", title: "Solar plan", state: .running, turns: 1, createdUnixMs: 500, lastActivityUnixMs: 700)
+        XCTAssertEqual(state.apply(AgentTopicList(agent: "enyo", paneID: "w1:p1", topics: [existing, liveNew], stale: false, asOfUnixMs: 700)), .applied)
+        XCTAssertEqual(state.topics, [liveNew, existing])
+
+        // A subsequent fresh list without a topic is authoritative (optimistic entry was retired).
+        XCTAssertEqual(state.apply(AgentTopicList(agent: "enyo", paneID: "w1:p1", topics: [existing], stale: false, asOfUnixMs: 800)), .applied)
+        XCTAssertEqual(state.topics, [existing])
+    }
+
+    /// Deterministic seeded property/fuzz pass over `TopicsListState` asserting monotonicity of
+    /// `lastAsOfUnixMs`, stale-empty preservation, out-of-order rejection, ordering, and optimistic create.
+    func testListStateRandomizedInvariantPass() {
+        struct SplitMix64 {
+            var state: UInt64
+            mutating func next() -> UInt64 {
+                state &+= 0x9e3779b97f4a7c15
+                var z = state
+                z = (z ^ (z >> 30)) &* 0xbf58476d1ce4e5b9
+                z = (z ^ (z >> 27)) &* 0x94d049bb133111eb
+                return z ^ (z >> 31)
+            }
+            mutating func int(_ bound: Int) -> Int { Int(next() % UInt64(bound)) }
+            mutating func bool() -> Bool { (next() & 1) == 1 }
+        }
+
+        let states: [AgentTopicState] = [.starting, .running, .idle, .dead, .closed, .unknown]
+        var rng = SplitMix64(state: 0x5EED_2026_1130)
+
+        for trial in 0..<300 {
+            var state = TopicsListState()
+            var createdBeforeFresh: Set<String> = []
+            for step in 0..<20 {
+                let op = rng.int(10)
+                if op < 2 {
+                    // seed(sessions:)
+                    let count = rng.int(4)
+                    var sessions: [AgentTopicSession] = []
+                    for i in 0..<count {
+                        let id = rng.int(5) == 0 ? "" : "s-\(i)"
+                        sessions.append(AgentTopicSession(topicID: id, title: "Seed \(i)", createdUnixMs: UInt64(rng.int(1000))))
+                    }
+                    let wasAnswered = state.listAnswered
+                    let prevTopics = state.topics
+                    state.seed(sessions: sessions)
+                    if wasAnswered {
+                        XCTAssertEqual(state.topics, prevTopics, "trial \(trial) step \(step): seed must not overwrite answered list")
+                    }
+                } else if op < 4 {
+                    // insertOptimistic
+                    let id = "opt-\(rng.int(4))"
+                    let inserted = state.insertOptimistic(id: id, title: "  Title \(step)  ", nowUnixMs: UInt64(1000 + step))
+                    if inserted {
+                        createdBeforeFresh.insert(id)
+                        XCTAssertTrue(state.topics.contains { $0.id == id })
+                    }
+                } else if op == 9 {
+                    // resetFreshness
+                    state.resetFreshness()
+                    createdBeforeFresh.removeAll()
+                    XCTAssertEqual(state.lastAsOfUnixMs, 0)
+                    XCTAssertFalse(state.stale)
+                } else {
+                    // apply(list)
+                    let stale = rng.bool()
+                    let asOfMode = rng.int(4)
+                    let asOf: UInt64? = switch asOfMode {
+                    case 0: nil
+                    case 1: 0
+                    case 2: state.lastAsOfUnixMs > 0 ? state.lastAsOfUnixMs - 1 : 10
+                    default: state.lastAsOfUnixMs + UInt64(rng.int(5))
+                    }
+                    let count = rng.bool() ? 0 : rng.int(5)
+                    var rows: [AgentTopic] = []
+                    for i in 0..<count {
+                        let id = "t-\(i)"
+                        rows.append(AgentTopic(
+                            id: id, title: "Topic \(i)", state: states[rng.int(states.count)],
+                            turns: UInt64(rng.int(3)), queued: UInt64(rng.int(2)),
+                            createdUnixMs: UInt64(rng.int(500)), lastActivityUnixMs: UInt64(rng.int(1000))
+                        ))
+                    }
+                    let list = AgentTopicList(agent: "enyo", paneID: "w1:p1", topics: rows, stale: stale, asOfUnixMs: asOf)
+                    let before = state
+                    let outcome = state.apply(list)
+                    let effectiveAsOf = asOf ?? 0
+                    if effectiveAsOf > 0 && effectiveAsOf < before.lastAsOfUnixMs {
+                        XCTAssertEqual(outcome, .ignoredOlder, "trial \(trial) step \(step)")
+                        XCTAssertEqual(state, before, "older list must leave state unchanged")
+                    } else if stale && rows.isEmpty {
+                        XCTAssertEqual(outcome, .staleEmpty, "trial \(trial) step \(step)")
+                        XCTAssertEqual(state.topics, before.topics, "stale empty must preserve topics")
+                        XCTAssertEqual(state.listAnswered, before.listAnswered, "stale empty must not flip listAnswered")
+                        XCTAssertGreaterThanOrEqual(state.lastAsOfUnixMs, before.lastAsOfUnixMs)
+                    } else {
+                        XCTAssertEqual(outcome, .applied, "trial \(trial) step \(step)")
+                        XCTAssertTrue(state.listAnswered)
+                        XCTAssertGreaterThanOrEqual(state.lastAsOfUnixMs, before.lastAsOfUnixMs)
+                        if !stale {
+                            createdBeforeFresh.removeAll()
+                            XCTAssertEqual(state.topics, list.ordered)
+                        } else {
+                            for id in createdBeforeFresh {
+                                XCTAssertTrue(state.topics.contains { $0.id == id },
+                                              "trial \(trial) step \(step): stale list must not drop optimistic topic \(id)")
+                            }
+                        }
+                    }
+                }
+                // Universal invariants after every step
+                let ids = state.topics.map(\.id)
+                XCTAssertEqual(Set(ids).count, ids.count, "trial \(trial) step \(step): duplicate topic IDs")
+                XCTAssertFalse(ids.contains(""), "trial \(trial) step \(step): empty topic ID")
+                XCTAssertEqual(state.topics, AgentTopicList(agent: "", paneID: "", topics: state.topics).ordered,
+                               "trial \(trial) step \(step): topics must stay ordered")
+                if !state.listAnswered {
+                    XCTAssertFalse(state.showsEmptyState(loaded: true, problem: nil),
+                                   "trial \(trial) step \(step): must not show empty state before authoritative list")
+                }
+            }
+        }
+    }
 }
 
 /// Streams fixed lines, then closes, recording each request.

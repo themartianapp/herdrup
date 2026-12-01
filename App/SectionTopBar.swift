@@ -237,8 +237,8 @@ struct SectionTopBar<Leading: View, Actions: View>: View {
     }
 }
 
-/// Centre the title on the bar when it fits; on a narrow sidebar give controls
-/// priority and move the title only far enough to prevent an overlap.
+/// Centre the title on the bar when it fits there; when the controls leave too little room
+/// (an iPad sidebar), centre it in the gap between them rather than against one side.
 private struct SectionBarLayout: Layout {
     var leadingInset: CGFloat
     var trailingInset: CGFloat
@@ -255,8 +255,9 @@ private struct SectionBarLayout: Layout {
         let available = max(0, bounds.width - titleLeading - trailingInset - actions.width - 8)
         let titleProposal = ProposedViewSize(width: available, height: bounds.height)
         let title = subviews[1].sizeThatFits(titleProposal)
-        let titleX = max(titleLeading + title.width / 2,
-                         min(bounds.width / 2, titleLeading + available - title.width / 2))
+        let barCentred = bounds.width / 2 - title.width / 2 >= titleLeading
+            && bounds.width / 2 + title.width / 2 <= titleLeading + available
+        let titleX = barCentred ? bounds.width / 2 : titleLeading + available / 2
         subviews[1].place(at: CGPoint(x: bounds.minX + titleX, y: bounds.midY),
                           anchor: .center, proposal: titleProposal)
         subviews[2].place(at: CGPoint(x: bounds.maxX - trailingInset, y: bounds.midY),

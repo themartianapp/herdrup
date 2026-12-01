@@ -59,11 +59,15 @@ final class TopicsModel: ObservableObject {
     /// there it said "The agent didn't answer in time." while the list itself was fine
     /// (owner, 2026-11-25), so the rows stay and say nothing.
     var listedProblem: String? { topics.isEmpty ? problem : nil }
-    /// The agent answered a list this page's life: its lists, not the session file, say
-    /// which topics there are from then on.
-    private var listAnswered = false
-    /// The session file holds topics (`topic_sessions`).
-    private var sessionTopicsKnown = false
+    /// An authoritative (non-stale-empty) list has answered this page's life: published so
+    /// the empty state ("No topics yet.") appears as soon as a fresh empty list settles.
+    @Published private(set) var listAnswered = false
+    /// Pure list state shared with HerdrKit tests: seeding, `stale`/`asOfUnixMs` freshness,
+    /// and optimistic creation.
+    private var listState = TopicsListState()
+    /// Whether the list may show `"No topics yet."`: only after an authoritative empty list
+    /// with no error to show instead.
+    var showsEmptyState: Bool { listState.showsEmptyState(loaded: loaded, problem: problem) }
     /// The open topic: its chat on a phone, the selected row and its chat on iPad.
     @Published var selectedTopicID: String?
     /// Each topic's newest send note (queued, refused), shown under that topic's composer
@@ -153,11 +157,9 @@ final class TopicsModel: ObservableObject {
     /// slow or busy; and while they exist, `topics_unsupported` is herdr not seeing the agent
     /// in its pane for a moment, not an agent without topics.
     func seed(sessions: [AgentTopicSession]) {
-        let rows = AgentTopicList.seeded(from: sessions)
-        sessionTopicsKnown = !rows.isEmpty
-        if sessionTopicsKnown { refused = false }
-        guard !listAnswered, !rows.isEmpty, rows != topics else { return }
-        topics = rows
+        listState.seed(sessions: sessions)
+        if listState.sessionTopicsKnown { refused = false }
+        if listState.topics != topics { topics = listState.topics }
     }
 
     /// Learns whether the agent offers topics (herdrup#758), on `TopicsDiscoveryBackoff`'s
@@ -221,49 +223,57 @@ final class TopicsModel: ObservableObject {
     /// The topics Start opened, and those that failed to start (herdrup#811).
     private var startWatch = TopicsStartWatch()
 
-    /// One list call; true when the server answered.
+    /// One list call; true when the server answered authoritatively (fresh, not superseded).
     @discardableResult
     private func refreshOnce(client: HerdrClient) async -> Bool {
         var answered = false
         do {
             let requestedAt = Date()
             let list = try await client.agentTopicsList(target: target)
-            listAnswered = true
-            let ordered = list.ordered
-            if ordered != topics { topics = ordered }
+            let outcome = listState.apply(list)
+            guard outcome != .ignoredOlder else {
+                if !loaded { loaded = true }
+                return false
+            }
+            if listState.topics != topics { topics = listState.topics }
+            if listState.listAnswered != listAnswered { listAnswered = listState.listAnswered }
             // A topic Start opened that the list no longer has, never seen with a turn, ended
             // before its first turn, even when `start_failed` never reached this page (a guest;
             // the owner between subscriptions). A topic that ran a turn may just be out of scope.
-            if let ended = startWatch.endedSelection(selected: selectedTopicID, listed: ordered) {
+            // Only judge against a fresh (non-stale) list: a stale cache may predate the start.
+            if !list.stale, let ended = startWatch.endedSelection(selected: selectedTopicID, listed: listState.topics) {
                 leaveFailedStart(ended)
             }
-            if list.agent != agentName { agentName = list.agent }
+            if !list.agent.isEmpty, list.agent != agentName { agentName = list.agent }
             let open = list.suggestions ?? []
-            // New proposals arrived: Organise has answered.
-            if organiseWait.end(open: open.map(\.id), now: Date()) { finishOrganise() }
-            if open != suggestions {
-                suggestions = open
-                unticked.formIntersection(open.map(\.id))
+            if outcome == .applied || !open.isEmpty {
+                // New proposals arrived: Organise has answered.
+                if organiseWait.end(open: open.map(\.id), now: Date()) { finishOrganise() }
+                if open != suggestions {
+                    suggestions = open
+                    unticked.formIntersection(open.map(\.id))
+                }
+                onListed?(open, requestedAt)
+                let served = list.suggestions != nil ? await client.advertisesTopicSuggestions() : false
+                if suggestionsServed != served { suggestionsServed = served }
             }
-            onListed?(open, requestedAt)
-            let served = list.suggestions != nil ? await client.advertisesTopicSuggestions() : false
-            if suggestionsServed != served { suggestionsServed = served }
             if !offered { offered = true }
             let pages = await client.advertisesTopicTranscripts()
             if topicTranscripts != pages { topicTranscripts = pages }
             refused = false
             lastListError = nil
             if problem != nil { problem = nil }
-            answered = true
+            answered = !list.stale
         } catch is CancellationError {
             return false
         } catch let refusal as AgentTopicsError {
             // The session file holds topics: a `topics_unsupported` is herdr not finding the
             // agent in its pane for a moment (a newer herdr says `topics_unreachable`).
-            let error = refusal == .unsupported && sessionTopicsKnown ? AgentTopicsError.unreachable : refusal
+            let error = refusal == .unsupported && listState.sessionTopicsKnown ? AgentTopicsError.unreachable : refusal
             lastListError = error
             if error.isPermanent {
                 // Not an agent with topics (any more): the page goes back to Chat and Terminal.
+                listState.resetFreshness()
                 offered = false
                 refused = true
                 problem = nil
@@ -332,8 +342,15 @@ final class TopicsModel: ObservableObject {
         guard message.utf8.count <= Self.maxMessageBytes else { return Self.tooLong }
         do {
             let id = try await client.agentTopicsNew(target: target, title: title, message: message)
-            await refresh(client: client)
+            let nowMs = UInt64(max(0, Date().timeIntervalSince1970 * 1000))
+            if listState.insertOptimistic(id: id, title: title, nowUnixMs: nowMs) {
+                topics = listState.topics
+            }
+            if !offered { offered = true }
             selectedTopicID = id
+            Task { [weak self] in
+                await self?.refresh(client: client)
+            }
             return nil
         } catch {
             return Self.describe(error)
@@ -1006,7 +1023,7 @@ private struct TopicsList: View {
                             row(topic, ruled: ruled(index, in: lines))
                         }
                     }
-                    if model.loaded && model.topics.isEmpty && model.problem == nil {
+                    if model.showsEmptyState {
                         Text("No topics yet. A topic is a lasting line of work with its own conversation.")
                             .font(Typography.app(13)).foregroundStyle(Palette.textDim)
                             .padding(.horizontal, 10).padding(.top, 16)
@@ -1258,7 +1275,9 @@ private struct TopicsList: View {
                 HStack(spacing: 0) {
                     TopicStatusText(topic: topic, size: metrics.rowLine)
                     if let activity = topic.lastActivity, !activity.isEmpty {
-                        TopicsSeparator(size: metrics.rowLine)
+                        if TopicStatusText.text(for: topic) != nil {
+                            TopicsSeparator(size: metrics.rowLine)
+                        }
                         Text(activity).font(Typography.app(metrics.rowLine)).foregroundStyle(Palette.textDim)
                             .lineLimit(1)
                     }
@@ -1706,7 +1725,9 @@ private struct TopicChat: View {
                 HStack(spacing: 0) {
                     TopicStatusText(topic: topic, size: 13)
                     if !model.agentName.isEmpty {
-                        TopicsSeparator(size: 13)
+                        if TopicStatusText.text(for: topic) != nil {
+                            TopicsSeparator(size: 13)
+                        }
                         Text(model.agentName).font(Typography.app(13)).foregroundStyle(Palette.textDim).lineLimit(1)
                     }
                 }
