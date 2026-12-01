@@ -3721,7 +3721,8 @@ struct TerminalHomeView: View {
                 promptLogSavedMachines = saved
             }
             await refreshPromptLog()
-            guard promptLog.supported, !Task.isCancelled else { return }
+            // A failed capability ping is not a "no": the live loop's backstop asks again.
+            guard promptLog.maySupport, !Task.isCancelled else { return }
             await promptLog.runLiveLoop(client: client)
         }
         .onChange(of: promptLogIncludeGuests) { _, includeGuests in
@@ -3731,7 +3732,7 @@ struct TerminalHomeView: View {
             }
         }
         .onChange(of: PeerSummary.peerSummaries(from: agents).map(\.alias)) { _, _ in
-            guard promptLog.supported else { return }
+            guard promptLog.maySupport else { return }
             Task { await refreshPromptLog() }
         }
         // First launch: show the gestures tutorial once — but NOT over a pending push
@@ -4190,9 +4191,11 @@ struct TerminalHomeView: View {
         )
     }
 
+    /// Opens the prompt's own live pane; a prompt whose terminal is archived or gone opens
+    /// nothing (its row says so) rather than whatever pane now holds the old pane id.
     private func openPromptLogItem(_ item: PromptLogItem) {
+        guard let targetPaneID = item.openPaneID(in: displayedRoster.agents) else { return }
         let info = item.matchedAgent(in: displayedRoster.agents)
-        let targetPaneID = info?.paneID ?? item.qualifiedPaneID
         open(PaneSlot(
             paneID: targetPaneID,
             title: info?.displayName ?? item.entry.displayAgentName,

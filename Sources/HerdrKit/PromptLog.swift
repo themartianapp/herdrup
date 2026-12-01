@@ -227,27 +227,32 @@ public struct PromptLogListResult: Decodable, Equatable, Sendable {
         nextBeforeID = (next?.isEmpty ?? true) ? nil : next
     }
 
-    /// How many pages `paged` follows on its own: herdr keeps 500 prompts, a page holds up to 200.
-    public static let autoPages = 5
+    /// herdr keeps this many prompts: the most entries `paged` reads on its own.
+    public static let logCapacity = 500
 
-    /// One machine's log read from the newest page, following `before_id` (up to `autoPages`)
-    /// while the entries hold fewer open prompts or unread replies than herdr counts. An older
-    /// page that fails ends the read with the pages before it. Entries are de-duplicated by id:
-    /// a prompt added between two pages moves the older ones down.
+    /// One machine's log read from the newest page, following `before_id` while the entries hold
+    /// fewer open prompts or unread replies than herdr counts. herdr caps a page by bytes as well
+    /// as by rows, so a page can hold far fewer than the 200 asked for: the read is bounded by
+    /// progress, not a page count. It stops at a cursor it already followed, a page that adds no
+    /// entry, or `logCapacity` entries. An older page that fails ends the read with the pages
+    /// before it. Entries are de-duplicated by id: a prompt added between two pages moves the
+    /// older ones down.
     public static func paged(
         _ fetch: @Sendable (_ beforeID: String?) async throws -> PromptLogListResult
     ) async throws -> PromptLogListResult {
         var page = try await fetch(nil)
         var entries = page.entries
         var seen = Set(entries.map(\.id))
-        var pages = 1
-        while let before = page.nextBeforeID, pages < autoPages, !holdsCounted(entries, page) {
+        var followed = Set<String>()
+        while let before = page.nextBeforeID, entries.count < logCapacity,
+              !holdsCounted(entries, page), followed.insert(before).inserted {
             guard let next = try? await fetch(before) else { break }
+            let read = entries.count
             for entry in next.entries where seen.insert(entry.id).inserted {
                 entries.append(entry)
             }
             page = next
-            pages += 1
+            if entries.count == read { break }
         }
         return PromptLogListResult(entries: entries, open: page.open, unread: page.unread,
                                    revision: page.revision, nextBeforeID: page.nextBeforeID)
@@ -557,18 +562,28 @@ public struct PromptLogItem: Equatable, Hashable, Identifiable, Sendable {
         return entry.paneID.hasPrefix(prefix) ? entry.paneID : "\(prefix)\(entry.paneID)"
     }
 
-    /// The agent the prompt was sent to on the current board: by terminal id first (a pane
-    /// keeps its terminal across a workspace move, while its pane id changes and may be
-    /// reused), else by pane id.
+    /// The agent the prompt was sent to on the current board, live or archived. A known
+    /// terminal id decides it alone (a pane keeps its terminal across a workspace move, while
+    /// its pane id changes and may be reused by another terminal); only an entry without one is
+    /// matched by pane id.
     public func matchedAgent(in agents: [AgentInfo]) -> AgentInfo? {
-        if !entry.terminalID.isEmpty,
-           let byTerminal = agents.first(where: {
-               $0.terminalID == entry.terminalID && $0.machineID == machineAlias
-           }) {
-            return byTerminal
+        guard entry.terminalID.isEmpty else {
+            return agents.first {
+                $0.terminalID == entry.terminalID && $0.machineID == machineAlias
+            }
         }
         let qualified = qualifiedPaneID
         return agents.first { $0.paneID == qualified }
+    }
+
+    /// The pane Open shows: the live pane of the entry's terminal; nil when that terminal is
+    /// archived or no longer on the board, never whatever pane now holds its old pane id. Only
+    /// an entry without a terminal id opens its pane id.
+    public func openPaneID(in agents: [AgentInfo]) -> String? {
+        guard !entry.terminalID.isEmpty else { return qualifiedPaneID }
+        guard let agent = matchedAgent(in: agents), !agent.isArchived, !agent.paneID.isEmpty
+        else { return nil }
+        return agent.paneID
     }
 }
 
