@@ -11336,8 +11336,8 @@ struct MockTransport: HerdrTransport {
             return answer
         }
         if requestLine.contains("gram.post") {
-            let hasFile = Self.recordGramPost(requestLine)
-            return gramPostFailures.shouldRefuse(hasFile: hasFile) ? Self.gramPostRefused : MockWireFixtures.gramPosted
+            let file = Self.recordGramPost(requestLine)
+            return gramPostFailures.shouldRefuse(file: file) ? Self.gramPostRefused : MockWireFixtures.gramPosted
         }
         if requestLine.contains("gram.get_file") {
             let id = Self.recordGramGetFile(requestLine)
@@ -11755,8 +11755,8 @@ struct MockTransport: HerdrTransport {
         }.joined(separator: ",")
     }
 
-    /// Records a `gram.post`; returns whether the post carried a file attachment.
-    private static func recordGramPost(_ requestLine: String) -> Bool {
+    /// Records a `gram.post`; returns its attachment as `name@upload_id`, or nil without one.
+    private static func recordGramPost(_ requestLine: String) -> String? {
         let object = (try? JSONSerialization.jsonObject(with: Data(requestLine.utf8))) as? [String: Any]
         let params = object?["params"] as? [String: Any] ?? [:]
         let file = (params["file"] as? [String: Any]).map {
@@ -11764,7 +11764,7 @@ struct MockTransport: HerdrTransport {
         }
         gramPostRecorder.append(
             to: params["to"] as? String, text: params["text"] as? String ?? "", file: file)
-        return file != nil
+        return file
     }
 
     /// The `gram.get_file` reply for the list fixture's image (g3): a 32 x 18 gradient PNG,
@@ -11837,8 +11837,14 @@ final class GramPostRecorder: @unchecked Sendable {
 }
 
 /// Per-`MockTransport` `HERDR_MOCK_GRAM_POST_FAIL=N` refusal counter: the first N attachment
-/// posts on this transport are refused, without leaking across transport instances (herdrup#469).
+/// posts of new uploads on this transport are refused, without leaking across transport
+/// instances (herdrup#469). An upload refused once is accepted when posted again, on any
+/// transport: the composer's retry can arrive on a newer transport, whose own budget would
+/// otherwise refuse the retry too (herdrup#987).
 final class GramPostFailureCounter: @unchecked Sendable {
+    /// Uploads refused on any transport in this process.
+    private static let refused = RefusedUploads()
+
     private let lock = NSLock()
     private var remaining: Int
 
@@ -11846,14 +11852,28 @@ final class GramPostFailureCounter: @unchecked Sendable {
         self.remaining = remaining
     }
 
-    /// True when this post should be refused (only attachment posts decrement the counter).
-    func shouldRefuse(hasFile: Bool) -> Bool {
-        lock.withLock {
-            guard hasFile, remaining > 0 else { return false }
+    /// True when this post should be refused (only attachment posts of uploads not refused
+    /// before decrement the counter).
+    func shouldRefuse(file: String?) -> Bool {
+        guard let file else { return false }
+        if Self.refused.contains(file) { return false }
+        let refuse = lock.withLock {
+            guard remaining > 0 else { return false }
             remaining -= 1
             return true
         }
+        if refuse { Self.refused.insert(file) }
+        return refuse
     }
+}
+
+/// Process-wide set of upload keys `GramPostFailureCounter` refused once.
+private final class RefusedUploads: @unchecked Sendable {
+    private let lock = NSLock()
+    private var keys: Set<String> = []
+
+    func contains(_ key: String) -> Bool { lock.withLock { keys.contains(key) } }
+    func insert(_ key: String) { lock.withLock { _ = keys.insert(key) } }
 }
 
 /// The mock daemon's read state: the ids `gram.mark_read` marked, which later `gram.list`
