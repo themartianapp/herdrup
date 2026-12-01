@@ -1455,17 +1455,20 @@ struct GramView: View {
         }
         // A pick holds only while the draft's addressing mention still names that agent.
         .onChange(of: draft) { _, text in
-            mentionHighlight = 0
+            mentionHighlight.reset(to: mentionMatches)
             mentionListClosed = false
             guard let picked = pickedAgent else { return }
             let named = GramMention.resolve(text, knownNames: mentionNames).recipient
             if named?.caseInsensitiveCompare(picked.name) != .orderedSame { pickedAgent = nil }
         }
+        // The caret can settle after the text: the list it now shows starts highlighted again.
+        .onChange(of: draftCaretFromEnd) { _, _ in mentionHighlight.reset(to: mentionMatches) }
     }
 
-    /// The row of the @-mention list a hardware keyboard's Up and Down have reached; Return
-    /// picks it. Back to the first row whenever the draft changes.
-    @State private var mentionHighlight = 0
+    /// The agent of the @-mention list a hardware keyboard's Up and Down have reached; Return
+    /// picks it. The first agent again whenever the draft or its caret changes; a Gram that
+    /// reorders the list keeps it on the same agent (GramMentionHighlight).
+    @State private var mentionHighlight = GramMentionHighlight()
     /// Esc closed the @-mention list; typing opens it again.
     @State private var mentionListClosed = false
 
@@ -1477,15 +1480,14 @@ struct GramView: View {
 
     private func mentionListKeys(_ agents: [GramRecipient]) -> ComposerTextField.ListKeys {
         ComposerTextField.ListKeys(
-            up: { if !agents.isEmpty { mentionHighlight = (mentionHighlight - 1 + agents.count) % agents.count } },
-            down: { if !agents.isEmpty { mentionHighlight = (mentionHighlight + 1) % agents.count } },
-            pick: {
-                if agents.indices.contains(mentionHighlight) {
-                    pickMention(agents[mentionHighlight])
-                } else {
-                    mentionListClosed = true
-                }
-            },
+            // "No agents match" has nothing to move to or pick: Return and the arrows stay the
+            // text view's, and only Esc closes the list.
+            selectable: !agents.isEmpty,
+            up: { mentionHighlight.move(-1, in: agents) },
+            down: { mentionHighlight.move(1, in: agents) },
+            // An agent that left the list is not replaced by whoever took its row: nothing is
+            // picked until Up or Down chooses again.
+            pick: { if let agent = mentionHighlight.pick(in: agents) { pickMention(agent) } },
             close: { mentionListClosed = true }
         )
     }
@@ -1494,6 +1496,7 @@ struct GramView: View {
     /// name, machine), and the reminder that no "@" means the shared queue.
     private func mentionList(_ agents: [GramRecipient]) -> some View {
         let shared = sharedNames
+        let highlightedIndex = mentionHighlight.index(in: agents)
         return VStack(alignment: .leading, spacing: 0) {
             Text("Send to one agent")
                 .font(Typography.app(12, .semibold))
@@ -1502,7 +1505,7 @@ struct GramView: View {
                 .padding(.top, 6)
                 .padding(.bottom, 4)
             ForEach(Array(agents.enumerated()), id: \.element.id) { index, agent in
-                let highlighted = index == mentionHighlight
+                let highlighted = index == highlightedIndex
                 Button { pickMention(agent) } label: {
                     HStack(spacing: 12) {
                         GramAvatar(name: agent.from, size: 32)

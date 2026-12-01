@@ -5886,6 +5886,9 @@ struct ComposerTextField: UIViewRepresentable {
     var listKeys: ListKeys?
 
     struct ListKeys {
+        /// The list has a row to move to and pick. False ("No agents match"): only Esc is the
+        /// list's; Up, Down and Return stay the text view's.
+        var selectable: Bool
         var up: () -> Void
         var down: () -> Void
         var pick: () -> Void
@@ -6079,26 +6082,28 @@ struct ComposerTextField: UIViewRepresentable {
             command.wantsPriorityOverSystemBehavior = true
             return command
         }()
-        /// Up, Down, Return and Esc for `listKeys`, ahead of the text view's own caret and
-        /// newline handling.
-        private lazy var listKeyCommands: [UIKeyCommand] = {
-            let keys: [(String, Selector)] = [
-                (UIKeyCommand.inputUpArrow, #selector(listUp)),
-                (UIKeyCommand.inputDownArrow, #selector(listDown)),
-                ("\r", #selector(listPick)),
-                (UIKeyCommand.inputEscape, #selector(listClose)),
-            ]
-            return keys.map { input, action in
-                let command = UIKeyCommand(input: input, modifierFlags: [], action: action)
-                command.wantsPriorityOverSystemBehavior = true
-                return command
-            }
-        }()
+        /// Up, Down and Return for a `listKeys` with rows, ahead of the text view's own caret and
+        /// newline handling; Esc for any open list.
+        private lazy var listMoveCommands: [UIKeyCommand] = [
+            Self.priorityCommand(UIKeyCommand.inputUpArrow, #selector(listUp)),
+            Self.priorityCommand(UIKeyCommand.inputDownArrow, #selector(listDown)),
+            Self.priorityCommand("\r", #selector(listPick)),
+        ]
+        private lazy var listCloseCommand = Self.priorityCommand(UIKeyCommand.inputEscape, #selector(listClose))
+
+        private static func priorityCommand(_ input: String, _ action: Selector) -> UIKeyCommand {
+            let command = UIKeyCommand(input: input, modifierFlags: [], action: action)
+            command.wantsPriorityOverSystemBehavior = true
+            return command
+        }
 
         override var keyCommands: [UIKeyCommand]? {
             var commands = super.keyCommands ?? []
             if onCommandReturn != nil { commands.append(sendKeyCommand) }
-            if listKeys != nil { commands += listKeyCommands }
+            if let listKeys {
+                if listKeys.selectable { commands += listMoveCommands }
+                commands.append(listCloseCommand)
+            }
             return commands
         }
 
