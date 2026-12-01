@@ -43,19 +43,29 @@ extension View {
     /// Gram composer: a `surface` fill at `Radius.card` with a hairline edge; focused, a
     /// `brand` edge with a 1 pt `brand` ring outside it.
     func composerChrome(focused: Bool) -> some View {
+        composerSurface(focused: focused).composerFocusRing(focused: focused)
+    }
+
+    /// The card itself: the fill and its edge, inside the card's frame.
+    func composerSurface(focused: Bool) -> some View {
         let shape = RoundedRectangle(cornerRadius: ComposerStyle.cornerRadius, style: .continuous)
         return background(Palette.surface, in: shape)
             .overlay {
                 shape.strokeBorder(focused ? Palette.brand : Palette.hairline, lineWidth: DesignTokens.Size.hairline)
                     .allowsHitTesting(false)
             }
-            .overlay {
-                if focused {
-                    shape.inset(by: -DesignTokens.Size.hairline)
-                        .strokeBorder(Palette.brand, lineWidth: DesignTokens.Size.hairline)
-                        .allowsHitTesting(false)
-                }
+    }
+
+    /// The focused card's 1 pt `brand` ring, drawn outside the card's frame.
+    func composerFocusRing(focused: Bool) -> some View {
+        overlay {
+            if focused {
+                RoundedRectangle(cornerRadius: ComposerStyle.cornerRadius, style: .continuous)
+                    .inset(by: -DesignTokens.Size.hairline)
+                    .strokeBorder(Palette.brand, lineWidth: DesignTokens.Size.hairline)
+                    .allowsHitTesting(false)
             }
+        }
     }
 }
 
@@ -379,11 +389,12 @@ struct AdaptiveComposer<Field: View, Accessory: View, Leading: View, Actions: Vi
         .animation(rearrange, value: showsLeading)
         .transaction(value: showsHandle) { resize(&$0, otherwise: rearrange) }
         .onChange(of: wrapsNow) { _, now in wrapped = now }
+        .composerSurface(focused: isFocused && !isRecording)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("composer-card")
-        // After the identifier: the focus ring draws 1 pt outside the card, and the card's
-        // frame (what layout and the UI tests measure) stays the card's own.
-        .composerChrome(focused: isFocused && !isRecording)
+        // The ring after the identifier: it draws 1 pt outside the card, and the card's frame
+        // (what layout and the UI tests measure) stays the card's own.
+        .composerFocusRing(focused: isFocused && !isRecording)
         .overlay {
             if isRecording {
                 VoiceGlowBorder(cornerRadius: ComposerStyle.cornerRadius)
