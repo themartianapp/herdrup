@@ -1493,14 +1493,18 @@ struct GramView: View {
     }
 
     private func mentionListKeys(_ agents: [GramRecipient]) -> ComposerTextField.ListKeys {
-        let picked = mentionHighlight.pick(in: agents)
-        return ComposerTextField.ListKeys(
+        // Each key reads the highlight and the list when it lands, not when the keys were
+        // installed: Up or Down can move the highlight before the editor's next update, and
+        // Return must pick the agent the list shows highlighted then.
+        ComposerTextField.ListKeys(
             // "No agents match" has nothing to move to: the arrows stay the text view's.
-            up: agents.isEmpty ? nil : { mentionHighlight.move(-1, in: agents) },
-            down: agents.isEmpty ? nil : { mentionHighlight.move(1, in: agents) },
+            up: agents.isEmpty ? nil : { mentionHighlight.move(-1, in: mentionMatches) },
+            down: agents.isEmpty ? nil : { mentionHighlight.move(1, in: mentionMatches) },
             // Return is the list's only while it picks someone; with no highlighted agent (it
             // left the list) it stays the text view's until Up or Down chooses again.
-            pick: picked.map { agent in { pickMention(agent) } },
+            pick: mentionHighlight.pick(in: agents) == nil ? nil : {
+                if let agent = mentionHighlight.pick(in: mentionMatches) { pickMention(agent) }
+            },
             close: { mentionListClosed = true }
         )
     }
