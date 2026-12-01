@@ -82,7 +82,7 @@ final class GramMentionTests: XCTestCase {
                        "ask @ci-watch \nthen go")
     }
 
-    /// #964 r2 review: completing at `@sc|out` gave `@scout out`. The whole token is replaced,
+    /// #964 r2 review: completing at `@sc|out` gave `@scout out`. The whole name is replaced,
     /// and the space after it is the one the completion ends with.
     func testCompleteInsideATokenReplacesAllOfIt() throws {
         let text = "ask @scout now"
@@ -91,6 +91,27 @@ final class GramMentionTests: XCTestCase {
         XCTAssertEqual(String(text[found.range]), "@scout")
         XCTAssertEqual(found.query, "sc")
         XCTAssertEqual(GramMention.complete(text, replacing: found.range, with: "scout"), "ask @scout now")
+    }
+
+    /// #964 r3 review: the replacement ends where a name ends, as resolve reads it, so the
+    /// message after `@sc|out,` stays; punctuation right after the name gets no space.
+    func testCompleteInsideATokenKeepsWhatFollowsTheName() throws {
+        let text = "ask @scout,check status"
+        let cursor = text.index(text.startIndex, offsetBy: 7)
+        let found = try XCTUnwrap(GramMention.activeQuery(in: text, cursor: cursor))
+        XCTAssertEqual(String(text[found.range]), "@scout")
+        let completed = GramMention.completion(text, replacing: found.range, with: "scout")
+        XCTAssertEqual(completed.text, "ask @scout,check status")
+        XCTAssertEqual(completed.caretFromEnd, ",check status".utf16.count, "the caret lands after the name")
+    }
+
+    /// The caret lands after the completion's space: the reused one, or the one added.
+    func testCompletionPutsTheCaretAfterTheNamesSpace() throws {
+        let text = "ask @scout now"
+        let found = try XCTUnwrap(GramMention.activeQuery(in: text, cursor: text.index(text.startIndex, offsetBy: 7)))
+        XCTAssertEqual(GramMention.completion(text, replacing: found.range, with: "scout").caretFromEnd, "now".utf16.count)
+        let end = try XCTUnwrap(GramMention.activeQuery(in: "ship it @ve"))
+        XCTAssertEqual(GramMention.completion("ship it @ve", replacing: end.range, with: "vetrina").caretFromEnd, 0)
     }
 
     // MARK: resolve

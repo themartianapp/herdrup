@@ -5884,16 +5884,18 @@ struct ComposerTextField: UIViewRepresentable {
     /// list): Up and Down move its highlight, Return picks, Esc closes. Nil (no list open)
     /// leaves those keys to the text view.
     var listKeys: ListKeys?
+    /// Where the caret goes when the host replaces the text, counted in UTF-16 units from the
+    /// end (Gram's @ completion: after the name it inserted); nil keeps its distance from the
+    /// end, as `onSelectionChange` describes.
+    var placeCaretFromEnd: Int?
 
+    /// Each key is the list's only while its action is set; Esc always is.
     struct ListKeys {
-        /// The list has a row to move to. False ("No agents match"): Up and Down stay the text
-        /// view's.
-        var selectable: Bool
-        /// Return picks a row (one is highlighted). False: Return stays the text view's.
-        var canPick: Bool
-        var up: () -> Void
-        var down: () -> Void
-        var pick: () -> Void
+        /// Up and Down; nil when the list has no row to move to ("No agents match").
+        var up: (() -> Void)?
+        var down: (() -> Void)?
+        /// Return; nil when no row is highlighted to pick.
+        var pick: (() -> Void)?
         var close: () -> Void
     }
 
@@ -6007,7 +6009,11 @@ struct ComposerTextField: UIViewRepresentable {
                 view.updatePlaceholder()
                 view.invalidateIntrinsicContentSize()
                 view.refreshScrollMode()
-                if followsEnd {
+                if let requested = self.parent.placeCaretFromEnd {
+                    let length = (text as NSString).length
+                    view.selectedRange = NSRange(location: min(length, max(0, length - requested)), length: 0)
+                    view.requestCaretReveal()
+                } else if followsEnd {
                     view.selectedRange = NSRange(location: (text as NSString).length, length: 0)
                     view.requestCaretReveal()
                 } else if self.parent.onSelectionChange != nil {
@@ -6084,8 +6090,8 @@ struct ComposerTextField: UIViewRepresentable {
             command.wantsPriorityOverSystemBehavior = true
             return command
         }()
-        /// Up and Down for a `listKeys` with rows and Return for one that can pick, ahead of the
-        /// text view's own caret and newline handling; Esc for any open list.
+        /// Up and Down for a `listKeys` that can move and Return for one that can pick, ahead of
+        /// the text view's own caret and newline handling; Esc for any open list.
         private lazy var listMoveCommands: [UIKeyCommand] = [
             Self.priorityCommand(UIKeyCommand.inputUpArrow, #selector(listUp)),
             Self.priorityCommand(UIKeyCommand.inputDownArrow, #selector(listDown)),
@@ -6103,17 +6109,17 @@ struct ComposerTextField: UIViewRepresentable {
             var commands = super.keyCommands ?? []
             if onCommandReturn != nil { commands.append(sendKeyCommand) }
             if let listKeys {
-                if listKeys.selectable { commands += listMoveCommands }
-                if listKeys.canPick { commands.append(listPickCommand) }
+                if listKeys.up != nil { commands += listMoveCommands }
+                if listKeys.pick != nil { commands.append(listPickCommand) }
                 commands.append(listCloseCommand)
             }
             return commands
         }
 
         @objc private func commandReturn() { onCommandReturn?() }
-        @objc private func listUp() { listKeys?.up() }
-        @objc private func listDown() { listKeys?.down() }
-        @objc private func listPick() { listKeys?.pick() }
+        @objc private func listUp() { listKeys?.up?() }
+        @objc private func listDown() { listKeys?.down?() }
+        @objc private func listPick() { listKeys?.pick?() }
         @objc private func listClose() { listKeys?.close() }
         private let placeholder = UILabel()
         private(set) var lineHeight: CGFloat = 24

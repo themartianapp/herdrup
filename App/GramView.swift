@@ -1387,7 +1387,8 @@ struct GramView: View {
                         let fromEnd = max(0, length - offset)
                         if fromEnd != draftCaretFromEnd { draftCaretFromEnd = fromEnd }
                     },
-                    listKeys: mentionOpen ? mentionListKeys(matches) : nil
+                    listKeys: mentionOpen ? mentionListKeys(matches) : nil,
+                    placeCaretFromEnd: mentionCompletion.flatMap { draft == $0.text ? $0.caretFromEnd : nil }
                 )
                 .frame(minWidth: 0, maxWidth: .infinity)
             } accessory: {
@@ -1456,7 +1457,13 @@ struct GramView: View {
         // A pick holds only while the draft's addressing mention still names that agent.
         .onChange(of: draft) { _, text in
             mentionHighlight.reset(to: mentionMatches)
-            mentionListClosed = false
+            // The pick's own text keeps the list closed; the next edit is typing again.
+            if text == mentionCompletion?.text {
+                mentionListClosed = true
+            } else {
+                mentionCompletion = nil
+                mentionListClosed = false
+            }
             guard let picked = pickedAgent else { return }
             let named = GramMention.resolve(text, knownNames: mentionNames).recipient
             if named?.caseInsensitiveCompare(picked.name) != .orderedSame { pickedAgent = nil }
@@ -1473,8 +1480,11 @@ struct GramView: View {
     /// picks it. The first agent again whenever the draft changes; a Gram that reorders the
     /// list keeps it on the same agent (GramMentionHighlight).
     @State private var mentionHighlight = GramMentionHighlight()
-    /// Esc or a caret move closed the @-mention list; typing opens it again.
+    /// Esc, a caret move or a pick closed the @-mention list; typing opens it again.
     @State private var mentionListClosed = false
+    /// The last pick's text and where its caret goes (after the inserted name), while the
+    /// draft is still that text.
+    @State private var mentionCompletion: (text: String, caretFromEnd: Int)?
 
     /// An "@" is being typed at the caret and Esc has not closed the list: the list shows,
     /// with its agents or "No agents match".
@@ -1483,15 +1493,14 @@ struct GramView: View {
     }
 
     private func mentionListKeys(_ agents: [GramRecipient]) -> ComposerTextField.ListKeys {
-        ComposerTextField.ListKeys(
+        let picked = mentionHighlight.pick(in: agents)
+        return ComposerTextField.ListKeys(
             // "No agents match" has nothing to move to: the arrows stay the text view's.
-            selectable: !agents.isEmpty,
+            up: agents.isEmpty ? nil : { mentionHighlight.move(-1, in: agents) },
+            down: agents.isEmpty ? nil : { mentionHighlight.move(1, in: agents) },
             // Return is the list's only while it picks someone; with no highlighted agent (it
             // left the list) it stays the text view's until Up or Down chooses again.
-            canPick: mentionHighlight.pick(in: agents) != nil,
-            up: { mentionHighlight.move(-1, in: agents) },
-            down: { mentionHighlight.move(1, in: agents) },
-            pick: { if let agent = mentionHighlight.pick(in: agents) { pickMention(agent) } },
+            pick: picked.map { agent in { pickMention(agent) } },
             close: { mentionListClosed = true }
         )
     }
@@ -1618,12 +1627,16 @@ struct GramView: View {
         return starting + containing
     }
 
-    /// Replaces the "@" being typed at the caret with the picked agent's "@name ", and binds
-    /// the mention to that exact agent. The field keeps the caret's distance from the end, so
-    /// it lands after the inserted name.
+    /// Replaces the name at the caret with the picked agent's "@name ", binds the mention to
+    /// that exact agent, puts the caret after the inserted name and ends the completion.
     private func pickMention(_ agent: GramRecipient) {
         guard let active = GramMention.activeQuery(in: draft, cursor: draftCaret) else { return }
-        draft = GramMention.complete(draft, replacing: active.range, with: agent.name)
+        let completed = GramMention.completion(draft, replacing: active.range, with: agent.name)
+        mentionCompletion = completed
+        // A pick ends the completion, also one that leaves the text as it was (the name was
+        // already typed in full): Return and the arrows go back to the text.
+        mentionListClosed = true
+        draft = completed.text
         pickedAgent = agent
     }
 
