@@ -3,8 +3,8 @@ import Foundation
 /// The @-mention list's keyboard highlight (Up, Down, Return), held by the recipient's routing
 /// name (`GramRecipient.id`), never a row number: the list is ordered by most recent sender and
 /// reorders when a Gram arrives, so a row number could come to name another agent while the
-/// draft still shows the first. A highlighted agent that left the list highlights nothing until
-/// the owner chooses again.
+/// draft still shows the first. A highlighted agent that leaves the list is forgotten
+/// (`keep(in:)`): nothing is highlighted until the owner chooses again, also if it comes back.
 public struct GramMentionHighlight: Equatable, Sendable {
     /// The highlighted recipient's routing name; nil for none.
     public private(set) var id: String?
@@ -16,6 +16,11 @@ public struct GramMentionHighlight: Equatable, Sendable {
     /// The draft or its caret changed: the first agent of the list it now shows.
     public mutating func reset(to agents: [GramRecipient]) {
         id = agents.first?.id
+    }
+
+    /// The list changed under the highlight: an agent no longer in `agents` is forgotten.
+    public mutating func keep(in agents: [GramRecipient]) {
+        if index(in: agents) == nil { id = nil }
     }
 
     /// The highlighted agent's row in `agents`; nil when none is highlighted or it left.

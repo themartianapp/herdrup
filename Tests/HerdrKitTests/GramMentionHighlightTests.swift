@@ -22,7 +22,8 @@ final class GramMentionHighlightTests: XCTestCase {
         XCTAssertEqual(highlight.pick(in: after), remoteScout)
     }
 
-    /// The highlighted agent left the list: Return picks nobody until the owner chooses again.
+    /// The highlighted agent left the list: Return picks nobody until the owner chooses again,
+    /// also once it is back (#964 r2 review P2).
     func testALeftAgentIsNotReplacedByItsRowsNewHolder() {
         var highlight = GramMentionHighlight()
         let before = [localScout, remoteScout]
@@ -30,8 +31,10 @@ final class GramMentionHighlightTests: XCTestCase {
         highlight.move(1, in: before)
 
         let after = [localScout, builder]
-        XCTAssertNil(highlight.index(in: after))
+        highlight.keep(in: after)
         XCTAssertNil(highlight.pick(in: after))
+        highlight.keep(in: before)
+        XCTAssertNil(highlight.pick(in: before), "the agent came back without being chosen again")
         highlight.move(1, in: after)
         XCTAssertEqual(highlight.pick(in: after), localScout)
     }

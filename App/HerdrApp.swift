@@ -5886,9 +5886,11 @@ struct ComposerTextField: UIViewRepresentable {
     var listKeys: ListKeys?
 
     struct ListKeys {
-        /// The list has a row to move to and pick. False ("No agents match"): only Esc is the
-        /// list's; Up, Down and Return stay the text view's.
+        /// The list has a row to move to. False ("No agents match"): Up and Down stay the text
+        /// view's.
         var selectable: Bool
+        /// Return picks a row (one is highlighted). False: Return stays the text view's.
+        var canPick: Bool
         var up: () -> Void
         var down: () -> Void
         var pick: () -> Void
@@ -6082,13 +6084,13 @@ struct ComposerTextField: UIViewRepresentable {
             command.wantsPriorityOverSystemBehavior = true
             return command
         }()
-        /// Up, Down and Return for a `listKeys` with rows, ahead of the text view's own caret and
-        /// newline handling; Esc for any open list.
+        /// Up and Down for a `listKeys` with rows and Return for one that can pick, ahead of the
+        /// text view's own caret and newline handling; Esc for any open list.
         private lazy var listMoveCommands: [UIKeyCommand] = [
             Self.priorityCommand(UIKeyCommand.inputUpArrow, #selector(listUp)),
             Self.priorityCommand(UIKeyCommand.inputDownArrow, #selector(listDown)),
-            Self.priorityCommand("\r", #selector(listPick)),
         ]
+        private lazy var listPickCommand = Self.priorityCommand("\r", #selector(listPick))
         private lazy var listCloseCommand = Self.priorityCommand(UIKeyCommand.inputEscape, #selector(listClose))
 
         private static func priorityCommand(_ input: String, _ action: Selector) -> UIKeyCommand {
@@ -6102,6 +6104,7 @@ struct ComposerTextField: UIViewRepresentable {
             if onCommandReturn != nil { commands.append(sendKeyCommand) }
             if let listKeys {
                 if listKeys.selectable { commands += listMoveCommands }
+                if listKeys.canPick { commands.append(listPickCommand) }
                 commands.append(listCloseCommand)
             }
             return commands

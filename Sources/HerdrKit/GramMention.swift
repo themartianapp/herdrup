@@ -20,7 +20,8 @@ import Foundation
 public enum GramMention {
     /// The `@token` being typed: the run before `cursor` (the end of the text when nil) back
     /// to an `@` at the start of the text or after whitespace. `query` is the token without
-    /// the `@` (empty right after typing `@`); `range` covers the `@` and the token.
+    /// the `@` up to `cursor` (empty right after typing `@`); `range` covers the `@` and the
+    /// whole token, through any part after `cursor`, so a completion replaces all of it.
     /// Nil when the run holds no such `@`, so `me@host` and `a b` have no query.
     public static func activeQuery(
         in text: String, cursor: String.Index? = nil
@@ -35,7 +36,11 @@ public enum GramMention {
                 guard previous == text.startIndex || text[text.index(before: previous)].isWhitespace else {
                     return nil
                 }
-                return (previous..<end, String(text[text.index(after: previous)..<end]))
+                var tokenEnd = end
+                while tokenEnd < text.endIndex, !text[tokenEnd].isWhitespace {
+                    tokenEnd = text.index(after: tokenEnd)
+                }
+                return (previous..<tokenEnd, String(text[text.index(after: previous)..<end]))
             }
             index = previous
         }
@@ -43,11 +48,14 @@ public enum GramMention {
     }
 
     /// `text` with `range` (an `activeQuery` range) replaced by `@name `, keeping the text
-    /// before and after it as it was.
+    /// before and after it as it was; a space right after the range is the one `@name `
+    /// already ends with.
     public static func complete(
         _ text: String, replacing range: Range<String.Index>, with name: String
     ) -> String {
-        String(text[..<range.lowerBound]) + "@" + name + " " + String(text[range.upperBound...])
+        var rest = text[range.upperBound...]
+        if rest.first == " " { rest = rest.dropFirst() }
+        return String(text[..<range.lowerBound]) + "@" + name + " " + String(rest)
     }
 
     /// Who a composed message goes to and what it says. The first known mention gives the

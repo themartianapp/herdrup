@@ -82,6 +82,17 @@ final class GramMentionTests: XCTestCase {
                        "ask @ci-watch \nthen go")
     }
 
+    /// #964 r2 review: completing at `@sc|out` gave `@scout out`. The whole token is replaced,
+    /// and the space after it is the one the completion ends with.
+    func testCompleteInsideATokenReplacesAllOfIt() throws {
+        let text = "ask @scout now"
+        let cursor = text.index(text.startIndex, offsetBy: 7)
+        let found = try XCTUnwrap(GramMention.activeQuery(in: text, cursor: cursor))
+        XCTAssertEqual(String(text[found.range]), "@scout")
+        XCTAssertEqual(found.query, "sc")
+        XCTAssertEqual(GramMention.complete(text, replacing: found.range, with: "scout"), "ask @scout now")
+    }
+
     // MARK: resolve
 
     func testLeadingMentionIsTheRecipientAndLeavesTheBody() {

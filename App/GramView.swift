@@ -1461,15 +1461,19 @@ struct GramView: View {
             let named = GramMention.resolve(text, knownNames: mentionNames).recipient
             if named?.caseInsensitiveCompare(picked.name) != .orderedSame { pickedAgent = nil }
         }
-        // The caret can settle after the text: the list it now shows starts highlighted again.
-        .onChange(of: draftCaretFromEnd) { _, _ in mentionHighlight.reset(to: mentionMatches) }
+        // Typing keeps the caret's distance from the end, so a change of it is the caret moving
+        // on its own: the list follows typing, and coming back to a mention already written
+        // (to add a line after it) leaves Return to the text.
+        .onChange(of: draftCaretFromEnd) { _, _ in mentionListClosed = true }
+        // A Gram arriving can take the highlighted agent out of the list: it is forgotten.
+        .onChange(of: matches.map(\.id)) { _, _ in mentionHighlight.keep(in: mentionMatches) }
     }
 
     /// The agent of the @-mention list a hardware keyboard's Up and Down have reached; Return
-    /// picks it. The first agent again whenever the draft or its caret changes; a Gram that
-    /// reorders the list keeps it on the same agent (GramMentionHighlight).
+    /// picks it. The first agent again whenever the draft changes; a Gram that reorders the
+    /// list keeps it on the same agent (GramMentionHighlight).
     @State private var mentionHighlight = GramMentionHighlight()
-    /// Esc closed the @-mention list; typing opens it again.
+    /// Esc or a caret move closed the @-mention list; typing opens it again.
     @State private var mentionListClosed = false
 
     /// An "@" is being typed at the caret and Esc has not closed the list: the list shows,
@@ -1480,13 +1484,13 @@ struct GramView: View {
 
     private func mentionListKeys(_ agents: [GramRecipient]) -> ComposerTextField.ListKeys {
         ComposerTextField.ListKeys(
-            // "No agents match" has nothing to move to or pick: Return and the arrows stay the
-            // text view's, and only Esc closes the list.
+            // "No agents match" has nothing to move to: the arrows stay the text view's.
             selectable: !agents.isEmpty,
+            // Return is the list's only while it picks someone; with no highlighted agent (it
+            // left the list) it stays the text view's until Up or Down chooses again.
+            canPick: mentionHighlight.pick(in: agents) != nil,
             up: { mentionHighlight.move(-1, in: agents) },
             down: { mentionHighlight.move(1, in: agents) },
-            // An agent that left the list is not replaced by whoever took its row: nothing is
-            // picked until Up or Down chooses again.
             pick: { if let agent = mentionHighlight.pick(in: agents) { pickMention(agent) } },
             close: { mentionListClosed = true }
         )
