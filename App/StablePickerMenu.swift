@@ -45,14 +45,17 @@ struct StablePickerMenu<Value: Hashable, Label: View>: View {
 
     var body: some View {
         // Plain stores the menu reads when it opens; nothing observes them, so they draw nothing.
-        model.entries = {
+        // The closures capture only values and bindings, never `self`: `self` holds `_model`, so
+        // a closure over it would make the model keep itself, and the view's state, alive after
+        // the picker leaves the screen (herdrup#1045).
+        model.entries = { [choices, selection] in
             choices.map { choice in
                 StablePickerMenuModel.Entry(title: choice.label, isOn: choice.value == selection.wrappedValue) {
                     selection.wrappedValue = choice.value
                 }
             }
         }
-        model.setPressed = { pressed = $0 }
+        model.setPressed = { [pressed = $pressed] in pressed.wrappedValue = $0 }
         return label(pressed)
             .accessibilityHidden(true)
             .overlay {
