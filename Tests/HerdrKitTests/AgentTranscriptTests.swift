@@ -983,18 +983,16 @@ final class TranscriptStoreTests: XCTestCase {
         clock += 70
         let first = Task { @MainActor in await store.refresh(client: client) }
         await transport.waitForHeldRound()
-        // Deterministic MainActor handshake: `second` runs synchronously until it sets
-        // `refreshAgain = true` and suspends in `refreshWaiters`; the follow-up MainActor
-        // continuation runs strictly after `second` has registered.
-        var secondEntered = false
-        let second = Task { @MainActor in
-            secondEntered = true
-            await store.refresh(client: client)
+        // Deterministic MainActor handshake: `second` signals immediately before entering
+        // `store.refresh` synchronously on MainActor, so by the time this test resumes,
+        // `second` has already set `refreshAgain = true` and suspended in `refreshWaiters`.
+        var second: Task<Void, Never>!
+        await withCheckedContinuation { (entered: CheckedContinuation<Void, Never>) in
+            second = Task { @MainActor in
+                entered.resume()
+                await store.refresh(client: client)
+            }
         }
-        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            Task { @MainActor in cont.resume() }
-        }
-        XCTAssertTrue(secondEntered, "second refresh must have registered before releasing round 1")
         transport.resumeHeldRound()
         await first.value
         XCTAssertEqual(transport.roundsCompleted, 3, "round 2 must have coalesced inside first's refresh batch")
@@ -1033,15 +1031,13 @@ final class TranscriptStoreTests: XCTestCase {
         clock += 70
         let first = Task { @MainActor in await store.refresh(client: client) }
         await transport.waitForHeldRound()
-        var secondEntered = false
-        let second = Task { @MainActor in
-            secondEntered = true
-            await store.refresh(client: client)
+        var second: Task<Void, Never>!
+        await withCheckedContinuation { (entered: CheckedContinuation<Void, Never>) in
+            second = Task { @MainActor in
+                entered.resume()
+                await store.refresh(client: client)
+            }
         }
-        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            Task { @MainActor in cont.resume() }
-        }
-        XCTAssertTrue(secondEntered, "second refresh must have registered before releasing round 1")
         transport.resumeHeldRound()
         await first.value
         XCTAssertEqual(transport.roundsCompleted, 3, "round 2 must have coalesced inside first's refresh batch")
@@ -1060,64 +1056,174 @@ final class TranscriptStoreTests: XCTestCase {
                        "an all-failing batch past 60 s still demotes")
     }
 
-    /// P1 fix (#1038 follow-up): if an unrelated same-text prompt from another client consumes
-    /// the local `.sending` bubble while `agent.prompt` is in flight and the daemon then
-    /// returns `agent_prompt_unsubmitted`, `ensureTrackedUnconfirmed` re-stages a freshly
-    /// baselined `.unconfirmed` entry so `Press Enter` stays bound to the real submission and
-    /// auto-clears once the real prompt appears as a distinct transcript entry. Without a live
-    /// snapshot (`!hasSnapshot`), it returns `nil` so callers never arm a blind `Press Enter`.
-    func testEnsureTrackedUnconfirmedRetracksConsumedBubbleAndMatchesRealSubmission() async {
+    /// P1 #2 (#1040 follow-up): when a pane rolls over from session A to session B before
+    /// session A's delayed `agent_prompt_unsubmitted` (or `.submitted`) reply arrives,
+    /// `updateOutgoing` must NEVER overwrite `.previousSession`, and `canRecoverUnsubmitted`
+    /// must remain `false` (even if the follow-up reload or a subsequent refresh fails) so
+    /// `Press Enter` is never armed against the replacement session.
+    func testDelayedUpdateDoesNotOverwritePreviousSessionOrArmRecovery() async {
+        // Case 1: Full rollover (`after` sees session-B, `reload` loads session-B), followed by
+        // delayed receipts and a subsequent failed refresh.
+        var round = 0
+        let (client, _) = scripted { _ in
+            defer { round += 1 }
+            switch round {
+            case 0:
+                return Self.page([Self.entry("old", "user", extra: #""text":"Earlier","author":"owner""#)], session: "session-A")
+            case 1, 2:
+                return Self.page([], session: "session-B")
+            default:
+                return RecordingTransport.errorReply(code: "transcript_unavailable", message: "transient")
+            }
+        }
+        let store = TranscriptStore(target: "agent")
+        await store.refresh(client: client)
+        let id = store.stageOutgoing(text: "Continue", author: .owner)
+
+        // Pane rolls over from session-A to session-B while the RPC is still in flight.
+        await store.refresh(client: client)
+        XCTAssertEqual(store.sessionID, "session-B")
+        XCTAssertEqual(store.outbox.messages.map(\.state), [.previousSession])
+
+        // Delayed RPC rejections/receipts from session-A arrive after rollover.
+        store.updateOutgoing(id, state: .unconfirmed)
+        XCTAssertEqual(store.outbox.messages.map(\.state), [.previousSession],
+                       "delayed .unconfirmed receipt must never overwrite .previousSession")
+        XCTAssertFalse(store.canRecoverUnsubmitted(id),
+                       "rolled-over bubble must never arm Press Enter against a replacement session")
+
+        store.updateOutgoing(id, state: .submitted)
+        XCTAssertEqual(store.outbox.messages.map(\.state), [.previousSession],
+                       "delayed .submitted receipt must never overwrite .previousSession")
+
+        // A failed refresh afterwards must still keep recovery disabled.
+        await store.refresh(client: client)
+        XCTAssertEqual(store.outbox.messages.map(\.state), [.previousSession])
+        XCTAssertFalse(store.canRecoverUnsubmitted(id))
+
+        // Case 2: `after` observes session-B, then the follow-up `reload` fails transiently.
+        var partialRound = 0
+        let (partialClient, _) = scripted { _ in
+            defer { partialRound += 1 }
+            switch partialRound {
+            case 0:
+                return Self.page([Self.entry("old", "user", extra: #""text":"Earlier","author":"owner""#)], session: "session-A")
+            case 1:
+                return Self.page([], session: "session-B")
+            default:
+                return RecordingTransport.errorReply(code: "transcript_unavailable", message: "transient")
+            }
+        }
+        let partialStore = TranscriptStore(target: "agent")
+        await partialStore.refresh(client: partialClient)
+        let partialID = partialStore.stageOutgoing(text: "Continue", author: .owner)
+        await partialStore.refresh(client: partialClient)
+        XCTAssertEqual(partialStore.outbox.messages.map(\.state), [.previousSession],
+                       "observing a new session on after must mark older outbox entries .previousSession even if reload fails")
+        partialStore.updateOutgoing(partialID, state: .unconfirmed)
+        XCTAssertEqual(partialStore.outbox.messages.map(\.state), [.previousSession])
+        XCTAssertFalse(partialStore.canRecoverUnsubmitted(partialID))
+    }
+
+    /// P1 #1 (#1040 follow-up): if the real submission (or a same-text entry) already consumed
+    /// the original outgoing bubble before a late `agent_prompt_unsubmitted` arrives,
+    /// `updateOutgoing` does not recreate a bubble and `canRecoverUnsubmitted` returns `false`,
+    /// directing the reader to Terminal instead of arming a stale `Press Enter` button.
+    func testConsumedBubbleCannotArmRecoveryOnLateUnsubmittedReceipt() async {
         var round = 0
         let (client, _) = scripted { _ in
             defer { round += 1 }
             switch round {
             case 0:
                 return Self.page([Self.entry("old", "user", extra: #""text":"Earlier","author":"owner""#)])
-            case 1:
-                // Another client sends the same text while our `agent.prompt` is still in flight.
-                return Self.page([Self.entry("other-client", "user", extra: #""text":"Continue","author":"owner""#)])
-            case 2:
-                return Self.page([])
             default:
-                // The real prompt is later submitted and appears as a distinct entry.
                 return Self.page([Self.entry("real-submit", "user", extra: #""text":"Continue","author":"owner""#)])
             }
         }
         let store = TranscriptStore(target: "agent")
         await store.refresh(client: client)
 
-        let originalID = store.stageOutgoing(text: "Continue", author: .owner)
+        let id = store.stageOutgoing(text: "Continue", author: .owner)
         await store.refresh(client: client)
-        XCTAssertTrue(store.isOutgoingMatched(originalID), "other client's same-text entry consumed the original bubble")
+        XCTAssertTrue(store.isOutgoingMatched(id))
         XCTAssertTrue(store.outbox.messages.isEmpty)
 
-        // Daemon returns `agent_prompt_unsubmitted`: re-establish tracking baselined after `other-client`.
-        let retrackedID = store.ensureTrackedUnconfirmed(
-            existingID: originalID, displayText: "Continue", wireText: "Continue", author: .owner
+        // Late `agent_prompt_unsubmitted` arrives after the bubble was already matched.
+        store.updateOutgoing(id, state: .unconfirmed)
+        XCTAssertTrue(store.outbox.messages.isEmpty, "late receipt must not re-create a consumed bubble")
+        XCTAssertFalse(store.canRecoverUnsubmitted(id),
+                       "already-consumed bubble must never re-arm Press Enter")
+    }
+
+    /// Single store query (`canRecoverUnsubmitted`) is true ONLY while the original same-session
+    /// baselined, wire-ready bubble is actively `.unconfirmed`, and flips to `false` once matched,
+    /// demoted to `.notSeen`, updated to `.submitted`, rolled over to `.previousSession`, or `nil`.
+    func testCanRecoverUnsubmittedTracksSameSessionUnconfirmedLifecycle() async {
+        var clock = Date(timeIntervalSince1970: 5_000)
+        var round = 0
+        let (client, _) = scripted { _ in
+            defer { round += 1 }
+            switch round {
+            case 0:
+                return Self.page([Self.entry("old", "user", extra: #""text":"Earlier","author":"owner""#)], session: "s1")
+            case 1:
+                return Self.page([], session: "s1")
+            case 2:
+                return Self.page([Self.entry("landed", "user", extra: #""text":"Run tests","author":"owner""#)], session: "s1")
+            case 3:
+                return Self.page([], session: "s1")
+            default:
+                return Self.page([], session: "s2")
+            }
+        }
+        let store = TranscriptStore(target: "agent", now: { clock })
+        XCTAssertFalse(store.canRecoverUnsubmitted(nil))
+        await store.refresh(client: client)
+
+        // 1. Normal text send: .sending (false) -> .unconfirmed (true) -> reconciled (false).
+        let id1 = store.stageOutgoing(text: "Run tests", author: .owner)
+        XCTAssertFalse(store.canRecoverUnsubmitted(id1), ".sending is not yet unconfirmed")
+        store.updateOutgoing(id1, state: .unconfirmed)
+        XCTAssertTrue(store.canRecoverUnsubmitted(id1), "active same-session .unconfirmed bubble allows recovery")
+
+        await store.refresh(client: client) // empty poll
+        XCTAssertTrue(store.canRecoverUnsubmitted(id1))
+
+        await store.refresh(client: client) // real submission lands
+        XCTAssertTrue(store.isOutgoingMatched(id1))
+        XCTAssertFalse(store.canRecoverUnsubmitted(id1), "matched bubble must disarm recovery")
+
+        // 2. Attachment send: not wire-ready while uploading -> wire-ready + .unconfirmed (true) -> demoted (false).
+        let file = TranscriptAttachment(id: "f1", name: "shot.png", isImage: true, messageID: nil)
+        let id2 = store.stageOutgoing(text: "See shot", author: .owner, files: [file])
+        store.updateOutgoing(id2, state: .unconfirmed)
+        XCTAssertFalse(store.canRecoverUnsubmitted(id2), "uploading attachment without wire payload cannot arm recovery")
+        let wire = GramAttachmentPrompt.text(
+            "See shot",
+            delivered: [.init(name: "shot.png", isImage: true, messageID: "gram-42")]
         )
-        XCTAssertNotNil(retrackedID)
-        XCTAssertNotEqual(retrackedID, originalID)
-        guard let retrackedID else { return }
-        XCTAssertEqual(store.outbox.messages.map(\.id), [retrackedID])
-        XCTAssertEqual(store.outbox.messages.map(\.state), [.unconfirmed])
-        XCTAssertFalse(store.isOutgoingMatched(retrackedID))
+        store.updateOutgoing(id2, state: .unconfirmed, wireText: wire)
+        XCTAssertTrue(store.canRecoverUnsubmitted(id2))
+        XCTAssertEqual(store.outbox.messages.first(where: { $0.id == id2 })?.files.first?.messageID, "gram-42")
 
-        // Poll with no new entries must keep the re-tracked entry unmatched.
-        await store.refresh(client: client)
-        XCTAssertFalse(store.isOutgoingMatched(retrackedID))
-        XCTAssertEqual(store.outbox.messages.map(\.id), [retrackedID])
+        clock += 61
+        await store.refresh(client: client) // demotes to .notSeen
+        XCTAssertEqual(store.outbox.messages.first(where: { $0.id == id2 })?.state, .notSeen)
+        XCTAssertFalse(store.canRecoverUnsubmitted(id2), "demoted .notSeen bubble must disarm recovery")
 
-        // Once the real submission lands as a distinct entry, `retrackedID` matches & clears.
-        await store.refresh(client: client)
-        XCTAssertTrue(store.isOutgoingMatched(retrackedID),
-                      "real submission must match the re-tracked entry so Press Enter clears and disarms")
-        XCTAssertTrue(store.outbox.messages.isEmpty)
+        // 3. Same-session .unconfirmed bubble rolled into session s2 flips to false.
+        let id3 = store.stageOutgoing(text: "Hold on", author: .owner)
+        store.updateOutgoing(id3, state: .unconfirmed)
+        XCTAssertTrue(store.canRecoverUnsubmitted(id3))
+        await store.refresh(client: client) // session rollover to s2
+        XCTAssertEqual(store.outbox.messages.first(where: { $0.id == id3 })?.state, .previousSession)
+        XCTAssertFalse(store.canRecoverUnsubmitted(id3), "session rollover must disarm recovery")
 
-        // Without a live snapshot, never arm a blind recovery ID.
+        // 4. Cold/unloaded store without snapshot cannot arm recovery.
         let unloaded = TranscriptStore(target: "agent")
-        XCTAssertNil(unloaded.ensureTrackedUnconfirmed(
-            existingID: nil, displayText: "Continue", wireText: "Continue", author: .owner
-        ))
+        let coldID = unloaded.stageOutgoing(text: "Cold", author: .owner)
+        unloaded.updateOutgoing(coldID, state: .unconfirmed)
+        XCTAssertFalse(unloaded.canRecoverUnsubmitted(coldID), "unbaselined bubble must never arm recovery")
     }
 
     func testFirstPageCannotConsumeAnOutgoingMessageBeforeItsSendBoundary() async {

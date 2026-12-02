@@ -80,9 +80,12 @@ public struct TranscriptOutbox: Sendable, Equatable {
     /// Updates an outgoing message's delivery receipt state. Payload handoff (for staged
     /// attachment batches) is separate via `markWireReady(_:wireText:baselineEntries:)` so
     /// a payload can never become matchable without capturing its transcript boundary.
+    /// `.previousSession` is terminal: a delayed receipt from an older session cannot
+    /// reactivate an entry in a replacement session.
     public mutating func update(_ id: String, state: TranscriptSendState,
                                 now: Date = Date(), working: Bool = false) {
         guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
+        if case .previousSession = messages[index].state { return }
         messages[index].state = state
         switch state {
         case .submitted, .unconfirmed:
@@ -91,6 +94,18 @@ public struct TranscriptOutbox: Sendable, Equatable {
         default:
             break
         }
+    }
+
+    /// True ONLY when `id` is still an active, baselined, wire-ready `.unconfirmed` entry in
+    /// the current session (not matched, discarded, demoted, or rolled into a previous session).
+    public func canRecoverUnsubmitted(_ id: String) -> Bool {
+        guard let message = messages.first(where: { $0.id == id }) else { return false }
+        guard message.state == .unconfirmed, message.baselineReady, message.wireReady else { return false }
+        if let messageSession = message.sessionID, let currentSession = lastSessionID,
+           messageSession != currentSession {
+            return false
+        }
+        return true
     }
 
     /// Records the actual wire payload (e.g. Gram-encoded attachment prompt) right before
@@ -107,34 +122,6 @@ public struct TranscriptOutbox: Sendable, Equatable {
             }
         }
         if let parsed = GramAttachmentPrompt.parse(wireText) { messages[index].files = parsed.files }
-    }
-
-    /// Re-stages an unresolved prompt (for example when `agent_prompt_unsubmitted`
-    /// contradicts an earlier same-text match from another client) as a fresh `.unconfirmed`
-    /// entry baselined against `entries`, so only a subsequent distinct transcript entry can
-    /// match and clear the recovery UI.
-    @discardableResult
-    public mutating func retrackUnconfirmed(text: String, wireText: String, author: TranscriptAuthor,
-                                            entries: [TranscriptEntry], sessionID: String?,
-                                            files: [TranscriptAttachment] = [],
-                                            now: Date = Date(), working: Bool = false) -> String {
-        let id = UUID().uuidString
-        let existing = Set(entries.compactMap { entry -> String? in
-            if case .user = entry.kind { return entry.id }
-            return nil
-        })
-        var resolvedFiles = files
-        if resolvedFiles.isEmpty, let parsed = GramAttachmentPrompt.parse(wireText) {
-            resolvedFiles = parsed.files
-        }
-        messages.append(TranscriptOutgoingMessage(
-            id: id, text: text, author: author,
-            state: .unconfirmed, files: resolvedFiles, wireText: wireText,
-            existingPromptIDs: existing, sessionID: sessionID,
-            baselineReady: true, wireReady: true,
-            handedOverAt: now, seenWorking: working
-        ))
-        return id
     }
 
     public mutating func prepare(_ id: String, entries: [TranscriptEntry], sessionID: String?) {
