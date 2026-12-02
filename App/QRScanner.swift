@@ -13,11 +13,15 @@ struct QRScannerView: UIViewControllerRepresentable {
     var onFound: (String) -> Void
     /// Called when the camera cannot run at all (denied, restricted, or no device).
     var onUnavailable: (QRScannerUnavailable) -> Void
+    /// When false, the caller owns the success haptic (e.g., `PairingSheet` fires it on
+    /// validated QR lock-on instead of firing for any non-pairing QR in frame).
+    var hapticOnScan: Bool = true
 
     func makeUIViewController(context: Context) -> QRScannerController {
         let controller = QRScannerController()
         controller.onFound = onFound
         controller.onUnavailable = onUnavailable
+        controller.hapticOnScan = hapticOnScan
         return controller
     }
 
@@ -27,6 +31,7 @@ struct QRScannerView: UIViewControllerRepresentable {
         // the sheet appears to ignore a successful scan.
         controller.onFound = onFound
         controller.onUnavailable = onUnavailable
+        controller.hapticOnScan = hapticOnScan
     }
 }
 
@@ -64,6 +69,7 @@ enum QRScannerUnavailable: Equatable {
 final class QRScannerController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
     var onFound: ((String) -> Void)?
     var onUnavailable: ((QRScannerUnavailable) -> Void)?
+    var hapticOnScan = true
 
     private let session = AVCaptureSession()
     private var preview: AVCaptureVideoPreviewLayer?
@@ -165,7 +171,9 @@ final class QRScannerController: UIViewController, AVCaptureMetadataOutputObject
         sessionQueue.async { [session] in
             if session.isRunning { session.stopRunning() }
         }
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        if hapticOnScan {
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        }
         onFound?(value)
     }
 }

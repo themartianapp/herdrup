@@ -952,9 +952,20 @@ enum HerdrSetup {
 private struct ConnectRowButtonStyle: ButtonStyle {
     var held: Bool
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background(configuration.isPressed || held ? Palette.surfaceRaised : Color.clear)
-            .animation(.easeOut(duration: configuration.isPressed ? 0.05 : 0.2), value: configuration.isPressed || held)
+        configuration.label.modifier(ConnectRowPressLook(pressed: configuration.isPressed, held: held))
+    }
+}
+
+private struct ConnectRowPressLook: ViewModifier {
+    let pressed: Bool
+    let held: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .background(pressed || held ? Palette.surfaceRaised : Color.clear)
+            .scaleEffect(pressed && !held && !reduceMotion && AppMotion.allowed ? 0.985 : 1)
+            .animation(AppMotion.press(reduceMotion: reduceMotion), value: pressed || held)
     }
 }
 
@@ -994,6 +1005,7 @@ struct ConnectView: View {
     @ObservedObject private var devicePairing = DevicePairing.shared
     @State private var showingPairSheet = false
     @State private var pairChoice: PairChoice?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private enum PairChoice { case approve, qr }
 
@@ -1005,22 +1017,30 @@ struct ConnectView: View {
                     header
                     if devicePairing.phase != .idle {
                         pairCardSection
+                            .transition(AppMotion.opacityTransition)
                     }
                     if !pairedEntries.isEmpty {
                         pairedSection
+                            .transition(AppMotion.opacityTransition)
                     }
                     if !fromAccountHosts.isEmpty {
                         fromAccountSection
+                            .transition(AppMotion.opacityTransition)
                     }
                     if !savedList.isEmpty {
                         savedHostsSection
+                            .transition(AppMotion.opacityTransition)
                     }
                     if sharedMachines.isEmpty {
-                        if savedHosts.hosts.isEmpty { emptyState }
+                        if savedHosts.hosts.isEmpty {
+                            emptyState
+                                .transition(AppMotion.opacityTransition)
+                        }
                         scanButton
                         addHostButton
                     } else {
                         sharedSection
+                            .transition(AppMotion.opacityTransition)
                         DisclosureGroup("Connect your own machine", isExpanded: $showingOwnerSetup) {
                             VStack(spacing: 18) {
                                 emptyState
@@ -1035,6 +1055,9 @@ struct ConnectView: View {
                     // Someone shared an agent: their invite, as a QR code or a link.
                     inviteButtons
                 }
+                .animation(AppMotion.fade(reduceMotion: reduceMotion), value: savedHosts.hosts.map(\.id))
+                .animation(AppMotion.fade(reduceMotion: reduceMotion), value: sharedMachines.groups.map(\.id))
+                .animation(AppMotion.fade(reduceMotion: reduceMotion), value: devicePairing.phase)
                 .padding(22)
                 // Cap + center the column on iPad/macOS so the host list doesn't
                 // stretch edge to edge; inert on iPhone (narrower than the cap).
@@ -1114,7 +1137,7 @@ struct ConnectView: View {
                                    subtitle: "\(group.agentNames.joined(separator: ", ")) · shared by \(group.ownerName)",
                                    connecting: openingShared == group.id)
                     }
-                    .buttonStyle(ConnectRowButtonStyle(held: false))
+                    .buttonStyle(ConnectRowButtonStyle(held: openingShared == group.id))
                     .disabled(connecting != nil || openingShared != nil)
                     .accessibilityIdentifier("shared-machine-row")
                 }
@@ -1187,22 +1210,22 @@ struct ConnectView: View {
                 Text(connecting ? "Connecting…" : subtitle)
                     .font(connectFont(14))
                     .foregroundStyle(connecting ? Palette.text : Palette.textDim).lineLimit(1)
-                    .contentTransition(.opacity)
+                    .contentTransition(AppMotion.allowed ? .opacity : .identity)
             }
             Spacer(minLength: 8)
             ZStack {
                 if connecting {
-                    Spinner().foregroundStyle(Palette.textDim)
-                        .transition(.opacity)
+                    Spinner(diameter: 14, lineWidth: 1.75).foregroundStyle(Palette.text)
+                        .transition(AppMotion.opacityTransition)
                 } else {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 13, weight: .semibold)).foregroundStyle(Palette.textFaint)
-                        .transition(.opacity)
+                        .transition(AppMotion.opacityTransition)
                 }
             }
             .frame(width: 20)
         }
-        .animation(.easeInOut(duration: 0.15), value: connecting)
+        .animation(AppMotion.fade(reduceMotion: reduceMotion), value: connecting)
         .padding(.horizontal, 18).padding(.vertical, 10)
         .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
         .contentShape(Rectangle())
@@ -1825,11 +1848,16 @@ struct FolderBrowser: View {
     let initialPath: String?
     let onPick: (String) -> Void
 
+    private enum NavDirection { case none, deeper, up }
+
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var path = ""
     @State private var dirs: [String] = []
     @State private var loading = true
     @State private var error: String?
+    @State private var navDirection: NavDirection = .none
+    @State private var pathVersion = 0
 
     var body: some View {
         NavigationStack {
@@ -1843,6 +1871,7 @@ struct FolderBrowser: View {
                         .padding(.horizontal, 16).padding(.vertical, 10)
                     Divider().overlay(Palette.hairlineQuiet)
                     content
+                        .clipped()
                     Button("Use this folder") { onPick(path); dismiss() }
                         .buttonStyle(.capsule(.filled, .large, fullWidth: true))
                         .disabled(loading || error != nil || path.isEmpty)
@@ -1856,40 +1885,60 @@ struct FolderBrowser: View {
                     Button("Cancel") { dismiss() }.foregroundStyle(Palette.textDim)
                 }
             }
-            .task { await load(initialPath) }
+            .task { await load(initialPath, direction: .none) }
+        }
+    }
+
+    private var listTransition: AnyTransition {
+        switch navDirection {
+        case .none: return AppMotion.opacityTransition
+        case .deeper: return AppMotion.drillTransition(forward: true, reduceMotion: reduceMotion)
+        case .up: return AppMotion.drillTransition(forward: false, reduceMotion: reduceMotion)
         }
     }
 
     @ViewBuilder
     private var content: some View {
-        if loading {
-            FolderRowsSkeleton()
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        } else if let error {
-            VStack(spacing: 8) {
-                FieldErrorLine(error)
-                Text("Type a path in the folder field instead.")
-                    .font(Typography.app(12)).foregroundStyle(Palette.textFaint)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity).padding(24)
-        } else {
-            ScrollView {
-                VStack(spacing: 0) {
-                    if path != "/" {
-                        folderRow(icon: "arrow.up", label: "..") { Task { await load(parent(of: path)) } }
-                        divider
-                    }
-                    ForEach(dirs, id: \.self) { name in
-                        folderRow(icon: "folder", label: name) { Task { await load(join(path, name)) } }
-                        if name != dirs.last { divider }
-                    }
-                    if dirs.isEmpty {
-                        Text("No subfolders here").font(Typography.app(13)).foregroundStyle(Palette.textFaint)
-                            .frame(maxWidth: .infinity).padding(.vertical, 24)
+        ZStack {
+            if loading {
+                FolderRowsSkeleton()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .transition(AppMotion.opacityTransition)
+            } else if let error {
+                VStack(spacing: 8) {
+                    FieldErrorLine(error)
+                    Text("Type a path in the folder field instead.")
+                        .font(Typography.app(12)).foregroundStyle(Palette.textFaint)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity).padding(24)
+                .transition(AppMotion.opacityTransition)
+            } else {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        if path != "/" {
+                            folderRow(icon: "arrow.up", label: "..") {
+                                Task { await load(parent(of: path), direction: .up) }
+                            }
+                            divider
+                        }
+                        ForEach(dirs, id: \.self) { name in
+                            folderRow(icon: "folder", label: name) {
+                                Task { await load(join(path, name), direction: .deeper) }
+                            }
+                            if name != dirs.last { divider }
+                        }
+                        if dirs.isEmpty {
+                            Text("No subfolders here").font(Typography.app(13)).foregroundStyle(Palette.textFaint)
+                                .frame(maxWidth: .infinity).padding(.vertical, 24)
+                        }
                     }
                 }
+                .id(pathVersion)
+                .transition(listTransition)
             }
         }
+        .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: loading)
+        .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: pathVersion)
     }
 
     private func folderRow(icon: String, label: String, _ action: @escaping () -> Void) -> some View {
@@ -1904,27 +1953,37 @@ struct FolderBrowser: View {
             }
             .padding(.horizontal, 16).padding(.vertical, 13).contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.listRow)
     }
 
     private var divider: some View {
         Rectangle().fill(Palette.hairlineQuiet).frame(height: 1).padding(.leading, 16)
     }
 
-    private func load(_ target: String?) async {
+    private func load(_ target: String?, direction: NavDirection) async {
+        navDirection = direction
         loading = true
         error = nil
         do {
             let listing = try await client.listDir(path: target)
-            path = listing.path
-            dirs = listing.entries.filter(\.isDir).map(\.name)
+            withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
+                path = listing.path
+                dirs = listing.entries.filter(\.isDir).map(\.name)
+                pathVersion += 1
+                loading = false
+            }
         } catch let apiError as APIError {
             // `self.error` — a bare `catch` binds an implicit `error`, so unqualified would shadow.
-            self.error = "Couldn't open that folder (\(apiError.code))."
+            withAnimation(AppMotion.fade(reduceMotion: reduceMotion)) {
+                self.error = "Couldn't open that folder (\(apiError.code))."
+                loading = false
+            }
         } catch {
-            self.error = "Folder browsing needs the herdr fork updated on this machine."
+            withAnimation(AppMotion.fade(reduceMotion: reduceMotion)) {
+                self.error = "Folder browsing needs the herdr fork updated on this machine."
+                loading = false
+            }
         }
-        loading = false
     }
 
     /// The parent path, staying absolute (root's parent is root).
@@ -3521,7 +3580,8 @@ struct TerminalHomeView: View {
     /// predictable reading of a click on a minimised menu; the chevron above expands
     /// without changing section.
     private func railSectionButton(_ tab: HomeTab, badge: Int = 0) -> some View {
-        Button {
+        let isSelected = selectedTab == tab
+        return Button {
             select(tab)
             // Selecting a rail section explicitly expands the regular-width sidebar.
             sidebarMinimized = false
@@ -3530,10 +3590,13 @@ struct TerminalHomeView: View {
                 .environment(\.symbolVariants, .fill)
                 .font(.system(size: 18, weight: .medium))
                 .overlay(alignment: .topTrailing) { tabBadge(badge).offset(x: 11, y: -6) }
-                .foregroundStyle(selectedTab == tab ? Palette.text : Palette.textDim)
+                .foregroundStyle(isSelected ? Palette.text : Palette.textDim)
                 .frame(width: 44, height: 40)
-                .background(selectedTab == tab ? Color.white.opacity(0.12) : Color.clear,
+                .background(isSelected ? Palette.surfaceRaised : Color.clear,
                             in: Capsule())
+                .overlay(Capsule().strokeBorder(isSelected ? Palette.hairline : Color.clear,
+                                                lineWidth: DesignTokens.Size.hairline))
+                .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: isSelected)
         }
         .buttonStyle(.plain)
         .hoverEffect(.highlight)
@@ -3563,6 +3626,7 @@ struct TerminalHomeView: View {
                 StatusDot(tone)
                 Text("\(count)")
                     .font(Typography.machine(13, .semibold))
+                    .monospacedDigit()
                     .contentTransition(AppMotion.numericText(reduceMotion: reduceMotion))
                     .foregroundStyle(Palette.text)
             }
@@ -4242,10 +4306,11 @@ struct TerminalHomeView: View {
     /// The top of the roster's scroll content: the search field and session pills, which
     /// scroll away with the list.
     private var rosterTitleBlock: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let showsSessions = runningSessions.count >= 2
+        return VStack(alignment: .leading, spacing: 6) {
             VStack(spacing: 0) {
                 searchField
-                if runningSessions.count >= 2 {
+                if showsSessions {
                     SessionPills(
                         sessions: runningSessions,
                         current: session,
@@ -4253,8 +4318,10 @@ struct TerminalHomeView: View {
                         onSelect: { onSwitchSession($0.default ? nil : $0.name) }
                     )
                     .padding(.top, 4).padding(.bottom, 6)
+                    .transition(AppMotion.searchBarTransition(reduceMotion: reduceMotion))
                 }
             }
+            .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: showsSessions)
         }
     }
 
@@ -4451,10 +4518,10 @@ struct TerminalHomeView: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { starPromptHeight = $0 }
                     .padding(.horizontal, 16)
                     .padding(.bottom, Self.starPromptBottomGap)
-                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    .transition(AppMotion.floatingPillTransition(reduceMotion: reduceMotion))
             }
         }
-        .animation(.easeOut(duration: 0.25), value: showStarPrompt)
+        .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: showStarPrompt)
     }
 
     private static let starPromptBottomGap: CGFloat = 12
@@ -4511,19 +4578,27 @@ struct TerminalHomeView: View {
     /// 4 s eager. The stack's children are whole sections (each an eager VStack of its rows),
     /// so being lazy only ever skipped building an off-screen section; RosterStress scrolls an
     /// 80-agent roster eagerly.
+    private var rosterGroupOrder: [String] {
+        fullList.rows.map { "\($0.id):\($0.group.rawValue)" }
+    }
+
     @ViewBuilder
     private var agentRosterStack: some View {
+        let reorderAnimation: Animation? = AppMotion.allowed && !reduceMotion
+            ? AppMotion.smooth(reduceMotion: false) : nil
         if ProcessInfo.processInfo.isiOSAppOnMac || forceEagerAgentRosterStack || groups.document != nil {
             VStack(alignment: .leading, spacing: 0) {
                 rosterTitleBlock
                 agentRosterRows
             }
+            .animation(reorderAnimation, value: rosterGroupOrder)
             .onAppear { onEagerAgentRosterStackAppear?() }
         } else {
             LazyVStack(alignment: .leading, spacing: 0) {
                 rosterTitleBlock
                 agentRosterRows
             }
+            .animation(reorderAnimation, value: rosterGroupOrder)
         }
     }
 
@@ -4747,7 +4822,9 @@ struct TerminalHomeView: View {
         VStack(alignment: .leading, spacing: 0) {
             // #352: a plain list row ("Archived  1 ›") at the end of the roster, not a header.
             disclosureRow("Archived", count: fullList.archived.count, open: !archivedCollapsed) {
-                archivedCollapsed.toggle()
+                withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
+                    archivedCollapsed.toggle()
+                }
             }
 
             if !archivedCollapsed {
@@ -4766,6 +4843,7 @@ struct TerminalHomeView: View {
                             }
                         }
                 }
+                .transition(AppMotion.opacityTransition)
             }
         }
         .confirmationDialog(
@@ -4903,7 +4981,9 @@ struct TerminalHomeView: View {
             if group.startsCollapsed && search.isEmpty {
                 disclosureRow(group.sectionTitle.capitalized, count: section.agentCount, open: !isCollapsed,
                               separator: aboveOpen != Self.disclosureKey(group)) {
-                    if isCollapsed { collapsed.remove(group) } else { collapsed.insert(group) }
+                    withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
+                        if isCollapsed { collapsed.remove(group) } else { collapsed.insert(group) }
+                    }
                 }
             }
 
@@ -5236,6 +5316,8 @@ struct TerminalHomeView: View {
                     .font(Typography.app(DesignTokens.Text.DisclosureCount.size, DesignTokens.Text.DisclosureCount.weight))
                     .foregroundStyle(Palette.textDim)
                     .monospacedDigit()
+                    .contentTransition(AppMotion.numericText(reduceMotion: reduceMotion))
+                    .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: count)
                 // The folder row's chevron: right when closed, turned 90° while open.
                 Image(systemName: "chevron.right")
                     .font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.textFaint)
@@ -6720,7 +6802,13 @@ struct TerminalPaneContent: View {
                 // the header and ABOVE the terminal so it takes its own flow space and
                 // never covers output or fights the header/edge-back gestures; Claude
                 // Code panes only, shown at most once (see showTuiBanner).
-                if showTuiBanner { tuiBanner }
+                VStack(spacing: 0) {
+                    if showTuiBanner {
+                        tuiBanner
+                            .transition(AppMotion.searchBarTransition(reduceMotion: reduceMotion))
+                    }
+                }
+                .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: showTuiBanner)
                 // The live terminal: a real SwiftTerm VT fed by the pane.stream raw
                 // byte firehose (#40), full-bleed as the machine ground. A terminal
                 // tap enables direct PTY input; the reply bar remains the deliberate
@@ -6903,6 +6991,7 @@ struct TerminalPaneContent: View {
                                 if let note = actionNote {
                                     Text(note).font(Typography.app(12)).foregroundStyle(Palette.textDim)
                                         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 4)
+                                        .transition(AppMotion.opacityTransition)
                                         // Identified so a failing receipt can quote the refusal instead of
                                         // reporting only that nothing happened.
                                         .accessibilityIdentifier("terminal-action-note")
@@ -6912,6 +7001,7 @@ struct TerminalPaneContent: View {
                                     controlBar
                                 }
                             }
+                            .animation(AppMotion.fade(reduceMotion: reduceMotion), value: actionNote)
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomChromeHeight = $0 }
                             // The terminal's height no longer depends on the composer, so it
                             // is a stable measure of the room the composer grows over.
@@ -7445,11 +7535,15 @@ struct TerminalPaneContent: View {
             do {
                 _ = try await client.prompt(pane: pane, text: "/tui default",
                                             waitUntil: HerdrClient.anyAgentStatus, timeoutMs: 6000)
-                tuiClassicPrompted = true
+                withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
+                    tuiClassicPrompted = true
+                }
                 actionNote = "Switched. Claude Code will open in smooth-scroll mode from now on"
             } catch let error as APIError {
                 if PromptRejection(error).mayHaveReachedAgent {
-                    tuiClassicPrompted = true
+                    withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
+                        tuiClassicPrompted = true
+                    }
                     actionNote = Self.promptRejectionNote(for: error)
                 } else {
                     actionNote = "Couldn't switch. Tap Switch to try again"
@@ -7462,7 +7556,11 @@ struct TerminalPaneContent: View {
 
     /// [Not now] / ✕ — asked once, for ALL agents: set the one-time flag so the banner
     /// never nags again (persisted app-wide via @AppStorage).
-    private func dismissTuiBanner() { tuiClassicPrompted = true }
+    private func dismissTuiBanner() {
+        withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
+            tuiClassicPrompted = true
+        }
+    }
 
     // MARK: input
 
@@ -7593,8 +7691,10 @@ struct TerminalPaneContent: View {
     /// Tapping twice cancels without sending input.
     private var ctrlCap: some View {
         Button {
-            AppHaptics.impact(.light)
-            ctrlArmed.toggle()
+            AppHaptics.selection()
+            withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) {
+                ctrlArmed.toggle()
+            }
         } label: {
             ComposerQuickKeyLabel(text: "ctrl", armed: ctrlArmed, grouped: true)
         }
@@ -10416,20 +10516,38 @@ struct SettingsView: View {
         textSizeControl(
             caption: "App text — lists, menus & settings",
             value: "\(Int((uiFontScale * 100).rounded()))%",
-            preview: { Text("The quick brown fox").font(Typography.app(15)) },
+            preview: {
+                Text("The quick brown fox")
+                    .font(Typography.app(15))
+                    .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: uiFontScale)
+            },
             canDecrease: uiFontScale > 0.9, onDecrease: { stepFontScale(-0.1) },
-            canReset: uiFontScale != 1.0, onReset: { uiFontScale = 1.0 },
+            canReset: uiFontScale != 1.0, onReset: {
+                guard uiFontScale != 1.0 else { return }
+                uiFontScale = 1.0
+                AppHaptics.selection()
+            },
             canIncrease: uiFontScale < 1.4, onIncrease: { stepFontScale(0.1) },
             identifier: "settings-app-font"
         )
         // Terminal font (`settingsTerminalFontSize`: the owner's or a guest's own), 9–24 pt.
+        // Uses the real point size directly (independent of `Typography.scale`) so stepping
+        // Terminal text visibly resizes the preview to match `LiveTerminalView`.
         let terminalFont = settingsTerminalFontSize
         textSizeControl(
             caption: "Terminal text — agent output",
             value: "\(String(format: "%g", terminalFont.wrappedValue)) pt",
-            preview: { Text("~ $ herdr").font(Typography.machine(15)) },
+            preview: {
+                Text("~ $ herdr")
+                    .font(.custom(Typography.plexMonoName(.regular), fixedSize: CGFloat(terminalFont.wrappedValue)))
+                    .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: terminalFont.wrappedValue)
+            },
             canDecrease: terminalFont.wrappedValue > 9, onDecrease: { stepTerminalFont(-1) },
-            canReset: terminalFont.wrappedValue != 12.5, onReset: { terminalFont.wrappedValue = 12.5 },
+            canReset: terminalFont.wrappedValue != 12.5, onReset: {
+                guard terminalFont.wrappedValue != 12.5 else { return }
+                terminalFont.wrappedValue = 12.5
+                AppHaptics.selection()
+            },
             canIncrease: terminalFont.wrappedValue < 24, onIncrease: { stepTerminalFont(1) },
             identifier: "settings-terminal-font"
         )
@@ -10456,6 +10574,9 @@ struct SettingsView: View {
                     Spacer(minLength: 8)
                     Text(value)
                         .font(Typography.machine(13, .bold)).foregroundStyle(Palette.textDim)
+                        .monospacedDigit()
+                        .contentTransition(AppMotion.numericText(reduceMotion: reduceMotion))
+                        .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: value)
                         .accessibilityIdentifier("\(identifier)-value")
                 }
                 .padding(.horizontal, 18).padding(.vertical, 14)
@@ -10477,15 +10598,20 @@ struct SettingsView: View {
 
     /// Step the UI scale by `delta`, rounded to 0.1 and clamped to [0.9, 1.4].
     private func stepFontScale(_ delta: Double) {
-        let next = ((uiFontScale + delta) * 10).rounded() / 10
-        uiFontScale = min(1.4, max(0.9, next))
+        let next = min(1.4, max(0.9, ((uiFontScale + delta) * 10).rounded() / 10))
+        guard next != uiFontScale else { return }
+        uiFontScale = next
+        AppHaptics.selection()
     }
 
     /// Step the terminal font by `delta` points, clamped to [9, 24] — matches the
     /// per-agent ⋯ menu and ⌘± controls.
     private func stepTerminalFont(_ delta: Double) {
         let font = settingsTerminalFontSize
-        font.wrappedValue = min(24, max(9, font.wrappedValue + delta))
+        let next = min(24, max(9, font.wrappedValue + delta))
+        guard next != font.wrappedValue else { return }
+        font.wrappedValue = next
+        AppHaptics.selection()
     }
 
     /// #357: A− / Reset / A+ as three equal round buttons, 38 pt tall, `surfaceRaised`;
@@ -10499,7 +10625,7 @@ struct SettingsView: View {
                 .background(Capsule().fill(Palette.surfaceRaised.opacity(enabled ? 1 : 0.5)))
                 .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ComposerQuickKeyButtonStyle())
         .hoverEffect(.highlight)
         .disabled(!enabled)
     }
@@ -10535,6 +10661,7 @@ struct SettingsView: View {
             }
             sectionLabel("REPORT")
             actionRow(latencyCopied ? "Copied ✓" : "Copy report") { copyLatencyReport() }
+                .animation(AppMotion.fade(reduceMotion: reduceMotion), value: latencyCopied)
             actionRow("Reset") {
                 TypingLatencyRecorder.shared.reset()
                 latencyReports = TypingLatencyRecorder.shared.report()
@@ -10554,6 +10681,7 @@ struct SettingsView: View {
             appVersion: info?["CFBundleShortVersionString"] as? String,
             build: info?["CFBundleVersion"] as? String)
         latencyCopied = true
+        AppHaptics.notification(.success)
         Task { try? await Task.sleep(nanoseconds: 2_000_000_000); latencyCopied = false }
     }
 

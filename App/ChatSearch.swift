@@ -9,7 +9,7 @@ enum ChatSearch {
         for range in TranscriptSearch.ranges(in: text, query: query) {
             if let start = AttributedString.Index(range.lowerBound, within: result),
                let end = AttributedString.Index(range.upperBound, within: result) {
-                result[start..<end].backgroundColor = Color.yellow.opacity(0.35)
+                result[start..<end].backgroundColor = Palette.brand.opacity(0.30)
             }
         }
         return result
@@ -62,14 +62,17 @@ struct ChatSearchResults: View {
     let selectedID: String?
     @Environment(\.chatTextScale) private var textScale
     @Environment(\.chatSearchReveal) private var reveal
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ForEach(hits) { hit in
+            let selected = selectedID == hit.id
             let result = Text(ChatSearch.highlighted(hit.excerpt, query: query))
                 .font(Typography.app(13 * textScale))
                 .padding(8)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(selectedID == hit.id ? Palette.surfaceRaised : Color.clear)
+                .background(selected ? Palette.surfaceRaised : Color.clear)
+                .animation(AppMotion.fade(reduceMotion: reduceMotion), value: selected)
                 .accessibilityIdentifier("chat-search-result")
                 .id("search:" + hit.id)
             // Only the selected result reports where it is: the others are never revealed.

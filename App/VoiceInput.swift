@@ -371,12 +371,19 @@ struct MicButton: View {
                 if dictator.state == .requesting {
                     Spinner().foregroundStyle(Palette.textDim)
                         .frame(width: 44, height: 44)
+                        .transition(AppMotion.opacityTransition)
+                } else if dictator.isRecording {
+                    ComposerActionIcon(
+                        image: Image(systemName: "stop.circle.fill"),
+                        tint: Palette.brand
+                    )
+                    .transition(AppMotion.iconSwapTransition(reduceMotion: reduceMotion))
                 } else {
                     ComposerActionIcon(
-                        image: dictator.isRecording ? Image(systemName: "stop.circle.fill") : Image("ComposerMic"),
-                        tint: dictator.isRecording ? Palette.brand : tint
+                        image: Image("ComposerMic"),
+                        tint: tint
                     )
-                    .contentTransition(AppMotion.symbolReplace(reduceMotion: reduceMotion))
+                    .transition(AppMotion.iconSwapTransition(reduceMotion: reduceMotion))
                 }
             }
             .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: dictator.state)

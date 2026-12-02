@@ -15,6 +15,8 @@ struct GitHubStarPromptCard: View {
     /// Below this capsule width the star circle is dropped (the same rule as the desktop app).
     static let compactWidth: CGFloat = 340
     @State private var compact = false
+    @State private var starBounce = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 0) {
@@ -22,6 +24,7 @@ struct GitHubStarPromptCard: View {
                 Image(systemName: "star.fill")
                     .font(.system(size: 19))
                     .foregroundStyle(Palette.text)
+                    .guardedSymbolBounce(value: starBounce, reduceMotion: reduceMotion)
                     .frame(width: 40, height: 40)
                     .background(Palette.ground, in: Circle())
                     .padding(.leading, 8)
@@ -40,7 +43,11 @@ struct GitHubStarPromptCard: View {
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.leading, compact ? 16 : 11)
-            Button(action: onStar) {
+            Button {
+                starBounce += 1
+                AppHaptics.notification(.success)
+                onStar()
+            } label: {
                 Text("Star")
                     .font(Typography.app(15, .semibold)).foregroundStyle(Palette.ground)
                     .padding(.horizontal, 14)
@@ -48,7 +55,7 @@ struct GitHubStarPromptCard: View {
                     .background(Palette.text, in: Capsule())
                     .fixedSize()
             }
-            .buttonStyle(.plain)
+            .buttonStyle(StarCapsulePressStyle())
             .accessibilityLabel("Star on GitHub")
             .accessibilityIdentifier("github-star-card-star")
             Button(action: onNotNow) {
@@ -58,18 +65,41 @@ struct GitHubStarPromptCard: View {
                     .frame(width: 36, height: 36)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(StarCapsulePressStyle())
             .padding(.trailing, 6)
             .accessibilityLabel("Not now")
             .accessibilityIdentifier("github-star-card-not-now")
         }
         .padding(.vertical, 8)
         .frame(minHeight: 56)
+        .onAppear {
+            if AppMotion.allowed && !reduceMotion {
+                starBounce += 1
+            }
+        }
         .onGeometryChange(for: Bool.self) { $0.size.width < Self.compactWidth } action: { compact = $0 }
         .background(Palette.surfaceRaised, in: Capsule())
         .overlay(Capsule().stroke(Palette.hairline, lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Enjoying HerdrUp? Star it on GitHub")
         .accessibilityIdentifier("github-star-card")
+    }
+}
+
+private struct StarCapsulePressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.modifier(StarCapsulePressLook(pressed: configuration.isPressed))
+    }
+}
+
+private struct StarCapsulePressLook: ViewModifier {
+    let pressed: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(pressed && !reduceMotion && AppMotion.allowed ? 0.94 : 1)
+            .opacity(pressed ? 0.85 : 1)
+            .animation(AppMotion.press(reduceMotion: reduceMotion), value: pressed)
     }
 }

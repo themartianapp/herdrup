@@ -122,16 +122,55 @@ enum AppMotion {
         guard allowed && !reduceMotion else { return .identity }
         return .numericText()
     }
+
+    /// Directional drill-down / step-up transition for hierarchical browsers (e.g. FolderBrowser);
+    /// opacity-only under Reduce Motion and `.identity` when motion is off.
+    static func drillTransition(forward: Bool, reduceMotion: Bool) -> AnyTransition {
+        guard allowed else { return .identity }
+        if reduceMotion { return .opacity }
+        return .asymmetric(
+            insertion: .move(edge: forward ? .trailing : .leading).combined(with: .opacity),
+            removal: .move(edge: forward ? .leading : .trailing).combined(with: .opacity)
+        )
+    }
 }
 
-/// Direct UIKit haptic feedback helpers.
-///
-/// Prefer this over SwiftUI's `.sensoryFeedback(...)` modifier: on iOS 27 Simulator,
-/// `LocationBasedFeedbackAdaptor.generate()` can crash with a dangling `AG::AttributeID`
-/// when a view hosting `.sensoryFeedback` unmounts or transitions out in the same update
-/// pass as its trigger. Direct UIKit generators have no AttributeGraph dependency.
+/// Subtle breathing caret for active 4-digit OTP boxes. Clock-driven via `TimelineView` so it
+/// never traps XCUITest idle waits, and holds steady under Reduce Motion or when motion is off.
+struct OTPCaret: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let paused = reduceMotion || !AppMotion.allowed
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: paused)) { timeline in
+            let seconds = timeline.date.timeIntervalSinceReferenceDate
+            let opacity = paused ? 1.0 : 0.28 + 0.72 * (0.5 + 0.5 * cos(seconds * .pi / 0.55))
+            Rectangle()
+                .fill(Palette.text)
+                .frame(width: 2, height: 24)
+                .opacity(opacity)
+        }
+    }
+}
+
+extension View {
+    /// Applies `.symbolEffect(.bounce, value:)` only when motion is allowed and Reduce Motion is off.
+    @ViewBuilder
+    func guardedSymbolBounce<V: Equatable>(value: V, reduceMotion: Bool) -> some View {
+        if AppMotion.allowed && !reduceMotion {
+            self.symbolEffect(.bounce, value: value)
+        } else {
+            self
+        }
+    }
+}
+
+/// Direct UIKit haptic feedback, avoiding SwiftUI `.sensoryFeedback(..., trigger:)` which can
+/// crash `LocationBasedFeedbackAdaptor.generate()` (`SIGSEGV`) on iOS 27 when a triggered view
+/// unmounts or transitions during the same update pass.
+@MainActor
 enum AppHaptics {
-    enum ImpactWeight {
+    enum ImpactStyle {
         case light, medium, soft
     }
 
@@ -139,34 +178,34 @@ enum AppHaptics {
         case success, error, warning
     }
 
-    @MainActor static func selection() {
-        guard AppMotion.allowed else { return }
+    static func selection() {
         #if os(iOS)
+        guard AppMotion.allowed else { return }
         UISelectionFeedbackGenerator().selectionChanged()
         #endif
     }
 
-    @MainActor static func impact(_ weight: ImpactWeight = .light) {
-        guard AppMotion.allowed else { return }
+    static func impact(_ style: ImpactStyle = .light, intensity: CGFloat = 1.0) {
         #if os(iOS)
-        let style: UIImpactFeedbackGenerator.FeedbackStyle = switch weight {
+        guard AppMotion.allowed else { return }
+        let uiStyle: UIImpactFeedbackGenerator.FeedbackStyle = switch style {
         case .light: .light
         case .medium: .medium
         case .soft: .soft
         }
-        UIImpactFeedbackGenerator(style: style).impactOccurred()
+        UIImpactFeedbackGenerator(style: uiStyle).impactOccurred(intensity: intensity)
         #endif
     }
 
-    @MainActor static func notification(_ kind: NotificationKind) {
-        guard AppMotion.allowed else { return }
+    static func notification(_ kind: NotificationKind) {
         #if os(iOS)
-        let type: UINotificationFeedbackGenerator.FeedbackType = switch kind {
+        guard AppMotion.allowed else { return }
+        let uiType: UINotificationFeedbackGenerator.FeedbackType = switch kind {
         case .success: .success
         case .error: .error
         case .warning: .warning
         }
-        UINotificationFeedbackGenerator().notificationOccurred(type)
+        UINotificationFeedbackGenerator().notificationOccurred(uiType)
         #endif
     }
 }

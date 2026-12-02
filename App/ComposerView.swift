@@ -595,21 +595,28 @@ struct ComposerQuickKeyLabel: View {
     @State private var hovering = false
 
     private var fill: Color {
-        if armed { return Palette.working }
+        if armed { return Palette.brand }
         if primary { return hovering && isEnabled ? ComposerStyle.primaryKeyHover : Palette.text }
         if grouped { return hovering && isEnabled ? Palette.surfaceRaised : .clear }
         return hovering && isEnabled ? Palette.surfaceRaised : Palette.surface
     }
 
     var body: some View {
-        Group {
+        HStack(spacing: 4) {
+            if armed {
+                Circle()
+                    .fill(Palette.onAccent)
+                    .frame(width: 5, height: 5)
+                    .transition(AppMotion.badgeTransition(reduceMotion: reduceMotion))
+                    .accessibilityHidden(true)
+            }
             if let imageName {
                 Image(imageName).resizable().renderingMode(.template).frame(width: 14, height: 14)
             } else {
                 Text(text).font(.system(size: 12 * Typography.scale, design: .monospaced))
             }
         }
-        .foregroundStyle(primary || armed ? Palette.ground : Palette.textDim)
+        .foregroundStyle(armed ? Palette.onAccent : (primary ? Palette.ground : Palette.textDim))
         .padding(.horizontal, 10)
         .frame(minWidth: minWidth, minHeight: 34)
         // All capsules (owner, 2026-11-24): a lone key, the pinned Return included, is a capsule;
@@ -618,7 +625,7 @@ struct ComposerQuickKeyLabel: View {
             if grouped { Rectangle().fill(fill) } else { Capsule().fill(fill) }
         }
         .opacity(isEnabled ? 1 : 0.4)
-        .animation(AppMotion.press(reduceMotion: reduceMotion), value: armed)
+        .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: armed)
         .animation(AppMotion.press(reduceMotion: reduceMotion), value: hovering)
         .onHover { hovering = $0 }
     }

@@ -290,6 +290,7 @@ struct PromptLogToolbarButton: View {
     var identifier = "prompt-log-button"
 
     @State private var showing = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         if store.supported {
@@ -301,8 +302,10 @@ struct PromptLogToolbarButton: View {
                     if store.badgeCount > 0 {
                         badge(store.badgeCount)
                             .offset(x: 9, y: -8)
+                            .transition(AppMotion.badgeTransition(reduceMotion: reduceMotion))
                     }
                 }
+                .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: store.badgeCount)
                 .modifier(SlotModifier(inSectionBar: inSectionBar))
             }
             .buttonStyle(.plain)
@@ -335,6 +338,7 @@ struct PromptLogToolbarButton: View {
             .font(.system(size: DesignTokens.Text.BadgeCount.size,
                           weight: DesignTokens.Text.BadgeCount.weight))
             .monospacedDigit()
+            .contentTransition(AppMotion.numericText(reduceMotion: reduceMotion))
             .foregroundStyle(.white)
             .padding(.horizontal, 4)
             .frame(minWidth: 16, minHeight: 16)
@@ -366,6 +370,7 @@ struct PromptLogSheet: View {
 
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showEarlier = false
     @State private var rowSwipes = RowSwipeController(edge: .trailing)
 
@@ -396,6 +401,7 @@ struct PromptLogSheet: View {
                                 ForEach(store.board.earlier) { item in
                                     row(for: item)
                                 }
+                                .transition(AppMotion.opacityTransition)
                             }
                         }
                     }
@@ -486,7 +492,7 @@ struct PromptLogSheet: View {
     private var earlierDisclosure: some View {
         let count = store.board.earlier.count
         return Button {
-            withAnimation(.easeInOut(duration: 0.18)) { showEarlier.toggle() }
+            withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) { showEarlier.toggle() }
         } label: {
             HStack(spacing: DesignTokens.Space.stackMedium) {
                 Text("Earlier")
@@ -499,9 +505,12 @@ struct PromptLogSheet: View {
                                          DesignTokens.Text.DisclosureCount.weight))
                     .foregroundStyle(Palette.textDim)
                     .monospacedDigit()
-                Image(systemName: showEarlier ? "chevron.down" : "chevron.right")
+                    .contentTransition(AppMotion.numericText(reduceMotion: reduceMotion))
+                Image(systemName: "chevron.right")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Palette.textFaint)
+                    .rotationEffect(.degrees(showEarlier ? 90 : 0))
+                    .animation(AgentFolderMotion.chevron(reduceMotion: reduceMotion), value: showEarlier)
             }
             .padding(.horizontal, 16)
             .frame(minHeight: DesignTokens.Size.disclosureRow)
@@ -511,7 +520,7 @@ struct PromptLogSheet: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.listRow)
         .accessibilityLabel("Earlier, \(count)")
         .accessibilityValue(showEarlier ? "expanded" : "collapsed")
         .accessibilityIdentifier("prompt-log-earlier")
@@ -601,7 +610,11 @@ private struct PromptLogRow: View {
     }
 
     var body: some View {
-        Button { onOpen?() } label: {
+        Button {
+            guard let onOpen else { return }
+            AppHaptics.impact(.light)
+            onOpen()
+        } label: {
             HStack(alignment: .center, spacing: 10) {
                 AgentAvatarView(
                     agent: agent,
@@ -633,7 +646,7 @@ private struct PromptLogRow: View {
             .background(hovered ? Palette.surface : Palette.ground)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.listRow)
         .overlay(alignment: .trailing) {
             if hovered {
                 hoverActions

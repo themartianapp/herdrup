@@ -18,6 +18,8 @@ struct ServerUpdateCardView: View {
     let host: String
     @State private var confirming = false
     @State private var receipt = CopiedCommandReceipt.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.statusMotion) private var statusMotion
 
     static let handoffCommand = "herdr update --handoff"
 
@@ -40,10 +42,18 @@ struct ServerUpdateCardView: View {
                 }
             }
             .padding(.horizontal, DesignTokens.Space.screenInset).padding(.top, 10)
+            .animation(AppMotion.fade(reduceMotion: reduceMotion), value: card)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("server-update-card")
             .onAppear { model.markSeen() }
-            .onChange(of: card) { _, _ in model.markSeen() }
+            .onChange(of: card) { old, new in
+                model.markSeen()
+                if case .done = new, case .done = old {
+                    // Already completed; no duplicate haptic.
+                } else if case .done = new {
+                    AppHaptics.notification(.success)
+                }
+            }
             .alert(confirmTitle(card), isPresented: $confirming) {
                 Button("Cancel", role: .cancel) {}
                 Button(isRestartLater(card) ? "Download" : "Update") { model.apply() }
@@ -77,10 +87,12 @@ struct ServerUpdateCardView: View {
                   : "Takes about a minute. Terminals and agents keep running; the app reconnects by itself.")
                 .padding(.top, 4)
         case .updating(let step, let fraction, let phase, let done, let total, let restartLater):
-            header("arrow.triangle.2.circlepath", Palette.working, "Updating herdr")
+            header("arrow.triangle.2.circlepath", Palette.working, "Updating herdr", spinning: true)
             segments(step: step, fraction: fraction)
             Text(Self.nowLine(phase: phase, done: done, total: total, restartLater: restartLater))
                 .font(Typography.app(13)).foregroundStyle(Palette.text)
+                .monospacedDigit()
+                .contentTransition(AppMotion.numericText(reduceMotion: reduceMotion))
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 10)
                 .accessibilityIdentifier("server-update-now")
@@ -179,13 +191,29 @@ struct ServerUpdateCardView: View {
 
     // MARK: Pieces
 
-    private func header(_ symbol: String, _ tint: Color, _ title: String) -> some View {
+    private func header(_ symbol: String, _ tint: Color, _ title: String, spinning: Bool = false) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: symbol)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(tint)
-                .frame(width: 26, height: 26)
-                .background(Circle().fill(Palette.surfaceRaised))
+            Group {
+                if spinning {
+                    let turns = Spinner.turns(statusMotion: statusMotion, testsHoldStill: UITestMotion.off)
+                        && AppMotion.allowed && !reduceMotion
+                    TimelineView(.animation(paused: !turns)) { timeline in
+                        let angle = turns
+                            ? Angle.degrees((timeline.date.timeIntervalSinceReferenceDate * 240).truncatingRemainder(dividingBy: 360))
+                            : .zero
+                        Image(systemName: symbol)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(tint)
+                            .rotationEffect(angle)
+                    }
+                } else {
+                    Image(systemName: symbol)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(tint)
+                }
+            }
+            .frame(width: 26, height: 26)
+            .background(Circle().fill(Palette.surfaceRaised))
             Text(title)
                 .font(Typography.app(15, .semibold)).foregroundStyle(Palette.text)
                 .fixedSize(horizontal: false, vertical: true)
@@ -227,7 +255,7 @@ struct ServerUpdateCardView: View {
     private func segments(step: Int, fraction: Double) -> some View {
         HStack(alignment: .top, spacing: 4) {
             ForEach(Array(["Download", "Check", "Switch over"].enumerated()), id: \.offset) { index, label in
-                let fill = index < step ? 1 : (index == step ? fraction : 0)
+                let fill = min(max(index < step ? 1 : (index == step ? fraction : 0), 0), 1)
                 VStack(alignment: .leading, spacing: 6) {
                     RoundedRectangle(cornerRadius: 2).fill(Palette.surfaceRaised)
                         .frame(height: 4)
@@ -235,6 +263,7 @@ struct ServerUpdateCardView: View {
                             GeometryReader { proxy in
                                 RoundedRectangle(cornerRadius: 2).fill(Palette.working)
                                     .frame(width: proxy.size.width * fill)
+                                    .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: fill)
                             }
                         }
                     Text(label)
@@ -347,6 +376,7 @@ struct ServerUpdateCardView: View {
 private struct CardCommand: View {
     let command: String
     @State private var receipt = CopiedCommandReceipt.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let copied = receipt.text == command
@@ -362,6 +392,8 @@ private struct CardCommand: View {
                 HStack(spacing: 5) {
                     Image(systemName: copied ? "checkmark" : "doc.on.doc")
                         .font(.system(size: 12, weight: .semibold))
+                        .contentTransition(AppMotion.symbolReplaceDownUp(reduceMotion: reduceMotion))
+                        .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: copied)
                     Text(copied ? "Copied" : "Copy")
                 }
                 .foregroundStyle(Palette.text)

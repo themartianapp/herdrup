@@ -1004,6 +1004,9 @@ struct ChatView: View {
     @State private var findingPreviousMine = false
     /// The host keeps turn origins (`turn_origin`): the up arrow skips turns marked "other".
     @State private var honoursTurnOrigin = false
+    /// Row briefly ringed in `Palette.brand` on jump arrival (up-arrow jump or search hit).
+    @State private var highlightedRowID: String?
+    @State private var highlightClearTask: Task<Void, Never>?
 
     /// Which rows are drawn (`drawnStart`): the newest `renderWindow` until the chat lands,
     /// then from a fixed row down, so rows arriving at the tail never push out the top of
@@ -1108,8 +1111,12 @@ struct ChatView: View {
             for _ in 0..<12 {
                 guard selectedSearchHit == hit.id, findRequest != nil else { return }
                 if let frame = searchReveal.frame(of: hit.id), scrollPosition.reveal(frame) {
-                    if revealed { return }
+                    if revealed {
+                        pulseArrival(rowID: hit.rowID)
+                        return
+                    }
                     revealed = true
+                    pulseArrival(rowID: hit.rowID)
                     try? await Task.sleep(nanoseconds: 120_000_000)
                 } else {
                     try? await Task.sleep(nanoseconds: 30_000_000)
@@ -1117,6 +1124,7 @@ struct ChatView: View {
             }
             guard !revealed, selectedSearchHit == hit.id, findRequest != nil else { return }
             proxy.scrollTo("search:" + hit.id, anchor: .center)
+            pulseArrival(rowID: hit.rowID)
         }
     }
 
@@ -1133,6 +1141,8 @@ struct ChatView: View {
         .accessibilityIdentifier("chat-view")
         .accessibilityValue("turns=\(model.turns.count)")
         .onDisappear {
+            highlightClearTask?.cancel()
+            highlightClearTask = nil
             #if DEBUG
             SnapshotStress.noteDrawn(model, rows: 0)
             #endif
@@ -1493,6 +1503,7 @@ struct ChatView: View {
             formsSupported: model.formsSupported, formDraft: formDraft,
             hits: hits, query: hits.isEmpty ? "" : searchKey.query,
             selectedHitID: hits.isEmpty ? nil : selectedSearchHit,
+            highlighted: highlightedRowID == row.id,
             actions: actions)
     }
 
@@ -1668,12 +1679,30 @@ struct ChatView: View {
         }
         // The reader may have scrolled while the rows above were drawn.
         guard isCurrentJump(turnID, generation) else { return }
-        if reduceMotion {
+        if reduceMotion || !AppMotion.allowed {
             proxy.scrollTo(rowID, anchor: .top)
         } else {
             withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo(rowID, anchor: .top) }
         }
+        pulseArrival(rowID: rowID)
         Task { await settleJump(turnID, generation: generation, proxy) }
+    }
+
+    /// Briefly pulses a brand hairline ring around a jumped-to row (search or prompt navigation)
+    /// so the reader's eye lands directly on the target.
+    private func pulseArrival(rowID: String) {
+        guard AppMotion.allowed else { return }
+        highlightClearTask?.cancel()
+        withAnimation(AppMotion.fade(reduceMotion: reduceMotion)) {
+            highlightedRowID = rowID
+        }
+        highlightClearTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(950))
+            guard !Task.isCancelled else { return }
+            withAnimation(AppMotion.fade(reduceMotion: reduceMotion, duration: 0.35)) {
+                if highlightedRowID == rowID { highlightedRowID = nil }
+            }
+        }
     }
 
     /// Makes sure the jump arrived, then records the offset it settled at; from then on any
@@ -1901,6 +1930,8 @@ struct ChatView: View {
     private func planCard(_ items: [TranscriptPlanItem]) -> some View {
         let done = items.filter(\.done).count
         let allDone = done == items.count
+        let fraction = items.isEmpty ? 0.0 : Double(done) / Double(items.count)
+        let percent = Int((fraction * 100).rounded())
         let open = expanded.contains("plan")
         let shown = open ? Array(items.indices) : TranscriptPlanWindow.visible(items)
         let hidden = items.count - shown.count
@@ -1910,14 +1941,24 @@ struct ChatView: View {
                     ChatRowView.chevron(open: open, color: Palette.textFaint)
                     Text("TODO · \(done) OF \(items.count)")
                         .font(Typography.machine(10.5 * textScale, .semibold)).tracking(1.2).foregroundStyle(Palette.textFaint)
+                        .monospacedDigit()
                         .contentTransition(AppMotion.numericText(reduceMotion: reduceMotion))
                         .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: done)
                         .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: items.count)
                     Spacer(minLength: 8)
                     if !open, allDone {
                         Text("✓ All done").font(Typography.app(12 * textScale, .semibold)).foregroundStyle(ChatStyle.ok)
+                            .transition(AppMotion.badgeTransition(reduceMotion: reduceMotion))
+                    } else {
+                        Text("\(percent)%")
+                            .font(Typography.machine(10.5 * textScale, .semibold))
+                            .monospacedDigit()
+                            .contentTransition(AppMotion.numericText(reduceMotion: reduceMotion))
+                            .foregroundStyle(Palette.textFaint)
+                            .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: percent)
                     }
                 }
+                .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: allDone)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
@@ -1927,6 +1968,8 @@ struct ChatView: View {
             .accessibilityHint(open ? "Shows fewer items" : "Shows all items")
             .accessibilityAddTraits(.isButton)
             .accessibilityIdentifier("chat-plan-toggle")
+            ProgressBar(label: "To-do progress", fraction: fraction)
+                .accessibilityHidden(true)
             ForEach(Array(shown.enumerated()), id: \.element) { position, index in
                 let item = items[index]
                 if let phase = item.phase, position == 0 || items[shown[position - 1]].phase != phase {
@@ -1940,6 +1983,9 @@ struct ChatView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(item.done ? ChatStyle.ok :
                             item.status == .inProgress ? Palette.working : Palette.textDim)
+                        .contentTransition(AppMotion.symbolReplaceDownUp(reduceMotion: reduceMotion))
+                        .guardedSymbolBounce(value: item.done, reduceMotion: reduceMotion)
+                        .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: item.done)
                         .frame(width: 15).padding(.top, 3)
                     Text(item.text).font(Typography.app(14 * textScale, item.status == .inProgress ? .semibold : .regular))
                         .strikethrough(item.done, color: Palette.textFaint.opacity(0.6))
@@ -2056,6 +2102,7 @@ private struct ChatSubagentRow: View, Equatable {
     let onOpen: () -> Void
 
     @Environment(\.chatTextScale) private var textScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     nonisolated static func == (lhs: ChatSubagentRow, rhs: ChatSubagentRow) -> Bool {
         lhs.subagent == rhs.subagent && lhs.opens == rhs.opens
@@ -2103,9 +2150,8 @@ private struct ChatSubagentRow: View, Equatable {
     @ViewBuilder private var mark: some View {
         switch subagent.status {
         case .running:
-            Circle().fill(Palette.working)
-                .frame(width: 6, height: 6)
-                .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 3 }
+            ActivitySpinner(diameter: 10)
+                .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 1 }
         case .completed:
             Text("✓").font(Typography.app(13 * textScale, .semibold)).foregroundStyle(ChatStyle.ok)
         case .failed, .aborted:
@@ -2123,10 +2169,23 @@ private struct ChatSubagentRow: View, Equatable {
                 let nowMs = UInt64(max(context.date.timeIntervalSince1970 * 1000, 0))
                 let elapsed = subagent.startedMs > 0 && nowMs > subagent.startedMs
                     ? ChatDay.duration(ms: nowMs - subagent.startedMs) : nil
-                Text([subagent.lastIntent, elapsed].compactMap { $0 }.joined(separator: " · "))
+                HStack(spacing: 0) {
+                    if let intent = subagent.lastIntent {
+                        Text(elapsed != nil ? "\(intent) · " : intent)
+                            .lineLimit(1)
+                    }
+                    if let elapsed {
+                        Text(elapsed)
+                            .monospacedDigit()
+                            .contentTransition(AppMotion.numericText(reduceMotion: reduceMotion))
+                            .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: elapsed)
+                            .fixedSize()
+                    }
+                }
             }
         } else {
             Text([statusWord.capitalized, duration].compactMap { $0 }.joined(separator: " · "))
+                .monospacedDigit()
         }
     }
 
@@ -2374,10 +2433,12 @@ private struct ChatRowView: View, Equatable {
     let hits: [TranscriptSearchHit]
     let query: String
     let selectedHitID: String?
+    let highlighted: Bool
     let actions: ChatRowActions
 
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.chatTextScale) private var textScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Every drawing input; an input missing here is drawn stale. The actions only write
     /// state, and the environment (text size, size class) updates the row on its own.
@@ -2398,6 +2459,7 @@ private struct ChatRowView: View, Equatable {
             && lhs.hits == rhs.hits
             && lhs.query == rhs.query
             && lhs.selectedHitID == rhs.selectedHitID
+            && lhs.highlighted == rhs.highlighted
     }
 
     var body: some View {
@@ -2408,6 +2470,14 @@ private struct ChatRowView: View, Equatable {
             rowView(row)
             ChatSearchResults(hits: hits, query: query, selectedID: selectedHitID)
         }
+        .overlay {
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
+                .strokeBorder(Palette.brand.opacity(0.75), lineWidth: 1.5)
+                .padding(-4)
+                .opacity(highlighted ? 1 : 0)
+                .allowsHitTesting(false)
+        }
+        .animation(AppMotion.fade(reduceMotion: reduceMotion), value: highlighted)
     }
 
     private func toggle(_ key: String) {

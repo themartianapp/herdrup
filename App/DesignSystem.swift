@@ -819,6 +819,7 @@ struct ProgressBar: View {
                 shape.fill(Palette.surfaceRaised)
                 if let share {
                     shape.fill(Palette.brand).frame(width: width * share)
+                        .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: share)
                 } else if Spinner.turns(statusMotion: statusMotion, testsHoldStill: UITestMotion.off) {
                     let period: Double = reduceMotion ? 4 : 1.4
                     ProgressSweep(width: width, period: period).id(period)
