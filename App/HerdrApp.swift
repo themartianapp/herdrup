@@ -8897,6 +8897,11 @@ struct SettingsView: View {
     /// Settings → Shared access: guests, pending invites and the activity log, across machines.
     @StateObject private var guestAccess = GuestAccessModel()
     @Environment(\.guestMachineLabel) private var guestMachineLabel
+    #if DEBUG
+    /// Bumped at each touch-down under the HERDR_REDRAW_ON_TOUCH mock knob: a Settings pass, as
+    /// a load landing mid-tap would make (DebugTouchRedraw).
+    @State private var debugTouchRedraws = 0
+    #endif
 
     /// The owner's machine; nil in guest mode, where nothing is read from or done to one.
     private var ownerClient: HerdrClient? {
@@ -8910,7 +8915,10 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        Group {
+        #if DEBUG
+        let _ = debugTouchRedraws
+        #endif
+        return Group {
             if let detail {
                 // iPad split: the sidebar is the root list, so render ONLY the selected
                 // page here (no NavigationStack — the split view IS the nav).
@@ -8929,6 +8937,13 @@ struct SettingsView: View {
                 indexStack
             }
         }
+        #if DEBUG
+        // Mock knob HERDR_REDRAW_ON_TOUCH: a Settings pass at every touch-down (DebugTouchRedraw).
+        .onAppear { DebugTouchRedraw.installIfEnabled() }
+        .onReceive(NotificationCenter.default.publisher(for: DebugTouchRedraw.touchDown)) { _ in
+            debugTouchRedraws &+= 1
+        }
+        #endif
         // The gestures reference lives here now (moved out of the main tab bar);
         // reuse the same self-contained help view the first-run popup shows.
         .sheet(isPresented: $showGestures) {
@@ -9573,13 +9588,11 @@ struct SettingsView: View {
             glyphDivider
             glyphRow("Instant typing", systemImage: "keyboard",
                      subtitle: "Shows what you type at once and checks it against the server.") {
-                menuPicker("Instant typing", value: predictiveEchoLabel, identifier: "settings-instant-typing") {
-                    Picker("Instant typing", selection: $predictiveEcho) {
-                        Text("Auto").tag(PredictionEngine.Mode.auto.rawValue)
-                        Text("Always").tag(PredictionEngine.Mode.always.rawValue)
-                        Text("Off").tag(PredictionEngine.Mode.off.rawValue)
-                    }
-                }
+                menuPicker("Instant typing", value: predictiveEchoLabel, identifier: "settings-instant-typing",
+                           selection: $predictiveEcho,
+                           choices: [(label: "Auto", value: PredictionEngine.Mode.auto.rawValue),
+                                     (label: "Always", value: PredictionEngine.Mode.always.rawValue),
+                                     (label: "Off", value: PredictionEngine.Mode.off.rawValue)])
             }
             glyphDivider
             // "omp agents open in": Chat (default), Topics or Terminal (#481). The page's switch
@@ -9587,13 +9600,10 @@ struct SettingsView: View {
             glyphRow("omp agents open in", systemImage: "bubble.left.and.bubble.right",
                      subtitle: "Claude Code and Codex agents always open in the terminal.") {
                 menuPicker("omp agents open in", value: ompOpensInLabel,
-                           identifier: "settings-omp-opens-in") {
-                    Picker("omp agents open in", selection: $ompOpensIn) {
-                        Text("Topics").tag(ChatPreference.topics)
-                        Text("Chat").tag(ChatPreference.chat)
-                        Text("Terminal").tag(ChatPreference.terminal)
-                    }
-                }
+                           identifier: "settings-omp-opens-in", selection: $ompOpensIn,
+                           choices: [(label: "Topics", value: ChatPreference.topics),
+                                     (label: "Chat", value: ChatPreference.chat),
+                                     (label: "Terminal", value: ChatPreference.terminal)])
             }
             glyphDivider
             previewsRow
@@ -9816,25 +9826,22 @@ struct SettingsView: View {
         .buttonStyle(.plain)
     }
 
-    /// Picker(.menu) as B draws it: the value and a chevron.up.chevron.down, Geist 17 textDim,
-    /// trailing; the menu lists the choices with a checkmark.
-    private func menuPicker<Choices: View>(
-        _ title: String, value: String, identifier: String, @ViewBuilder choices: () -> Choices
+    /// Picker(.menu) as B draws it: the value and a chevron.up.chevron.down, Geist 17 textDim
+    /// (text while pressed), trailing; the menu lists the choices with a checkmark. A
+    /// StablePickerMenu: a Settings pass while the menu is open cannot drop the tap on a choice.
+    private func menuPicker<Value: Hashable>(
+        _ title: String, value: String, identifier: String, selection: Binding<Value>,
+        choices: [(label: String, value: Value)]
     ) -> some View {
-        let items = choices()
-        return Menu {
-            items
-        } label: {
+        StablePickerMenu(title, value: value, identifier: identifier, selection: selection,
+                         choices: choices) { pressed in
             HStack(spacing: 3) {
                 Text(value).font(Typography.app(17))
                 Image(systemName: "chevron.up.chevron.down").font(.system(size: 13, weight: .medium))
             }
-            .foregroundStyle(Palette.textDim)
+            .foregroundStyle(pressed ? Palette.text : Palette.textDim)
             .fixedSize()
         }
-        .accessibilityLabel(Text(title))
-        .accessibilityValue(Text(value))
-        .accessibilityIdentifier(identifier)
     }
 
     // MARK: Index summaries (computed from live state)
@@ -10428,13 +10435,8 @@ struct SettingsView: View {
                 Text("An agent finishes").font(Typography.app(17)).foregroundStyle(Palette.text)
                 Spacer()
                 menuPicker("An agent finishes", value: finishNotifications.wrappedValue.label,
-                           identifier: "settings-notify-finishes") {
-                    Picker("An agent finishes", selection: finishNotifications) {
-                        ForEach(FinishNotifications.allCases, id: \.self) { choice in
-                            Text(choice.label).tag(choice)
-                        }
-                    }
-                }
+                           identifier: "settings-notify-finishes", selection: finishNotifications,
+                           choices: FinishNotifications.allCases.map { (label: $0.label, value: $0) })
             }
             if finishNotifications.wrappedValue == .mine, turnOriginSupported == false {
                 Text("Herdr on this machine can't tell your requests apart yet, so you'll hear about every agent that finishes.")

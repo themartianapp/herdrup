@@ -372,15 +372,19 @@ final class SettingsTests: XCTestCase {
     /// "An agent finishes" is Off / Only my requests / Always (owner decision 2026-11-06). On a
     /// herdr without `turn_origin` (the plain mock), Only my requests says it falls back to every
     /// finished turn; with it (`HERDR_MOCK_TURN_ORIGIN`), no note. Ends on Off, the default.
+    /// Every touch-down redraws Settings, and each choice still takes a single tap.
     func testAgentFinishesOffersOnlyMyRequestsWithAFallbackNote() {
         for turnOrigin in [false, true] {
-            let app = XCUIApplication.launched(mock: "settings",
-                                               environment: turnOrigin ? ["HERDR_MOCK_TURN_ORIGIN": "1"] : [:])
+            // Every tap also redraws Settings (HERDR_REDRAW_ON_TOUCH), as a load landing
+            // mid-tap does: a menu rebuilt by that redraw used to drop the tap on a choice.
+            var environment = ["HERDR_REDRAW_ON_TOUCH": "1"]
+            if turnOrigin { environment["HERDR_MOCK_TURN_ORIGIN"] = "1" }
+            let app = XCUIApplication.launched(mock: "settings", environment: environment)
             let manage = app.staticTexts["Notifications"].firstMatch
             XCTAssertTrue(manage.exists(within: 15), "Settings should list Notifications")
             manage.tap()
-            // By identifier, whatever type it reads as: the menu Picker is a PopUpButton to the
-            // modern attributes and a Button to the legacy ones, and XCTest alternates.
+            // By identifier, whatever type it reads as: a button with a menu can read as a
+            // PopUpButton or a Button, depending on the attributes XCTest asks for.
             let picker = app.descendants(matching: .any)["settings-notify-finishes"].firstMatch
             XCTAssertTrue(picker.exists(within: 10), "\"An agent finishes\" should be a picker")
 
@@ -394,31 +398,29 @@ final class SettingsTests: XCTestCase {
             }
 
             func choose(_ option: String) {
+                XCTAssertTrue(picker.waitForHittable(timeout: 10), "the picker should be tappable")
+                picker.tap()
                 // Tap the item once the menu has settled: it exists, is hittable and its frame
-                // held still between two reads (the menu animates in). Reopen once if the first
-                // tap hit the dismissing backdrop (see testSettingsDefaultDecidesWhereOmpOpens).
-                for _ in 0..<2 where picker.value as? String != option {
-                    XCTAssertTrue(picker.waitForHittable(timeout: 10), "the picker should be tappable")
-                    picker.tap()
-                    let choice = item(option)
-                    var lastFrame = CGRect.null
-                    // Frame before hittability: on an item still animating in, `isHittable`
-                    // records a failure instead of answering false.
-                    XCTAssertTrue(poll(5, every: 0.2) {
-                        guard choice.exists, !choice.frame.isEmpty, choice.isHittable else { return false }
-                        defer { lastFrame = choice.frame }
-                        return choice.frame == lastFrame
-                    }, "the menu should offer \(option)")
-                    for other in ["Off", "Only my requests", "Always"] {
-                        XCTAssertTrue(item(other).exists(within: 5), "the menu should offer \(other)")
-                    }
-                    choice.tap()
-                    // The choice can land seconds after the tap, the screen untappable meanwhile:
-                    // in #855 b339f5f9, #873 j_4718dfe9 and #874 j_92a755dd, Off read as chosen
-                    // only after 3 s, and reopening the menu then hit nothing and failed.
-                    _ = poll(10, every: 0.3) { picker.value as? String == option }
+                // held still between two reads (the menu animates in).
+                let choice = item(option)
+                var lastFrame = CGRect.null
+                // Frame before hittability: on an item still animating in, `isHittable`
+                // records a failure instead of answering false.
+                XCTAssertTrue(poll(5, every: 0.2) {
+                    guard choice.exists, !choice.frame.isEmpty, choice.isHittable else { return false }
+                    defer { lastFrame = choice.frame }
+                    return choice.frame == lastFrame
+                }, "the menu should offer \(option)")
+                for other in ["Off", "Only my requests", "Always"] {
+                    XCTAssertTrue(item(other).exists(within: 5), "the menu should offer \(other)")
                 }
-                XCTAssertEqual(picker.value as? String, option)
+                // One tap chooses. A SwiftUI Menu dropped it when a new menu was pushed into the
+                // open one at that moment: the item lit up and the menu stayed open, and the
+                // retry this replaces tapped the picker's spot, the open menu's Off row (16 of
+                // 62 jobs to 2 Dec 2026). The picker is a StablePickerMenu now.
+                choice.tap()
+                _ = poll(10, every: 0.3) { picker.value as? String == option }
+                XCTAssertEqual(picker.value as? String, option, "one tap on \(option) should choose it")
             }
 
             choose("Only my requests")
