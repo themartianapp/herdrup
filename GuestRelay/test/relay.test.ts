@@ -1038,9 +1038,19 @@ describe("usage ping", () => {
   });
 
   it("accepts every client in the contract and a 32-character version and build", async () => {
-    const apps = ["ios", "ipados", "macos-catalyst", "desktop-macos", "desktop-linux", "desktop-windows"];
+    const apps = ["ios", "ipados", "macos-catalyst", "desktop-macos", "desktop-linux", "desktop-windows", "web"];
     for (const app of apps) expect((await ping(validPing({ app, version: "v".repeat(32), build: "9".repeat(32) }))).status).toBe(204);
     expect(writes.mock.calls.map(([point]) => point?.blobs?.[0])).toEqual(apps);
+  });
+
+  it("accepts a ping from the guest web and still refuses unknown apps", async () => {
+    const body = validPing({ app: "web", version: "1.0.0", build: "1" });
+    const response = await ping(body);
+    expect(response.status).toBe(204);
+    expect(writes.mock.calls).toEqual([[{ indexes: [body.install], blobs: ["web", "1.0.0", "1"], doubles: [1] }]]);
+    writes.mockClear();
+    for (const app of ["Web", "browser", "web "]) expect((await ping(validPing({ app }))).status).toBe(400);
+    expect(writes).not.toHaveBeenCalled();
   });
 
   it("refuses anything but the exact schema with 400 and writes nothing", async () => {

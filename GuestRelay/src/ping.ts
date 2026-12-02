@@ -7,7 +7,7 @@ import { errorResponse, log, readCapped, type Env } from "./relay";
 /** Largest ping body. The contract's body is under 200 bytes. */
 export const MAX_PING_BYTES = 512;
 
-export const PING_APPS = ["ios", "ipados", "macos-catalyst", "desktop-macos", "desktop-linux", "desktop-windows"] as const;
+export const PING_APPS = ["ios", "ipados", "macos-catalyst", "desktop-macos", "desktop-linux", "desktop-windows", "web"] as const;
 
 const PING_KEYS = ["app", "build", "install", "v", "version"];
 // 16 random bytes as b64url without padding.
