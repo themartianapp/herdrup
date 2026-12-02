@@ -133,6 +133,26 @@ final class GramColumnTests: XCTestCase {
         }
     }
 
+    /// The sidebar's Refresh says how it went in Gram's banner, under the column on iPad
+    /// (herdrup#1010). Keeps the wide capture of the finished banner that design/STYLE.md's
+    /// screenshot check asks for; GramTests keeps the phone's (`gram-refresh-status`).
+    func testSidebarRefreshShowsItsResultInTheBanner() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .pad,
+                      "iPhone shows the result in the pill's sheet (GramTests)")
+        let app = launchGram()
+        XCTAssertTrue(app.staticTexts["clientloop"].exists(within: 10), app.debugDescription)
+        let refresh = app.buttons["Refresh"].firstMatch
+        XCTAssertTrue(refresh.exists(within: 5), "the sidebar should offer Refresh")
+        refresh.tap()
+        let status = app.staticTexts["gram-refresh-status"]
+        let finished = NSPredicate(format: "exists == true AND label IN %@", ["Up to date", "Refreshed"])
+        let settled = poll(15, every: 0.2) { finished.evaluate(with: status) }
+        let shown = status.exists ? status.label : "no status"
+        XCTAssertTrue(settled, "the banner should show the refresh result, got \(shown)")
+        XCTAssertTrue(status.isHittable, "the banner's result should be on screen")
+        record(app, "gram-refresh-status-wide")
+    }
+
     /// Dragging the right edge resizes Gram's column around its centre and the composer
     /// follows, without re-rendering the rows per tick; near 720 it snaps to Readable with its
     /// readout; the width survives a relaunch; a double tap resets to Wide. An agent's bubble
