@@ -92,6 +92,12 @@ public struct TranscriptOutbox: Sendable, Equatable {
         messages[index].baselineReady = true
     }
 
+    /// Removes a staged optimistic message without recording a transcript match (for example
+    /// when a Chat send proceeds without a transcript snapshot baseline).
+    public mutating func discard(_ id: String) {
+        messages.removeAll { $0.id == id }
+    }
+
     public mutating func reconcile(_ entries: [TranscriptEntry], sessionID: String?) {
         if let previous = lastSessionID, let current = sessionID, previous != current {
             recordedPromptIDs.removeAll(keepingCapacity: true)
@@ -138,12 +144,21 @@ public struct TranscriptOutbox: Sendable, Equatable {
     }
 
     /// Demotes a prompt still unmatched `after` seconds after its request returned.
-    /// Returns whether anything changed.
+    /// While `working` is true (the agent is actively executing a turn), a queued follow-up
+    /// cannot appear in the transcript until the current turn ends, so the unseen clock pauses
+    /// (advances its baseline to `now`) instead of falsely demoting to `.notSeen` during long
+    /// (>60 s) turns. Returns whether anything changed.
     @discardableResult
-    public mutating func demoteUnseen(now: Date, after: TimeInterval = TranscriptOutbox.unseenAfter) -> Bool {
+    public mutating func demoteUnseen(now: Date, after: TimeInterval = TranscriptOutbox.unseenAfter,
+                                      working: Bool = false) -> Bool {
         var changed = false
         for index in messages.indices where messages[index].isAwaitingRecord {
-            guard let since = messages[index].handedOverAt, now.timeIntervalSince(since) >= after else { continue }
+            guard let since = messages[index].handedOverAt else { continue }
+            if working {
+                if now > since { messages[index].handedOverAt = now }
+                continue
+            }
+            guard now.timeIntervalSince(since) >= after else { continue }
             messages[index].state = .notSeen
             changed = true
         }

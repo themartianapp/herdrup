@@ -87,6 +87,19 @@ public struct InputRouter: Sendable {
         return .intent
     }
 
+    /// Chooses the input mode for a pane given whether the reader is in Chat view.
+    ///
+    /// In Chat mode (`inChat == true`), prompts ALWAYS route as `.intent` (`agent.prompt`),
+    /// never silently downgraded to `.rawKeys` `pane.send_text` (which strips Enter and has
+    /// no Terminal key row to submit it). A stale `blocked` / `input_pending` snapshot or
+    /// missing `agent` info must not hijack a Chat reply; the daemon's live authoritative
+    /// state decides and returns an immediate refusal (`agent_blocked` / `agent_input_pending`)
+    /// so the client restores the draft cleanly.
+    public func mode(for agent: AgentInfo?, inChat: Bool) -> InputMode {
+        if inChat { return .intent }
+        return agent.map { mode(for: $0) } ?? .rawKeys
+    }
+
     /// The composer-aware readiness gate the new-agent PRE-FILL delivery polls on.
     ///
     /// Distinct from `mode(for:)` on purpose: routing a reader's reply only needs

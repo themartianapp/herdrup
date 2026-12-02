@@ -403,7 +403,7 @@ final class TopicsModel: ObservableObject {
     func send(client: HerdrClient, topicID: String, outgoingID id: String, text: String,
               shortest: String? = nil, attach: (@MainActor () async -> String?)? = nil) async -> Bool {
         let chat = chatModel(for: topicID)
-        guard await chat.prepareOutgoing(id, client: client) else { return false }
+        guard await chat.prepareOutgoing(id, client: client, requireSnapshot: true) else { return false }
         guard (shortest ?? text).utf8.count <= Self.maxMessageBytes else {
             chat.updateOutgoing(id, state: .notDelivered(Self.tooLong))
             sendNotes[topicID] = Self.tooLong
@@ -1861,7 +1861,7 @@ private struct TopicChat: View {
         .onDrop(of: [.item], isTargeted: $dropTargeted) { stageFiles($0) }
         .overlay {
             if dropTargeted {
-                RoundedRectangle(cornerRadius: 28)
+                RoundedRectangle(cornerRadius: ComposerStyle.cornerRadius, style: .continuous)
                     .strokeBorder(Palette.brand, lineWidth: 2)
                     .allowsHitTesting(false)
             }

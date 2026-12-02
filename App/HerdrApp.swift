@@ -6519,6 +6519,12 @@ struct TerminalPaneContent: View {
     @State private var keyFailureEpoch = 0
     @State private var keySendSequence = 0
     @State private var actionNote: String?
+    /// Whether `actionNote` reports text left unsubmitted in the agent's composer
+    /// (`agent_prompt_unsubmitted`), so Chat mode can offer an inline "Press Enter" action.
+    @State private var actionNoteLeftInComposer = false
+    /// Outgoing chat bubble id whose send produced `actionNote`, if any. Once that bubble
+    /// matches in the transcript (leaves `chatModel.outgoing`), the delivery note clears.
+    @State private var actionNoteOutgoingID: String?
     /// In-flight guard for the [Switch] banner action, so repeated taps don't queue multiple
     /// `/tui default` prompts (the reply box's send is gated by `sending`; this is its analogue).
     @State private var switchingTui = false
@@ -6603,9 +6609,14 @@ struct TerminalPaneContent: View {
     @State private var loadEarlierHistoryToken = 0
     /// The terminal's current height: the room the composer grows over.
     @State private var terminalHeight: CGFloat = 0
-    /// The note and quick-key row above the composer. With the composer's resting row,
-    /// the only layout height the bottom block reserves.
+    /// The note and quick-key row above the composer (Terminal mode). With the composer's
+    /// resting row and `chatNoteHeight`, the only layout height the bottom block reserves.
     @State private var bottomChromeHeight: CGFloat = 0
+    /// Height of the quiet centered Notice N3 caption below the composer in Chat mode.
+    @State private var chatNoteHeight: CGFloat = 0
+    private var totalBottomChromeHeight: CGFloat {
+        bottomChromeHeight + (showingChat ? chatNoteHeight : 0)
+    }
     private static let replyBarTopPadding: CGFloat = 4
     private static let replyBarBottomPadding: CGFloat = 8
     /// Find-bar state. `findRequest` is nil while the bar is closed, which is also what
@@ -6966,7 +6977,7 @@ struct TerminalPaneContent: View {
                                    inboxPreview: agent?.activityText,
                                    onOpenInbox: { setMode(.chat) },
                                    onOpenTerminal: { setMode(.terminal) })
-                            .padding(.bottom, -(bottomChromeHeight + ComposerStyle.restingHeight
+                            .padding(.bottom, -(totalBottomChromeHeight + ComposerStyle.restingHeight
                                 + Self.replyBarTopPadding + Self.replyBarBottomPadding))
                     }
                 }
@@ -6978,7 +6989,7 @@ struct TerminalPaneContent: View {
                 // the agent redraw its whole screen and froze the terminal behind a
                 // snapshot for up to a second: the "reload" felt while only typing (#301).
                 Color.clear
-                    .frame(height: bottomChromeHeight + ComposerStyle.restingHeight
+                    .frame(height: totalBottomChromeHeight + ComposerStyle.restingHeight
                         + Self.replyBarTopPadding + Self.replyBarBottomPadding)
                     .overlay(alignment: .bottom) {
                         // Under Topics the page's composer is not drawn at all (its slot keeps
@@ -6988,16 +6999,16 @@ struct TerminalPaneContent: View {
                         if !showingTopics {
                         VStack(spacing: 0) {
                             VStack(spacing: 0) {
-                                if let note = actionNote {
-                                    Text(note).font(Typography.app(12)).foregroundStyle(Palette.textDim)
-                                        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 4)
-                                        .transition(AppMotion.opacityTransition)
-                                        // Identified so a failing receipt can quote the refusal instead of
-                                        // reporting only that nothing happened.
-                                        .accessibilityIdentifier("terminal-action-note")
-                                }
-                                // Chat hides the key row: the composer is its only input.
+                                // Chat hides the key row and places notices below the composer (Notice N3).
                                 if !showingChat {
+                                    if let note = actionNote {
+                                        Text(note).font(Typography.app(12)).foregroundStyle(Palette.textDim)
+                                            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 4)
+                                            .transition(AppMotion.opacityTransition)
+                                            // Identified so a failing receipt can quote the refusal instead of
+                                            // reporting only that nothing happened.
+                                            .accessibilityIdentifier("terminal-action-note")
+                                    }
                                     controlBar
                                 }
                             }
@@ -7010,6 +7021,14 @@ struct TerminalPaneContent: View {
                                 // In Chat on iPad and Mac, the composer takes the conversation
                                 // column's width, centred under it; the terminal keeps the full width.
                                 .conversationColumn(showingChat)
+                            VStack(spacing: 0) {
+                                if showingChat, let note = actionNote {
+                                    chatActionNoteView(note)
+                                }
+                            }
+                            .conversationColumn(showingChat)
+                            .animation(AppMotion.fade(reduceMotion: reduceMotion), value: actionNote)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { chatNoteHeight = $0 }
                         }
                         .fixedSize(horizontal: false, vertical: true)
                         // Opaque, so rows the composer grows over do not show through the
@@ -7113,6 +7132,11 @@ struct TerminalPaneContent: View {
         // keyboard owner when it backgrounds so a hidden keep-mounted pane cannot
         // retain the software keyboard. Leaving the pane stops its attachments' uploads
         // (a send already waiting on one keeps it); coming back picks them up again.
+        .onChange(of: chatModel.outgoing) { _, outgoing in
+            if let id = actionNoteOutgoingID, !outgoing.contains(where: { $0.id == id }) {
+                setActionNote(nil)
+            }
+        }
         .onChange(of: isForeground) { _, nowFront in
             if nowFront {
                 replyUploader.resume()
@@ -7538,18 +7562,19 @@ struct TerminalPaneContent: View {
                 withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
                     tuiClassicPrompted = true
                 }
-                actionNote = "Switched. Claude Code will open in smooth-scroll mode from now on"
+                setActionNote("Switched. Claude Code will open in smooth-scroll mode from now on")
             } catch let error as APIError {
                 if PromptRejection(error).mayHaveReachedAgent {
                     withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
                         tuiClassicPrompted = true
                     }
-                    actionNote = Self.promptRejectionNote(for: error)
+                    setActionNote(Self.promptRejectionNote(for: error, inChat: showingChat),
+                                  leftInComposer: PromptRejection(error) == .leftInComposer)
                 } else {
-                    actionNote = "Couldn't switch. Tap Switch to try again"
+                    setActionNote("Couldn't switch. Tap Switch to try again")
                 }
             } catch {
-                actionNote = "Couldn't switch. Tap Switch to try again"
+                setActionNote("Couldn't switch. Tap Switch to try again")
             }
         }
     }
@@ -7862,11 +7887,11 @@ struct TerminalPaneContent: View {
             }
             replyAttachments += picked
             startReplyUploads(picked)
-            actionNote = outcome.note
+            setActionNote(outcome.note)
         }
         .overlay {
             if replyDropTargeted {
-                RoundedRectangle(cornerRadius: 28)
+                RoundedRectangle(cornerRadius: ComposerStyle.cornerRadius, style: .continuous)
                     .strokeBorder(Palette.brand, lineWidth: 2)
                     .padding(.horizontal, 12)
                     .padding(.top, 4)
@@ -7874,6 +7899,58 @@ struct TerminalPaneContent: View {
                     .allowsHitTesting(false)
             }
         }
+    }
+
+    private func setActionNote(_ text: String?, leftInComposer: Bool = false, outgoingID: String? = nil) {
+        actionNote = text
+        actionNoteLeftInComposer = text != nil && leftInComposer
+        actionNoteOutgoingID = text != nil ? outgoingID : nil
+    }
+
+    private func pressEnterFromNotice() {
+        send(.rawSequence("\r"))
+        if showingChat {
+            let chat = chatModel
+            Task {
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                await chat.refresh(client: client)
+            }
+        }
+    }
+
+    /// Notice N3: quiet centered caption below the Chat composer with a subtle status dot and
+    /// an inline "Press Enter" button when `agent_prompt_unsubmitted` left text in the pane's
+    /// composer, so the reader can submit without switching to Terminal.
+    @ViewBuilder
+    private func chatActionNoteView(_ note: String) -> some View {
+        HStack(alignment: .center, spacing: 6) {
+            Circle()
+                .fill(actionNoteLeftInComposer ? Palette.waiting : Palette.textFaint)
+                .frame(width: 5, height: 5)
+                .accessibilityHidden(true)
+            Text(note)
+                .font(Typography.app(12))
+                .foregroundStyle(Palette.textDim)
+                .multilineTextAlignment(.center)
+                .accessibilityIdentifier("terminal-action-note")
+            if actionNoteLeftInComposer {
+                Button {
+                    pressEnterFromNotice()
+                } label: {
+                    Text("Press Enter")
+                        .font(Typography.app(12, .semibold))
+                        .foregroundStyle(Palette.brand)
+                }
+                .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
+                .disabled(sending)
+                .accessibilityIdentifier("terminal-action-note-press-enter")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .center)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 6)
+        .transition(AppMotion.opacityTransition)
     }
     /// Stages every DROPPED file, one after another.
     ///
@@ -7930,7 +8007,7 @@ struct TerminalPaneContent: View {
         Task { @MainActor in
             let staged = await PastedFile.stage(provider, as: type)
             finishReplyAttachmentPaste(staged.attachment)
-            if let refusal = staged.refusal { actionNote = refusal }
+            if let refusal = staged.refusal { setActionNote(refusal) }
         }
         return true
     }
@@ -7940,12 +8017,12 @@ struct TerminalPaneContent: View {
     /// require a ready prompt; the host separately decides whether to accept the prompt.
     private func replyTakesAttachment() -> Bool {
         guard replyAttachments.count < ComposerStaging.maxAttachments else {
-            actionNote = "Up to \(ComposerStaging.maxAttachments) attachments at a time."
+            setActionNote("Up to \(ComposerStaging.maxAttachments) attachments at a time.")
             return false
         }
         guard agent?.name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
         else {
-            actionNote = "Choose a named agent to attach files."
+            setActionNote("Choose a named agent to attach files.")
             return false
         }
         return true
@@ -7960,7 +8037,7 @@ struct TerminalPaneContent: View {
     private func finishReplyAttachmentPaste(_ attachment: ComposerAttachment?) {
         loadingReplyAttachment = false
         guard let attachment else {
-            actionNote = "Couldn't add that attachment."
+            setActionNote("Couldn't add that attachment.")
             return
         }
         // Belt and braces: `loadingReplyAttachment` already serialises pastes, so this
@@ -7971,12 +8048,12 @@ struct TerminalPaneContent: View {
             if let staged = attachment.staged {
                 try? FileManager.default.removeItem(at: staged.dir)
             }
-            actionNote = "Up to \(ComposerStaging.maxAttachments) attachments at a time."
+            setActionNote("Up to \(ComposerStaging.maxAttachments) attachments at a time.")
             return
         }
         replyAttachments.append(attachment)
         startReplyUploads([attachment])
-        actionNote = nil
+        setActionNote(nil)
     }
 
     /// Starts uploading newly staged files at once, so Send only has to post them.
@@ -8008,20 +8085,34 @@ struct TerminalPaneContent: View {
     /// Routes a reader action through InputRouter, then executes the plan. A
     /// refusal is shown, never a silent no-op; a rejection surfaces a clear reason.
     private func send(_ action: InputAction) {
+        if case .submitText(let text) = action, !replyAttachments.isEmpty {
+            if !autoDelivering { userInputToken += 1 }
+            sendPromptWithAttachments(text, attachments: replyAttachments)
+            return
+        }
+        let mode = router.mode(for: agent, inChat: showingChat)
+        let plan = router.plan(action: action, pane: paneID, mode: mode)
+        let isKeyAction: Bool
+        switch plan {
+        case .keys, .rawText: isKeyAction = true
+        default: isKeyAction = false
+        }
+        // Prevent rapid double-taps, SavedPrompts, or programmatic sends from racing inside
+        // the daemon's delivery window while still allowing rapid keycaps to queue in order.
+        if !isKeyAction {
+            guard !sending else { return }
+        }
         // EVERY EXPLICIT HOST-SIDE INPUT cancels a retained resize frame, not just the
         // control-bar caps: this funnel also carries the reply submit, the saved-prompt
         // send and the raw sequences. The automatic pre-fill delivery is excluded on
         // purpose — nobody touched anything, so there is no user act to honour.
         if !autoDelivering { userInputToken += 1 }
-        if case .submitText(let text) = action, !replyAttachments.isEmpty {
-            sendPromptWithAttachments(text, attachments: replyAttachments)
-            return
-        }
-        let mode = agent.map { router.mode(for: $0) } ?? .rawKeys
-        let plan = router.plan(action: action, pane: paneID, mode: mode)
         let outgoingModel = showingChat && !autoDelivering ? chatModel : nil
+        // If the initial transcript load already failed (!hasSnapshot), skip staging an
+        // optimistic bubble (matching Desktop) and let `agent.prompt` proceed directly.
+        let canStageBubble = outgoingModel.map { !($0.loaded && !$0.hasSnapshot) } ?? false
         let outgoingID: String?
-        if case .submitText(let text) = action, !text.isEmpty {
+        if canStageBubble, case .submitText(let text) = action, !text.isEmpty {
             // The bubble enters (and the chat follows it) on the send motion; staged now.
             outgoingID = withAnimation(ChatSendMotion.bubble(reduceMotion: reduceMotion)) {
                 outgoingModel?.stageOutgoing(text: text, author: .owner)
@@ -8057,11 +8148,6 @@ struct TerminalPaneContent: View {
             guard let clearedReply, reply.isEmpty else { return }
             reply = clearedReply
         }
-        let isKeyAction: Bool
-        switch plan {
-        case .keys, .rawText: isKeyAction = true
-        default: isKeyAction = false
-        }
         // Keep rapid taps responsive, but dispatch their writes in order. A failure
         // cancels keys already queued behind it rather than silently changing a chord.
         let precedingKeySend = keySendTask
@@ -8096,17 +8182,17 @@ struct TerminalPaneContent: View {
                 case .text(let pane, let text):
                     try await client.sendText(pane: pane, text: text)
                     outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
-                    actionNote = nil
+                    setActionNote("Written to terminal; press Enter to run it.")
                 case .rawText(let pane, let text):
                     try await client.sendText(pane: pane, text: text)
                     outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
-                    actionNote = nil
+                    setActionNote(nil)
                 case .keys(let pane, let keys):
                     try await client.sendKeys(pane: pane, keys: keys)
                     outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
-                    actionNote = nil
+                    setActionNote(nil)
                 case .refused(let reason):
-                    actionNote = "not sent: \(reason)"
+                    setActionNote("not sent: \(reason)")
                     outgoingModel?.updateOutgoing(outgoingID, state: .notDelivered(reason))
                     restoreClearedReply()
                     return
@@ -8118,10 +8204,21 @@ struct TerminalPaneContent: View {
                 outgoingModel?.updateOutgoing(outgoingID, state: TranscriptSendState(rejection: apiError))
                 if isKeyAction { keyFailureEpoch += 1 }
                 if case .prompt = plan {
-                    actionNote = Self.promptRejectionNote(for: apiError)
+                    let rejection = PromptRejection(apiError)
+                    let bubbleTracked = outgoingID.map { id in
+                        outgoingModel?.outgoing.contains(where: { $0.id == id }) == true
+                    } ?? false
+                    if outgoingID != nil && !bubbleTracked && rejection.mayHaveReachedAgent
+                        && outgoingModel?.hasSnapshot == true {
+                        setActionNote(nil)
+                    } else {
+                        setActionNote(Self.promptRejectionNote(for: apiError, inChat: showingChat),
+                                      leftInComposer: rejection == .leftInComposer,
+                                      outgoingID: bubbleTracked && rejection.mayHaveReachedAgent ? outgoingID : nil)
+                    }
                     // A post-write/unknown rejection must not put text back for
                     // another tap; a definite pre-write rejection can be retried.
-                    if !PromptRejection(apiError).mayHaveReachedAgent {
+                    if !rejection.mayHaveReachedAgent {
                         restoreClearedReply()
                     }
                 } else if isKeyAction {
@@ -8130,9 +8227,9 @@ struct TerminalPaneContent: View {
                         : "send failed: \(apiError)"
                     let suffix = sequence.map { keySendSequence > $0 } == true
                         ? "; later queued keys were not sent" : ""
-                    actionNote = prefix + suffix
+                    setActionNote(prefix + suffix)
                 } else {
-                    actionNote = "send failed: \(apiError)"
+                    setActionNote("send failed: \(apiError)")
                     restoreClearedReply()
                 }
             } catch {
@@ -8141,19 +8238,27 @@ struct TerminalPaneContent: View {
                     keyFailureEpoch += 1
                     let suffix = sequence.map { keySendSequence > $0 } == true
                         ? "; later queued keys were not sent" : ""
-                    actionNote = "Key delivery uncertain — check the terminal before trying again" + suffix
+                    setActionNote("Key delivery uncertain — check the terminal before trying again" + suffix)
                 } else if case .prompt = plan {
-                    // A transport failure does not prove whether the server wrote
-                    // bytes before losing the response. Don't invite a blind resend.
-                    actionNote = "couldn't confirm delivery — check the terminal before sending again"
+                    let bubbleTracked = outgoingID.map { id in
+                        outgoingModel?.outgoing.contains(where: { $0.id == id }) == true
+                    } ?? false
+                    if outgoingID != nil && !bubbleTracked && outgoingModel?.hasSnapshot == true {
+                        setActionNote(nil)
+                    } else {
+                        // A transport failure does not prove whether the server wrote
+                        // bytes before losing the response. Don't invite a blind resend.
+                        setActionNote("couldn't confirm delivery — check the terminal before sending again",
+                                      outgoingID: bubbleTracked ? outgoingID : nil)
+                    }
                 } else {
-                    actionNote = "send failed: \(error)"
+                    setActionNote("send failed: \(error)")
                     restoreClearedReply()
                 }
             }
             // The request returned: look for the prompt in the transcript now, not at the
             // next agent event or poll. Off this task, so the composer is not held for it.
-            if let outgoingModel, outgoingID != nil {
+            if let outgoingModel {
                 Task { await outgoingModel.refresh(client: client) }
             }
         }
@@ -8174,14 +8279,15 @@ struct TerminalPaneContent: View {
         guard let target = agent?.name?.trimmingCharacters(in: .whitespacesAndNewlines),
               !target.isEmpty
         else {
-            actionNote = "Choose a named agent to attach files."
+            setActionNote("Choose a named agent to attach files.")
             return
         }
 
         let outgoingModel = showingChat ? chatModel : nil
-        let outgoingID = withAnimation(ChatSendMotion.bubble(reduceMotion: reduceMotion)) {
+        let canStageBubble = outgoingModel.map { !($0.loaded && !$0.hasSnapshot) } ?? false
+        let outgoingID = canStageBubble ? withAnimation(ChatSendMotion.bubble(reduceMotion: reduceMotion)) {
             outgoingModel?.stageOutgoing(text: text, author: .owner, files: attachments)
-        }
+        } : nil
         if outgoingID != nil { acceptChatSend() }
         sending = true
         let precedingKeySend = keySendTask
@@ -8212,7 +8318,7 @@ struct TerminalPaneContent: View {
                 delivered = files
             case .failure(let failure):
                 replyFailedAttachmentID = failure.attachment.id
-                actionNote = failure.note("send failed: \(failure.error)")
+                setActionNote(failure.note("send failed: \(failure.error)"))
                 outgoingModel?.updateOutgoing(outgoingID, state: .notDelivered("Attachment upload did not complete."))
                 return
             }
@@ -8229,16 +8335,34 @@ struct TerminalPaneContent: View {
                 try await submitPrompt(pane: paneID, text: prompt, outgoingModel: outgoingModel, outgoingID: outgoingID)
             } catch let apiError as APIError {
                 outgoingModel?.updateOutgoing(outgoingID, state: TranscriptSendState(rejection: apiError))
-                guard PromptRejection(apiError).mayHaveReachedAgent else {
-                    actionNote = GramAttachmentSender.progressNote(
-                        Self.promptRejectionNote(for: apiError),
-                        delivered: delivered.count, total: attachments.count)
+                let rejection = PromptRejection(apiError)
+                guard rejection.mayHaveReachedAgent else {
+                    setActionNote(GramAttachmentSender.progressNote(
+                        Self.promptRejectionNote(for: apiError, inChat: showingChat),
+                        delivered: delivered.count, total: attachments.count))
                     return
                 }
-                actionNote = Self.promptRejectionNote(for: apiError)
+                let bubbleTracked = outgoingID.map { id in
+                    outgoingModel?.outgoing.contains(where: { $0.id == id }) == true
+                } ?? false
+                if outgoingID != nil && !bubbleTracked && outgoingModel?.hasSnapshot == true {
+                    setActionNote(nil)
+                } else {
+                    setActionNote(Self.promptRejectionNote(for: apiError, inChat: showingChat),
+                                  leftInComposer: rejection == .leftInComposer,
+                                  outgoingID: bubbleTracked ? outgoingID : nil)
+                }
             } catch {
                 outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
-                actionNote = "couldn't confirm delivery — check the terminal before sending again"
+                let bubbleTracked = outgoingID.map { id in
+                    outgoingModel?.outgoing.contains(where: { $0.id == id }) == true
+                } ?? false
+                if outgoingID != nil && !bubbleTracked && outgoingModel?.hasSnapshot == true {
+                    setActionNote(nil)
+                } else {
+                    setActionNote("couldn't confirm delivery — check the terminal before sending again",
+                                  outgoingID: bubbleTracked ? outgoingID : nil)
+                }
             }
             // The prompt request returned: look for it in the transcript now.
             if let outgoingModel {
@@ -8298,16 +8422,22 @@ struct TerminalPaneContent: View {
             waitUntil: HerdrClient.anyAgentStatus, timeoutMs: 6000)
         // This pane is the owner's: a delivered prompt counts toward the GitHub star card.
         GitHubStarPrompt.recordPrompt(author: .owner, delivery: result, in: .standard)
+        let hasTrackedBubble = outgoingID.map { id in
+            outgoingModel?.outgoing.contains(where: { $0.id == id }) == true
+        } ?? false
+        let alreadyReconciled = outgoingID != nil && !hasTrackedBubble && outgoingModel?.hasSnapshot == true
         switch result {
         case .submitted:
-            actionNote = nil
+            setActionNote(nil)
             outgoingModel?.updateOutgoing(outgoingID, state: .submitted)
         case .writtenToPty:
             outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
-            actionNote = outgoingModel == nil ? "Sent to terminal; agent submission not verified" : nil
+            setActionNote((hasTrackedBubble || alreadyReconciled) ? nil : "Sent to terminal; agent submission not verified",
+                          outgoingID: hasTrackedBubble ? outgoingID : nil)
         case nil:
             outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
-            actionNote = outgoingModel == nil ? "couldn't confirm delivery — check the terminal before sending again" : nil
+            setActionNote((hasTrackedBubble || alreadyReconciled) ? nil : "couldn't confirm delivery — check the terminal before sending again",
+                          outgoingID: hasTrackedBubble ? outgoingID : nil)
         }
     }
 
@@ -8317,7 +8447,7 @@ struct TerminalPaneContent: View {
     /// Driven by the same `PromptRejection` the send paths use to decide whether to
     /// hand the text back, so the note can never say "failed" while the composer stays
     /// empty, or "sent" while the text comes back for a resend.
-    private static func promptRejectionNote(for error: APIError) -> String {
+    private static func promptRejectionNote(for error: APIError, inChat: Bool = false) -> String {
         switch PromptRejection(error) {
         case .unconfirmed:
             return "Couldn't tell whether the prompt reached the terminal — check before sending again"
@@ -8326,16 +8456,20 @@ struct TerminalPaneContent: View {
         case .submittedStatusUnknown:
             return "Prompt submitted; requested agent state not confirmed — check the terminal"
         case .leftInComposer:
-            return "left unsubmitted in the agent's prompt — tap Enter to send it"
+            return inChat
+                ? "Left in the agent's prompt"
+                : "left unsubmitted in the agent's prompt — tap Enter to send it"
         case .notDelivered:
             break
         }
         switch error.code {
         case "agent_blocked", "agent_input_pending":
-            // The agent is showing a menu (plan-approval / question). Routing normally
-            // switches to raw keys when this is detected; if a send still races the
-            // status here, tell the reader they can type the answer or use the keycaps.
-            return "agent is asking — type your answer or use the keys, then Enter"
+            // The agent is showing a menu (plan-approval / question). In Chat mode,
+            // routing stays on `agent.prompt` so the daemon's refusal restores the draft
+            // cleanly rather than silently typing into the PTY without Enter.
+            return inChat
+                ? "Agent is asking a question — answer above or in Terminal"
+                : "agent is asking — type your answer or use the keys, then Enter"
         case "agent_not_ready":
             return "agent not ready, try again"
         case "agent_prompt_not_received":
@@ -8402,7 +8536,7 @@ struct TerminalPaneContent: View {
                 GitHubStarPrompt.recordPrompt(author: .owner, delivery: delivery, in: .standard)
                 reply = ""
                 pendingPrefill = false
-                actionNote = nil
+                setActionNote(nil)
                 await refresh()
                 return true
             } catch {
@@ -8428,14 +8562,14 @@ struct TerminalPaneContent: View {
         while pendingPrefill && !Task.isCancelled {
             if reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { pendingPrefill = false; return }
             if await deliverPrefillOnce() { return }
-            actionNote = "starting \(title)…"
+            setActionNote("starting \(title)…")
             ticks += 1
             if ticks >= maxTicks {
                 // Give up the AUTO-deliver but NEVER trap the reader: release the lock so
                 // the reply bar is fully usable and a manual Send goes through the normal
                 // path. The typed task stays in the field for one tap.
                 pendingPrefill = false
-                actionNote = "couldn't auto-send, tap Send to deliver it"
+                setActionNote("couldn't auto-send, tap Send to deliver it")
                 return
             }
             try? await Task.sleep(nanoseconds: 1_500_000_000)

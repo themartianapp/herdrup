@@ -664,6 +664,95 @@ final class TranscriptStoreTests: XCTestCase {
                        "the agent finished a later turn without recording this prompt")
     }
 
+    /// A queued follow-up sent during a >60 s working turn must not be falsely demoted to
+    /// `.notSeen` while the agent is still working, and gets a full unseen window after the
+    /// turn finishes. If refreshes start failing, the clock still runs so nothing stays stuck.
+    func testUnmatchedSendIsNotDemotedWhileAgentIsWorkingForOverAMinute() async {
+        var clock = Date(timeIntervalSince1970: 1_000)
+        var pages: [String] = [
+            Self.page([Self.entry("old", "user", extra: #""text":"Earlier","author":"owner""#)], working: true),
+            Self.page([], working: true),
+            Self.page([], working: true),
+            Self.page([], working: false),
+            Self.page([], working: false),
+            Self.page([], working: false),
+        ]
+        let (client, _) = scripted { _ in pages.isEmpty ? Self.page([]) : pages.removeFirst() }
+        let store = TranscriptStore(target: "agent", now: { clock })
+        await store.refresh(client: client)
+
+        let followup = store.stageOutgoing(text: "Also run tests", author: .owner)
+        store.updateOutgoing(followup, state: .submitted)
+
+        clock += 65
+        await store.refresh(client: client)
+        XCTAssertEqual(store.outbox.messages.map(\.state), [.submitted],
+                       "active working turn >60 s must pause the unseen clock instead of demoting")
+
+        clock += 65 // 130 s total while still working
+        await store.refresh(client: client)
+        XCTAssertEqual(store.outbox.messages.map(\.state), [.submitted],
+                       "still working at 2+ minutes must not demote")
+
+        // Turn finishes: agent becomes idle. The 60 s unseen window begins from here.
+        clock += 5
+        await store.refresh(client: client)
+        XCTAssertEqual(store.outbox.messages.map(\.state), [.submitted],
+                       "becoming idle after a long turn must not demote immediately")
+
+        clock += 54 // 59 s since last working tick
+        await store.refresh(client: client)
+        XCTAssertEqual(store.outbox.messages.map(\.state), [.submitted])
+
+        clock += 1 // 60 s since last working tick
+        await store.refresh(client: client)
+        XCTAssertEqual(store.outbox.messages.map(\.state), [.notSeen],
+                       "a full minute after becoming idle without recording still demotes")
+
+        // If refreshes fail while `working` was last seen true, don't freeze pending forever.
+        let failing = HerdrClient(transport: RecordingTransport.error(code: "transcript_unavailable", message: "offline"))
+        let store2 = TranscriptStore(target: "agent", now: { clock })
+        let (seedClient, _) = scripted { _ in Self.page([], working: true) }
+        await store2.refresh(client: seedClient)
+        let id2 = store2.stageOutgoing(text: "Ping", author: .owner)
+        store2.updateOutgoing(id2, state: .submitted)
+        clock += 60
+        await store2.refresh(client: failing)
+        XCTAssertEqual(store2.outbox.messages.map(\.state), [.notSeen],
+                       "failing refreshes must not treat stale working state as active")
+    }
+
+    /// When initial transcript loading fails (`!hasSnapshot`), ChatView still lets the user
+    /// send a prompt by discarding the un-baselined optimistic bubble and returning `true`.
+    func testPrepareOutgoingAllowsSendWhenInitialLoadFailed() async {
+        let failing = HerdrClient(transport: RecordingTransport.error(code: "transcript_unavailable", message: "busy"))
+
+        let chatStore = TranscriptStore(target: "agent")
+        let chatID = chatStore.stageOutgoing(text: "Ship it", author: .owner)
+        let chatAllowed = await chatStore.prepareOutgoing(chatID, client: failing)
+        XCTAssertTrue(chatAllowed, "ChatView send must proceed even when initial transcript load failed")
+        XCTAssertTrue(chatStore.outbox.messages.isEmpty,
+                      "un-baselined optimistic bubble should be discarded rather than left stuck")
+    }
+
+    /// Callers that require a snapshot (Topics #853) still block and mark `.notDelivered`
+    /// when initial transcript loading fails.
+    func testPrepareOutgoingRefusesWhenSnapshotIsRequired() async {
+        let failing = HerdrClient(transport: RecordingTransport.error(code: "transcript_unavailable", message: "busy"))
+
+        let topicStore = TranscriptStore(target: "agent", topic: "t-1")
+        let topicID = topicStore.stageOutgoing(text: "Topic message", author: .owner)
+        let topicAllowed = await topicStore.prepareOutgoing(topicID, client: failing, requireSnapshot: true)
+        XCTAssertFalse(topicAllowed, "callers requiring a snapshot must still refuse when load fails")
+        XCTAssertFalse(topicStore.hasSnapshot)
+        XCTAssertEqual(topicStore.outbox.messages.count, 1)
+        if case .notDelivered = topicStore.outbox.messages.first?.state {
+            // expected
+        } else {
+            XCTFail("expected .notDelivered when snapshot is required, got \(String(describing: topicStore.outbox.messages.first?.state))")
+        }
+    }
+
     func testFirstPageCannotConsumeAnOutgoingMessageBeforeItsSendBoundary() async {
         var round = 0
         let (client, _) = scripted { _ in
