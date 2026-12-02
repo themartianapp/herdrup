@@ -9826,9 +9826,10 @@ struct SettingsView: View {
         .buttonStyle(.plain)
     }
 
-    /// Picker(.menu) as B draws it: the value and a chevron.up.chevron.down, Geist 17 textDim
-    /// (text while pressed), trailing; the menu lists the choices with a checkmark. A
-    /// StablePickerMenu: a Settings pass while the menu is open cannot drop the tap on a choice.
+    /// Picker(.menu) as B draws it: the value and a chevron.up.chevron.down, Geist 17 textDim,
+    /// trailing; the menu lists the choices with a checkmark. A StablePickerMenu: a Settings
+    /// pass while the menu is open cannot drop the tap on a choice. Pressed, the label dims as
+    /// the SwiftUI `Menu` it replaces did (a system button's highlight, alpha 0.2).
     private func menuPicker<Value: Hashable>(
         _ title: String, value: String, identifier: String, selection: Binding<Value>,
         choices: [(label: String, value: Value)]
@@ -9839,7 +9840,8 @@ struct SettingsView: View {
                 Text(value).font(Typography.app(17))
                 Image(systemName: "chevron.up.chevron.down").font(.system(size: 13, weight: .medium))
             }
-            .foregroundStyle(pressed ? Palette.text : Palette.textDim)
+            .foregroundStyle(Palette.textDim)
+            .opacity(pressed ? 0.2 : 1)
             .fixedSize()
         }
     }
