@@ -683,6 +683,7 @@ struct GramCodeBlock: View {
     /// The highlighted code, kept with its key: a streaming reply's block keeps its identity
     /// while its code grows, and must not show an older highlight.
     @State private var highlighted: Highlighted?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private struct Highlighted {
         let key: ChatCodeHighlights.Key
@@ -731,6 +732,8 @@ struct GramCodeBlock: View {
                                 copyGlyph(size: 11, tint: Palette.text)
                                 Text(copied ? "Copied" : "Copy")
                                     .foregroundStyle(Palette.text)
+                                    .contentTransition(AppMotion.allowed ? .opacity : .identity)
+                                    .animation(AppMotion.fade(reduceMotion: reduceMotion), value: copied)
                             }
                         }
                         .buttonStyle(.capsule(.plain, .compact))
@@ -776,6 +779,8 @@ struct GramCodeBlock: View {
         Image(systemName: copied ? "checkmark" : "doc.on.doc")
             .font(.system(size: size, weight: .semibold))
             .foregroundStyle(copied ? Palette.text : tint)
+            .contentTransition(AppMotion.symbolReplaceDownUp(reduceMotion: reduceMotion))
+            .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: copied)
     }
 
     /// Copy, then say so: the label turning to "Copied" is not read on its own.

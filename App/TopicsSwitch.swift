@@ -99,10 +99,23 @@ struct TopicsSwitchBanner: View {
     let status: TopicsSwitchStatus?
     /// Drops a switch herdr holds for when the agent finishes; nil where it cannot be cancelled.
     var onCancel: ((TopicsSwitchRequest) -> Void)? = nil
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if let status {
-            Notice(status.text, mark: mark(status), textIdentifier: "topics-switch-status", action: action(status))
+        ZStack {
+            if let status {
+                Notice(status.text, mark: mark(status), textIdentifier: "topics-switch-status", action: action(status))
+                    .transition(AppMotion.noticeTransition(reduceMotion: reduceMotion))
+            }
+        }
+        .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: status != nil)
+        .sensoryFeedback(trigger: status) { old, new -> SensoryFeedback? in
+            guard old != new, let new else { return nil }
+            switch new {
+            case .done: return .success
+            case .failed: return .error
+            case .working, .scheduled, .noLongerPending: return nil
+            }
         }
     }
 
@@ -144,6 +157,7 @@ struct Notice: View {
     /// The text's accessibility identifier, for UI tests that read it.
     var textIdentifier: String?
     var action: Action?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(_ text: String, mark: Mark? = nil, textIdentifier: String? = nil, action: Action? = nil) {
         self.text = text
@@ -155,17 +169,24 @@ struct Notice: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
         HStack(spacing: DesignTokens.Space.stackLarge) {
-            switch mark {
-            case .working?:
-                Spinner(diameter: 12, lineWidth: 1.5).foregroundStyle(Palette.textDim)
-            case .status(let status)?:
-                StatusDot(status)
-            case nil:
-                EmptyView()
+            if let mark {
+                ZStack {
+                    switch mark {
+                    case .working:
+                        Spinner(diameter: 12, lineWidth: 1.5).foregroundStyle(Palette.textDim)
+                            .transition(AppMotion.badgeTransition(reduceMotion: reduceMotion))
+                    case .status(let status):
+                        StatusDot(status)
+                            .transition(AppMotion.badgeTransition(reduceMotion: reduceMotion))
+                    }
+                }
+                .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: mark)
             }
             Text(text)
                 .font(Typography.app(DesignTokens.Text.PillDetail.size))
                 .foregroundStyle(Palette.text)
+                .contentTransition(AppMotion.allowed ? .opacity : .identity)
+                .animation(AppMotion.fade(reduceMotion: reduceMotion), value: text)
                 .lineSpacing(3)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
@@ -173,9 +194,11 @@ struct Notice: View {
             if let action {
                 Button(action.title, action: action.run)
                     .buttonStyle(.capsule(.text, .compact))
+                    .transition(AppMotion.opacityTransition)
                     .accessibilityIdentifier(action.identifier ?? "")
             }
         }
+        .animation(AppMotion.fade(reduceMotion: reduceMotion), value: action != nil)
         .padding(.leading, DesignTokens.Space.rowTrail)
         .padding(.trailing, action == nil ? DesignTokens.Space.rowTrail : DesignTokens.Space.stackSmall)
         .padding(.vertical, DesignTokens.Space.stackLarge)

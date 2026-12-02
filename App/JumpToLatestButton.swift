@@ -19,9 +19,14 @@ struct JumpToLatestButton: View {
     var diameter: CGFloat = 44
     let action: () -> Void
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var tapCount = 0
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            tapCount += 1
+            action()
+        } label: {
             Group {
                 if busy {
                     Spinner().foregroundStyle(Palette.text)
@@ -36,11 +41,22 @@ struct JumpToLatestButton: View {
             .frame(width: max(44, diameter), height: max(44, diameter))
             .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(JumpPillPressStyle(reduceMotion: reduceMotion))
+        .sensoryFeedback(.impact(weight: .light), trigger: tapCount)
         .accessibilityLabel(label)
         .help(label)
         .accessibilityValue(busy ? "Loading earlier messages" : "")
         .accessibilityIdentifier(identifier)
+    }
+
+    private struct JumpPillPressStyle: ButtonStyle {
+        let reduceMotion: Bool
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label
+                .scaleEffect(configuration.isPressed && !reduceMotion && AppMotion.allowed ? 0.92 : 1)
+                .opacity(configuration.isPressed ? 0.85 : 1)
+                .animation(AppMotion.press(reduceMotion: reduceMotion), value: configuration.isPressed)
+        }
     }
 
     private struct GlassCircle: ViewModifier {

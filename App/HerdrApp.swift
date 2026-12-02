@@ -2846,12 +2846,15 @@ struct TerminalHomeView: View {
                         header
                         if let error {
                             errorView(error)
+                                .transition(AppMotion.opacityTransition)
                         } else if loading && agents.isEmpty {
                             AgentRowsSkeleton(sidebar: hSizeClass == .regular)
+                                .transition(AppMotion.opacityTransition)
                                 .accessibilityIdentifier("agents-loading")
                             Spacer()
                         } else {
                             agentList
+                                .transition(AppMotion.opacityTransition)
                         }
                     case .settings:
                         SectionTopBar(title: "Settings") {
@@ -2867,6 +2870,7 @@ struct TerminalHomeView: View {
                         gramSidebar
                     }
                 }
+                .animation(AppMotion.fade(reduceMotion: reduceMotion), value: loading && agents.isEmpty)
                 // #360: the sections live in the iPhone tab bar's shape at the bottom of the
                 // column, with the Topics switch notice above them. A safe-area inset (not an
                 // overlay) so the lists end above both and can still scroll their last row
@@ -3040,9 +3044,14 @@ struct TerminalHomeView: View {
                             rosterAgents: agents,
                             onOpenPromptLog: { openPromptLogItem($0) })
                             .opacity(frontID != nil ? 1 : 0)
-                            .offset(x: frontID != nil ? 0 : 40)
+                            .offset(x: frontID != nil || reduceMotion || !AppMotion.allowed ? 0 : 40)
                             .allowsHitTesting(frontID != nil)
-                            .animation(.easeOut(duration: 0.26), value: frontID != nil)
+                            .animation(
+                                AppMotion.allowed
+                                    ? (reduceMotion ? Animation.easeOut(duration: 0.16) : .easeOut(duration: 0.26))
+                                    : nil,
+                                value: frontID != nil
+                            )
                     }
                     .tag(HomeTab.agents)
                     .tabItem { Label(HomeTab.agents.label, systemImage: HomeTab.agents.icon) }
@@ -3312,7 +3321,13 @@ struct TerminalHomeView: View {
                 }
             }
         }
-        .animation(.smooth(duration: 0.3), value: selectedTab)
+        .animation(
+            AppMotion.allowed
+                ? (reduceMotion ? Animation.easeInOut(duration: 0.15) : .smooth(duration: 0.3))
+                : nil,
+            value: selectedTab
+        )
+        .sensoryFeedback(.selection, trigger: selectedTab)
         .padding(4)
         .frame(height: DesignTokens.Size.tabBar)
         .modifier(SidebarTabBarMaterial())
@@ -3370,18 +3385,22 @@ struct TerminalHomeView: View {
     }
 
     /// The system tab badge: a red capsule with the count, as `.badge` draws on iPhone.
-    @ViewBuilder
     private func tabBadge(_ count: Int) -> some View {
-        if count > 0 {
-            Text(count > 99 ? "99+" : "\(count)")
-                .font(.system(size: DesignTokens.Text.BadgeCount.size,
-                              weight: DesignTokens.Text.BadgeCount.weight)).monospacedDigit()
-                .foregroundStyle(.white)
-                .padding(.horizontal, 5)
-                .frame(minWidth: 18, minHeight: 18)
-                .background(Capsule().fill(Color(uiColor: .systemRed)))
-                .accessibilityHidden(true)
+        ZStack {
+            if count > 0 {
+                Text(count > 99 ? "99+" : "\(count)")
+                    .font(.system(size: DesignTokens.Text.BadgeCount.size,
+                                  weight: DesignTokens.Text.BadgeCount.weight)).monospacedDigit()
+                    .contentTransition(AppMotion.numericText(reduceMotion: reduceMotion))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 5)
+                    .frame(minWidth: 18, minHeight: 18)
+                    .background(Capsule().fill(Color(uiColor: .systemRed)))
+                    .transition(AppMotion.badgeTransition(reduceMotion: reduceMotion))
+                    .accessibilityHidden(true)
+            }
         }
+        .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: count)
     }
 
     /// The minimise / restore control. ⌘K was the only trigger before, bound to a
@@ -3480,6 +3499,8 @@ struct TerminalHomeView: View {
             railCount(activity.workingCount, tone: .working, label: "working")
             Spacer()
         }
+        .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: fullList.needsYouCount)
+        .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: activity.workingCount)
         .frame(width: DesignTokens.Size.rail)
         .padding(.top, 12)
         // The top bars' clearance from the glass: on iPhone Duo's inner display held wide the
@@ -3540,10 +3561,12 @@ struct TerminalHomeView: View {
                 StatusDot(tone)
                 Text("\(count)")
                     .font(Typography.machine(13, .semibold))
+                    .contentTransition(AppMotion.numericText(reduceMotion: reduceMotion))
                     .foregroundStyle(Palette.text)
             }
             .frame(width: 40)
             .padding(.vertical, 2)
+            .transition(AppMotion.badgeTransition(reduceMotion: reduceMotion))
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(count) \(label)")
         }
@@ -4076,17 +4099,21 @@ struct TerminalHomeView: View {
                     header
                     if let error {
                         errorView(error)
+                            .transition(AppMotion.opacityTransition)
                     } else if loading && agents.isEmpty {
                         // Skeleton rows ONLY on a genuine first load (or after reconnect clears
                         // `agents`). A re-entry with data in hand refreshes silently rather
                         // than blanking the still-valid list to placeholders.
                         AgentRowsSkeleton(sidebar: hSizeClass == .regular)
+                            .transition(AppMotion.opacityTransition)
                             .accessibilityIdentifier("agents-loading")
                         Spacer()
                     } else {
                         agentList
+                            .transition(AppMotion.opacityTransition)
                     }
                 }
+                .animation(AppMotion.fade(reduceMotion: reduceMotion), value: loading && agents.isEmpty)
             }
             .toolbar(.hidden, for: .navigationBar)
         }
@@ -4652,7 +4679,9 @@ struct TerminalHomeView: View {
     private var terminalsSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
-                terminalsCollapsed.toggle()
+                withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
+                    terminalsCollapsed.toggle()
+                }
             } label: {
                 HStack(spacing: 8) {
                     // Count shown when collapsed (so the tally is legible while shut);
@@ -4661,8 +4690,10 @@ struct TerminalHomeView: View {
                         ? "TERMINALS · \(terminalsStore.terminals(host: hostKey).count)" : "TERMINALS")
                         .font(Typography.microLabel).tracking(DesignTokens.Text.MicroLabel.tracking)
                         .foregroundStyle(Palette.textFaint)
-                    Image(systemName: terminalsCollapsed ? "chevron.right" : "chevron.down")
+                    Image(systemName: "chevron.right")
                         .font(.system(size: 9, weight: .semibold)).foregroundStyle(Palette.textFaint)
+                        .rotationEffect(.degrees(terminalsCollapsed ? 0 : 90))
+                        .animation(AgentFolderMotion.chevron(reduceMotion: reduceMotion), value: terminalsCollapsed)
                     Rectangle().fill(Palette.hairline).frame(height: DesignTokens.Size.hairline)
                 }
             }
@@ -4691,6 +4722,7 @@ struct TerminalHomeView: View {
                         }
                     }
                 }
+                .transition(AppMotion.opacityTransition)
             }
         }
     }
@@ -5322,10 +5354,10 @@ struct TerminalHomeView: View {
             }
         }
         .background {
-            if isOpen {
-                RoundedRectangle(cornerRadius: DesignTokens.Radius.selection).fill(Palette.surfaceRaised)
-                    .padding(.horizontal, DesignTokens.Size.selectionInset)
-            }
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.selection).fill(Palette.surfaceRaised)
+                .padding(.horizontal, DesignTokens.Size.selectionInset)
+                .opacity(isOpen ? 1 : 0)
+                .animation(AppMotion.fade(reduceMotion: reduceMotion, duration: 0.14), value: isOpen)
         }
         .contentShape(Rectangle())
         .accessibilityAddTraits(isOpen ? .isSelected : [])
@@ -6395,6 +6427,7 @@ struct TerminalPaneContent: View {
     @State private var sending = false
     /// Counts Chat sends accepted here: each plays the Send press (`ChatSendPress`).
     @State private var sendPresses = 0
+    @State private var quickKeyTaps = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Keycap writes share one ordered drain; prompt/attachment sends retain their
     /// own in-flight guard without throttling a rapid run of terminal keys.
@@ -6763,9 +6796,10 @@ struct TerminalPaneContent: View {
                                         JumpToLatestButton(label: "Jump to latest output", identifier: "terminal-jump-latest",
                                                            regularGlass: true) { jumpToTailToken += 1 }
                                             .padding(.bottom, 16)
+                                            .transition(AppMotion.floatingPillTransition(reduceMotion: reduceMotion))
                                     }
                                 }
-                                .animation(.easeInOut(duration: 0.15), value: terminalAtTail)
+                                .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: terminalAtTail)
                             }
                             // An overlay for the same reason: only the offer capsule hit-tests, and
                             // the loading one lets touches through to the terminal.
@@ -6773,7 +6807,7 @@ struct TerminalPaneContent: View {
                                 ZStack {
                                     TerminalHistoryCapsule(state: terminalHistoryPaging) { loadEarlierHistoryToken += 1 }
                                 }
-                                .animation(.easeInOut(duration: 0.15), value: terminalHistoryPaging)
+                                .animation(AppMotion.fade(reduceMotion: reduceMotion), value: terminalHistoryPaging)
                             }
                     } else {
                         // Chat, Topics, or an omp page still learning whether it can show them:
@@ -7071,12 +7105,17 @@ struct TerminalPaneContent: View {
             PaneHeaderBackButton { onClose() }
             if findOpen {
                 findField
+                    .transition(AppMotion.opacityTransition)
             } else {
                 titleBlock
+                    .transition(AppMotion.opacityTransition)
                 // The guest-share chip is taller than the status line, so it sits beside the
                 // title block (vertically centred) rather than inside the fixed-height bar's
                 // second line.
-                if let chip = guestShare.chipText { GuestShareChip(text: chip) }
+                if let chip = guestShare.chipText {
+                    GuestShareChip(text: chip)
+                        .transition(AppMotion.opacityTransition)
+                }
             }
             PaneHeaderCapsule {
                 // Find searches the terminal or the Chat; the Topics list has its own search.
@@ -7103,6 +7142,7 @@ struct TerminalPaneContent: View {
                 if group != nil { agentActionsMenu }
             }
         }
+        .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: findOpen)
         // Fixed across find / status / no-status states, but scaled with the app's text
         // size: at 140 % the title (16 pt) over the status line (11 pt) needs ~47 pt and
         // would overflow a plain 44 pt bar. The height then changes only when the user
@@ -7311,12 +7351,16 @@ struct TerminalPaneContent: View {
     /// still reading history.
     private func toggleFind() {
         if findOpen {
-            findOpen = false
-            findTerm = ""
-            findMatches = (0, 0, false)
+            withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) {
+                findOpen = false
+                findTerm = ""
+                findMatches = (0, 0, false)
+            }
             findFocused = false
         } else {
-            findOpen = true
+            withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) {
+                findOpen = true
+            }
             findFocused = true
             // An armed one-shot Ctrl would otherwise encode the next keystroke as a control
             // byte — including one typed into the find field.
@@ -7463,10 +7507,14 @@ struct TerminalPaneContent: View {
                         // mouse-mode agent gets Ctrl+End. Deliberately NOT disabled on
                         // `sending || pendingPrefill` like the keycaps: this is local view
                         // navigation, not input to the agent.
-                        Button { jumpToTailToken += 1 } label: {
+                        Button {
+                            quickKeyTaps += 1
+                            jumpToTailToken += 1
+                        } label: {
                             ComposerQuickKeyLabel(text: "Jump to latest output", imageName: "ComposerKeyLatest",
                                                   grouped: true)
                         }
+                        .buttonStyle(ComposerQuickKeyButtonStyle())
                         .accessibilityLabel(Text("Jump to latest output"))
                     }
                     ComposerKeyGroup {
@@ -7503,14 +7551,20 @@ struct TerminalPaneContent: View {
             keyCap(image: "ComposerKeyEnter", key: "Enter", primary: true)
                 .padding(.trailing, 16)
         }
+        .sensoryFeedback(.impact(weight: .light), trigger: quickKeyTaps)
     }
 
     private func keyCap(label: String? = nil, image: String? = nil, key: String, primary: Bool = false,
                         grouped: Bool = false, minWidth: CGFloat = 44) -> some View {
-        Button { ctrlArmed = false; send(.key(key)) } label: {
+        Button {
+            quickKeyTaps += 1
+            ctrlArmed = false
+            send(.key(key))
+        } label: {
             ComposerQuickKeyLabel(text: label ?? key, imageName: image, primary: primary,
                                   grouped: grouped, minWidth: minWidth)
         }
+        .buttonStyle(ComposerQuickKeyButtonStyle())
         // Only a real prompt/attachment transaction or pending prefill blocks
         // keycaps; ordinary key writes are ordered without a cooldown.
         .disabled(sending || pendingPrefill)
@@ -7522,9 +7576,14 @@ struct TerminalPaneContent: View {
     /// does not cover (Shift+Tab = `ESC[Z`, `^C` = `\u{03}`). Routed through the
     /// `.rawSequence` action so it is delivered verbatim, not newline-refused.
     private func rawCap(label: String, image: String? = nil, sequence: String, grouped: Bool = false) -> some View {
-        Button { ctrlArmed = false; send(.rawSequence(sequence)) } label: {
+        Button {
+            quickKeyTaps += 1
+            ctrlArmed = false
+            send(.rawSequence(sequence))
+        } label: {
             ComposerQuickKeyLabel(text: label, imageName: image, grouped: grouped)
         }
+        .buttonStyle(ComposerQuickKeyButtonStyle())
         .disabled(sending || pendingPrefill)
         .accessibilityLabel(Text(label))
     }
@@ -7533,9 +7592,13 @@ struct TerminalPaneContent: View {
     /// encoding owns direct chords; `handleReplyChange` owns reply-field chords.
     /// Tapping twice cancels without sending input.
     private var ctrlCap: some View {
-        Button { ctrlArmed.toggle() } label: {
+        Button {
+            quickKeyTaps += 1
+            ctrlArmed.toggle()
+        } label: {
             ComposerQuickKeyLabel(text: "ctrl", armed: ctrlArmed, grouped: true)
         }
+        .buttonStyle(ComposerQuickKeyButtonStyle())
         .disabled(sending || pendingPrefill)
         .accessibilityLabel(Text(ctrlArmed ? "control armed" : "control"))
         .accessibilityIdentifier("terminal-ctrl")
@@ -7547,6 +7610,7 @@ struct TerminalPaneContent: View {
                 HStack(spacing: 8) {
                     ForEach(replyAttachments) { attachment in
                         replyAttachmentChip(attachment)
+                            .transition(AppMotion.chipTransition(reduceMotion: reduceMotion))
                     }
                     if loadingReplyAttachment {
                         HStack(spacing: 8) {
@@ -7556,12 +7620,16 @@ struct TerminalPaneContent: View {
                         .foregroundStyle(Palette.textDim)
                         .padding(12)
                         .background(Palette.surfaceRaised, in: RoundedRectangle(cornerRadius: 15))
+                        .transition(AppMotion.chipTransition(reduceMotion: reduceMotion))
                         .accessibilityIdentifier("terminal-attachment-loading")
                     }
                 }
+                .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: replyAttachments.map(\.id))
+                .animation(AppMotion.fade(reduceMotion: reduceMotion), value: loadingReplyAttachment)
                 .padding(.horizontal, 7)
             }
             .fixedSize(horizontal: false, vertical: true)
+            .transition(AppMotion.opacityTransition)
         }
     }
 
@@ -7624,7 +7692,7 @@ struct TerminalPaneContent: View {
             } label: {
                 ComposerActionIcon(image: Image("ComposerKeyboard"))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(ComposerIconButtonStyle())
             .accessibilityLabel("Collapse keyboard")
         } actions: {
             HStack(spacing: 4) {
@@ -7642,6 +7710,7 @@ struct TerminalPaneContent: View {
                     if !hasReplyContent {
                         SavedPromptsMenu(onSelect: usePrompt)
                             .disabled(sending || autoDelivering || replyDictating)
+                            .transition(AppMotion.iconSwapTransition(reduceMotion: reduceMotion))
                     } else {
                         Button {
                             sendTapped()
@@ -7658,12 +7727,15 @@ struct TerminalPaneContent: View {
                             ComposerActionIcon(image: Image("ComposerSend"), primary: true, busy: sending,
                                                progress: replyUploader.sendProgress(replyAttachments, sending: sending))
                         }
+                        .buttonStyle(ComposerIconButtonStyle())
                         .disabled(!canSend)
                         .fixedSize()
+                        .transition(AppMotion.iconSwapTransition(reduceMotion: reduceMotion))
                         .accessibilityLabel("Send reply")
                         .accessibilityIdentifier("terminal-send-button")
                     }
                 }
+                .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: hasReplyContent)
                 .modifier(ChatSendPress(trigger: sendPresses))
             }
             .buttonStyle(.plain)
@@ -8480,6 +8552,7 @@ struct SettingsView: View {
     /// `UsagePing.setEnabled`, which also deletes or makes the install ID.
     @AppStorage(UsagePing.Key.enabled) private var shareUsageCount = true
     @State private var copied = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The credential accounts (subscriptions) for the Accounts section. Fetched by
     /// this view itself (`.task` below) via the injected `client`, mirroring how the
     /// Federation section derives from the injected agents. Empty until loaded, and
@@ -9593,6 +9666,8 @@ struct SettingsView: View {
                                  note: "verify the host key first") { onReconnect() }
                 rowDivider
                 groupedActionRow(copied ? "Copied ✓" : "Copy diagnostics") { copyDiagnostics() }
+                    .animation(AppMotion.fade(reduceMotion: reduceMotion), value: copied)
+                    .sensoryFeedback(.success, trigger: copied) { _, new in new }
             }
             .settingsGroup()
             .padding(.horizontal, DesignTokens.Space.screenInset)
@@ -10598,6 +10673,7 @@ struct SettingsView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(label).font(Typography.app(17, .semibold)).foregroundStyle(enabled ? Palette.brand : Palette.textFaint)
+                        .contentTransition(AppMotion.allowed ? .opacity : .identity)
                     if !enabled, let note {
                         Text(note).font(Typography.app(11)).foregroundStyle(Palette.textFaint)
                     }
@@ -10717,9 +10793,12 @@ struct SettingsView: View {
         // Host + app version only — never anything sensitive (no key, ever).
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         UIPasteboard.general.string = "herdr-ios \(version), host \(host)"
-        copied = true
+        withAnimation(AppMotion.fade(reduceMotion: reduceMotion)) { copied = true }
         // Revert the confirmation so a second copy gives feedback.
-        Task { try? await Task.sleep(nanoseconds: 2_000_000_000); copied = false }
+        Task {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            withAnimation(AppMotion.fade(reduceMotion: reduceMotion)) { copied = false }
+        }
     }
 }
 

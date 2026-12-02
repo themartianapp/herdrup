@@ -14,6 +14,7 @@ struct CopyableCommand: View {
     /// Shared by every chip, so only the command that is actually on the clipboard says
     /// "Copied": copying a second command takes the receipt away from the first.
     @State private var receipt = CopiedCommandReceipt.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let copied = receipt.text == command
@@ -26,6 +27,8 @@ struct CopyableCommand: View {
                 Image(systemName: copied ? "checkmark" : "doc.on.doc")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(copied ? Palette.text : Palette.textFaint)
+                    .contentTransition(AppMotion.symbolReplaceDownUp(reduceMotion: reduceMotion))
+                    .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: copied)
                     .padding(.top, 2)
             }
             .padding(.horizontal, 14).padding(.vertical, 10)

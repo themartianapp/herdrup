@@ -11,6 +11,7 @@ import UIKit
 struct CopyForAgentButton: View {
     let prompt: String
     @State private var copied = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 6) {
@@ -18,8 +19,10 @@ struct CopyForAgentButton: View {
                 HStack(spacing: 8) {
                     Image(systemName: copied ? "checkmark" : "sparkles")
                         .font(.system(size: 14, weight: .semibold))
+                        .contentTransition(AppMotion.symbolReplaceDownUp(reduceMotion: reduceMotion))
                     Text(copied ? "Copied — paste it to an agent" : "Copy these steps for an agent")
                         .font(Typography.app(16, .semibold))
+                        .contentTransition(AppMotion.allowed ? .opacity : .identity)
                 }
                 .foregroundStyle(Palette.text)
                 .frame(maxWidth: .infinity)
@@ -27,6 +30,7 @@ struct CopyForAgentButton: View {
                 .background(RoundedRectangle(cornerRadius: 14).fill(Palette.brand))
             }
             .buttonStyle(.plain)
+            .sensoryFeedback(.success, trigger: copied) { _, new in new }
             Text("Paste into any agent — it'll do it for you and tell you each step.")
                 .font(Typography.app(12))
                 .foregroundStyle(Palette.textFaint)
@@ -37,10 +41,10 @@ struct CopyForAgentButton: View {
 
     private func copy() {
         UIPasteboard.general.string = prompt
-        withAnimation(.easeOut(duration: 0.15)) { copied = true }
+        withAnimation(AppMotion.fade(reduceMotion: reduceMotion, duration: 0.15)) { copied = true }
         Task {
             try? await Task.sleep(nanoseconds: 1_900_000_000)
-            withAnimation(.easeOut(duration: 0.2)) { copied = false }
+            withAnimation(AppMotion.fade(reduceMotion: reduceMotion, duration: 0.2)) { copied = false }
         }
     }
 }

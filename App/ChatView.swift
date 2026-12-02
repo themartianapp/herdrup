@@ -1182,25 +1182,42 @@ struct ChatView: View {
         // Fades rows into the composer only while there are rows under it: at the tail the
         // last line sits clear of the composer, with nothing to fade.
         .overlay(alignment: .bottom) {
-            if !atBottom { ChatComposerFade(ground: ground) }
+            ZStack {
+                if !atBottom {
+                    ChatComposerFade(ground: ground)
+                        .transition(AppMotion.opacityTransition)
+                }
+            }
+            .animation(AppMotion.fade(reduceMotion: reduceMotion), value: atBottom)
         }
         .overlay(alignment: .bottom) {
-            if landed, findRequest == nil, !atBottom {
-                JumpToLatestButton(label: "Jump to latest message", identifier: "chat-jump-latest") {
-                    promptTops.cancelNavigation()
-                    formReveal.pending = false
-                    scrollPosition.animateToLatest()
-                    followingLatest = true
+            let showsJumpLatest = landed && findRequest == nil && !atBottom
+            ZStack {
+                if showsJumpLatest {
+                    JumpToLatestButton(label: "Jump to latest message", identifier: "chat-jump-latest") {
+                        promptTops.cancelNavigation()
+                        formReveal.pending = false
+                        scrollPosition.animateToLatest()
+                        followingLatest = true
+                    }
+                    .padding(.bottom, 16)
+                    .transition(AppMotion.floatingPillTransition(reduceMotion: reduceMotion))
                 }
-                .padding(.bottom, 16)
             }
+            .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: showsJumpLatest)
         }
         .overlay {
-            if !model.loaded {
-                ChatSkeleton().accessibilityIdentifier("chat-loading")
-            } else if model.rows.isEmpty, model.failure == nil {
-                Text("No messages yet").font(Typography.app(14 * textScale)).foregroundStyle(Palette.textFaint)
+            ZStack {
+                if !model.loaded {
+                    ChatSkeleton()
+                        .transition(AppMotion.opacityTransition)
+                        .accessibilityIdentifier("chat-loading")
+                } else if model.rows.isEmpty, model.failure == nil {
+                    Text("No messages yet").font(Typography.app(14 * textScale)).foregroundStyle(Palette.textFaint)
+                        .transition(AppMotion.opacityTransition)
+                }
             }
+            .animation(AppMotion.fade(reduceMotion: reduceMotion), value: model.loaded)
         }
         // The kept page from the last launch is on screen until the first refresh lands.
         .overlay(alignment: .top) {
@@ -1215,18 +1232,23 @@ struct ChatView: View {
         // narrowed iPad column; and over the resizer, whose 44 pt edge band it overlaps, so a tap
         // on the arrow jumps rather than starting a resize (review 18e5a606c8b8d005 F1).
         .overlay(alignment: .bottom) {
-            if landed, findRequest == nil, showsPreviousMine {
-                HStack(spacing: 0) {
-                    Spacer(minLength: 0)
-                    JumpToLatestButton(label: "Jump to my previous message", identifier: "chat-jump-previous-mine",
-                                       systemImage: "arrow.up", busy: findingPreviousMine, diameter: 40) {
-                        jumpToPreviousMine(proxy)
+            let showsPrevMine = landed && findRequest == nil && showsPreviousMine
+            ZStack {
+                if showsPrevMine {
+                    HStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        JumpToLatestButton(label: "Jump to my previous message", identifier: "chat-jump-previous-mine",
+                                           systemImage: "arrow.up", busy: findingPreviousMine, diameter: 40) {
+                            jumpToPreviousMine(proxy)
+                        }
                     }
+                    .padding(.trailing, 11)
+                    .padding(.bottom, 5)
+                    .conversationColumn()
+                    .transition(AppMotion.floatingPillTransition(reduceMotion: reduceMotion))
                 }
-                .padding(.trailing, 11)
-                .padding(.bottom, 5)
-                .conversationColumn()
             }
+            .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: showsPrevMine)
         }
         // Land once loaded and Find is shut. Keyed on both: a ChatView remounted after
         // `.background` (`ScenePhase.mountsChat`) with Find still open starts unlanded, and
@@ -1476,7 +1498,9 @@ struct ChatView: View {
 
     private var rowActions: ChatRowActions {
         ChatRowActions(
-            toggle: { key in toggle(key) },
+            toggle: { key in
+                withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) { toggle(key) }
+            },
             openNote: { note in model.presentation.sheet = .note(note) },
             openQuestion: { id in model.presentation.sheet = .question(id: id) },
             answer: { id, option in Task { await model.answer(client: client, askID: id, option: option) } },
@@ -1886,6 +1910,9 @@ struct ChatView: View {
                     ChatRowView.chevron(open: open, color: Palette.textFaint)
                     Text("TODO · \(done) OF \(items.count)")
                         .font(Typography.machine(10.5 * textScale, .semibold)).tracking(1.2).foregroundStyle(Palette.textFaint)
+                        .contentTransition(AppMotion.numericText(reduceMotion: reduceMotion))
+                        .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: done)
+                        .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: items.count)
                     Spacer(minLength: 8)
                     if !open, allDone {
                         Text("✓ All done").font(Typography.app(12 * textScale, .semibold)).foregroundStyle(ChatStyle.ok)
@@ -1949,7 +1976,7 @@ struct ChatView: View {
     }
 
     private func togglePlan() {
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) { toggle("plan") }
+        withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) { toggle("plan") }
     }
 
     /// omp's `task` subagents, like the terminal's Subagents box: each running one with what
@@ -2015,7 +2042,7 @@ struct ChatView: View {
     }
 
     private func toggleCard(_ key: String) {
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) { toggle(key) }
+        withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) { toggle(key) }
     }
 }
 
@@ -2642,6 +2669,7 @@ private struct ChatRowView: View, Equatable {
                         .padding(.vertical, 2).padding(.leading, 12)
                         .overlay(alignment: .leading) { Rectangle().fill(Palette.hairlineQuiet).frame(width: 2) }
                         .padding(.leading, 5)
+                        .transition(AppMotion.opacityTransition)
                         .accessibilityIdentifier("chat-thought-open")
                 }
             }
@@ -2658,10 +2686,12 @@ private struct ChatRowView: View, Equatable {
                 .accessibilityIdentifier("chat-steps")
                 if expanded.contains(stepsKey) {
                     stepList(work.steps, workLive: live && work.live, compact: false)
+                        .transition(AppMotion.opacityTransition)
                 } else {
                     let runningSteps = work.steps.filter { Self.showsCollapsedRunningStep($0, in: work, paneLive: live) }
                     if !runningSteps.isEmpty {
                         stepList(runningSteps, workLive: true, compact: true)
+                            .transition(AppMotion.opacityTransition)
                     }
                 }
             }
@@ -2745,6 +2775,7 @@ private struct ChatRowView: View, Equatable {
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
                     .padding(.leading, running ? 22 : 12)
+                    .transition(AppMotion.opacityTransition)
             } else if compact, let preview = Self.runningCommandPreview(step.detail), preview != step.intent {
                 Text(preview).font(Typography.machine(11.5 * textScale)).foregroundStyle(Palette.textFaint)
                     .lineLimit(1)
@@ -2794,10 +2825,22 @@ private struct ChatRowView: View, Equatable {
     }
 
     static func chevron(open: Bool, color: Color) -> some View {
-        Image(systemName: open ? "chevron.down" : "chevron.right")
-            .font(.system(size: 10, weight: .bold))
-            .foregroundStyle(color)
-            .frame(width: 12, height: 12)
+        RotatingChevron(open: open, color: color)
+    }
+
+    private struct RotatingChevron: View {
+        let open: Bool
+        let color: Color
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+        var body: some View {
+            Image(systemName: "chevron.right")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(color)
+                .frame(width: 12, height: 12)
+                .rotationEffect(.degrees(open ? 90 : 0))
+                .animation(AgentFolderMotion.chevron(reduceMotion: reduceMotion), value: open)
+        }
     }
 }
 
@@ -2864,17 +2907,35 @@ struct ChatAskCard: View {
     private var question: TranscriptQuestion? { ask.questions.first }
 
     @Environment(\.chatTextScale) private var textScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var selectionTaps = 0
+
+    private enum CardPhase: Equatable {
+        case answered, open, unanswered
+    }
+
+    private var cardPhase: CardPhase {
+        if ask.answer != nil { return .answered }
+        if pending != nil { return .open }
+        return .unanswered
+    }
 
     var body: some View {
-        Group {
+        ZStack {
             if let answer = ask.answer {
                 answered(answer)
+                    .transition(AppMotion.opacityTransition)
             } else if pending != nil {
                 open
+                    .transition(AppMotion.opacityTransition)
             } else {
                 unanswered
+                    .transition(AppMotion.opacityTransition)
             }
         }
+        .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: cardPhase)
+        .sensoryFeedback(.selection, trigger: selectionTaps)
+        .sensoryFeedback(.success, trigger: cardPhase) { _, new in new == .answered }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-ask")
     }
@@ -2926,10 +2987,13 @@ struct ChatAskCard: View {
             VStack(spacing: 8) {
                 ForEach(Array(options.enumerated()), id: \.offset) { index, option in
                     if isAnswerable {
-                        Button { onAnswer(option) } label: {
+                        Button {
+                            selectionTaps += 1
+                            onAnswer(option)
+                        } label: {
                             optionLabel(option, primary: index == primary, readOnly: false)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(AskOptionPressStyle(reduceMotion: reduceMotion))
                         .disabled(answering)
                         .accessibilityIdentifier("chat-ask-option-\(index)")
                     } else {
@@ -3042,6 +3106,16 @@ struct ChatAskCard: View {
     private var card: some View {
         RoundedRectangle(cornerRadius: DesignTokens.Radius.card).fill(Palette.surface)
             .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).strokeBorder(Palette.hairline, lineWidth: 1))
+    }
+
+    private struct AskOptionPressStyle: ButtonStyle {
+        let reduceMotion: Bool
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label
+                .scaleEffect(configuration.isPressed && !reduceMotion && AppMotion.allowed ? 0.985 : 1)
+                .opacity(configuration.isPressed ? 0.85 : 1)
+                .animation(AppMotion.press(reduceMotion: reduceMotion), value: configuration.isPressed)
+        }
     }
 }
 

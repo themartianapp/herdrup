@@ -504,6 +504,7 @@ struct ComposerActionIcon: View {
     /// as a ring in place of the spinner. Nil spins.
     var progress: Double?
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
 
     var body: some View {
@@ -520,18 +521,63 @@ struct ComposerActionIcon: View {
                         .rotationEffect(.degrees(-90))
                 }
                 .frame(width: 18, height: 18)
+                .transition(AppMotion.opacityTransition)
             } else if busy {
                 ComposerSendingIcon()
+                    .transition(AppMotion.opacityTransition)
             } else {
                 image.resizable().renderingMode(.template).scaledToFit()
                     .frame(width: 18, height: 18)
+                    .transition(AppMotion.opacityTransition)
             }
         }
         .foregroundStyle(tint ?? (primary ? Palette.ground : Palette.textDim))
         .frame(width: ComposerStyle.actionSize, height: ComposerStyle.actionSize)
         .contentShape(Circle())
         .opacity(isEnabled ? 1 : 0.45)
+        .animation(AppMotion.press(reduceMotion: reduceMotion), value: hovering)
+        .animation(AppMotion.fade(reduceMotion: reduceMotion), value: busy)
         .onHover { hovering = $0 }
+    }
+}
+
+/// Tactile press feedback for round composer action icons (`ComposerActionIcon`):
+/// scales gently to 0.93 while held, respecting Reduce Motion and `UITestMotion.off`.
+struct ComposerIconButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.modifier(ComposerIconPressLook(pressed: configuration.isPressed))
+    }
+}
+
+private struct ComposerIconPressLook: ViewModifier {
+    let pressed: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(pressed && !reduceMotion && AppMotion.allowed ? 0.93 : 1)
+            .opacity(pressed ? 0.86 : 1)
+            .animation(AppMotion.press(reduceMotion: reduceMotion), value: pressed)
+    }
+}
+
+/// Tactile press feedback for terminal quick-key caps (`ComposerQuickKeyLabel`):
+/// scales gently to 0.95 while held, respecting Reduce Motion and `UITestMotion.off`.
+struct ComposerQuickKeyButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.modifier(ComposerQuickKeyPressLook(pressed: configuration.isPressed))
+    }
+}
+
+private struct ComposerQuickKeyPressLook: ViewModifier {
+    let pressed: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(pressed && !reduceMotion && AppMotion.allowed ? 0.95 : 1)
+            .opacity(pressed ? 0.82 : 1)
+            .animation(AppMotion.press(reduceMotion: reduceMotion), value: pressed)
     }
 }
 
@@ -545,6 +591,7 @@ struct ComposerQuickKeyLabel: View {
     var grouped = false
     var minWidth: CGFloat = 44
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
 
     private var fill: Color {
@@ -571,6 +618,8 @@ struct ComposerQuickKeyLabel: View {
             if grouped { Rectangle().fill(fill) } else { Capsule().fill(fill) }
         }
         .opacity(isEnabled ? 1 : 0.4)
+        .animation(AppMotion.press(reduceMotion: reduceMotion), value: armed)
+        .animation(AppMotion.press(reduceMotion: reduceMotion), value: hovering)
         .onHover { hovering = $0 }
     }
 }
@@ -602,10 +651,10 @@ private struct ComposerSendingIcon: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation(paused: reduceMotion)) { timeline in
+        TimelineView(.animation(paused: reduceMotion || !AppMotion.allowed)) { timeline in
             Image("ComposerSending").resizable().renderingMode(.template)
                 .frame(width: 18, height: 18)
-                .rotationEffect(reduceMotion ? .zero : ClockSpin.angle(at: timeline.date, period: 1.2))
+                .rotationEffect(reduceMotion || !AppMotion.allowed ? .zero : ClockSpin.angle(at: timeline.date, period: 1.2))
         }
         .frame(width: 18, height: 18)
     }
@@ -721,6 +770,7 @@ struct ComposerAttachmentChip: View {
     /// Uploads the file again after its pre-upload failed (`ComposerAttachmentState.uploadFailed`).
     var onRetry: () -> Void = {}
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hoveringRemove = false
 
     var body: some View {
@@ -728,12 +778,14 @@ struct ComposerAttachmentChip: View {
             ZStack {
                 if state.progress != nil || state.isIndeterminate {
                     TransferRing(progress: state.progress)
+                        .transition(AppMotion.opacityTransition)
                 }
                 Image(state.isSent || state == .uploaded ? "ComposerCheck"
                       : state.isFailed ? "ComposerAlert" : isImage ? "ComposerPhoto" : "ComposerFile")
                     .resizable().renderingMode(.template).frame(width: 19, height: 19)
                     .foregroundStyle(state.isFailed || state.isSent ? Palette.text : Palette.textDim)
             }
+            .animation(AppMotion.fade(reduceMotion: reduceMotion), value: state)
             .padding(2)
             .frame(width: 38, height: 38)
             .accessibilityHidden(true)
@@ -798,12 +850,12 @@ struct TransferRing: View {
                 Circle().trim(from: 0, to: progress)
                     .stroke(Palette.text, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                     .rotationEffect(.degrees(-90))
-                    .animation(reduceMotion ? nil : .linear(duration: 0.2), value: progress)
+                    .animation(reduceMotion || !AppMotion.allowed ? nil : .linear(duration: 0.2), value: progress)
             } else {
-                TimelineView(.animation(paused: reduceMotion)) { timeline in
+                TimelineView(.animation(paused: reduceMotion || !AppMotion.allowed)) { timeline in
                     Circle().trim(from: 0, to: 0.23)
                         .stroke(Palette.text, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                        .rotationEffect(reduceMotion ? .degrees(-90)
+                        .rotationEffect(reduceMotion || !AppMotion.allowed ? .degrees(-90)
                                         : ClockSpin.angle(at: timeline.date, period: 1.3, from: -90))
                 }
             }

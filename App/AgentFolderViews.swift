@@ -37,9 +37,11 @@ struct AgentFolderRow: View {
                     Spacer(minLength: DesignTokens.Space.stackSmall)
                     if summary.waitingCount > 0 {
                         CountPill(count: summary.waitingCount, fill: Palette.waiting)
+                            .transition(AppMotion.badgeTransition(reduceMotion: reduceMotion))
                     }
                     if summary.stoppedCount > 0 {
                         CountPill(count: summary.stoppedCount, fill: Palette.died)
+                            .transition(AppMotion.badgeTransition(reduceMotion: reduceMotion))
                     }
                     Image(systemName: "chevron.right")
                         .font(.system(size: 12, weight: .semibold))
@@ -48,6 +50,8 @@ struct AgentFolderRow: View {
                         .animation(AgentFolderMotion.chevron(reduceMotion: reduceMotion), value: summary.isOpen)
                         .accessibilityHidden(true)
                 }
+                .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: summary.waitingCount)
+                .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: summary.stoppedCount)
                 Text(summary.summaryLine)
                     .font(.system(size: (sidebar ? DesignTokens.Text.RowPreview.size
                                                  : DesignTokens.Text.RowPreviewPhone.size) * Typography.scale))
@@ -74,15 +78,18 @@ struct AgentFolderRow: View {
 struct CountPill: View {
     let count: Int
     let fill: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Text("\(count)")
             .font(Typography.app(DesignTokens.Text.CountPill.size, DesignTokens.Text.CountPill.weight))
             .monospacedDigit()
+            .contentTransition(AppMotion.numericText(reduceMotion: reduceMotion))
             .foregroundStyle(Palette.ground)
             .padding(.horizontal, 7)
             .frame(minWidth: 22, minHeight: 22)
             .background(Capsule().fill(fill))
+            .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: count)
     }
 }
 

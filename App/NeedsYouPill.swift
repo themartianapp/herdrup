@@ -76,6 +76,7 @@ struct NeedsYouPill: View {
     let waiting: [AgentRow]
     let onScrollToTop: () -> Void
     let onOpen: (AgentRow) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let avatarDiameter: CGFloat = DesignTokens.Size.needsYouAvatar
     private static let maxAvatars = 3
@@ -88,11 +89,13 @@ struct NeedsYouPill: View {
                 pill
                     .padding(.top, DesignTokens.Space.stackMedium)
                     .padding(.horizontal, DesignTokens.Space.screenInset)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .transition(reduceMotion || !AppMotion.allowed
+                        ? AppMotion.opacityTransition
+                        : .move(edge: .top).combined(with: .opacity))
             }
         }
         .frame(maxWidth: .infinity)
-        .animation(.spring(response: 0.32, dampingFraction: 0.86), value: shows)
+        .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: shows)
     }
 
     private var pill: some View {
