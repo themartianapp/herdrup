@@ -9,7 +9,7 @@
 #   - Herdrup Desktop's references on the 13-inch and the 1180x820 pt iPad, which need the
 #     simulator in dark appearance with a pinned status bar (simctl, before each round).
 #   settings-stack, three things that need the job's own checkout:
-#   - the built Herdr.app's version against project.yml's MARKETING_VERSION (below);
+#   - the built Herdr.app's version against project.yml's MARKETING_VERSION (ui-shard.sh);
 #   - the iPad Settings resize/resume regression on an optimized Distribution build with the
 #     device-sized 1008 KiB main stack (herdrup#416), with its attached-crash check. The
 #     UI-test template builds only the scheme's Debug configuration;
@@ -104,24 +104,8 @@ if [ "$shard" = desktop-refs ] && ! "$TIMEOUT_BIN" --signal=INT --kill-after=15s
 fi
 
 failed=0
-# THE BUILT BUNDLE VERSION, read from the built product, not the generated source plist:
-# xcodegen writes the literal "$(MARKETING_VERSION)" into App/Info.plist and Xcode
-# substitutes it during the build. Nothing set CFBundleShortVersionString for months, so
-# xcodegen's default "1.0" shipped while project.yml said 0.1, and it surfaced only when
-# Apple closed the 1.0 train (altool 90186). It reads the template's Debug Herdr.app (not the
-# UI-test runner .app) against this job's own checkout, once per head, in settings-stack. A
-# hosted test in a UI shard cannot: those run relocated, prebuilt products in another
-# workspace, where the build's checkout may be gone (review of #750).
-if [ "$shard" = settings-stack ]; then
-  APP=.build-dd/Build/Products/Debug-iphonesimulator/Herdr.app
-  BUILT=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist" 2>/dev/null)
-  EXPECTED=$(grep -m1 'MARKETING_VERSION:' project.yml | sed 's/.*MARKETING_VERSION:[[:space:]]*//' | tr -d '" ')
-  echo "built CFBundleShortVersionString=${BUILT:-<none>}  project.yml MARKETING_VERSION=$EXPECTED"
-  if [ -z "$BUILT" ] || [ "$BUILT" != "$EXPECTED" ]; then
-    echo "::error::built version (${BUILT:-none}) does not match project.yml MARKETING_VERSION ($EXPECTED)"
-    failed=1
-  fi
-fi
+# THE BUILT BUNDLE VERSION is checked in ui-shard.sh's settings-stack case, against the
+# Distribution Herdr.app that case builds, so it no longer needs the template's Debug app.
 
 # THE WHOLE SHARD IS BOUNDED BELOW macserve's 2 h JOB CAP, so a hang the rounds' own bounds
 # miss still leaves time to copy TestReceipts to MACSERVE_OUTPUT (finish): herdrup #674's

@@ -1020,8 +1020,8 @@ case "$shard" in
     check_classes_ran TestReceipts/iPadAccountShares-first.xcresult AccountSharesTests || failed=1
     ;;
   settings-stack)
-    # Three things in one short script shard (macserve-script-shard.sh checks the built
-    # version first). The iPad Settings resize/resume regression on an optimized Distribution
+    # Four things in one short script shard. The built bundle version (below, after the
+    # optimized build). The iPad Settings resize/resume regression on an optimized Distribution
     # build with the device-sized 1008 KiB main stack (herdrup#416), and its attached-crash
     # check: macserve's UI-test template builds only the scheme's Debug configuration. Then
     # the SwiftTerm UIKit API tests, below.
@@ -1032,6 +1032,23 @@ case "$shard" in
         -destination "platform=iOS Simulator,id=$IPAD_UDID" \
         -only-testing:HerdrUITests/SettingsTests/testCompactSettingsSurviveResizeAndResume \
         2>&1 | tee TestReceipts/settings-device-stack-build.log | beautify || failed=1
+    # THE BUILT BUNDLE VERSION, read from the built product, not the generated source plist:
+    # xcodegen writes the literal "$(MARKETING_VERSION)" into App/Info.plist and Xcode
+    # substitutes it during the build. Nothing set CFBundleShortVersionString for months, so
+    # xcodegen's default "1.0" shipped while project.yml said 0.1, and it surfaced only when
+    # Apple closed the 1.0 train (altool 90186). It reads the Distribution Herdr.app just built
+    # (not the UI-test runner .app) against this job's own checkout, once per head. Until
+    # 2026-12 it read the template's Debug app; reading this build's lets the shard drop the
+    # template's Debug prebuild. A hosted test in a UI shard cannot: those run relocated,
+    # prebuilt products in another workspace, where the build's checkout may be gone (#750).
+    APP=.build-dd-settings-stack/Build/Products/Distribution-iphonesimulator/Herdr.app
+    BUILT=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist" 2>/dev/null)
+    EXPECTED=$(grep -m1 'MARKETING_VERSION:' project.yml | sed 's/.*MARKETING_VERSION:[[:space:]]*//' | tr -d '" ')
+    echo "built CFBundleShortVersionString=${BUILT:-<none>}  project.yml MARKETING_VERSION=$EXPECTED"
+    if [ -z "$BUILT" ] || [ "$BUILT" != "$EXPECTED" ]; then
+      echo "::error::built version (${BUILT:-none}) does not match project.yml MARKETING_VERSION ($EXPECTED)"
+      failed=1
+    fi
     # Distribution, so the optimizer produces the frame sizes that overflowed a
     # device's 1008 KiB main stack; project.yml gives simulator builds that stack.
     # DEBUG keeps the screenshot fixtures; testability lets the UI tests attach.

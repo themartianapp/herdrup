@@ -278,11 +278,14 @@ four-minute `PagingTests`. Smoke is a subset: `test_macserve_shards.py` checks t
 selector's class also runs in an iPhone shard, so a green smoke never stands in for the full
 tier, which still gates the merge.
 
-**Running a shard on any Mac.** [`Tools/ci/ui-shard.sh`](../Tools/ci/ui-shard.sh) runs the
-same shards round by round, with measured per-round budgets, an infrastructure-only rerun,
+**Running a shard's tests on any Mac.** [`Tools/ci/ui-shard.sh`](../Tools/ci/ui-shard.sh) runs
+the same tests in its own rounds, with measured per-round budgets, an infrastructure-only rerun,
 one retry of a failed round's failed tests, and receipts in `TestReceipts/` (it needs no
 Homebrew: `xcbeautify` and GNU `timeout` are used when present; any other `timeout`, such as
-uutils', is refused for `Tools/ci/timeout.py` by `Tools/ci/timeout-bin.sh`):
+uutils', is refused for `Tools/ci/timeout.py` by `Tools/ci/timeout-bin.sh`). Its iPhone rounds
+group classes differently from `.macserve.json`'s `iphone-app`/`iphone-terminal`, so to replay a
+class that failed on macserve, run it by name with `ONLY_SUITE=<Class> ONLY_DEVICE=iphone
+Tools/ci/ui-shard.sh focused` rather than by shard name:
 
 ```bash
 xcodegen generate
