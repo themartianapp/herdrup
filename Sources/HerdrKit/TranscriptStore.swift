@@ -348,18 +348,24 @@ public final class TranscriptStore {
             for waiter in refreshWaiters { waiter.resume() }
             refreshWaiters.removeAll(keepingCapacity: true)
         }
+        var appliedLivePage = false
         repeat {
             refreshAgain = false
-            let refreshedLive = await refreshOnce(client: client)
-            // Never pending forever: a send the transcript still lacks a minute after its
-            // request returned stops reading as pending, even while refreshes fail. Run per
-            // applied live page (and failed round) so coalesced working → idle polls cannot
-            // swallow the working observation and immediately demote to `.notSeen` (#1036).
-            if outbox.demoteUnseen(now: now(), working: isWorking && refreshedLive,
-                                   refreshSucceeded: refreshedLive) {
-                onChange?()
+            if await refreshOnce(client: client) {
+                appliedLivePage = true
+                // Process each applied live page individually so a coalesced working -> idle
+                // pair observes working before idle (#1036), without letting a transient
+                // failure in an earlier round demote before a live page arrives (#1039).
+                if outbox.demoteUnseen(now: now(), working: isWorking, refreshSucceeded: true) {
+                    onChange?()
+                }
             }
         } while refreshAgain
+        // Never pending forever: if no live page arrived across the batch, run bounded
+        // failure-only expiry once after the batch finishes (#1039).
+        if !appliedLivePage, outbox.demoteUnseen(now: now(), working: false, refreshSucceeded: false) {
+            onChange?()
+        }
     }
 
     @discardableResult
@@ -504,9 +510,39 @@ public final class TranscriptStore {
     }
 
     public func updateOutgoing(_ id: String, state: TranscriptSendState, wireText: String? = nil) {
-        outbox.update(id, state: state, wireText: wireText, entries: entries, now: now(),
+        if let wireText {
+            outbox.markWireReady(id, wireText: wireText, baselineEntries: entries)
+        }
+        outbox.update(id, state: state, now: now(),
                       working: isWorking && lastError == nil && hasSnapshot)
         onChange?()
+    }
+
+    /// Ensures an unresolved `agent_prompt_unsubmitted` send has an active tracked outbox
+    /// entry bound to the current live transcript baseline.
+    ///
+    /// - Returns `existingID` unchanged if that bubble is still in `outbox.messages`.
+    /// - If `existingID` was already removed (for example consumed in flight by an unrelated
+    ///   same-text entry from another client, or discarded before a snapshot later recovered)
+    ///   and a live snapshot exists (`hasSnapshot`), re-stages a fresh `.unconfirmed` entry
+    ///   baselined against the current `entries` and returns its ID.
+    /// - Returns `nil` when `!hasSnapshot` so callers never arm a blind `Press Enter` button
+    ///   with no transcript baseline to observe completion.
+    @discardableResult
+    public func ensureTrackedUnconfirmed(existingID: String?, displayText: String, wireText: String,
+                                         author: TranscriptAuthor,
+                                         files: [TranscriptAttachment] = []) -> String? {
+        if let existingID, outbox.messages.contains(where: { $0.id == existingID }) {
+            return existingID
+        }
+        guard hasSnapshot else { return nil }
+        let trackedID = outbox.retrackUnconfirmed(
+            text: displayText, wireText: wireText, author: author,
+            entries: entries, sessionID: sessionID, files: files,
+            now: now(), working: isWorking && lastError == nil
+        )
+        onChange?()
+        return trackedID
     }
 
     /// A first-page send is already visible locally. Establish its history boundary
