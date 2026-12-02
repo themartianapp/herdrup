@@ -937,7 +937,8 @@ final class GramTests: XCTestCase {
     }
 
     /// A manual Refresh says how it went in the plain status line, not as a failure
-    /// (herdrup#1000). Keeps a screenshot of the status as drawn for the style check.
+    /// (herdrup#1000), and visibly where it was tapped: in the pill sheet on a phone, whose
+    /// sheet covers the banner (herdrup#1010). Keeps a screenshot of the status as drawn.
     func testManualRefreshSaysHowItWentAsPlainStatus() {
         let app = launchGram()
         XCTAssertTrue(app.staticTexts["clientloop"].exists(within: 10))
@@ -949,9 +950,11 @@ final class GramTests: XCTestCase {
         let refresh = app.buttons["Refresh"].firstMatch
         XCTAssertTrue(refresh.exists(within: 5), "Refresh should be offered")
         refresh.tap()
-        let status = app.staticTexts.matching(
-            NSPredicate(format: "label IN %@", ["Refreshing…", "Up to date", "Refreshed"])).firstMatch
+        let status = app.staticTexts[hasSidebar ? "gram-refresh-status" : "gram-sheet-refresh-status"]
         XCTAssertTrue(status.exists(within: 10), "a manual refresh should say how it went")
+        XCTAssertTrue(["Refreshing…", "Up to date", "Refreshed"].contains(status.label),
+                      "the status should be the plain refresh result, got \(status.label)")
+        XCTAssertTrue(status.isHittable, "the refresh result should be visible where Refresh was tapped")
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "gram-refresh-status"
         shot.lifetime = .keepAlways

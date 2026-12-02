@@ -714,26 +714,33 @@ struct GramView: View {
         let bannerText = sendError ?? markAllNote ?? refreshAck ?? refreshNote
         ZStack {
             if let text = sendError ?? markAllNote {
-                FieldErrorLine(text)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-                    .transition(AppMotion.opacityTransition)
+                bannerLine(FieldErrorLine(text))
             } else if let text = refreshAck {
-                Text(text)
-                    .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
-                    .foregroundStyle(Palette.textDim)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-                    .transition(AppMotion.opacityTransition)
+                bannerLine(refreshStatusText(text).accessibilityIdentifier("gram-refresh-status"))
             } else if let text = refreshNote {
-                FieldErrorLine(text)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-                    .transition(AppMotion.opacityTransition)
+                bannerLine(FieldErrorLine(text))
             }
         }
         .animation(AppMotion.fade(reduceMotion: reduceMotion), value: bannerText)
+    }
+
+    /// One banner line: inset and faded in/out. Padding sits on the line, not the stack, so
+    /// an empty banner takes no space.
+    private func bannerLine(_ line: some View) -> some View {
+        line
+            .padding(.horizontal, DesignTokens.Space.screenInset)
+            .padding(.top, DesignTokens.Space.stackMedium)
+            .transition(AppMotion.opacityTransition)
+    }
+
+    /// A manual refresh's neutral status ("Refreshing…", "Up to date", "Refreshed"): dim
+    /// plain text, no failure dot. Spoken by `acknowledge`, not by this view, so VoiceOver
+    /// hears it whether or not the line is on screen.
+    private func refreshStatusText(_ text: String) -> some View {
+        Text(text)
+            .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
+            .foregroundStyle(Palette.textDim)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: - Header
@@ -894,6 +901,12 @@ struct GramView: View {
                     }
                     .disabled(manualRefreshing)
                     .accessibilityLabel("Refresh")
+                    // The sheet covers the banner, so the result shows here, where
+                    // Refresh was tapped (herdrup#1010).
+                    if let text = refreshAck {
+                        refreshStatusText(text)
+                            .accessibilityIdentifier("gram-sheet-refresh-status")
+                    }
                 }
                 Section("Write to") {
                     let shared = sharedNames
@@ -1949,6 +1962,9 @@ struct GramView: View {
     /// earlier one's timer.
     private func acknowledge(_ text: String?, expiring: Bool = true) {
         refreshAck = text
+        // Announced here, not by the line that shows it: the line may be covered (the
+        // pill sheet) or styled as plain text, and the result must still be spoken.
+        if let text { AccessibilityNotification.Announcement(text).post() }
         guard let text, expiring else { return }
         refreshAckToken += 1
         let token = refreshAckToken
