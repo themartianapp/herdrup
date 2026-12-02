@@ -21,6 +21,12 @@ final class PromptLogStore: ObservableObject {
     @Published private(set) var supported = false
     @Published private(set) var loaded = false
     @Published private(set) var badgeCount = 0
+    /// The capability ping failed, so whether this server has `prompt_log` is not known yet
+    /// (not the same as a server that answered without it). `runLiveLoop` asks again.
+    private(set) var supportUnknown = false
+
+    /// Supported, or not known yet: worth reading again.
+    var maySupport: Bool { supported || supportUnknown }
 
     /// Last read per-machine batches keyed by `machine.alias ?? ""`.
     private var batchesByMachine: [String: PromptLogMachineBatch] = [:]
@@ -46,7 +52,16 @@ final class PromptLogStore: ObservableObject {
     func refresh(client: HerdrClient, machines: [GuestMachine], includeGuests: Bool) async {
         lastMachines = machines
         lastIncludeGuests = includeGuests
-        let caps = try? await client.knownCapabilities()
+        let caps: ServerCapabilities?
+        do {
+            caps = try await client.knownCapabilities()
+        } catch {
+            // No answer is not a "no": keep what is shown and let the backstop ask again.
+            supportUnknown = !supported
+            loaded = true
+            return
+        }
+        supportUnknown = false
         guard caps?.promptLog == true else {
             supported = false
             loaded = true
@@ -194,17 +209,27 @@ final class PromptLogStore: ObservableObject {
 
     /// Runs the `prompt_log.changed` subscription alongside a 30 s ambient backstop poll until
     /// cancelled. Uses the latest machines and guest-inclusion preference passed to `refresh`.
+    /// While a failed ping left support unknown, the backstop alone runs, asking again, and the
+    /// subscription starts once support is confirmed.
     func runLiveLoop(client: HerdrClient) async {
-        guard supported else { return }
+        while !supported {
+            guard supportUnknown, !Task.isCancelled else { return }
+            try? await Task.sleep(nanoseconds: Self.backstopNanoseconds)
+            if Task.isCancelled { return }
+            await refresh(client: client, machines: lastMachines, includeGuests: lastIncludeGuests)
+        }
         await withTaskGroup(of: Void.self) { group in
             group.addTask { await self.runEventStream(client: client) }
             group.addTask { await self.runAmbientPoll(client: client) }
         }
     }
 
+    /// The ambient backstop poll's interval (30 s).
+    private static let backstopNanoseconds: UInt64 = 30_000_000_000
+
     private func runAmbientPoll(client: HerdrClient) async {
         while !Task.isCancelled {
-            try? await Task.sleep(nanoseconds: 30_000_000_000)
+            try? await Task.sleep(nanoseconds: Self.backstopNanoseconds)
             if Task.isCancelled { return }
             await refresh(client: client, machines: lastMachines, includeGuests: lastIncludeGuests)
         }
@@ -498,7 +523,8 @@ struct PromptLogSheet: View {
             agent: item.matchedAgent(in: agents),
             swipes: rowSwipes,
             onMarkRead: { store.markRead(item, client: client) },
-            onOpen: { onOpen(item) }
+            // A known terminal opens only its own live pane (`openPaneID`).
+            onOpen: item.openPaneID(in: agents) == nil ? nil : { onOpen(item) }
         )
     }
 }
@@ -508,7 +534,8 @@ private struct PromptLogRow: View {
     let agent: AgentInfo?
     let swipes: RowSwipeController
     let onMarkRead: () -> Void
-    let onOpen: () -> Void
+    /// Nil when the prompt's terminal is archived or gone: nothing to open.
+    let onOpen: (() -> Void)?
 
     @State private var hovered = false
 
@@ -522,6 +549,9 @@ private struct PromptLogRow: View {
         var prefix = agentDisplayName
         if entry.author == .guest, let guestName = entry.guest?.name, !guestName.isEmpty {
             prefix = "\(prefix) · \(guestName)"
+        }
+        if onOpen == nil {
+            prefix = "\(prefix) · \(agent?.isArchived == true ? "Archived" : "Unavailable")"
         }
         if let reply = entry.reply?.trimmingCharacters(in: .whitespacesAndNewlines), !reply.isEmpty {
             let singleLine = reply.replacingOccurrences(of: "\n", with: " ")
@@ -557,19 +587,21 @@ private struct PromptLogRow: View {
                 action: onMarkRead
             ))
         }
-        actions.append(RowSwipeAction(
-            title: "Open",
-            systemImage: "arrow.up.right",
-            tint: Palette.text,
-            ink: Palette.ground,
-            identifier: "prompt-log-swipe-open-\(entry.id)",
-            action: onOpen
-        ))
+        if let onOpen {
+            actions.append(RowSwipeAction(
+                title: "Open",
+                systemImage: "arrow.up.right",
+                tint: Palette.text,
+                ink: Palette.ground,
+                identifier: "prompt-log-swipe-open-\(entry.id)",
+                action: onOpen
+            ))
+        }
         return actions
     }
 
     var body: some View {
-        Button(action: onOpen) {
+        Button { onOpen?() } label: {
             HStack(alignment: .center, spacing: 10) {
                 AgentAvatarView(
                     agent: agent,
@@ -629,16 +661,18 @@ private struct PromptLogRow: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("prompt-log-hover-mark-read-\(entry.id)")
             }
-            Button { onOpen() } label: {
-                Label("Open", systemImage: "arrow.up.right")
-                    .font(Typography.app(12, .semibold))
-                    .foregroundStyle(Palette.ground)
-                    .padding(.horizontal, 10)
-                    .frame(height: 28)
-                    .background(Capsule().fill(Palette.text))
+            if let onOpen {
+                Button { onOpen() } label: {
+                    Label("Open", systemImage: "arrow.up.right")
+                        .font(Typography.app(12, .semibold))
+                        .foregroundStyle(Palette.ground)
+                        .padding(.horizontal, 10)
+                        .frame(height: 28)
+                        .background(Capsule().fill(Palette.text))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("prompt-log-hover-open-\(entry.id)")
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("prompt-log-hover-open-\(entry.id)")
         }
         .padding(.leading, 18)
         .background(

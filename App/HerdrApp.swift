@@ -3721,7 +3721,8 @@ struct TerminalHomeView: View {
                 promptLogSavedMachines = saved
             }
             await refreshPromptLog()
-            guard promptLog.supported, !Task.isCancelled else { return }
+            // A failed capability ping is not a "no": the live loop's backstop asks again.
+            guard promptLog.maySupport, !Task.isCancelled else { return }
             await promptLog.runLiveLoop(client: client)
         }
         .onChange(of: promptLogIncludeGuests) { _, includeGuests in
@@ -3731,7 +3732,7 @@ struct TerminalHomeView: View {
             }
         }
         .onChange(of: PeerSummary.peerSummaries(from: agents).map(\.alias)) { _, _ in
-            guard promptLog.supported else { return }
+            guard promptLog.maySupport else { return }
             Task { await refreshPromptLog() }
         }
         // First launch: show the gestures tutorial once — but NOT over a pending push
@@ -4190,9 +4191,11 @@ struct TerminalHomeView: View {
         )
     }
 
+    /// Opens the prompt's own live pane; a prompt whose terminal is archived or gone opens
+    /// nothing (its row says so) rather than whatever pane now holds the old pane id.
     private func openPromptLogItem(_ item: PromptLogItem) {
+        guard let targetPaneID = item.openPaneID(in: displayedRoster.agents) else { return }
         let info = item.matchedAgent(in: displayedRoster.agents)
-        let targetPaneID = info?.paneID ?? item.qualifiedPaneID
         open(PaneSlot(
             paneID: targetPaneID,
             title: info?.displayName ?? item.entry.displayAgentName,
@@ -5894,8 +5897,10 @@ struct ComposerTextField: UIViewRepresentable {
         /// Up and Down; nil when the list has no row to move to ("No agents match").
         var up: (() -> Void)?
         var down: (() -> Void)?
-        /// Return; nil when no row is highlighted to pick.
-        var pick: (() -> Void)?
+        /// Return is the list's only while `canPick` says a row is highlighted, asked when
+        /// Return lands, so a highlight that changed since the last update decides it.
+        var canPick: () -> Bool
+        var pick: () -> Void
         var close: () -> Void
     }
 
@@ -5946,6 +5951,8 @@ struct ComposerTextField: UIViewRepresentable {
         view.setPlaceholder(placeholder)
         if view.text != text {
             context.coordinator.scheduleTextUpdate(in: view)
+        } else {
+            context.coordinator.applyCaretRequest(in: view)
         }
         view.applyAccents(accentRanges)
         if view.fixedHeight != fixedHeight {
@@ -6009,6 +6016,7 @@ struct ComposerTextField: UIViewRepresentable {
                 view.updatePlaceholder()
                 view.invalidateIntrinsicContentSize()
                 view.refreshScrollMode()
+                self.appliedCaretRequest = self.parent.placeCaretFromEnd
                 if let requested = self.parent.placeCaretFromEnd {
                     let length = (text as NSString).length
                     view.selectedRange = NSRange(location: min(length, max(0, length - requested)), length: 0)
@@ -6063,6 +6071,26 @@ struct ComposerTextField: UIViewRepresentable {
         /// own idea of the caret, and the reader's next move must reach it even if equal.
         var reportedCaret: (offset: Int, length: Int)?
 
+        /// The `placeCaretFromEnd` already applied, so a request moves the caret once and the
+        /// reader's own moves afterwards stand. Forgotten when the host stops asking.
+        private var appliedCaretRequest: Int?
+
+        /// Applies a caret request that came without a text change: a completion whose text
+        /// is the draft as it was (the name was already typed in full) still puts the caret
+        /// after the name, where Return then ends the line instead of splitting the mention.
+        func applyCaretRequest(in view: ReplyTextView) {
+            guard let requested = parent.placeCaretFromEnd else {
+                appliedCaretRequest = nil
+                return
+            }
+            guard requested != appliedCaretRequest else { return }
+            appliedCaretRequest = requested
+            let length = (view.text as NSString).length
+            view.selectedRange = NSRange(location: min(length, max(0, length - requested)), length: 0)
+            reportedCaret = nil
+            view.requestCaretReveal()
+        }
+
         private func reportSelection(of textView: UITextView) {
             guard let onSelectionChange = parent.onSelectionChange,
                   (textView as? ReplyTextView)?.isApplyingUpdate != true else { return }
@@ -6110,7 +6138,7 @@ struct ComposerTextField: UIViewRepresentable {
             if onCommandReturn != nil { commands.append(sendKeyCommand) }
             if let listKeys {
                 if listKeys.up != nil { commands += listMoveCommands }
-                if listKeys.pick != nil { commands.append(listPickCommand) }
+                if listKeys.canPick() { commands.append(listPickCommand) }
                 commands.append(listCloseCommand)
             }
             return commands
@@ -6119,7 +6147,7 @@ struct ComposerTextField: UIViewRepresentable {
         @objc private func commandReturn() { onCommandReturn?() }
         @objc private func listUp() { listKeys?.up?() }
         @objc private func listDown() { listKeys?.down?() }
-        @objc private func listPick() { listKeys?.pick?() }
+        @objc private func listPick() { listKeys?.pick() }
         @objc private func listClose() { listKeys?.close() }
         private let placeholder = UILabel()
         private(set) var lineHeight: CGFloat = 24
@@ -11308,8 +11336,8 @@ struct MockTransport: HerdrTransport {
             return answer
         }
         if requestLine.contains("gram.post") {
-            let hasFile = Self.recordGramPost(requestLine)
-            return gramPostFailures.shouldRefuse(hasFile: hasFile) ? Self.gramPostRefused : MockWireFixtures.gramPosted
+            let file = Self.recordGramPost(requestLine)
+            return gramPostFailures.shouldRefuse(file: file) ? Self.gramPostRefused : MockWireFixtures.gramPosted
         }
         if requestLine.contains("gram.get_file") {
             let id = Self.recordGramGetFile(requestLine)
@@ -11727,8 +11755,8 @@ struct MockTransport: HerdrTransport {
         }.joined(separator: ",")
     }
 
-    /// Records a `gram.post`; returns whether the post carried a file attachment.
-    private static func recordGramPost(_ requestLine: String) -> Bool {
+    /// Records a `gram.post`; returns its attachment as `name@upload_id`, or nil without one.
+    private static func recordGramPost(_ requestLine: String) -> String? {
         let object = (try? JSONSerialization.jsonObject(with: Data(requestLine.utf8))) as? [String: Any]
         let params = object?["params"] as? [String: Any] ?? [:]
         let file = (params["file"] as? [String: Any]).map {
@@ -11736,7 +11764,7 @@ struct MockTransport: HerdrTransport {
         }
         gramPostRecorder.append(
             to: params["to"] as? String, text: params["text"] as? String ?? "", file: file)
-        return file != nil
+        return file
     }
 
     /// The `gram.get_file` reply for the list fixture's image (g3): a 32 x 18 gradient PNG,
@@ -11809,8 +11837,14 @@ final class GramPostRecorder: @unchecked Sendable {
 }
 
 /// Per-`MockTransport` `HERDR_MOCK_GRAM_POST_FAIL=N` refusal counter: the first N attachment
-/// posts on this transport are refused, without leaking across transport instances (herdrup#469).
+/// posts of new uploads on this transport are refused, without leaking across transport
+/// instances (herdrup#469). An upload refused once is accepted when posted again, on any
+/// transport: the composer's retry can arrive on a newer transport, whose own budget would
+/// otherwise refuse the retry too (herdrup#987).
 final class GramPostFailureCounter: @unchecked Sendable {
+    /// Uploads refused on any transport in this process.
+    private static let refused = RefusedUploads()
+
     private let lock = NSLock()
     private var remaining: Int
 
@@ -11818,14 +11852,28 @@ final class GramPostFailureCounter: @unchecked Sendable {
         self.remaining = remaining
     }
 
-    /// True when this post should be refused (only attachment posts decrement the counter).
-    func shouldRefuse(hasFile: Bool) -> Bool {
-        lock.withLock {
-            guard hasFile, remaining > 0 else { return false }
+    /// True when this post should be refused (only attachment posts of uploads not refused
+    /// before decrement the counter).
+    func shouldRefuse(file: String?) -> Bool {
+        guard let file else { return false }
+        if Self.refused.contains(file) { return false }
+        let refuse = lock.withLock {
+            guard remaining > 0 else { return false }
             remaining -= 1
             return true
         }
+        if refuse { Self.refused.insert(file) }
+        return refuse
     }
+}
+
+/// Process-wide set of upload keys `GramPostFailureCounter` refused once.
+private final class RefusedUploads: @unchecked Sendable {
+    private let lock = NSLock()
+    private var keys: Set<String> = []
+
+    func contains(_ key: String) -> Bool { lock.withLock { keys.contains(key) } }
+    func insert(_ key: String) { lock.withLock { _ = keys.insert(key) } }
 }
 
 /// The mock daemon's read state: the ids `gram.mark_read` marked, which later `gram.list`

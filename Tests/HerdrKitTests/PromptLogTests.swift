@@ -281,7 +281,7 @@ final class PromptLogTests: XCTestCase {
             return PromptLogListResult(entries: [entry("e\(n)", .stopped, read: true)],
                                        open: 0, unread: 9, revision: 1, nextBeforeID: "\(n)")
         }
-        XCTAssertEqual(endless.entries.count, PromptLogListResult.autoPages)
+        XCTAssertEqual(endless.entries.count, PromptLogListResult.logCapacity)
 
         let failed = try await PromptLogListResult.paged { before in
             if before != nil { throw Refused() }
@@ -289,6 +289,34 @@ final class PromptLogTests: XCTestCase {
                                        revision: 1, nextBeforeID: "x")
         }
         XCTAssertEqual(failed.entries.map(\.id), ["x"])
+    }
+
+    func testPagedFollowsSmallPagesUntilTheUnreadReplyIsRead() async throws {
+        // herdr caps a page by bytes too: here every page holds one row, and the only unread
+        // reply is on the eighth. Five pages would leave it behind the cursor (#962).
+        let read = try await PromptLogListResult.paged { before in
+            let n = Int(before ?? "0")! + 1
+            let row = n == 8 ? entry("e\(n)", .replied) : entry("e\(n)", .stopped, read: true)
+            return PromptLogListResult(entries: [row], open: 0, unread: 1, revision: 1,
+                                       nextBeforeID: n == 10 ? nil : "\(n)")
+        }
+        XCTAssertEqual(read.entries.count, 8)
+        XCTAssertEqual(read.entries.last?.id, "e8")
+        XCTAssertTrue(PromptLogListResult.holdsCounted(read.entries, read))
+    }
+
+    func testPagedStopsWhenAPageMakesNoProgress() async throws {
+        // A cursor already followed, and a page that adds no entry, end the read.
+        let stuck = try await PromptLogListResult.paged { before in
+            PromptLogListResult(entries: [entry(before == nil ? "a" : "b", .stopped, read: true)],
+                                open: 0, unread: 3, revision: 1, nextBeforeID: "c")
+        }
+        XCTAssertEqual(stuck.entries.map(\.id), ["a", "b"])
+        let repeating = try await PromptLogListResult.paged { before in
+            PromptLogListResult(entries: [entry("a", .stopped, read: true)], open: 0, unread: 3,
+                                revision: 1, nextBeforeID: (before ?? "") + "x")
+        }
+        XCTAssertEqual(repeating.entries.map(\.id), ["a"])
     }
 
     func testBadgeUsesHerdrTotalsForTheFilterTheyWereReadWith() {
@@ -427,6 +455,25 @@ final class PromptLogTests: XCTestCase {
                                   state: .replied),
             machineAlias: nil, machineLabel: "")
         XCTAssertEqual(noTerminal.matchedAgent(in: [reused, moved])?.paneID, "w1:p1")
+        XCTAssertEqual(item.openPaneID(in: [reused, moved]), "w2:p5")
+        XCTAssertEqual(noTerminal.openPaneID(in: [reused, moved]), "w1:p1")
+    }
+
+    func testOpenNeverRoutesAKnownTerminalToAnotherPane() throws {
+        // #960: the prompt went to terminal t1 in w1:p1; t1 is closed or archived and t9 holds
+        // w1:p1 now. Open must not land on t9, and an archived t1 has no pane to open.
+        let reused = try JSONDecoder().decode(AgentInfo.self, from: Data(
+            #"{"pane_id":"w1:p1","terminal_id":"t9"}"#.utf8))
+        let archived = try JSONDecoder().decode(AgentInfo.self, from: Data(
+            #"{"pane_id":"","terminal_id":"t1","archived":{"at":"2026-11-30T18:00:00Z"}}"#.utf8))
+        let item = PromptLogItem(
+            entry: PromptLogEntry(id: "x", createdUnixMs: 1, paneID: "w1:p1", terminalID: "t1",
+                                  state: .replied),
+            machineAlias: nil, machineLabel: "")
+        XCTAssertNil(item.matchedAgent(in: [reused]), "a closed terminal matches nobody")
+        XCTAssertNil(item.openPaneID(in: [reused]))
+        XCTAssertEqual(item.matchedAgent(in: [reused, archived])?.isArchived, true)
+        XCTAssertNil(item.openPaneID(in: [reused, archived]), "an archived terminal opens nothing")
     }
 }
 

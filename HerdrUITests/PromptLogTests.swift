@@ -35,6 +35,12 @@ final class PromptLogTests: XCTestCase {
         earlier.tap()
         XCTAssertTrue(app.buttons["prompt-log-row-pl-earlier-1"].exists(within: 4),
                       "tapping Earlier should expand read replies")
+        // Style check evidence: the rows as drawn (an archived or gone terminal's row has no Open
+        // and says so in its subtitle, herdrup#960).
+        let rows = XCTAttachment(screenshot: app.screenshot())
+        rows.name = "prompt-log-rows"
+        rows.lifetime = .keepAlways
+        add(rows)
 
         // Mark all read clears New replies and folds the unread reply into Earlier. The header
         // button is visible here but XCUITest does not report it as a `.button`, so match it by
