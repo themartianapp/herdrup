@@ -153,7 +153,9 @@ struct ChatAskFormCard: View {
             }
         }
         .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: cardPhase)
-        .sensoryFeedback(.success, trigger: cardPhase) { _, new in new == .answered || new == .sent }
+        .onChange(of: cardPhase) { _, new in
+            if new == .answered || new == .sent { AppHaptics.notification(.success) }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-ask-form")
     }
@@ -321,8 +323,6 @@ struct AskFormStepper: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focused: Bool
     @State private var cardFrame = AskFormCardFrame()
-    @State private var selectionTaps = 0
-    @State private var submitTaps = 0
 
     private var interactive: Bool { mode == .answer && !answering }
 
@@ -340,9 +340,7 @@ struct AskFormStepper: View {
         .padding(12)
         .background(AskFormStyle.card)
         .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: draft.step)
-        .sensoryFeedback(.selection, trigger: selectionTaps)
-        .sensoryFeedback(.selection, trigger: draft.step)
-        .sensoryFeedback(.success, trigger: submitTaps)
+        .onChange(of: draft.step) { _, _ in AppHaptics.selection() }
         // Layout drives the review's reveal: each frame the open review is laid out at (the
         // step's change, the chat's follow to its tail) goes to the chat, which keeps the
         // card's top in view until the reader moves it (`ChatFormReveal`).
@@ -441,7 +439,7 @@ struct AskFormStepper: View {
         let readOnly = mode != .answer
         let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.selection, style: .continuous)
         return Button {
-            selectionTaps += 1
+            AppHaptics.selection()
             draft.choose(option.value, in: field)
             focused = false
         } label: {
@@ -503,7 +501,7 @@ struct AskFormStepper: View {
             .accessibilityIdentifier("chat-ask-form-other-open")
         } else {
             Button {
-                selectionTaps += 1
+                AppHaptics.selection()
                 draft.chooseOther(in: field)
                 // The field appears with this change: focus it once it is there.
                 if draft.state(field).other != nil { DispatchQueue.main.async { focused = true } }
@@ -610,7 +608,7 @@ struct AskFormStepper: View {
             }
             .padding(.top, 8).padding(.bottom, 12)
             Button {
-                submitTaps += 1
+                AppHaptics.notification(.success)
                 onSubmit()
             } label: {
                 Text(answering ? "Submitting…" : "Submit")

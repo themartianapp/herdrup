@@ -3327,7 +3327,6 @@ struct TerminalHomeView: View {
                 : nil,
             value: selectedTab
         )
-        .sensoryFeedback(.selection, trigger: selectedTab)
         .padding(4)
         .frame(height: DesignTokens.Size.tabBar)
         .modifier(SidebarTabBarMaterial())
@@ -3356,7 +3355,10 @@ struct TerminalHomeView: View {
 
     private func sidebarTabItem(_ tab: HomeTab, badge: Int) -> some View {
         let selected = selectedTab == tab
-        return Button { select(tab) } label: {
+        return Button {
+            if !selected { AppHaptics.selection() }
+            select(tab)
+        } label: {
             VStack(spacing: 1) {
                 Image(systemName: tab.icon)
                     .environment(\.symbolVariants, .fill)
@@ -6427,7 +6429,6 @@ struct TerminalPaneContent: View {
     @State private var sending = false
     /// Counts Chat sends accepted here: each plays the Send press (`ChatSendPress`).
     @State private var sendPresses = 0
-    @State private var quickKeyTaps = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Keycap writes share one ordered drain; prompt/attachment sends retain their
     /// own in-flight guard without throttling a rapid run of terminal keys.
@@ -7508,7 +7509,7 @@ struct TerminalPaneContent: View {
                         // `sending || pendingPrefill` like the keycaps: this is local view
                         // navigation, not input to the agent.
                         Button {
-                            quickKeyTaps += 1
+                            AppHaptics.impact(.light)
                             jumpToTailToken += 1
                         } label: {
                             ComposerQuickKeyLabel(text: "Jump to latest output", imageName: "ComposerKeyLatest",
@@ -7551,13 +7552,12 @@ struct TerminalPaneContent: View {
             keyCap(image: "ComposerKeyEnter", key: "Enter", primary: true)
                 .padding(.trailing, 16)
         }
-        .sensoryFeedback(.impact(weight: .light), trigger: quickKeyTaps)
     }
 
     private func keyCap(label: String? = nil, image: String? = nil, key: String, primary: Bool = false,
                         grouped: Bool = false, minWidth: CGFloat = 44) -> some View {
         Button {
-            quickKeyTaps += 1
+            AppHaptics.impact(.light)
             ctrlArmed = false
             send(.key(key))
         } label: {
@@ -7577,7 +7577,7 @@ struct TerminalPaneContent: View {
     /// `.rawSequence` action so it is delivered verbatim, not newline-refused.
     private func rawCap(label: String, image: String? = nil, sequence: String, grouped: Bool = false) -> some View {
         Button {
-            quickKeyTaps += 1
+            AppHaptics.impact(.light)
             ctrlArmed = false
             send(.rawSequence(sequence))
         } label: {
@@ -7593,7 +7593,7 @@ struct TerminalPaneContent: View {
     /// Tapping twice cancels without sending input.
     private var ctrlCap: some View {
         Button {
-            quickKeyTaps += 1
+            AppHaptics.impact(.light)
             ctrlArmed.toggle()
         } label: {
             ComposerQuickKeyLabel(text: "ctrl", armed: ctrlArmed, grouped: true)
@@ -9667,7 +9667,6 @@ struct SettingsView: View {
                 rowDivider
                 groupedActionRow(copied ? "Copied ✓" : "Copy diagnostics") { copyDiagnostics() }
                     .animation(AppMotion.fade(reduceMotion: reduceMotion), value: copied)
-                    .sensoryFeedback(.success, trigger: copied) { _, new in new }
             }
             .settingsGroup()
             .padding(.horizontal, DesignTokens.Space.screenInset)
@@ -10793,6 +10792,7 @@ struct SettingsView: View {
         // Host + app version only — never anything sensitive (no key, ever).
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         UIPasteboard.general.string = "herdr-ios \(version), host \(host)"
+        AppHaptics.notification(.success)
         withAnimation(AppMotion.fade(reduceMotion: reduceMotion)) { copied = true }
         // Revert the confirmation so a second copy gives feedback.
         Task {

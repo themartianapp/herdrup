@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Shared motion curves, transitions, and guards for interactive polish.
 ///
@@ -118,5 +121,52 @@ enum AppMotion {
     static func numericText(reduceMotion: Bool) -> ContentTransition {
         guard allowed && !reduceMotion else { return .identity }
         return .numericText()
+    }
+}
+
+/// Direct UIKit haptic feedback helpers.
+///
+/// Prefer this over SwiftUI's `.sensoryFeedback(...)` modifier: on iOS 27 Simulator,
+/// `LocationBasedFeedbackAdaptor.generate()` can crash with a dangling `AG::AttributeID`
+/// when a view hosting `.sensoryFeedback` unmounts or transitions out in the same update
+/// pass as its trigger. Direct UIKit generators have no AttributeGraph dependency.
+enum AppHaptics {
+    enum ImpactWeight {
+        case light, medium, soft
+    }
+
+    enum NotificationKind {
+        case success, error, warning
+    }
+
+    @MainActor static func selection() {
+        guard AppMotion.allowed else { return }
+        #if os(iOS)
+        UISelectionFeedbackGenerator().selectionChanged()
+        #endif
+    }
+
+    @MainActor static func impact(_ weight: ImpactWeight = .light) {
+        guard AppMotion.allowed else { return }
+        #if os(iOS)
+        let style: UIImpactFeedbackGenerator.FeedbackStyle = switch weight {
+        case .light: .light
+        case .medium: .medium
+        case .soft: .soft
+        }
+        UIImpactFeedbackGenerator(style: style).impactOccurred()
+        #endif
+    }
+
+    @MainActor static func notification(_ kind: NotificationKind) {
+        guard AppMotion.allowed else { return }
+        #if os(iOS)
+        let type: UINotificationFeedbackGenerator.FeedbackType = switch kind {
+        case .success: .success
+        case .error: .error
+        case .warning: .warning
+        }
+        UINotificationFeedbackGenerator().notificationOccurred(type)
+        #endif
     }
 }

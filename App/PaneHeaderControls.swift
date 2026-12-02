@@ -41,11 +41,10 @@ struct PaneHeaderRefreshButton: View {
     var refreshing = false
     let action: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var taps = 0
 
     var body: some View {
         Button {
-            taps += 1
+            AppHaptics.impact(.light)
             action()
         } label: {
             ZStack {
@@ -66,7 +65,6 @@ struct PaneHeaderRefreshButton: View {
         .buttonStyle(.barIcon)
         .hoverEffect(.highlight)
         .disabled(refreshing)
-        .sensoryFeedback(.impact(weight: .light), trigger: taps)
         .accessibilityIdentifier(identifier)
         .accessibilityLabel(refreshing ? "Refreshing" : "Refresh")
         .help("Refresh")
@@ -87,7 +85,7 @@ struct PaneActionsMenuLabel: View {
             .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: notificationsOff)
             .frame(width: 40, height: 44)
             .contentShape(Rectangle())
-            .sensoryFeedback(.impact(weight: .light), trigger: notificationsOff)
+            .onChange(of: notificationsOff) { _, _ in AppHaptics.impact(.light) }
             .accessibilityLabel("More actions")
             .help("More actions")
     }

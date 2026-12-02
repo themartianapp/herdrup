@@ -806,6 +806,7 @@ struct GramView: View {
             }
             // A filled bookmark means the Saved section is showing.
             Button {
+                AppHaptics.selection()
                 withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) { showingSaved.toggle() }
             } label: {
                 Image(systemName: showingSaved ? "bookmark.fill" : "bookmark")
@@ -817,7 +818,6 @@ struct GramView: View {
             }
             .buttonStyle(.plain)
             .hoverEffect(.highlight)
-            .sensoryFeedback(.selection, trigger: showingSaved)
             .accessibilityLabel("Saved")
             .accessibilityIdentifier("gram-saved-toggle")
             .accessibilityAddTraits(showingSaved ? .isSelected : [])
@@ -3283,7 +3283,9 @@ struct GramRow: View, Equatable {
                 }
                 .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: isSaved)
             }
-            .sensoryFeedback(.selection, trigger: isSaved) { _, _ in first }
+            .onChange(of: isSaved) { _, _ in
+                if first { AppHaptics.selection() }
+            }
             // Never rebuilt by a feed pass while open (see StableContextMenu.swift); the
             // preview lifts the bubble's shape.
             .stableContextMenu(previewCornerRadius: GramBubble.radius) { menu }

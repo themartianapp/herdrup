@@ -930,7 +930,6 @@ private struct TopicsList: View {
     @State private var renaming: AgentTopic?
     @State private var renameTitle = ""
     @State private var actionNote: String?
-    @State private var proposalTaps = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var metrics: TopicsMetrics { TopicsMetrics(compact: compact) }
@@ -1190,14 +1189,13 @@ private struct TopicsList: View {
                 proposalRow(suggestion)
             }
         }
-        .sensoryFeedback(.selection, trigger: proposalTaps)
     }
 
     private func proposalRow(_ suggestion: AgentTopicSuggestion) -> some View {
         let ticked = model.isTicked(suggestion.id)
         let title = suggestion.title.isEmpty ? "Untitled topic" : suggestion.title
         return Button {
-            proposalTaps += 1
+            AppHaptics.selection()
             model.toggleTick(suggestion.id)
         } label: {
             HStack(alignment: .top, spacing: 10) {

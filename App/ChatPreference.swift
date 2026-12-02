@@ -113,14 +113,16 @@ struct ChatTerminalSwitch: View {
         .background(Capsule().fill(Palette.surface))
         .overlay(Capsule().strokeBorder(Palette.hairline, lineWidth: 1))
         .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: mode)
-        .sensoryFeedback(.selection, trigger: mode)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-switch")
     }
 
     private func segment(_ title: String, selected: Bool, id: String, action: @escaping () -> Void) -> some View {
         let height = (26 * Typography.scale).rounded()
-        return Button(action: action) {
+        return Button {
+            if !selected { AppHaptics.selection() }
+            action()
+        } label: {
             Text(title)
                 .font(Typography.app(13, .semibold))
                 .foregroundStyle(selected ? Palette.text : Palette.textDim)

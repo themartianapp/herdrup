@@ -20,11 +20,10 @@ struct JumpToLatestButton: View {
     let action: () -> Void
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var tapCount = 0
 
     var body: some View {
         Button {
-            tapCount += 1
+            AppHaptics.impact(.light)
             action()
         } label: {
             Group {
@@ -42,7 +41,6 @@ struct JumpToLatestButton: View {
             .contentShape(Circle())
         }
         .buttonStyle(JumpPillPressStyle(reduceMotion: reduceMotion))
-        .sensoryFeedback(.impact(weight: .light), trigger: tapCount)
         .accessibilityLabel(label)
         .help(label)
         .accessibilityValue(busy ? "Loading earlier messages" : "")

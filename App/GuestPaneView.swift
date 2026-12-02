@@ -1318,7 +1318,6 @@ struct GuestMenuKeyBar: View {
 
     let enabled: Bool
     let send: (String) -> Void
-    @State private var quickKeyTaps = 0
 
     var body: some View {
         HStack(spacing: 8) {
@@ -1351,7 +1350,6 @@ struct GuestMenuKeyBar: View {
                 .padding(.trailing, 16)
         }
         .disabled(!enabled)
-        .sensoryFeedback(.impact(weight: .light), trigger: quickKeyTaps)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("guest-menu-keys")
     }
@@ -1359,7 +1357,7 @@ struct GuestMenuKeyBar: View {
     private func keyCap(label: String? = nil, image: String? = nil, key: String, primary: Bool = false,
                         grouped: Bool = false, minWidth: CGFloat = 44) -> some View {
         Button {
-            quickKeyTaps += 1
+            AppHaptics.impact(.light)
             send(key)
         } label: {
             ComposerQuickKeyLabel(text: label ?? key, imageName: image, primary: primary,

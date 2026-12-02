@@ -109,12 +109,12 @@ struct TopicsSwitchBanner: View {
             }
         }
         .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: status != nil)
-        .sensoryFeedback(trigger: status) { old, new -> SensoryFeedback? in
-            guard old != new, let new else { return nil }
+        .onChange(of: status) { old, new in
+            guard old != new, let new else { return }
             switch new {
-            case .done: return .success
-            case .failed: return .error
-            case .working, .scheduled, .noLongerPending: return nil
+            case .done: AppHaptics.notification(.success)
+            case .failed: AppHaptics.notification(.error)
+            case .working, .scheduled, .noLongerPending: break
             }
         }
     }

@@ -30,7 +30,6 @@ struct CopyForAgentButton: View {
                 .background(RoundedRectangle(cornerRadius: 14).fill(Palette.brand))
             }
             .buttonStyle(.plain)
-            .sensoryFeedback(.success, trigger: copied) { _, new in new }
             Text("Paste into any agent — it'll do it for you and tell you each step.")
                 .font(Typography.app(12))
                 .foregroundStyle(Palette.textFaint)
@@ -41,6 +40,7 @@ struct CopyForAgentButton: View {
 
     private func copy() {
         UIPasteboard.general.string = prompt
+        AppHaptics.notification(.success)
         withAnimation(AppMotion.fade(reduceMotion: reduceMotion, duration: 0.15)) { copied = true }
         Task {
             try? await Task.sleep(nanoseconds: 1_900_000_000)

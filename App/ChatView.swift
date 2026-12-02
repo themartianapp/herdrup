@@ -2908,7 +2908,6 @@ struct ChatAskCard: View {
 
     @Environment(\.chatTextScale) private var textScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var selectionTaps = 0
 
     private enum CardPhase: Equatable {
         case answered, open, unanswered
@@ -2934,8 +2933,9 @@ struct ChatAskCard: View {
             }
         }
         .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: cardPhase)
-        .sensoryFeedback(.selection, trigger: selectionTaps)
-        .sensoryFeedback(.success, trigger: cardPhase) { _, new in new == .answered }
+        .onChange(of: cardPhase) { _, new in
+            if new == .answered { AppHaptics.notification(.success) }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-ask")
     }
@@ -2988,7 +2988,7 @@ struct ChatAskCard: View {
                 ForEach(Array(options.enumerated()), id: \.offset) { index, option in
                     if isAnswerable {
                         Button {
-                            selectionTaps += 1
+                            AppHaptics.selection()
                             onAnswer(option)
                         } label: {
                             optionLabel(option, primary: index == primary, readOnly: false)
