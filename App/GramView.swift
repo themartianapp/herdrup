@@ -137,14 +137,16 @@ struct GramView: View {
     /// flight — so the tap was silently dropped and the button genuinely did nothing.
     /// The request is remembered and run once the in-flight load finishes.
     @State private var refreshQueued = false
-    /// Set while a MANUAL refresh is running, so the control can show it is working. The
-    /// poll deliberately does not set it: a spinner appearing every six seconds on its
-    /// own is noise, and the reader did not ask for it.
-    @State private var manualRefreshing = false
-    /// The manual-refresh acknowledgement, in its own slot so the 6s poll cannot clear it.
-    @State private var refreshAck: String?
-    /// Identity for the acknowledgement's expiry, so a stale timer cannot clear a newer note.
-    @State private var refreshAckToken = 0
+    /// What the reader's manual refresh is doing or did (`ManualRefreshState`). One value, so
+    /// the pill sheet's row and the banner show the same outcome, and a new request replaces
+    /// the last one's result with progress at once. The poll never writes it: a spinner every
+    /// six seconds on its own is noise, and a poll's failure stays in `refreshNote`. Its own
+    /// slot, not `refreshNote`, because `load` clears that on every success, including each poll.
+    @State private var manualRefreshState: ManualRefreshState = .idle
+    /// Identity for a result's expiry, so a stale timer cannot clear a newer state.
+    @State private var manualRefreshToken = 0
+    /// A manual refresh is out (queued behind a load or running): the control shows it is working.
+    private var manualRefreshing: Bool { manualRefreshState == .refreshing }
     /// A page fetch (older messages) in flight, kept apart from `isLoading` so the head
     /// poll and a scroll-driven page never block each other.
     @State private var isLoadingPage = false
@@ -706,16 +708,19 @@ struct GramView: View {
 
     /// A load error / send error, shown ABOVE the composer in every phase — the
     /// composer is enabled in all states, so a failure must be visible in all states
-    /// (empty inbox, pre-deploy daemon, or a loaded list alike). A manual refresh's
-    /// progress and success ("Refreshing…", "Up to date", "Refreshed") are not failures:
-    /// they take a neutral line without the failure dot.
+    /// (empty inbox, pre-deploy daemon, or a loaded list alike). A manual refresh's outcome
+    /// comes before a poll's `refreshNote`: its progress and success ("Refreshing…", "Up to
+    /// date", "Refreshed") are not failures and take a neutral line without the failure dot;
+    /// its failure takes a failure line, already spoken by `acknowledge`.
     @ViewBuilder
     private var bannerView: some View {
-        let bannerText = sendError ?? markAllNote ?? refreshAck ?? refreshNote
+        let bannerText = sendError ?? markAllNote ?? manualRefreshState.announcement ?? refreshNote
         ZStack {
             if let text = sendError ?? markAllNote {
                 bannerLine(FieldErrorLine(text))
-            } else if let text = refreshAck {
+            } else if let text = manualRefreshState.failure {
+                bannerLine(FieldErrorLine(text, announces: false).accessibilityIdentifier("gram-refresh-status"))
+            } else if let text = manualRefreshState.statusText {
                 bannerLine(refreshStatusText(text).accessibilityIdentifier("gram-refresh-status"))
             } else if let text = refreshNote {
                 bannerLine(FieldErrorLine(text))
@@ -901,9 +906,12 @@ struct GramView: View {
                     }
                     .disabled(manualRefreshing)
                     .accessibilityLabel("Refresh")
-                    // The sheet covers the banner, so the result shows here, where
-                    // Refresh was tapped (herdrup#1010).
-                    if let text = refreshAck {
+                    // The sheet covers the banner, so the outcome shows here, where Refresh
+                    // was tapped (herdrup#1010), a failure included (herdrup#1029).
+                    if let text = manualRefreshState.failure {
+                        FieldErrorLine(text, announces: false)
+                            .accessibilityIdentifier("gram-sheet-refresh-status")
+                    } else if let text = manualRefreshState.statusText {
                         refreshStatusText(text)
                             .accessibilityIdentifier("gram-sheet-refresh-status")
                     }
@@ -1937,40 +1945,71 @@ struct GramView: View {
             // Run it after the in-flight load rather than discarding it, and say so now,
             // because the whole point is that a tap is never silently swallowed.
             refreshQueued = true
-            acknowledge("Refreshing…", expiring: false)
+            acknowledge(.refreshing)
             return
         }
-        manualRefreshing = true
-        defer { manualRefreshing = false }
+        // Progress replaces the previous result before the request goes out: an old "Up to
+        // date" must not stand for a request the server has not answered yet.
+        acknowledge(.refreshing)
         switch await load(initial: false) {
-        case .unchanged: acknowledge("Up to date")
-        case .updated: acknowledge("Refreshed")
-        case .failed: acknowledge(nil)   // `load` already wrote the failure to refreshNote
+        case .unchanged: acknowledge(.upToDate)
+        case .updated: acknowledge(.refreshed)
+        case .failed(let message): acknowledge(.failed(message))
         }
     }
 
-    /// Show a manual-refresh acknowledgement in ITS OWN slot.
+    /// A manual refresh's state, drawn by both the pill sheet's row and the banner.
     ///
-    /// Not `refreshNote`: `load` clears that on every success, including every 6s poll,
-    /// so an acknowledgement put there survives only until the next poll — measured as a
-    /// median 3.2s but as little as 0.16s depending on where the tap lands in the cycle,
-    /// which is the same "dead button" impression this set out to remove. This file
-    /// already established the pattern twice, for `markAllNote` and `pageError`, both of
-    /// which were given their own slots for exactly this reason.
+    /// Progress and success are neutral plain text (`refreshStatusText`); a failure is a
+    /// `FieldErrorLine`.
+    private enum ManualRefreshState: Equatable {
+        case idle
+        case refreshing
+        case upToDate
+        case refreshed
+        case failed(String)
+
+        /// The neutral line for progress or success; nil when idle or failed.
+        var statusText: String? {
+            switch self {
+            case .refreshing: return "Refreshing…"
+            case .upToDate: return "Up to date"
+            case .refreshed: return "Refreshed"
+            case .idle, .failed: return nil
+            }
+        }
+
+        /// The failure's message, drawn as a failure line; nil otherwise.
+        var failure: String? {
+            if case .failed(let message) = self { return message }
+            return nil
+        }
+
+        /// What VoiceOver hears when this state is set; nil for idle.
+        var announcement: String? { statusText ?? failure }
+    }
+
+    /// Set the manual refresh's state and speak it.
     ///
-    /// Expiry is owned by a token so a later acknowledgement cannot be cleared by an
-    /// earlier one's timer.
-    private func acknowledge(_ text: String?, expiring: Bool = true) {
-        refreshAck = text
-        // Announced here, not by the line that shows it: the line may be covered (the
-        // pill sheet) or styled as plain text, and the result must still be spoken.
-        if let text { AccessibilityNotification.Announcement(text).post() }
-        guard let text, expiring else { return }
-        refreshAckToken += 1
-        let token = refreshAckToken
+    /// The one place that speaks a manual result, failures included: the lines that show it
+    /// may be covered (the banner under the pill sheet) or shown twice (sheet and banner), and
+    /// a `FieldErrorLine` speaks on every appearance, so both failure lines are built with
+    /// `announces: false` and each result is spoken exactly once. Setting the state it already
+    /// has does nothing, so a queued request that then runs says "Refreshing…" once.
+    ///
+    /// A success expires after a few seconds; progress stays until its result, and a failure
+    /// until the next refresh or a load that succeeds. Expiry is owned by a token so a later
+    /// state cannot be cleared by an earlier one's timer.
+    private func acknowledge(_ state: ManualRefreshState) {
+        guard state != manualRefreshState else { return }
+        manualRefreshState = state
+        manualRefreshToken += 1
+        if let text = state.announcement { AccessibilityNotification.Announcement(text).post() }
+        guard state == .upToDate || state == .refreshed else { return }
+        let token = manualRefreshToken
         Task {
             try? await Task.sleep(nanoseconds: 3_000_000_000)
-            if refreshAckToken == token, refreshAck == text { refreshAck = nil }
+            if manualRefreshToken == token { manualRefreshState = .idle }
         }
     }
 
@@ -1982,7 +2021,7 @@ struct GramView: View {
     /// server-side trim or delete (which offsets the delta to zero), and when the server
     /// first reflects the reader's own optimistic post (which would report "1 new message"
     /// about their own text).
-    private enum LoadOutcome { case unchanged, updated, failed }
+    private enum LoadOutcome { case unchanged, updated, failed(String) }
 
     @discardableResult
     private func load(initial: Bool) async -> LoadOutcome {
@@ -2047,6 +2086,8 @@ struct GramView: View {
             savedGrams.expireFiles(in: answer.messages ?? [])
             phase = .loaded
             refreshNote = nil
+            // A manual refresh's failure is over once a load succeeds, as `refreshNote` is.
+            if manualRefreshState.failure != nil { manualRefreshState = .idle }
             showingCached = false
             loadFailures = 0
             // Nothing moved: the reconciliation below would compute the same result
@@ -2066,12 +2107,13 @@ struct GramView: View {
         } catch let error as APIError where error.code == "gram_unavailable" {
             loadFailures += 1
             showingCached = false   // the banner below says what is shown now
+            let note = "Gram is unavailable right now."
             if messages.isEmpty {
                 phase = .unavailable("Gram isn't available on this server yet.")
             } else {
-                refreshNote = "Gram is unavailable right now."
+                refreshNote = note
             }
-            return .failed
+            return .failed(note)
         } catch {
             // A daemon predating the gram build answers an unknown-method error, NOT
             // `gram_unavailable`, so a first-load failure gets one honest message
@@ -2081,10 +2123,11 @@ struct GramView: View {
             if messages.isEmpty {
                 phase = .unavailable(
                     "Gram isn't available on this server yet, or the messages couldn't load.")
-            } else {
-                refreshNote = "Refresh failed. Showing the last loaded messages."
+                return .failed("Refresh failed.")
             }
-            return .failed
+            let note = "Refresh failed. Showing the last loaded messages."
+            refreshNote = note
+            return .failed(note)
         }
     }
 

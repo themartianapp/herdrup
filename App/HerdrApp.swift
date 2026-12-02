@@ -11679,6 +11679,10 @@ struct MockTransport: HerdrTransport {
             return #"{"id":"mock","result":{}}"#
         }
         if requestLine.contains("gram.list") {
+            if Self.isGramHeadPoll(requestLine), !Self.isForkProbe(requestLine),
+               Self.gramListFailures.shouldRefuse() {
+                return Self.gramListRefused
+            }
             // Read state as of when the request arrived, as the daemon computes it.
             let reads = Self.gramOwnerReads.ids
             let list: String
@@ -11999,6 +12003,16 @@ struct MockTransport: HerdrTransport {
     /// them read. Without this every poll after a Read all put the count straight back.
     private static let gramOwnerReads = GramOwnerReads()
 
+    /// `HERDR_MOCK_GRAM_LIST_FAIL=1`: refuses every page head `gram.list` after the process's
+    /// first. The home's fork probe is not counted (`isForkProbe`).
+    /// Process-wide, like `gramOwnerReads`, so a transport made later cannot let one more list
+    /// through.
+    private static let gramListFailures = GramListFailureGate()
+
+    /// The refusal `HERDR_MOCK_GRAM_LIST_FAIL` answers a head list with.
+    static let gramListRefused =
+        #"{"id":"mock","error":{"code":"internal","message":"The gram store is unreachable."}}"#
+
     /// `list` with the messages in `reads` marked read and `unread_count`, when the answer
     /// carries one, lowered to match. Untouched (byte for byte) while nothing was read.
     private static func applyingOwnerReads(_ reads: Set<String>, to list: String) -> String {
@@ -12034,6 +12048,12 @@ struct MockTransport: HerdrTransport {
     /// The page's own refresh: not Read all's `unread_only` fetch, not an older page.
     private static func isGramHeadPoll(_ requestLine: String) -> Bool {
         !requestLine.contains("\"unread_only\":true") && !requestLine.contains("\"before_id\"")
+    }
+
+    /// `HerdrClient.probeFork()`'s `gram.list` on home open: `limit` 1 and nothing else. The page
+    /// always asks for at least a full page, so the probe can't be mistaken for its load.
+    private static func isForkProbe(_ requestLine: String) -> Bool {
+        requestLine.range(of: #""limit":1[,}]"#, options: .regularExpression) != nil
     }
 
     /// `HERDR_MOCK_GRAM_FILE_DELAY=g3=10`: seconds `gram.get_file` waits before answering
@@ -12232,6 +12252,31 @@ private final class RefusedUploads: @unchecked Sendable {
 
     func contains(_ key: String) -> Bool { lock.withLock { keys.contains(key) } }
     func insert(_ key: String) { lock.withLock { _ = keys.insert(key) } }
+}
+
+/// `HERDR_MOCK_GRAM_LIST_FAIL=1` gate: the first page head `gram.list` (the page's first load;
+/// the home's fork probe opens first and is not counted)
+/// answers, so messages are on screen, and every later one is refused, so a manual Refresh
+/// fails while they are. The 6 s poll asks the same request as a Refresh, so it fails too; it
+/// writes only the banner's `refreshNote`, never the manual outcome. Read all's `unread_only`
+/// fetch and older pages are not head lists and still answer.
+final class GramListFailureGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private let enabled: Bool
+    private var headLists = 0
+
+    init(enabled: Bool = ProcessInfo.processInfo.environment["HERDR_MOCK_GRAM_LIST_FAIL"] == "1") {
+        self.enabled = enabled
+    }
+
+    /// True when this head list should be refused: every one after the first.
+    func shouldRefuse() -> Bool {
+        guard enabled else { return false }
+        return lock.withLock { () -> Bool in
+            headLists += 1
+            return headLists > 1
+        }
+    }
 }
 
 /// The mock daemon's read state: the ids `gram.mark_read` marked, which later `gram.list`

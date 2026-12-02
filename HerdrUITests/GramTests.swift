@@ -938,10 +938,58 @@ final class GramTests: XCTestCase {
 
     /// A manual Refresh says how it went in the plain status line, not as a failure
     /// (herdrup#1000), and visibly where it was tapped: in the pill sheet on a phone, whose
-    /// sheet covers the banner (herdrup#1010). Keeps a screenshot of the status as drawn.
+    /// sheet covers the banner (herdrup#1010). Waits for the result itself, not the
+    /// "Refreshing…" that precedes it (herdrup#1030), and keeps a screenshot of it as drawn.
     func testManualRefreshSaysHowItWentAsPlainStatus() {
         let app = launchGram()
         XCTAssertTrue(app.staticTexts["clientloop"].exists(within: 10))
+        let refresh = openRefresh(app)
+        refresh.tap()
+        let status = refreshStatus(app)
+        XCTAssertTrue(waitForRefreshStatus(status, ["Up to date", "Refreshed"], timeout: 15),
+                      "a manual refresh should end in its plain result, got \(describe(status))")
+        XCTAssertTrue(status.isHittable, "the refresh result should be visible where Refresh was tapped")
+        attach(app, "gram-refresh-status")
+    }
+
+    /// A second Refresh replaces the first one's result with progress at once: an old "Up to
+    /// date" must not stand for a request still out. `HERDR_MOCK_GRAM_HOLD_POLL` holds every
+    /// head `gram.list` after the page's first for 4 s (nothing here marks a message read), so
+    /// the second request is still unanswered while the status is read.
+    func testASecondRefreshShowsProgressNotTheLastResult() {
+        let app = launchGram(environment: ["HERDR_MOCK_GRAM_HOLD_POLL": "1"])
+        XCTAssertTrue(app.staticTexts["clientloop"].exists(within: 10))
+        let refresh = openRefresh(app)
+        refresh.tap()
+        let status = refreshStatus(app)
+        // 4 s held, or 8 s when the tap queues behind a held poll.
+        XCTAssertTrue(waitForRefreshStatus(status, ["Up to date", "Refreshed"], timeout: 15),
+                      "the first refresh should end in its result, got \(describe(status))")
+        refresh.tap()
+        XCTAssertTrue(waitForRefreshStatus(status, ["Refreshing…"], timeout: 2),
+                      "a new refresh should replace the last result with progress, got \(describe(status))")
+        XCTAssertTrue(waitForRefreshStatus(status, ["Up to date", "Refreshed"], timeout: 15),
+                      "the second refresh should end in its own result, got \(describe(status))")
+    }
+
+    /// A Refresh that fails says so where it was tapped, as a failure line (herdrup#1029):
+    /// `HERDR_MOCK_GRAM_LIST_FAIL` answers the page's first head `gram.list` and refuses every
+    /// later one, so the refresh fails with the first page on screen.
+    func testAFailedRefreshSaysSoWhereItWasTapped() {
+        let app = launchGram(environment: ["HERDR_MOCK_GRAM_LIST_FAIL": "1"])
+        XCTAssertTrue(app.staticTexts["clientloop"].exists(within: 10), "the first page should load")
+        let refresh = openRefresh(app)
+        refresh.tap()
+        let status = refreshStatus(app)
+        XCTAssertTrue(waitForRefreshStatus(status, ["Refresh failed. Showing the last loaded messages."], timeout: 15),
+                      "a failed refresh should say so where it was tapped, got \(describe(status))")
+        XCTAssertTrue(status.isHittable, "the failure should be visible where Refresh was tapped")
+        attach(app, "gram-refresh-failed")
+    }
+
+    /// Opens where Refresh lives, the "Gram ›" pill's sheet on iPhone or the sidebar on iPad and
+    /// Mac, and returns the button.
+    private func openRefresh(_ app: XCUIApplication) -> XCUIElement {
         if !hasSidebar {
             let pill = app.buttons["gram-header-pill"]
             XCTAssertTrue(pill.exists(within: 5), "the header should show the Gram pill")
@@ -949,16 +997,22 @@ final class GramTests: XCTestCase {
         }
         let refresh = app.buttons["Refresh"].firstMatch
         XCTAssertTrue(refresh.exists(within: 5), "Refresh should be offered")
-        refresh.tap()
-        let status = app.staticTexts[hasSidebar ? "gram-refresh-status" : "gram-sheet-refresh-status"]
-        XCTAssertTrue(status.exists(within: 10), "a manual refresh should say how it went")
-        XCTAssertTrue(["Refreshing…", "Up to date", "Refreshed"].contains(status.label),
-                      "the status should be the plain refresh result, got \(status.label)")
-        XCTAssertTrue(status.isHittable, "the refresh result should be visible where Refresh was tapped")
-        let shot = XCTAttachment(screenshot: app.screenshot())
-        shot.name = "gram-refresh-status"
-        shot.lifetime = .keepAlways
-        add(shot)
+        return refresh
+    }
+
+    /// Where a manual refresh's outcome shows: the sheet's row on iPhone (the sheet covers the
+    /// banner), the banner beside the sidebar.
+    private func refreshStatus(_ app: XCUIApplication) -> XCUIElement {
+        app.staticTexts[hasSidebar ? "gram-refresh-status" : "gram-sheet-refresh-status"]
+    }
+
+    /// Waits until the refresh status is on screen and reads one of `labels`.
+    private func waitForRefreshStatus(_ status: XCUIElement, _ labels: [String], timeout: TimeInterval) -> Bool {
+        waitForPredicate(NSPredicate(format: "exists == true AND label IN %@", labels), object: status, timeout: timeout)
+    }
+
+    private func describe(_ status: XCUIElement) -> String {
+        status.exists ? "\"\(status.label)\"" : "no status"
     }
 
     /// The header floats over the feed with no band, but the feed's top stops below it: scrolled
