@@ -444,10 +444,12 @@ struct GuestPaneView: View {
                     matches: (index: findMatches.0, total: findMatches.1, capped: findMatches.2),
                     onNext: { stepFind(.forward) }, onPrevious: { stepFind(.backward) },
                     identifierPrefix: "guest-find")
+                    .transition(AppMotion.opacityTransition)
             } else {
                 Text(heading).font(Typography.app(16, .semibold))
                     .foregroundStyle(Palette.text).lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .transition(AppMotion.opacityTransition)
             }
             PaneHeaderCapsule {
                 if !showingTopics {
@@ -474,6 +476,7 @@ struct GuestPaneView: View {
             }
         }
         .frame(height: max(44, (44 * Typography.scale).rounded()))
+        .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: findOpen)
         .padding(.horizontal, 16).padding(.top, 6).padding(.bottom, 8)
     }
 
@@ -638,9 +641,10 @@ struct GuestPaneView: View {
                                 JumpToLatestButton(label: "Jump to latest output", identifier: "guest-latest",
                                                    regularGlass: true) { jumpToTailToken += 1 }
                                     .padding(.bottom, 16)
+                                    .transition(AppMotion.floatingPillTransition(reduceMotion: reduceMotion))
                             }
                         }
-                        .animation(.easeInOut(duration: 0.15), value: terminalAtTail)
+                        .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: terminalAtTail)
                     }
                     .overlay(alignment: .top) {
                         ZStack {
@@ -648,7 +652,7 @@ struct GuestPaneView: View {
                                 loadEarlierHistoryToken += 1
                             }
                         }
-                        .animation(.easeInOut(duration: 0.15), value: terminalHistoryPaging)
+                        .animation(AppMotion.fade(reduceMotion: reduceMotion), value: terminalHistoryPaging)
                     }
             }
             if let message = centerMessage {
@@ -815,7 +819,7 @@ struct GuestPaneView: View {
             Button { replyFocused = false } label: {
                 ComposerActionIcon(image: Image("ComposerKeyboard"))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(ComposerIconButtonStyle())
             .accessibilityLabel("Collapse keyboard")
             .accessibilityIdentifier("guest-keyboard-button")
         } actions: {
@@ -835,8 +839,10 @@ struct GuestPaneView: View {
                             ComposerActionIcon(image: Image("ComposerSend"), primary: true, busy: sending,
                                                progress: uploader.sendProgress(attachments, sending: sending))
                         }
+                        .buttonStyle(ComposerIconButtonStyle())
                         .disabled(!canCompose || sending || dictating || loadingAttachment)
                         .fixedSize()
+                        .transition(AppMotion.iconSwapTransition(reduceMotion: reduceMotion))
                         .accessibilityLabel("Send message")
                         .accessibilityIdentifier("guest-send-button")
                     } else {
@@ -847,9 +853,11 @@ struct GuestPaneView: View {
                             send()
                         }
                         .disabled(!canCompose || sending || dictating || loadingAttachment)
+                        .transition(AppMotion.iconSwapTransition(reduceMotion: reduceMotion))
                         .accessibilityIdentifier("guest-saved-prompts")
                     }
                 }
+                .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: hasContent)
                 .modifier(ChatSendPress(trigger: sendPresses))
             }
             .buttonStyle(.plain)
@@ -911,12 +919,16 @@ struct GuestPaneView: View {
 
     private func toggleFind() {
         if findOpen {
-            findOpen = false
-            findTerm = ""
-            findMatches = (0, 0, false)
+            withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) {
+                findOpen = false
+                findTerm = ""
+                findMatches = (0, 0, false)
+            }
             findFocused = false
         } else {
-            findOpen = true
+            withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) {
+                findOpen = true
+            }
             findFocused = true
         }
     }
@@ -1344,10 +1356,14 @@ struct GuestMenuKeyBar: View {
 
     private func keyCap(label: String? = nil, image: String? = nil, key: String, primary: Bool = false,
                         grouped: Bool = false, minWidth: CGFloat = 44) -> some View {
-        Button { send(key) } label: {
+        Button {
+            AppHaptics.impact(.light)
+            send(key)
+        } label: {
             ComposerQuickKeyLabel(text: label ?? key, imageName: image, primary: primary,
                                   grouped: grouped, minWidth: minWidth)
         }
+        .buttonStyle(ComposerQuickKeyButtonStyle())
         .accessibilityLabel(Text(key))
     }
 }

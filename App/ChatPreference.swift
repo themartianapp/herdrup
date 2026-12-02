@@ -96,6 +96,9 @@ struct ChatTerminalSwitch: View {
     /// The agent's own conversation (the Inbox) can be shown: the switch offers Chat.
     var showsChat = true
 
+    @Namespace private var modePill
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         HStack(spacing: 0) {
             if showsTopics {
@@ -109,19 +112,29 @@ struct ChatTerminalSwitch: View {
         .padding(3)
         .background(Capsule().fill(Palette.surface))
         .overlay(Capsule().strokeBorder(Palette.hairline, lineWidth: 1))
+        .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: mode)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-switch")
     }
 
     private func segment(_ title: String, selected: Bool, id: String, action: @escaping () -> Void) -> some View {
         let height = (26 * Typography.scale).rounded()
-        return Button(action: action) {
+        return Button {
+            if !selected { AppHaptics.selection() }
+            action()
+        } label: {
             Text(title)
                 .font(Typography.app(13, .semibold))
                 .foregroundStyle(selected ? Palette.text : Palette.textDim)
                 .padding(.horizontal, 16)
                 .frame(height: height)
-                .background(Capsule().fill(selected ? Palette.surfaceRaised : Color.clear))
+                .background {
+                    if selected {
+                        Capsule()
+                            .fill(Palette.surfaceRaised)
+                            .matchedGeometryEffect(id: "mode-pill", in: modePill)
+                    }
+                }
                 // Drawn 26 pt, touched over 44: the segment reaches up and down past the track.
                 .contentShape(.interaction, TouchTarget(dy: max(0, (44 - height) / 2)))
         }

@@ -148,6 +148,7 @@ struct SectionTopBar<Leading: View, Actions: View>: View {
     @ViewBuilder var leading: () -> Leading
     @ViewBuilder var actions: () -> Actions
     @Environment(\.sectionWindowControls) private var hostWindowControls
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(title: String, count: Int = 0,
          @ViewBuilder leading: @escaping () -> Leading = { EmptyView() },
@@ -223,11 +224,14 @@ struct SectionTopBar<Leading: View, Actions: View>: View {
                     Text("\(count)")
                         .font(Typography.machine(11, .semibold))
                         .foregroundStyle(Palette.ground)
+                        .contentTransition(AppMotion.numericText(reduceMotion: reduceMotion))
                         .padding(.horizontal, 6).padding(.vertical, 2)
                         .background(Capsule().fill(Palette.waiting))
+                        .transition(AppMotion.badgeTransition(reduceMotion: reduceMotion))
                         .accessibilityLabel("\(count) unread")
                 }
             }
+            .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: count)
             HStack(spacing: 0, content: actions)
                 .padding(.horizontal, 2)
                 .background(Capsule().fill(Palette.surfaceRaised))

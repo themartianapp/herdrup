@@ -336,6 +336,7 @@ struct GuestInviteView: View {
     var requestedShareGram = false
 
     @State private var copied = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// What the daemon stored. Asked for but not stored means a Herdr older than Gram sharing.
     private var gramState: String {
@@ -373,9 +374,18 @@ struct GuestInviteView: View {
                 HStack(spacing: 10) {
                     Button {
                         UIPasteboard.general.string = created.shareableWebURL
-                        copied = true   // stays: the link on the clipboard does not expire
+                        withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) {
+                            copied = true   // stays: the link on the clipboard does not expire
+                        }
+                        AppHaptics.notification(.success)
                     } label: {
-                        Text(copied ? "Copied" : "Copy link")
+                        HStack(spacing: 6) {
+                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 13, weight: .semibold))
+                                .contentTransition(AppMotion.symbolReplaceDownUp(reduceMotion: reduceMotion))
+                                .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: copied)
+                            Text(copied ? "Copied" : "Copy link")
+                        }
                     }
                     .buttonStyle(.capsule(.secondary, .large, fullWidth: true))
                     .accessibilityIdentifier("guest-invite-copy")

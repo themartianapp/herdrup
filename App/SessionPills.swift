@@ -45,6 +45,14 @@ struct SessionPills: View {
     let needsYou: [String: Int]
     let onSelect: (HerdrSession) -> Void
 
+    @Namespace private var pillNamespace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var selectedKey: String {
+        guard let current, current != "default" else { return "default" }
+        return current
+    }
+
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
@@ -52,6 +60,7 @@ struct SessionPills: View {
                     pill(session)
                 }
             }
+            .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: selectedKey)
             .padding(.horizontal, 16)
         }
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
@@ -66,7 +75,7 @@ struct SessionPills: View {
         let count = needsYou[session.name] ?? 0
         return Button {
             guard !selected else { return }
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            AppHaptics.selection()
             onSelect(session)
         } label: {
             HStack(spacing: 7) {
@@ -77,15 +86,28 @@ struct SessionPills: View {
                 if count > 0 {
                     Text("\(count)")
                         .font(Typography.app(12, .bold))
-                        .foregroundStyle(Color(hex: 0x231603))
+                        .monospacedDigit()
+                        .contentTransition(AppMotion.numericText(reduceMotion: reduceMotion))
+                        .foregroundStyle(Palette.ground)
                         .padding(.horizontal, 6)
                         .frame(minWidth: 20, minHeight: 20)
                         .background(Capsule().fill(Palette.waiting))
+                        .transition(AppMotion.badgeTransition(reduceMotion: reduceMotion))
                 }
             }
+            .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: count)
             .padding(.horizontal, 13)
             .frame(minHeight: 34)
-            .background(Capsule().fill(selected ? Palette.text : Palette.surface))
+            .background {
+                ZStack {
+                    Capsule().fill(Palette.surface)
+                    if selected {
+                        Capsule()
+                            .fill(Palette.text)
+                            .matchedGeometryEffect(id: "session-pill", in: pillNamespace)
+                    }
+                }
+            }
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)

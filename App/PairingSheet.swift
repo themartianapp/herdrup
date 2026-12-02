@@ -79,12 +79,14 @@ struct PairingSheet: View {
     var onPaired: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var phase: Phase = .scanning
     /// Bumped to rebuild the scanner after a failure, which restarts capture cleanly
     /// rather than reaching into the controller.
     @State private var scannerGeneration = 0
     /// The typed or pasted code in the fallback field.
     @State private var typedCode = ""
+    @State private var qrLocked = false
     @FocusState private var codeFocused: Bool
 
     /// `initialPayload`: a code that arrived as a link or a paste; the sheet opens on its
@@ -112,7 +114,9 @@ struct PairingSheet: View {
             ZStack {
                 Palette.ground.ignoresSafeArea()
                 content
+                    .transition(AppMotion.opacityTransition)
             }
+            .animation(AppMotion.fade(reduceMotion: reduceMotion), value: phase)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -179,13 +183,17 @@ struct PairingSheet: View {
         ScrollView {
             VStack(spacing: 0) {
                 ZStack {
-                    QRScannerView(onFound: handleCode, onUnavailable: { phase = .unavailable($0) })
+                    QRScannerView(onFound: handleScannedCode, onUnavailable: { phase = .unavailable($0) },
+                                  hapticOnScan: false)
                         .id(scannerGeneration)
                     // A frame to aim with. Without one people hold the phone too close and the
                     // code never fills the sensor, which reads as "the scanner is broken".
                     RoundedRectangle(cornerRadius: 20)
-                        .stroke(Palette.text.opacity(0.85), lineWidth: 3)
+                        .stroke(qrLocked ? Palette.done : Palette.text.opacity(0.85),
+                                lineWidth: qrLocked ? 4 : 3)
                         .frame(width: 230, height: 230)
+                        .scaleEffect(qrLocked && !reduceMotion && AppMotion.allowed ? 0.94 : 1)
+                        .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: qrLocked)
                         .allowsHitTesting(false)
                 }
                 .frame(height: 360)
@@ -320,10 +328,43 @@ struct PairingSheet: View {
 
     // MARK: - Actions
 
-    /// A scanned, pasted or typed string. Parsing happens FIRST and on this thread, because
-    /// it is cheap and because a QR that is not a pairing code (a URL, a wifi code — a camera
-    /// reports whatever is in frame) must not put the sheet into a state it then has to back
-    /// out of. A valid code goes to the confirmation; nothing is sent before Connect.
+    /// A QR code detected by the camera: parses first, plays a crisp 180 ms green lock-on beat
+    /// + success haptic when valid, then advances to confirmation. Under UI test motion-off,
+    /// advances immediately with no delay.
+    private func handleScannedCode(_ raw: String) {
+        do {
+            let payload = try Pairing.parse(code: raw)
+            typedCode = ""
+            AppHaptics.notification(.success)
+            guard AppMotion.allowed else {
+                phase = .confirm(payload)
+                return
+            }
+            withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) {
+                qrLocked = true
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(180))
+                guard case .scanning = phase else {
+                    qrLocked = false
+                    return
+                }
+                withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
+                    phase = .confirm(payload)
+                    qrLocked = false
+                }
+            }
+        } catch let error as Pairing.Error {
+            phase = .failed(error.userFacingMessage)
+        } catch {
+            phase = .failed(Pairing.Error.notAPairingCode.userFacingMessage)
+        }
+    }
+
+    /// A pasted or typed string. Parsing happens FIRST and on this thread, because
+    /// it is cheap and because a string that is not a pairing code must not put the sheet into
+    /// a state it then has to back out of. A valid code goes to the confirmation; nothing is
+    /// sent before Connect.
     private func handleCode(_ raw: String) {
         do {
             phase = .confirm(try Pairing.parse(code: raw))

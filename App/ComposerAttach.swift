@@ -14,7 +14,7 @@ struct ComposerAttachButton: View {
         Button(action: action) {
             ComposerActionIcon(image: Image(systemName: "paperclip"), tint: Palette.textDim, busy: busy)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ComposerIconButtonStyle())
         .fixedSize()
         .accessibilityLabel("Attach file")
     }

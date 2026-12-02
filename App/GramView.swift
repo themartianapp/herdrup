@@ -165,6 +165,9 @@ struct GramView: View {
     /// the refresh action live in the app's NavigationSplitView sidebar, so there is exactly ONE
     /// sidebar on screen. iPhone keeps its single column with the header toggle.
     @Environment(\.horizontalSizeClass) private var hSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Counts accepted sends so `ChatSendPress` plays on Gram's trailing composer slot.
+    @State private var sendPresses = 0
     /// Messages with a mark-read in flight, so a re-`onAppear` (scroll) does not fire
     /// a duplicate `gram.mark_read`.
     @State private var markingRead: Set<String> = []
@@ -675,11 +678,15 @@ struct GramView: View {
     /// silently filtered.
     private func toggleSearch() {
         if searchFieldIsOpen {
-            searchOpen = false
-            search = ""
+            withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) {
+                searchOpen = false
+                search = ""
+            }
             searchFocused = false
         } else {
-            searchOpen = true
+            withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) {
+                searchOpen = true
+            }
             searchFocused = true
         }
     }
@@ -704,22 +711,29 @@ struct GramView: View {
     /// they take a neutral line without the failure dot.
     @ViewBuilder
     private var bannerView: some View {
-        if let text = sendError ?? markAllNote {
-            FieldErrorLine(text)
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-        } else if let text = refreshAck {
-            Text(text)
-                .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
-                .foregroundStyle(Palette.textDim)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-        } else if let text = refreshNote {
-            FieldErrorLine(text)
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
+        let bannerText = sendError ?? markAllNote ?? refreshAck ?? refreshNote
+        ZStack {
+            if let text = sendError ?? markAllNote {
+                FieldErrorLine(text)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .transition(AppMotion.opacityTransition)
+            } else if let text = refreshAck {
+                Text(text)
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
+                    .foregroundStyle(Palette.textDim)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .transition(AppMotion.opacityTransition)
+            } else if let text = refreshNote {
+                FieldErrorLine(text)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .transition(AppMotion.opacityTransition)
+            }
         }
+        .animation(AppMotion.fade(reduceMotion: reduceMotion), value: bannerText)
     }
 
     // MARK: - Header
@@ -737,9 +751,14 @@ struct GramView: View {
                     Spacer(minLength: 0)
                     headerTrailing
                 }
+                .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: unreadCount)
             }
-            if offersOwnSearch, searchFieldIsOpen { searchField }
+            if offersOwnSearch, searchFieldIsOpen {
+                searchField
+                    .transition(AppMotion.searchBarTransition(reduceMotion: reduceMotion))
+            }
         }
+        .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: searchFieldIsOpen)
         .padding(.horizontal, 16)
         .padding(.top, 4)
         // Off the glass on iPhone Duo's cover, whose status bar is on the side (top inset 0).
@@ -755,6 +774,7 @@ struct GramView: View {
                 .padding(.horizontal, 13)
                 .frame(minWidth: 44, minHeight: 44)
                 .gramGlass(Capsule())
+                .transition(AppMotion.badgeTransition(reduceMotion: reduceMotion))
                 .accessibilityLabel("\(unreadCount) unread")
         }
     }
@@ -763,6 +783,7 @@ struct GramView: View {
         Text(verbatim: "\(unreadCount)")
             .font(Typography.app(17, .medium))
             .monospacedDigit()
+            .contentTransition(AppMotion.numericText(reduceMotion: reduceMotion))
             .foregroundStyle(Palette.waiting)
     }
 
@@ -785,11 +806,13 @@ struct GramView: View {
             }
             // A filled bookmark means the Saved section is showing.
             Button {
-                withAnimation(.easeInOut(duration: 0.15)) { showingSaved.toggle() }
+                AppHaptics.selection()
+                withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) { showingSaved.toggle() }
             } label: {
                 Image(systemName: showingSaved ? "bookmark.fill" : "bookmark")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(showingSaved ? Palette.brand : Palette.text)
+                    .contentTransition(AppMotion.symbolReplace(reduceMotion: reduceMotion))
                     .frame(width: 40, height: 44)
                     .contentShape(Rectangle())
             }
@@ -1062,50 +1085,63 @@ struct GramView: View {
         return phase
     }
 
-    @ViewBuilder
     private var inboxContent: some View {
-        switch effectivePhase {
-        case .loading:
-            GramFeedSkeleton().accessibilityIdentifier("gram-loading")
-        case .unavailable(let message):
-            centered {
-                VStack(spacing: 12) {
-                    Image(systemName: "bubble.left.and.exclamationmark.bubble.right")
-                        .font(.system(size: 28))
-                        .foregroundStyle(Palette.textFaint)
-                    Text(message)
-                        .font(Typography.app(14))
-                        .foregroundStyle(Palette.textDim)
-                        .multilineTextAlignment(.center)
-                    Button("Retry") { Task { await load(initial: true) } }
-                        .buttonStyle(.capsule(.filled))
+        ZStack {
+            switch effectivePhase {
+            case .loading:
+                GramFeedSkeleton()
+                    .transition(AppMotion.opacityTransition)
+                    .accessibilityIdentifier("gram-loading")
+            case .unavailable(let message):
+                centered {
+                    VStack(spacing: 12) {
+                        Image(systemName: "bubble.left.and.exclamationmark.bubble.right")
+                            .font(.system(size: 28))
+                            .foregroundStyle(Palette.textFaint)
+                        Text(message)
+                            .font(Typography.app(14))
+                            .foregroundStyle(Palette.textDim)
+                            .multilineTextAlignment(.center)
+                        Button("Retry") { Task { await load(initial: true) } }
+                            .buttonStyle(.capsule(.filled))
+                    }
+                    .padding(.horizontal, 32)
                 }
-                .padding(.horizontal, 32)
-            }
-        case .loaded where messages.isEmpty && !shouldShowSetupCard:
-            centered {
-                VStack(spacing: 8) {
-                    Image(systemName: "tray")
-                        .font(.system(size: 28))
-                        .foregroundStyle(Palette.textFaint)
-                    Text("No messages yet")
-                        .font(Typography.app(15, .medium))
-                        .foregroundStyle(Palette.textDim)
-                    Text("Agents you message, and their replies, appear here.")
-                        .font(Typography.app(13))
-                        .foregroundStyle(Palette.textFaint)
-                        .multilineTextAlignment(.center)
+                .transition(AppMotion.opacityTransition)
+            case .loaded where messages.isEmpty && !shouldShowSetupCard:
+                centered {
+                    VStack(spacing: 8) {
+                        Image(systemName: "tray")
+                            .font(.system(size: 28))
+                            .foregroundStyle(Palette.textFaint)
+                        Text("No messages yet")
+                            .font(Typography.app(15, .medium))
+                            .foregroundStyle(Palette.textDim)
+                        Text("Agents you message, and their replies, appear here.")
+                            .font(Typography.app(13))
+                            .foregroundStyle(Palette.textFaint)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(.horizontal, 32)
                 }
-                .padding(.horizontal, 32)
+                .transition(AppMotion.opacityTransition)
+            // Must sit ABOVE `case .loaded:` — Swift evaluates cases in order, so below it this
+            // is unreachable. `!messages.isEmpty` is load-bearing: an EMPTY inbox showing the setup
+            // card falls through to `case .loaded:` (the case above needs `!shouldShowSetupCard`),
+            // and without it one keystroke would replace the only affordance telling the owner how
+            // to give their agents gram with "No matches" about a list that never had rows.
+            case .loaded where !search.isEmpty && !messages.isEmpty && visibleMessages.isEmpty:
+                noMatches(hasOlder: inboxStore.inbox.nextCursor != nil, loadedCount: messages.count)
+                    .transition(AppMotion.opacityTransition)
+            case .loaded:
+                inboxLoadedFeed
+                    .transition(AppMotion.opacityTransition)
             }
-        // Must sit ABOVE `case .loaded:` — Swift evaluates cases in order, so below it this
-        // is unreachable. `!messages.isEmpty` is load-bearing: an EMPTY inbox showing the setup
-        // card falls through to `case .loaded:` (the case above needs `!shouldShowSetupCard`),
-        // and without it one keystroke would replace the only affordance telling the owner how
-        // to give their agents gram with "No matches" about a list that never had rows.
-        case .loaded where !search.isEmpty && !messages.isEmpty && visibleMessages.isEmpty:
-            noMatches(hasOlder: inboxStore.inbox.nextCursor != nil, loadedCount: messages.count)
-        case .loaded:
+        }
+        .animation(AppMotion.fade(reduceMotion: reduceMotion), value: effectivePhase)
+    }
+
+    private var inboxLoadedFeed: some View {
             ScrollViewReader { feed in
             // Given only the newest `renderLimit` messages (`feedEntries`, see
             // `WindowedBottomFeed` on why the stack is eager and windowed); older loaded ones are
@@ -1171,24 +1207,27 @@ struct GramView: View {
                 }
             }
             .overlay(alignment: .bottom) {
-                if showingNewMessages {
-                    Button {
-                        showingNewMessages = false
-                        withAnimation(.easeOut(duration: 0.25)) {
-                            feed.scrollTo(Self.feedBottomID, anchor: .bottom)
+                ZStack {
+                    if showingNewMessages {
+                        Button {
+                            showingNewMessages = false
+                            withAnimation(AppMotion.fade(reduceMotion: reduceMotion, duration: 0.25)) {
+                                feed.scrollTo(Self.feedBottomID, anchor: .bottom)
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 13, weight: .semibold))
+                                Text("New messages")
+                            }
                         }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 13, weight: .semibold))
-                            Text("New messages")
-                        }
+                        .buttonStyle(.capsule())
+                        .padding(.bottom, 10)
+                        .transition(AppMotion.floatingPillTransition(reduceMotion: reduceMotion))
+                        .accessibilityIdentifier("gram-new-messages")
                     }
-                    .buttonStyle(.capsule())
-                    .padding(.bottom, 10)
-                    .transition(.opacity)
-                    .accessibilityIdentifier("gram-new-messages")
                 }
+                .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: showingNewMessages)
             }
             // The first page kept from the last launch is on screen until the first load lands.
             .overlay(alignment: .top) {
@@ -1198,7 +1237,6 @@ struct GramView: View {
             // swallowed either.
             .refreshable { await manualRefresh() }
             }
-        }
     }
 
     /// The inbox feed's top sentinel: the feed is oldest-first and opens at the bottom, so it
@@ -1408,11 +1446,16 @@ struct GramView: View {
                 if !attachedFiles.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                            ForEach(attachedFiles) { file in attachmentChip(file) }
+                            ForEach(attachedFiles) { file in
+                                attachmentChip(file)
+                                    .transition(AppMotion.chipTransition(reduceMotion: reduceMotion))
+                            }
                         }
+                        .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: attachedFiles.map(\.id))
                         .padding(.horizontal, 7)
                     }
                     .fixedSize(horizontal: false, vertical: true)
+                    .transition(AppMotion.opacityTransition)
                 }
             } leading: {
                 Button {
@@ -1420,7 +1463,7 @@ struct GramView: View {
                 } label: {
                     ComposerActionIcon(image: Image("ComposerKeyboard"))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(ComposerIconButtonStyle())
                 .accessibilityLabel("Collapse keyboard")
             } actions: {
                 HStack(spacing: 4) {
@@ -1430,26 +1473,35 @@ struct GramView: View {
                     MicButton(text: $draft, recording: $draftDictating)
                         .fixedSize()
                         .disabled(sending || loadingPhoto)
-                    if !hasDraftContent {
-                        SavedPromptsMenu { prompt in
-                            draft = prompt.text
-                            Task { await send() }
+                    // One slot for Send and Saved Prompts, so the Send press survives the swap
+                    // the clearing composer makes in the same frame.
+                    ZStack {
+                        if !hasDraftContent {
+                            SavedPromptsMenu { prompt in
+                                draft = prompt.text
+                                Task { await send() }
+                            }
+                            .disabled(sending || loadingPhoto || draftDictating)
+                            .transition(AppMotion.iconSwapTransition(reduceMotion: reduceMotion))
+                            .accessibilityIdentifier("gram-saved-prompts")
+                        } else {
+                            Button {
+                                Task { await send() }
+                            } label: {
+                                ComposerActionIcon(image: Image("ComposerSend"), primary: true, busy: sending,
+                                                   progress: uploader.sendProgress(attachedFiles, sending: sending))
+                            }
+                            .buttonStyle(ComposerIconButtonStyle())
+                            .disabled(!canSend)
+                            .fixedSize()
+                            .transition(AppMotion.iconSwapTransition(reduceMotion: reduceMotion))
+                            .accessibilityLabel("Send gram")
+                            .accessibilityIdentifier("gram-send-button")
+                            .keyboardShortcut(.return, modifiers: .command)
                         }
-                        .disabled(sending || loadingPhoto || draftDictating)
-                        .accessibilityIdentifier("gram-saved-prompts")
-                    } else {
-                        Button {
-                            Task { await send() }
-                        } label: {
-                            ComposerActionIcon(image: Image("ComposerSend"), primary: true, busy: sending,
-                                               progress: uploader.sendProgress(attachedFiles, sending: sending))
-                        }
-                        .disabled(!canSend)
-                        .fixedSize()
-                        .accessibilityLabel("Send gram")
-                        .accessibilityIdentifier("gram-send-button")
-                        .keyboardShortcut(.return, modifiers: .command)
                     }
+                    .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: hasDraftContent)
+                    .modifier(ChatSendPress(trigger: sendPresses))
                 }
                 .buttonStyle(.plain)
             }
@@ -1461,11 +1513,15 @@ struct GramView: View {
         .background(Palette.ground)
         // The @-mention list floats 8 pt above the composer, over the feed, without moving it.
         .overlay(alignment: .topLeading) {
-            if mentionOpen {
-                mentionList(matches)
-                    .padding(.leading, 12)
-                    .alignmentGuide(.top) { $0[.bottom] + 8 }
+            ZStack(alignment: .topLeading) {
+                if mentionOpen {
+                    mentionList(matches)
+                        .padding(.leading, 12)
+                        .alignmentGuide(.top) { $0[.bottom] + 8 }
+                        .transition(AppMotion.popoverTransition(reduceMotion: reduceMotion))
+                }
             }
+            .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: mentionOpen)
         }
         // A pick holds only while the draft's addressing mention still names that agent.
         .onChange(of: draft) { _, text in
@@ -2152,6 +2208,7 @@ struct GramView: View {
         }
         // A file with no caption is fine; an empty text-only message is not.
         guard (!text.isEmpty || !files.isEmpty), !sending else { return }
+        if ChatSendMotion.acceptSend(reduceMotion: reduceMotion) { sendPresses += 1 }
         sending = true
         // Drop the keyboard the moment the message is committed, so the composer
         // stops covering the tab bar (the field has no Return-to-send to resign it).
@@ -3095,6 +3152,7 @@ struct GramRow: View, Equatable {
 
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The image attachment's picture, decoded once its bytes are in the download cache.
     @State private var thumbnail: UIImage?
     /// The image card is inside the feed's visible bounds (its own placement report, see
@@ -3216,9 +3274,17 @@ struct GramRow: View, Equatable {
         content
             .gramBubbleTail(mine: mine, shown: tail && endsGroup)
             .overlay(alignment: .topTrailing) {
-                if first && isSaved {
-                    GramSavedBadge().offset(x: 15, y: -17)
+                ZStack {
+                    if first && isSaved {
+                        GramSavedBadge()
+                            .offset(x: 15, y: -17)
+                            .transition(AppMotion.badgeTransition(reduceMotion: reduceMotion))
+                    }
                 }
+                .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: isSaved)
+            }
+            .onChange(of: isSaved) { _, _ in
+                if first { AppHaptics.selection() }
             }
             // Never rebuilt by a feed pass while open (see StableContextMenu.swift); the
             // preview lifts the bubble's shape.

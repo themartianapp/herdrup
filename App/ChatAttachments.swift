@@ -17,6 +17,7 @@ struct ChatAttachmentBundle: View {
 
     @Environment(\.chatTextScale) private var textScale
     @Environment(\.chatSearchQuery) private var searchQuery
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var showingFiles: Bool {
         expanded || (!searchQuery.isEmpty && files.contains { $0.name.localizedCaseInsensitiveContains(searchQuery) })
     }
@@ -24,14 +25,18 @@ struct ChatAttachmentBundle: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Button {
-                expanded.toggle()
+                withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
+                    expanded.toggle()
+                }
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "paperclip")
                     Text("\(files.count) attachment\(files.count == 1 ? "" : "s")")
                     Spacer(minLength: 8)
-                    Image(systemName: showingFiles ? "chevron.up" : "chevron.down")
+                    Image(systemName: "chevron.right")
                         .font(Typography.app(11 * textScale, .semibold))
+                        .rotationEffect(.degrees(showingFiles ? 90 : 0))
+                        .animation(AgentFolderMotion.chevron(reduceMotion: reduceMotion), value: showingFiles)
                 }
                 .font(Typography.app(14 * textScale, .medium))
                 .foregroundStyle(Palette.text)
@@ -65,6 +70,7 @@ struct ChatAttachmentBundle: View {
                     .disabled(file.messageID == nil || downloadingID != nil)
                     .accessibilityHint(file.messageID == nil ? "Upload not complete" : "Open attachment")
                 }
+                .transition(AppMotion.opacityTransition)
             }
             if let progress, progress.total > 0 {
                 ProgressBar(label: "Downloading attachment",

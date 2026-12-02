@@ -10,6 +10,8 @@ struct PairApprovalSheet: View {
     @StateObject private var model: PairApprovalModel
     let onClose: () -> Void
     @FocusState private var codeFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var codeShakeOffset: CGFloat = 0
 
     init(request: PairRequest, onClose: @escaping () -> Void) {
         _model = StateObject(wrappedValue: PairApprovalModel(request: request, entries: PairApprovalMachines.current()))
@@ -62,8 +64,14 @@ struct PairApprovalSheet: View {
             await model.start()
             codeFocused = true
         }
-        .onChange(of: model.phase) { _, phase in
+        .onChange(of: model.phase) { old, phase in
             if phase == .enterCode { codeFocused = true }
+            if old != .matched && phase == .matched { AppHaptics.notification(.success) }
+        }
+        .onChange(of: model.codeError) { _, newError in
+            guard newError != nil else { return }
+            AppHaptics.notification(.error)
+            triggerCodeShake()
         }
         .onDisappear { model.stop() }
         .interactiveDismissDisabled(!model.finished)
@@ -156,11 +164,14 @@ struct PairApprovalSheet: View {
                 HStack(spacing: 10) {
                     ForEach(0..<4, id: \.self) { box($0) }
                 }
+                .offset(x: codeShakeOffset)
+                .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: model.typed)
                 .allowsHitTesting(false)
             }
             .onTapGesture { codeFocused = true }
             if let error = model.codeError {
                 FieldErrorLine(error)
+                    .transition(AppMotion.opacityTransition)
                     .accessibilityIdentifier("pair-approve-error")
             }
             HStack(spacing: 6) {
@@ -173,6 +184,20 @@ struct PairApprovalSheet: View {
                 countdown
             }
         }
+        .animation(AppMotion.fade(reduceMotion: reduceMotion), value: model.codeError)
+    }
+
+    private func triggerCodeShake() {
+        guard AppMotion.allowed && !reduceMotion else { return }
+        Task { @MainActor in
+            let steps: [CGFloat] = [-8, 8, -5, 4, 0]
+            for offset in steps {
+                withAnimation(.easeInOut(duration: 0.055)) {
+                    codeShakeOffset = offset
+                }
+                try? await Task.sleep(for: .milliseconds(55))
+            }
+        }
     }
 
     private func box(_ index: Int) -> some View {
@@ -182,11 +207,14 @@ struct PairApprovalSheet: View {
             RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous).fill(Palette.ground)
             RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous)
                 .stroke(active ? Palette.brand : Palette.hairline, lineWidth: active ? 2 : 1)
+                .animation(AppMotion.fade(reduceMotion: reduceMotion), value: active)
             if index < digits.count {
                 Text(String(digits[index])).font(Typography.app(28, .medium)).monospacedDigit()
                     .foregroundStyle(Palette.text)
+                    .id("pair-digit-\(index)-\(digits[index])")
+                    .transition(AppMotion.badgeTransition(reduceMotion: reduceMotion))
             } else if active {
-                Rectangle().fill(Palette.text).frame(width: 2, height: 24)
+                OTPCaret()
             } else {
                 Circle().fill(Palette.textFaint).frame(width: 6, height: 6)
             }

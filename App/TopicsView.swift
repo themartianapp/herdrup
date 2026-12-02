@@ -816,6 +816,7 @@ struct TopicsPane: View {
 
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// iPad: the topics column's width. The desktop's 320 (Apple clean's 299 widened): the fold,
     /// the heading with About, and the two capsules fit on one line only this way.
@@ -827,11 +828,16 @@ struct TopicsPane: View {
                 HStack(spacing: 0) {
                     // Folded, the column is gone entirely; "Topics ⌥⌘T" in the header brings it back.
                     if !model.columnHidden {
-                        TopicsList(client: client, model: model, inboxPreview: inboxPreview,
-                                   highlightsSelection: true, compact: false,
-                                   onOpenInbox: onOpenInbox, onToggleColumn: toggleColumn)
-                            .frame(width: Self.columnWidth)
-                        Rectangle().fill(Palette.hairlineQuiet).frame(width: 1)
+                        HStack(spacing: 0) {
+                            TopicsList(client: client, model: model, inboxPreview: inboxPreview,
+                                       highlightsSelection: true, compact: false,
+                                       onOpenInbox: onOpenInbox, onToggleColumn: toggleColumn)
+                                .frame(width: Self.columnWidth)
+                            Rectangle().fill(Palette.hairlineQuiet).frame(width: 1)
+                        }
+                        .transition(reduceMotion || !AppMotion.allowed
+                            ? AppMotion.opacityTransition
+                            : .move(edge: .leading).combined(with: .opacity))
                     }
                     if let topic = model.topic(model.selectedTopicID) {
                         chat(topic, compact: false)
@@ -877,7 +883,9 @@ struct TopicsPane: View {
     }
 
     private func toggleColumn() {
-        model.columnHidden.toggle()
+        withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
+            model.columnHidden.toggle()
+        }
     }
 
     /// ⌥⌘T folds and unfolds the column from a hardware keyboard, either way.
@@ -922,6 +930,7 @@ private struct TopicsList: View {
     @State private var renaming: AgentTopic?
     @State private var renameTitle = ""
     @State private var actionNote: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var metrics: TopicsMetrics { TopicsMetrics(compact: compact) }
 
@@ -1185,12 +1194,17 @@ private struct TopicsList: View {
     private func proposalRow(_ suggestion: AgentTopicSuggestion) -> some View {
         let ticked = model.isTicked(suggestion.id)
         let title = suggestion.title.isEmpty ? "Untitled topic" : suggestion.title
-        return Button { model.toggleTick(suggestion.id) } label: {
+        return Button {
+            AppHaptics.selection()
+            model.toggleTick(suggestion.id)
+        } label: {
             HStack(alignment: .top, spacing: 10) {
                 // The tick is a working control: it picks the topics Create makes.
                 Image(systemName: ticked ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 18, weight: .regular))
                     .foregroundStyle(ticked ? Palette.text : Palette.textFaint)
+                    .contentTransition(AppMotion.symbolReplace(reduceMotion: reduceMotion))
+                    .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: ticked)
                     .frame(width: 22, height: 22)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -1287,6 +1301,7 @@ private struct TopicsList: View {
             .padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 11)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 10).fill(selected ? Palette.surfaceRaised : Color.clear))
+            .animation(AppMotion.fade(reduceMotion: reduceMotion, duration: 0.14), value: selected)
             .overlay(alignment: .top) {
                 if ruled { Rectangle().fill(Palette.hairlineQuiet).frame(height: 1).padding(.horizontal, 10) }
             }
@@ -1799,7 +1814,7 @@ private struct TopicChat: View {
             Button { focused = false } label: {
                 ComposerActionIcon(image: Image("ComposerKeyboard"))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(ComposerIconButtonStyle())
             .accessibilityLabel("Collapse keyboard")
         } actions: {
             HStack(spacing: 4) {
@@ -1818,8 +1833,10 @@ private struct TopicChat: View {
                                                progress: draft.uploader.sendProgress(draft.attachments,
                                                                                      sending: draft.sending))
                         }
+                        .buttonStyle(ComposerIconButtonStyle())
                         .disabled(!canCompose || draft.sending || dictating || draft.loadingAttachment)
                         .fixedSize()
+                        .transition(AppMotion.iconSwapTransition(reduceMotion: reduceMotion))
                         .accessibilityLabel("Send to topic")
                         .accessibilityIdentifier("topic-send-button")
                     } else {
@@ -1829,9 +1846,11 @@ private struct TopicChat: View {
                             send()
                         }
                         .disabled(!canCompose || draft.sending || dictating || draft.loadingAttachment)
+                        .transition(AppMotion.iconSwapTransition(reduceMotion: reduceMotion))
                         .accessibilityIdentifier("topic-saved-prompts")
                     }
                 }
+                .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: hasContent)
                 .modifier(ChatSendPress(trigger: sendPresses))
             }
             .buttonStyle(.plain)
@@ -1863,7 +1882,10 @@ private struct TopicChat: View {
         if !draft.attachments.isEmpty || draft.loadingAttachment {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    ForEach(draft.attachments) { attachmentChip($0) }
+                    ForEach(draft.attachments) {
+                        attachmentChip($0)
+                            .transition(AppMotion.chipTransition(reduceMotion: reduceMotion))
+                    }
                     if draft.loadingAttachment {
                         HStack(spacing: 8) {
                             Spinner(diameter: 12, lineWidth: 1.5)
@@ -1872,11 +1894,15 @@ private struct TopicChat: View {
                         .foregroundStyle(Palette.textDim)
                         .padding(12)
                         .background(Palette.surfaceRaised, in: RoundedRectangle(cornerRadius: 15))
+                        .transition(AppMotion.chipTransition(reduceMotion: reduceMotion))
                     }
                 }
+                .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: draft.attachments.map(\.id))
+                .animation(AppMotion.fade(reduceMotion: reduceMotion), value: draft.loadingAttachment)
                 .padding(.horizontal, 7)
             }
             .fixedSize(horizontal: false, vertical: true)
+            .transition(AppMotion.opacityTransition)
         }
     }
 

@@ -11,6 +11,8 @@ struct WebAccessApprovalSheet: View {
     private enum Row { case machines, access, length }
     @State private var open: Row?
     @FocusState private var codeFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var codeShakeOffset: CGFloat = 0
 
     init(request: ApprovalRequest, onClose: @escaping () -> Void) {
         _model = StateObject(wrappedValue: WebAccessApprovalModel(
@@ -49,6 +51,14 @@ struct WebAccessApprovalSheet: View {
         .task {
             await model.start()
             codeFocused = true
+        }
+        .onChange(of: model.phase) { old, new in
+            if old != .matched && new == .matched { AppHaptics.notification(.success) }
+        }
+        .onChange(of: model.codeError) { _, newError in
+            guard newError != nil else { return }
+            AppHaptics.notification(.error)
+            triggerCodeShake()
         }
         .onDisappear { model.stop() }
         // Once claimed, the request is this device's to answer: Deny or Approve, not a swipe.
@@ -91,10 +101,26 @@ struct WebAccessApprovalSheet: View {
                 HStack(spacing: 10) {
                     ForEach(0..<4, id: \.self) { box($0) }
                 }
+                .offset(x: codeShakeOffset)
+                .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: model.typed)
                 .allowsHitTesting(false)
             }
             .onTapGesture { codeFocused = true }
             status
+        }
+        .animation(AppMotion.fade(reduceMotion: reduceMotion), value: model.codeError)
+    }
+
+    private func triggerCodeShake() {
+        guard AppMotion.allowed && !reduceMotion else { return }
+        Task { @MainActor in
+            let steps: [CGFloat] = [-8, 8, -5, 4, 0]
+            for offset in steps {
+                withAnimation(.easeInOut(duration: 0.055)) {
+                    codeShakeOffset = offset
+                }
+                try? await Task.sleep(for: .milliseconds(55))
+            }
         }
     }
 
@@ -109,11 +135,15 @@ struct WebAccessApprovalSheet: View {
                 .fill(Palette.ground)
             RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous)
                 .stroke(active ? Palette.text : matched ? Palette.brand : Palette.hairline, lineWidth: active ? 2 : 1)
+                .animation(AppMotion.fade(reduceMotion: reduceMotion), value: active)
+                .animation(AppMotion.fade(reduceMotion: reduceMotion), value: matched)
             if index < digits.count {
                 Text(String(digits[index])).font(Typography.app(28, .medium)).monospacedDigit()
                     .foregroundStyle(Palette.text)
+                    .id("web-digit-\(index)-\(digits[index])")
+                    .transition(AppMotion.badgeTransition(reduceMotion: reduceMotion))
             } else if active {
-                Rectangle().fill(Palette.text).frame(width: 2, height: 24)
+                OTPCaret()
             } else {
                 Circle().fill(Palette.textFaint).frame(width: 6, height: 6)
             }
@@ -171,18 +201,20 @@ struct WebAccessApprovalSheet: View {
                             .padding(.horizontal, 14).padding(.vertical, 10)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.listRow)
                         .accessibilityIdentifier("web-approve-machine-\(machine.label)")
                         .accessibilityAddTraits(model.ticked.contains(machine.id) ? .isSelected : [])
                     }
                 }
                 .padding(.bottom, 6)
+                .transition(AppMotion.opacityTransition)
             }
             divider
             rowHeader(.access, "Access", value: model.scope.label)
             if open == .access {
                 segmented(WebAccessScope.allCases, selection: $model.scope, label: \.label, id: "web-approve-scope")
                     .padding(.horizontal, 14).padding(.bottom, 10)
+                    .transition(AppMotion.opacityTransition)
             }
             if model.scope == .terminal {
                 HStack(alignment: .top, spacing: 8) {
@@ -195,6 +227,7 @@ struct WebAccessApprovalSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(Palette.hairline))
                 .padding(.horizontal, 14).padding(.bottom, 12)
+                .transition(AppMotion.opacityTransition)
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("web-approve-terminal-warning")
             }
@@ -203,15 +236,19 @@ struct WebAccessApprovalSheet: View {
             if open == .length {
                 segmented(WebAccessLength.allCases, selection: $model.length, label: \.label, id: "web-approve-length")
                     .padding(.horizontal, 14).padding(.bottom, 10)
+                    .transition(AppMotion.opacityTransition)
             }
         }
         .background(Palette.ground.opacity(0.5), in: RoundedRectangle(cornerRadius: 14))
+        .clipped()
+        .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: open)
+        .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: model.scope)
         .disabled(model.phase == .working || model.unsure)
     }
 
     private func rowHeader(_ row: Row, _ title: String, value: String) -> some View {
         Button {
-            withAnimation(.easeOut(duration: 0.18)) { open = open == row ? nil : row }
+            withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) { open = open == row ? nil : row }
         } label: {
             HStack(spacing: 12) {
                 Text(title).font(Typography.app(15)).foregroundStyle(Palette.textDim)
@@ -219,13 +256,15 @@ struct WebAccessApprovalSheet: View {
                 Text(value).font(Typography.app(15, .semibold)).foregroundStyle(Palette.text)
                     .lineLimit(1)
                 Spacer(minLength: 0)
-                Image(systemName: open == row ? "chevron.up" : "chevron.down")
+                Image(systemName: "chevron.down")
                     .font(.system(size: 13, weight: .semibold)).foregroundStyle(Palette.textFaint)
+                    .rotationEffect(.degrees(open == row ? 180 : 0))
+                    .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: open == row)
             }
             .padding(.horizontal, 14).padding(.vertical, 14)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.listRow)
         .accessibilityIdentifier("web-approve-row-\(title.lowercased())")
     }
 
@@ -234,7 +273,12 @@ struct WebAccessApprovalSheet: View {
         HStack(spacing: 0) {
             ForEach(values, id: \.self) { value in
                 let on = selection.wrappedValue == value
-                Button { selection.wrappedValue = value } label: {
+                Button {
+                    if selection.wrappedValue != value {
+                        selection.wrappedValue = value
+                        AppHaptics.selection()
+                    }
+                } label: {
                     Text(value[keyPath: label]).font(Typography.app(14, on ? .semibold : .regular))
                         .foregroundStyle(on ? Palette.text : Palette.textDim)
                         .frame(maxWidth: .infinity).padding(.vertical, 9)

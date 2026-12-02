@@ -7,10 +7,7 @@ extension View {
     /// Clear button that shows only once there is text, and clears on Esc
     /// (`clearsOnEscape(_:)`).
     func searchFieldChrome(focused: Bool, outlined: Bool = true) -> some View {
-        let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.group, style: .continuous)
-        return background(shape.fill(Palette.surfaceRaised))
-            .overlay(shape.strokeBorder(focused ? Palette.brand : outlined ? Palette.hairline : Color.clear,
-                                        lineWidth: DesignTokens.Size.hairline))
+        modifier(SearchFieldChrome(focused: focused, outlined: outlined))
     }
 
     /// Esc (a hardware keyboard) empties a search field's text; an empty field lets Esc pass on.
@@ -20,5 +17,20 @@ extension View {
             text.wrappedValue = ""
             return .handled
         }
+    }
+}
+
+private struct SearchFieldChrome: ViewModifier {
+    let focused: Bool
+    let outlined: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.group, style: .continuous)
+        content
+            .background(shape.fill(Palette.surfaceRaised))
+            .overlay(shape.strokeBorder(focused ? Palette.brand : outlined ? Palette.hairline : Color.clear,
+                                        lineWidth: DesignTokens.Size.hairline))
+            .animation(AppMotion.fade(reduceMotion: reduceMotion), value: focused)
     }
 }

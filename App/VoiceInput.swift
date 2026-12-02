@@ -353,6 +353,7 @@ struct MicButton: View {
     /// The field's content when recording started; the transcript is appended after it.
     @State private var base: String = ""
     @State private var showNote = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button {
@@ -370,17 +371,24 @@ struct MicButton: View {
                 if dictator.state == .requesting {
                     Spinner().foregroundStyle(Palette.textDim)
                         .frame(width: 44, height: 44)
+                        .transition(AppMotion.opacityTransition)
+                } else if dictator.isRecording {
+                    ComposerActionIcon(
+                        image: Image(systemName: "stop.circle.fill"),
+                        tint: Palette.brand
+                    )
+                    .transition(AppMotion.iconSwapTransition(reduceMotion: reduceMotion))
                 } else {
                     ComposerActionIcon(
-                        image: dictator.isRecording ? Image(systemName: "stop.circle.fill") : Image("ComposerMic"),
-                        tint: dictator.isRecording ? Palette.brand : tint
+                        image: Image("ComposerMic"),
+                        tint: tint
                     )
-                    .contentTransition(.symbolEffect(.replace))
+                    .transition(AppMotion.iconSwapTransition(reduceMotion: reduceMotion))
                 }
             }
-            .animation(.spring(response: 0.3, dampingFraction: 0.75), value: dictator.state)
+            .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: dictator.state)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ComposerIconButtonStyle())
         .background { if dictator.isRecording { VoiceRipples() } }
         .accessibilityLabel(dictator.isRecording ? "Stop dictation" : "Dictate")
         .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.7), trigger: dictator.isRecording)

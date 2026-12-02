@@ -87,6 +87,7 @@ struct GuestHomeView: View {
     /// A tapped Gram push waiting for the inbox to learn this host shares Gram.
     @State private var pendingGram = false
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Observed so a Text size change re-renders at the new `Typography.scale`.
     @AppStorage("ui.fontScale") private var uiFontScale: Double = 1.0
 
@@ -160,9 +161,9 @@ struct GuestHomeView: View {
             .tint(Palette.text)
             if showingPane, let connection {
                 pane(connection) {
-                    withAnimation(.easeOut(duration: 0.26)) { showingPane = false }
+                    withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) { showingPane = false }
                 }
-                .transition(.move(edge: .trailing).combined(with: .opacity))
+                .transition(!AppMotion.allowed ? .identity : (reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity)))
                 .zIndex(1)
             }
                 }
@@ -297,43 +298,54 @@ struct GuestHomeView: View {
 
     @ViewBuilder
     private var stateContent: some View {
-        if let connectError {
-            message(icon: "key.slash", title: "\(access.agentName): key unavailable", body: connectError)
-        } else {
-            switch status {
-            case .loading:
-                AgentRowsSkeleton(sidebar: false, rows: 1)
-            case .live(let row):
-                HStack(spacing: 0) {
-                    Button {
-                        withAnimation(.easeOut(duration: 0.26)) { showingPane = true }
-                    } label: {
-                        agentRow(row)
+        Group {
+            if let connectError {
+                message(icon: "key.slash", title: "\(access.agentName): key unavailable", body: connectError)
+                    .transition(AppMotion.opacityTransition)
+            } else {
+                switch status {
+                case .loading:
+                    AgentRowsSkeleton(sidebar: false, rows: 1)
+                        .transition(AppMotion.opacityTransition)
+                case .live(let row):
+                    HStack(spacing: 0) {
+                        Button {
+                            AppHaptics.impact(.light)
+                            withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) { showingPane = true }
+                        } label: {
+                            agentRow(row)
+                        }
+                        .buttonStyle(.listRow)
+                        .accessibilityIdentifier("guest-agent-row")
+                        if !Self.isRunning(row) {
+                            removeShareButton.padding(.trailing, 16)
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("guest-agent-row")
-                    if !Self.isRunning(row) {
-                        removeShareButton.padding(.trailing, 16)
+                    // The divider starts where the text starts, not under the avatar, and runs
+                    // under the Remove share button too.
+                    .overlay(alignment: .bottom) {
+                        Rectangle().fill(Palette.hairline).frame(height: 1 / displayScale)
+                            .padding(.leading, 20 + DesignTokens.Size.avatarPhone + 12)
+                            .padding(.trailing, 16)
                     }
+                    .transition(AppMotion.opacityTransition)
+                case .offline:
+                    message(icon: "wifi.slash", title: "\(access.machineLabel) is offline",
+                            body: "\(access.agentName) will show here again when the machine is back.")
+                        .transition(AppMotion.opacityTransition)
+                case .lost(let why):
+                    message(icon: "person.crop.circle.badge.xmark", title: "\(access.agentName): access removed", body: why) {
+                        removeShareButton.padding(.top, 6)
+                    }
+                    .transition(AppMotion.opacityTransition)
+                case .failed(let why):
+                    message(icon: "exclamationmark.triangle", title: "Can't reach \(access.agentName)", body: why)
+                        .transition(AppMotion.opacityTransition)
                 }
-                // The divider starts where the text starts, not under the avatar, and runs
-                // under the Remove share button too.
-                .overlay(alignment: .bottom) {
-                    Rectangle().fill(Palette.hairline).frame(height: 1 / displayScale)
-                        .padding(.leading, 20 + DesignTokens.Size.avatarPhone + 12)
-                        .padding(.trailing, 16)
-                }
-            case .offline:
-                message(icon: "wifi.slash", title: "\(access.machineLabel) is offline",
-                        body: "\(access.agentName) will show here again when the machine is back.")
-            case .lost(let why):
-                message(icon: "person.crop.circle.badge.xmark", title: "\(access.agentName): access removed", body: why) {
-                    removeShareButton.padding(.top, 6)
-                }
-            case .failed(let why):
-                message(icon: "exclamationmark.triangle", title: "Can't reach \(access.agentName)", body: why)
             }
         }
+        .animation(AppMotion.fade(reduceMotion: reduceMotion), value: status)
+        .animation(AppMotion.fade(reduceMotion: reduceMotion), value: connectError != nil)
     }
 
     private var removeShareButton: some View {

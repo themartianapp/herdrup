@@ -46,8 +46,9 @@ final class NeedsYouSight: ObservableObject {
     /// Scrolls the list back to its top, where the waiting rows are.
     func scrollToTop() {
         guard let scrollView else { return }
+        let animated = AppMotion.allowed && !UIAccessibility.isReduceMotionEnabled
         scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: -scrollView.adjustedContentInset.top),
-                                    animated: true)
+                                    animated: animated)
     }
 }
 
@@ -76,6 +77,7 @@ struct NeedsYouPill: View {
     let waiting: [AgentRow]
     let onScrollToTop: () -> Void
     let onOpen: (AgentRow) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let avatarDiameter: CGFloat = DesignTokens.Size.needsYouAvatar
     private static let maxAvatars = 3
@@ -88,15 +90,18 @@ struct NeedsYouPill: View {
                 pill
                     .padding(.top, DesignTokens.Space.stackMedium)
                     .padding(.horizontal, DesignTokens.Space.screenInset)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .transition(reduceMotion || !AppMotion.allowed
+                        ? AppMotion.opacityTransition
+                        : .move(edge: .top).combined(with: .opacity))
             }
         }
         .frame(maxWidth: .infinity)
-        .animation(.spring(response: 0.32, dampingFraction: 0.86), value: shows)
+        .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: shows)
     }
 
     private var pill: some View {
         Button {
+            AppHaptics.impact(.light)
             if waiting.count == 1, let only = waiting.first {
                 onOpen(only)
             } else {
@@ -117,7 +122,7 @@ struct NeedsYouPill: View {
             .overlay(Capsule().strokeBorder(Palette.waiting.opacity(0.55), lineWidth: DesignTokens.Size.hairline))
             .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(NeedsYouPillPressStyle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(accessibilityText))
         .accessibilityAddTraits(.isButton)
@@ -133,12 +138,15 @@ struct NeedsYouPill: View {
             if waiting.count > Self.maxAvatars {
                 Text("+\(waiting.count - Self.maxAvatars)")
                     .font(Typography.app(12, .semibold))
+                    .monospacedDigit()
+                    .contentTransition(AppMotion.numericText(reduceMotion: reduceMotion))
                     .foregroundStyle(Palette.text)
                     .frame(width: Self.avatarDiameter, height: Self.avatarDiameter)
                     .background(Circle().fill(Palette.surface))
                     .overlay(Circle().stroke(Self.fill, lineWidth: 2))
             }
         }
+        .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: waiting.count)
     }
 
     @ViewBuilder
@@ -161,8 +169,11 @@ struct NeedsYouPill: View {
         } else {
             Text(Self.countText(waiting.count))
                 .font(Typography.app(DesignTokens.Text.PillName.size, DesignTokens.Text.PillName.weight))
+                .monospacedDigit()
+                .contentTransition(AppMotion.numericText(reduceMotion: reduceMotion))
                 .foregroundStyle(Palette.waiting)
                 .lineLimit(1)
+                .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: waiting.count)
         }
     }
 
@@ -173,5 +184,23 @@ struct NeedsYouPill: View {
 
     static func countText(_ count: Int) -> String {
         count == 1 ? "1 agent needs you" : "\(count) agents need you"
+    }
+}
+
+private struct NeedsYouPillPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.modifier(NeedsYouPillPressLook(pressed: configuration.isPressed))
+    }
+}
+
+private struct NeedsYouPillPressLook: ViewModifier {
+    let pressed: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(pressed && !reduceMotion && AppMotion.allowed ? 0.96 : 1)
+            .opacity(pressed ? 0.88 : 1)
+            .animation(AppMotion.press(reduceMotion: reduceMotion), value: pressed)
     }
 }

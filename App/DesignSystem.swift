@@ -323,7 +323,7 @@ private struct Spinning: ViewModifier {
 /// waits, × in a rounded SQUARE stopped, a turning ring works. An unreachable remote
 /// agent's status is a stale last-known value, so it shows a muted offline square (gone,
 /// not live), never a live badge. Idle has no badge.
-enum AgentAvatarBadge: Equatable {
+enum AgentAvatarBadge: Equatable, Hashable {
     case waiting, stopped, unrecognised, working, offline, none
 
     init(_ group: AgentGroup) {
@@ -353,6 +353,7 @@ struct AgentAvatar: View {
     var info: AgentInfo? = nil
     /// The photo sheet's crop preview, shown instead of the agent's current picture.
     var preview: UIImage? = nil
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
@@ -364,9 +365,16 @@ struct AgentAvatar: View {
             } else {
                 AgentAvatarView(agent: info, name: name, size: diameter, glyphSize: glyphSize)
             }
-            badgeView
-                .accessibilityLabel(Text(badgeLabel))
-                .offset(x: DesignTokens.Size.statusBadgeOffset, y: DesignTokens.Size.statusBadgeOffset)
+            ZStack {
+                if badge != .none {
+                    badgeView
+                        .id(badge)
+                        .transition(AppMotion.badgeTransition(reduceMotion: reduceMotion))
+                        .accessibilityLabel(Text(badgeLabel))
+                }
+            }
+            .offset(x: DesignTokens.Size.statusBadgeOffset, y: DesignTokens.Size.statusBadgeOffset)
+            .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: badge)
         }
     }
 
@@ -585,6 +593,7 @@ struct CapsuleLook: ViewModifier {
     /// and no taps.
     var busy = false
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         let height = (size.height * Typography.scale * textScale).rounded()
@@ -606,6 +615,8 @@ struct CapsuleLook: ViewModifier {
         .contentShape(.interaction, TouchTarget(dy: max(0, (44 - height) / 2)))
         .contentShape(.hoverEffect, shape)
         .opacity(variant.opacity(state))
+        .scaleEffect(state == .pressed && !reduceMotion && AppMotion.allowed ? 0.97 : 1)
+        .animation(AppMotion.press(reduceMotion: reduceMotion), value: state == .pressed)
         .allowsHitTesting(!busy)
         .modifier(BusyValue(busy: busy))
     }
@@ -681,6 +692,7 @@ private struct IconLook: ViewModifier {
     var side: CGFloat
     var pressed: Bool
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         let size = (side * Typography.scale).rounded()
@@ -699,6 +711,8 @@ private struct IconLook: ViewModifier {
             .contentShape(.hoverEffect, shape)
             .hoverEffect(.highlight)
             .opacity(variant.opacity(state))
+            .scaleEffect(state == .pressed && !reduceMotion && AppMotion.allowed ? 0.93 : 1)
+            .animation(AppMotion.press(reduceMotion: reduceMotion), value: state == .pressed)
     }
 }
 
@@ -716,14 +730,24 @@ extension ButtonStyle where Self == CircleIconButtonStyle {
 /// iPadOS pointer's highlight (`.hoverEffect(.highlight)` at the call site).
 struct BarIconButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
+        configuration.label.modifier(BarIconPressLook(pressed: configuration.isPressed))
+    }
+}
+
+private struct BarIconPressLook: ViewModifier {
+    let pressed: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(pressed && !reduceMotion && AppMotion.allowed ? 0.93 : 1)
             .background {
-                if configuration.isPressed {
-                    RoundedRectangle(cornerRadius: DesignTokens.Radius.group, style: .continuous)
-                        .fill(Palette.highlight)
-                        .padding(.vertical, DesignTokens.Space.stackTight)
-                }
+                RoundedRectangle(cornerRadius: DesignTokens.Radius.group, style: .continuous)
+                    .fill(Palette.highlight)
+                    .padding(.vertical, DesignTokens.Space.stackTight)
+                    .opacity(pressed ? 1 : 0)
             }
+            .animation(AppMotion.press(reduceMotion: reduceMotion), value: pressed)
     }
 }
 
@@ -795,6 +819,7 @@ struct ProgressBar: View {
                 shape.fill(Palette.surfaceRaised)
                 if let share {
                     shape.fill(Palette.brand).frame(width: width * share)
+                        .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: share)
                 } else if Spinner.turns(statusMotion: statusMotion, testsHoldStill: UITestMotion.off) {
                     let period: Double = reduceMotion ? 4 : 1.4
                     ProgressSweep(width: width, period: period).id(period)
@@ -978,6 +1003,7 @@ private struct HerdrField: ViewModifier {
     let invalid: Bool
     let focused: Bool
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous)
@@ -995,11 +1021,12 @@ private struct HerdrField: ViewModifier {
             .background(shape.fill(isEnabled ? Palette.surface : Palette.ground))
             .overlay(shape.strokeBorder(edge, lineWidth: DesignTokens.Size.hairline))
             .overlay {
-                if ring {
-                    shape.inset(by: -DesignTokens.Size.hairline)
-                        .strokeBorder(Palette.brand, lineWidth: DesignTokens.Size.hairline)
-                }
+                shape.inset(by: -DesignTokens.Size.hairline)
+                    .strokeBorder(Palette.brand, lineWidth: DesignTokens.Size.hairline)
+                    .opacity(ring ? 1 : 0)
             }
+            .animation(AppMotion.fade(reduceMotion: reduceMotion), value: ring)
+            .animation(AppMotion.fade(reduceMotion: reduceMotion), value: invalid)
     }
 }
 
@@ -1013,6 +1040,7 @@ struct FormField<Field: View>: View {
     var error: String?
     @ViewBuilder var field: () -> Field
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(_ label: String, hint: String? = nil, error: String? = nil,
          @ViewBuilder field: @escaping () -> Field) {
@@ -1038,12 +1066,15 @@ struct FormField<Field: View>: View {
                     Text(error).foregroundStyle(Palette.text)
                 }
                 .font(words)
+                .transition(AppMotion.opacityTransition)
                 .accessibilityHidden(true)
             } else if let hint {
                 Text(hint).font(words).foregroundStyle(Palette.textDim)
+                    .transition(AppMotion.opacityTransition)
                     .accessibilityHidden(true)
             }
         }
+        .animation(AppMotion.fade(reduceMotion: reduceMotion), value: error)
         .onChange(of: error) { _, newError in
             if let newError { AccessibilityNotification.Announcement(newError).post() }
         }

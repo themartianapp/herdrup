@@ -193,6 +193,7 @@ struct HerdrUpAccountContent: View {
     @State private var removing: AccountDevice?
     @State private var confirmSignOut = false
     @State private var confirmDelete = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var webAccess = WebAccessApprovals.shared
     @ObservedObject private var pairs = PairApprovals.shared
 
@@ -200,10 +201,13 @@ struct HerdrUpAccountContent: View {
         VStack(alignment: .leading, spacing: 0) {
             if account.signedIn {
                 signedIn
+                    .transition(AppMotion.opacityTransition)
             } else {
                 signedOut
+                    .transition(AppMotion.opacityTransition)
             }
         }
+        .animation(AppMotion.fade(reduceMotion: reduceMotion), value: account.signedIn)
         .padding(.top, 8)
         .task {
             if account.health == nil { await account.loadHealth() }
@@ -283,21 +287,30 @@ struct HerdrUpAccountContent: View {
                 .accessibilityIdentifier("account-identity")
         }
         group("SYNCED") {
-            row("Machines", systemImage: "desktopcomputer") { value("\(syncedCount(.hosts))") }
+            row("Machines", systemImage: "desktopcomputer") {
+                value("\(syncedCount(.hosts))")
+                    .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: syncedCount(.hosts))
+            }
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("account-synced-machines")
             divider
-            row("Prompts", systemImage: "text.bubble") { value("\(syncedCount(.prompts))") }
+            row("Prompts", systemImage: "text.bubble") {
+                value("\(syncedCount(.prompts))")
+                    .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: syncedCount(.prompts))
+            }
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("account-synced-prompts")
             divider
-            Button { account.syncNow() } label: {
+            Button {
+                AppHaptics.impact(.light)
+                account.syncNow()
+            } label: {
                 row(account.syncing ? "Syncing…" : "Sync now", systemImage: "arrow.triangle.2.circlepath",
                     subtitle: lastSyncLine) {
                     if account.syncing { Spinner().foregroundStyle(Palette.textDim) }
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.listRow)
             .disabled(account.syncing)
             .accessibilityIdentifier("account-sync-now")
         }
@@ -516,7 +529,9 @@ struct HerdrUpAccountContent: View {
     }
 
     private func value(_ text: String) -> some View {
-        Text(text).font(Typography.app(15)).monospacedDigit().foregroundStyle(Palette.textDim)
+        Text(text).font(Typography.app(15)).monospacedDigit()
+            .contentTransition(AppMotion.numericText(reduceMotion: reduceMotion))
+            .foregroundStyle(Palette.textDim)
     }
 
     private var divider: some View {

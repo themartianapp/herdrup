@@ -22,6 +22,7 @@ struct InlineSearchField: View {
     var onPrevious: (() -> Void)?
     /// Identifier prefix so each host's controls are addressable in UI tests.
     var identifierPrefix: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var hasMatches: Bool { (matches?.total ?? 0) > 0 }
 
@@ -49,6 +50,9 @@ struct InlineSearchField: View {
                         .font(Typography.machine(11))
                         .foregroundStyle(Palette.textFaint)
                         .monospacedDigit()
+                        .contentTransition(AppMotion.numericText(reduceMotion: reduceMotion))
+                        .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: matches.index)
+                        .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: matches.total)
                         .accessibilityIdentifier("\(identifierPrefix)-count")
                         .accessibilityLabel(matches.capped
                             ? "Match \(matches.index) of \(matches.total) or more matches"
@@ -57,6 +61,7 @@ struct InlineSearchField: View {
                     Text("none")
                         .font(Typography.machine(11))
                         .foregroundStyle(Palette.textFaint)
+                        .transition(AppMotion.opacityTransition)
                         .accessibilityIdentifier("\(identifierPrefix)-count")
                 }
             }
@@ -68,6 +73,7 @@ struct InlineSearchField: View {
                         .foregroundStyle(Palette.textFaint)
                 }
                 .buttonStyle(.plain)
+                .transition(AppMotion.iconSwapTransition(reduceMotion: reduceMotion))
                 .accessibilityIdentifier("\(identifierPrefix)-clear")
                 .accessibilityLabel("Clear search")
             }
@@ -81,6 +87,7 @@ struct InlineSearchField: View {
                            identifier: "\(identifierPrefix)-next", action: onNext)
             }
         }
+        .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: text.isEmpty)
         .padding(.horizontal, DesignTokens.Space.stackLarge)
         .padding(.vertical, 6)
         .searchFieldChrome(focused: focus.wrappedValue)

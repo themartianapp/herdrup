@@ -47,15 +47,16 @@ final class VoiceLevelMeter {
     /// Recent levels, newest last, sampled at about 30 Hz.
     private(set) var history: [CGFloat] = []
     private(set) var startedAt: Date?
-    @ObservationIgnored private var lastSample = Date.distantPast
+    @ObservationIgnored private(set) var lastSampleAt = Date.distantPast
 
     static let historyLength = 120
+    static let sampleInterval: TimeInterval = 1.0 / 30
 
     func begin() {
         level = 0
         history = []
         startedAt = .now
-        lastSample = .distantPast
+        lastSampleAt = .distantPast
     }
 
     func end() {
@@ -70,8 +71,8 @@ final class VoiceLevelMeter {
         let target = CGFloat(min(1, max(0, (decibels + 50) / 40)))
         level += (target - level) * (target > level ? 0.6 : 0.2)
         let now = Date.now
-        guard now.timeIntervalSince(lastSample) >= 1.0 / 30 else { return }
-        lastSample = now
+        guard now.timeIntervalSince(lastSampleAt) >= Self.sampleInterval else { return }
+        lastSampleAt = now
         history.append(level)
         if history.count > Self.historyLength { history.removeFirst(history.count - Self.historyLength) }
     }
@@ -83,22 +84,33 @@ struct VoiceWaveformStrip: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let motionPaused = reduceMotion || !AppMotion.allowed
         HStack(spacing: 8) {
-            // The blink is computed from the clock, not a repeatForever animation. A looping
-            // `.animation(_, value:)` also captured the dot's own move while the strip slid
-            // into place, so the dot swung between its old and new positions forever.
-            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { timeline in
+            // The blink and 60fps bar glide are computed from the clock, not repeatForever
+            // animations: a looping `.animation(_, value:)` also captured the dot's own move
+            // while the strip slid into place, so the dot swung forever.
+            TimelineView(.animation(minimumInterval: 1.0 / 60, paused: motionPaused)) { timeline in
                 let seconds = timeline.date.timeIntervalSinceReferenceDate
-                Circle()
-                    .fill(Palette.died)
-                    .frame(width: 8, height: 8)
-                    .opacity(reduceMotion ? 1 : 0.65 + 0.35 * cos(seconds * .pi / 0.6))
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(Palette.died)
+                        .frame(width: 8, height: 8)
+                        .opacity(motionPaused ? 1 : 0.65 + 0.35 * cos(seconds * .pi / 0.6))
+                    Canvas(opaque: false, rendersAsynchronously: false) { context, size in
+                        let progress: CGFloat
+                        if motionPaused {
+                            progress = 0
+                        } else if let lastSample = meter?.lastSampleAt, lastSample > .distantPast {
+                            let elapsed = timeline.date.timeIntervalSince(lastSample)
+                            progress = CGFloat(min(1, max(0, elapsed / VoiceLevelMeter.sampleInterval)))
+                        } else {
+                            progress = 0
+                        }
+                        Self.drawBars(meter?.history ?? [], in: context, size: size, slideProgress: progress)
+                    }
+                    .frame(height: 22)
+                }
             }
-            .frame(width: 8, height: 8)
-            Canvas(opaque: false, rendersAsynchronously: false) { context, size in
-                Self.drawBars(meter?.history ?? [], in: context, size: size)
-            }
-            .frame(height: 22)
             if let start = meter?.startedAt {
                 Text(timerInterval: start...Date.distantFuture, countsDown: false)
                     .font(.system(size: 12, weight: .medium, design: .monospaced))
@@ -114,18 +126,22 @@ struct VoiceWaveformStrip: View {
     }
 
     /// Bars scroll in from the right: the newest sample is the rightmost bar, and older
-    /// ones fade as they move left.
-    static func drawBars(_ history: [CGFloat], in context: GraphicsContext, size: CGSize) {
+    /// ones fade as they move left. `slideProgress` (0…1) interpolates smoothly between
+    /// 30 Hz audio samples at 60 fps (0 under Reduce Motion or when motion is off).
+    static func drawBars(_ history: [CGFloat], in context: GraphicsContext, size: CGSize,
+                         slideProgress: CGFloat = 0) {
         let barWidth: CGFloat = 3, step: CGFloat = 5
-        let count = Int(size.width / step)
+        let count = Int(size.width / step) + 1
         guard count > 0 else { return }
+        let subStep = min(max(slideProgress, 0), 1) * step
         for index in 0..<min(count, history.count) {
             let value = history[history.count - 1 - index]
             let height = max(2, value * size.height)
-            let rect = CGRect(x: size.width - CGFloat(index + 1) * step + (step - barWidth),
-                              y: (size.height - height) / 2, width: barWidth, height: height)
+            let x = size.width - CGFloat(index + 1) * step + (step - barWidth) - subStep
+            guard x + barWidth >= 0 else { break }
+            let rect = CGRect(x: x, y: (size.height - height) / 2, width: barWidth, height: height)
             let recent = index < 2
-            let fade = recent ? 1 : max(0.3, 1 - Double(index) / Double(count))
+            let fade = recent ? 1 : max(0.3, 1 - Double(index) / Double(max(1, count - 1)))
             context.fill(Path(roundedRect: rect, cornerRadius: barWidth / 2),
                          with: .color((recent ? Palette.text : Palette.textDim).opacity(fade)))
         }
@@ -142,8 +158,9 @@ struct VoiceGlowBorder: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let level = meter?.level ?? 0
+        let still = reduceMotion || !AppMotion.allowed
         Group {
-            if reduceMotion {
+            if still {
                 shape.strokeBorder(Palette.brand.opacity(0.8), lineWidth: 1.5)
             } else {
                 TimelineView(.animation) { timeline in
@@ -160,7 +177,7 @@ struct VoiceGlowBorder: View {
         }
         // The glow follows the voice's level (a live meter, not a panel shadow); it is drawn
         // in `brand` rather than the `died` red: no red in our own drawing.
-        .shadow(color: Palette.brand.opacity(0.12 + 0.35 * level), radius: 8 + 24 * level)
+        .shadow(color: Palette.brand.opacity(still ? 0 : (0.12 + 0.35 * level)), radius: 8 + 24 * level)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -181,7 +198,7 @@ struct VoiceRipples: View {
         .accessibilityHidden(true)
         .onChange(of: meter?.level ?? 0) { _, level in
             let now = Date.now
-            guard !reduceMotion, level > 0.55, now.timeIntervalSince(lastRipple) > 0.21 else { return }
+            guard !reduceMotion, AppMotion.allowed, level > 0.55, now.timeIntervalSince(lastRipple) > 0.21 else { return }
             lastRipple = now
             let id = UUID()
             ripples.append(id)

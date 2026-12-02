@@ -210,6 +210,7 @@ struct GuestAccessSection: View {
     @AppStorage(GuestOwnerName.storageKey) private var ownerName = ""
     @FocusState private var ownerNameFocused: Bool
     @State private var actionError: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -250,22 +251,28 @@ struct GuestAccessSection: View {
     // MARK: People
 
     @ViewBuilder private var peopleCard: some View {
-        if model.people.isEmpty {
-            GuestStyle.card {
-                Text(model.loaded ? "Nobody has access. Share an agent from its ••• menu."
-                                  : "Loading…")
-                    .font(Typography.app(14)).foregroundStyle(Palette.textFaint)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16).padding(.vertical, 14)
-            }
-        } else {
-            GuestStyle.card {
-                ForEach(Array(model.people.enumerated()), id: \.element.id) { index, person in
-                    if index > 0 { GuestStyle.divider }
-                    personRow(person)
+        Group {
+            if model.people.isEmpty {
+                GuestStyle.card {
+                    Text(model.loaded ? "Nobody has access. Share an agent from its ••• menu."
+                                      : "Loading…")
+                        .font(Typography.app(14)).foregroundStyle(Palette.textFaint)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16).padding(.vertical, 14)
                 }
+                .transition(AppMotion.opacityTransition)
+            } else {
+                GuestStyle.card {
+                    ForEach(Array(model.people.enumerated()), id: \.element.id) { index, person in
+                        if index > 0 { GuestStyle.divider }
+                        personRow(person)
+                    }
+                }
+                .transition(AppMotion.opacityTransition)
             }
         }
+        .animation(AppMotion.fade(reduceMotion: reduceMotion), value: model.loaded)
+        .animation(AppMotion.fade(reduceMotion: reduceMotion), value: model.people.map(\.id))
     }
 
     /// One person on one machine: what they hold there, on which devices, and when they were
@@ -296,7 +303,7 @@ struct GuestAccessSection: View {
             .padding(.horizontal, 16).padding(.vertical, 14)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.listRow)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("guest-person-\(person.name)")
     }
@@ -342,26 +349,32 @@ struct GuestAccessSection: View {
     /// A failed `guest.audit` is a row of its own, never the empty state: "nothing yet" would
     /// claim a guest did nothing when the log simply could not be read.
     @ViewBuilder private var logCard: some View {
-        if model.log.isEmpty && model.logFailures.isEmpty {
-            GuestStyle.card {
-                Text(model.loaded ? "Nothing yet. Every message and file a guest sends is recorded here."
-                                  : "Loading…")
-                    .font(Typography.app(14)).foregroundStyle(Palette.textFaint)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16).padding(.vertical, 14)
-            }
-        } else {
-            GuestStyle.card {
-                ForEach(Array(model.logFailures.enumerated()), id: \.element.id) { index, failure in
-                    if index > 0 { GuestStyle.divider }
-                    logFailureRow(failure)
+        Group {
+            if model.log.isEmpty && model.logFailures.isEmpty {
+                GuestStyle.card {
+                    Text(model.loaded ? "Nothing yet. Every message and file a guest sends is recorded here."
+                                      : "Loading…")
+                        .font(Typography.app(14)).foregroundStyle(Palette.textFaint)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16).padding(.vertical, 14)
                 }
-                ForEach(Array(model.log.enumerated()), id: \.element.id) { index, line in
-                    if index > 0 || !model.logFailures.isEmpty { GuestStyle.divider }
-                    GuestLogRow(line: line)
+                .transition(AppMotion.opacityTransition)
+            } else {
+                GuestStyle.card {
+                    ForEach(Array(model.logFailures.enumerated()), id: \.element.id) { index, failure in
+                        if index > 0 { GuestStyle.divider }
+                        logFailureRow(failure)
+                    }
+                    ForEach(Array(model.log.enumerated()), id: \.element.id) { index, line in
+                        if index > 0 || !model.logFailures.isEmpty { GuestStyle.divider }
+                        GuestLogRow(line: line)
+                    }
                 }
+                .transition(AppMotion.opacityTransition)
             }
         }
+        .animation(AppMotion.fade(reduceMotion: reduceMotion), value: model.loaded)
+        .animation(AppMotion.fade(reduceMotion: reduceMotion), value: model.log.count)
     }
 
     private func logFailureRow(_ failure: GuestAccessModel.Failure) -> some View {

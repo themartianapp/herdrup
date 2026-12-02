@@ -40,16 +40,27 @@ struct PaneHeaderRefreshButton: View {
     let identifier: String
     var refreshing = false
     let action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Button(action: action) {
-            Group {
-                if refreshing { Spinner() }
-                else { Image(systemName: "arrow.clockwise").font(.system(size: 15, weight: .medium)) }
+        Button {
+            AppHaptics.impact(.light)
+            action()
+        } label: {
+            ZStack {
+                if refreshing {
+                    Spinner()
+                        .transition(AppMotion.opacityTransition)
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 15, weight: .medium))
+                        .transition(AppMotion.opacityTransition)
+                }
             }
-                .foregroundStyle(Palette.text)
-                .frame(width: 40, height: 44)
-                .contentShape(Rectangle())
+            .animation(AppMotion.fade(reduceMotion: reduceMotion), value: refreshing)
+            .foregroundStyle(Palette.text)
+            .frame(width: 40, height: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.barIcon)
         .hoverEffect(.highlight)
@@ -64,13 +75,17 @@ struct PaneHeaderRefreshButton: View {
 /// amber, so the state reads at a glance without opening the menu.
 struct PaneActionsMenuLabel: View {
     let notificationsOff: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Image(systemName: notificationsOff ? "bell.slash" : "ellipsis")
             .font(.system(size: 15, weight: .medium))
             .foregroundStyle(notificationsOff ? Palette.waiting : Palette.text)
+            .contentTransition(AppMotion.symbolReplace(reduceMotion: reduceMotion))
+            .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: notificationsOff)
             .frame(width: 40, height: 44)
             .contentShape(Rectangle())
+            .onChange(of: notificationsOff) { _, _ in AppHaptics.impact(.light) }
             .accessibilityLabel("More actions")
             .help("More actions")
     }

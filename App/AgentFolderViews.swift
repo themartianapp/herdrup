@@ -37,9 +37,11 @@ struct AgentFolderRow: View {
                     Spacer(minLength: DesignTokens.Space.stackSmall)
                     if summary.waitingCount > 0 {
                         CountPill(count: summary.waitingCount, fill: Palette.waiting)
+                            .transition(AppMotion.badgeTransition(reduceMotion: reduceMotion))
                     }
                     if summary.stoppedCount > 0 {
                         CountPill(count: summary.stoppedCount, fill: Palette.died)
+                            .transition(AppMotion.badgeTransition(reduceMotion: reduceMotion))
                     }
                     Image(systemName: "chevron.right")
                         .font(.system(size: 12, weight: .semibold))
@@ -48,6 +50,8 @@ struct AgentFolderRow: View {
                         .animation(AgentFolderMotion.chevron(reduceMotion: reduceMotion), value: summary.isOpen)
                         .accessibilityHidden(true)
                 }
+                .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: summary.waitingCount)
+                .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: summary.stoppedCount)
                 Text(summary.summaryLine)
                     .font(.system(size: (sidebar ? DesignTokens.Text.RowPreview.size
                                                  : DesignTokens.Text.RowPreviewPhone.size) * Typography.scale))
@@ -74,15 +78,18 @@ struct AgentFolderRow: View {
 struct CountPill: View {
     let count: Int
     let fill: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Text("\(count)")
             .font(Typography.app(DesignTokens.Text.CountPill.size, DesignTokens.Text.CountPill.weight))
             .monospacedDigit()
+            .contentTransition(AppMotion.numericText(reduceMotion: reduceMotion))
             .foregroundStyle(Palette.ground)
             .padding(.horizontal, 7)
             .frame(minWidth: 22, minHeight: 22)
             .background(Capsule().fill(fill))
+            .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: count)
     }
 }
 
@@ -241,8 +248,13 @@ final class RowSwipeController: NSObject, UIGestureRecognizerDelegate {
     private var pan: UIPanGestureRecognizer?
     /// The row under the pan in progress, and how wide its actions are.
     private var swiping: (id: String, revealWidth: CGFloat)?
+    /// Whether the current drag has crossed the half-width reveal threshold (drives the haptic detent).
+    private var crossedThreshold = false
+    private let detentFeedback = UIImpactFeedbackGenerator(style: .light)
 
-    private static let spring = Animation.spring(response: 0.3, dampingFraction: 0.86)
+    private static var spring: Animation? {
+        AppMotion.smooth(reduceMotion: UIAccessibility.isReduceMotionEnabled)
+    }
 
     init(edge: RowSwipeEdge = .leading) {
         self.edge = edge
@@ -301,14 +313,31 @@ final class RowSwipeController: NSObject, UIGestureRecognizerDelegate {
                 }
             }
             swiping = (id, marker.revealWidth)
-            box(id).drag = translation
+            let targetBox = box(id)
+            crossedThreshold = targetBox.revealed
+            detentFeedback.prepare()
+            targetBox.drag = translation
         case .changed:
-            guard let id = swiping?.id else { return }
-            box(id).drag = translation
+            guard let swipe = swiping else { return }
+            let targetBox = box(swipe.id)
+            targetBox.drag = translation
+            let width = swipe.revealWidth
+            let pastThreshold: Bool = switch edge {
+            case .leading: (targetBox.revealed ? width : 0) + translation > width / 2
+            case .trailing: (targetBox.revealed ? -width : 0) + translation < -width / 2
+            }
+            if pastThreshold != crossedThreshold {
+                crossedThreshold = pastThreshold
+                if AppMotion.allowed {
+                    detentFeedback.impactOccurred(intensity: 0.65)
+                    detentFeedback.prepare()
+                }
+            }
         case .ended:
             guard let swipe = swiping else { return }
             let id = swipe.id, width = swipe.revealWidth
             swiping = nil
+            crossedThreshold = false
             // Where a flick would carry the row, as SwiftUI's predictedEndTranslation does.
             let predicted = translation + pan.velocity(in: pan.view).x * 0.2
             let box = self.box(id)
@@ -323,6 +352,7 @@ final class RowSwipeController: NSObject, UIGestureRecognizerDelegate {
         case .cancelled, .failed:
             guard let id = swiping?.id else { return }
             swiping = nil
+            crossedThreshold = false
             let box = self.box(id)
             withAnimation(Self.spring) { box.drag = 0 }
         default:

@@ -9,14 +9,23 @@ import SwiftUI
 /// iPadOS pointer's (`.hoverEffect` at the call site).
 struct ListRowButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
+        configuration.label.modifier(ListRowPressLook(pressed: configuration.isPressed))
+    }
+}
+
+private struct ListRowPressLook: ViewModifier {
+    let pressed: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
             .background {
-                if configuration.isPressed {
-                    RoundedRectangle(cornerRadius: DesignTokens.Radius.selection, style: .continuous)
-                        .fill(Palette.surfaceRaised)
-                        .padding(.horizontal, DesignTokens.Size.selectionInset)
-                }
+                RoundedRectangle(cornerRadius: DesignTokens.Radius.selection, style: .continuous)
+                    .fill(Palette.surfaceRaised)
+                    .padding(.horizontal, DesignTokens.Size.selectionInset)
+                    .opacity(pressed ? 1 : 0)
             }
+            .animation(AppMotion.press(reduceMotion: reduceMotion), value: pressed)
     }
 }
 

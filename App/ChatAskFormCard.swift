@@ -112,25 +112,49 @@ struct ChatAskFormCard: View {
     let onReviewLaidOut: (CGRect) -> Void
 
     @Environment(\.chatTextScale) private var textScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private enum CardPhase: Equatable {
+        case ended, answered, sent, open
+    }
+
+    private var cardPhase: CardPhase {
+        if ask.formStatus == .timedOut || ask.formStatus == .cancelled { return .ended }
+        if ask.formAnswer != nil || ask.formStatus == .answered || ask.answer != nil { return .answered }
+        if ask.sentFormAnswer != nil { return .sent }
+        if ask.formStatus != nil { return .ended }
+        if pending != nil, draft != nil { return .open }
+        return .ended
+    }
 
     var body: some View {
-        Group {
+        ZStack {
             if ask.formStatus == .timedOut || ask.formStatus == .cancelled {
                 ended(ask.formStatus)
+                    .transition(AppMotion.opacityTransition)
             } else if ask.formAnswer != nil || ask.formStatus == .answered || ask.answer != nil {
                 answered
+                    .transition(AppMotion.opacityTransition)
             } else if let sent = ask.sentFormAnswer {
                 sentState(sent)
+                    .transition(AppMotion.opacityTransition)
             } else if let status = ask.formStatus {
                 ended(status)
+                    .transition(AppMotion.opacityTransition)
             } else if pending != nil, let draft {
                 AskFormStepper(draft: draft, mode: mode, answering: answering, problem: problem,
                                onSubmit: onSubmit, onOpenTerminal: onOpenTerminal,
                                onDismiss: pending?.dismissable == true && canAnswerHere ? onDismiss : nil,
                                onReviewOpened: onReviewOpened, onReviewLaidOut: onReviewLaidOut)
+                    .transition(AppMotion.opacityTransition)
             } else {
                 ended(nil)
+                    .transition(AppMotion.opacityTransition)
             }
+        }
+        .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: cardPhase)
+        .onChange(of: cardPhase) { _, new in
+            if new == .answered || new == .sent { AppHaptics.notification(.success) }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-ask-form")
@@ -296,6 +320,7 @@ struct AskFormStepper: View {
     let onReviewLaidOut: (CGRect) -> Void
 
     @Environment(\.chatTextScale) private var textScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focused: Bool
     @State private var cardFrame = AskFormCardFrame()
 
@@ -314,7 +339,8 @@ struct AskFormStepper: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
         .background(AskFormStyle.card)
-        .animation(.easeOut(duration: 0.15), value: draft.step)
+        .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: draft.step)
+        .onChange(of: draft.step) { _, _ in AppHaptics.selection() }
         // Layout drives the review's reveal: each frame the open review is laid out at (the
         // step's change, the chat's follow to its tail) goes to the chat, which keeps the
         // card's top in view until the reader moves it (`ChatFormReveal`).
@@ -335,6 +361,7 @@ struct AskFormStepper: View {
             Text(draft.isReviewing && mode == .answer ? "REVIEW" : "\(min(draft.step, draft.fields.count - 1) + 1) OF \(draft.fields.count)")
                 .font(Typography.machine(11 * textScale, .semibold)).tracking(1.2)
                 .foregroundStyle(Palette.textFaint)
+                .contentTransition(AppMotion.numericText(reduceMotion: reduceMotion))
                 .accessibilityIdentifier("chat-ask-form-step")
             Spacer(minLength: 8)
             HStack(spacing: 4) {
@@ -344,6 +371,7 @@ struct AskFormStepper: View {
                         .frame(width: 16, height: 4)
                 }
             }
+            .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: draft.step)
             .accessibilityHidden(true)
         }
     }
@@ -411,6 +439,7 @@ struct AskFormStepper: View {
         let readOnly = mode != .answer
         let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.selection, style: .continuous)
         return Button {
+            AppHaptics.selection()
             draft.choose(option.value, in: field)
             focused = false
         } label: {
@@ -472,6 +501,7 @@ struct AskFormStepper: View {
             .accessibilityIdentifier("chat-ask-form-other-open")
         } else {
             Button {
+                AppHaptics.selection()
                 draft.chooseOther(in: field)
                 // The field appears with this change: focus it once it is there.
                 if draft.state(field).other != nil { DispatchQueue.main.async { focused = true } }
@@ -577,7 +607,10 @@ struct AskFormStepper: View {
                 }
             }
             .padding(.top, 8).padding(.bottom, 12)
-            Button(action: onSubmit) {
+            Button {
+                AppHaptics.notification(.success)
+                onSubmit()
+            } label: {
                 Text(answering ? "Submitting…" : "Submit")
             }
             .buttonStyle(.capsule(.filled, .large, fullWidth: true, textScale: textScale, busy: answering))
@@ -753,6 +786,7 @@ struct AskFormMark: View {
     let multi: Bool
     let checked: Bool
     let enabled: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let side = DesignTokens.Size.check
@@ -765,15 +799,19 @@ struct AskFormMark: View {
             .overlay(shape.stroke(edge, lineWidth: DesignTokens.Size.hairline))
             .overlay {
                 if checked {
-                    if multi {
-                        AskFormIcon.check.view(size: side * 0.7, weight: 3).foregroundStyle(Palette.onAccent)
-                    } else {
-                        Circle().fill(Palette.onAccent)
-                            .frame(width: DesignTokens.Size.statusDot, height: DesignTokens.Size.statusDot)
+                    Group {
+                        if multi {
+                            AskFormIcon.check.view(size: side * 0.7, weight: 3).foregroundStyle(Palette.onAccent)
+                        } else {
+                            Circle().fill(Palette.onAccent)
+                                .frame(width: DesignTokens.Size.statusDot, height: DesignTokens.Size.statusDot)
+                        }
                     }
+                    .transition(AppMotion.badgeTransition(reduceMotion: reduceMotion))
                 }
             }
             .frame(width: side, height: side)
+            .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: checked)
             .accessibilityHidden(true)
     }
 }
@@ -783,7 +821,19 @@ struct AskFormMark: View {
 /// own read-only colours, which the row sets itself.
 struct AskFormRowStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.opacity(configuration.isPressed ? 0.8 : 1)
+        configuration.label.modifier(AskFormRowPressLook(pressed: configuration.isPressed))
+    }
+}
+
+private struct AskFormRowPressLook: ViewModifier {
+    let pressed: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(pressed && !reduceMotion && AppMotion.allowed ? 0.985 : 1)
+            .opacity(pressed ? 0.85 : 1)
+            .animation(AppMotion.press(reduceMotion: reduceMotion), value: pressed)
     }
 }
 

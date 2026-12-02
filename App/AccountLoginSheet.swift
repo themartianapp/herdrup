@@ -58,6 +58,7 @@ struct AccountLoginSheet: View {
     @State private var submitBaseline: String = ""
     /// Briefly shown after the link is copied, so the tap has a visible result.
     @State private var copied = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Once the link has been opened or copied, step 1's control demotes to an outline —
     /// the ink fill belongs to whatever you should do NEXT, which by then is step 2.
     @State private var linkUsed = false
@@ -240,28 +241,43 @@ struct AccountLoginSheet: View {
                 }
                 Button {
                     UIPasteboard.general.string = url.absoluteString
-                    copied = true
-                    linkUsed = true
+                    withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) {
+                        copied = true
+                        linkUsed = true
+                    }
+                    AppHaptics.notification(.success)
                     Task {
                         try? await Task.sleep(nanoseconds: 2_000_000_000)
-                        copied = false
+                        withAnimation(AppMotion.fade(reduceMotion: reduceMotion)) {
+                            copied = false
+                        }
                     }
                 } label: {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(url.absoluteString)
-                            .font(Typography.machine(11))
-                            .foregroundStyle(Palette.text)
-                            .lineLimit(2)
-                            .truncationMode(.middle)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(8)
-                            .background(RoundedRectangle(cornerRadius: 8).fill(Palette.surfaceRaised))
+                        HStack(alignment: .top, spacing: 8) {
+                            Text(url.absoluteString)
+                                .font(Typography.machine(11))
+                                .foregroundStyle(Palette.text)
+                                .lineLimit(2)
+                                .truncationMode(.middle)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(copied ? Palette.done : Palette.textFaint)
+                                .contentTransition(AppMotion.symbolReplaceDownUp(reduceMotion: reduceMotion))
+                                .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: copied)
+                                .padding(.top, 1)
+                        }
+                        .padding(8)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Palette.surfaceRaised))
                         if copied {
                             copiedChip
+                                .transition(AppMotion.opacityTransition)
                         } else {
                             Text("tap to copy · sign in on another device")
                                 .font(Typography.machine(10))
                                 .foregroundStyle(Palette.textFaint)
+                                .transition(AppMotion.opacityTransition)
                         }
                     }
                 }
