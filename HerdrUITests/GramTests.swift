@@ -936,6 +936,28 @@ final class GramTests: XCTestCase {
             """)
     }
 
+    /// A manual Refresh says how it went in the plain status line, not as a failure
+    /// (herdrup#1000). Keeps a screenshot of the status as drawn for the style check.
+    func testManualRefreshSaysHowItWentAsPlainStatus() {
+        let app = launchGram()
+        XCTAssertTrue(app.staticTexts["clientloop"].exists(within: 10))
+        if !hasSidebar {
+            let pill = app.buttons["gram-header-pill"]
+            XCTAssertTrue(pill.exists(within: 5), "the header should show the Gram pill")
+            pill.tap()
+        }
+        let refresh = app.buttons["Refresh"].firstMatch
+        XCTAssertTrue(refresh.exists(within: 5), "Refresh should be offered")
+        refresh.tap()
+        let status = app.staticTexts.matching(
+            NSPredicate(format: "label IN %@", ["Refreshing…", "Up to date", "Refreshed"])).firstMatch
+        XCTAssertTrue(status.exists(within: 10), "a manual refresh should say how it went")
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "gram-refresh-status"
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
     /// The header floats over the feed with no band, but the feed's top stops below it: scrolled
     /// to the top, the oldest loaded message is clear of the header's controls and hittable.
     func testOldestMessageClearsTheFloatingHeaderAtTheTop() {
