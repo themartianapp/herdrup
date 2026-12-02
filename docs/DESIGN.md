@@ -227,7 +227,12 @@ job builds the app for itself, so there are few, long shards:
 The two iPhone shards are balanced by measured test time (2026-12-02, median per class over the
 last 12 passing macserve runs of each shard): iphone-terminal ~2380 s, iphone-app ~2380 s of
 test time, which the template runs on two simulator clones. Move whole classes between them to
-keep the sums close; the slower one sets how long a pull request waits.
+keep the sums close; the slower one sets how long a pull request waits. `.macserve.json` also
+holds a STAGED third iPhone shard, `iphone-3` (Topics, the guest classes, account, pairing,
+server update, star prompt: ~1550 s), which macserve's policy does not run yet. When the policy
+revision that replaces the fast-tier `smoke` with `mac-evidence/full/iphone-3` is live and has
+posted on a canary head, it joins branch protection and a follow-up removes its classes from
+iphone-app/iphone-terminal, leaving three shards of ~1550-1610 s each.
 
 The UI-test template runs a shard's `-only-testing` selectors as one `xcodebuild test`;
 [`Tools/ci/test_macserve_shards.py`](../Tools/ci/test_macserve_shards.py) fails the Linux job

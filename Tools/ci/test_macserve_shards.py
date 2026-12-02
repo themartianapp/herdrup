@@ -15,7 +15,12 @@ Herdr scheme's test action holds only hosted bundles: macserve's UI shards impor
 The `smoke` shard is the fast tier's: a few dozen tests run on every push, while the full
 shards above still run before merge. It may overlap them, but only as a subset: each smoke
 selector's class runs whole in an iPhone shard, so the full tier never misses what smoke runs.
-Smoke does not count as a class's home. macserve refuses a shard with more than 32 selectors."""
+Smoke does not count as a class's home. macserve refuses a shard with more than 32 selectors.
+
+`iphone-3` is STAGED: macserve's policy does not run it yet (phobos, gitmoot 599838). Until the
+policy revision that adds mac-evidence/full/iphone-3 is live and has posted on a canary head, its
+classes keep their homes in iphone-app/iphone-terminal, so it may only repeat whole classes
+those shards run. The cutover then makes iphone-3 a home and removes the overlap."""
 import json
 import os
 import pathlib
@@ -25,6 +30,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 IPHONE_SHARDS = ("iphone-terminal", "iphone-app")
 SMOKE_SHARD = "smoke"
+STAGED_IPHONE_SHARD = "iphone-3"
 MAX_SELECTORS = 32
 
 
@@ -83,6 +89,14 @@ class MacserveShardTests(unittest.TestCase):
             key = "/".join(selector.split("/")[:2])
             self.assertTrue(key in full or selector in full,
                             "smoke: %s runs in no iPhone shard, so the full tier would skip it" % selector)
+
+    def test_the_staged_iphone_shard_only_repeats_iphone_classes(self):
+        staged = self.ui[STAGED_IPHONE_SHARD]
+        self.assertEqual(len(staged), len(set(staged)), "iphone-3 names a selector twice")
+        full = {selector for shard in IPHONE_SHARDS for selector in self.ui[shard]}
+        for selector in staged:
+            self.assertEqual(selector.count("/"), 1, "iphone-3: %s is not a whole class" % selector)
+            self.assertIn(selector, full, "iphone-3: %s has no home in %s yet" % (selector, IPHONE_SHARDS))
 
     def test_every_shard_fits_macserve(self):
         for shard, selectors in self.ui.items():
