@@ -31,6 +31,10 @@ public struct TranscriptOutgoingMessage: Identifiable, Sendable, Equatable {
     fileprivate var existingPromptIDs: Set<String>
     fileprivate var sessionID: String?
     fileprivate var baselineReady: Bool
+    /// False while an attachment batch is still uploading and its final Gram-encoded
+    /// `wireText` has not been set yet via `update(_:state:wireText:)`. Keeps staged
+    /// attachment bubbles ineligible to match unrelated plain-text captions before handoff.
+    fileprivate var wireReady: Bool
     /// When the prompt request returned (`submitted` or `unconfirmed`); the minute before
     /// demotion counts from here, so a long attachment upload does not use it up.
     fileprivate var handedOverAt: Date?
@@ -69,12 +73,12 @@ public struct TranscriptOutbox: Sendable, Equatable {
         messages.append(TranscriptOutgoingMessage(id: id, text: text, author: author,
                                                  state: .sending, files: files, wireText: text,
                                                  existingPromptIDs: existing, sessionID: sessionID,
-                                                 baselineReady: baselineReady))
+                                                 baselineReady: baselineReady, wireReady: files.isEmpty))
         return id
     }
 
     public mutating func update(_ id: String, state: TranscriptSendState, wireText: String? = nil,
-                                now: Date = Date(), working: Bool = false) {
+                                entries: [TranscriptEntry]? = nil, now: Date = Date(), working: Bool = false) {
         guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
         messages[index].state = state
         switch state {
@@ -86,6 +90,16 @@ public struct TranscriptOutbox: Sendable, Equatable {
         }
         if let wireText {
             messages[index].wireText = wireText
+            if !messages[index].wireReady {
+                messages[index].wireReady = true
+                // Establish the send boundary right as the final wire payload is handed off,
+                // so any prompt recorded during attachment upload cannot match this send.
+                if let entries {
+                    for entry in entries {
+                        if case .user = entry.kind { messages[index].existingPromptIDs.insert(entry.id) }
+                    }
+                }
+            }
             if let parsed = GramAttachmentPrompt.parse(wireText) { messages[index].files = parsed.files }
         }
     }
@@ -109,6 +123,7 @@ public struct TranscriptOutbox: Sendable, Equatable {
     public mutating func reconcile(_ entries: [TranscriptEntry], sessionID: String?) {
         if let previous = lastSessionID, let current = sessionID, previous != current {
             recordedPromptIDs.removeAll(keepingCapacity: true)
+            matchedOutgoingIDs.removeAll(keepingCapacity: true)
         }
         if let sessionID { lastSessionID = sessionID }
         for index in messages.indices {
@@ -129,7 +144,7 @@ public struct TranscriptOutbox: Sendable, Equatable {
                     case .notDelivered, .previousSession: return false
                     default: break
                     }
-                    return message.baselineReady && !message.existingPromptIDs.contains(entry.id)
+                    return message.baselineReady && message.wireReady && !message.existingPromptIDs.contains(entry.id)
                         && Self.normalized(message.wireText) == recorded && message.author == author
                 }) {
                     recordedPromptIDs.insert(entry.id)

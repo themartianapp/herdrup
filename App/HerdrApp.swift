@@ -7928,10 +7928,11 @@ struct TerminalPaneContent: View {
 
     /// Surfaces a prompt delivery/rejection notice unless `outgoingID` has already been
     /// positively matched against a real user entry in the transcript (`isOutgoingMatched`).
-    /// A discarded/untracked bubble without a proven match never suppresses the notice.
+    /// An explicit `leftInComposer` (`agent_prompt_unsubmitted`) receipt for this request is
+    /// never suppressed by a text match, and a discarded/untracked bubble never suppresses it.
     private func setPromptDeliveryNotice(_ text: String, leftInComposer: Bool = false,
                                          outgoingModel: ChatModel?, outgoingID: String?) {
-        if isOutgoingMatched(outgoingID, in: outgoingModel) {
+        if !leftInComposer && isOutgoingMatched(outgoingID, in: outgoingModel) {
             setActionNote(nil)
             return
         }
@@ -8202,12 +8203,16 @@ struct TerminalPaneContent: View {
                 outgoingModel?.updateOutgoing(outgoingID, state: .notDelivered("An earlier key send failed."))
                 return
             }
+            if let recoveryEpoch, actionNoteEpoch != recoveryEpoch {
+                // Notice was already cleared or superseded while this recovery Enter was queued:
+                // abort cleanly without writing a stale CR to the terminal (#1037).
+                return
+            }
             if let outgoingModel, let outgoingID,
                !(await outgoingModel.prepareOutgoing(outgoingID, client: client, requireSnapshot: false)) {
                 restoreClearedReply()
                 return
             }
-            var rawWriteSucceeded = false
             do {
                 switch plan {
                 case .prompt(let pane, let text):
@@ -8217,8 +8222,10 @@ struct TerminalPaneContent: View {
                     outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
                     setActionNote("Written to terminal; press Enter to run it.")
                 case .rawText(let pane, let text):
+                    if let recoveryEpoch, actionNoteEpoch != recoveryEpoch {
+                        return
+                    }
                     try await client.sendText(pane: pane, text: text)
-                    rawWriteSucceeded = true
                     outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
                     if recoveryEpoch == nil || actionNoteEpoch == recoveryEpoch {
                         setActionNote(nil)
@@ -8253,12 +8260,14 @@ struct TerminalPaneContent: View {
                         restoreClearedReply()
                     }
                 } else if isKeyAction {
-                    let prefix = apiError.code == "timeout"
-                        ? "Key delivery uncertain — check the terminal"
-                        : "send failed: \(apiError)"
-                    let suffix = sequence.map { keySendSequence > $0 } == true
-                        ? "; later queued keys were not sent" : ""
-                    setActionNote(prefix + suffix)
+                    if recoveryEpoch == nil || actionNoteEpoch == recoveryEpoch {
+                        let prefix = apiError.code == "timeout"
+                            ? "Key delivery uncertain — check the terminal"
+                            : "send failed: \(apiError)"
+                        let suffix = sequence.map { keySendSequence > $0 } == true
+                            ? "; later queued keys were not sent" : ""
+                        setActionNote(prefix + suffix)
+                    }
                 } else {
                     setActionNote("send failed: \(apiError)")
                     restoreClearedReply()
@@ -8267,9 +8276,11 @@ struct TerminalPaneContent: View {
                 outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
                 if isKeyAction {
                     keyFailureEpoch += 1
-                    let suffix = sequence.map { keySendSequence > $0 } == true
-                        ? "; later queued keys were not sent" : ""
-                    setActionNote("Key delivery uncertain — check the terminal before trying again" + suffix)
+                    if recoveryEpoch == nil || actionNoteEpoch == recoveryEpoch {
+                        let suffix = sequence.map { keySendSequence > $0 } == true
+                            ? "; later queued keys were not sent" : ""
+                        setActionNote("Key delivery uncertain — check the terminal before trying again" + suffix)
+                    }
                 } else if case .prompt = plan {
                     // A transport failure does not prove whether the server wrote
                     // bytes before losing the response. Don't invite a blind resend.
@@ -8282,17 +8293,8 @@ struct TerminalPaneContent: View {
             }
             // The request returned: look for the prompt in the transcript now, not at the
             // next agent event or poll. Off this task, so the composer is not held for it.
-            // For a completed inline "Press Enter" recovery CR, follow up once after the
-            // ordered key write settles so the newly submitted prompt appears promptly.
             if let outgoingModel {
-                let followUpAfterRecoveryEnter = recoveryEpoch != nil && rawWriteSucceeded
-                Task {
-                    await outgoingModel.refresh(client: client)
-                    if followUpAfterRecoveryEnter {
-                        try? await Task.sleep(nanoseconds: 350_000_000)
-                        await outgoingModel.refresh(client: client)
-                    }
-                }
+                Task { await outgoingModel.refresh(client: client) }
             }
         }
         if isKeyAction { keySendTask = task }
