@@ -272,7 +272,7 @@ public final class TranscriptStore {
     private var refreshing = false
     private var refreshAgain = false
     private var refreshWaiters: [CheckedContinuation<Void, Never>] = []
-    private var hasSnapshot = false
+    public private(set) var hasSnapshot = false
     /// The snapshot was fetched without `relay` entries: once the client learns the server
     /// offers them (a later request's capability discovery, never a `ping` of its own), the
     /// next refresh reloads the newest page with them, once.
@@ -339,8 +339,10 @@ public final class TranscriptStore {
             await refreshOnce(client: client)
         } while refreshAgain
         // Never pending forever: a send the transcript still lacks a minute after its
-        // request returned stops reading as pending, even while refreshes fail.
-        if outbox.demoteUnseen(now: now()) { onChange?() }
+        // request returned stops reading as pending, even while refreshes fail. While a
+        // fresh page reports the agent actively working, pause the unseen clock so a
+        // queued follow-up is not falsely demoted during a >60 s turn.
+        if outbox.demoteUnseen(now: now(), working: isWorking && lastError == nil) { onChange?() }
     }
 
     private func refreshOnce(client: HerdrClient) async {
@@ -487,7 +489,13 @@ public final class TranscriptStore {
 
     /// A first-page send is already visible locally. Establish its history boundary
     /// before writing, so an old identical prompt cannot be mistaken for its echo.
-    public func prepareOutgoing(_ id: String, client: HerdrClient) async -> Bool {
+    ///
+    /// When `requireSnapshot` is false (the default for ChatView), a failed initial
+    /// transcript load does not block sending: the un-baselined optimistic bubble is
+    /// discarded and `true` is returned so `agent.prompt` can proceed. Pass
+    /// `requireSnapshot: true` for callers (such as Topics) that must not send when the
+    /// conversation cannot be loaded.
+    public func prepareOutgoing(_ id: String, client: HerdrClient, requireSnapshot: Bool = false) async -> Bool {
         if !hasSnapshot {
             if refreshing {
                 await withCheckedContinuation { refreshWaiters.append($0) }
@@ -496,6 +504,11 @@ public final class TranscriptStore {
             }
         }
         guard hasSnapshot else {
+            if !requireSnapshot {
+                outbox.discard(id)
+                onChange?()
+                return true
+            }
             updateOutgoing(id, state: .notDelivered("Chat could not load. Retry or use Terminal."))
             return false
         }

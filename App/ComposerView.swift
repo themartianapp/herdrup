@@ -22,7 +22,7 @@ enum ComposerStyle {
     static let actionHover = Color(red: 38 * 1.15 / 255, green: 42 * 1.15 / 255, blue: 69 * 1.15 / 255)
     static let primaryKeyHover = Color(red: 238 * 0.9 / 255, green: 240 * 0.9 / 255, blue: 247 * 0.9 / 255)
     /// One composer shape for the agent and Gram composers (desktop `.composer`).
-    static let cornerRadius: CGFloat = DesignTokens.Radius.card
+    static let cornerRadius: CGFloat = 24
     /// Lines the field shows before its text scrolls. The pull-to-expand editor is the
     /// way to see more at once.
     static let visibleLines = 5
@@ -40,7 +40,7 @@ enum ComposerStyle {
 
 extension View {
     /// The composer's card (desktop `.composer`), shared by the agent composer and the guest
-    /// Gram composer: a `surface` fill at `Radius.card` with a hairline edge; focused, a
+    /// Gram composer: a `surface` fill at `ComposerStyle.cornerRadius` with a hairline edge; focused, a
     /// `brand` edge with a 1 pt `brand` ring outside it.
     func composerChrome(focused: Bool) -> some View {
         composerSurface(focused: focused).composerFocusRing(focused: focused)

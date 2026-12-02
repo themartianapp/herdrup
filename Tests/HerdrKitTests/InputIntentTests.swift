@@ -66,6 +66,26 @@ final class InputRouterTests: XCTestCase {
         XCTAssertEqual(router.mode(for: working), .intent)
     }
 
+    /// Chat mode has no Terminal key row to press Enter after `pane.send_text`, so a stale
+    /// `blocked`/`input_pending` status or a missing `agent` snapshot must NEVER silently
+    /// downgrade a Chat send to `.rawKeys`. Always route through `.intent` (`agent.prompt`)
+    /// and let the daemon's live authoritative state accept or return an immediate refusal.
+    func testChatModeAlwaysRoutesAsIntentNeverRawKeys() throws {
+        let blocked = try makeAgentWithStatus(pane: "p1", agent: "omp", status: "blocked", inputPending: true)
+        let pending = try makeAgentWithStatus(pane: "p1", agent: "omp", status: "idle", inputPending: true)
+        let unnamed = try makeAgent(pane: "p1", agent: nil, hasComposer: false)
+
+        for candidate in [blocked, pending, unnamed, nil] as [AgentInfo?] {
+            XCTAssertEqual(router.mode(for: candidate, inChat: true), .intent)
+            XCTAssertEqual(
+                router.plan(action: .submitText("Continue"), pane: "p1", mode: router.mode(for: candidate, inChat: true)),
+                .prompt(pane: "p1", text: "Continue")
+            )
+            // Terminal mode preserves `.rawKeys` for menu-blocked / unnamed / missing agents.
+            XCTAssertEqual(router.mode(for: candidate, inChat: false), .rawKeys)
+        }
+    }
+
     func testAgentInfoDecodesInputPendingFields() throws {
         let a = try makeAgentWithStatus(pane: "p1", agent: "claude", status: "blocked", inputPending: true)
         XCTAssertEqual(a.inputPending, true)

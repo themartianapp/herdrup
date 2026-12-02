@@ -629,11 +629,19 @@ private struct PromptLogRow: View {
                             .foregroundStyle(entry.isUntitledTerminalPrompt ? Palette.textDim : Palette.text)
                             .lineLimit(1)
                         Spacer(minLength: 4)
-                        Text(ageText)
-                            .font(Typography.app(12))
-                            .foregroundStyle(Palette.textFaint)
-                            .monospacedDigit()
-                            .opacity(hovered ? 0 : 1)
+                        HStack(spacing: 6) {
+                            if entry.canMarkRead {
+                                Circle()
+                                    .fill(Palette.brand)
+                                    .frame(width: 6, height: 6)
+                                    .accessibilityHidden(true)
+                            }
+                            Text(ageText)
+                                .font(Typography.app(12))
+                                .foregroundStyle(Palette.textFaint)
+                                .monospacedDigit()
+                        }
+                        .opacity(hovered ? 0 : 1)
                     }
                     Text(subtitleLine)
                         .font(Typography.app(13))
@@ -663,15 +671,16 @@ private struct PromptLogRow: View {
         HStack(spacing: 6) {
             if entry.canMarkRead {
                 Button { onMarkRead() } label: {
-                    Label("Mark read", systemImage: "checkmark")
-                        .font(Typography.app(12, .semibold))
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(Palette.text)
-                        .padding(.horizontal, 10)
-                        .frame(height: 28)
-                        .background(Capsule().fill(Palette.surfaceRaised))
-                        .overlay(Capsule().strokeBorder(Palette.hairline, lineWidth: 1))
+                        .frame(width: 28, height: 28)
+                        .background(Circle().fill(Palette.surfaceRaised))
+                        .overlay(Circle().strokeBorder(Palette.hairline, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
+                .help("Mark read")
+                .accessibilityLabel("Mark read")
                 .accessibilityIdentifier("prompt-log-hover-mark-read-\(entry.id)")
             }
             if let onOpen {
