@@ -7145,8 +7145,8 @@ struct TerminalPaneContent: View {
             }
         }
         .onChange(of: chatModel.outgoing) { _, _ in
-            if actionNoteLeftInComposer, let id = actionNoteOutgoingID,
-               !isOutgoingActiveForRecovery(id, in: chatModel) {
+            if actionNoteLeftInComposer,
+               !chatModel.canRecoverUnsubmitted(actionNoteOutgoingID) {
                 setActionNote(nil)
             }
         }
@@ -7931,52 +7931,27 @@ struct TerminalPaneContent: View {
         return model.outgoing.contains(where: { $0.id == id })
     }
 
-    private func isOutgoingActiveForRecovery(_ id: String?, in model: ChatModel?) -> Bool {
-        guard let id, let model,
-              let message = model.outgoing.first(where: { $0.id == id }) else { return false }
-        switch message.state {
-        case .previousSession, .notDelivered: return false
-        default: return true
+    /// Surfaces a `leftInComposer` (`agent_prompt_unsubmitted`) notice. In Chat mode, arms
+    /// the inline `Press Enter` recovery button ONLY when `outgoingID` is still an active
+    /// `.unconfirmed` outbox entry in the current session (`canRecoverUnsubmitted`); otherwise
+    /// (already matched/consumed, rolled over to a replacement session, or cold/failed load)
+    /// directs the reader to Terminal without arming a raw `\r` write.
+    private func setUnsubmittedPromptNotice(_ text: String, outgoingModel: ChatModel?, outgoingID: String?) {
+        guard showingChat else {
+            setActionNote(text, leftInComposer: false, outgoingID: nil)
+            return
+        }
+        if let outgoingModel, outgoingModel.canRecoverUnsubmitted(outgoingID) {
+            setActionNote(text, leftInComposer: true, outgoingID: outgoingID)
+        } else {
+            setActionNote("Left unsubmitted in the agent's prompt — check Terminal",
+                          leftInComposer: false, outgoingID: nil)
         }
     }
 
-    /// Surfaces a prompt delivery/rejection notice unless `outgoingID` has already been
-    /// positively matched against a real user entry in the transcript (`isOutgoingMatched`).
-    ///
-    /// For an explicit `leftInComposer` (`agent_prompt_unsubmitted`) receipt in Chat mode:
-    /// - Re-establishes a freshly baselined `.unconfirmed` outbox entry via
-    ///   `ensureTrackedUnconfirmed` if the original bubble was consumed by an unrelated
-    ///   same-text entry while in flight, binding `actionNoteOutgoingID` so `Press Enter`
-    ///   auto-clears and disarms the moment the real submission lands in the transcript.
-    /// - If no live transcript baseline exists to track the unresolved send, shows Terminal
-    ///   guidance without arming a blind `Press Enter` button.
-    private func setPromptDeliveryNotice(_ text: String, leftInComposer: Bool = false,
-                                         outgoingModel: ChatModel?, outgoingID: String?,
-                                         displayText: String? = nil, wireText: String? = nil,
-                                         files: [ComposerAttachment] = []) {
-        if leftInComposer {
-            guard showingChat, let outgoingModel else {
-                setActionNote(text, leftInComposer: false, outgoingID: nil)
-                return
-            }
-            let payload = wireText ?? displayText ?? ""
-            let trackedID: String?
-            if !payload.isEmpty {
-                trackedID = outgoingModel.ensureTrackedUnconfirmed(
-                    existingID: outgoingID, displayText: displayText ?? payload,
-                    wireText: payload, author: .owner, files: files
-                )
-            } else {
-                trackedID = isOutgoingTracked(outgoingID, in: outgoingModel) ? outgoingID : nil
-            }
-            if let trackedID {
-                setActionNote(text, leftInComposer: true, outgoingID: trackedID)
-            } else {
-                setActionNote("Left unsubmitted in the agent's prompt — check Terminal",
-                              leftInComposer: false, outgoingID: nil)
-            }
-            return
-        }
+    /// Surfaces an ordinary prompt delivery/rejection notice unless `outgoingID` has already
+    /// been positively matched against a real user entry in the transcript (`isOutgoingMatched`).
+    private func setPromptDeliveryNotice(_ text: String, outgoingModel: ChatModel?, outgoingID: String?) {
         if isOutgoingMatched(outgoingID, in: outgoingModel) {
             setActionNote(nil)
             return
@@ -8264,10 +8239,8 @@ struct TerminalPaneContent: View {
                 case .rawText(let pane, let text):
                     if let recoveryEpoch {
                         guard actionNoteEpoch == recoveryEpoch else { return }
-                        guard let trackedID = actionNoteOutgoingID,
-                              let outgoingModel,
-                              !isOutgoingMatched(trackedID, in: outgoingModel),
-                              isOutgoingActiveForRecovery(trackedID, in: outgoingModel) else {
+                        guard let outgoingModel,
+                              outgoingModel.canRecoverUnsubmitted(actionNoteOutgoingID) else {
                             setActionNote(nil)
                             return
                         }
@@ -8296,13 +8269,14 @@ struct TerminalPaneContent: View {
             } catch let apiError as APIError {
                 outgoingModel?.updateOutgoing(outgoingID, state: TranscriptSendState(rejection: apiError))
                 if isKeyAction { keyFailureEpoch += 1 }
-                if case .prompt(_, let text) = plan {
+                if case .prompt = plan {
                     let rejection = PromptRejection(apiError)
-                    if rejection.mayHaveReachedAgent {
+                    if rejection == .leftInComposer {
+                        setUnsubmittedPromptNotice(Self.promptRejectionNote(for: apiError, inChat: showingChat),
+                                                   outgoingModel: outgoingModel, outgoingID: outgoingID)
+                    } else if rejection.mayHaveReachedAgent {
                         setPromptDeliveryNotice(Self.promptRejectionNote(for: apiError, inChat: showingChat),
-                                                leftInComposer: rejection == .leftInComposer,
-                                                outgoingModel: outgoingModel, outgoingID: outgoingID,
-                                                displayText: text, wireText: text)
+                                                outgoingModel: outgoingModel, outgoingID: outgoingID)
                     } else {
                         setActionNote(Self.promptRejectionNote(for: apiError, inChat: showingChat))
                         restoreClearedReply()
@@ -8425,10 +8399,13 @@ struct TerminalPaneContent: View {
                         delivered: delivered.count, total: attachments.count))
                     return
                 }
-                setPromptDeliveryNotice(Self.promptRejectionNote(for: apiError, inChat: showingChat),
-                                        leftInComposer: rejection == .leftInComposer,
-                                        outgoingModel: outgoingModel, outgoingID: outgoingID,
-                                        displayText: text, wireText: prompt, files: attachments)
+                if rejection == .leftInComposer {
+                    setUnsubmittedPromptNotice(Self.promptRejectionNote(for: apiError, inChat: showingChat),
+                                               outgoingModel: outgoingModel, outgoingID: outgoingID)
+                } else {
+                    setPromptDeliveryNotice(Self.promptRejectionNote(for: apiError, inChat: showingChat),
+                                            outgoingModel: outgoingModel, outgoingID: outgoingID)
+                }
             } catch {
                 outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
                 setPromptDeliveryNotice("couldn't confirm delivery — check the terminal before sending again",

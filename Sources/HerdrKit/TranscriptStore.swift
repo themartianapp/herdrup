@@ -333,6 +333,14 @@ public final class TranscriptStore {
         outbox.matchedOutgoingIDs.contains(id)
     }
 
+    /// True ONLY when `id` still points to an active, baselined `.unconfirmed` outbox entry
+    /// in the current session. False if matched/consumed, discarded, demoted, rolled over into
+    /// a previous session, or `nil`.
+    public func canRecoverUnsubmitted(_ id: String?) -> Bool {
+        guard let id else { return false }
+        return outbox.canRecoverUnsubmitted(id)
+    }
+
     /// Brings the conversation up to date: the newest page on first use (or after the
     /// server forgot the cursor), otherwise only what was appended since. Concurrent calls
     /// coalesce into one more round after the one in flight.
@@ -383,7 +391,12 @@ public final class TranscriptStore {
             guard version == generation else { return false }
             if let session = page.sessionID, let known = sessionID, session != known {
                 // omp started a new session in this pane: the old cursor's history is not
-                // this conversation any more.
+                // this conversation any more. Mark outbox entries from the earlier session
+                // `.previousSession` immediately so even a failed follow-up reload cannot
+                // let a delayed receipt arm recovery against the replacement session.
+                let outboxBefore = outbox
+                outbox.reconcile([], sessionID: session)
+                if outbox != outboxBefore { onChange?() }
                 return await reload(client: client)
             }
             if !mergeAfter(page) { return await reload(client: client) }
@@ -516,33 +529,6 @@ public final class TranscriptStore {
         outbox.update(id, state: state, now: now(),
                       working: isWorking && lastError == nil && hasSnapshot)
         onChange?()
-    }
-
-    /// Ensures an unresolved `agent_prompt_unsubmitted` send has an active tracked outbox
-    /// entry bound to the current live transcript baseline.
-    ///
-    /// - Returns `existingID` unchanged if that bubble is still in `outbox.messages`.
-    /// - If `existingID` was already removed (for example consumed in flight by an unrelated
-    ///   same-text entry from another client, or discarded before a snapshot later recovered)
-    ///   and a live snapshot exists (`hasSnapshot`), re-stages a fresh `.unconfirmed` entry
-    ///   baselined against the current `entries` and returns its ID.
-    /// - Returns `nil` when `!hasSnapshot` so callers never arm a blind `Press Enter` button
-    ///   with no transcript baseline to observe completion.
-    @discardableResult
-    public func ensureTrackedUnconfirmed(existingID: String?, displayText: String, wireText: String,
-                                         author: TranscriptAuthor,
-                                         files: [TranscriptAttachment] = []) -> String? {
-        if let existingID, outbox.messages.contains(where: { $0.id == existingID }) {
-            return existingID
-        }
-        guard hasSnapshot else { return nil }
-        let trackedID = outbox.retrackUnconfirmed(
-            text: displayText, wireText: wireText, author: author,
-            entries: entries, sessionID: sessionID, files: files,
-            now: now(), working: isWorking && lastError == nil
-        )
-        onChange?()
-        return trackedID
     }
 
     /// A first-page send is already visible locally. Establish its history boundary

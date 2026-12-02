@@ -142,6 +142,10 @@ final class ChatModel: ObservableObject {
         store.isOutgoingMatched(id)
     }
 
+    func canRecoverUnsubmitted(_ id: String?) -> Bool {
+        store.canRecoverUnsubmitted(id)
+    }
+
     func prepareOutgoing(_ id: String, client: HerdrClient, requireSnapshot: Bool = true) async -> Bool {
         await store.prepareOutgoing(id, client: client, requireSnapshot: requireSnapshot)
     }
@@ -150,19 +154,6 @@ final class ChatModel: ObservableObject {
         guard let id else { return }
         store.updateOutgoing(id, state: state, wireText: wireText)
         followSend()
-    }
-
-    @discardableResult
-    func ensureTrackedUnconfirmed(existingID: String?, displayText: String, wireText: String,
-                                  author: TranscriptAuthor, files: [ComposerAttachment] = []) -> String? {
-        let trackedID = store.ensureTrackedUnconfirmed(
-            existingID: existingID, displayText: displayText, wireText: wireText, author: author,
-            files: files.map {
-                TranscriptAttachment(id: $0.id.uuidString, name: $0.name, isImage: $0.isImage, messageID: $0.messageID)
-            }
-        )
-        if trackedID != nil { followSend() }
-        return trackedID
     }
 
     /// The poll's interval while a send waits to show up in the transcript.
