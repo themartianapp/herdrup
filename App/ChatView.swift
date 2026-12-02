@@ -136,7 +136,6 @@ final class ChatModel: ObservableObject {
     /// (`ChatSendMotion.scrollGlideWindow`).
     var sendIsLanding: Bool { CACurrentMediaTime() - stagedAt < ChatSendMotion.scrollGlideWindow }
 
-    var hasSnapshot: Bool { store.hasSnapshot }
     var initialLoadFailed: Bool { store.initialLoadFailed }
 
     func isOutgoingMatched(_ id: String) -> Bool {

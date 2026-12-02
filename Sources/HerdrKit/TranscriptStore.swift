@@ -348,19 +348,18 @@ public final class TranscriptStore {
             for waiter in refreshWaiters { waiter.resume() }
             refreshWaiters.removeAll(keepingCapacity: true)
         }
-        var refreshedLive = false
         repeat {
             refreshAgain = false
-            if await refreshOnce(client: client) { refreshedLive = true }
+            let refreshedLive = await refreshOnce(client: client)
+            // Never pending forever: a send the transcript still lacks a minute after its
+            // request returned stops reading as pending, even while refreshes fail. Run per
+            // applied live page (and failed round) so coalesced working → idle polls cannot
+            // swallow the working observation and immediately demote to `.notSeen` (#1036).
+            if outbox.demoteUnseen(now: now(), working: isWorking && refreshedLive,
+                                   refreshSucceeded: refreshedLive) {
+                onChange?()
+            }
         } while refreshAgain
-        // Never pending forever: a send the transcript still lacks a minute after its
-        // request returned stops reading as pending, even while refreshes fail. While a
-        // live page reports the agent actively working, pause the unseen clock and start
-        // the post-turn window on the observed working → idle transition.
-        if outbox.demoteUnseen(now: now(), working: isWorking && refreshedLive,
-                               refreshSucceeded: refreshedLive) {
-            onChange?()
-        }
     }
 
     @discardableResult
@@ -505,7 +504,7 @@ public final class TranscriptStore {
     }
 
     public func updateOutgoing(_ id: String, state: TranscriptSendState, wireText: String? = nil) {
-        outbox.update(id, state: state, wireText: wireText, now: now(),
+        outbox.update(id, state: state, wireText: wireText, entries: entries, now: now(),
                       working: isWorking && lastError == nil && hasSnapshot)
         onChange?()
     }

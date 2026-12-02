@@ -835,6 +835,170 @@ final class TranscriptStoreTests: XCTestCase {
         XCTAssertFalse(store.isOutgoingMatched(rolledID), "session rollover must never mark an outgoing ID matched")
     }
 
+    /// P1 fix (#1035 follow-up): a staged attachment bubble carries only its plain caption
+    /// while files upload. An unrelated plain-text owner prompt with the same caption must NOT
+    /// match it or mark `isOutgoingMatched(id)` true before the actual Gram-encoded wire
+    /// payload is handed off, so `leftInComposer` / `Press Enter` is never suppressed.
+    func testStagedAttachmentBubbleDoesNotMatchPlainCaptionBeforeWirePayload() async {
+        let gramPayload = GramAttachmentPrompt.text(
+            "Continue",
+            delivered: [.init(name: "spec.pdf", isImage: false, messageID: "gp-42")]
+        )
+        let escapedPayload = gramPayload
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\n", with: "\\n")
+        var round = 0
+        let (client, _) = scripted { _ in
+            defer { round += 1 }
+            switch round {
+            case 0:
+                return Self.page([Self.entry("old", "user", extra: #""text":"Earlier","author":"owner""#)])
+            case 1:
+                // An unrelated plain-text owner "Continue" arrives while the attachment uploads.
+                return Self.page([Self.entry("plain-continue", "user", extra: #""text":"Continue","author":"owner""#)])
+            case 2:
+                return Self.page([])
+            default:
+                return Self.page([Self.entry("gram-continue", "user", extra: #""text":"\#(escapedPayload)","author":"owner""#)])
+            }
+        }
+        let store = TranscriptStore(target: "agent")
+        await store.refresh(client: client)
+
+        let attachment = TranscriptAttachment(id: "att-1", name: "spec.pdf", isImage: false, messageID: nil)
+        let id = store.stageOutgoing(text: "Continue", author: .owner, files: [attachment])
+
+        // Poll during attachment upload sees an unrelated plain-text "Continue".
+        await store.refresh(client: client)
+        XCTAssertEqual(store.outbox.messages.map(\.id), [id],
+                       "staged attachment bubble must stay unmatched while files upload")
+        XCTAssertFalse(store.isOutgoingMatched(id),
+                       "plain-text caption must not mark an uploading attachment bubble matched")
+
+        // Files finish uploading and actual Gram wire payload is handed off, then daemon
+        // returns agent_prompt_unsubmitted (.unconfirmed).
+        store.updateOutgoing(id, state: .sending, wireText: gramPayload)
+        store.updateOutgoing(id, state: .unconfirmed)
+        await store.refresh(client: client)
+        XCTAssertFalse(store.isOutgoingMatched(id),
+                       "unsubmitted attachment prompt must remain unmatched so Press Enter stays available")
+        XCTAssertEqual(store.outbox.messages.map(\.id), [id])
+
+        // Once the real Gram-encoded attachment prompt lands in the transcript, it matches.
+        await store.refresh(client: client)
+        XCTAssertTrue(store.isOutgoingMatched(id),
+                      "actual Gram-encoded attachment prompt must positively match after handoff")
+        XCTAssertTrue(store.outbox.messages.isEmpty)
+    }
+
+    /// Issue #1036: coalesced refreshes inside a single `TranscriptStore.refresh` batch that
+    /// observe a live working page followed by a live idle page must process `demoteUnseen`
+    /// per applied page so the working -> idle transition starts a full 60 s grace window
+    /// rather than immediately demoting an aged send to `.notSeen`.
+    func testCoalescedWorkingToIdleRefreshPreservesUnseenGraceWindow() async {
+        final class CoalescedBatchTransport: HerdrTransport, @unchecked Sendable {
+            private let lock = NSLock()
+            private var pages: [String]
+            private let fallback: String
+            private var holdRound = 1
+            private var round = 0
+            private var enteredHeld: CheckedContinuation<Void, Never>?
+            private var releaseHeld: CheckedContinuation<Void, Never>?
+            private var didEnterHeld = false
+
+            init(pages: [String], fallback: String) {
+                self.pages = pages
+                self.fallback = fallback
+            }
+
+            func waitForHeldRound() async {
+                await withCheckedContinuation { cont in
+                    lock.lock()
+                    if didEnterHeld {
+                        lock.unlock()
+                        cont.resume()
+                    } else {
+                        enteredHeld = cont
+                        lock.unlock()
+                    }
+                }
+            }
+
+            func resumeHeldRound() {
+                lock.lock()
+                let cont = releaseHeld
+                releaseHeld = nil
+                lock.unlock()
+                cont?.resume()
+            }
+
+            func roundTrip(_ requestLine: String) async throws -> String {
+                let (currentRound, reply): (Int, String) = lock.withLock {
+                    defer { round += 1 }
+                    let r = round
+                    let p = pages.isEmpty ? fallback : pages.removeFirst()
+                    return (r, p)
+                }
+                if currentRound == holdRound {
+                    await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                        lock.lock()
+                        didEnterHeld = true
+                        releaseHeld = cont
+                        let waiter = enteredHeld
+                        enteredHeld = nil
+                        lock.unlock()
+                        waiter?.resume()
+                    }
+                }
+                return reply
+            }
+
+            func stream(_ requestLine: String) -> AsyncThrowingStream<String, Error> {
+                AsyncThrowingStream { $0.finish() }
+            }
+        }
+
+        var clock = Date(timeIntervalSince1970: 3_000)
+        let transport = CoalescedBatchTransport(pages: [
+            Self.page([Self.entry("old", "user", extra: #""text":"Earlier","author":"owner""#)], working: false),
+            Self.page([], working: true),   // Round 1 (held): live working page
+            Self.page([], working: false),  // Round 2 (coalesced): live idle page
+            Self.page([], working: false),  // +59 s after transition
+            Self.page([], working: false),  // +60 s after transition
+        ], fallback: Self.page([]))
+        let client = HerdrClient(transport: transport)
+        let store = TranscriptStore(target: "agent", now: { clock })
+        await store.refresh(client: client)
+
+        let id = store.stageOutgoing(text: "Check logs", author: .owner)
+        store.updateOutgoing(id, state: .submitted)
+
+        // Age past 60 s, then run a coalesced working -> idle batch.
+        clock += 70
+        let first = Task { @MainActor in await store.refresh(client: client) }
+        await transport.waitForHeldRound()
+        // Queue a second refresh while round 1 is in flight so it coalesces (`refreshAgain = true`).
+        let second = Task { @MainActor in await store.refresh(client: client) }
+        await Task.yield()
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        transport.resumeHeldRound()
+        await first.value
+        await second.value
+
+        XCTAssertEqual(store.outbox.messages.map(\.state), [.submitted],
+                       "coalesced working -> idle batch must observe working first and start a fresh 60 s grace window")
+
+        clock += 59
+        await store.refresh(client: client)
+        XCTAssertEqual(store.outbox.messages.map(\.state), [.submitted])
+
+        clock += 1
+        await store.refresh(client: client)
+        XCTAssertEqual(store.outbox.messages.map(\.state), [.notSeen],
+                       "demotes 60 s after the coalesced working -> idle transition")
+    }
+
     func testFirstPageCannotConsumeAnOutgoingMessageBeforeItsSendBoundary() async {
         var round = 0
         let (client, _) = scripted { _ in
