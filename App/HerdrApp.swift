@@ -11662,7 +11662,8 @@ struct MockTransport: HerdrTransport {
             return #"{"id":"mock","result":{}}"#
         }
         if requestLine.contains("gram.list") {
-            if Self.isGramHeadPoll(requestLine), Self.gramListFailures.shouldRefuse() {
+            if Self.isGramHeadPoll(requestLine), !Self.isForkProbe(requestLine),
+               Self.gramListFailures.shouldRefuse() {
                 return Self.gramListRefused
             }
             // Read state as of when the request arrived, as the daemon computes it.
@@ -11985,7 +11986,8 @@ struct MockTransport: HerdrTransport {
     /// them read. Without this every poll after a Read all put the count straight back.
     private static let gramOwnerReads = GramOwnerReads()
 
-    /// `HERDR_MOCK_GRAM_LIST_FAIL=1`: refuses every head `gram.list` after the process's first.
+    /// `HERDR_MOCK_GRAM_LIST_FAIL=1`: refuses every page head `gram.list` after the process's
+    /// first. The home's fork probe is not counted (`isForkProbe`).
     /// Process-wide, like `gramOwnerReads`, so a transport made later cannot let one more list
     /// through.
     private static let gramListFailures = GramListFailureGate()
@@ -12029,6 +12031,12 @@ struct MockTransport: HerdrTransport {
     /// The page's own refresh: not Read all's `unread_only` fetch, not an older page.
     private static func isGramHeadPoll(_ requestLine: String) -> Bool {
         !requestLine.contains("\"unread_only\":true") && !requestLine.contains("\"before_id\"")
+    }
+
+    /// `HerdrClient.probeFork()`'s `gram.list` on home open: `limit` 1 and nothing else. The page
+    /// always asks for at least a full page, so the probe can't be mistaken for its load.
+    private static func isForkProbe(_ requestLine: String) -> Bool {
+        requestLine.range(of: #""limit":1[,}]"#, options: .regularExpression) != nil
     }
 
     /// `HERDR_MOCK_GRAM_FILE_DELAY=g3=10`: seconds `gram.get_file` waits before answering
@@ -12229,7 +12237,8 @@ private final class RefusedUploads: @unchecked Sendable {
     func insert(_ key: String) { lock.withLock { _ = keys.insert(key) } }
 }
 
-/// `HERDR_MOCK_GRAM_LIST_FAIL=1` gate: the first head `gram.list` (the page's first load)
+/// `HERDR_MOCK_GRAM_LIST_FAIL=1` gate: the first page head `gram.list` (the page's first load;
+/// the home's fork probe opens first and is not counted)
 /// answers, so messages are on screen, and every later one is refused, so a manual Refresh
 /// fails while they are. The 6 s poll asks the same request as a Refresh, so it fails too; it
 /// writes only the banner's `refreshNote`, never the manual outcome. Read all's `unread_only`
