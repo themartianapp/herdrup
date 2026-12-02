@@ -661,4 +661,29 @@ final class TranscriptStoreCachedPageTests: XCTestCase {
         XCTAssertTrue(ready)
         XCTAssertFalse(store.isShowingCached, "preparing a send fetched the real page first")
     }
+
+    /// Issue #1032: showing a valid cached transcript sets `loaded` before `hasSnapshot`,
+    /// which must NOT be treated as `initialLoadFailed`. Only a confirmed refresh failure
+    /// without a live snapshot sets `initialLoadFailed`, and a subsequent live snapshot clears it.
+    func testShowCachedIsNotTreatedAsInitialLoadFailure() async throws {
+        let failing = HerdrClient(transport: RecordingTransport.error(code: "transcript_unavailable", message: "busy"))
+        let live = HerdrClient(transport: RecordingTransport { _, _ in
+            #"{"id":"x","result":{"type":"agent_transcript","session_id":"s1","entries":[],"before":null,"after":"a"}}"#
+        })
+        let store = TranscriptStore(target: "w1:p1")
+        XCTAssertFalse(store.initialLoadFailed, "fresh unloaded store has not failed")
+
+        store.showCached(try Self.page(["kept"]))
+        XCTAssertTrue(store.loaded)
+        XCTAssertFalse(store.hasSnapshot)
+        XCTAssertTrue(store.isShowingCached)
+        XCTAssertFalse(store.initialLoadFailed, "a valid cached open is not an initial-load failure")
+
+        await store.refresh(client: failing)
+        XCTAssertTrue(store.initialLoadFailed, "a failed initial refresh without a snapshot is an initial-load failure")
+
+        await store.refresh(client: live)
+        XCTAssertTrue(store.hasSnapshot)
+        XCTAssertFalse(store.initialLoadFailed, "a recovered live snapshot clears initialLoadFailed")
+    }
 }

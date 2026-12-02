@@ -43,6 +43,8 @@ final class ChatModel: ObservableObject {
     @Published private(set) var turns: [TranscriptTurn] = []
     @Published private(set) var working: TranscriptWorking?
     @Published private(set) var outgoing: [TranscriptOutgoingMessage] = []
+    /// Outgoing message IDs positively matched against real user entries in the transcript.
+    @Published private(set) var matchedOutgoingIDs: Set<String> = []
     @Published private(set) var sessionModel: TranscriptModel?
     @Published private(set) var currentPlan: [TranscriptPlanItem] = []
     /// omp's `task` subagents: running, and finished since the newest prompt.
@@ -135,8 +137,13 @@ final class ChatModel: ObservableObject {
     var sendIsLanding: Bool { CACurrentMediaTime() - stagedAt < ChatSendMotion.scrollGlideWindow }
 
     var hasSnapshot: Bool { store.hasSnapshot }
+    var initialLoadFailed: Bool { store.initialLoadFailed }
 
-    func prepareOutgoing(_ id: String, client: HerdrClient, requireSnapshot: Bool = false) async -> Bool {
+    func isOutgoingMatched(_ id: String) -> Bool {
+        store.isOutgoingMatched(id)
+    }
+
+    func prepareOutgoing(_ id: String, client: HerdrClient, requireSnapshot: Bool = true) async -> Bool {
         await store.prepareOutgoing(id, client: client, requireSnapshot: requireSnapshot)
     }
 
@@ -550,6 +557,7 @@ final class ChatModel: ObservableObject {
         if turnsChanged { turns = store.turns }
         if outgoingChanged { outgoing = store.outbox.messages }
         if turnsChanged || outgoingChanged { rebuildRows() }
+        assign(\.matchedOutgoingIDs, store.outbox.matchedOutgoingIDs)
         assign(\.working, store.working)
         // A follow-up queued during a long turn paused its 60 s unseen clock while the agent
         // worked; once the turn ends, keep fast polling alive through the post-turn window.
@@ -1502,10 +1510,6 @@ struct ChatView: View {
             suggestionBusy = model.suggestionBusyID == id
             suggestionProblem = model.suggestionProblem?.suggestionID == id ? model.suggestionProblem?.message : nil
         }
-        var agentWorking = false
-        if case .outgoing = row {
-            agentWorking = agentStatus == "working" || model.working != nil
-        }
         return ChatRowView(
             row: row, viewer: viewer, client: client, live: live, expanded: keys, recorded: recorded,
             answering: askID != nil && model.answeringAskID == askID,
@@ -1516,7 +1520,6 @@ struct ChatView: View {
             hits: hits, query: hits.isEmpty ? "" : searchKey.query,
             selectedHitID: hits.isEmpty ? nil : selectedSearchHit,
             highlighted: highlightedRowID == row.id,
-            agentWorking: agentWorking,
             actions: actions)
     }
 
@@ -2447,8 +2450,6 @@ private struct ChatRowView: View, Equatable {
     let query: String
     let selectedHitID: String?
     let highlighted: Bool
-    /// Only set for `.outgoing` rows so non-outgoing rows never redraw when working toggles.
-    let agentWorking: Bool
     let actions: ChatRowActions
 
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -2475,7 +2476,6 @@ private struct ChatRowView: View, Equatable {
             && lhs.query == rhs.query
             && lhs.selectedHitID == rhs.selectedHitID
             && lhs.highlighted == rhs.highlighted
-            && lhs.agentWorking == rhs.agentWorking
     }
 
     var body: some View {
@@ -2684,8 +2684,7 @@ private struct ChatRowView: View, Equatable {
         let receipt: String
         switch message.state {
         case .sending: receipt = "Sending…"
-        case .submitted:
-            receipt = agentWorking ? "Queued while agent is working" : "Accepted by agent"
+        case .submitted: receipt = "Accepted by agent"
         case .unconfirmed: receipt = "Confirmation pending"
         case .notDelivered(let reason): receipt = "Not sent · \(reason)"
         case .previousSession: receipt = "Previous session · confirmation unavailable"

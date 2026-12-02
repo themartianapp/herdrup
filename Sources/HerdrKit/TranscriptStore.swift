@@ -319,6 +319,20 @@ public final class TranscriptStore {
 
     public var isWorking: Bool { working != nil }
 
+    /// True ONLY when an initial live transcript load actually failed and no live snapshot has
+    /// loaded yet. False before the first refresh settles and false while showing a cached page
+    /// (`showCached`) whose initial live refresh has not failed.
+    public var initialLoadFailed: Bool {
+        loaded && !hasSnapshot && !isShowingCached && lastError != nil
+    }
+
+    /// True ONLY when `id` was positively matched against a real user entry in the transcript
+    /// by `TranscriptOutbox.reconcile`. False when discarded, still pending, failed, or rolled
+    /// over into a previous session.
+    public func isOutgoingMatched(_ id: String) -> Bool {
+        outbox.matchedOutgoingIDs.contains(id)
+    }
+
     /// Brings the conversation up to date: the newest page on first use (or after the
     /// server forgot the cursor), otherwise only what was appended since. Concurrent calls
     /// coalesce into one more round after the one in flight.
@@ -334,22 +348,26 @@ public final class TranscriptStore {
             for waiter in refreshWaiters { waiter.resume() }
             refreshWaiters.removeAll(keepingCapacity: true)
         }
+        var refreshedLive = false
         repeat {
             refreshAgain = false
-            await refreshOnce(client: client)
+            if await refreshOnce(client: client) { refreshedLive = true }
         } while refreshAgain
         // Never pending forever: a send the transcript still lacks a minute after its
         // request returned stops reading as pending, even while refreshes fail. While a
-        // fresh page reports the agent actively working, pause the unseen clock so a
-        // queued follow-up is not falsely demoted during a >60 s turn.
-        if outbox.demoteUnseen(now: now(), working: isWorking && lastError == nil) { onChange?() }
+        // live page reports the agent actively working, pause the unseen clock and start
+        // the post-turn window on the observed working → idle transition.
+        if outbox.demoteUnseen(now: now(), working: isWorking && refreshedLive,
+                               refreshSucceeded: refreshedLive) {
+            onChange?()
+        }
     }
 
-    private func refreshOnce(client: HerdrClient) async {
+    @discardableResult
+    private func refreshOnce(client: HerdrClient) async -> Bool {
         let relaysLearned = snapshotWithoutRelays ? await client.learnedRelayEntries() : false
         guard let after = afterCursor, !relaysLearned else {
-            await reload(client: client)
-            return
+            return await reload(client: client)
         }
         let version = generation
         do {
@@ -357,44 +375,48 @@ public final class TranscriptStore {
             let heldFrom = hasOlder ? beforeCursor : ""
             let page = try await client.agentTranscript(target: target, after: after, subagent: subagent,
                                                         heldFrom: heldFrom, topic: topic)
-            guard version == generation else { return }
+            guard version == generation else { return false }
             if let session = page.sessionID, let known = sessionID, session != known {
                 // omp started a new session in this pane: the old cursor's history is not
                 // this conversation any more.
-                await reload(client: client)
-                return
+                return await reload(client: client)
             }
-            if !mergeAfter(page) { await reload(client: client) }
+            if !mergeAfter(page) { return await reload(client: client) }
+            return true
         } catch AgentTranscriptError.cursorExpired {
-            guard version == generation else { return }
-            await reload(client: client)
+            guard version == generation else { return false }
+            return await reload(client: client)
         } catch is CancellationError {
-            return
+            return false
         } catch {
-            guard version == generation else { return }
+            guard version == generation else { return false }
             lastError = error
             loaded = true
             onChange?()
+            return false
         }
     }
 
-    /// Replaces everything with the newest page.
-    public func reload(client: HerdrClient) async {
+    /// Replaces everything with the newest page. Returns true when a live page was applied.
+    @discardableResult
+    public func reload(client: HerdrClient) async -> Bool {
         generation += 1
         let version = generation
         do {
             let page = try await client.agentTranscript(target: target, limit: newestPageTurns, subagent: subagent,
                                                         topic: topic)
-            guard version == generation else { return }
+            guard version == generation else { return false }
             applyNewest(page)
+            return true
         } catch is CancellationError {
-            return
+            return false
         } catch {
-            guard version == generation else { return }
+            guard version == generation else { return false }
             lastError = error
             loaded = true
             isShowingCached = false
             onChange?()
+            return false
         }
     }
 
@@ -483,19 +505,20 @@ public final class TranscriptStore {
     }
 
     public func updateOutgoing(_ id: String, state: TranscriptSendState, wireText: String? = nil) {
-        outbox.update(id, state: state, wireText: wireText, now: now())
+        outbox.update(id, state: state, wireText: wireText, now: now(),
+                      working: isWorking && lastError == nil && hasSnapshot)
         onChange?()
     }
 
     /// A first-page send is already visible locally. Establish its history boundary
     /// before writing, so an old identical prompt cannot be mistaken for its echo.
     ///
-    /// When `requireSnapshot` is false (the default for ChatView), a failed initial
-    /// transcript load does not block sending: the un-baselined optimistic bubble is
-    /// discarded and `true` is returned so `agent.prompt` can proceed. Pass
-    /// `requireSnapshot: true` for callers (such as Topics) that must not send when the
-    /// conversation cannot be loaded.
-    public func prepareOutgoing(_ id: String, client: HerdrClient, requireSnapshot: Bool = false) async -> Bool {
+    /// By default (`requireSnapshot: true`), a failed initial transcript load refuses the send
+    /// and marks the staged bubble `.notDelivered`, keeping Guest Chat and Topics (`#853`)
+    /// snapshot-gated with visible delivery receipts. Owner Chat explicitly opts into
+    /// `requireSnapshot: false` so a failed transcript load discards the un-baselined bubble
+    /// (without marking it matched) and lets `agent.prompt` proceed.
+    public func prepareOutgoing(_ id: String, client: HerdrClient, requireSnapshot: Bool = true) async -> Bool {
         if !hasSnapshot {
             if refreshing {
                 await withCheckedContinuation { refreshWaiters.append($0) }

@@ -34,6 +34,10 @@ public struct TranscriptOutgoingMessage: Identifiable, Sendable, Equatable {
     /// When the prompt request returned (`submitted` or `unconfirmed`); the minute before
     /// demotion counts from here, so a long attachment upload does not use it up.
     fileprivate var handedOverAt: Date?
+    /// True once a live refresh (or handover on a live working snapshot) observed the agent
+    /// actively working while this message was awaiting record. The next live idle refresh
+    /// resets `handedOverAt` to that transition time instead of expiring across a polling gap.
+    fileprivate var seenWorking = false
     /// A prompt this message did not match was recorded after it was sent; the end of
     /// that turn means this one was not recorded as sent.
     fileprivate var laterPromptSeen = false
@@ -46,6 +50,9 @@ public struct TranscriptOutgoingMessage: Identifiable, Sendable, Equatable {
 public struct TranscriptOutbox: Sendable, Equatable {
     public private(set) var messages: [TranscriptOutgoingMessage] = []
     public private(set) var recordedPromptIDs: Set<String> = []
+    /// Outgoing message IDs that `reconcile` positively matched against a real user entry
+    /// in the transcript. Discarded or previous-session bubbles are never added here.
+    public private(set) var matchedOutgoingIDs: Set<String> = []
     private var lastSessionID: String?
 
     public init() {}
@@ -67,12 +74,13 @@ public struct TranscriptOutbox: Sendable, Equatable {
     }
 
     public mutating func update(_ id: String, state: TranscriptSendState, wireText: String? = nil,
-                                now: Date = Date()) {
+                                now: Date = Date(), working: Bool = false) {
         guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
         messages[index].state = state
         switch state {
         case .submitted, .unconfirmed:
             if messages[index].handedOverAt == nil { messages[index].handedOverAt = now }
+            if working { messages[index].seenWorking = true }
         default:
             break
         }
@@ -125,6 +133,7 @@ public struct TranscriptOutbox: Sendable, Equatable {
                         && Self.normalized(message.wireText) == recorded && message.author == author
                 }) {
                     recordedPromptIDs.insert(entry.id)
+                    matchedOutgoingIDs.insert(messages[index].id)
                     messages.remove(at: index)
                     continue
                 }
@@ -144,17 +153,27 @@ public struct TranscriptOutbox: Sendable, Equatable {
     }
 
     /// Demotes a prompt still unmatched `after` seconds after its request returned.
-    /// While `working` is true (the agent is actively executing a turn), a queued follow-up
-    /// cannot appear in the transcript until the current turn ends, so the unseen clock pauses
-    /// (advances its baseline to `now`) instead of falsely demoting to `.notSeen` during long
-    /// (>60 s) turns. Returns whether anything changed.
+    ///
+    /// While `working` is true on a live refresh, a queued follow-up cannot appear in the
+    /// transcript until the current turn ends, so the unseen clock pauses. On the observed
+    /// live working → idle transition (`refreshSucceeded && !working && seenWorking`), the
+    /// post-turn window starts at `now` so a background/polling gap does not immediately
+    /// demote on the first idle sample. When refreshes fail (`refreshSucceeded == false`),
+    /// the clock is never reset so unmatched sends retain a bounded expiry.
+    /// Returns whether anything changed.
     @discardableResult
     public mutating func demoteUnseen(now: Date, after: TimeInterval = TranscriptOutbox.unseenAfter,
-                                      working: Bool = false) -> Bool {
+                                      working: Bool = false, refreshSucceeded: Bool = true) -> Bool {
         var changed = false
         for index in messages.indices where messages[index].isAwaitingRecord {
             guard let since = messages[index].handedOverAt else { continue }
-            if working {
+            if working && refreshSucceeded {
+                messages[index].seenWorking = true
+                if now > since { messages[index].handedOverAt = now }
+                continue
+            }
+            if refreshSucceeded && messages[index].seenWorking {
+                messages[index].seenWorking = false
                 if now > since { messages[index].handedOverAt = now }
                 continue
             }

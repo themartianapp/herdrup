@@ -6519,11 +6519,18 @@ struct TerminalPaneContent: View {
     @State private var keyFailureEpoch = 0
     @State private var keySendSequence = 0
     @State private var actionNote: String?
+    /// Monotonic token bumped on every `setActionNote` call so one-shot recovery actions
+    /// (such as inline "Press Enter") stay bound to the exact notice they came from.
+    @State private var actionNoteEpoch = 0
     /// Whether `actionNote` reports text left unsubmitted in the agent's composer
     /// (`agent_prompt_unsubmitted`), so Chat mode can offer an inline "Press Enter" action.
     @State private var actionNoteLeftInComposer = false
-    /// Outgoing chat bubble id whose send produced `actionNote`, if any. Once that bubble
-    /// matches in the transcript (leaves `chatModel.outgoing`), the delivery note clears.
+    /// Synchronous one-shot claim for the inline "Press Enter" recovery action: set true on
+    /// tap before queueing `\r` so repeat taps cannot queue a second CR, and restored only on
+    /// a definite non-write.
+    @State private var actionNoteRecoveryClaimed = false
+    /// Outgoing chat bubble id whose send produced `actionNote`, if any. Once that bubble is
+    /// positively matched in the transcript (`chatModel.matchedOutgoingIDs`), the notice clears.
     @State private var actionNoteOutgoingID: String?
     /// In-flight guard for the [Switch] banner action, so repeated taps don't queue multiple
     /// `/tui default` prompts (the reply box's send is gated by `sending`; this is its analogue).
@@ -7132,8 +7139,8 @@ struct TerminalPaneContent: View {
         // keyboard owner when it backgrounds so a hidden keep-mounted pane cannot
         // retain the software keyboard. Leaving the pane stops its attachments' uploads
         // (a send already waiting on one keeps it); coming back picks them up again.
-        .onChange(of: chatModel.outgoing) { _, outgoing in
-            if let id = actionNoteOutgoingID, !outgoing.contains(where: { $0.id == id }) {
+        .onChange(of: chatModel.matchedOutgoingIDs) { _, matched in
+            if let id = actionNoteOutgoingID, matched.contains(id) {
                 setActionNote(nil)
             }
         }
@@ -7902,20 +7909,40 @@ struct TerminalPaneContent: View {
     }
 
     private func setActionNote(_ text: String?, leftInComposer: Bool = false, outgoingID: String? = nil) {
+        actionNoteEpoch += 1
         actionNote = text
         actionNoteLeftInComposer = text != nil && leftInComposer
+        actionNoteRecoveryClaimed = false
         actionNoteOutgoingID = text != nil ? outgoingID : nil
     }
 
-    private func pressEnterFromNotice() {
-        send(.rawSequence("\r"))
-        if showingChat {
-            let chat = chatModel
-            Task {
-                try? await Task.sleep(nanoseconds: 350_000_000)
-                await chat.refresh(client: client)
-            }
+    private func isOutgoingMatched(_ id: String?, in model: ChatModel?) -> Bool {
+        guard let id, let model else { return false }
+        return model.isOutgoingMatched(id)
+    }
+
+    private func isOutgoingTracked(_ id: String?, in model: ChatModel?) -> Bool {
+        guard let id, let model else { return false }
+        return model.outgoing.contains(where: { $0.id == id })
+    }
+
+    /// Surfaces a prompt delivery/rejection notice unless `outgoingID` has already been
+    /// positively matched against a real user entry in the transcript (`isOutgoingMatched`).
+    /// A discarded/untracked bubble without a proven match never suppresses the notice.
+    private func setPromptDeliveryNotice(_ text: String, leftInComposer: Bool = false,
+                                         outgoingModel: ChatModel?, outgoingID: String?) {
+        if isOutgoingMatched(outgoingID, in: outgoingModel) {
+            setActionNote(nil)
+            return
         }
+        let trackedID = isOutgoingTracked(outgoingID, in: outgoingModel) ? outgoingID : nil
+        setActionNote(text, leftInComposer: leftInComposer, outgoingID: trackedID)
+    }
+
+    private func pressEnterFromNotice() {
+        guard actionNoteLeftInComposer, !actionNoteRecoveryClaimed else { return }
+        actionNoteRecoveryClaimed = true
+        send(.rawSequence("\r"), recoveryEpoch: actionNoteEpoch)
     }
 
     /// Notice N3: quiet centered caption below the Chat composer with a subtle status dot and
@@ -7937,13 +7964,13 @@ struct TerminalPaneContent: View {
                 Button {
                     pressEnterFromNotice()
                 } label: {
-                    Text("Press Enter")
+                    Text(actionNoteRecoveryClaimed ? "Sending…" : "Press Enter")
                         .font(Typography.app(12, .semibold))
-                        .foregroundStyle(Palette.brand)
+                        .foregroundStyle(actionNoteRecoveryClaimed ? Palette.textFaint : Palette.brand)
                 }
                 .buttonStyle(.plain)
                 .fixedSize(horizontal: true, vertical: false)
-                .disabled(sending)
+                .disabled(actionNoteRecoveryClaimed || sending)
                 .accessibilityIdentifier("terminal-action-note-press-enter")
             }
         }
@@ -8084,7 +8111,7 @@ struct TerminalPaneContent: View {
 
     /// Routes a reader action through InputRouter, then executes the plan. A
     /// refusal is shown, never a silent no-op; a rejection surfaces a clear reason.
-    private func send(_ action: InputAction) {
+    private func send(_ action: InputAction, recoveryEpoch: Int? = nil) {
         if case .submitText(let text) = action, !replyAttachments.isEmpty {
             if !autoDelivering { userInputToken += 1 }
             sendPromptWithAttachments(text, attachments: replyAttachments)
@@ -8108,9 +8135,10 @@ struct TerminalPaneContent: View {
         // purpose — nobody touched anything, so there is no user act to honour.
         if !autoDelivering { userInputToken += 1 }
         let outgoingModel = showingChat && !autoDelivering ? chatModel : nil
-        // If the initial transcript load already failed (!hasSnapshot), skip staging an
-        // optimistic bubble (matching Desktop) and let `agent.prompt` proceed directly.
-        let canStageBubble = outgoingModel.map { !($0.loaded && !$0.hasSnapshot) } ?? false
+        // Skip staging an optimistic bubble ONLY on a confirmed initial-load failure — never
+        // on a valid cached open (`showCached`), which still stages immediately and waits for
+        // the live snapshot (#1032).
+        let canStageBubble = outgoingModel.map { !$0.initialLoadFailed } ?? false
         let outgoingID: String?
         if canStageBubble, case .submitText(let text) = action, !text.isEmpty {
             // The bubble enters (and the chat follows it) on the send motion; staged now.
@@ -8167,14 +8195,19 @@ struct TerminalPaneContent: View {
                 if let sequence, keySendSequence == sequence { keySendTask = nil }
             }
             if isKeyAction && keyFailureEpoch != queuedEpoch {
+                if let recoveryEpoch, actionNoteEpoch == recoveryEpoch {
+                    // Definite pre-write cancellation: restore one-shot Press Enter claim.
+                    actionNoteRecoveryClaimed = false
+                }
                 outgoingModel?.updateOutgoing(outgoingID, state: .notDelivered("An earlier key send failed."))
                 return
             }
             if let outgoingModel, let outgoingID,
-               !(await outgoingModel.prepareOutgoing(outgoingID, client: client)) {
+               !(await outgoingModel.prepareOutgoing(outgoingID, client: client, requireSnapshot: false)) {
                 restoreClearedReply()
                 return
             }
+            var rawWriteSucceeded = false
             do {
                 switch plan {
                 case .prompt(let pane, let text):
@@ -8185,13 +8218,19 @@ struct TerminalPaneContent: View {
                     setActionNote("Written to terminal; press Enter to run it.")
                 case .rawText(let pane, let text):
                     try await client.sendText(pane: pane, text: text)
+                    rawWriteSucceeded = true
                     outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
-                    setActionNote(nil)
+                    if recoveryEpoch == nil || actionNoteEpoch == recoveryEpoch {
+                        setActionNote(nil)
+                    }
                 case .keys(let pane, let keys):
                     try await client.sendKeys(pane: pane, keys: keys)
                     outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
                     setActionNote(nil)
                 case .refused(let reason):
+                    if let recoveryEpoch, actionNoteEpoch == recoveryEpoch {
+                        actionNoteRecoveryClaimed = false
+                    }
                     setActionNote("not sent: \(reason)")
                     outgoingModel?.updateOutgoing(outgoingID, state: .notDelivered(reason))
                     restoreClearedReply()
@@ -8205,20 +8244,12 @@ struct TerminalPaneContent: View {
                 if isKeyAction { keyFailureEpoch += 1 }
                 if case .prompt = plan {
                     let rejection = PromptRejection(apiError)
-                    let bubbleTracked = outgoingID.map { id in
-                        outgoingModel?.outgoing.contains(where: { $0.id == id }) == true
-                    } ?? false
-                    if outgoingID != nil && !bubbleTracked && rejection.mayHaveReachedAgent
-                        && outgoingModel?.hasSnapshot == true {
-                        setActionNote(nil)
+                    if rejection.mayHaveReachedAgent {
+                        setPromptDeliveryNotice(Self.promptRejectionNote(for: apiError, inChat: showingChat),
+                                                leftInComposer: rejection == .leftInComposer,
+                                                outgoingModel: outgoingModel, outgoingID: outgoingID)
                     } else {
-                        setActionNote(Self.promptRejectionNote(for: apiError, inChat: showingChat),
-                                      leftInComposer: rejection == .leftInComposer,
-                                      outgoingID: bubbleTracked && rejection.mayHaveReachedAgent ? outgoingID : nil)
-                    }
-                    // A post-write/unknown rejection must not put text back for
-                    // another tap; a definite pre-write rejection can be retried.
-                    if !rejection.mayHaveReachedAgent {
+                        setActionNote(Self.promptRejectionNote(for: apiError, inChat: showingChat))
                         restoreClearedReply()
                     }
                 } else if isKeyAction {
@@ -8240,17 +8271,10 @@ struct TerminalPaneContent: View {
                         ? "; later queued keys were not sent" : ""
                     setActionNote("Key delivery uncertain — check the terminal before trying again" + suffix)
                 } else if case .prompt = plan {
-                    let bubbleTracked = outgoingID.map { id in
-                        outgoingModel?.outgoing.contains(where: { $0.id == id }) == true
-                    } ?? false
-                    if outgoingID != nil && !bubbleTracked && outgoingModel?.hasSnapshot == true {
-                        setActionNote(nil)
-                    } else {
-                        // A transport failure does not prove whether the server wrote
-                        // bytes before losing the response. Don't invite a blind resend.
-                        setActionNote("couldn't confirm delivery — check the terminal before sending again",
-                                      outgoingID: bubbleTracked ? outgoingID : nil)
-                    }
+                    // A transport failure does not prove whether the server wrote
+                    // bytes before losing the response. Don't invite a blind resend.
+                    setPromptDeliveryNotice("couldn't confirm delivery — check the terminal before sending again",
+                                            outgoingModel: outgoingModel, outgoingID: outgoingID)
                 } else {
                     setActionNote("send failed: \(error)")
                     restoreClearedReply()
@@ -8258,8 +8282,17 @@ struct TerminalPaneContent: View {
             }
             // The request returned: look for the prompt in the transcript now, not at the
             // next agent event or poll. Off this task, so the composer is not held for it.
+            // For a completed inline "Press Enter" recovery CR, follow up once after the
+            // ordered key write settles so the newly submitted prompt appears promptly.
             if let outgoingModel {
-                Task { await outgoingModel.refresh(client: client) }
+                let followUpAfterRecoveryEnter = recoveryEpoch != nil && rawWriteSucceeded
+                Task {
+                    await outgoingModel.refresh(client: client)
+                    if followUpAfterRecoveryEnter {
+                        try? await Task.sleep(nanoseconds: 350_000_000)
+                        await outgoingModel.refresh(client: client)
+                    }
+                }
             }
         }
         if isKeyAction { keySendTask = task }
@@ -8284,7 +8317,7 @@ struct TerminalPaneContent: View {
         }
 
         let outgoingModel = showingChat ? chatModel : nil
-        let canStageBubble = outgoingModel.map { !($0.loaded && !$0.hasSnapshot) } ?? false
+        let canStageBubble = outgoingModel.map { !$0.initialLoadFailed } ?? false
         let outgoingID = canStageBubble ? withAnimation(ChatSendMotion.bubble(reduceMotion: reduceMotion)) {
             outgoingModel?.stageOutgoing(text: text, author: .owner, files: attachments)
         } : nil
@@ -8304,7 +8337,7 @@ struct TerminalPaneContent: View {
             replyFailedAttachmentID = nil
             defer { sending = false; replySendingAttachmentID = nil }
             if let outgoingModel, let outgoingID,
-               !(await outgoingModel.prepareOutgoing(outgoingID, client: client)) { return }
+               !(await outgoingModel.prepareOutgoing(outgoingID, client: client, requireSnapshot: false)) { return }
             let result = await sender.send(
                 attachments,
                 sending: { replySendingAttachmentID = $0.id }
@@ -8342,27 +8375,13 @@ struct TerminalPaneContent: View {
                         delivered: delivered.count, total: attachments.count))
                     return
                 }
-                let bubbleTracked = outgoingID.map { id in
-                    outgoingModel?.outgoing.contains(where: { $0.id == id }) == true
-                } ?? false
-                if outgoingID != nil && !bubbleTracked && outgoingModel?.hasSnapshot == true {
-                    setActionNote(nil)
-                } else {
-                    setActionNote(Self.promptRejectionNote(for: apiError, inChat: showingChat),
-                                  leftInComposer: rejection == .leftInComposer,
-                                  outgoingID: bubbleTracked ? outgoingID : nil)
-                }
+                setPromptDeliveryNotice(Self.promptRejectionNote(for: apiError, inChat: showingChat),
+                                        leftInComposer: rejection == .leftInComposer,
+                                        outgoingModel: outgoingModel, outgoingID: outgoingID)
             } catch {
                 outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
-                let bubbleTracked = outgoingID.map { id in
-                    outgoingModel?.outgoing.contains(where: { $0.id == id }) == true
-                } ?? false
-                if outgoingID != nil && !bubbleTracked && outgoingModel?.hasSnapshot == true {
-                    setActionNote(nil)
-                } else {
-                    setActionNote("couldn't confirm delivery — check the terminal before sending again",
-                                  outgoingID: bubbleTracked ? outgoingID : nil)
-                }
+                setPromptDeliveryNotice("couldn't confirm delivery — check the terminal before sending again",
+                                        outgoingModel: outgoingModel, outgoingID: outgoingID)
             }
             // The prompt request returned: look for it in the transcript now.
             if let outgoingModel {
@@ -8422,21 +8441,19 @@ struct TerminalPaneContent: View {
             waitUntil: HerdrClient.anyAgentStatus, timeoutMs: 6000)
         // This pane is the owner's: a delivered prompt counts toward the GitHub star card.
         GitHubStarPrompt.recordPrompt(author: .owner, delivery: result, in: .standard)
-        let hasTrackedBubble = outgoingID.map { id in
-            outgoingModel?.outgoing.contains(where: { $0.id == id }) == true
-        } ?? false
-        let alreadyReconciled = outgoingID != nil && !hasTrackedBubble && outgoingModel?.hasSnapshot == true
+        let hasTrackedBubble = isOutgoingTracked(outgoingID, in: outgoingModel)
+        let alreadyMatched = isOutgoingMatched(outgoingID, in: outgoingModel)
         switch result {
         case .submitted:
             setActionNote(nil)
             outgoingModel?.updateOutgoing(outgoingID, state: .submitted)
         case .writtenToPty:
             outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
-            setActionNote((hasTrackedBubble || alreadyReconciled) ? nil : "Sent to terminal; agent submission not verified",
+            setActionNote((hasTrackedBubble || alreadyMatched) ? nil : "Sent to terminal; agent submission not verified",
                           outgoingID: hasTrackedBubble ? outgoingID : nil)
         case nil:
             outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
-            setActionNote((hasTrackedBubble || alreadyReconciled) ? nil : "couldn't confirm delivery — check the terminal before sending again",
+            setActionNote((hasTrackedBubble || alreadyMatched) ? nil : "couldn't confirm delivery — check the terminal before sending again",
                           outgoingID: hasTrackedBubble ? outgoingID : nil)
         }
     }
