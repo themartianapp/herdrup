@@ -1,0 +1,132 @@
+import SwiftUI
+import UIKit
+
+// A tap-to-open choice menu (a menu Picker) that nothing rebuilds while it is open.
+//
+// SwiftUI's `Menu` has the fault StableContextMenu.swift describes for `.contextMenu`: each
+// pass of the view holding it pushes a new UIMenu, with new actions, into the open menu. A tap
+// landing on an item during the push is dropped: the item lights up, nothing is chosen and the
+// menu stays open. Settings' "An agent finishes" menu dropped taps this way on CI (16 of 62
+// macserve jobs in Nov-Dec 2026), and the test's next tap on the picker's spot hit the open
+// menu's Off row.
+//
+// So the menu belongs to UIKit. A clear `UIButton` over the SwiftUI label opens it as its
+// primary action. Its one `UIMenu`, set when the button is made, holds a single uncached
+// deferred element, which builds the items from the model's current choices each time the
+// menu opens. Nothing replaces the menu while it is up. SwiftUI passes only refresh the model.
+
+/// A menu Picker drawn by `label`: a tap opens `choices` with the current one checked, and a
+/// chosen item writes `selection`. The button carries the accessibility element: `title`,
+/// `value` and `identifier`, as `.accessibilityLabel/Value/Identifier` on a `Menu`. `label` is
+/// told whether the button is pressed.
+struct StablePickerMenu<Value: Hashable, Label: View>: View {
+    let title: String
+    let value: String
+    let identifier: String
+    let selection: Binding<Value>
+    let choices: [(label: String, value: Value)]
+    let label: (_ pressed: Bool) -> Label
+
+    /// Kept for the view's life: the button holds only this, so a redraw never touches its menu.
+    @State private var model = StablePickerMenuModel()
+    @State private var pressed = false
+    /// A disabled picker does not open, as with `Menu`.
+    @Environment(\.isEnabled) private var isEnabled
+
+    init(_ title: String, value: String, identifier: String, selection: Binding<Value>,
+         choices: [(label: String, value: Value)], @ViewBuilder label: @escaping (_ pressed: Bool) -> Label) {
+        self.title = title
+        self.value = value
+        self.identifier = identifier
+        self.selection = selection
+        self.choices = choices
+        self.label = label
+    }
+
+    var body: some View {
+        // Plain stores the menu reads when it opens; nothing observes them, so they draw nothing.
+        model.entries = {
+            choices.map { choice in
+                StablePickerMenuModel.Entry(title: choice.label, isOn: choice.value == selection.wrappedValue) {
+                    selection.wrappedValue = choice.value
+                }
+            }
+        }
+        model.setPressed = { pressed = $0 }
+        return label(pressed)
+            .accessibilityHidden(true)
+            .overlay {
+                StablePickerMenuButton(model: model, title: title, value: value, identifier: identifier,
+                                       isEnabled: isEnabled)
+            }
+    }
+}
+
+/// What a `StablePickerMenu` offers. Its view stores this on every SwiftUI update, and the
+/// menu reads it when it opens.
+@MainActor
+private final class StablePickerMenuModel {
+    struct Entry {
+        let title: String
+        let isOn: Bool
+        let choose: () -> Void
+    }
+
+    var entries: () -> [Entry] = { [] }
+    /// The label's pressed look follows the button's highlight.
+    var setPressed: (Bool) -> Void = { _ in }
+
+    /// The open menu's items, built once per presentation from the current entries.
+    func actions() -> [UIMenuElement] {
+        entries().map { entry -> UIMenuElement in
+            UIAction(title: entry.title, state: entry.isOn ? .on : .off) { _ in entry.choose() }
+        }
+    }
+}
+
+/// The clear button over the label. Its menu is set once, when it is made; updates set only
+/// whether it is enabled and its accessibility text.
+private struct StablePickerMenuButton: UIViewRepresentable {
+    let model: StablePickerMenuModel
+    let title: String
+    let value: String
+    let identifier: String
+    let isEnabled: Bool
+
+    func makeUIView(context: Context) -> StablePickerMenuButtonView {
+        StablePickerMenuButtonView(model: model)
+    }
+
+    func updateUIView(_ button: StablePickerMenuButtonView, context: Context) {
+        button.isEnabled = isEnabled
+        button.accessibilityLabel = title
+        button.accessibilityValue = value
+        button.accessibilityIdentifier = identifier
+    }
+
+    /// Exactly the label's frame, which the overlay proposes.
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: StablePickerMenuButtonView,
+                      context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: .zero)
+    }
+}
+
+private final class StablePickerMenuButtonView: UIButton {
+    let model: StablePickerMenuModel
+
+    init(model: StablePickerMenuModel) {
+        self.model = model
+        super.init(frame: .zero)
+        showsMenuAsPrimaryAction = true
+        // Uncached: asked again at every opening, never while the menu is up.
+        menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
+            MainActor.assumeIsolated { completion(self?.model.actions() ?? []) }
+        }])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override var isHighlighted: Bool {
+        didSet { if isHighlighted != oldValue { model.setPressed(isHighlighted) } }
+    }
+}
