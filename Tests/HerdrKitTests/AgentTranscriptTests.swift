@@ -892,73 +892,78 @@ final class TranscriptStoreTests: XCTestCase {
         XCTAssertTrue(store.outbox.messages.isEmpty)
     }
 
+    /// Transport that holds round `holdRound` open via continuations so tests can deterministically
+    /// enqueue a second `TranscriptStore.refresh` on the MainActor and prove coalescing.
+    private final class CoalescedBatchTransport: HerdrTransport, @unchecked Sendable {
+        private let lock = NSLock()
+        private var pages: [String]
+        private let fallback: String
+        private let holdRound: Int
+        private var round = 0
+        private var enteredHeld: CheckedContinuation<Void, Never>?
+        private var releaseHeld: CheckedContinuation<Void, Never>?
+        private var didEnterHeld = false
+
+        init(pages: [String], fallback: String, holdRound: Int = 1) {
+            self.pages = pages
+            self.fallback = fallback
+            self.holdRound = holdRound
+        }
+
+        var roundsCompleted: Int { lock.withLock { round } }
+
+        func waitForHeldRound() async {
+            await withCheckedContinuation { cont in
+                lock.lock()
+                if didEnterHeld {
+                    lock.unlock()
+                    cont.resume()
+                } else {
+                    enteredHeld = cont
+                    lock.unlock()
+                }
+            }
+        }
+
+        func resumeHeldRound() {
+            lock.lock()
+            let cont = releaseHeld
+            releaseHeld = nil
+            lock.unlock()
+            cont?.resume()
+        }
+
+        func roundTrip(_ requestLine: String) async throws -> String {
+            let (currentRound, reply): (Int, String) = lock.withLock {
+                defer { round += 1 }
+                let r = round
+                let p = pages.isEmpty ? fallback : pages.removeFirst()
+                return (r, p)
+            }
+            if currentRound == holdRound {
+                await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                    lock.lock()
+                    didEnterHeld = true
+                    releaseHeld = cont
+                    let waiter = enteredHeld
+                    enteredHeld = nil
+                    lock.unlock()
+                    waiter?.resume()
+                }
+            }
+            return reply
+        }
+
+        func stream(_ requestLine: String) -> AsyncThrowingStream<String, Error> {
+            AsyncThrowingStream { $0.finish() }
+        }
+    }
+
     /// Issue #1036: coalesced refreshes inside a single `TranscriptStore.refresh` batch that
     /// observe a live working page followed by a live idle page must process `demoteUnseen`
     /// per applied page so the working -> idle transition starts a full 60 s grace window
     /// rather than immediately demoting an aged send to `.notSeen`.
     func testCoalescedWorkingToIdleRefreshPreservesUnseenGraceWindow() async {
-        final class CoalescedBatchTransport: HerdrTransport, @unchecked Sendable {
-            private let lock = NSLock()
-            private var pages: [String]
-            private let fallback: String
-            private var holdRound = 1
-            private var round = 0
-            private var enteredHeld: CheckedContinuation<Void, Never>?
-            private var releaseHeld: CheckedContinuation<Void, Never>?
-            private var didEnterHeld = false
-
-            init(pages: [String], fallback: String) {
-                self.pages = pages
-                self.fallback = fallback
-            }
-
-            func waitForHeldRound() async {
-                await withCheckedContinuation { cont in
-                    lock.lock()
-                    if didEnterHeld {
-                        lock.unlock()
-                        cont.resume()
-                    } else {
-                        enteredHeld = cont
-                        lock.unlock()
-                    }
-                }
-            }
-
-            func resumeHeldRound() {
-                lock.lock()
-                let cont = releaseHeld
-                releaseHeld = nil
-                lock.unlock()
-                cont?.resume()
-            }
-
-            func roundTrip(_ requestLine: String) async throws -> String {
-                let (currentRound, reply): (Int, String) = lock.withLock {
-                    defer { round += 1 }
-                    let r = round
-                    let p = pages.isEmpty ? fallback : pages.removeFirst()
-                    return (r, p)
-                }
-                if currentRound == holdRound {
-                    await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                        lock.lock()
-                        didEnterHeld = true
-                        releaseHeld = cont
-                        let waiter = enteredHeld
-                        enteredHeld = nil
-                        lock.unlock()
-                        waiter?.resume()
-                    }
-                }
-                return reply
-            }
-
-            func stream(_ requestLine: String) -> AsyncThrowingStream<String, Error> {
-                AsyncThrowingStream { $0.finish() }
-            }
-        }
-
         var clock = Date(timeIntervalSince1970: 3_000)
         let transport = CoalescedBatchTransport(pages: [
             Self.page([Self.entry("old", "user", extra: #""text":"Earlier","author":"owner""#)], working: false),
@@ -978,12 +983,21 @@ final class TranscriptStoreTests: XCTestCase {
         clock += 70
         let first = Task { @MainActor in await store.refresh(client: client) }
         await transport.waitForHeldRound()
-        // Queue a second refresh while round 1 is in flight so it coalesces (`refreshAgain = true`).
-        let second = Task { @MainActor in await store.refresh(client: client) }
-        await Task.yield()
-        try? await Task.sleep(nanoseconds: 20_000_000)
+        // Deterministic MainActor handshake: `second` runs synchronously until it sets
+        // `refreshAgain = true` and suspends in `refreshWaiters`; the follow-up MainActor
+        // continuation runs strictly after `second` has registered.
+        var secondEntered = false
+        let second = Task { @MainActor in
+            secondEntered = true
+            await store.refresh(client: client)
+        }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            Task { @MainActor in cont.resume() }
+        }
+        XCTAssertTrue(secondEntered, "second refresh must have registered before releasing round 1")
         transport.resumeHeldRound()
         await first.value
+        XCTAssertEqual(transport.roundsCompleted, 3, "round 2 must have coalesced inside first's refresh batch")
         await second.value
 
         XCTAssertEqual(store.outbox.messages.map(\.state), [.submitted],
@@ -997,6 +1011,113 @@ final class TranscriptStoreTests: XCTestCase {
         await store.refresh(client: client)
         XCTAssertEqual(store.outbox.messages.map(\.state), [.notSeen],
                        "demotes 60 s after the coalesced working -> idle transition")
+    }
+
+    /// Issue #1039: a transient failure on round 1 of a coalesced batch followed by a live
+    /// working page on round 2 must NOT prematurely demote an aged pending send to `.notSeen`.
+    /// When every round in a batch fails, bounded 60 s expiry still demotes once after the batch.
+    func testCoalescedFailedThenWorkingRefreshDoesNotDemoteToNotSeen() async {
+        var clock = Date(timeIntervalSince1970: 4_000)
+        let transport = CoalescedBatchTransport(pages: [
+            Self.page([Self.entry("old", "user", extra: #""text":"Earlier","author":"owner""#)], working: false),
+            RecordingTransport.errorReply(code: "transcript_unavailable", message: "transient"), // Round 1 (held): fails
+            Self.page([], working: true), // Round 2 (coalesced): live working page
+        ], fallback: Self.page([], working: true))
+        let client = HerdrClient(transport: transport)
+        let store = TranscriptStore(target: "agent", now: { clock })
+        await store.refresh(client: client)
+
+        let id = store.stageOutgoing(text: "Deploy after tests", author: .owner)
+        store.updateOutgoing(id, state: .submitted)
+
+        clock += 70
+        let first = Task { @MainActor in await store.refresh(client: client) }
+        await transport.waitForHeldRound()
+        var secondEntered = false
+        let second = Task { @MainActor in
+            secondEntered = true
+            await store.refresh(client: client)
+        }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            Task { @MainActor in cont.resume() }
+        }
+        XCTAssertTrue(secondEntered, "second refresh must have registered before releasing round 1")
+        transport.resumeHeldRound()
+        await first.value
+        XCTAssertEqual(transport.roundsCompleted, 3, "round 2 must have coalesced inside first's refresh batch")
+        await second.value
+
+        XCTAssertTrue(store.isWorking)
+        XCTAssertNil(store.lastError)
+        XCTAssertEqual(store.outbox.messages.map(\.state), [.submitted],
+                       "transient failure before a coalesced live working page must not demote to .notSeen")
+
+        // When no live page arrives in a batch, bounded expiry still demotes after 60 s.
+        let alwaysFailing = HerdrClient(transport: RecordingTransport.error(code: "transcript_unavailable", message: "down"))
+        clock += 60
+        await store.refresh(client: alwaysFailing)
+        XCTAssertEqual(store.outbox.messages.map(\.state), [.notSeen],
+                       "an all-failing batch past 60 s still demotes")
+    }
+
+    /// P1 fix (#1038 follow-up): if an unrelated same-text prompt from another client consumes
+    /// the local `.sending` bubble while `agent.prompt` is in flight and the daemon then
+    /// returns `agent_prompt_unsubmitted`, `ensureTrackedUnconfirmed` re-stages a freshly
+    /// baselined `.unconfirmed` entry so `Press Enter` stays bound to the real submission and
+    /// auto-clears once the real prompt appears as a distinct transcript entry. Without a live
+    /// snapshot (`!hasSnapshot`), it returns `nil` so callers never arm a blind `Press Enter`.
+    func testEnsureTrackedUnconfirmedRetracksConsumedBubbleAndMatchesRealSubmission() async {
+        var round = 0
+        let (client, _) = scripted { _ in
+            defer { round += 1 }
+            switch round {
+            case 0:
+                return Self.page([Self.entry("old", "user", extra: #""text":"Earlier","author":"owner""#)])
+            case 1:
+                // Another client sends the same text while our `agent.prompt` is still in flight.
+                return Self.page([Self.entry("other-client", "user", extra: #""text":"Continue","author":"owner""#)])
+            case 2:
+                return Self.page([])
+            default:
+                // The real prompt is later submitted and appears as a distinct entry.
+                return Self.page([Self.entry("real-submit", "user", extra: #""text":"Continue","author":"owner""#)])
+            }
+        }
+        let store = TranscriptStore(target: "agent")
+        await store.refresh(client: client)
+
+        let originalID = store.stageOutgoing(text: "Continue", author: .owner)
+        await store.refresh(client: client)
+        XCTAssertTrue(store.isOutgoingMatched(originalID), "other client's same-text entry consumed the original bubble")
+        XCTAssertTrue(store.outbox.messages.isEmpty)
+
+        // Daemon returns `agent_prompt_unsubmitted`: re-establish tracking baselined after `other-client`.
+        let retrackedID = store.ensureTrackedUnconfirmed(
+            existingID: originalID, displayText: "Continue", wireText: "Continue", author: .owner
+        )
+        XCTAssertNotNil(retrackedID)
+        XCTAssertNotEqual(retrackedID, originalID)
+        guard let retrackedID else { return }
+        XCTAssertEqual(store.outbox.messages.map(\.id), [retrackedID])
+        XCTAssertEqual(store.outbox.messages.map(\.state), [.unconfirmed])
+        XCTAssertFalse(store.isOutgoingMatched(retrackedID))
+
+        // Poll with no new entries must keep the re-tracked entry unmatched.
+        await store.refresh(client: client)
+        XCTAssertFalse(store.isOutgoingMatched(retrackedID))
+        XCTAssertEqual(store.outbox.messages.map(\.id), [retrackedID])
+
+        // Once the real submission lands as a distinct entry, `retrackedID` matches & clears.
+        await store.refresh(client: client)
+        XCTAssertTrue(store.isOutgoingMatched(retrackedID),
+                      "real submission must match the re-tracked entry so Press Enter clears and disarms")
+        XCTAssertTrue(store.outbox.messages.isEmpty)
+
+        // Without a live snapshot, never arm a blind recovery ID.
+        let unloaded = TranscriptStore(target: "agent")
+        XCTAssertNil(unloaded.ensureTrackedUnconfirmed(
+            existingID: nil, displayText: "Continue", wireText: "Continue", author: .owner
+        ))
     }
 
     func testFirstPageCannotConsumeAnOutgoingMessageBeforeItsSendBoundary() async {

@@ -152,6 +152,19 @@ final class ChatModel: ObservableObject {
         followSend()
     }
 
+    @discardableResult
+    func ensureTrackedUnconfirmed(existingID: String?, displayText: String, wireText: String,
+                                  author: TranscriptAuthor, files: [ComposerAttachment] = []) -> String? {
+        let trackedID = store.ensureTrackedUnconfirmed(
+            existingID: existingID, displayText: displayText, wireText: wireText, author: author,
+            files: files.map {
+                TranscriptAttachment(id: $0.id.uuidString, name: $0.name, isImage: $0.isImage, messageID: $0.messageID)
+            }
+        )
+        if trackedID != nil { followSend() }
+        return trackedID
+    }
+
     /// The poll's interval while a send waits to show up in the transcript.
     static let fastPollSeconds: UInt64 = 3
     /// Until when a pending send keeps the poll fast: the minute before an unmatched send

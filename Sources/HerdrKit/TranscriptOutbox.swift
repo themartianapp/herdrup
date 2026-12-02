@@ -77,8 +77,11 @@ public struct TranscriptOutbox: Sendable, Equatable {
         return id
     }
 
-    public mutating func update(_ id: String, state: TranscriptSendState, wireText: String? = nil,
-                                entries: [TranscriptEntry]? = nil, now: Date = Date(), working: Bool = false) {
+    /// Updates an outgoing message's delivery receipt state. Payload handoff (for staged
+    /// attachment batches) is separate via `markWireReady(_:wireText:baselineEntries:)` so
+    /// a payload can never become matchable without capturing its transcript boundary.
+    public mutating func update(_ id: String, state: TranscriptSendState,
+                                now: Date = Date(), working: Bool = false) {
         guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
         messages[index].state = state
         switch state {
@@ -88,20 +91,50 @@ public struct TranscriptOutbox: Sendable, Equatable {
         default:
             break
         }
-        if let wireText {
-            messages[index].wireText = wireText
-            if !messages[index].wireReady {
-                messages[index].wireReady = true
-                // Establish the send boundary right as the final wire payload is handed off,
-                // so any prompt recorded during attachment upload cannot match this send.
-                if let entries {
-                    for entry in entries {
-                        if case .user = entry.kind { messages[index].existingPromptIDs.insert(entry.id) }
-                    }
-                }
+    }
+
+    /// Records the actual wire payload (e.g. Gram-encoded attachment prompt) right before
+    /// handoff and establishes its transcript send boundary from `baselineEntries`, so any
+    /// earlier prompt recorded during upload cannot match this send.
+    public mutating func markWireReady(_ id: String, wireText: String,
+                                       baselineEntries: [TranscriptEntry]) {
+        guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
+        messages[index].wireText = wireText
+        if !messages[index].wireReady {
+            messages[index].wireReady = true
+            for entry in baselineEntries {
+                if case .user = entry.kind { messages[index].existingPromptIDs.insert(entry.id) }
             }
-            if let parsed = GramAttachmentPrompt.parse(wireText) { messages[index].files = parsed.files }
         }
+        if let parsed = GramAttachmentPrompt.parse(wireText) { messages[index].files = parsed.files }
+    }
+
+    /// Re-stages an unresolved prompt (for example when `agent_prompt_unsubmitted`
+    /// contradicts an earlier same-text match from another client) as a fresh `.unconfirmed`
+    /// entry baselined against `entries`, so only a subsequent distinct transcript entry can
+    /// match and clear the recovery UI.
+    @discardableResult
+    public mutating func retrackUnconfirmed(text: String, wireText: String, author: TranscriptAuthor,
+                                            entries: [TranscriptEntry], sessionID: String?,
+                                            files: [TranscriptAttachment] = [],
+                                            now: Date = Date(), working: Bool = false) -> String {
+        let id = UUID().uuidString
+        let existing = Set(entries.compactMap { entry -> String? in
+            if case .user = entry.kind { return entry.id }
+            return nil
+        })
+        var resolvedFiles = files
+        if resolvedFiles.isEmpty, let parsed = GramAttachmentPrompt.parse(wireText) {
+            resolvedFiles = parsed.files
+        }
+        messages.append(TranscriptOutgoingMessage(
+            id: id, text: text, author: author,
+            state: .unconfirmed, files: resolvedFiles, wireText: wireText,
+            existingPromptIDs: existing, sessionID: sessionID,
+            baselineReady: true, wireReady: true,
+            handedOverAt: now, seenWorking: working
+        ))
+        return id
     }
 
     public mutating func prepare(_ id: String, entries: [TranscriptEntry], sessionID: String?) {
