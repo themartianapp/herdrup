@@ -208,6 +208,9 @@ struct HerdrUpAccountContent: View {
             }
         }
         .animation(AppMotion.fade(reduceMotion: reduceMotion), value: account.signedIn)
+        #if DEBUG
+        .overlay(alignment: .topLeading) { signOutProbe }
+        #endif
         .padding(.top, 8)
         .task {
             if account.health == nil { await account.loadHealth() }
@@ -260,6 +263,19 @@ struct HerdrUpAccountContent: View {
             ? "To confirm, sign in with Google again."
             : "To confirm, sign in with Apple again."
     }
+
+    /// DEBUG: `HerdrUpAccount.signOutProbe` for the UI tests, drawn over the page so it takes
+    /// no room.
+    #if DEBUG
+    private var signOutProbe: some View {
+        Color.clear
+            .frame(width: 1, height: 1)
+            .accessibilityElement()
+            .accessibilityIdentifier("account-signout-probe")
+            .accessibilityLabel(account.signOutProbe)
+            .allowsHitTesting(false)
+    }
+    #endif
 
     // MARK: Signed out
 
