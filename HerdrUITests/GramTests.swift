@@ -51,7 +51,9 @@ final class GramTests: XCTestCase {
     private func gramState(_ app: XCUIApplication) -> GramState {
         XCTAssertTrue(app.descendants(matching: .any)["gram-bubble-g4"].exists(within: 10),
                       "the Gram page should load the mock inbox")
-        let read = waitForStable(timeout: 15, interval: 0.5, matches: 2) { () -> GramState in
+        // Three reads of six queries each: about 1.5 s on a quiet Mac, but a loaded one took
+        // up to 10 s a query (#1053 pilot run 3), so the budget is the loaded case's.
+        let read = waitForStable(timeout: 45, interval: 0.5, matches: 2) { () -> GramState in
             let rule = probe(app, "gram-unread-rule")
             return GramState(unreadRule: rule.exists ? rule.label : "none",
                              postCalls: probe(app, "gram-post-calls").label,
