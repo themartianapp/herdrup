@@ -18,8 +18,8 @@ import UIKit
 ///    (`TerminalInteractionHarness.resetForUITest`, terminal mocks only; see "Terminal
 ///    holders" below). If its work does not drain in time the reset stops right there: the
 ///    tree stays down, the generation does not move, and the probe reads
-///    `<token>:<generation>:dirty <what was still running>`, so the test launches a fresh
-///    app rather than run on a dirty one (fail closed). Then every process-lifetime holder
+///    `<token>:<generation>:dirty <what was still running>`, so the waiting test fails
+///    rather than run on a dirty app (fail closed). Then every process-lifetime holder
 ///    a test can change is reset (`holders`), and the launch-time resets run again
 ///    (`launchResets`).
 /// 3. The tree is built again under a new identity, and the generation probe

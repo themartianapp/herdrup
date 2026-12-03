@@ -37,8 +37,10 @@ extension XCUIApplication {
     /// launched with that key and nothing else launched or changed its environment since,
     /// this posts the app's reset notification (App/UITestReset.swift) and returns only once
     /// the probe reads the next generation: the reset finished. Otherwise, or with `fresh`,
-    /// a fresh launch. A reset that failed closed (the probe reads `:dirty`) also launches
-    /// fresh; one that never finishes fails the test.
+    /// a fresh launch. A reset that failed closed (the probe reads `:dirty`, work of the test
+    /// before still running past the drain's bound) fails this test, so a regression that
+    /// dirties every reset shows instead of passing as slower fresh launches (herdr-app's
+    /// #1061 review); its retry launches fresh. One that never finishes fails the test too.
     static func reused(mock: String, environment: [String: String] = [:], fresh: Bool = false) -> XCUIApplication {
         if !fresh, let last = ReusedApp.last, last.mock == mock, last.environment == environment,
            last.app.launchEnvironment == last.launchEnvironment, last.app.state == .runningForeground {
@@ -72,8 +74,9 @@ extension XCUIApplication {
                     XCTFail("the reused app never finished its reset; probe says \(label)")
                     return last.app
                 }
-                // Its terminal work did not drain: the app stays down. Launch a clean one.
-                print("reuse reset failed closed (\(label)); launching fresh")
+                // Its terminal work did not drain: the app stays down. Say so, then launch a
+                // clean one for whatever of the test still runs.
+                XCTFail("the reused app's reset failed closed: \(label)")
             }
         }
         let token = UUID().uuidString
