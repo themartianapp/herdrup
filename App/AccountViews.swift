@@ -208,7 +208,9 @@ struct HerdrUpAccountContent: View {
             }
         }
         .animation(AppMotion.fade(reduceMotion: reduceMotion), value: account.signedIn)
+        #if DEBUG
         .overlay(alignment: .topLeading) { signOutProbe }
+        #endif
         .padding(.top, 8)
         .task {
             if account.health == nil { await account.loadHealth() }
@@ -264,16 +266,16 @@ struct HerdrUpAccountContent: View {
 
     /// DEBUG: `HerdrUpAccount.signOutProbe` for the UI tests, drawn over the page so it takes
     /// no room.
-    @ViewBuilder private var signOutProbe: some View {
-        #if DEBUG
+    #if DEBUG
+    private var signOutProbe: some View {
         Color.clear
             .frame(width: 1, height: 1)
             .accessibilityElement()
             .accessibilityIdentifier("account-signout-probe")
             .accessibilityLabel(account.signOutProbe)
             .allowsHitTesting(false)
-        #endif
     }
+    #endif
 
     // MARK: Signed out
 
