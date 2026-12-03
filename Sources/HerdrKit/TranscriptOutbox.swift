@@ -42,6 +42,10 @@ public struct TranscriptOutgoingMessage: Identifiable, Sendable, Equatable {
     /// actively working while this message was awaiting record. The next live idle refresh
     /// resets `handedOverAt` to that transition time instead of expiring across a polling gap.
     fileprivate var seenWorking = false
+    /// True once the transcript cursor/baseline this send was staged against expired (for
+    /// example `cursor_expired` during a session rollover). Keeps `canRecoverUnsubmitted`
+    /// disabled without blocking normal transcript reconciliation on a same-session reload.
+    fileprivate var recoveryInvalidated = false
     /// A prompt this message did not match was recorded after it was sent; the end of
     /// that turn means this one was not recorded as sent.
     fileprivate var laterPromptSeen = false
@@ -64,7 +68,8 @@ public struct TranscriptOutbox: Sendable, Equatable {
     @discardableResult
     public mutating func stage(text: String, author: TranscriptAuthor,
                                entries: [TranscriptEntry], sessionID: String?, baselineReady: Bool = true,
-                               files: [TranscriptAttachment] = []) -> String {
+                               files: [TranscriptAttachment] = [],
+                               recoveryInvalidated: Bool = false) -> String {
         let id = UUID().uuidString
         let existing = Set(entries.compactMap { entry -> String? in
             if case .user = entry.kind { return entry.id }
@@ -73,7 +78,8 @@ public struct TranscriptOutbox: Sendable, Equatable {
         messages.append(TranscriptOutgoingMessage(id: id, text: text, author: author,
                                                  state: .sending, files: files, wireText: text,
                                                  existingPromptIDs: existing, sessionID: sessionID,
-                                                 baselineReady: baselineReady, wireReady: files.isEmpty))
+                                                 baselineReady: baselineReady, wireReady: files.isEmpty,
+                                                 recoveryInvalidated: recoveryInvalidated))
         return id
     }
 
@@ -97,15 +103,29 @@ public struct TranscriptOutbox: Sendable, Equatable {
     }
 
     /// True ONLY when `id` is still an active, baselined, wire-ready `.unconfirmed` entry in
-    /// the current session (not matched, discarded, demoted, or rolled into a previous session).
+    /// the current session whose cursor baseline has not expired (not matched, discarded,
+    /// demoted, invalidated by `cursor_expired`, or rolled into a previous session).
     public func canRecoverUnsubmitted(_ id: String) -> Bool {
         guard let message = messages.first(where: { $0.id == id }) else { return false }
-        guard message.state == .unconfirmed, message.baselineReady, message.wireReady else { return false }
+        guard message.state == .unconfirmed,
+              message.baselineReady,
+              message.wireReady,
+              !message.recoveryInvalidated else { return false }
         if let messageSession = message.sessionID, let currentSession = lastSessionID,
            messageSession != currentSession {
             return false
         }
         return true
+    }
+
+    /// Disables inline `Press Enter` recovery for all currently tracked outgoing messages
+    /// after `cursor_expired` invalidates the live cursor baseline (for example when a pane
+    /// rolls over to a replacement session). Preserves `baselineReady` so ordinary transcript
+    /// reconciliation still clears matching bubbles on a same-session reload.
+    public mutating func invalidateRecoveryBaselines() {
+        for index in messages.indices {
+            messages[index].recoveryInvalidated = true
+        }
     }
 
     /// Records the actual wire payload (e.g. Gram-encoded attachment prompt) right before

@@ -1226,6 +1226,119 @@ final class TranscriptStoreTests: XCTestCase {
         XCTAssertFalse(unloaded.canRecoverUnsubmitted(coldID), "unbaselined bubble must never arm recovery")
     }
 
+    /// P1 fix (#1042 follow-up): `herdr` reports a cross-session cursor as `cursor_expired`
+    /// rather than a successful page naming session B. Invalidate recovery synchronously on
+    /// `cursor_expired` before awaiting `reload` so already-armed notices disarm immediately,
+    /// late `agent_prompt_unsubmitted` receipts after a failed `reload` cannot arm `Press Enter`,
+    /// and recovery stays disabled until a live newest-page reload establishes a fresh boundary.
+    func testCursorExpiredInvalidatesRecoveryBeforeFailedReloadAndOnLateReceipt() async {
+        var round = 0
+        let (client, _) = scripted { params in
+            defer { round += 1 }
+            switch round {
+            case 0:
+                return Self.page([Self.entry("old", "user", extra: #""text":"Earlier","author":"owner""#)],
+                                 after: "a1", session: "session-A")
+            case 1:
+                // Session rolled to B: `herdr` rejects session-A's `after` cursor.
+                return RecordingTransport.errorReply(code: "cursor_expired", message: "cursor expired")
+            case 2:
+                // Follow-up newest-page reload fails transiently.
+                return RecordingTransport.errorReply(code: "transcript_unavailable", message: "transient")
+            case 3:
+                // Next poll still rejects the stale cursor before reload succeeds.
+                if params["after"] != nil {
+                    return RecordingTransport.errorReply(code: "cursor_expired", message: "cursor expired")
+                }
+                return Self.page([], after: "b1", session: "session-B")
+            default:
+                return Self.page([], after: "b1", session: "session-B")
+            }
+        }
+        let store = TranscriptStore(target: "agent")
+        await store.refresh(client: client)
+
+        let armedID = store.stageOutgoing(text: "Already armed", author: .owner)
+        store.updateOutgoing(armedID, state: .unconfirmed)
+        XCTAssertTrue(store.canRecoverUnsubmitted(armedID))
+
+        let lateID = store.stageOutgoing(text: "Continue", author: .owner)
+        let messagesBeforeExpiry = store.outbox.messages
+        var changesObservedAfterInvalidation = 0
+        store.onChange = {
+            if !store.canRecoverUnsubmitted(armedID) {
+                changesObservedAfterInvalidation += 1
+            }
+        }
+
+        // `cursor_expired` -> failed newest-page reload.
+        await store.refresh(client: client)
+        XCTAssertNotEqual(store.outbox.messages, messagesBeforeExpiry,
+                          "outbox messages must change so SwiftUI .onChange(of: chatModel.outgoing) disarms Press Enter")
+        XCTAssertGreaterThan(changesObservedAfterInvalidation, 0,
+                             "onChange must fire once recovery is invalidated on cursor_expired")
+        XCTAssertFalse(store.canRecoverUnsubmitted(armedID),
+                       "already-armed Press Enter must disarm immediately on cursor_expired even if reload fails")
+
+        // Late `agent_prompt_unsubmitted` for session-A's in-flight send must NOT arm Press Enter.
+        store.updateOutgoing(lateID, state: .unconfirmed)
+        XCTAssertFalse(store.canRecoverUnsubmitted(lateID),
+                       "late .unconfirmed receipt after cursor_expired + failed reload must never arm Press Enter")
+
+        // A send staged while the cursor baseline is still expired also cannot arm Press Enter.
+        let duringExpiredID = store.stageOutgoing(text: "During outage", author: .owner)
+        store.updateOutgoing(duringExpiredID, state: .unconfirmed)
+        XCTAssertFalse(store.canRecoverUnsubmitted(duringExpiredID),
+                       "recovery must stay disabled until a live page establishes a fresh boundary")
+
+        // Once a live newest-page reload succeeds for session-B, old entries stay disarmed and
+        // fresh session-B sends can arm recovery normally.
+        await store.refresh(client: client)
+        XCTAssertEqual(store.sessionID, "session-B")
+        XCTAssertFalse(store.canRecoverUnsubmitted(armedID))
+        XCTAssertFalse(store.canRecoverUnsubmitted(lateID))
+        XCTAssertFalse(store.canRecoverUnsubmitted(duringExpiredID))
+
+        let sessionBID = store.stageOutgoing(text: "Fresh in B", author: .owner)
+        store.updateOutgoing(sessionBID, state: .unconfirmed)
+        XCTAssertTrue(store.canRecoverUnsubmitted(sessionBID),
+                      "sends staged after a live reload establishes a valid boundary must recover normally")
+    }
+
+    /// Invalidating recovery on `cursor_expired` must NOT clear `baselineReady`: if the follow-up
+    /// newest-page reload succeeds in the same session and contains the user's prompt, ordinary
+    /// transcript reconciliation must still match and remove the outgoing bubble.
+    func testSameSessionCursorExpiredStillReconcilesMatchingBubbleOnReload() async {
+        var round = 0
+        let (client, _) = scripted { _ in
+            defer { round += 1 }
+            switch round {
+            case 0:
+                return Self.page([Self.entry("old", "user", extra: #""text":"Earlier","author":"owner""#)],
+                                 after: "a1", session: "session-A")
+            case 1:
+                return RecordingTransport.errorReply(code: "cursor_expired", message: "cursor expired")
+            default:
+                return Self.page([
+                    Self.entry("old", "user", extra: #""text":"Earlier","author":"owner""#),
+                    Self.entry("landed", "user", extra: #""text":"Same session","author":"owner""#),
+                ], after: "a2", session: "session-A")
+            }
+        }
+        let store = TranscriptStore(target: "agent")
+        await store.refresh(client: client)
+
+        let id = store.stageOutgoing(text: "Same session", author: .owner)
+        store.updateOutgoing(id, state: .unconfirmed)
+        XCTAssertTrue(store.canRecoverUnsubmitted(id))
+
+        await store.refresh(client: client)
+        XCTAssertTrue(store.isOutgoingMatched(id),
+                      "same-session reload after cursor_expired must still reconcile matching bubbles")
+        XCTAssertTrue(store.outbox.messages.isEmpty)
+        XCTAssertFalse(store.canRecoverUnsubmitted(id))
+    }
+
     func testFirstPageCannotConsumeAnOutgoingMessageBeforeItsSendBoundary() async {
         var round = 0
         let (client, _) = scripted { _ in
