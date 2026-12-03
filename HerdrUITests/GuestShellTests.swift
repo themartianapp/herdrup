@@ -112,6 +112,31 @@ final class GuestShellTests: XCTestCase {
         XCTAssertTrue(usage.exists, "About should keep the usage-count switch")
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS 'Privacy Policy'")).firstMatch.exists)
         attach(app, "guest-settings-about")
+
+        // The omp menu open, Chat checked, in the result bundle (#1046). This test also runs in
+        // the iPad shard, where the menu opens as a popover over the wide Settings. Choosing the
+        // checked Chat closes it and changes nothing.
+        let picker = app.buttons["settings-omp-opens-in"]
+        for _ in 0..<6 where !picker.exists || !picker.isHittable { app.swipeDown() }
+        XCTAssertTrue(picker.isHittable, "the omp picker should be on screen")
+        XCTAssertEqual(picker.value as? String, "Chat", "Chat should be the default")
+        // The menu's items are the Chat and Terminal buttons that appear when it opens: a guest
+        // page's own Chat | Terminal switch, if one is on screen beside Settings, is never tapped.
+        let named = { (label: String) in app.buttons.matching(NSPredicate(format: "label == %@", label)) }
+        let onScreen = Set((named("Chat").allElementsBoundByIndex + named("Terminal").allElementsBoundByIndex)
+            .map { NSCoder.string(for: $0.frame) })
+        let menuItem = { (label: String) in
+            named(label).allElementsBoundByIndex.first {
+                !onScreen.contains(NSCoder.string(for: $0.frame)) && $0.isHittable
+            }
+        }
+        picker.tap()
+        XCTAssertTrue(poll(5, every: 0.2) { menuItem("Terminal") != nil && menuItem("Chat") != nil },
+                      "the menu should offer Chat and Terminal")
+        attach(app, "guest-settings-omp-menu-open-index")
+        menuItem("Chat")?.tap()
+        XCTAssertTrue(poll(5, every: 0.2) { menuItem("Terminal") == nil }, "choosing Chat should close the menu")
+        XCTAssertEqual(picker.value as? String, "Chat", "choosing the checked item changes nothing")
     }
 
     /// The share's card opens Shared with you: the share, this phone's key and Leave.
@@ -184,7 +209,8 @@ final class GuestShellTests: XCTestCase {
             XCTAssertTrue(poll(5, every: 0.2) {
                 terminalChoice.exists && !terminalChoice.frame.isEmpty && terminalChoice.isHittable
             }, "the menu should offer Terminal")
-            // The open menu, Chat checked, in the result bundle (#1046): iPhone and iPad.
+            // The open menu, Chat checked, in the result bundle (#1046). This test runs on
+            // iPhone; testSettingsIsTheRealIndexWithoutOwnMachineSections attaches it on iPad.
             attach(app, "guest-settings-omp-menu-open")
             terminalChoice.tap()
             _ = poll(3, every: 0.3) { picker.value as? String == "Terminal" }
