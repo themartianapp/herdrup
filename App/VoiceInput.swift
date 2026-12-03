@@ -4,37 +4,47 @@ import HerdrKit
 import Speech
 import SwiftUI
 
-/// On-device voice dictation for a text field.
+/// Voice dictation for a text field.
 ///
 /// Tap the mic to start, speak, tap again to stop. A pause does not end it.
-/// Recognition runs ON-DEVICE ONLY (private, offline); where the device/locale cannot do
-/// it on-device, dictation reports unavailable rather than silently sending audio to
-/// Apple's servers — so the permission promise ("stays on your phone") is always true.
-/// The recognized text is exposed as a live transcript; `MicButton` appends it to the
-/// bound field so it never erases text already typed.
 ///
-/// Deliberately built on `SFSpeechRecognizer` (works on the iOS 17 floor) rather than
-/// iOS 26's `SpeechTranscriber`, so nothing here gates compilation on the Xcode 26 SDK;
-/// the newer transcriber is a follow-up once the build runner's Xcode is confirmed.
+/// Supports two engines configured in Settings › Voice (zero downloaded models):
+/// 1. **On-device** (default): `SFSpeechRecognizer` with `requiresOnDeviceRecognition = true`
+///    and live `contextualStrings` (active agent/topic + personal dictionary). Audio never leaves
+///    the phone.
+/// 2. **OpenRouter (BYOK)**: records 16 kHz mono WAV in memory via the same `AVAudioEngine` tap
+///    (driving the same `VoiceLevelRelay` waveform/glow) and sends it to OpenRouter on stop using
+///    the user's Keychain-stored API key for single-shot context-aware transcription & cleanup.
 @MainActor
 final class SpeechDictator: ObservableObject {
-    enum State: Equatable { case idle, requesting, recording, denied, unavailable }
+    enum State: Equatable { case idle, requesting, recording, transcribing, denied, unavailable }
 
     @Published private(set) var state: State = .idle
-    /// The live transcript of the CURRENT dictation session (partial results → final).
+    /// The live (on-device) or finalized (OpenRouter) transcript of the CURRENT dictation session.
     @Published private(set) var transcript: String = ""
-    /// A user-facing note (permission denied, unavailable), surfaced by `MicButton`.
+    /// A user-facing note (permission denied, unavailable, OpenRouter error), surfaced by `MicButton`.
     @Published private(set) var note: String?
 
-    /// Chosen when a session starts (see `DictationLocale`), so a language the user sets
-    /// up while the app is running is picked up without a relaunch.
+    /// Chosen when an on-device session starts (see `DictationLocale`), so a language the user
+    /// sets up while the app is running is picked up without a relaunch.
     private var recognizer: SFSpeechRecognizer?
     private let engine = AVAudioEngine()
-    /// The recognition request the audio tap feeds. Held in a lock-guarded box because
-    /// the tap runs on an audio thread and the request is SWAPPED on every segment roll
+    /// The recognition request the audio tap feeds in on-device mode. Held in a lock-guarded box
+    /// because the tap runs on an audio thread and the request is SWAPPED on every segment roll
     /// (see `rollSegment`) while the engine + tap keep running uninterrupted.
     private let box = RequestBox()
+    /// Bounded 16 kHz mono PCM16 accumulator used in OpenRouter mode.
+    private let pcmBuffer = VoicePCMBuffer()
     private var task: SFSpeechRecognitionTask?
+    private var transcribeTask: Task<Void, Never>?
+    private var configObserver: NSObjectProtocol?
+    private let routeInterrupt = RouteInterruptBox()
+    private var activeEngine: VoiceEngine = .onDevice
+    private var activeContext: VoiceContext = .empty
+    private var activeConfiguration: VoiceConfiguration = VoiceConfiguration.resolve(
+        engineRaw: nil, modelRaw: nil, dictionaryRaw: nil, hasAPIKey: false
+    )
+    private var activeAPIKey: String?
     /// Every recognition result of the session, per segment (one per task), folded into a
     /// transcript that never loses dictated text: not when the recognizer restarts its
     /// transcription after a pause, not at a roll, not at stop.
@@ -47,9 +57,9 @@ final class SpeechDictator: ObservableObject {
     /// Seconds a single recognition task runs before we roll it over to a fresh one — under
     /// Apple's ~60s ceiling with margin.
     private let segmentSeconds: TimeInterval = 50
-    /// Bumped on every stop/finalize/roll. An in-flight recognition callback captures its
-    /// generation and no-ops if it no longer matches, so a stale callback from a retired
-    /// task can't touch a newer one.
+    /// Bumped on every stop/cancel/finalize/roll. An in-flight recognition or network callback
+    /// captures its generation and no-ops if it no longer matches, so a stale callback from a
+    /// retired session can't touch a newer one.
     private var generation = 0
     /// Receives the input level (RMS of each tapped buffer) on the main actor while
     /// recording, for the composer's waveform and glow. Measured in the tap that already
@@ -61,34 +71,80 @@ final class SpeechDictator: ObservableObject {
     private let levelRelay = VoiceLevelRelay()
 
     var isRecording: Bool { state == .recording }
-    /// Busy from the moment the mic is tapped (permission acquisition) through recording.
-    /// Callers gate Send on this so a rapid Send DURING permission acquisition can't clear
-    /// the field out from under a session that is about to start (and then have the next
-    /// partial restore the just-sent text).
-    var isBusy: Bool { state == .recording || state == .requesting }
+    /// Busy from the moment the mic is tapped (permission acquisition) through recording and
+    /// cloud transcription. Callers gate Send on this so a rapid Send during acquisition or
+    /// transcription can't clear the field before the transcript arrives.
+    var isBusy: Bool { state == .recording || state == .requesting || state == .transcribing }
 
-    /// Start a dictation session, requesting mic + speech permission on first use.
-    func start() {
-        // Block re-entry while a start is already in flight or a session is live: a rapid
-        // double-tap would otherwise install a SECOND tap on the input node (a crash) and
-        // spawn a second recognition task.
-        guard state != .requesting, state != .recording else { return }
+    /// Start a dictation session, requesting permissions on first use.
+    func start(context: VoiceContext = .empty) {
+        // Block re-entry while a start, recording, or cloud transcription is already in flight:
+        // a rapid double-tap would otherwise install a SECOND tap on the input node (a crash).
+        guard state != .requesting, state != .recording, state != .transcribing else { return }
+
+        let prefs = VoicePreferencesStore.shared
+        let config = prefs.configuration
+        activeContext = context
+        activeConfiguration = config
+        activeEngine = config.engine
+        activeAPIKey = nil
+
         accumulator.reset()
+        pcmBuffer.reset()
         recovery = DictationRecovery()
         transcript = ""
         note = nil
+        generation &+= 1
+        let attempt = generation
+
+        if config.engine == .openRouter {
+            let loadedKey: String?
+            do {
+                loadedKey = try prefs.loadAPIKey()
+            } catch {
+                state = .unavailable
+                note = "Couldn't read your OpenRouter API key from Keychain."
+                return
+            }
+            guard let key = loadedKey, !key.isEmpty else {
+                state = .unavailable
+                note = OpenRouterVoiceError.missingAPIKey.userMessage
+                return
+            }
+            activeAPIKey = key
+            state = .requesting
+            requestMicrophoneOnly { [weak self] granted in
+                guard let self, self.state == .requesting, self.generation == attempt else { return }
+                guard granted else {
+                    self.activeAPIKey = nil
+                    self.state = .denied
+                    self.note = "To dictate, enable Microphone for herdrup in Settings."
+                    return
+                }
+                do {
+                    try self.beginOpenRouterSession(attempt: attempt)
+                } catch {
+                    self.teardown()
+                    self.activeAPIKey = nil
+                    self.state = .unavailable
+                    self.note = "Couldn't start recording. Try again."
+                }
+            }
+            return
+        }
+
         state = .requesting
         requestPermissions { [weak self] granted in
             guard let self else { return }
-            // A stop() (or another start) may have superseded this request meanwhile.
-            guard self.state == .requesting else { return }
+            // A stop()/cancel() (or another start) may have superseded this request meanwhile.
+            guard self.state == .requesting, self.generation == attempt else { return }
             guard granted else {
                 self.state = .denied
                 self.note = "To dictate, enable Microphone and Speech Recognition for herdrup in Settings."
                 return
             }
             do {
-                try self.beginSession()
+                try self.beginOnDeviceSession()
             } catch {
                 self.teardown()
                 self.state = .unavailable
@@ -97,11 +153,37 @@ final class SpeechDictator: ObservableObject {
         }
     }
 
-    /// Stop the current session and finalize; the transcript stays put.
+    /// Stop the current session. For on-device dictation, finalizes immediately; for OpenRouter,
+    /// finishes recording and uploads the buffered WAV for transcription.
     func stop() {
-        guard state == .recording || state == .requesting else { return }
-        generation &+= 1   // invalidate any in-flight callbacks from this session
+        switch state {
+        case .requesting:
+            cancel()
+        case .transcribing:
+            cancel()
+        case .recording:
+            if activeEngine == .openRouter {
+                finishOpenRouterRecordingAndTranscribe()
+            } else {
+                generation &+= 1   // invalidate any in-flight callbacks from this session
+                finishAudio()
+                state = .idle
+            }
+        case .idle, .denied, .unavailable:
+            break
+        }
+    }
+
+    /// Abort recording or an in-flight cloud transcription without delivering a transcript
+    /// (used when backgrounding, switching panes, or dismissing the composer).
+    func cancel() {
+        guard state == .recording || state == .requesting || state == .transcribing else { return }
+        generation &+= 1
+        transcribeTask?.cancel()
+        transcribeTask = nil
         finishAudio()
+        pcmBuffer.reset()
+        activeAPIKey = nil
         state = .idle
     }
 
@@ -118,7 +200,13 @@ final class SpeechDictator: ObservableObject {
         }
     }
 
-    private func beginSession() throws {
+    private func requestMicrophoneOnly(_ completion: @escaping (Bool) -> Void) {
+        AVAudioApplication.requestRecordPermission { micOK in
+            Task { @MainActor in completion(micOK) }
+        }
+    }
+
+    private func beginOnDeviceSession() throws {
         let choice = DictationLocale.choose()
         recognizer = choice.recognizer
         guard let recognizer else {
@@ -128,13 +216,21 @@ final class SpeechDictator: ObservableObject {
         }
 
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.record, mode: .measurement, options: .duckOthers)
-        try session.setActive(true, options: .notifyOthersOnDeactivation)
+        try session.setCategory(.record, mode: .measurement)
+        try session.setActive(true)
 
         // The tap runs for the WHOLE dictation and feeds whatever request is current in
         // the box; only the request + task are swapped on a segment roll, never the engine.
         let input = engine.inputNode
+        let hardwareFormat = input.inputFormat(forBus: 0)
         let format = input.outputFormat(forBus: 0)
+        guard hardwareFormat.sampleRate > 0, hardwareFormat.channelCount > 0,
+              format.sampleRate > 0, format.channelCount > 0 else {
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            state = .unavailable
+            note = "No microphone input is available right now."
+            return
+        }
         let box = self.box
         let relay = levelRelay
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
@@ -156,6 +252,162 @@ final class SpeechDictator: ObservableObject {
         }
     }
 
+    private func beginOpenRouterSession(attempt: Int) throws {
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.record, mode: .measurement)
+        try session.setActive(true)
+
+        let gen = attempt
+        pcmBuffer.reset()
+
+        let input = engine.inputNode
+        let hardwareFormat = input.inputFormat(forBus: 0)
+        let format = input.outputFormat(forBus: 0)
+        guard hardwareFormat.sampleRate > 0, hardwareFormat.channelCount > 0,
+              format.sampleRate > 0, format.channelCount > 0 else {
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            activeAPIKey = nil
+            state = .unavailable
+            note = "No microphone input is available right now."
+            return
+        }
+        let sampleRate = format.sampleRate
+        let pcm = self.pcmBuffer
+        let relay = levelRelay
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+            let mono = SpeechDictator.extractMonoFloat32(from: buffer)
+            let hitCap = pcm.appendFloat32(mono, sampleRate: sampleRate)
+            relay.publish(VoiceLevelRelay.rms(of: buffer))
+            if hitCap {
+                Task { @MainActor [weak self] in
+                    guard let self, self.state == .recording, self.generation == gen else { return }
+                    self.stop()
+                }
+            }
+        }
+        routeInterrupt.reset()
+        if let existingObserver = configObserver {
+            NotificationCenter.default.removeObserver(existingObserver)
+            configObserver = nil
+        }
+        // Apple stops AVAudioEngine before posting AVAudioEngineConfigurationChange on an internal
+        // audio queue and warns against tearing down the engine synchronously inside the observer.
+        // Record only a lock-guarded interruption flag on the posting queue and hop to @MainActor
+        // for teardown; Stop also checks the flag + engine.isRunning synchronously.
+        let interruptBox = routeInterrupt
+        configObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: nil
+        ) { [weak self] _ in
+            interruptBox.markInterrupted(attempt: gen)
+            Task { @MainActor [weak self] in
+                self?.handleOpenRouterConfigurationChange(attempt: gen)
+            }
+        }
+        state = .recording
+        engine.prepare()
+        try engine.start()
+    }
+
+    private func handleOpenRouterConfigurationChange(attempt: Int) {
+        guard activeEngine == .openRouter, state == .recording, generation == attempt else { return }
+        generation &+= 1
+        finishAudio()
+        pcmBuffer.reset()
+        activeAPIKey = nil
+        state = .idle
+        note = "Audio input changed during recording. Tap the mic to try again."
+    }
+
+    private func finishOpenRouterRecordingAndTranscribe() {
+        let gen = generation
+        let interrupted = routeInterrupt.isInterrupted(attempt: gen) || !engine.isRunning
+        finishAudio()
+        guard !interrupted else {
+            pcmBuffer.reset()
+            activeAPIKey = nil
+            state = .idle
+            note = "Audio input changed during recording. Tap the mic to try again."
+            return
+        }
+        let drained = pcmBuffer.drain()
+        guard drained.samples.count >= VoiceWAVEncoder.minSampleCount else {
+            activeAPIKey = nil
+            state = .idle
+            note = OpenRouterVoiceError.audioTooShort.userMessage
+            return
+        }
+        guard let apiKey = activeAPIKey, !apiKey.isEmpty else {
+            state = .idle
+            note = OpenRouterVoiceError.missingAPIKey.userMessage
+            return
+        }
+
+        let wavData = VoiceWAVEncoder.encodePCM16LE(drained.samples)
+        let model = activeConfiguration.openRouterModel
+        let context = activeContext
+        let dictionary = activeConfiguration.personalDictionary
+        activeAPIKey = nil
+        state = .transcribing
+
+        transcribeTask?.cancel()
+        transcribeTask = Task { [weak self] in
+            do {
+                let cleaned = try await OpenRouterVoiceClient().transcribe(
+                    wavData: wavData,
+                    apiKey: apiKey,
+                    model: model,
+                    context: context,
+                    personalDictionary: dictionary
+                )
+                guard let self, self.state == .transcribing, self.generation == gen else { return }
+                self.transcribeTask = nil
+                self.transcript = cleaned
+                self.state = .idle
+            } catch let err as OpenRouterVoiceError {
+                guard let self, self.state == .transcribing, self.generation == gen else { return }
+                self.transcribeTask = nil
+                self.state = .idle
+                if err != .cancelled {
+                    self.note = err.userMessage
+                }
+            } catch {
+                guard let self, self.state == .transcribing, self.generation == gen else { return }
+                self.transcribeTask = nil
+                self.state = .idle
+                if !(error is CancellationError) {
+                    self.note = "Couldn't transcribe audio: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    nonisolated private static func extractMonoFloat32(from buffer: AVAudioPCMBuffer) -> [Float] {
+        let frameCount = Int(buffer.frameLength)
+        guard frameCount > 0 else { return [] }
+        let stride = buffer.format.isInterleaved ? max(1, Int(buffer.format.channelCount)) : 1
+        if let channelData = buffer.floatChannelData {
+            let ptr = channelData[0]
+            if stride == 1 {
+                return Array(UnsafeBufferPointer(start: ptr, count: frameCount))
+            }
+            var out = [Float]()
+            out.reserveCapacity(frameCount)
+            for i in 0..<frameCount { out.append(ptr[i * stride]) }
+            return out
+        }
+        if let int16Data = buffer.int16ChannelData {
+            let ptr = int16Data[0]
+            let scale: Float = 1.0 / Float(Int16.max)
+            var out = [Float]()
+            out.reserveCapacity(frameCount)
+            for i in 0..<frameCount { out.append(Float(ptr[i * stride]) * scale) }
+            return out
+        }
+        return []
+    }
+
     /// Begin one recognition segment: a fresh request + task on the already-running engine.
     /// The OUTGOING task is NOT cancelled — `box.set` ends its request so it delivers a full
     /// FINAL result (the tail it was still recognising after the swap), which lands in its
@@ -164,6 +416,11 @@ final class SpeechDictator: ObservableObject {
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         request.requiresOnDeviceRecognition = true
+        request.contextualStrings = VoiceVocabulary.mergedTerms(
+            context: activeContext,
+            personalDictionary: activeConfiguration.personalDictionary,
+            limit: VoiceVocabulary.onDeviceMaxTerms
+        )
         box.set(request)   // ends the previous request (it finalizes), routes audio here
 
         generation &+= 1
@@ -222,6 +479,10 @@ final class SpeechDictator: ObservableObject {
     private func finishAudio() {
         rollTimer?.invalidate()
         rollTimer = nil
+        if let configObserver {
+            NotificationCenter.default.removeObserver(configObserver)
+            self.configObserver = nil
+        }
         engine.inputNode.removeTap(onBus: 0)
         if engine.isRunning { engine.stop() }
         // Keep everything on screen, including segments still owed a final.
@@ -326,6 +587,31 @@ private final class RequestBox: @unchecked Sendable {
     }
 }
 
+/// Thread-safe interruption latch shared between AVAudioEngine's notification posting queue
+/// and the main-actor Stop path so route changes never tear down audio inside the observer.
+private final class RouteInterruptBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var interruptedAttempt: Int?
+
+    func reset() {
+        lock.lock()
+        interruptedAttempt = nil
+        lock.unlock()
+    }
+
+    func markInterrupted(attempt: Int) {
+        lock.lock()
+        interruptedAttempt = attempt
+        lock.unlock()
+    }
+
+    func isInterrupted(attempt: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return interruptedAttempt == attempt
+    }
+}
+
 /// A mic button that dictates into a bound text field. The recognized text is APPENDED
 /// to whatever is already in the field (captured when recording starts), so dictation
 /// never erases what the user typed. Idle shows a mic; recording shows a red stop icon.
@@ -342,6 +628,9 @@ struct MicButton: View {
     /// Mirrors the live recording state out to the parent (used to disable the field
     /// while dictating and to suppress the terminal's ctrl-chord interception).
     var recording: Binding<Bool>?
+    /// Read-only composer context (active agent/topic, board names) injected into both
+    /// on-device `contextualStrings` and OpenRouter transcription prompts.
+    var context: VoiceContext = .empty
     /// Called when a dictation session begins — e.g. to disarm a pending ctrl chord.
     var onStart: () -> Void = {}
 
@@ -359,16 +648,18 @@ struct MicButton: View {
         Button {
             if dictator.isRecording {
                 dictator.stop()
+            } else if dictator.state == .transcribing || dictator.state == .requesting {
+                dictator.cancel()
             } else {
                 base = text
                 onStart()
                 let meter = meter
                 dictator.levelHandler = { level in meter?.push(level) }
-                dictator.start()
+                dictator.start(context: context)
             }
         } label: {
             ZStack {
-                if dictator.state == .requesting {
+                if dictator.state == .requesting || dictator.state == .transcribing {
                     Spinner().foregroundStyle(Palette.textDim)
                         .frame(width: 44, height: 44)
                         .transition(AppMotion.opacityTransition)
@@ -390,22 +681,26 @@ struct MicButton: View {
         }
         .buttonStyle(ComposerIconButtonStyle())
         .background { if dictator.isRecording { VoiceRipples() } }
-        .accessibilityLabel(dictator.isRecording ? "Stop dictation" : "Dictate")
+        .accessibilityLabel(
+            dictator.isRecording ? "Stop dictation"
+                : dictator.state == .transcribing ? "Cancel transcription"
+                : "Dictate"
+        )
         .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.7), trigger: dictator.isRecording)
-        // Live-append the transcript to the bound field as partial results arrive.
+        // Live-append the transcript to the bound field as partial (or final cloud) results arrive.
         .onChange(of: dictator.transcript) { _, t in
             guard !t.isEmpty else { return }
             text = base.isEmpty ? t : base + " " + t
         }
-        // Mirror BUSY (requesting-or-recording), so the parent gates Send from the moment
-        // the mic is tapped — not only once recognition is live.
+        // Mirror BUSY (requesting, recording, or transcribing), so the parent gates Send from the
+        // moment the mic is tapped until transcription finishes.
         .onChange(of: dictator.state) { _, state in
             recording?.wrappedValue = dictator.isBusy
-            if state == .recording { meter?.begin() } else if !dictator.isBusy { meter?.end() }
+            if state == .recording { meter?.begin() } else { meter?.end() }
         }
-        .onChange(of: isActive) { _, active in if !active { dictator.stop() } }
-        .onChange(of: scenePhase) { _, phase in if phase != .active { dictator.stop() } }
-        .onDisappear { dictator.stop() }
+        .onChange(of: isActive) { _, active in if !active { dictator.cancel() } }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { dictator.cancel() } }
+        .onDisappear { dictator.cancel() }
         .onChange(of: dictator.note) { _, n in showNote = n != nil }
         .alert("Dictation", isPresented: $showNote, presenting: dictator.note) { _ in
             Button("OK", role: .cancel) {}

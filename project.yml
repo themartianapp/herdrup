@@ -201,7 +201,7 @@ targets:
         # Voice input (#89): the mic button by the Gram composer and terminal reply bar
         # dictates on-device. Both strings are required or the app crashes the first time
         # it requests the permission.
-        NSMicrophoneUsageDescription: herdrup uses the microphone only while you hold a dictation session, to turn your speech into text in the message field. Audio is transcribed on-device and never leaves your phone.
+        NSMicrophoneUsageDescription: herdrup uses the microphone while you dictate to turn your speech into text in the message field. On-device dictation stays on your phone; if you enable OpenRouter in Settings › Voice with your own API key, recorded audio is sent to OpenRouter for transcription.
         NSSpeechRecognitionUsageDescription: herdrup transcribes your dictation into text on-device, so you can talk instead of type. Your speech is not sent anywhere.
         # QR pairing (#126): the camera reads the code `herdr pair` prints on the
         # machine. REQUIRED — like the two strings above, the app crashes the first

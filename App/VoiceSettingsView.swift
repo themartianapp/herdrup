@@ -1,0 +1,438 @@
+import HerdrKit
+import SwiftUI
+
+/// Shared Settings menu-picker presentation (used by both `SettingsView` and `VoiceSettingsView`):
+/// Geist `DisclosureTitle` value in `textDim` with trailing `chevron.up.chevron.down`, backed by
+/// `StablePickerMenu`.
+struct SettingsMenuPicker<Value: Hashable>: View {
+    let title: String
+    let identifier: String
+    let selection: Binding<Value>
+    let fallback: Value
+    let choices: [(label: String, value: Value)]
+
+    init(
+        _ title: String,
+        identifier: String,
+        selection: Binding<Value>,
+        fallback: Value,
+        choices: [(label: String, value: Value)]
+    ) {
+        self.title = title
+        self.identifier = identifier
+        self.selection = selection
+        self.fallback = fallback
+        self.choices = choices
+    }
+
+    var body: some View {
+        StablePickerMenu(
+            title,
+            identifier: identifier,
+            selection: selection,
+            choices: choices,
+            fallback: fallback
+        ) { value, pressed in
+            HStack(spacing: DesignTokens.Space.stackTight) {
+                Text(value).font(Typography.app(DesignTokens.Text.DisclosureTitle.size))
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(Typography.app(DesignTokens.Text.CardSubtitle.size, .medium))
+            }
+            .foregroundStyle(Palette.textDim)
+            .opacity(pressed ? 0.2 : 1)
+            .fixedSize()
+        }
+    }
+}
+
+/// Settings › Voice: choose between free offline on-device dictation and BYOK OpenRouter audio
+/// transcription, manage the Keychain-stored OpenRouter API key, pick a model, and edit the
+/// personal vocabulary injected into both engines.
+struct VoiceSettingsView: View {
+    @ObservedObject var store: VoicePreferencesStore
+
+    @State private var apiKeyDraft = ""
+    @State private var keyLoaded = false
+    @State private var showKey = false
+    @State private var customModelMode = false
+    @State private var customModelDraft = ""
+    @State private var testingKey = false
+    @State private var verifyTask: Task<Void, Never>?
+    @State private var keyOpGeneration = 0
+    @State private var keyStatus: KeyStatus?
+
+    private enum KeyStatus: Equatable {
+        case verified(String)
+        case savedEarlier(String)
+        case failed(String)
+    }
+
+    private static let customMenuSentinel = "__custom__"
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            sectionHeader("ENGINE")
+            VStack(spacing: 0) {
+                engineRow(
+                    .onDevice,
+                    title: "On-device",
+                    subtitle: "Free and offline. Uses iOS dictation with your vocabulary."
+                )
+                rowDivider
+                engineRow(
+                    .openRouter,
+                    title: "OpenRouter (BYOK)",
+                    subtitle: "Sends voice audio to OpenRouter with your API key and cleans up speech."
+                )
+            }
+            .settingsGroup()
+            .padding(.horizontal, DesignTokens.Space.screenInset)
+
+            if store.engine == .openRouter {
+                sectionHeader("OPENROUTER")
+                VStack(spacing: 0) {
+                    apiKeySection
+                    rowDivider
+                    modelRow
+                    if customModelMode {
+                        rowDivider
+                        customModelRow
+                    }
+                }
+                .settingsGroup()
+                .padding(.horizontal, DesignTokens.Space.screenInset)
+
+                Text("Your key stays in this device's Keychain. HerdrUp does not save your audio locally; OpenRouter and its model providers process the upload under their data policies.")
+                    .font(Typography.app(DesignTokens.Text.CardSubtitle.size))
+                    .foregroundStyle(Palette.textFaint)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, DesignTokens.Space.rowLead)
+                    .padding(.top, DesignTokens.Space.stackMedium)
+            }
+
+            sectionHeader("VOCABULARY")
+            VStack(alignment: .leading, spacing: DesignTokens.Space.stackSmall) {
+                Text("Personal dictionary")
+                    .font(Typography.app(DesignTokens.Text.PillName.size, .semibold))
+                    .foregroundStyle(Palette.text)
+                TextField(
+                    "herdr-app, gitmoot, TestFlight…",
+                    text: $store.dictionary,
+                    axis: .vertical
+                )
+                .font(Typography.machine(DesignTokens.Text.PillDetail.size))
+                .foregroundStyle(Palette.text)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled(true)
+                .lineLimit(3...6)
+                .accessibilityIdentifier("voice-dictionary-field")
+            }
+            .padding(.horizontal, DesignTokens.Space.screenInset)
+            .padding(.vertical, DesignTokens.Space.stackLarge)
+            .settingsGroup()
+            .padding(.horizontal, DesignTokens.Space.screenInset)
+
+            Text("Comma or newline separated. Active agent and topic names are added automatically for both engines.")
+                .font(Typography.app(DesignTokens.Text.CardSubtitle.size))
+                .foregroundStyle(Palette.textFaint)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, DesignTokens.Space.rowLead)
+                .padding(.top, DesignTokens.Space.stackMedium)
+        }
+        .padding(.bottom, DesignTokens.Space.rowLead)
+        .onAppear { loadInitialState() }
+        .onDisappear { cancelPendingVerification() }
+    }
+
+    // MARK: - Sections
+
+    private func engineRow(_ engine: VoiceEngine, title: String, subtitle: String) -> some View {
+        Button {
+            store.engine = engine
+        } label: {
+            HStack(spacing: DesignTokens.Space.stackLarge) {
+                VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
+                    Text(title)
+                        .font(Typography.app(DesignTokens.Text.DisclosureTitle.size))
+                        .foregroundStyle(Palette.text)
+                    Text(subtitle)
+                        .font(Typography.app(DesignTokens.Text.PillDetail.size))
+                        .foregroundStyle(Palette.textDim)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "checkmark")
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size, .semibold))
+                    .foregroundStyle(Palette.brand)
+                    .frame(width: DesignTokens.Size.check, alignment: .trailing)
+                    .opacity(store.engine == engine ? 1 : 0)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, DesignTokens.Space.screenInset)
+            .padding(.vertical, DesignTokens.Space.stackLarge)
+            .frame(maxWidth: .infinity, minHeight: DesignTokens.Size.disclosureRow, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("voice-engine-\(engine.rawValue)")
+        .accessibilityAddTraits(store.engine == engine ? .isSelected : [])
+    }
+
+    private var apiKeySection: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.stackMedium) {
+            HStack {
+                Text("API key")
+                    .font(Typography.app(DesignTokens.Text.PillName.size, .semibold))
+                    .foregroundStyle(Palette.text)
+                Spacer()
+                Button(showKey ? "Hide" : "Show") {
+                    showKey.toggle()
+                }
+                .font(Typography.app(DesignTokens.Text.PillDetail.size, .semibold))
+                .foregroundStyle(Palette.brand)
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("voice-key-reveal")
+            }
+
+            Group {
+                if showKey {
+                    TextField("sk-or-v1-…", text: $apiKeyDraft)
+                } else {
+                    SecureField("sk-or-v1-…", text: $apiKeyDraft)
+                }
+            }
+            .font(Typography.machine(DesignTokens.Text.PillDetail.size))
+            .foregroundStyle(Palette.text)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled(true)
+            .textContentType(.password)
+            .padding(.horizontal, DesignTokens.Space.stackLarge)
+            .padding(.vertical, DesignTokens.Space.stackMedium)
+            .background(Palette.ground, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous).stroke(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
+            .onSubmit { verifyAndSaveKey() }
+            .onChange(of: apiKeyDraft) { _, _ in
+                if keyStatus != nil {
+                    keyStatus = nil
+                }
+            }
+            .accessibilityIdentifier("voice-openrouter-key")
+
+            HStack(spacing: DesignTokens.Space.stackLarge) {
+                Button(testingKey ? "Checking…" : "Save & test") {
+                    verifyAndSaveKey()
+                }
+                .font(Typography.app(DesignTokens.Text.PillDetail.size, .semibold))
+                .foregroundStyle(Palette.brand)
+                .buttonStyle(.plain)
+                .disabled(testingKey || apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .accessibilityIdentifier("voice-key-test")
+
+                if store.hasAPIKey || !apiKeyDraft.isEmpty {
+                    Button("Clear") {
+                        clearKey()
+                    }
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size, .semibold))
+                    .foregroundStyle(Palette.textDim)
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("voice-key-clear")
+                }
+
+                Spacer()
+            }
+
+            if let keyStatus {
+                HStack(alignment: .top, spacing: DesignTokens.Space.stackSmall) {
+                    switch keyStatus {
+                    case .verified(let detail):
+                        StatusDot(.done)
+                            .padding(.top, DesignTokens.Space.stackTight)
+                        Text(detail)
+                            .font(Typography.app(DesignTokens.Text.CardSubtitle.size))
+                            .foregroundStyle(Palette.textDim)
+                            .fixedSize(horizontal: false, vertical: true)
+                    case .savedEarlier(let detail):
+                        StatusDot(.waiting)
+                            .padding(.top, DesignTokens.Space.stackTight)
+                        Text(detail)
+                            .font(Typography.app(DesignTokens.Text.CardSubtitle.size))
+                            .foregroundStyle(Palette.textDim)
+                            .fixedSize(horizontal: false, vertical: true)
+                    case .failed(let message):
+                        StatusDot(.died)
+                            .padding(.top, DesignTokens.Space.stackTight)
+                        Text(message)
+                            .font(Typography.app(DesignTokens.Text.CardSubtitle.size))
+                            .foregroundStyle(Palette.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .accessibilityIdentifier("voice-key-status")
+            }
+        }
+        .padding(.horizontal, DesignTokens.Space.screenInset)
+        .padding(.vertical, DesignTokens.Space.stackLarge)
+    }
+
+    private var modelRow: some View {
+        let selectedBinding = Binding<String>(
+            get: {
+                if customModelMode { return Self.customMenuSentinel }
+                return VoiceOpenRouterPreset.preset(for: store.openRouterModel)?.id ?? Self.customMenuSentinel
+            },
+            set: { picked in
+                if picked == Self.customMenuSentinel {
+                    customModelMode = true
+                    customModelDraft = store.openRouterModel
+                } else {
+                    customModelMode = false
+                    store.openRouterModel = picked
+                    customModelDraft = picked
+                }
+            }
+        )
+        let choices: [(label: String, value: String)] =
+            VoiceOpenRouterPreset.presets.map { (label: $0.name, value: $0.id) }
+            + [(label: "Custom…", value: Self.customMenuSentinel)]
+        let currentSubtitle = customModelMode
+            ? "Blank restores \(VoiceOpenRouterPreset.defaultModelID)."
+            : (VoiceOpenRouterPreset.preset(for: store.openRouterModel)?.detail ?? store.openRouterModel)
+
+        return VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
+            HStack(spacing: DesignTokens.Space.stackMedium) {
+                Text("Model")
+                    .font(Typography.app(DesignTokens.Text.DisclosureTitle.size))
+                    .foregroundStyle(Palette.text)
+                Spacer(minLength: DesignTokens.Space.stackMedium)
+                SettingsMenuPicker(
+                    "Model",
+                    identifier: "voice-openrouter-model",
+                    selection: selectedBinding,
+                    fallback: Self.customMenuSentinel,
+                    choices: choices
+                )
+            }
+            Text(currentSubtitle)
+                .font(Typography.app(DesignTokens.Text.PillDetail.size))
+                .foregroundStyle(Palette.textDim)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, DesignTokens.Space.screenInset)
+        .padding(.vertical, DesignTokens.Space.stackLarge)
+        .frame(maxWidth: .infinity, minHeight: DesignTokens.Size.disclosureRow, alignment: .leading)
+    }
+
+    private var customModelRow: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.stackSmall) {
+            Text("Custom model ID")
+                .font(Typography.app(DesignTokens.Text.PillDetail.size, .semibold))
+                .foregroundStyle(Palette.textDim)
+            TextField(VoiceOpenRouterPreset.defaultModelID, text: $customModelDraft)
+                .font(Typography.machine(DesignTokens.Text.PillDetail.size))
+                .foregroundStyle(Palette.text)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled(true)
+                .onChange(of: customModelDraft) { _, updated in
+                    store.openRouterModel = VoiceOpenRouterPreset.resolvedModelID(updated)
+                }
+                .accessibilityIdentifier("voice-custom-model-field")
+        }
+        .padding(.horizontal, DesignTokens.Space.screenInset)
+        .padding(.vertical, DesignTokens.Space.stackLarge)
+    }
+
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title)
+            .font(Typography.microLabel)
+            .tracking(DesignTokens.Text.MicroLabel.tracking)
+            .foregroundStyle(Palette.textFaint)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, DesignTokens.Space.rowLead)
+            .padding(.top, DesignTokens.Space.rowLead)
+            .padding(.bottom, DesignTokens.Space.stackMedium)
+    }
+
+    private var rowDivider: some View {
+        Rectangle()
+            .fill(Palette.hairlineQuiet)
+            .frame(height: DesignTokens.Size.hairline)
+            .padding(.leading, DesignTokens.Space.screenInset)
+    }
+
+    // MARK: - Actions
+
+    private func loadInitialState() {
+        if !keyLoaded {
+            keyLoaded = true
+            apiKeyDraft = (try? store.loadAPIKey()) ?? ""
+        }
+        let isPreset = VoiceOpenRouterPreset.preset(for: store.openRouterModel) != nil
+        customModelMode = !isPreset
+        customModelDraft = store.openRouterModel
+    }
+
+    private func cancelPendingVerification() {
+        keyOpGeneration &+= 1
+        verifyTask?.cancel()
+        verifyTask = nil
+        testingKey = false
+    }
+
+    /// Runs a single owned verification operation against OpenRouter BEFORE overwriting the saved
+    /// Keychain key. Stale completions (superseded by another submit, Clear, or leaving the page)
+    /// are ignored and can never write to Keychain.
+    private func verifyAndSaveKey() {
+        let candidate = apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !candidate.isEmpty else { return }
+        cancelPendingVerification()
+        let gen = keyOpGeneration
+        testingKey = true
+        keyStatus = nil
+        verifyTask = Task {
+            do {
+                let info = try await OpenRouterVoiceClient().verifyKey(apiKey: candidate)
+                guard !Task.isCancelled, keyOpGeneration == gen else { return }
+                try store.saveAPIKey(candidate)
+                let suffix = info.label.flatMap { $0.isEmpty ? nil : " (\($0))" } ?? ""
+                let currentDraft = apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                if currentDraft == candidate {
+                    keyStatus = .verified("Key verified & saved\(suffix)")
+                } else {
+                    keyStatus = .savedEarlier("Previous key saved\(suffix). Tap Save & test to verify this edited key.")
+                }
+            } catch let err as OpenRouterVoiceError {
+                guard !Task.isCancelled, keyOpGeneration == gen else { return }
+                if err != .cancelled {
+                    let currentDraft = apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    keyStatus = .failed(
+                        currentDraft == candidate
+                            ? err.userMessage
+                            : "Previous key check failed: \(err.userMessage)"
+                    )
+                }
+            } catch {
+                guard !Task.isCancelled, keyOpGeneration == gen else { return }
+                if !(error is CancellationError) {
+                    let currentDraft = apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let base = "Couldn't save key: \(error.localizedDescription)"
+                    keyStatus = .failed(currentDraft == candidate ? base : "Previous key: \(base)")
+                }
+            }
+            if keyOpGeneration == gen {
+                verifyTask = nil
+                testingKey = false
+            }
+        }
+    }
+
+    private func clearKey() {
+        cancelPendingVerification()
+        do {
+            try store.deleteAPIKey()
+            apiKeyDraft = ""
+            keyStatus = nil
+        } catch {
+            keyStatus = .failed("Couldn't clear key: \(error)")
+        }
+    }
+}

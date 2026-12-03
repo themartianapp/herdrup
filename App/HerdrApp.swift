@@ -7838,6 +7838,7 @@ struct TerminalPaneContent: View {
                     .accessibilityIdentifier("terminal-attach-button")
                 MicButton(text: $reply,
                           isActive: isForeground && !autoDelivering, recording: $replyDictating,
+                          context: VoiceContext(activeAgent: agent?.name ?? title),
                           onStart: { ctrlArmed = false })
                     .fixedSize()
                     .disabled(sending || autoDelivering)
@@ -8650,7 +8651,7 @@ struct TerminalPaneContent: View {
 /// `machines` is the machine's profile page (hero, the herdr update card, Connection,
 /// Federation); Gestures and the outbound links are not pages.
 enum SettingsSection: Hashable, CaseIterable {
-    case machines, accounts, notifications, sharedAccess, textSize, typingLatency, support
+    case machines, accounts, notifications, sharedAccess, textSize, voice, typingLatency, support
     /// The guest variant's share card opens this page in place of Machines.
     case sharedWithYou
     /// The HerdrUp account (#698): sign-in, this device and the others, sign-out, deletion.
@@ -8663,6 +8664,7 @@ enum SettingsSection: Hashable, CaseIterable {
         case .notifications: return "Notifications"
         case .sharedAccess:  return "Shared access"
         case .textSize:      return "Text size"
+        case .voice:         return "Voice"
         case .typingLatency: return "Typing latency"
         case .support:       return "Support the project"
         case .sharedWithYou: return "Shared with you"
@@ -8678,6 +8680,7 @@ enum SettingsSection: Hashable, CaseIterable {
         case .notifications: return "bell"
         case .sharedAccess:  return "person.2"
         case .textSize:      return "textformat.size"
+        case .voice:         return "waveform"
         case .typingLatency: return "gauge.with.needle"
         case .support:       return "heart"
         case .sharedWithYou: return "person.crop.circle"
@@ -8881,6 +8884,8 @@ struct SettingsView: View {
     @ObservedObject private var tipStore = TipStore.shared
     /// The HerdrUp account (#698), for its row and page.
     @ObservedObject private var herdrupAccount = HerdrUpAccount.shared
+    /// Voice dictation preferences (On-device vs BYOK OpenRouter + personal dictionary).
+    @ObservedObject private var voicePreferences = VoicePreferencesStore.shared
     /// Opens the Privacy/Terms/GitHub links in the system browser. Overridable in
     /// previews/UI-tests so automated runs never actually leave the app.
     @Environment(\.openURL) private var openURL
@@ -9137,6 +9142,7 @@ struct SettingsView: View {
         case .notifications: notificationsDetail(showBack: showBack)
         case .sharedAccess:  sharedAccessDetail(showBack: showBack)
         case .textSize:      textSizeDetail(showBack: showBack)
+        case .voice:         voiceDetail(showBack: showBack)
         case .typingLatency: typingLatencyDetail(showBack: showBack)
         case .support:       supportDetail(showBack: showBack)
         case .sharedWithYou:
@@ -9160,6 +9166,14 @@ struct SettingsView: View {
         rootGroup("ACCOUNT") {
             pageRow(.herdrupAccount, value: herdrupAccount.signedIn ? "Signed in" : "Sign in")
                 .accessibilityIdentifier("settings-herdrup-account")
+        }
+    }
+
+    /// Preferences › Voice: engine choice (On-device vs BYOK OpenRouter), Keychain API key,
+    /// model selection, and personal dictionary.
+    private func voiceDetail(showBack: Bool) -> some View {
+        detailScaffold(title: "Voice", subtitle: voicePreferences.configuration.summaryLabel, showBack: showBack) {
+            VoiceSettingsView(store: voicePreferences)
         }
     }
 
@@ -9586,24 +9600,27 @@ struct SettingsView: View {
         rootGroup("PREFERENCES") {
             pageRow(.textSize, value: "\(Int((uiFontScale * 100).rounded()))% · \(String(format: "%g", settingsTerminalFontSize.wrappedValue)) pt")
             glyphDivider
+            pageRow(.voice, value: voicePreferences.configuration.summaryLabel)
+                .accessibilityIdentifier("settings-voice")
+            glyphDivider
             glyphRow("Instant typing", systemImage: "keyboard",
                      subtitle: "Shows what you type at once and checks it against the server.") {
-                menuPicker("Instant typing", identifier: "settings-instant-typing",
-                           selection: $predictiveEcho, fallback: PredictionEngine.Mode.auto.rawValue,
-                           choices: [(label: "Auto", value: PredictionEngine.Mode.auto.rawValue),
-                                     (label: "Always", value: PredictionEngine.Mode.always.rawValue),
-                                     (label: "Off", value: PredictionEngine.Mode.off.rawValue)])
+                SettingsMenuPicker("Instant typing", identifier: "settings-instant-typing",
+                                   selection: $predictiveEcho, fallback: PredictionEngine.Mode.auto.rawValue,
+                                   choices: [(label: "Auto", value: PredictionEngine.Mode.auto.rawValue),
+                                             (label: "Always", value: PredictionEngine.Mode.always.rawValue),
+                                             (label: "Off", value: PredictionEngine.Mode.off.rawValue)])
             }
             glyphDivider
             // "omp agents open in": Chat (default), Topics or Terminal (#481). The page's switch
             // overrides it per agent for the session; an agent without topics opens Topics as Chat.
             glyphRow("omp agents open in", systemImage: "bubble.left.and.bubble.right",
                      subtitle: "Claude Code and Codex agents always open in the terminal.") {
-                menuPicker("omp agents open in", identifier: "settings-omp-opens-in",
-                           selection: $ompOpensIn, fallback: ChatPreference.defaultValue,
-                           choices: [(label: "Topics", value: ChatPreference.topics),
-                                     (label: "Chat", value: ChatPreference.chat),
-                                     (label: "Terminal", value: ChatPreference.terminal)])
+                SettingsMenuPicker("omp agents open in", identifier: "settings-omp-opens-in",
+                                   selection: $ompOpensIn, fallback: ChatPreference.defaultValue,
+                                   choices: [(label: "Topics", value: ChatPreference.topics),
+                                             (label: "Chat", value: ChatPreference.chat),
+                                             (label: "Terminal", value: ChatPreference.terminal)])
             }
             glyphDivider
             previewsRow
@@ -9810,26 +9827,6 @@ struct SettingsView: View {
         .buttonStyle(.plain)
     }
 
-    /// Picker(.menu) as B draws it: the current choice's label and a chevron.up.chevron.down,
-    /// Geist 17 textDim, trailing; the menu lists the choices with a checkmark. A
-    /// StablePickerMenu: a Settings pass while the menu is open cannot drop the tap on a choice.
-    /// `fallback` is the choice an unset or unknown stored value reads as. Pressed, the label
-    /// dims as the SwiftUI `Menu` it replaces did (a system button's highlight, alpha 0.2).
-    private func menuPicker<Value: Hashable>(
-        _ title: String, identifier: String, selection: Binding<Value>, fallback: Value,
-        choices: [(label: String, value: Value)]
-    ) -> some View {
-        StablePickerMenu(title, identifier: identifier, selection: selection, choices: choices,
-                         fallback: fallback) { value, pressed in
-            HStack(spacing: 3) {
-                Text(value).font(Typography.app(17))
-                Image(systemName: "chevron.up.chevron.down").font(.system(size: 13, weight: .medium))
-            }
-            .foregroundStyle(Palette.textDim)
-            .opacity(pressed ? 0.2 : 1)
-            .fixedSize()
-        }
-    }
 
     // MARK: Index summaries (computed from live state)
 
@@ -10422,9 +10419,9 @@ struct SettingsView: View {
                 Text("An agent finishes").font(Typography.app(17)).foregroundStyle(Palette.text)
                 Spacer()
                 // Every case is a choice, so the stored value is always one of them.
-                menuPicker("An agent finishes", identifier: "settings-notify-finishes",
-                           selection: finishNotifications, fallback: finishNotifications.wrappedValue,
-                           choices: FinishNotifications.allCases.map { (label: $0.label, value: $0) })
+                SettingsMenuPicker("An agent finishes", identifier: "settings-notify-finishes",
+                                   selection: finishNotifications, fallback: finishNotifications.wrappedValue,
+                                   choices: FinishNotifications.allCases.map { (label: $0.label, value: $0) })
             }
             if finishNotifications.wrappedValue == .mine, turnOriginSupported == false {
                 Text("Herdr on this machine can't tell your requests apart yet, so you'll hear about every agent that finishes.")

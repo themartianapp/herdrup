@@ -35,13 +35,7 @@ struct KeychainAccountTokenStore: AccountTokenStore, AccountHintStore {
     /// `$(AppIdentifierPrefix)com.jerryfane.herdr` (project.yml). An unsigned simulator build
     /// has no prefix; there the group is left out, and the item lands in the app's default
     /// group, which on a signed build is this same group (the first of keychain-access-groups).
-    var accessGroup: String? = KeychainAccountTokenStore.bundleAccessGroup
-
-    static var bundleAccessGroup: String? {
-        guard let group = Bundle.main.object(forInfoDictionaryKey: "HerdrKeychainAccessGroup") as? String,
-              !group.hasPrefix("com."), !group.hasPrefix("$(") else { return nil }
-        return group
-    }
+    var accessGroup: String? = AppKeychain.bundleAccessGroup
 
     private func base(_ account: String) -> [String: Any] {
         var query: [String: Any] = [
