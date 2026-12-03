@@ -304,7 +304,10 @@ final class HerdrUpAccountTests: XCTestCase {
         attach(app, "account-device-in-other-account")
         signOut.tap()
         openAccountPage(app)
-        XCTAssertTrue(app.descendants(matching: .any)["account-signed-out"].exists(within: 8))
+        let signedOut = app.descendants(matching: .any)["account-signed-out"].exists(within: 8)
+        // Whether the tap reached signOut() and whether it finished (HerdrUpAccount.signOutProbe).
+        let probe = app.descendants(matching: .any)["account-signout-probe"].firstMatch
+        XCTAssertTrue(signedOut, "the page turns signed out; sign-out probe: \(probe.exists ? probe.label : "absent")")
     }
 
     func testTooManyDevicesIsExplained() throws {

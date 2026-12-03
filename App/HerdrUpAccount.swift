@@ -70,6 +70,15 @@ final class HerdrUpAccount: ObservableObject {
     /// The account page is on screen and shows `notice` itself; the root shows it otherwise.
     @Published var screenVisible = false
     @Published var notice: AccountNotice?
+    #if DEBUG
+    /// UI tests (`account-signout-probe`): how many times `signOut()` was entered and how many
+    /// of those ran to the end, so a failed sign-out says whether the tap reached it.
+    @Published private(set) var signOutCalls = 0
+    @Published private(set) var signOutsFinished = 0
+    var signOutProbe: String {
+        "calls=\(signOutCalls) finished=\(signOutsFinished) busy=\(busy.map { "\($0)" } ?? "none") signedIn=\(signedIn)"
+    }
+    #endif
     /// The first-launch sign-in screen (1B) was answered: signed in, or "Set up without an
     /// account".
     @Published private(set) var onboardingDone: Bool
@@ -341,13 +350,18 @@ final class HerdrUpAccount: ObservableObject {
             return
         }
         await enrolThisDevice()
-        busy = .syncing
-        reportNextSyncFailure = true
-        syncLoop.request()
-        await syncLoop.waitUntilIdle()
-        await refreshDevices()
+        // The enrolment's notice can offer Sign out (`device_in_other_account`), and a sign-out
+        // then owns `busy` until it ends: no first sync for a session already going, and never
+        // overwrite `.signingOut`, which would reopen `deleteAccount`'s `busy == nil` guard.
+        if busy == .signingIn(provider) {
+            busy = .syncing
+            reportNextSyncFailure = true
+            syncLoop.request()
+            await syncLoop.waitUntilIdle()
+            await refreshDevices()
+        }
         setOnboardingDone()
-        busy = nil
+        if busy == .syncing { busy = nil }
     }
 
     // MARK: Devices (DESIGN §3.2)
@@ -419,12 +433,18 @@ final class HerdrUpAccount: ObservableObject {
 
     /// Ends the session (on the service when it can be reached). Machines and prompts stay.
     func signOut() async {
+        #if DEBUG
+        signOutCalls += 1
+        #endif
         guard signedIn, busy != .signingOut else { return }
         busy = .signingOut
         defer { busy = nil }
         await session.signOut()
         // `onSignOut` clears the rest; make sure it ran even when the session was already gone.
         await clearAfterSignOut()
+        #if DEBUG
+        signOutsFinished += 1
+        #endif
     }
 
     /// DESIGN §6.1: a fresh sign-in with the same provider confirms, then the service deletes
