@@ -130,8 +130,8 @@ final class UITestReset: ObservableObject {
 }
 
 /// The app's root under `UITestReset`: the content, gone while a reset runs and rebuilt
-/// under a new identity after it, with the generation probe in a corner. Without a reuse
-/// token it is the content alone.
+/// under a new identity after it, with the generation probe in a corner. Only
+/// `UITestReuseApp` draws it; without a reuse token it is the content alone.
 struct UITestResetHost<Content: View>: View {
     private let content: () -> Content
     @ObservedObject private var reset = UITestReset.shared
@@ -159,6 +159,24 @@ struct UITestResetHost<Content: View>: View {
             }
         } else {
             content()
+        }
+    }
+}
+
+/// The app a reusing UI test runs (HerdrMain picks it when `UITestReset.token` is set):
+/// HerdrApp's launch and URL handling, with RootView under `UITestResetHost`. HerdrApp itself
+/// keeps RootView bare, because a layer around it changes how RootView's alerts present.
+struct UITestReuseApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+
+    init() {
+        HerdrApp.launch()
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            UITestResetHost { RootView() }
+                .onOpenURL(perform: HerdrApp.open)
         }
     }
 }

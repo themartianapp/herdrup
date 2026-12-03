@@ -10,13 +10,35 @@ import HerdrKit
 // Connect over the Citadel transport, list agents, read a pane, render it.
 // Termius-inspired dark. ANSI styling and gestures are follow-ups; plain
 // monospace is a readable terminal v1.
+/// The process entry. A UI test that reuses the running app (`HERDR_UITEST_REUSE`,
+/// App/UITestReset.swift) runs `UITestReuseApp`, whose root can be torn down and rebuilt.
+/// Every other run, and every release build, runs `HerdrApp` with nothing around RootView:
+/// any view layer there changes how RootView's alerts present (HerdrUpAccountTests'
+/// sign-out alert lost its tap under one, #1053).
 @main
+enum HerdrMain {
+    @MainActor static func main() {
+        #if DEBUG
+        if UITestReset.token != nil {
+            UITestReuseApp.main()
+            return
+        }
+        #endif
+        HerdrApp.main()
+    }
+}
+
 struct HerdrApp: App {
     // The app is otherwise pure SwiftUI; the adaptor is only for APNs registration + notification
     // callbacks, which have no SwiftUI equivalent. It bridges to PushCenter; RootView does the rest.
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     init() {
+        Self.launch()
+    }
+
+    /// What every launch does before the first view exists (UITestReuseApp's too).
+    static func launch() {
         // Start the tip-jar transaction listener at launch (mirroring PushCenter), so a
         // transaction that completes outside a purchase() call — e.g. an Ask-to-Buy
         // approved later — is finished promptly instead of waiting for Settings to open.
@@ -33,33 +55,27 @@ struct HerdrApp: App {
 
     var body: some Scene {
         WindowGroup {
-            root
-                .onOpenURL { url in
-                    // A pairing link (herdrup://pair#…) opens its confirmation; nothing
-                    // connects before the person taps Connect.
-                    if PairingRouter.isPairingLink(url) {
-                        PairingRouter.shared.open(url.absoluteString)
-                        return
-                    }
-                    // A guest invite (herdrup://guest-invite#…, or the relay's https /i/… page)
-                    // opens the Accept screen; everything else is the agent deep link.
-                    if GuestInviteRouter.isInviteLink(url) {
-                        GuestInviteRouter.shared.open(url.absoluteString)
-                        return
-                    }
-                    guard let paneID = AgentActivityDeepLink.agentID(from: url) else { return }
-                    PushCenter.shared.tapped(paneID: paneID)
-                }
+            RootView()
+                .onOpenURL(perform: Self.open)
         }
     }
 
-    @ViewBuilder private var root: some View {
-        #if DEBUG
-        // A UI test that reuses the running app rebuilds this whole tree between tests.
-        UITestResetHost { RootView() }
-        #else
-        RootView()
-        #endif
+    /// Every launch's URL handling (UITestReuseApp's too).
+    static func open(_ url: URL) {
+        // A pairing link (herdrup://pair#…) opens its confirmation; nothing
+        // connects before the person taps Connect.
+        if PairingRouter.isPairingLink(url) {
+            PairingRouter.shared.open(url.absoluteString)
+            return
+        }
+        // A guest invite (herdrup://guest-invite#…, or the relay's https /i/… page)
+        // opens the Accept screen; everything else is the agent deep link.
+        if GuestInviteRouter.isInviteLink(url) {
+            GuestInviteRouter.shared.open(url.absoluteString)
+            return
+        }
+        guard let paneID = AgentActivityDeepLink.agentID(from: url) else { return }
+        PushCenter.shared.tapped(paneID: paneID)
     }
 }
 
