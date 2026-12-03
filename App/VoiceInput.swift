@@ -38,7 +38,7 @@ final class SpeechDictator: ObservableObject {
     private var task: SFSpeechRecognitionTask?
     private var transcribeTask: Task<Void, Never>?
     private var configObserver: NSObjectProtocol?
-    private var openRouterRouteInterrupted = false
+    private let routeInterrupt = RouteInterruptBox()
     private var activeEngine: VoiceEngine = .onDevice
     private var activeContext: VoiceContext = .empty
     private var activeConfiguration: VoiceConfiguration = VoiceConfiguration.resolve(
@@ -285,20 +285,23 @@ final class SpeechDictator: ObservableObject {
                 }
             }
         }
-        openRouterRouteInterrupted = false
+        routeInterrupt.reset()
         if let existingObserver = configObserver {
             NotificationCenter.default.removeObserver(existingObserver)
             configObserver = nil
         }
-        // Apple stops AVAudioEngine before posting AVAudioEngineConfigurationChange. Observe on
-        // the main queue before starting so both startup and mid-recording route changes mark the
-        // attempt interrupted synchronously before Stop can drain or upload a partial prefix.
+        // Apple stops AVAudioEngine before posting AVAudioEngineConfigurationChange on an internal
+        // audio queue and warns against tearing down the engine synchronously inside the observer.
+        // Record only a lock-guarded interruption flag on the posting queue and hop to @MainActor
+        // for teardown; Stop also checks the flag + engine.isRunning synchronously.
+        let interruptBox = routeInterrupt
         configObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange,
             object: engine,
-            queue: .main
+            queue: nil
         ) { [weak self] _ in
-            MainActor.assumeIsolated {
+            interruptBox.markInterrupted(attempt: gen)
+            Task { @MainActor [weak self] in
                 self?.handleOpenRouterConfigurationChange(attempt: gen)
             }
         }
@@ -309,7 +312,6 @@ final class SpeechDictator: ObservableObject {
 
     private func handleOpenRouterConfigurationChange(attempt: Int) {
         guard activeEngine == .openRouter, state == .recording, generation == attempt else { return }
-        openRouterRouteInterrupted = true
         generation &+= 1
         finishAudio()
         pcmBuffer.reset()
@@ -320,7 +322,7 @@ final class SpeechDictator: ObservableObject {
 
     private func finishOpenRouterRecordingAndTranscribe() {
         let gen = generation
-        let interrupted = openRouterRouteInterrupted || !engine.isRunning
+        let interrupted = routeInterrupt.isInterrupted(attempt: gen) || !engine.isRunning
         finishAudio()
         guard !interrupted else {
             pcmBuffer.reset()
@@ -582,6 +584,31 @@ private final class RequestBox: @unchecked Sendable {
     func append(_ buffer: AVAudioPCMBuffer) {
         lock.lock(); let r = request; lock.unlock()
         r?.append(buffer)
+    }
+}
+
+/// Thread-safe interruption latch shared between AVAudioEngine's notification posting queue
+/// and the main-actor Stop path so route changes never tear down audio inside the observer.
+private final class RouteInterruptBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var interruptedAttempt: Int?
+
+    func reset() {
+        lock.lock()
+        interruptedAttempt = nil
+        lock.unlock()
+    }
+
+    func markInterrupted(attempt: Int) {
+        lock.lock()
+        interruptedAttempt = attempt
+        lock.unlock()
+    }
+
+    func isInterrupted(attempt: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return interruptedAttempt == attempt
     }
 }
 
