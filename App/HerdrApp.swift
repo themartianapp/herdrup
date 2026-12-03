@@ -56,7 +56,12 @@ struct HerdrApp: App {
     @ViewBuilder private var root: some View {
         #if DEBUG
         // A UI test that reuses the running app rebuilds this whole tree between tests.
-        UITestResetHost { RootView() }
+        // Any other run gets RootView itself, with no wrapper around it.
+        if UITestReset.token != nil {
+            UITestResetHost { RootView() }
+        } else {
+            RootView()
+        }
         #else
         RootView()
         #endif
