@@ -488,4 +488,38 @@ final class SettingsTests: XCTestCase {
                       "Accounts should show the exhausted account's status")
         attach(app, "settings-b-accounts")
     }
+
+    /// Settings › Preferences › Voice opens cleanly, toggles between On-device and BYOK OpenRouter,
+    /// reveals the Keychain API key field and model picker only when OpenRouter is selected, and
+    /// restores On-device before exit so subsequent tests keep a clean simulator default.
+    func testVoiceSettingsSwitchesEngineAndShowsOpenRouterControls() {
+        let app = XCUIApplication.launched(mock: "settings")
+        let voiceRow = app.buttons["settings-voice"].firstMatch
+        XCTAssertTrue(voiceRow.exists(within: 10), "Settings › Preferences should include the Voice row")
+        var scrolls = 0
+        while !app.frame.contains(voiceRow.frame), scrolls < 8 {
+            app.swipeUp()
+            scrolls += 1
+        }
+        voiceRow.tap()
+
+        let onDevice = app.buttons["voice-engine-on_device"].firstMatch
+        let openRouter = app.buttons["voice-engine-openrouter"].firstMatch
+        XCTAssertTrue(onDevice.exists(within: 10), "Voice page should offer On-device engine")
+        XCTAssertTrue(openRouter.exists(within: 10), "Voice page should offer OpenRouter engine")
+        XCTAssertTrue(app.textViews["voice-dictionary-field"].exists || app.textFields["voice-dictionary-field"].exists,
+                      "Voice page should offer the personal dictionary field")
+        attach(app, "settings-voice-on-device")
+
+        openRouter.tap()
+        XCTAssertTrue(app.secureTextFields["voice-openrouter-key"].exists(within: 5)
+                      || app.textFields["voice-openrouter-key"].exists,
+                      "Selecting OpenRouter should reveal the API key field")
+        XCTAssertTrue(app.buttons["voice-openrouter-model"].exists(within: 5),
+                      "Selecting OpenRouter should reveal the model picker")
+        attach(app, "settings-voice-openrouter")
+
+        // Restore On-device so simulator UserDefaults stay clean for later tests.
+        onDevice.tap()
+    }
 }

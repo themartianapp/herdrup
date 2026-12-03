@@ -1491,7 +1491,11 @@ struct GramView: View {
                     ComposerAttachButton(busy: loadingPhoto) { showAttachSheet = true }
                         .disabled(sending || loadingPhoto)
                         .accessibilityIdentifier("gram-attach-button")
-                    MicButton(text: $draft, recording: $draftDictating)
+                    MicButton(
+                        text: $draft,
+                        recording: $draftDictating,
+                        context: VoiceContext(knownTerms: roster.map(\.name))
+                    )
                         .fixedSize()
                         .disabled(sending || loadingPhoto)
                     // One slot for Send and Saved Prompts, so the Send press survives the swap

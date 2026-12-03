@@ -827,7 +827,11 @@ struct GuestPaneView: View {
                 ComposerAttachButton(busy: loadingAttachment) { showAttachSheet = true }
                     .disabled(!canAttach)
                     .accessibilityIdentifier("guest-attach-button")
-                MicButton(text: $reply, recording: $dictating)
+                MicButton(
+                    text: $reply,
+                    recording: $dictating,
+                    context: VoiceContext(activeAgent: agent?.name ?? access.agentName)
+                )
                     .fixedSize()
                     .disabled(!canCompose || sending)
                     .accessibilityIdentifier("guest-mic-button")

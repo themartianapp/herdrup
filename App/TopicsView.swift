@@ -1821,7 +1821,15 @@ private struct TopicChat: View {
                 ComposerAttachButton(busy: draft.loadingAttachment) { openAttachSheet() }
                     .disabled(!canAttach)
                     .accessibilityIdentifier("topic-attach-button")
-                MicButton(text: $draft.reply, isActive: isActive, recording: $dictating)
+                MicButton(
+                    text: $draft.reply,
+                    isActive: isActive,
+                    recording: $dictating,
+                    context: VoiceContext(
+                        activeAgent: model.agentName.isEmpty ? nil : model.agentName,
+                        topicTitle: topic.title
+                    )
+                )
                     .fixedSize()
                     .disabled(!canCompose || draft.sending)
                 // One slot for Send and Saved Prompts, so the Send press survives the swap
