@@ -38,6 +38,7 @@ final class SpeechDictator: ObservableObject {
     private var task: SFSpeechRecognitionTask?
     private var transcribeTask: Task<Void, Never>?
     private var configObserver: NSObjectProtocol?
+    private var openRouterRouteInterrupted = false
     private var activeEngine: VoiceEngine = .onDevice
     private var activeContext: VoiceContext = .empty
     private var activeConfiguration: VoiceConfiguration = VoiceConfiguration.resolve(
@@ -284,28 +285,31 @@ final class SpeechDictator: ObservableObject {
                 }
             }
         }
-        state = .recording
-        engine.prepare()
-        try engine.start()
+        openRouterRouteInterrupted = false
         if let existingObserver = configObserver {
             NotificationCenter.default.removeObserver(existingObserver)
             configObserver = nil
         }
-        // Apple stops AVAudioEngine on hardware route/sample-rate changes; surface the
-        // interruption instead of leaving the mic appearing live and uploading a partial prefix.
+        // Apple stops AVAudioEngine before posting AVAudioEngineConfigurationChange. Observe on
+        // the main queue before starting so both startup and mid-recording route changes mark the
+        // attempt interrupted synchronously before Stop can drain or upload a partial prefix.
         configObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange,
             object: engine,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 self?.handleOpenRouterConfigurationChange(attempt: gen)
             }
         }
+        state = .recording
+        engine.prepare()
+        try engine.start()
     }
 
     private func handleOpenRouterConfigurationChange(attempt: Int) {
         guard activeEngine == .openRouter, state == .recording, generation == attempt else { return }
+        openRouterRouteInterrupted = true
         generation &+= 1
         finishAudio()
         pcmBuffer.reset()
@@ -316,7 +320,15 @@ final class SpeechDictator: ObservableObject {
 
     private func finishOpenRouterRecordingAndTranscribe() {
         let gen = generation
+        let interrupted = openRouterRouteInterrupted || !engine.isRunning
         finishAudio()
+        guard !interrupted else {
+            pcmBuffer.reset()
+            activeAPIKey = nil
+            state = .idle
+            note = "Audio input changed during recording. Tap the mic to try again."
+            return
+        }
         let drained = pcmBuffer.drain()
         guard drained.samples.count >= VoiceWAVEncoder.minSampleCount else {
             activeAPIKey = nil

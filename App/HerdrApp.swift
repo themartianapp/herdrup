@@ -9605,8 +9605,8 @@ struct SettingsView: View {
             glyphDivider
             glyphRow("Instant typing", systemImage: "keyboard",
                      subtitle: "Shows what you type at once and checks it against the server.") {
-                SettingsMenuPicker("Instant typing", value: predictiveEchoLabel, identifier: "settings-instant-typing",
-                                   selection: $predictiveEcho,
+                SettingsMenuPicker("Instant typing", identifier: "settings-instant-typing",
+                                   selection: $predictiveEcho, fallback: PredictionEngine.Mode.auto.rawValue,
                                    choices: [(label: "Auto", value: PredictionEngine.Mode.auto.rawValue),
                                              (label: "Always", value: PredictionEngine.Mode.always.rawValue),
                                              (label: "Off", value: PredictionEngine.Mode.off.rawValue)])
@@ -9616,8 +9616,8 @@ struct SettingsView: View {
             // overrides it per agent for the session; an agent without topics opens Topics as Chat.
             glyphRow("omp agents open in", systemImage: "bubble.left.and.bubble.right",
                      subtitle: "Claude Code and Codex agents always open in the terminal.") {
-                SettingsMenuPicker("omp agents open in", value: ompOpensInLabel,
-                                   identifier: "settings-omp-opens-in", selection: $ompOpensIn,
+                SettingsMenuPicker("omp agents open in", identifier: "settings-omp-opens-in",
+                                   selection: $ompOpensIn, fallback: ChatPreference.defaultValue,
                                    choices: [(label: "Topics", value: ChatPreference.topics),
                                              (label: "Chat", value: ChatPreference.chat),
                                              (label: "Terminal", value: ChatPreference.terminal)])
@@ -9626,22 +9626,6 @@ struct SettingsView: View {
             previewsRow
             glyphDivider
             includeGuestPromptsRow
-        }
-    }
-
-    private var ompOpensInLabel: String {
-        switch ompOpensIn {
-        case ChatPreference.terminal: return "Terminal"
-        case ChatPreference.topics: return "Topics"
-        default: return "Chat"
-        }
-    }
-
-    private var predictiveEchoLabel: String {
-        switch PredictiveEchoSetting.mode(predictiveEcho) {
-        case .always: return "Always"
-        case .off: return "Off"
-        default: return "Auto"
         }
     }
 
@@ -9842,6 +9826,7 @@ struct SettingsView: View {
         }
         .buttonStyle(.plain)
     }
+
 
     // MARK: Index summaries (computed from live state)
 
@@ -10433,8 +10418,9 @@ struct SettingsView: View {
             HStack {
                 Text("An agent finishes").font(Typography.app(17)).foregroundStyle(Palette.text)
                 Spacer()
-                SettingsMenuPicker("An agent finishes", value: finishNotifications.wrappedValue.label,
-                                   identifier: "settings-notify-finishes", selection: finishNotifications,
+                // Every case is a choice, so the stored value is always one of them.
+                SettingsMenuPicker("An agent finishes", identifier: "settings-notify-finishes",
+                                   selection: finishNotifications, fallback: finishNotifications.wrappedValue,
                                    choices: FinishNotifications.allCases.map { (label: $0.label, value: $0) })
             }
             if finishNotifications.wrappedValue == .mine, turnOriginSupported == false {

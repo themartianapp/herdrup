@@ -8,7 +8,7 @@
  }},
  "script":{"shards":{
   "desktop-refs":{"run":"Tools/ci/macserve-desktop-refs.sh"},
-  "settings-stack":{"run":"Tools/ci/macserve-settings-stack.sh"},
+  "settings-stack":{"run":"Tools/ci/macserve-settings-stack.sh","prebuild":false},
   "duo-screenshots":{"run":"Tools/ci/duo-screenshots.sh"},
   "duo-column":{"run":"Tools/ci/duo-column.sh"},
   "crash-reports":{"run":"Tools/ci/crash-reports.sh"},

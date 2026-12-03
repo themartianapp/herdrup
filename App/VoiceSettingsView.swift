@@ -6,33 +6,33 @@ import SwiftUI
 /// `StablePickerMenu`.
 struct SettingsMenuPicker<Value: Hashable>: View {
     let title: String
-    let value: String
     let identifier: String
     let selection: Binding<Value>
+    let fallback: Value
     let choices: [(label: String, value: Value)]
 
     init(
         _ title: String,
-        value: String,
         identifier: String,
         selection: Binding<Value>,
+        fallback: Value,
         choices: [(label: String, value: Value)]
     ) {
         self.title = title
-        self.value = value
         self.identifier = identifier
         self.selection = selection
+        self.fallback = fallback
         self.choices = choices
     }
 
     var body: some View {
         StablePickerMenu(
             title,
-            value: value,
             identifier: identifier,
             selection: selection,
-            choices: choices
-        ) { pressed in
+            choices: choices,
+            fallback: fallback
+        ) { value, pressed in
             HStack(spacing: DesignTokens.Space.stackTight) {
                 Text(value).font(Typography.app(DesignTokens.Text.DisclosureTitle.size))
                 Image(systemName: "chevron.up.chevron.down")
@@ -294,9 +294,6 @@ struct VoiceSettingsView: View {
         let choices: [(label: String, value: String)] =
             VoiceOpenRouterPreset.presets.map { (label: $0.name, value: $0.id) }
             + [(label: "Custom…", value: Self.customMenuSentinel)]
-        let currentLabel = customModelMode
-            ? "Custom"
-            : (VoiceOpenRouterPreset.preset(for: store.openRouterModel)?.name ?? "Custom")
         let currentSubtitle = customModelMode
             ? "Blank restores \(VoiceOpenRouterPreset.defaultModelID)."
             : (VoiceOpenRouterPreset.preset(for: store.openRouterModel)?.detail ?? store.openRouterModel)
@@ -309,9 +306,9 @@ struct VoiceSettingsView: View {
                 Spacer(minLength: DesignTokens.Space.stackMedium)
                 SettingsMenuPicker(
                     "Model",
-                    value: currentLabel,
                     identifier: "voice-openrouter-model",
                     selection: selectedBinding,
+                    fallback: Self.customMenuSentinel,
                     choices: choices
                 )
             }
@@ -430,10 +427,10 @@ struct VoiceSettingsView: View {
 
     private func clearKey() {
         cancelPendingVerification()
-        apiKeyDraft = ""
-        keyStatus = nil
         do {
             try store.deleteAPIKey()
+            apiKeyDraft = ""
+            keyStatus = nil
         } catch {
             keyStatus = .failed("Couldn't clear key: \(error)")
         }
