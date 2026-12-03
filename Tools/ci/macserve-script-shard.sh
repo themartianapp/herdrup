@@ -17,9 +17,10 @@
 # These were the `ipad-script` shard with AgentListChromeTests, which runs in the `ipad`
 # UI-test shard now (it returns the app to full screen), and the references (desktop-refs).
 #
-# The template has built the Debug app for its iPhone 18 Pro (MACSERVE_SIMULATOR_ID) into the
-# derived data above MACSERVE_APP_DIR. ui-shard.sh builds into .build-dd and resolves packages
-# into SourcePackages, so both link to that derived data. desktop-refs adds the UI-test
+# For desktop-refs the template has built the Debug app for its iPhone 18 Pro
+# (MACSERVE_SIMULATOR_ID) into the derived data above MACSERVE_APP_DIR; settings-stack sets
+# "prebuild": false, so its derived data starts empty. ui-shard.sh builds into .build-dd and
+# resolves packages into SourcePackages, so both link to that derived data. desktop-refs adds the UI-test
 # bundle for the iPad there (build-for-testing); settings-stack builds its own Distribution
 # and SwiftTerm products. The iPads are this script's own simulators, only those its shard
 # uses, as duo-column.sh creates its iPhone Duo; they are deleted on exit. TestReceipts, with
@@ -42,7 +43,16 @@ esac
 
 TYPES=com.apple.CoreSimulator.SimDeviceType
 RUNTIMES=(com.apple.CoreSimulator.SimRuntime.iOS-27-0 com.apple.CoreSimulator.SimRuntime.iOS-27-1)
-DERIVED_DATA=$(cd "$MACSERVE_APP_DIR/../../.." && pwd) || exit 1
+# The derived data MACSERVE_APP_DIR (…/derived-data/Build/Products/<config>-iphonesimulator)
+# sits in. With "prebuild": false (settings-stack) the template builds nothing there, so the
+# directory may not exist yet: take it from the path, not by cd-ing into it, and create it.
+DERIVED_DATA=${MACSERVE_APP_DIR%/Build/Products/*}
+if [ "$DERIVED_DATA" = "$MACSERVE_APP_DIR" ] || [ -z "$DERIVED_DATA" ]; then
+  echo "::error::MACSERVE_APP_DIR is not under …/Build/Products/: $MACSERVE_APP_DIR" >&2
+  exit 1
+fi
+mkdir -p "$DERIVED_DATA" || exit 1
+DERIVED_DATA=$(cd "$DERIVED_DATA" && pwd) || exit 1
 # shellcheck source=Tools/ci/timeout-bin.sh
 . Tools/ci/timeout-bin.sh
 mkdir -p TestReceipts "$MACSERVE_OUTPUT"
