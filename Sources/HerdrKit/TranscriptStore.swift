@@ -273,6 +273,9 @@ public final class TranscriptStore {
     private var refreshAgain = false
     private var refreshWaiters: [CheckedContinuation<Void, Never>] = []
     public private(set) var hasSnapshot = false
+    /// True after `cursor_expired` invalidates the live cursor baseline until a live newest-page
+    /// reload establishes a fresh boundary, so sends staged during the gap never arm `Press Enter`.
+    private var recoveryBaselineExpired = false
     /// The snapshot was fetched without `relay` entries: once the client learns the server
     /// offers them (a later request's capability discovery, never a `ping` of its own), the
     /// next refresh reloads the newest page with them, once.
@@ -403,6 +406,14 @@ public final class TranscriptStore {
             return true
         } catch AgentTranscriptError.cursorExpired {
             guard version == generation else { return false }
+            // `herdr` rejects a session-A cursor with `cursor_expired` once the pane rolls
+            // to session B. Invalidate recovery before awaiting `reload` so both already-armed
+            // notices and late `agent_prompt_unsubmitted` receipts stay disarmed if `reload`
+            // fails (until a live page establishes a valid boundary).
+            recoveryBaselineExpired = true
+            let outboxBefore = outbox
+            outbox.invalidateRecoveryBaselines()
+            if outbox != outboxBefore { onChange?() }
             return await reload(client: client)
         } catch is CancellationError {
             return false
@@ -517,7 +528,8 @@ public final class TranscriptStore {
     @discardableResult
     public func stageOutgoing(text: String, author: TranscriptAuthor, files: [TranscriptAttachment] = []) -> String {
         let id = outbox.stage(text: text, author: author, entries: entries, sessionID: sessionID,
-                             baselineReady: hasSnapshot, files: files)
+                             baselineReady: hasSnapshot, files: files,
+                             recoveryInvalidated: recoveryBaselineExpired)
         onChange?()
         return id
     }
@@ -575,6 +587,7 @@ public final class TranscriptStore {
             && page.pendingAsk == pendingAsk && page.working == working
             && page.sessionID == sessionID && outbox == outboxBefore
         hasSnapshot = true
+        recoveryBaselineExpired = false
         snapshotWithoutRelays = !page.askedForRelays
         model = page.model
         plan = page.plan
