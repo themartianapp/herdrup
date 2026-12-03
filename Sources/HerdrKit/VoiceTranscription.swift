@@ -606,9 +606,24 @@ public final class OpenRouterVoiceClient: Sendable {
         context: VoiceContext,
         personalDictionary: [String]
     ) throws -> URLRequest {
+        try buildTranscribeRequestResolved(
+            wavData: wavData,
+            apiKey: apiKey,
+            resolvedModel: VoiceOpenRouterPreset.resolvedModelID(model),
+            context: context,
+            personalDictionary: personalDictionary
+        )
+    }
+
+    private func buildTranscribeRequestResolved(
+        wavData: Data,
+        apiKey: String,
+        resolvedModel: String,
+        context: VoiceContext,
+        personalDictionary: [String]
+    ) throws -> URLRequest {
         let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedKey.isEmpty else { throw OpenRouterVoiceError.missingAPIKey }
-        let resolvedModel = VoiceOpenRouterPreset.resolvedModelID(model)
 
         let payload = ChatCompletionRequest(
             model: resolvedModel,
@@ -645,15 +660,26 @@ public final class OpenRouterVoiceClient: Sendable {
     }
 
     /// Parses an OpenRouter `POST /chat/completions` HTTP response into cleaned transcript text.
-    /// Rejects HTTP 200 responses carrying top-level or choice-level errors or non-stop
-    /// `finish_reason` values (e.g. `length`, `error`, `content_filter`) so truncated dictation
-    /// is never silently appended as sendable text.
+    /// Rejects HTTP 200 responses carrying top-level or choice-level errors, missing/null
+    /// completion signals, or non-stop `finish_reason` values (`length`, `error`, `content_filter`)
+    /// so truncated dictation is never silently appended as sendable text.
     public static func parseTranscribeResponse(
         data: Data,
         statusCode: Int,
         model: String
     ) throws -> String {
-        let resolvedModel = VoiceOpenRouterPreset.resolvedModelID(model)
+        try parseTranscribeResponseResolved(
+            data: data,
+            statusCode: statusCode,
+            resolvedModel: VoiceOpenRouterPreset.resolvedModelID(model)
+        )
+    }
+
+    private static func parseTranscribeResponseResolved(
+        data: Data,
+        statusCode: Int,
+        resolvedModel: String
+    ) throws -> String {
         guard (200...299).contains(statusCode) else {
             throw mapHTTPError(data: data, statusCode: statusCode, model: resolvedModel)
         }
@@ -669,10 +695,11 @@ public final class OpenRouterVoiceClient: Sendable {
         if let choiceError = first.error {
             throw mapBodyError(choiceError, fallbackStatusCode: statusCode, model: resolvedModel)
         }
-        if let finish = first.finishReason?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-           !finish.isEmpty,
-           finish != "stop",
-           finish != "end_turn" {
+        guard let finish = first.finishReason?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !finish.isEmpty else {
+            throw OpenRouterVoiceError.incompleteTranscript(reason: "missing completion signal")
+        }
+        guard finish == "stop" || finish == "end_turn" else {
             throw OpenRouterVoiceError.incompleteTranscript(reason: finish)
         }
         let cleaned = normalizeTranscript(first.message.content.plainText)
@@ -704,18 +731,18 @@ public final class OpenRouterVoiceClient: Sendable {
         personalDictionary: [String] = []
     ) async throws -> String {
         let resolvedModel = VoiceOpenRouterPreset.resolvedModelID(model)
-        let request = try buildTranscribeRequest(
+        let request = try buildTranscribeRequestResolved(
             wavData: wavData,
             apiKey: apiKey,
-            model: resolvedModel,
+            resolvedModel: resolvedModel,
             context: context,
             personalDictionary: personalDictionary
         )
         let (data, http) = try await perform(request)
-        return try Self.parseTranscribeResponse(
+        return try Self.parseTranscribeResponseResolved(
             data: data,
             statusCode: http.statusCode,
-            model: resolvedModel
+            resolvedModel: resolvedModel
         )
     }
 

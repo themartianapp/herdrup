@@ -15,15 +15,7 @@ struct KeychainVoiceKeyStore {
 
     var service = "dev.herdr.voice"
     var account = "openrouter-api-key"
-    var accessGroup: String? = KeychainVoiceKeyStore.bundleAccessGroup
-
-    /// `HerdrKeychainAccessGroup` in Info.plist (`$(AppIdentifierPrefix)com.jerryfane.herdr`).
-    /// Unsigned simulator builds omit the prefix and fall back to the app's default group.
-    static var bundleAccessGroup: String? {
-        guard let group = Bundle.main.object(forInfoDictionaryKey: "HerdrKeychainAccessGroup") as? String,
-              !group.hasPrefix("com."), !group.hasPrefix("$(") else { return nil }
-        return group
-    }
+    var accessGroup: String? = AppKeychain.bundleAccessGroup
 
     private var baseQuery: [String: Any] {
         var query: [String: Any] = [

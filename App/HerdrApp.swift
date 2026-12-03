@@ -9605,22 +9605,22 @@ struct SettingsView: View {
             glyphDivider
             glyphRow("Instant typing", systemImage: "keyboard",
                      subtitle: "Shows what you type at once and checks it against the server.") {
-                menuPicker("Instant typing", value: predictiveEchoLabel, identifier: "settings-instant-typing",
-                           selection: $predictiveEcho,
-                           choices: [(label: "Auto", value: PredictionEngine.Mode.auto.rawValue),
-                                     (label: "Always", value: PredictionEngine.Mode.always.rawValue),
-                                     (label: "Off", value: PredictionEngine.Mode.off.rawValue)])
+                SettingsMenuPicker("Instant typing", value: predictiveEchoLabel, identifier: "settings-instant-typing",
+                                   selection: $predictiveEcho,
+                                   choices: [(label: "Auto", value: PredictionEngine.Mode.auto.rawValue),
+                                             (label: "Always", value: PredictionEngine.Mode.always.rawValue),
+                                             (label: "Off", value: PredictionEngine.Mode.off.rawValue)])
             }
             glyphDivider
             // "omp agents open in": Chat (default), Topics or Terminal (#481). The page's switch
             // overrides it per agent for the session; an agent without topics opens Topics as Chat.
             glyphRow("omp agents open in", systemImage: "bubble.left.and.bubble.right",
                      subtitle: "Claude Code and Codex agents always open in the terminal.") {
-                menuPicker("omp agents open in", value: ompOpensInLabel,
-                           identifier: "settings-omp-opens-in", selection: $ompOpensIn,
-                           choices: [(label: "Topics", value: ChatPreference.topics),
-                                     (label: "Chat", value: ChatPreference.chat),
-                                     (label: "Terminal", value: ChatPreference.terminal)])
+                SettingsMenuPicker("omp agents open in", value: ompOpensInLabel,
+                                   identifier: "settings-omp-opens-in", selection: $ompOpensIn,
+                                   choices: [(label: "Topics", value: ChatPreference.topics),
+                                             (label: "Chat", value: ChatPreference.chat),
+                                             (label: "Terminal", value: ChatPreference.terminal)])
             }
             glyphDivider
             previewsRow
@@ -9841,18 +9841,6 @@ struct SettingsView: View {
             glyphRow(label, systemImage: systemImage) { externalGlyph }
         }
         .buttonStyle(.plain)
-    }
-
-    /// Picker(.menu) as B draws it: the value and a chevron.up.chevron.down, Geist 17 textDim,
-    /// trailing; the menu lists the choices with a checkmark. A StablePickerMenu: a Settings
-    /// pass while the menu is open cannot drop the tap on a choice. Pressed, the label dims as
-    /// the SwiftUI `Menu` it replaces did (a system button's highlight, alpha 0.2).
-    private func menuPicker<Value: Hashable>(
-        _ title: String, value: String, identifier: String, selection: Binding<Value>,
-        choices: [(label: String, value: Value)]
-    ) -> some View {
-        SettingsMenuPicker(title, value: value, identifier: identifier, selection: selection,
-                           choices: choices)
     }
 
     // MARK: Index summaries (computed from live state)
@@ -10445,9 +10433,9 @@ struct SettingsView: View {
             HStack {
                 Text("An agent finishes").font(Typography.app(17)).foregroundStyle(Palette.text)
                 Spacer()
-                menuPicker("An agent finishes", value: finishNotifications.wrappedValue.label,
-                           identifier: "settings-notify-finishes", selection: finishNotifications,
-                           choices: FinishNotifications.allCases.map { (label: $0.label, value: $0) })
+                SettingsMenuPicker("An agent finishes", value: finishNotifications.wrappedValue.label,
+                                   identifier: "settings-notify-finishes", selection: finishNotifications,
+                                   choices: FinishNotifications.allCases.map { (label: $0.label, value: $0) })
             }
             if finishNotifications.wrappedValue == .mine, turnOriginSupported == false {
                 Text("Herdr on this machine can't tell your requests apart yet, so you'll hear about every agent that finishes.")

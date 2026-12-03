@@ -2,7 +2,8 @@ import HerdrKit
 import SwiftUI
 
 /// Shared Settings menu-picker presentation (used by both `SettingsView` and `VoiceSettingsView`):
-/// Geist 17 `textDim` value with trailing `chevron.up.chevron.down`, backed by `StablePickerMenu`.
+/// Geist `DisclosureTitle` value in `textDim` with trailing `chevron.up.chevron.down`, backed by
+/// `StablePickerMenu`.
 struct SettingsMenuPicker<Value: Hashable>: View {
     let title: String
     let value: String
@@ -33,9 +34,9 @@ struct SettingsMenuPicker<Value: Hashable>: View {
             choices: choices
         ) { pressed in
             HStack(spacing: DesignTokens.Space.stackTight) {
-                Text(value).font(Typography.app(17))
+                Text(value).font(Typography.app(DesignTokens.Text.DisclosureTitle.size))
                 Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 13, weight: .medium))
+                    .font(Typography.app(DesignTokens.Text.CountPill.size, .medium))
             }
             .foregroundStyle(Palette.textDim)
             .opacity(pressed ? 0.2 : 1)
@@ -56,6 +57,8 @@ struct VoiceSettingsView: View {
     @State private var customModelMode = false
     @State private var customModelDraft = ""
     @State private var testingKey = false
+    @State private var verifyTask: Task<Void, Never>?
+    @State private var keyOpGeneration = 0
     @State private var keyStatus: KeyStatus?
 
     private enum KeyStatus: Equatable {
@@ -99,7 +102,7 @@ struct VoiceSettingsView: View {
                 .padding(.horizontal, DesignTokens.Space.screenInset)
 
                 Text("Your key stays in this device's Keychain. HerdrUp does not save your audio locally; OpenRouter and its model providers process the upload under their data policies.")
-                    .font(Typography.app(13))
+                    .font(Typography.app(DesignTokens.Text.CountPill.size))
                     .foregroundStyle(Palette.textFaint)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, DesignTokens.Space.rowLead)
@@ -109,14 +112,14 @@ struct VoiceSettingsView: View {
             sectionHeader("VOCABULARY")
             VStack(alignment: .leading, spacing: DesignTokens.Space.stackSmall) {
                 Text("Personal dictionary")
-                    .font(Typography.app(15, .semibold))
+                    .font(Typography.app(DesignTokens.Text.PillName.size, .semibold))
                     .foregroundStyle(Palette.text)
                 TextField(
                     "herdr-app, gitmoot, TestFlight…",
                     text: $store.dictionary,
                     axis: .vertical
                 )
-                .font(Typography.machine(14))
+                .font(Typography.machine(DesignTokens.Text.PillDetail.size))
                 .foregroundStyle(Palette.text)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled(true)
@@ -129,7 +132,7 @@ struct VoiceSettingsView: View {
             .padding(.horizontal, DesignTokens.Space.screenInset)
 
             Text("Comma or newline separated. Active agent and topic names are added automatically for both engines.")
-                .font(Typography.app(13))
+                .font(Typography.app(DesignTokens.Text.CountPill.size))
                 .foregroundStyle(Palette.textFaint)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, DesignTokens.Space.rowLead)
@@ -137,6 +140,7 @@ struct VoiceSettingsView: View {
         }
         .padding(.bottom, DesignTokens.Space.rowLead)
         .onAppear { loadInitialState() }
+        .onDisappear { cancelPendingVerification() }
     }
 
     // MARK: - Sections
@@ -148,17 +152,17 @@ struct VoiceSettingsView: View {
             HStack(spacing: DesignTokens.Space.stackLarge) {
                 VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
                     Text(title)
-                        .font(Typography.app(17))
+                        .font(Typography.app(DesignTokens.Text.DisclosureTitle.size))
                         .foregroundStyle(Palette.text)
                     Text(subtitle)
-                        .font(Typography.app(14))
+                        .font(Typography.app(DesignTokens.Text.PillDetail.size))
                         .foregroundStyle(Palette.textDim)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: DesignTokens.Space.stackMedium)
                 if store.engine == engine {
                     Image(systemName: "checkmark")
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(Typography.app(DesignTokens.Text.PillDetail.size, .semibold))
                         .foregroundStyle(Palette.brand)
                         .accessibilityHidden(true)
                 }
@@ -177,13 +181,13 @@ struct VoiceSettingsView: View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.stackMedium) {
             HStack {
                 Text("API key")
-                    .font(Typography.app(15, .semibold))
+                    .font(Typography.app(DesignTokens.Text.PillName.size, .semibold))
                     .foregroundStyle(Palette.text)
                 Spacer()
                 Button(showKey ? "Hide" : "Show") {
                     showKey.toggle()
                 }
-                .font(Typography.app(13, .semibold))
+                .font(Typography.app(DesignTokens.Text.CountPill.size, .semibold))
                 .foregroundStyle(Palette.brand)
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("voice-key-reveal")
@@ -196,7 +200,7 @@ struct VoiceSettingsView: View {
                     SecureField("sk-or-v1-…", text: $apiKeyDraft)
                 }
             }
-            .font(Typography.machine(14))
+            .font(Typography.machine(DesignTokens.Text.PillDetail.size))
             .foregroundStyle(Palette.text)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled(true)
@@ -212,7 +216,7 @@ struct VoiceSettingsView: View {
                 Button(testingKey ? "Checking…" : "Save & test") {
                     verifyAndSaveKey()
                 }
-                .font(Typography.app(14, .semibold))
+                .font(Typography.app(DesignTokens.Text.PillDetail.size, .semibold))
                 .foregroundStyle(Palette.brand)
                 .buttonStyle(.plain)
                 .disabled(testingKey || apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -222,10 +226,9 @@ struct VoiceSettingsView: View {
                     Button("Clear") {
                         clearKey()
                     }
-                    .font(Typography.app(14, .semibold))
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size, .semibold))
                     .foregroundStyle(Palette.textDim)
                     .buttonStyle(.plain)
-                    .disabled(testingKey)
                     .accessibilityIdentifier("voice-key-clear")
                 }
 
@@ -238,12 +241,12 @@ struct VoiceSettingsView: View {
                     case .verified(let detail):
                         StatusDot(.done)
                         Text(detail)
-                            .font(Typography.app(13))
+                            .font(Typography.app(DesignTokens.Text.CountPill.size))
                             .foregroundStyle(Palette.textDim)
                     case .failed(let message):
                         StatusDot(.died)
                         Text(message)
-                            .font(Typography.app(13))
+                            .font(Typography.app(DesignTokens.Text.CountPill.size))
                             .foregroundStyle(Palette.text)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -285,10 +288,10 @@ struct VoiceSettingsView: View {
         return HStack(spacing: DesignTokens.Space.stackLarge) {
             VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
                 Text("Model")
-                    .font(Typography.app(17))
+                    .font(Typography.app(DesignTokens.Text.DisclosureTitle.size))
                     .foregroundStyle(Palette.text)
                 Text(currentSubtitle)
-                    .font(Typography.app(14))
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size))
                     .foregroundStyle(Palette.textDim)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -309,10 +312,10 @@ struct VoiceSettingsView: View {
     private var customModelRow: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.stackSmall) {
             Text("Custom model ID")
-                .font(Typography.app(14, .semibold))
+                .font(Typography.app(DesignTokens.Text.PillDetail.size, .semibold))
                 .foregroundStyle(Palette.textDim)
             TextField(VoiceOpenRouterPreset.defaultModelID, text: $customModelDraft)
-                .font(Typography.machine(14))
+                .font(Typography.machine(DesignTokens.Text.PillDetail.size))
                 .foregroundStyle(Palette.text)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled(true)
@@ -355,29 +358,50 @@ struct VoiceSettingsView: View {
         customModelDraft = store.openRouterModel
     }
 
-    /// Verifies the submitted draft against OpenRouter BEFORE overwriting the saved Keychain key,
-    /// so a mistyped draft never destroys a working saved key.
+    private func cancelPendingVerification() {
+        keyOpGeneration &+= 1
+        verifyTask?.cancel()
+        verifyTask = nil
+        testingKey = false
+    }
+
+    /// Runs a single owned verification operation against OpenRouter BEFORE overwriting the saved
+    /// Keychain key. Stale completions (superseded by another submit, Clear, or leaving the page)
+    /// are ignored and can never write to Keychain.
     private func verifyAndSaveKey() {
         let candidate = apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !candidate.isEmpty else { return }
+        cancelPendingVerification()
+        let gen = keyOpGeneration
         testingKey = true
         keyStatus = nil
-        Task {
+        verifyTask = Task {
             do {
                 let info = try await OpenRouterVoiceClient().verifyKey(apiKey: candidate)
+                guard !Task.isCancelled, keyOpGeneration == gen else { return }
                 try store.saveAPIKey(candidate)
                 let suffix = info.label.flatMap { $0.isEmpty ? nil : " (\($0))" } ?? ""
                 keyStatus = .verified("Key verified & saved\(suffix)")
             } catch let err as OpenRouterVoiceError {
-                keyStatus = .failed(err.userMessage)
+                guard !Task.isCancelled, keyOpGeneration == gen else { return }
+                if err != .cancelled {
+                    keyStatus = .failed(err.userMessage)
+                }
             } catch {
-                keyStatus = .failed("Couldn't save key: \(error.localizedDescription)")
+                guard !Task.isCancelled, keyOpGeneration == gen else { return }
+                if !(error is CancellationError) {
+                    keyStatus = .failed("Couldn't save key: \(error.localizedDescription)")
+                }
             }
-            testingKey = false
+            if keyOpGeneration == gen {
+                verifyTask = nil
+                testingKey = false
+            }
         }
     }
 
     private func clearKey() {
+        cancelPendingVerification()
         apiKeyDraft = ""
         keyStatus = nil
         do {

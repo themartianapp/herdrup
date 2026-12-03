@@ -248,6 +248,20 @@ final class VoiceTranscriptionTests: XCTestCase {
             XCTAssertEqual(error as? OpenRouterVoiceError, .incompleteTranscript(reason: "content_filter"))
         }
 
+        // Missing, null, or blank finish_reason must also be rejected (non-streaming requires
+        // an explicit successful stop/end_turn completion signal).
+        for payload in [
+            #"{"choices":[{"message":{"content":"Deploy the update"}}]}"#,
+            #"{"choices":[{"finish_reason":null,"message":{"content":"Deploy the update"}}]}"#,
+            #"{"choices":[{"finish_reason":"   ","message":{"content":"Deploy the update"}}]}"#,
+        ] {
+            XCTAssertThrowsError(
+                try OpenRouterVoiceClient.parseTranscribeResponse(data: Data(payload.utf8), statusCode: 200, model: "m")
+            ) { error in
+                XCTAssertEqual(error as? OpenRouterVoiceError, .incompleteTranscript(reason: "missing completion signal"))
+            }
+        }
+
         // Silence / empty response maps cleanly to .emptyTranscript.
         let empty = Data(#"{"choices":[{"finish_reason":"stop","message":{"content":"   \n  "}}]}"#.utf8)
         XCTAssertThrowsError(

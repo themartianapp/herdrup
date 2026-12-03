@@ -221,6 +221,12 @@ final class SpeechDictator: ObservableObject {
         // the box; only the request + task are swapped on a segment roll, never the engine.
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            state = .unavailable
+            note = "No microphone input is available right now."
+            return
+        }
         let box = self.box
         let relay = levelRelay
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
@@ -252,6 +258,13 @@ final class SpeechDictator: ObservableObject {
 
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            activeAPIKey = nil
+            state = .unavailable
+            note = "No microphone input is available right now."
+            return
+        }
         let sampleRate = format.sampleRate
         let pcm = self.pcmBuffer
         let relay = levelRelay

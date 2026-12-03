@@ -1494,7 +1494,7 @@ struct GramView: View {
                     MicButton(
                         text: $draft,
                         recording: $draftDictating,
-                        context: VoiceContext(knownTerms: roster.map(\.name))
+                        context: VoiceContext(knownTerms: roster.compactMap(\.name))
                     )
                         .fixedSize()
                         .disabled(sending || loadingPhoto)
