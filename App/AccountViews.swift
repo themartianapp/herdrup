@@ -707,19 +707,45 @@ extension View {
     /// offers to sign out of this account. The root passes `root: true` and stands back while
     /// the account page, which may sit in a sheet the root can't present over, shows them.
     func accountNoticeAlert(_ account: HerdrUpAccount, root: Bool = false) -> some View {
-        alert(account.notice?.title ?? "", isPresented: Binding(
-            get: { account.notice != nil && !(root && account.screenVisible) },
-            set: { if !$0 { account.notice = nil } }
-        ), presenting: account.notice) { notice in
-            if notice.action == .signOut {
-                Button("Sign out", role: .destructive) { Task { await account.signOut() } }
+        modifier(AccountNoticeAlert(account: account, root: root))
+    }
+}
+
+/// `accountNoticeAlert`. The alert presents its own copy of the notice (`shown`), which only a
+/// newer notice replaces and nothing sets back to nil. Dismissing the alert clears
+/// `account.notice` before SwiftUI runs the tapped button's action. An alert whose `presenting:`
+/// value was already nil then would rebuild its actions empty and drop the tap: the sign-in's
+/// sync and onboarding updates re-render the root while the `device_in_other_account` alert
+/// is up, and its Sign out never reached `signOut()` (herdrup #1053's runs).
+private struct AccountNoticeAlert: ViewModifier {
+    @ObservedObject var account: HerdrUpAccount
+    let root: Bool
+    @State private var shown: AccountNotice?
+
+    func body(content: Content) -> some View {
+        content
+            .alert(shown?.title ?? "", isPresented: Binding(
+                // Only once `shown` has caught up, so a new notice never flashes the last one.
+                get: { account.notice != nil && account.notice?.id == shown?.id && !(root && account.screenVisible) },
+                set: { if !$0, account.notice?.id == shown?.id { account.notice = nil } }
+            ), presenting: shown) { notice in
+                if notice.action == .signOut {
+                    Button("Sign out", role: .destructive) {
+                        #if DEBUG
+                        account.noteSignOutTap()
+                        #endif
+                        Task { await account.signOut() }
+                    }
                     .accessibilityIdentifier("account-notice-sign-out")
-                Button("Not now", role: .cancel) {}
-            } else {
-                Button("OK", role: .cancel) {}
+                    Button("Not now", role: .cancel) {}
+                } else {
+                    Button("OK", role: .cancel) {}
+                }
+            } message: { notice in
+                Text(notice.message)
             }
-        } message: { notice in
-            Text(notice.message)
-        }
+            .onChange(of: account.notice, initial: true) { _, notice in
+                if let notice { shown = notice }
+            }
     }
 }

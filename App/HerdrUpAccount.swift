@@ -73,13 +73,16 @@ final class HerdrUpAccount: ObservableObject {
     /// Sign-ins started since launch: the number `signIn()` checks before touching `busy`.
     private var signInAttempts = 0
     #if DEBUG
-    /// UI tests (`account-signout-probe`): how many times `signOut()` was entered and how many
-    /// of those ran to the end, so a failed sign-out says whether the tap reached it.
+    /// UI tests (`account-signout-probe`): how many times the notice's Sign out button ran its
+    /// action, how many times `signOut()` was entered and how many of those ran to the end, so a
+    /// failed sign-out says whether the tap reached the button, and the button `signOut()`.
+    @Published private(set) var signOutTaps = 0
     @Published private(set) var signOutCalls = 0
     @Published private(set) var signOutsFinished = 0
     var signOutProbe: String {
-        "calls=\(signOutCalls) finished=\(signOutsFinished) busy=\(busy.map { "\($0)" } ?? "none") signedIn=\(signedIn)"
+        "taps=\(signOutTaps) calls=\(signOutCalls) finished=\(signOutsFinished) busy=\(busy.map { "\($0)" } ?? "none") signedIn=\(signedIn)"
     }
+    func noteSignOutTap() { signOutTaps += 1 }
     #endif
     /// The first-launch sign-in screen (1B) was answered: signed in, or "Set up without an
     /// account".
