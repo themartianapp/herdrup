@@ -47,6 +47,11 @@ final class CopiedCommandReceipt {
     static let shared = CopiedCommandReceipt()
     private(set) var text: String?
 
+    #if DEBUG
+    /// A UI test reusing the app (UITestReset): nothing copied yet.
+    func resetForUITest() { text = nil }
+    #endif
+
     func record(_ command: String) {
         UIPasteboard.general.string = command
         UINotificationFeedbackGenerator().notificationOccurred(.success)

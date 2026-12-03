@@ -23,4 +23,10 @@ final class GramInboxStore: ObservableObject {
     @Published var inbox = GramInbox()
 
     private init() {}
+
+    #if DEBUG
+    /// A UI test reusing the app (UITestReset): the list, digest, unread count and poll
+    /// state of a fresh launch.
+    func resetForUITest() { inbox = GramInbox() }
+    #endif
 }

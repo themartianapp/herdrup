@@ -20,12 +20,89 @@ final class GramTests: XCTestCase {
     /// and Read all. iPhone keeps them on the page (search button, the "Gram ›" pill's sheet).
     private var hasSidebar: Bool { UIDevice.current.userInterfaceIdiom != .phone }
 
+    /// The Gram page in the `list` mock. A test that adds no environment shares the running
+    /// app with the one before it (XCUIApplication.reused: reset, not relaunched);
+    /// `testReuseResetMatchesAFreshLaunch` holds the reset to what a fresh launch shows.
     private func launchGram(environment: [String: String] = [:]) -> XCUIApplication {
-        let app = XCUIApplication.launched(mock: "list", environment: environment)
+        let app = environment.isEmpty
+            ? XCUIApplication.reused(mock: "list")
+            : XCUIApplication.launched(mock: "list", environment: environment)
+        openGramTab(app)
+        return app
+    }
+
+    private func openGramTab(_ app: XCUIApplication) {
         let tab = app.buttons["Gram"].firstMatch
         XCTAssertTrue(tab.exists(within: 10))
         tab.tap()
-        return app
+    }
+
+    /// What the Gram page and the mock daemon say, once it holds still: where the feed opens
+    /// (the unread rule), the posts, file fetches and older pages the mock answered, and the
+    /// saved badges drawn.
+    private struct GramState: Equatable {
+        var unreadRule: String
+        var postCalls: String
+        var getFileCalls: String
+        var listPages: String
+        var savedBadges: Int
+    }
+
+    private func gramState(_ app: XCUIApplication) -> GramState {
+        XCTAssertTrue(app.descendants(matching: .any)["gram-bubble-g4"].exists(within: 10),
+                      "the Gram page should load the mock inbox")
+        let read = waitForStable(timeout: 15, interval: 0.5, matches: 2) { () -> GramState in
+            let rule = probe(app, "gram-unread-rule")
+            return GramState(unreadRule: rule.exists ? rule.label : "none",
+                             postCalls: probe(app, "gram-post-calls").label,
+                             getFileCalls: probe(app, "gram-get-file-calls").label,
+                             listPages: probe(app, "gram-list-pages").label,
+                             savedBadges: app.descendants(matching: .any)
+                                .matching(identifier: "gram-saved-badge").count)
+        }
+        XCTAssertTrue(read.stable, "the Gram page should settle; last read \(read.value)")
+        return read.value
+    }
+
+    /// The reuse reset (App/UITestReset.swift) leaves nothing of the test before: an app
+    /// that read everything, saved a message, posted one and has an image open reads, after
+    /// the reset, exactly as a fresh launch does.
+    func testReuseResetMatchesAFreshLaunch() {
+        let fresh = XCUIApplication.launched(mock: "list")
+        openGramTab(fresh)
+        let expected = gramState(fresh)
+        XCTAssertEqual(expected.unreadRule, "3 unread", "precondition: a fresh launch opens at the unread rule")
+
+        // Not the app above: reused(mock:) launches its own, which the next call resets.
+        let app = launchGram()
+        _ = tapReadAll(app)
+        let bubble = app.descendants(matching: .any)["gram-bubble-g4"]
+        XCTAssertTrue(bubble.exists(within: 5), "g4 should draw")
+        bubble.press(forDuration: 1.2)
+        let save = app.buttons["Save"].firstMatch
+        XCTAssertTrue(save.exists(within: 5), "the message menu offers Save")
+        save.tap()
+        XCTAssertTrue(bubble.descendants(matching: .any)["gram-saved-badge"].exists(within: 3),
+                      "a saved message shows its badge")
+        let field = app.textViews["gram-composer-input"]
+        XCTAssertTrue(field.exists(within: 5))
+        field.tap()
+        field.typeText("Left behind")
+        app.buttons["gram-send-button"].tap()
+        _ = waitForPostCall(app, containing: "text=Left behind")
+        let dirtied = gramState(app)
+        XCTAssertNotEqual(dirtied, expected, "precondition: the test changed what the probes read")
+        // Last, an image left open over the page (its probes are hidden under it).
+        let card = attachmentCard(app, message: "g3")
+        XCTAssertTrue(card.exists(within: 10), "the image should draw as an image card")
+        reveal(card, in: app, older: true)
+        card.tap()
+        XCTAssertTrue(waitForLabel(probe(app, "gram-opened-file"), matching: "opened:vetrina-live\\.png", timeout: 5),
+                      "the image should open")
+
+        let reset = launchGram()
+        XCTAssertEqual(gramState(reset), expected, "after the reset the Gram page should read as on a fresh launch")
+        XCTAssertEqual(probe(reset, "gram-opened-file").label, "none", "the reset closes the open image")
     }
 
     /// The search field: in the sidebar on iPad/Mac (always there, no toggle on the page),
