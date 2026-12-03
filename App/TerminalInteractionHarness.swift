@@ -98,6 +98,12 @@ final class TerminalInteractionDriver: @unchecked Sendable {
     private var gramPosts = 0
     private var prompts = 0
     private var lastPrompt = ""
+    /// Work under way on this driver: its open `pane.stream`s (until the ticker ends) and its
+    /// requests and delayed commits still running (a `.delayed` resize sleeps 900 ms, an
+    /// `.afterResponse` commit lands 350 ms after its reply). A UI test reusing the app waits
+    /// for both to reach zero before it swaps in a fresh root (`outstanding`).
+    private var openStreams = 0
+    private var inFlight = 0
     private let paneID: String
     private let control: Bool
     private let history = ["first-known-command", "second-known-command"]
@@ -107,6 +113,25 @@ final class TerminalInteractionDriver: @unchecked Sendable {
         self.control = control
         if paneID.isEmpty { _ = Self.activity }
     }
+
+    /// The root driver the fixture's transports are built on (`TerminalInteractionHarness.driver`).
+    /// A UI test reusing the app REPLACES it rather than emptying it
+    /// (`TerminalInteractionHarness.resetForUITest`): the old tree's transports keep the old
+    /// root, so a request or stream of theirs that lands late lands there, never in the next
+    /// test's counters.
+    static var root: TerminalInteractionDriver {
+        rootMutex.lock(); defer { rootMutex.unlock() }
+        if let current = currentRoot { return current }
+        let made = TerminalInteractionDriver(control: ScreenshotMock.mode == .control)
+        currentRoot = made
+        return made
+    }
+    static func replaceRoot() {
+        rootMutex.lock(); defer { rootMutex.unlock() }
+        currentRoot = TerminalInteractionDriver(control: ScreenshotMock.mode == .control)
+    }
+    private static let rootMutex = NSLock()
+    private static var currentRoot: TerminalInteractionDriver?
 
     private func locked<T>(_ body: () throws -> T) rethrows -> T {
         mutex.lock(); defer { mutex.unlock() }
@@ -135,6 +160,8 @@ final class TerminalInteractionDriver: @unchecked Sendable {
     }()
 
     func roundTrip(_ line: String) async throws -> String {
+        locked { inFlight += 1 }
+        defer { locked { inFlight -= 1 } }
         let request = try JSONDecoder().decode(Request.self, from: Data(line.utf8))
         if let id = request.params?.paneID, id != paneID {
             return try await pane(id).roundTrip(line)
@@ -224,9 +251,12 @@ final class TerminalInteractionDriver: @unchecked Sendable {
             }
         }
         if plan.0 == .afterResponse {
+            // Counted until it commits: it outlives the request that started it.
+            locked { inFlight += 1 }
             Task {
                 try? await Task.sleep(nanoseconds: 350_000_000)
                 commit()
+                self.locked { self.inFlight -= 1 }
             }
         } else {
             commit()
@@ -248,7 +278,7 @@ final class TerminalInteractionDriver: @unchecked Sendable {
         return AsyncThrowingStream { c in
             let token = UUID()
             locked {
-                continuation = c; lifetime = token; opens += 1; claimed = nil
+                continuation = c; lifetime = token; opens += 1; claimed = nil; openStreams += 1
                 c.yield(Self.json(["id": request.id, "result": ["type": "stream_started",
                     "pane_id": paneID, "epoch": epoch, "cols": cols, "rows": rows,
                     "base_seq": offset, "resync": true]]))
@@ -261,6 +291,7 @@ final class TerminalInteractionDriver: @unchecked Sendable {
                 defer {
                     if let self {
                         self.locked {
+                            self.openStreams -= 1
                             if self.lifetime == token {
                                 self.continuation = nil
                                 self.lifetime = nil
@@ -410,7 +441,21 @@ final class TerminalInteractionDriver: @unchecked Sendable {
                   "previous": previousActions, "next": nextActions, "clears": clearActions,
                   "legacyPrevious": legacyPrevious, "kittyPrevious": kittyPrevious,
                   "input": input, "historyIndex": historyIndex, "offset": offset,
-                  "scenario": scenario.rawValue, "epoch": epoch, "bytes": receivedHex] }
+                  "scenario": scenario.rawValue, "epoch": epoch, "bytes": receivedHex,
+                  "kitty": kitty] }
+    }
+
+    /// This driver's open streams and running requests, with every pane's: zero when
+    /// nothing the tree started on it can still land.
+    func outstanding() -> (streams: Int, requests: Int) {
+        let (own, panes) = locked { ((openStreams, inFlight), Array(children.values)) }
+        var total = (streams: own.0, requests: own.1)
+        for pane in panes {
+            let work = pane.outstanding()
+            total.streams += work.streams
+            total.requests += work.requests
+        }
+        return total
     }
 
     /// Every pane's claim counters, keyed by pane id. Lives on the ROOT driver, whose
@@ -487,7 +532,10 @@ final class TerminalInteractionHarness: ObservableObject {
     }
     static let agents = [MockTransport.pagingAgent(kind: "RESIZE-ALFA", pane: "ix:a"),
                          MockTransport.pagingAgent(kind: "RESIZE-BRAVO", pane: "ix:b")]
-    static let driver = TerminalInteractionDriver(control: ScreenshotMock.mode == .control)
+    /// The root driver of the current fixture tree. Read from the root's stored-property
+    /// initializer, so it is not main-actor bound; `TerminalInteractionDriver.root` holds it
+    /// under its own lock and `resetForUITest` replaces it.
+    nonisolated static var driver: TerminalInteractionDriver { TerminalInteractionDriver.root }
     @Published private(set) var revision = 0
     /// A stand-in for the software keyboard's share of the pane, animated like the real
     /// thing so the terminal band really sweeps through intermediate heights.
@@ -540,6 +588,81 @@ final class TerminalInteractionHarness: ObservableObject {
         surfaces.first(where: { $0.value.isForeground() })?.key ?? "ix:a"
     }
     static var enabled: Bool { ScreenshotMock.mode == .resize || ScreenshotMock.mode == .control }
+
+    /// The fixture's own delayed work (`keyboard-show-live`, `bounce`, `reply-dictation`),
+    /// kept so a UI test reusing the app can cancel it and wait until none is still running:
+    /// dictation would otherwise post its lines into the next test's reply field.
+    private var fixtureTasks: [Task<Void, Never>] = []
+    private var fixtureTasksRunning = 0
+    private func fixtureTask(_ body: @escaping @MainActor () async -> Void) {
+        fixtureTasksRunning += 1
+        fixtureTasks.append(Task { @MainActor in
+            await body()
+            self.fixtureTasksRunning -= 1
+        })
+    }
+
+    /// How long the old tree's work must have stayed at zero before the reset trusts it.
+    /// A pane's geometry release (`LiveTerminalView`'s `releaseGeometryOwnership`) is a
+    /// detached task that awaits the resize in flight, hops to the main actor, and only
+    /// then sends its `lock:false`: between the resize finishing and that send nothing is
+    /// counted for a moment. 200 ms is many times that hop; the delayed release itself is
+    /// counted from the moment it is sent until the 900 ms `.delayed` reply returns.
+    private static let resetQuietWindow: CFTimeInterval = 0.2
+
+    /// PUT THE FIXTURE BACK WHERE A FRESH LAUNCH STARTS, for a UI test reusing the app
+    /// (`UITestReset`). Called with the root view already torn down; returns nil when done,
+    /// or what was still running when `timeout` ran out — and then nothing is swapped and
+    /// the caller must not tell the test the app is clean (fail closed).
+    ///
+    /// 1. Cancel the fixture's own tasks and the sweep journal's timer.
+    /// 2. Drain, polling every 20 ms: the old root driver's (and its panes') open streams and
+    ///    requests in flight (`outstanding`: the pane streams end when HerdrKit's reader is
+    ///    cancelled; the late `lock:false` of a dismantled pane and any `.delayed` /
+    ///    `.afterResponse` resize are counted until they finish), fixture tasks still
+    ///    running, and panes still registered (a pane unregisters in its `stop()`). All
+    ///    must stay zero for `resetQuietWindow`.
+    /// 3. Swap in a fresh root driver, so anything of the old tree that still arrives lands
+    ///    in the old one, and clear the harness's per-run state.
+    static func resetForUITest(timeout: CFTimeInterval = 5) async -> String? {
+        guard enabled else { return nil }
+        let harness = shared
+        harness.fixtureTasks.forEach { $0.cancel() }
+        harness.journalTimer?.invalidate()
+        harness.journalTimer = nil
+        let old = driver
+        let start = CACurrentMediaTime()
+        var quietSince: CFTimeInterval?
+        while true {
+            let work = old.outstanding()
+            let tasks = harness.fixtureTasksRunning
+            let panes = harness.surfaces.count
+            let now = CACurrentMediaTime()
+            if work.streams == 0, work.requests == 0, tasks == 0, panes == 0 {
+                let since = quietSince ?? now
+                quietSince = since
+                if now - since >= resetQuietWindow { break }
+            } else {
+                quietSince = nil
+            }
+            if now - start >= timeout {
+                return "streams=\(work.streams) requests=\(work.requests) tasks=\(tasks) panes=\(panes)"
+            }
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        TerminalInteractionDriver.replaceRoot()
+        harness.fixtureTasks = []
+        harness.surfaces = [:]
+        harness.fits = [:]
+        harness.naturalPanes = []
+        harness.committedFits = [:]
+        harness.stability = [:]
+        harness.journal = nil
+        harness.journalSerial = 0
+        harness.dropTargets = 0
+        harness.spacer.height = 0
+        return nil
+    }
 
     /// The file the composer's attach sheet "picks" under this harness, in place of the
     /// out-of-process document picker XCUITest cannot drive. nil outside the harness,
@@ -876,8 +999,9 @@ final class TerminalInteractionHarness: ObservableObject {
             // A line of output while the keyboard is still rising (the animation runs
             // 0.25 s), long before the sweep's grid can reach the PTY.
             sweepKeyboard(hiding: false)
-            Task { @MainActor in
+            fixtureTask { [self] in
                 try? await Task.sleep(nanoseconds: 100_000_000)
+                guard !Task.isCancelled else { return }
                 appendSweepMark()
             }
         case "keyboard-hide": sweepKeyboard(hiding: true)
@@ -894,9 +1018,9 @@ final class TerminalInteractionHarness: ObservableObject {
             }
         case "bounce":
             let id = activeID
-            Task { @MainActor in
+            fixtureTask { [self] in
                 for width in [120, 80, 120] {
-                    guard let surface = surfaces[id], surface.view?.window != nil else { return }
+                    guard !Task.isCancelled, let surface = surfaces[id], surface.view?.window != nil else { return }
                     naturalPanes.remove(id)
                     fits[id] = (width, 24)
                     surface.requestFit(width, 24)
@@ -925,9 +1049,10 @@ final class TerminalInteractionHarness: ObservableObject {
             // Dictation writes the reply through its binding, one partial result at a
             // time, while the field isn't being typed in. Twenty-four lines ending in a
             // marker, delivered in chunks, so the field must follow the growing end.
-            Task { @MainActor in
+            fixtureTask {
                 var text = ""
                 for line in 1...24 {
+                    guard !Task.isCancelled else { return }
                     text += (line == 1 ? "" : " ") + "dictated line \(line)"
                     if line == 24 { text += " dictation-tail" }
                     NotificationCenter.default.post(name: Self.replyTextNotification, object: text)

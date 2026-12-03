@@ -5,10 +5,15 @@ import UIKit
 /// screenshots retain the independent visual evidence in each result bundle.
 class TerminalInteractionTestCase: XCTestCase {
     var app: XCUIApplication!
+    /// Whether this class's tests share one running app between tests with the same launch
+    /// key (`XCUIApplication.reused(mock:environment:fresh:)`, App/UITestReset.swift): the
+    /// app is reset between them instead of relaunched, and tearDown leaves it running. Off
+    /// by default: every test launches its own app and tearDown ends it.
+    class var reuseApp: Bool { false }
     override func setUp() { super.setUp(); continueAfterFailure = false }
     override func tearDown() {
         XCUIDevice.shared.orientation = .portrait
-        app?.terminate()
+        if !type(of: self).reuseApp { app?.terminate() }
         super.tearDown()
     }
 
@@ -17,12 +22,20 @@ class TerminalInteractionTestCase: XCTestCase {
     /// history records, where the prompt is legitimately off-viewport.
     private(set) var fixtureMode = ""
 
-    func launch(_ mode: String, environment: [String: String] = [:]) {
+    /// Mounts the `mode` fixture with `environment`. In a class that reuses the app, the
+    /// running app is reset instead when it has the same launch key, unless `fresh`; the
+    /// readiness checks below are the same either way. Without reuse `fresh` changes nothing:
+    /// every launch is fresh.
+    func launch(_ mode: String, environment: [String: String] = [:], fresh: Bool = false) {
         fixtureMode = mode
-        app = XCUIApplication.forUITest()
-        app.launchEnvironment.merge(environment) { _, new in new }
-        app.launchEnvironment["HERDR_SCREENSHOT_MOCK"] = mode
-        app.launch()
+        if type(of: self).reuseApp {
+            app = XCUIApplication.reused(mock: mode, environment: environment, fresh: fresh)
+        } else {
+            app = XCUIApplication.forUITest()
+            app.launchEnvironment.merge(environment) { _, new in new }
+            app.launchEnvironment["HERDR_SCREENSHOT_MOCK"] = mode
+            app.launch()
+        }
         XCTAssertTrue(app.staticTexts["terminal-interaction-probe"].exists(within: 15))
         wait {
             ($0["opens"] as? Int) == 1 && ($0["requests"] as? Int ?? 0) > 0

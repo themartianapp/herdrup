@@ -14,8 +14,14 @@ import UIKit
 ///    goes away (`UITestResetHost` draws nothing), so every `@State` and `@StateObject` dies
 ///    and every view's `.task` (the Gram page's 6 s head poll) is cancelled.
 /// 2. After a short settle, so mock answers already in flight land before the reset rather
-///    than after it, every process-lifetime holder a test can change is reset (`holders`),
-///    and the launch-time resets run again (`launchResets`).
+///    than after it, the terminal fixture is drained and swapped for a fresh one
+///    (`TerminalInteractionHarness.resetForUITest`, terminal mocks only; see "Terminal
+///    holders" below). If its work does not drain in time the reset stops right there: the
+///    tree stays down, the generation does not move, and the probe reads
+///    `<token>:<generation>:dirty <what was still running>`, so the test launches a fresh
+///    app rather than run on a dirty one (fail closed). Then every process-lifetime holder
+///    a test can change is reset (`holders`), and the launch-time resets run again
+///    (`launchResets`).
 /// 3. The tree is built again under a new identity, and the generation probe
 ///    (`uitest-generation`, label `<token>:<generation>`) moves on. The test acts only once
 ///    it reads the new value (XCUIApplication.reused, HerdrUITests/Support/Launch.swift).
@@ -27,7 +33,30 @@ import UIKit
 ///
 /// A holder missing here leaks one test's state into the next. GramTests'
 /// testReuseResetMatchesAFreshLaunch dirties every holder below and checks the probes read
-/// as on a fresh launch.
+/// as on a fresh launch; TerminalControlTests' testResetLeavesNoTerminalState does the same
+/// for the terminal fixture.
+///
+/// TERMINAL HOLDERS: every singleton or process-lifetime value the terminal fixture's path
+/// touches (TerminalInteractionRoot, LiveTerminalView, the composer), and whether a reset
+/// resets it.
+///
+/// | Holder | Reset | Why |
+/// |---|---|---|
+/// | `TerminalInteractionHarness.driver` (root mock driver, its pane children, their streams and tickers) | YES, replaced | Counts every input, claim, upload and prompt; the old tree's transports keep the old instance, so late work lands there. |
+/// | Old driver's open streams, requests in flight, `.delayed`/`.afterResponse` resizes, a pane's late `lock:false` release | YES, drained | Counted on the driver (`outstanding`); the reset waits for zero, bounded, and fails closed. |
+/// | `TerminalInteractionHarness.shared` fits, natural panes, committed fits, stability, sweep journal and its timer, drop-target count, registered panes | YES | Per-run fixture state the probe reports; registered panes must already be gone (each unregisters in `stop()`). |
+/// | Fixture tasks (`reply-dictation`, `bounce`, `keyboard-show-live`) | YES, cancelled and drained | Dictation would post into the next test's reply field. |
+/// | `KeyboardSpacerBox.height` (the fixture keyboard) | YES | `keyboard-show` leaves 220 pt that would squeeze the next pane. |
+/// | `TypingLatencyRecorder.shared` | YES | Process-wide samples and keys in flight from typed input. |
+/// | `MockTransport` recorders, `GramPostFailureCounter` | YES (`holders`) | Already reset for GramTests. |
+/// | `LiveTerminalView` coordinator geometry generation / release task | NO | Per coordinator, die with the tree; the old release is drained above. |
+/// | `TerminalInteractionDriver.activity`, `echoDelayNanos`, other static lets | NO | Immutable for the process (environment or a fixed observer). |
+/// | `UITestMotion.off` (`HERDR_NO_ANIMATIONS`) | NO | Read once at launch; part of the reuse key, so a different value launches fresh. |
+/// | `AppActivity` | NO | Mirrors the app's real foreground state; a test that left the app inactive gets a fresh launch. |
+/// | Pasteboard, temporary files | NO | System-owned; a relaunch does not clear them either. |
+/// | `ContentCache` kept terminal screen | NO | The fixture's `HerdrClient` has no content cache, so nothing is kept or shown. |
+/// | `ChatPreference` session choice, `MuteStore`, `SavedTerminalsStore`, `PushCenter`, `LiveActivityController`, `TypingLatencyContext`, `ServerUpdateModel` | NO | Never written by the terminal fixture's tests (no session, host or push in the mock root); `TypingLatencyContext` only labels the network. |
+/// | `@AppStorage` font, zoom, echo, classic-prompt and sidebar keys, `hasSeenGesturesHelp` | NO | No terminal test changes them; a relaunch would keep them too. |
 @MainActor
 final class UITestReset: ObservableObject {
     static let shared = UITestReset()
@@ -51,6 +80,9 @@ final class UITestReset: ObservableObject {
     @Published private(set) var rootID = UUID()
     /// Resets finished since launch; the probe's value.
     @Published private(set) var generation = 0
+    /// Why the last reset stopped before rebuilding the tree (the terminal fixture still had
+    /// work running), or nil. Shown on the probe so the test launches fresh at once.
+    @Published private(set) var failure: String?
     /// Whether a reset is under way (from the notification to the new generation).
     private var running = false
 
@@ -94,6 +126,7 @@ final class UITestReset: ObservableObject {
         GramRowRenders.reset()
         MermaidRenderer.shared.resetForUITest()
         CopiedCommandReceipt.shared.resetForUITest()
+        TypingLatencyRecorder.shared.reset()
     }
 
     private func reset() async {
@@ -121,9 +154,17 @@ final class UITestReset: ObservableObject {
         resetting = true
         // Let the tree's removal cancel its tasks and the mock's in-flight answers land.
         try? await Task.sleep(nanoseconds: 300_000_000)
+        // The terminal fixture's streams, round trips and delayed resizes, counted rather
+        // than slept out. Still running at the deadline: stop with the tree down and the
+        // generation unchanged (see the type's doc).
+        if let busy = await TerminalInteractionHarness.resetForUITest() {
+            failure = busy
+            return
+        }
         Self.holders()
         Self.launchResets()
         rootID = UUID()
+        failure = nil
         resetting = false
         generation += 1
     }
@@ -154,12 +195,19 @@ struct UITestResetHost<Content: View>: View {
                     .frame(width: 1, height: 1)
                     .accessibilityElement()
                     .accessibilityIdentifier("uitest-generation")
-                    .accessibilityLabel("\(token):\(reset.generation)")
+                    .accessibilityLabel(probeLabel(token: token))
                     .allowsHitTesting(false)
             }
         } else {
             content()
         }
+    }
+
+    /// `<token>:<generation>`, with `:dirty <why>` after it when the last reset failed.
+    @MainActor private func probeLabel(token: String) -> String {
+        let label = "\(token):\(reset.generation)"
+        guard let failure = reset.failure else { return label }
+        return label + ":dirty \(failure)"
     }
 }
 
