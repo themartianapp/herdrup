@@ -64,9 +64,10 @@ final class GramTests: XCTestCase {
         return read.value
     }
 
-    /// The reuse reset (App/UITestReset.swift) leaves nothing of the test before: an app
-    /// that saved a message, posted one, prefetched an image and read everything, with the
-    /// Read all sheet (iPhone) still open, reads after the reset exactly as a fresh launch does.
+    /// The reuse reset (App/UITestReset.swift) leaves nothing of the test before: an app that
+    /// saved a message, posted one, and scrolled to prefetch an image (the rows it showed are
+    /// marked read), with a message menu still open, reads after the reset exactly as a fresh
+    /// launch does.
     func testReuseResetMatchesAFreshLaunch() {
         let fresh = XCUIApplication.launched(mock: "list")
         openGramTab(fresh)
@@ -96,9 +97,9 @@ final class GramTests: XCTestCase {
                       "the image preview should land")
         let dirtied = gramState(app)
         XCTAssertNotEqual(dirtied, expected, "precondition: the test changed what the probes read")
-        // Last, so its sheet stays open over the page into the reset.
-        let readAll = tapReadAll(app, loaded: "gram-bubble-g3")
-        XCTAssertTrue(waitUntilNothingUnread(readAll, timeout: 4), "precondition: Read all cleared the unread count")
+        // Last, so it stays open over the page into the reset.
+        bubble.press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons["Unsave"].firstMatch.exists(within: 5), "the message menu should open")
 
         let reset = launchGram()
         XCTAssertEqual(gramState(reset), expected, "after the reset the Gram page should read as on a fresh launch")
@@ -316,9 +317,8 @@ final class GramTests: XCTestCase {
 
     /// Waits for the mock inbox, opens Read all (iPhone: in the pill's sheet), checks it has
     /// a count to clear, taps `first` if given (a button beside it), then taps Read all once.
-    private func tapReadAll(_ app: XCUIApplication, after first: XCUIElement? = nil,
-                            loaded bubble: String = "gram-bubble-gn14") -> XCUIElement {
-        XCTAssertTrue(app.descendants(matching: .any)[bubble].exists(within: 10),
+    private func tapReadAll(_ app: XCUIApplication, after first: XCUIElement? = nil) -> XCUIElement {
+        XCTAssertTrue(app.descendants(matching: .any)["gram-bubble-gn14"].exists(within: 10),
                       "the Gram page should load the mock inbox")
         let readAll = app.buttons["Read all"].firstMatch
         if !hasSidebar {
