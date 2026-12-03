@@ -37,8 +37,6 @@ struct KeychainAccountTokenStore: AccountTokenStore, AccountHintStore {
     /// group, which on a signed build is this same group (the first of keychain-access-groups).
     var accessGroup: String? = AppKeychain.bundleAccessGroup
 
-    static var bundleAccessGroup: String? { AppKeychain.bundleAccessGroup }
-
     private func base(_ account: String) -> [String: Any] {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,

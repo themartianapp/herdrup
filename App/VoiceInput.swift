@@ -37,6 +37,7 @@ final class SpeechDictator: ObservableObject {
     private let pcmBuffer = VoicePCMBuffer()
     private var task: SFSpeechRecognitionTask?
     private var transcribeTask: Task<Void, Never>?
+    private var configObserver: NSObjectProtocol?
     private var activeEngine: VoiceEngine = .onDevice
     private var activeContext: VoiceContext = .empty
     private var activeConfiguration: VoiceConfiguration = VoiceConfiguration.resolve(
@@ -220,8 +221,10 @@ final class SpeechDictator: ObservableObject {
         // The tap runs for the WHOLE dictation and feeds whatever request is current in
         // the box; only the request + task are swapped on a segment roll, never the engine.
         let input = engine.inputNode
+        let hardwareFormat = input.inputFormat(forBus: 0)
         let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else {
+        guard hardwareFormat.sampleRate > 0, hardwareFormat.channelCount > 0,
+              format.sampleRate > 0, format.channelCount > 0 else {
             try? session.setActive(false, options: .notifyOthersOnDeactivation)
             state = .unavailable
             note = "No microphone input is available right now."
@@ -257,8 +260,10 @@ final class SpeechDictator: ObservableObject {
         pcmBuffer.reset()
 
         let input = engine.inputNode
+        let hardwareFormat = input.inputFormat(forBus: 0)
         let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else {
+        guard hardwareFormat.sampleRate > 0, hardwareFormat.channelCount > 0,
+              format.sampleRate > 0, format.channelCount > 0 else {
             try? session.setActive(false, options: .notifyOthersOnDeactivation)
             activeAPIKey = nil
             state = .unavailable
@@ -282,6 +287,31 @@ final class SpeechDictator: ObservableObject {
         state = .recording
         engine.prepare()
         try engine.start()
+        if let existingObserver = configObserver {
+            NotificationCenter.default.removeObserver(existingObserver)
+            configObserver = nil
+        }
+        // Apple stops AVAudioEngine on hardware route/sample-rate changes; surface the
+        // interruption instead of leaving the mic appearing live and uploading a partial prefix.
+        configObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleOpenRouterConfigurationChange(attempt: gen)
+            }
+        }
+    }
+
+    private func handleOpenRouterConfigurationChange(attempt: Int) {
+        guard activeEngine == .openRouter, state == .recording, generation == attempt else { return }
+        generation &+= 1
+        finishAudio()
+        pcmBuffer.reset()
+        activeAPIKey = nil
+        state = .idle
+        note = "Audio input changed during recording. Tap the mic to try again."
     }
 
     private func finishOpenRouterRecordingAndTranscribe() {
@@ -435,6 +465,10 @@ final class SpeechDictator: ObservableObject {
     private func finishAudio() {
         rollTimer?.invalidate()
         rollTimer = nil
+        if let configObserver {
+            NotificationCenter.default.removeObserver(configObserver)
+            self.configObserver = nil
+        }
         engine.inputNode.removeTap(onBus: 0)
         if engine.isRunning { engine.stop() }
         // Keep everything on screen, including segments still owed a final.

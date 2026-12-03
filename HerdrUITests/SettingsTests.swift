@@ -512,11 +512,15 @@ final class SettingsTests: XCTestCase {
         attach(app, "settings-voice-on-device")
 
         openRouter.tap()
-        XCTAssertTrue(app.secureTextFields["voice-openrouter-key"].exists(within: 5)
-                      || app.textFields["voice-openrouter-key"].exists,
+        let keyField = app.secureTextFields["voice-openrouter-key"].firstMatch
+        let plainKeyField = app.textFields["voice-openrouter-key"].firstMatch
+        XCTAssertTrue(keyField.exists(within: 5) || plainKeyField.exists(within: 5),
                       "Selecting OpenRouter should reveal the API key field")
-        XCTAssertTrue(app.buttons["voice-openrouter-model"].exists(within: 5),
+        let modelButton = app.buttons["voice-openrouter-model"].firstMatch
+        XCTAssertTrue(modelButton.exists(within: 5),
                       "Selecting OpenRouter should reveal the model picker")
+        XCTAssertTrue(modelButton.waitForHittable(timeout: 5),
+                      "Model picker should settle and become hittable")
         attach(app, "settings-voice-openrouter")
 
         // Restore On-device so simulator UserDefaults stay clean for later tests.
