@@ -9588,8 +9588,8 @@ struct SettingsView: View {
             glyphDivider
             glyphRow("Instant typing", systemImage: "keyboard",
                      subtitle: "Shows what you type at once and checks it against the server.") {
-                menuPicker("Instant typing", value: predictiveEchoLabel, identifier: "settings-instant-typing",
-                           selection: $predictiveEcho,
+                menuPicker("Instant typing", identifier: "settings-instant-typing",
+                           selection: $predictiveEcho, fallback: PredictionEngine.Mode.auto.rawValue,
                            choices: [(label: "Auto", value: PredictionEngine.Mode.auto.rawValue),
                                      (label: "Always", value: PredictionEngine.Mode.always.rawValue),
                                      (label: "Off", value: PredictionEngine.Mode.off.rawValue)])
@@ -9599,8 +9599,8 @@ struct SettingsView: View {
             // overrides it per agent for the session; an agent without topics opens Topics as Chat.
             glyphRow("omp agents open in", systemImage: "bubble.left.and.bubble.right",
                      subtitle: "Claude Code and Codex agents always open in the terminal.") {
-                menuPicker("omp agents open in", value: ompOpensInLabel,
-                           identifier: "settings-omp-opens-in", selection: $ompOpensIn,
+                menuPicker("omp agents open in", identifier: "settings-omp-opens-in",
+                           selection: $ompOpensIn, fallback: ChatPreference.defaultValue,
                            choices: [(label: "Topics", value: ChatPreference.topics),
                                      (label: "Chat", value: ChatPreference.chat),
                                      (label: "Terminal", value: ChatPreference.terminal)])
@@ -9609,22 +9609,6 @@ struct SettingsView: View {
             previewsRow
             glyphDivider
             includeGuestPromptsRow
-        }
-    }
-
-    private var ompOpensInLabel: String {
-        switch ompOpensIn {
-        case ChatPreference.terminal: return "Terminal"
-        case ChatPreference.topics: return "Topics"
-        default: return "Chat"
-        }
-    }
-
-    private var predictiveEchoLabel: String {
-        switch PredictiveEchoSetting.mode(predictiveEcho) {
-        case .always: return "Always"
-        case .off: return "Off"
-        default: return "Auto"
         }
     }
 
@@ -9826,16 +9810,17 @@ struct SettingsView: View {
         .buttonStyle(.plain)
     }
 
-    /// Picker(.menu) as B draws it: the value and a chevron.up.chevron.down, Geist 17 textDim,
-    /// trailing; the menu lists the choices with a checkmark. A StablePickerMenu: a Settings
-    /// pass while the menu is open cannot drop the tap on a choice. Pressed, the label dims as
-    /// the SwiftUI `Menu` it replaces did (a system button's highlight, alpha 0.2).
+    /// Picker(.menu) as B draws it: the current choice's label and a chevron.up.chevron.down,
+    /// Geist 17 textDim, trailing; the menu lists the choices with a checkmark. A
+    /// StablePickerMenu: a Settings pass while the menu is open cannot drop the tap on a choice.
+    /// `fallback` is the choice an unset or unknown stored value reads as. Pressed, the label
+    /// dims as the SwiftUI `Menu` it replaces did (a system button's highlight, alpha 0.2).
     private func menuPicker<Value: Hashable>(
-        _ title: String, value: String, identifier: String, selection: Binding<Value>,
+        _ title: String, identifier: String, selection: Binding<Value>, fallback: Value,
         choices: [(label: String, value: Value)]
     ) -> some View {
-        StablePickerMenu(title, value: value, identifier: identifier, selection: selection,
-                         choices: choices) { pressed in
+        StablePickerMenu(title, identifier: identifier, selection: selection, choices: choices,
+                         fallback: fallback) { value, pressed in
             HStack(spacing: 3) {
                 Text(value).font(Typography.app(17))
                 Image(systemName: "chevron.up.chevron.down").font(.system(size: 13, weight: .medium))
@@ -10436,8 +10421,9 @@ struct SettingsView: View {
             HStack {
                 Text("An agent finishes").font(Typography.app(17)).foregroundStyle(Palette.text)
                 Spacer()
-                menuPicker("An agent finishes", value: finishNotifications.wrappedValue.label,
-                           identifier: "settings-notify-finishes", selection: finishNotifications,
+                // Every case is a choice, so the stored value is always one of them.
+                menuPicker("An agent finishes", identifier: "settings-notify-finishes",
+                           selection: finishNotifications, fallback: finishNotifications.wrappedValue,
                            choices: FinishNotifications.allCases.map { (label: $0.label, value: $0) })
             }
             if finishNotifications.wrappedValue == .mine, turnOriginSupported == false {

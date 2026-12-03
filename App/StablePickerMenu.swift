@@ -16,16 +16,19 @@ import UIKit
 // menu opens. Nothing replaces the menu while it is up. SwiftUI passes only refresh the model.
 
 /// A menu Picker drawn by `label`: a tap opens `choices` with the current one checked, and a
-/// chosen item writes `selection`. The button carries the accessibility element: `title`,
-/// `value` and `identifier`, as `.accessibilityLabel/Value/Identifier` on a `Menu`. `label` is
-/// told whether the button is pressed.
+/// chosen item writes `selection`. The current choice is the one `selection` holds, or
+/// `fallback` when it holds none of them (an unset or unknown stored setting); its label is
+/// both the button's accessibility value and the text `label` gets, so what the row reads and
+/// what the menu checks can't disagree. The button carries the accessibility element: `title`,
+/// the value and `identifier`, as `.accessibilityLabel/Value/Identifier` on a `Menu`. `label`
+/// is told the current choice's label and whether the button is pressed.
 struct StablePickerMenu<Value: Hashable, Label: View>: View {
     let title: String
-    let value: String
     let identifier: String
     let selection: Binding<Value>
     let choices: [(label: String, value: Value)]
-    let label: (_ pressed: Bool) -> Label
+    let fallback: Value
+    let label: (_ value: String, _ pressed: Bool) -> Label
 
     /// Kept for the view's life: the button holds only this, so a redraw never touches its menu.
     @State private var model = StablePickerMenuModel()
@@ -33,14 +36,21 @@ struct StablePickerMenu<Value: Hashable, Label: View>: View {
     /// A disabled picker does not open, as with `Menu`.
     @Environment(\.isEnabled) private var isEnabled
 
-    init(_ title: String, value: String, identifier: String, selection: Binding<Value>,
-         choices: [(label: String, value: Value)], @ViewBuilder label: @escaping (_ pressed: Bool) -> Label) {
+    init(_ title: String, identifier: String, selection: Binding<Value>,
+         choices: [(label: String, value: Value)], fallback: Value,
+         @ViewBuilder label: @escaping (_ value: String, _ pressed: Bool) -> Label) {
         self.title = title
-        self.value = value
         self.identifier = identifier
         self.selection = selection
         self.choices = choices
+        self.fallback = fallback
         self.label = label
+    }
+
+    /// The choice `selection` holds, or `fallback`'s when it holds none of them.
+    private static func current(_ choices: [(label: String, value: Value)], _ selection: Value,
+                                fallback: Value) -> Value {
+        choices.contains { $0.value == selection } ? selection : fallback
     }
 
     var body: some View {
@@ -48,15 +58,18 @@ struct StablePickerMenu<Value: Hashable, Label: View>: View {
         // The closures capture only values and bindings, never `self`: `self` holds `_model`, so
         // a closure over it would make the model keep itself, and the view's state, alive after
         // the picker leaves the screen (herdrup#1045).
-        model.entries = { [choices, selection] in
-            choices.map { choice in
-                StablePickerMenuModel.Entry(title: choice.label, isOn: choice.value == selection.wrappedValue) {
+        model.actions = { [choices, selection, fallback] in
+            let current = Self.current(choices, selection.wrappedValue, fallback: fallback)
+            return choices.map { choice in
+                UIAction(title: choice.label, state: choice.value == current ? .on : .off) { _ in
                     selection.wrappedValue = choice.value
                 }
             }
         }
         model.setPressed = { [pressed = $pressed] in pressed.wrappedValue = $0 }
-        return label(pressed)
+        let current = Self.current(choices, selection.wrappedValue, fallback: fallback)
+        let value = choices.first { $0.value == current }?.label ?? ""
+        return label(value, pressed)
             .accessibilityHidden(true)
             .overlay {
                 StablePickerMenuButton(model: model, title: title, value: value, identifier: identifier,
@@ -69,22 +82,10 @@ struct StablePickerMenu<Value: Hashable, Label: View>: View {
 /// menu reads it when it opens.
 @MainActor
 private final class StablePickerMenuModel {
-    struct Entry {
-        let title: String
-        let isOn: Bool
-        let choose: () -> Void
-    }
-
-    var entries: () -> [Entry] = { [] }
+    /// The open menu's items, built once per presentation from the current choices.
+    var actions: () -> [UIMenuElement] = { [] }
     /// The label's pressed look follows the button's highlight.
     var setPressed: (Bool) -> Void = { _ in }
-
-    /// The open menu's items, built once per presentation from the current entries.
-    func actions() -> [UIMenuElement] {
-        entries().map { entry -> UIMenuElement in
-            UIAction(title: entry.title, state: entry.isOn ? .on : .off) { _ in entry.choose() }
-        }
-    }
 }
 
 /// The clear button over the label. Its menu is set once, when it is made; updates set only

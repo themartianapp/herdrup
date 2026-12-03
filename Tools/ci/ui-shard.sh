@@ -1038,8 +1038,9 @@ case "$shard" in
     # xcodegen's default "1.0" shipped while project.yml said 0.1, and it surfaced only when
     # Apple closed the 1.0 train (altool 90186). It reads the Distribution Herdr.app just built
     # (not the UI-test runner .app) against this job's own checkout, once per head. Until
-    # 2026-12 it read the template's Debug app; reading this build's lets the shard drop the
-    # template's Debug prebuild. A hosted test in a UI shard cannot: those run relocated,
+    # 2026-12 it read the template's Debug app; reading this build's lets the shard skip the
+    # template's Debug prebuild ("prebuild": false in .macserve.json, macserve v0.1.79). A
+    # hosted test in a UI shard cannot: those run relocated,
     # prebuilt products in another workspace, where the build's checkout may be gone (#750).
     APP=.build-dd-settings-stack/Build/Products/Distribution-iphonesimulator/Herdr.app
     BUILT=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist" 2>/dev/null)
