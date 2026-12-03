@@ -1,6 +1,49 @@
 import HerdrKit
 import SwiftUI
 
+/// Shared Settings menu-picker presentation (used by both `SettingsView` and `VoiceSettingsView`):
+/// Geist 17 `textDim` value with trailing `chevron.up.chevron.down`, backed by `StablePickerMenu`.
+struct SettingsMenuPicker<Value: Hashable>: View {
+    let title: String
+    let value: String
+    let identifier: String
+    let selection: Binding<Value>
+    let choices: [(label: String, value: Value)]
+
+    init(
+        _ title: String,
+        value: String,
+        identifier: String,
+        selection: Binding<Value>,
+        choices: [(label: String, value: Value)]
+    ) {
+        self.title = title
+        self.value = value
+        self.identifier = identifier
+        self.selection = selection
+        self.choices = choices
+    }
+
+    var body: some View {
+        StablePickerMenu(
+            title,
+            value: value,
+            identifier: identifier,
+            selection: selection,
+            choices: choices
+        ) { pressed in
+            HStack(spacing: DesignTokens.Space.stackTight) {
+                Text(value).font(Typography.app(17))
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 13, weight: .medium))
+            }
+            .foregroundStyle(Palette.textDim)
+            .opacity(pressed ? 0.2 : 1)
+            .fixedSize()
+        }
+    }
+}
+
 /// Settings › Voice: choose between free offline on-device dictation and BYOK OpenRouter audio
 /// transcription, manage the Keychain-stored OpenRouter API key, pick a model, and edit the
 /// personal vocabulary injected into both engines.
@@ -16,7 +59,6 @@ struct VoiceSettingsView: View {
     @State private var keyStatus: KeyStatus?
 
     private enum KeyStatus: Equatable {
-        case saved
         case verified(String)
         case failed(String)
     }
@@ -56,11 +98,11 @@ struct VoiceSettingsView: View {
                 .settingsGroup()
                 .padding(.horizontal, DesignTokens.Space.screenInset)
 
-                Text("Your key is stored only in this device's Keychain. Audio is encoded in memory, transcribed and cleaned up in one request, and never saved.")
+                Text("Your key stays in this device's Keychain. HerdrUp does not save your audio locally; OpenRouter and its model providers process the upload under their data policies.")
                     .font(Typography.app(13))
                     .foregroundStyle(Palette.textFaint)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 32)
+                    .padding(.horizontal, DesignTokens.Space.rowLead)
                     .padding(.top, DesignTokens.Space.stackMedium)
             }
 
@@ -90,12 +132,11 @@ struct VoiceSettingsView: View {
                 .font(Typography.app(13))
                 .foregroundStyle(Palette.textFaint)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 32)
+                .padding(.horizontal, DesignTokens.Space.rowLead)
                 .padding(.top, DesignTokens.Space.stackMedium)
         }
-        .padding(.bottom, 24)
+        .padding(.bottom, DesignTokens.Space.rowLead)
         .onAppear { loadInitialState() }
-        .onDisappear { persistDraftKeyIfNeeded() }
     }
 
     // MARK: - Sections
@@ -124,7 +165,7 @@ struct VoiceSettingsView: View {
             }
             .padding(.horizontal, DesignTokens.Space.screenInset)
             .padding(.vertical, DesignTokens.Space.stackLarge)
-            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: DesignTokens.Size.disclosureRow, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -163,13 +204,13 @@ struct VoiceSettingsView: View {
             .padding(.horizontal, DesignTokens.Space.stackLarge)
             .padding(.vertical, DesignTokens.Space.stackMedium)
             .background(Palette.ground, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous).stroke(Palette.hairline, lineWidth: 1))
-            .onSubmit { saveAndTestKey() }
+            .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous).stroke(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
+            .onSubmit { verifyAndSaveKey() }
             .accessibilityIdentifier("voice-openrouter-key")
 
             HStack(spacing: DesignTokens.Space.stackLarge) {
                 Button(testingKey ? "Checking…" : "Save & test") {
-                    saveAndTestKey()
+                    verifyAndSaveKey()
                 }
                 .font(Typography.app(14, .semibold))
                 .foregroundStyle(Palette.brand)
@@ -194,11 +235,6 @@ struct VoiceSettingsView: View {
             if let keyStatus {
                 HStack(spacing: DesignTokens.Space.stackSmall) {
                     switch keyStatus {
-                    case .saved:
-                        StatusDot(.done)
-                        Text("Saved in Keychain")
-                            .font(Typography.app(13))
-                            .foregroundStyle(Palette.textDim)
                     case .verified(let detail):
                         StatusDot(.done)
                         Text(detail)
@@ -243,7 +279,7 @@ struct VoiceSettingsView: View {
             ? "Custom"
             : (VoiceOpenRouterPreset.preset(for: store.openRouterModel)?.name ?? "Custom")
         let currentSubtitle = customModelMode
-            ? "Any OpenRouter audio-input model ID."
+            ? "Blank restores \(VoiceOpenRouterPreset.defaultModelID)."
             : (VoiceOpenRouterPreset.preset(for: store.openRouterModel)?.detail ?? store.openRouterModel)
 
         return HStack(spacing: DesignTokens.Space.stackLarge) {
@@ -257,28 +293,17 @@ struct VoiceSettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: DesignTokens.Space.stackMedium)
-            StablePickerMenu(
+            SettingsMenuPicker(
                 "Model",
                 value: currentLabel,
                 identifier: "voice-openrouter-model",
                 selection: selectedBinding,
                 choices: choices
-            ) { pressed in
-                HStack(spacing: 3) {
-                    Text(currentLabel)
-                        .font(Typography.app(17))
-                        .foregroundStyle(Palette.textDim)
-                        .lineLimit(1)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Palette.textFaint)
-                }
-                .opacity(pressed ? 0.2 : 1)
-            }
+            )
         }
         .padding(.horizontal, DesignTokens.Space.screenInset)
         .padding(.vertical, DesignTokens.Space.stackLarge)
-        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: DesignTokens.Size.disclosureRow, alignment: .leading)
     }
 
     private var customModelRow: some View {
@@ -292,10 +317,7 @@ struct VoiceSettingsView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled(true)
                 .onChange(of: customModelDraft) { _, updated in
-                    let trimmed = updated.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !trimmed.isEmpty {
-                        store.openRouterModel = trimmed
-                    }
+                    store.openRouterModel = VoiceOpenRouterPreset.resolvedModelID(updated)
                 }
                 .accessibilityIdentifier("voice-custom-model-field")
         }
@@ -309,15 +331,15 @@ struct VoiceSettingsView: View {
             .tracking(DesignTokens.Text.MicroLabel.tracking)
             .foregroundStyle(Palette.textFaint)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 32)
-            .padding(.top, 22)
+            .padding(.horizontal, DesignTokens.Space.rowLead)
+            .padding(.top, DesignTokens.Space.rowLead)
             .padding(.bottom, DesignTokens.Space.stackMedium)
     }
 
     private var rowDivider: some View {
         Rectangle()
             .fill(Palette.hairlineQuiet)
-            .frame(height: 1)
+            .frame(height: DesignTokens.Size.hairline)
             .padding(.leading, DesignTokens.Space.screenInset)
     }
 
@@ -333,36 +355,23 @@ struct VoiceSettingsView: View {
         customModelDraft = store.openRouterModel
     }
 
-    private func persistDraftKeyIfNeeded() {
-        guard keyLoaded else { return }
-        let trimmed = apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        let stored = (try? store.loadAPIKey()) ?? nil
-        if stored != trimmed {
-            try? store.saveAPIKey(trimmed)
-        }
-    }
-
-    private func saveAndTestKey() {
-        let trimmed = apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        do {
-            try store.saveAPIKey(trimmed)
-        } catch {
-            keyStatus = .failed("Couldn't save key: \(error)")
-            return
-        }
+    /// Verifies the submitted draft against OpenRouter BEFORE overwriting the saved Keychain key,
+    /// so a mistyped draft never destroys a working saved key.
+    private func verifyAndSaveKey() {
+        let candidate = apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !candidate.isEmpty else { return }
         testingKey = true
-        keyStatus = .saved
+        keyStatus = nil
         Task {
             do {
-                let info = try await OpenRouterVoiceClient().verifyKey(apiKey: trimmed)
+                let info = try await OpenRouterVoiceClient().verifyKey(apiKey: candidate)
+                try store.saveAPIKey(candidate)
                 let suffix = info.label.flatMap { $0.isEmpty ? nil : " (\($0))" } ?? ""
-                keyStatus = .verified("Key verified\(suffix)")
+                keyStatus = .verified("Key verified & saved\(suffix)")
             } catch let err as OpenRouterVoiceError {
                 keyStatus = .failed(err.userMessage)
             } catch {
-                keyStatus = .failed("Couldn't verify key: \(error.localizedDescription)")
+                keyStatus = .failed("Couldn't save key: \(error.localizedDescription)")
             }
             testingKey = false
         }

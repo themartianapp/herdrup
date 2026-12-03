@@ -92,6 +92,8 @@ final class SpeechDictator: ObservableObject {
         recovery = DictationRecovery()
         transcript = ""
         note = nil
+        generation &+= 1
+        let attempt = generation
 
         if config.engine == .openRouter {
             let loadedKey: String?
@@ -110,16 +112,18 @@ final class SpeechDictator: ObservableObject {
             activeAPIKey = key
             state = .requesting
             requestMicrophoneOnly { [weak self] granted in
-                guard let self, self.state == .requesting else { return }
+                guard let self, self.state == .requesting, self.generation == attempt else { return }
                 guard granted else {
+                    self.activeAPIKey = nil
                     self.state = .denied
                     self.note = "To dictate, enable Microphone for herdrup in Settings."
                     return
                 }
                 do {
-                    try self.beginOpenRouterSession()
+                    try self.beginOpenRouterSession(attempt: attempt)
                 } catch {
                     self.teardown()
+                    self.activeAPIKey = nil
                     self.state = .unavailable
                     self.note = "Couldn't start recording. Try again."
                 }
@@ -131,7 +135,7 @@ final class SpeechDictator: ObservableObject {
         requestPermissions { [weak self] granted in
             guard let self else { return }
             // A stop()/cancel() (or another start) may have superseded this request meanwhile.
-            guard self.state == .requesting else { return }
+            guard self.state == .requesting, self.generation == attempt else { return }
             guard granted else {
                 self.state = .denied
                 self.note = "To dictate, enable Microphone and Speech Recognition for herdrup in Settings."
@@ -210,8 +214,8 @@ final class SpeechDictator: ObservableObject {
         }
 
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.record, mode: .measurement, options: .duckOthers)
-        try session.setActive(true, options: .notifyOthersOnDeactivation)
+        try session.setCategory(.record, mode: .measurement)
+        try session.setActive(true)
 
         // The tap runs for the WHOLE dictation and feeds whatever request is current in
         // the box; only the request + task are swapped on a segment roll, never the engine.
@@ -238,13 +242,12 @@ final class SpeechDictator: ObservableObject {
         }
     }
 
-    private func beginOpenRouterSession() throws {
+    private func beginOpenRouterSession(attempt: Int) throws {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.record, mode: .measurement, options: .duckOthers)
-        try session.setActive(true, options: .notifyOthersOnDeactivation)
+        try session.setCategory(.record, mode: .measurement)
+        try session.setActive(true)
 
-        generation &+= 1
-        let gen = generation
+        let gen = attempt
         pcmBuffer.reset()
 
         let input = engine.inputNode
@@ -358,7 +361,8 @@ final class SpeechDictator: ObservableObject {
         request.requiresOnDeviceRecognition = true
         request.contextualStrings = VoiceVocabulary.mergedTerms(
             context: activeContext,
-            personalDictionary: activeConfiguration.personalDictionary
+            personalDictionary: activeConfiguration.personalDictionary,
+            limit: VoiceVocabulary.onDeviceMaxTerms
         )
         box.set(request)   // ends the previous request (it finalizes), routes audio here
 

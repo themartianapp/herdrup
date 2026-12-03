@@ -9851,16 +9851,8 @@ struct SettingsView: View {
         _ title: String, value: String, identifier: String, selection: Binding<Value>,
         choices: [(label: String, value: Value)]
     ) -> some View {
-        StablePickerMenu(title, value: value, identifier: identifier, selection: selection,
-                         choices: choices) { pressed in
-            HStack(spacing: 3) {
-                Text(value).font(Typography.app(17))
-                Image(systemName: "chevron.up.chevron.down").font(.system(size: 13, weight: .medium))
-            }
-            .foregroundStyle(Palette.textDim)
-            .opacity(pressed ? 0.2 : 1)
-            .fixedSize()
-        }
+        SettingsMenuPicker(title, value: value, identifier: identifier, selection: selection,
+                           choices: choices)
     }
 
     // MARK: Index summaries (computed from live state)

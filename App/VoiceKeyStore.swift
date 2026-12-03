@@ -1,12 +1,12 @@
+import Combine
 import Foundation
 import HerdrKit
 import Security
 
 /// Device-local Keychain store for the user's BYOK OpenRouter API key.
 ///
-/// Mirrors `KeychainAccountTokenStore` (`App/AccountStores.swift`): every `OSStatus` is checked,
-/// updates happen in place, the item is never iCloud-synced (`kSecAttrSynchronizable = false`),
-/// and it is readable after first unlock on this device only.
+/// Every `OSStatus` is checked, updates happen in place, the item is never iCloud-synced
+/// (`kSecAttrSynchronizable = false`), and it is readable after first unlock on this device only.
 struct KeychainVoiceKeyStore {
     struct Failure: Error, CustomStringConvertible {
         let status: OSStatus
@@ -15,7 +15,15 @@ struct KeychainVoiceKeyStore {
 
     var service = "dev.herdr.voice"
     var account = "openrouter-api-key"
-    var accessGroup: String? = KeychainAccountTokenStore.bundleAccessGroup
+    var accessGroup: String? = KeychainVoiceKeyStore.bundleAccessGroup
+
+    /// `HerdrKeychainAccessGroup` in Info.plist (`$(AppIdentifierPrefix)com.jerryfane.herdr`).
+    /// Unsigned simulator builds omit the prefix and fall back to the app's default group.
+    static var bundleAccessGroup: String? {
+        guard let group = Bundle.main.object(forInfoDictionaryKey: "HerdrKeychainAccessGroup") as? String,
+              !group.hasPrefix("com."), !group.hasPrefix("$(") else { return nil }
+        return group
+    }
 
     private var baseQuery: [String: Any] {
         var query: [String: Any] = [
@@ -123,13 +131,5 @@ final class VoicePreferencesStore: ObservableObject {
     func deleteAPIKey() throws {
         try keychain.deleteAPIKey()
         hasAPIKey = false
-    }
-
-    func refreshKeyPresence() {
-        if let key = try? keychain.loadAPIKey() {
-            hasAPIKey = !key.isEmpty
-        } else {
-            hasAPIKey = false
-        }
     }
 }
