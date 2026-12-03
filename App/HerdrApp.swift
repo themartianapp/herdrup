@@ -33,7 +33,7 @@ struct HerdrApp: App {
 
     var body: some Scene {
         WindowGroup {
-            root
+            RootView()
                 .onOpenURL { url in
                     // A pairing link (herdrup://pair#…) opens its confirmation; nothing
                     // connects before the person taps Connect.
@@ -51,20 +51,6 @@ struct HerdrApp: App {
                     PushCenter.shared.tapped(paneID: paneID)
                 }
         }
-    }
-
-    @ViewBuilder private var root: some View {
-        #if DEBUG
-        // A UI test that reuses the running app rebuilds this whole tree between tests.
-        // Any other run gets RootView itself, with no wrapper around it.
-        if UITestReset.token != nil {
-            UITestResetHost { RootView() }
-        } else {
-            RootView()
-        }
-        #else
-        RootView()
-        #endif
     }
 }
 
