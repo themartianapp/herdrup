@@ -65,8 +65,8 @@ final class GramTests: XCTestCase {
     }
 
     /// The reuse reset (App/UITestReset.swift) leaves nothing of the test before: an app
-    /// that read everything, saved a message, posted one and has an image open reads, after
-    /// the reset, exactly as a fresh launch does.
+    /// that saved a message, posted one, prefetched an image and read everything, with the
+    /// Read all sheet (iPhone) still open, reads after the reset exactly as a fresh launch does.
     func testReuseResetMatchesAFreshLaunch() {
         let fresh = XCUIApplication.launched(mock: "list")
         openGramTab(fresh)
@@ -75,9 +75,8 @@ final class GramTests: XCTestCase {
 
         // Not the app above: reused(mock:) launches its own, which the next call resets.
         let app = launchGram()
-        _ = tapReadAll(app)
         let bubble = app.descendants(matching: .any)["gram-bubble-g4"]
-        XCTAssertTrue(bubble.exists(within: 5), "g4 should draw")
+        XCTAssertTrue(bubble.exists(within: 10), "g4 should draw")
         bubble.press(forDuration: 1.2)
         let save = app.buttons["Save"].firstMatch
         XCTAssertTrue(save.exists(within: 5), "the message menu offers Save")
@@ -90,19 +89,19 @@ final class GramTests: XCTestCase {
         field.typeText("Left behind")
         app.buttons["gram-send-button"].tap()
         _ = waitForPostCall(app, containing: "text=Left behind")
-        let dirtied = gramState(app)
-        XCTAssertNotEqual(dirtied, expected, "precondition: the test changed what the probes read")
-        // Last, an image left open over the page (its probes are hidden under it).
         let card = attachmentCard(app, message: "g3")
         XCTAssertTrue(card.exists(within: 10), "the image should draw as an image card")
         reveal(card, in: app, older: true)
-        card.tap()
-        XCTAssertTrue(waitForLabel(probe(app, "gram-opened-file"), matching: "opened:vetrina-live\\.png", timeout: 5),
-                      "the image should open")
+        XCTAssertTrue(waitForLabel(probe(app, "gram-image-preview-g3"), matching: "preview", timeout: 8),
+                      "the image preview should land")
+        let dirtied = gramState(app)
+        XCTAssertNotEqual(dirtied, expected, "precondition: the test changed what the probes read")
+        // Last, so its sheet stays open over the page into the reset.
+        let readAll = tapReadAll(app, loaded: "gram-bubble-g3")
+        XCTAssertTrue(waitUntilNothingUnread(readAll, timeout: 4), "precondition: Read all cleared the unread count")
 
         let reset = launchGram()
         XCTAssertEqual(gramState(reset), expected, "after the reset the Gram page should read as on a fresh launch")
-        XCTAssertEqual(probe(reset, "gram-opened-file").label, "none", "the reset closes the open image")
     }
 
     /// The search field: in the sidebar on iPad/Mac (always there, no toggle on the page),
@@ -317,8 +316,9 @@ final class GramTests: XCTestCase {
 
     /// Waits for the mock inbox, opens Read all (iPhone: in the pill's sheet), checks it has
     /// a count to clear, taps `first` if given (a button beside it), then taps Read all once.
-    private func tapReadAll(_ app: XCUIApplication, after first: XCUIElement? = nil) -> XCUIElement {
-        XCTAssertTrue(app.descendants(matching: .any)["gram-bubble-gn14"].exists(within: 10),
+    private func tapReadAll(_ app: XCUIApplication, after first: XCUIElement? = nil,
+                            loaded bubble: String = "gram-bubble-gn14") -> XCUIElement {
+        XCTAssertTrue(app.descendants(matching: .any)[bubble].exists(within: 10),
                       "the Gram page should load the mock inbox")
         let readAll = app.buttons["Read all"].firstMatch
         if !hasSidebar {

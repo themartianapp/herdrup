@@ -33,18 +33,23 @@ extension XCUIApplication {
     /// waiting for idle), so tests that share a mock and add no environment of their own
     /// share one app. The app this launched (`HERDR_UITEST_REUSE=<token>`) draws the probe
     /// `uitest-generation`, `<token>:<resets>`. When the running app is that one and nothing
-    /// else launched since, this opens `herdrup://uitest-reset` (App/UITestReset.swift) and
-    /// returns only once the probe reads the next generation: the reset finished. Otherwise,
-    /// a fresh launch. A reset that never finishes fails the test.
+    /// else launched since, this posts the app's reset notification (App/UITestReset.swift)
+    /// and returns only once the probe reads the next generation: the reset finished.
+    /// Otherwise, a fresh launch. A reset that never finishes fails the test.
     static func reused(mock: String) -> XCUIApplication {
         if let last = ReusedApp.last, last.mock == mock, last.app.state == .runningForeground {
             let probe = last.app.descendants(matching: .any)["uitest-generation"].firstMatch
             if probe.exists, probe.label == "\(last.token):\(last.generation)" {
                 ReusedApp.last = nil
-                last.app.open(URL(string: "herdrup://uitest-reset")!)
+                // UITestReset.resetNotification(token:); the simulator's apps and this runner
+                // share one Darwin notification center.
+                CFNotificationCenterPostNotification(
+                    CFNotificationCenterGetDarwinNotifyCenter(),
+                    CFNotificationName("com.jerryfane.herdr.uitest-reset.\(last.token)" as CFString),
+                    nil, nil, true)
                 let next = "\(last.token):\(last.generation + 1)"
                 guard poll(15, every: 0.1, { probe.exists && probe.label == next }) else {
-                    XCTFail("the reused app never finished its reset; probe says \(probe.label)")
+                    XCTFail("the reused app never finished its reset; probe says \(probe.exists ? probe.label : "nothing")")
                     return last.app
                 }
                 ReusedApp.last = (last.app, mock, last.token, last.generation + 1)

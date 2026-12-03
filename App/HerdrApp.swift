@@ -27,40 +27,39 @@ struct HerdrApp: App {
         // A mock run starts clean: no downloaded gram files, the default column width, no
         // star prompt answered. A UI test reusing the app gets the same at each reset.
         UITestReset.launchResets()
+        UITestReset.listen()
         #endif
     }
 
     var body: some Scene {
         WindowGroup {
-            #if DEBUG
-            // A UI test that reuses the running app rebuilds this whole tree between tests.
-            UITestResetHost { RootView() }
-                .onOpenURL(perform: open)
-            #else
-            RootView()
-                .onOpenURL(perform: open)
-            #endif
+            root
+                .onOpenURL { url in
+                    // A pairing link (herdrup://pair#…) opens its confirmation; nothing
+                    // connects before the person taps Connect.
+                    if PairingRouter.isPairingLink(url) {
+                        PairingRouter.shared.open(url.absoluteString)
+                        return
+                    }
+                    // A guest invite (herdrup://guest-invite#…, or the relay's https /i/… page)
+                    // opens the Accept screen; everything else is the agent deep link.
+                    if GuestInviteRouter.isInviteLink(url) {
+                        GuestInviteRouter.shared.open(url.absoluteString)
+                        return
+                    }
+                    guard let paneID = AgentActivityDeepLink.agentID(from: url) else { return }
+                    PushCenter.shared.tapped(paneID: paneID)
+                }
         }
     }
 
-    private func open(_ url: URL) {
+    @ViewBuilder private var root: some View {
         #if DEBUG
-        if UITestReset.handle(url) { return }
+        // A UI test that reuses the running app rebuilds this whole tree between tests.
+        UITestResetHost { RootView() }
+        #else
+        RootView()
         #endif
-        // A pairing link (herdrup://pair#…) opens its confirmation; nothing
-        // connects before the person taps Connect.
-        if PairingRouter.isPairingLink(url) {
-            PairingRouter.shared.open(url.absoluteString)
-            return
-        }
-        // A guest invite (herdrup://guest-invite#…, or the relay's https /i/… page)
-        // opens the Accept screen; everything else is the agent deep link.
-        if GuestInviteRouter.isInviteLink(url) {
-            GuestInviteRouter.shared.open(url.absoluteString)
-            return
-        }
-        guard let paneID = AgentActivityDeepLink.agentID(from: url) else { return }
-        PushCenter.shared.tapped(paneID: paneID)
     }
 }
 

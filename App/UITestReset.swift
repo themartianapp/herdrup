@@ -5,12 +5,14 @@ import UIKit
 
 /// UI tests that share one mock and one environment reuse the running app instead of
 /// relaunching it for every test (about 5 s a launch: XCUITest's automation session, ending
-/// the previous app, waiting for idle). Between two such tests the test opens
-/// `herdrup://uitest-reset`, and this puts the app back where a fresh launch starts:
+/// the previous app, waiting for idle). Between two such tests the test posts the Darwin
+/// notification `resetNotification(token:)`, and this puts the app back where a fresh launch
+/// starts. Not a URL: XCUITest's `open(_:)` takes as long as a launch (4.5 s in #1053's
+/// first pilot run), a notification next to nothing.
 ///
-/// 1. The whole view tree goes away (`UITestResetHost` draws nothing), so every `@State` and
-///    `@StateObject` dies and every view's `.task` (the Gram page's 6 s head poll) is
-///    cancelled. UIKit presentations are dismissed and the keyboard closes.
+/// 1. The keyboard closes and UIKit presentations are dismissed. Then the whole view tree
+///    goes away (`UITestResetHost` draws nothing), so every `@State` and `@StateObject` dies
+///    and every view's `.task` (the Gram page's 6 s head poll) is cancelled.
 /// 2. After a short settle, so mock answers already in flight land before the reset rather
 ///    than after it, every process-lifetime holder a test can change is reset (`holders`),
 ///    and the launch-time resets run again (`launchResets`).
@@ -20,7 +22,8 @@ import UIKit
 ///
 /// Only in DEBUG builds, only in a mock run (`ScreenshotMock.mode`), and only when the test
 /// launched the app with `HERDR_UITEST_REUSE=<token>`: a dev build on a real host, or any
-/// other test, never sees the probe and ignores the link.
+/// other test, never sees the probe or listens. The notification's name carries the token,
+/// so a test can reset only the app it launched, never another job's on the same Mac.
 ///
 /// A holder missing here leaks one test's state into the next. GramTests'
 /// testReuseResetMatchesAFreshLaunch dirties every holder below and checks the probes read
@@ -36,7 +39,11 @@ final class UITestReset: ObservableObject {
         return token.isEmpty ? nil : token
     }()
 
-    static let link = URL(string: "herdrup://uitest-reset")!
+    /// The Darwin notification that resets the app launched with `token`. HerdrUITests posts
+    /// the same name (Support/Launch.swift); change both together.
+    nonisolated static func resetNotification(token: String) -> String {
+        "com.jerryfane.herdr.uitest-reset.\(token)"
+    }
 
     /// Whether the tree is down for a reset.
     @Published private(set) var resetting = false
@@ -44,14 +51,18 @@ final class UITestReset: ObservableObject {
     @Published private(set) var rootID = UUID()
     /// Resets finished since launch; the probe's value.
     @Published private(set) var generation = 0
+    /// Whether a reset is under way (from the notification to the new generation).
+    private var running = false
 
     private init() {}
 
-    /// Whether `url` is the reset link of a reusing run; if so, starts the reset.
-    static func handle(_ url: URL) -> Bool {
-        guard token != nil, url.scheme == link.scheme, url.host == link.host else { return false }
-        Task { await shared.reset() }
-        return true
+    /// In a reusing run, starts listening for the reset notification (HerdrApp.init).
+    static func listen() {
+        guard let token else { return }
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(shared).toOpaque(),
+            { _, _, _, _, _ in Task { @MainActor in await UITestReset.shared.reset() } },
+            resetNotification(token: token) as CFString, nil, .deliverImmediately)
     }
 
     /// What a mock launch resets before the first view exists (HerdrApp.init) and every
@@ -86,19 +97,28 @@ final class UITestReset: ObservableObject {
     }
 
     private func reset() async {
-        guard !resetting else { return }
-        resetting = true
-        for scene in UIApplication.shared.connectedScenes {
-            guard let windows = (scene as? UIWindowScene)?.windows else { continue }
-            for window in windows {
-                window.endEditing(true)
-                if let presented = window.rootViewController?.presentedViewController {
-                    await withCheckedContinuation { done in
-                        presented.dismiss(animated: false) { done.resume() }
-                    }
-                }
-            }
+        guard !running else { return }
+        running = true
+        defer { running = false }
+        // Close the keyboard and what is presented while the tree that presented it is still
+        // there, and wait for it (at most 2 s) by looking, not by a dismissal completion.
+        // #1053's first pilot run hung in the reset after tests that left a sheet or menu
+        // open, the tree having been taken down first and the dismissal's completion awaited:
+        // most likely SwiftUI's own dismissal of its sheet raced ours, and UIKit drops a
+        // dismissal while another is in progress without calling its completion.
+        let windows = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+        for window in windows {
+            window.endEditing(true)
+            window.rootViewController?.presentedViewController?.dismiss(animated: false)
         }
+        var waits = 0
+        while waits < 20, windows.contains(where: { $0.rootViewController?.presentedViewController != nil }) {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            waits += 1
+        }
+        resetting = true
         // Let the tree's removal cancel its tasks and the mock's in-flight answers land.
         try? await Task.sleep(nanoseconds: 300_000_000)
         Self.holders()
