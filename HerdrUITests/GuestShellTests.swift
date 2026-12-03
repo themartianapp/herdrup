@@ -184,6 +184,8 @@ final class GuestShellTests: XCTestCase {
             XCTAssertTrue(poll(5, every: 0.2) {
                 terminalChoice.exists && !terminalChoice.frame.isEmpty && terminalChoice.isHittable
             }, "the menu should offer Terminal")
+            // The open menu, Chat checked, in the result bundle (#1046): iPhone and iPad.
+            attach(app, "guest-settings-omp-menu-open")
             terminalChoice.tap()
             _ = poll(3, every: 0.3) { picker.value as? String == "Terminal" }
         }

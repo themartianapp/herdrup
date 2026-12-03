@@ -414,6 +414,8 @@ final class SettingsTests: XCTestCase {
                 for other in ["Off", "Only my requests", "Always"] {
                     XCTAssertTrue(item(other).exists(within: 5), "the menu should offer \(other)")
                 }
+                // The open menu, its current choice checked, in the result bundle (#1046).
+                attach(app, "settings-notify-finishes-menu-open-\(turnOrigin ? "turn-origin" : "fallback")-to-\(option)")
                 // One tap chooses. A SwiftUI Menu dropped it when a new menu was pushed into the
                 // open one at that moment: the item lit up and the menu stayed open, and the
                 // retry this replaces tapped the picker's spot, the open menu's Off row (16 of
