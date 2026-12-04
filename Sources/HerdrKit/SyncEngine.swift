@@ -107,13 +107,13 @@ public actor SyncEngine {
     /// ended: after every await it checks this, and drops its results without touching
     /// `state` or the store, so a sign-out mid-sync can't write the old account's copy back.
     private var epoch = 0
-    /// Setting keys that require explicit opt-in via `setAllowedSettingKeys` (gated behind a
+    /// Setting keys that require explicit opt-in via `setEnabledOptInSettingKeys` (gated behind a
     /// service `/v1/health` feature flag) so a fresh engine never pushes them before capability
     /// confirmation, even if another sync step (e.g. `AccountShareSync`) runs first.
     private static let optInSettingKeys: Set<String> = Set(SyncVoiceSettingKey.all)
-    /// When non-nil, outbound pushes only send `.settings` changes whose key is in this set; when
-    /// nil, `optInSettingKeys` stay held back until explicitly enabled.
-    private var allowedSettingKeys: Set<String>?
+    /// Enabled subset of `optInSettingKeys`; ordinary settings outside `optInSettingKeys` are
+    /// always eligible for outbound pushes.
+    private var enabledOptInSettingKeys: Set<String> = []
 
     public init(session: AccountSession, store: SyncStateStore, now: @escaping @Sendable () -> Date = { Date() }) throws {
         self.session = session
@@ -168,10 +168,10 @@ public actor SyncEngine {
         try store.deleteSyncState()
     }
 
-    /// Configures which `.settings` keys outbound pushes may send (`nil` allows all valid keys).
-    /// Applies to every `sync()` call on this engine (including share syncs).
-    public func setAllowedSettingKeys(_ keys: Set<String>?) {
-        allowedSettingKeys = keys
+    /// Configures which opt-in `.settings` keys outbound pushes may send (applies to every
+    /// `sync()` call on this engine, including share syncs). Ordinary settings stay unaffected.
+    public func setEnabledOptInSettingKeys(_ keys: Set<String>) {
+        enabledOptInSettingKeys = keys
     }
 
     /// Pushes the queue, then pulls. Concurrent calls share one run. A run that `clear()`
@@ -212,12 +212,10 @@ public actor SyncEngine {
         // The queue boundary: a change from a stored state was never checked by `stage`.
         var eligible: [SyncChange] = []
         for change in state.pending {
-            if change.key.collection == .settings {
-                if let allowedSettingKeys {
-                    if !allowedSettingKeys.contains(change.key.id) { continue }
-                } else if Self.optInSettingKeys.contains(change.key.id) {
-                    continue
-                }
+            if change.key.collection == .settings,
+               Self.optInSettingKeys.contains(change.key.id),
+               !enabledOptInSettingKeys.contains(change.key.id) {
+                continue
             }
             do {
                 try change.validate()

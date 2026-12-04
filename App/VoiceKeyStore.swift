@@ -89,8 +89,8 @@ struct KeychainVoiceKeyStore: VoiceKeyBackend {
         try save("", synchronizable: true)
     }
 
-    func delete(synchronizable: Bool) throws {
-        let status = SecItemDelete(baseQuery(synchronizable: synchronizable) as CFDictionary)
+    func deleteLocal() throws {
+        let status = SecItemDelete(baseQuery(synchronizable: false) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw VoiceKeyBackendError.storageFailure(status: status)
         }

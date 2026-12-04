@@ -409,15 +409,11 @@ final class VoiceTranscriptionTests: XCTestCase {
                 synced = .cleared
             }
 
-            func delete(synchronizable: Bool) throws {
+            func deleteLocal() throws {
                 lock.lock(); defer { lock.unlock() }
-                if synchronizable {
-                    synced = .absent
-                } else {
-                    localDeleteCalls += 1
-                    if let err = localDeleteError { throw err }
-                    local = .absent
-                }
+                localDeleteCalls += 1
+                if let err = localDeleteError { throw err }
+                local = .absent
             }
         }
 

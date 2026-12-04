@@ -1006,7 +1006,8 @@ public protocol VoiceKeyBackend: Sendable {
     /// Writes a cleared tombstone to the synchronizable partition so other devices distinguish an
     /// explicit Clear from never having synced. Partition and encoding details stay in the adapter.
     func markCleared() throws
-    func delete(synchronizable: Bool) throws
+    /// Physically deletes the legacy device-local Keychain item (`synchronizable: false`).
+    func deleteLocal() throws
 }
 
 /// Synchronizable-first OpenRouter API key store with seamless create-only migration from legacy
@@ -1037,7 +1038,7 @@ public final class SynchronizableVoiceKeyStore<Backend: VoiceKeyBackend>: @unche
     private func retireLegacyIfNeeded() {
         guard !isLegacyRetired() else { return }
         do {
-            try backend.delete(synchronizable: false)
+            try backend.deleteLocal()
             markLegacyRetired()
         } catch {
             // Retry cleanup on the next read; the synced item or `.cleared` tombstone remains
@@ -1118,11 +1119,11 @@ public final class SynchronizableVoiceKeyStore<Backend: VoiceKeyBackend>: @unche
     /// and deletes any legacy local copy.
     public func deleteAPIKey() throws {
         guard backend.supportsSynchronizable else {
-            try backend.delete(synchronizable: false)
+            try backend.deleteLocal()
             return
         }
         try backend.markCleared()
-        try backend.delete(synchronizable: false)
+        try backend.deleteLocal()
         markLegacyRetired()
     }
 }

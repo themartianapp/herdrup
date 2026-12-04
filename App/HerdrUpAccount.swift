@@ -97,6 +97,10 @@ final class HerdrUpAccount: ObservableObject {
     private var reportNextSyncFailure = false
     private var lastAutoSync = Date.distantPast
     private var started = false
+    /// True once `start()` has finished its initial session/health check, so an early cold-launch
+    /// `scenePhase == .active` callback doesn't consume `lastAutoSync` before capabilities load, while
+    /// a failed offline health check still allows subsequent foreground syncs to recover.
+    private var startupComplete = false
     private var cancellables: Set<AnyCancellable> = []
     /// True while a sync applies the account's copy to the local stores, so those changes
     /// don't count as local edits to push.
@@ -265,13 +269,18 @@ final class HerdrUpAccount: ObservableObject {
             }
             signedIn = stored
             await loadHealth()
-            guard stored else { return }
+            guard stored else {
+                startupComplete = true
+                return
+            }
             if let user = profile?.appleUserID, profile?.provider == .apple,
                await AppleCredentialWatch.isRevoked(userID: user) {
+                startupComplete = true
                 await appleCredentialRevoked()
                 return
             }
             await refreshDevices()
+            startupComplete = true
             lastAutoSync = Date()
             localEditSync()
         }
@@ -279,7 +288,7 @@ final class HerdrUpAccount: ObservableObject {
 
     /// Back in the foreground: refresh service capabilities and sync, at most once a minute.
     func foregrounded() {
-        guard signedIn, health != nil, Date().timeIntervalSince(lastAutoSync) > 60 else { return }
+        guard signedIn, startupComplete, Date().timeIntervalSince(lastAutoSync) > 60 else { return }
         lastAutoSync = Date()
         Task {
             await loadHealth()

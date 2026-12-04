@@ -205,7 +205,7 @@ public struct AccountLocalSync {
 
     public func run() async throws -> AccountSyncSummary {
         var summary = AccountSyncSummary()
-        await engine.setAllowedSettingKeys(syncedSettingKeys)
+        await engine.setEnabledOptInSettingKeys(syncedSettingKeys)
         let before = await engine.currentState
         let knownHosts = Set(before.items.filter { $0.key.collection == .hosts }.map(\.key.id))
         let knownPrompts = Set(before.items.filter { $0.key.collection == .prompts }.map(\.key.id))
@@ -223,13 +223,22 @@ public struct AccountLocalSync {
 
         try await stageMachineEdits(machinesBefore, into: &summary)
         try await stagePromptEdits(promptsBefore, into: &summary)
-        var refusedSettings = try await stageSettingEdits(
+        let stagedResult = try await stageSettingEdits(
             settingsBefore,
             baseline: settingsBaseline,
             retained: retainedSettings,
             into: &summary
         )
-        let firstReport = try await engine.sync()
+        var refusedSettings = stagedResult.refused
+        let firstReport: SyncReport
+        do {
+            firstReport = try await engine.sync()
+        } catch {
+            // If POST committed a staged setting before a subsequent GET failed, advance the
+            // baseline for those committed keys so a newer local revert still pushes next round.
+            await recordCommittedSettings(stagedResult.staged)
+            throw error
+        }
         summary.absorb(firstReport)
         for rejection in firstReport.rejected where rejection.change.key.collection == .settings {
             refusedSettings.insert(rejection.change.key.id)
@@ -242,6 +251,9 @@ public struct AccountLocalSync {
         let pendingSettings = syncedSettingKeys.isEmpty
             ? Set<String>()
             : Set(afterState.pending.filter { $0.key.collection == .settings }.map(\.key.id))
+        let tombstonedSettings = syncedSettingKeys.isEmpty
+            ? Set<String>()
+            : Set(afterState.items.filter { $0.deleted && $0.key.collection == .settings }.map(\.key.id))
         // No await from here to the end of the merge: what was edited meanwhile is known, and
         // nothing more can be edited before the merge has written.
         let dirtyMachines = Self.dirty(before: machinesBefore, now: store.machines, id: \.id)
@@ -258,6 +270,8 @@ public struct AccountLocalSync {
         mergeSettings(
             settingMirror,
             baseline: settingsBaseline,
+            retained: retainedSettings,
+            tombstoned: tombstonedSettings,
             dirty: dirtySettings,
             refused: refusedSettings,
             pending: pendingSettings,
@@ -440,8 +454,9 @@ public struct AccountLocalSync {
         baseline: [String: SyncValue],
         retained: [String: SyncValue],
         into summary: inout AccountSyncSummary
-    ) async throws -> Set<String> {
-        guard !syncedSettingKeys.isEmpty else { return [] }
+    ) async throws -> (staged: Set<String>, refused: Set<String>) {
+        guard !syncedSettingKeys.isEmpty else { return ([], []) }
+        var staged: Set<String> = []
         var refused: Set<String> = []
         for key in syncedSettingKeys.sorted() {
             let syncKey = SyncKey(.settings, key)
@@ -453,17 +468,50 @@ public struct AccountLocalSync {
                 try await engine.unstage(syncKey)
                 continue
             }
-            if !(try await stage(syncKey, .setting(value), into: &summary)) {
+            if try await stage(syncKey, .setting(value), into: &summary) {
+                staged.insert(key)
+            } else {
                 try await engine.unstage(syncKey)
                 refused.insert(key)
             }
         }
-        return refused
+        return (staged, refused)
+    }
+
+    /// Advances the local baseline for any setting writes whose POST already committed before a
+    /// subsequent pull failure threw out of `sync()`, so a newer local edit (including reverting
+    /// back to the previous baseline) is still detected and pushed on retry.
+    private func recordCommittedSettings(_ keys: Set<String>) async {
+        guard !keys.isEmpty else { return }
+        let state = await engine.currentState
+        let stillPending = Set(state.pending.filter { $0.key.collection == .settings }.map(\.key.id))
+        var committedByKey: [String: SyncValue] = [:]
+        for item in state.items where item.key.collection == .settings && keys.contains(item.key.id) {
+            if case .setting(let value)? = item.body {
+                committedByKey[item.key.id] = value
+            }
+        }
+        var nextBaseline = store.syncedSettingsBaseline
+        var nextRetained = store.retainedSyncedSettings
+        var changed = false
+        for key in keys where !stillPending.contains(key) {
+            if let confirmed = committedByKey[key], nextBaseline[key] != confirmed {
+                nextBaseline[key] = confirmed
+                nextRetained.removeValue(forKey: key)
+                changed = true
+            }
+        }
+        if changed {
+            store.syncedSettingsBaseline = nextBaseline
+            store.retainedSyncedSettings = nextRetained
+        }
     }
 
     private func mergeSettings(
         _ mirror: [SyncItem],
         baseline: [String: SyncValue],
+        retained: [String: SyncValue],
+        tombstoned: Set<String>,
         dirty: Set<String>,
         refused: Set<String>,
         pending: Set<String>,
@@ -500,9 +548,10 @@ public struct AccountLocalSync {
                 }
                 nextBaseline[key] = remoteValue
                 nextRetained.removeValue(forKey: key)
-            } else if baseline[key] != nil {
-                // Previously synced setting disappeared on the account (tombstoned or reset): clear
-                // the stale local value and reset baseline so a later edit can recreate it cleanly.
+            } else if baseline[key] != nil || (retained[key] != nil && tombstoned.contains(key)) {
+                // Previously synced setting disappeared on the account (or reconnecting saw an
+                // explicit tombstone): clear the stale local value and reset baseline/retained so
+                // a later edit can recreate it cleanly.
                 if local[key] != nil {
                     store.removeSetting(key)
                     changed += 1
@@ -510,9 +559,9 @@ public struct AccountLocalSync {
                 nextBaseline.removeValue(forKey: key)
                 nextRetained.removeValue(forKey: key)
             }
-            // If remote is absent and baseline is nil (including retained pre-sign-out settings
-            // after a pruned tombstone or on a brand-new account), leave local alone without
-            // auto-seeding or deleting; any subsequent explicit local edit will push normally.
+            // If remote is absent and there is no prior baseline or explicit tombstone (e.g., after
+            // a pruned tombstone or on a brand-new account), leave local alone without auto-seeding
+            // or deleting; any subsequent explicit local edit will push normally.
         }
         store.syncedSettingsBaseline = nextBaseline
         store.retainedSyncedSettings = nextRetained
