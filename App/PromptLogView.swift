@@ -177,9 +177,10 @@ final class PromptLogStore: ObservableObject {
 
     /// `paneID`'s chat is the one the owner sees, the app active: each finished reply it shows
     /// on screen marks its prompt read, once while it stays shown (`PromptLogAutoRead`). Called
-    /// again as the board changes.
+    /// again as the board changes. Another chat starts over, as hiding does (`chatHidden`).
     func chatShown(paneID: String, model: ChatModel, agents: [AgentInfo], client: HerdrClient) {
         if let seen, seen.model !== model { seen.model.onSeenChange = nil }
+        if seen?.paneID != paneID { autoRead = PromptLogAutoRead() }
         seen = SeenChat(paneID: paneID, model: model, agents: agents, client: client)
         model.onSeenChange = { [weak self] in self?.readSeenReplies() }
         readSeenReplies()
@@ -191,22 +192,22 @@ final class PromptLogStore: ObservableObject {
         guard let seen, seen.paneID == paneID else { return }
         seen.model.onSeenChange = nil
         self.seen = nil
-        readSeenReplies()
+        autoRead = PromptLogAutoRead()
     }
 
     /// Marks read the replies the shown chat shows, over the log as shown. Only a fresh read
-    /// of the session counts (`ChatModel.transcriptLanded`).
+    /// of the session counts (`ChatModel.transcriptLanded`), and only rows laid out from the
+    /// turns it holds now (`ChatModel.seenRevision`): a reply replaced in place since is seen
+    /// only once its new row is.
     private func readSeenReplies() {
-        let batches = PromptLogMark.apply(pendingMarks.map(\.mark), to: batchesByMachine)
-            .sorted { $0.key < $1.key }
-            .map(\.value)
-        let chat = seen.map { seen in
-            PromptLogSeenChat(paneID: seen.paneID,
-                              entries: seen.model.transcriptLanded ? seen.model.store.entries : [],
-                              drawnReplies: seen.model.seenReplyIDs)
-        }
-        let items = autoRead.next(chat, batches: batches, agents: seen?.agents ?? [])
-        guard let seen else { return }
+        guard let seen, seen.model.transcriptLanded, !seen.model.seenReplyIDs.isEmpty,
+              seen.model.seenRevision == seen.model.turnsRevision else { return }
+        let batches = Array(PromptLogMark.apply(pendingMarks.map(\.mark), to: batchesByMachine).values)
+        let chat = PromptLogSeenChat(paneID: seen.paneID, entries: seen.model.store.entries,
+                                     revision: seen.model.turnsRevision,
+                                     drawnReplies: seen.model.seenReplyIDs,
+                                     drawnAt: seen.model.seenRevision)
+        let items = autoRead.next(chat, batches: batches, agents: seen.agents)
         send(PromptLogAutoRead.marks(items), client: seen.client)
     }
 

@@ -6643,6 +6643,12 @@ struct TerminalPaneContent: View {
     }
     private static let replyBarTopPadding: CGFloat = 4
     private static let replyBarBottomPadding: CGFloat = 8
+    /// The layout height the bottom block reserves: its chrome and the composer's resting row.
+    private var bottomSlotHeight: CGFloat {
+        totalBottomChromeHeight + ComposerStyle.restingHeight + Self.replyBarTopPadding + Self.replyBarBottomPadding
+    }
+    /// The bottom block as drawn: the composer grows upward out of its slot, over the chat.
+    @State private var bottomBlockHeight: CGFloat = 0
     /// Find-bar state. `findRequest` is nil while the bar is closed, which is also what
     /// clears the highlight — see `LiveTerminalView.performFind`.
     @State private var findOpen = false
@@ -6971,6 +6977,9 @@ struct TerminalPaneContent: View {
                         // A composer keystroke redraws this page; the chat skips it
                         // (`ChatView ==`), so typing never re-evaluates the transcript.
                         .equatable()
+                        // The rows the composer grew over are not on screen (prompt history's
+                        // read once seen). Through the environment: the chat itself does not redraw.
+                        .environment(\.chatComposerCover, max(0, bottomBlockHeight - bottomSlotHeight))
                         // An open suggestion shows in the Inbox as soon as the list (or its
                         // `agent.topics.changed`) has it, before the transcript entry lands.
                         // Every list answer reaches the chat, so the server's state for a
@@ -7016,8 +7025,7 @@ struct TerminalPaneContent: View {
                 // the agent redraw its whole screen and froze the terminal behind a
                 // snapshot for up to a second: the "reload" felt while only typing (#301).
                 Color.clear
-                    .frame(height: totalBottomChromeHeight + ComposerStyle.restingHeight
-                        + Self.replyBarTopPadding + Self.replyBarBottomPadding)
+                    .frame(height: bottomSlotHeight)
                     .overlay(alignment: .bottom) {
                         // Under Topics the page's composer is not drawn at all (its slot keeps
                         // its height, so the terminal keeps its size): a hidden UIKit text view
@@ -7058,6 +7066,7 @@ struct TerminalPaneContent: View {
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { chatNoteHeight = $0 }
                         }
                         .fixedSize(horizontal: false, vertical: true)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomBlockHeight = $0 }
                         // Opaque, so rows the composer grows over do not show through the
                         // gaps between the keycaps and around the card.
                         .background(Palette.groundMachine)

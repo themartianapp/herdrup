@@ -192,23 +192,45 @@ public enum PromptLogReplyMatch {
     }
 }
 
+/// Where the owner can see a chat's reply row: in the scroll view's visible span, above the
+/// composer. The composer grows upward over the chat's bottom (its extra lines, toolbar and
+/// attachments float over the rows) without shrinking the scroll view, and it is opaque, so a
+/// row behind it is not seen.
+public enum PromptLogSeenViewport {
+    /// Whether a row spanning `rowTop..<rowBottom` shows in a scroll view whose visible span is
+    /// `visibleTop..<visibleBottom`, the composer covering its bottom `composerCover` points.
+    /// All in one vertical coordinate space, growing downward; an empty row shows nothing.
+    public static func exposes(rowTop: Double, rowBottom: Double, visibleTop: Double,
+                               visibleBottom: Double, composerCover: Double) -> Bool {
+        let exposedBottom = visibleBottom - max(0, composerCover)
+        return rowTop < rowBottom && rowTop < exposedBottom && rowBottom > visibleTop
+    }
+}
+
 /// The chat the owner sees: its pane, and which of its drawn turns could be a logged prompt's.
 public struct PromptLogSeenChat {
     /// The pane whose chat shows (`AgentInfo.paneID`, alias-qualified for a federated one).
     public let paneID: String
     /// The drawn turns that could be an entry's (`PromptLogReplyMatch.drawnTurns`).
-    public let turns: (PromptLogEntry) -> [String]
+    let turns: (PromptLogEntry) -> [String]
 
-    public init(paneID: String, turns: @escaping (PromptLogEntry) -> [String]) {
+    /// Any candidate turns, to test the assignment over synthetic graphs: the app hands in
+    /// what it draws (the public initializer), never turns of its own choosing.
+    init(paneID: String, turns: @escaping (PromptLogEntry) -> [String]) {
         self.paneID = paneID
         self.turns = turns
     }
 
-    /// `entries`: the chat's loaded transcript (none until a read has landed); `drawnReplies`:
-    /// the reply rows on screen, by entry id.
-    public init(paneID: String, entries: [TranscriptEntry], drawnReplies: Set<String>) {
+    /// `entries`: the chat's loaded transcript (a fresh read of it), whose turns the
+    /// chat drew as `revision` (bumped on every change of them); `drawnReplies`: the reply rows
+    /// on screen, by entry id, as laid out at revision `drawnAt`. Rows of another layout prove
+    /// nothing: the transcript replaces a reply in place under its id (progress turned final),
+    /// so only rows laid out from these entries show their content.
+    public init(paneID: String, entries: [TranscriptEntry], revision: Int,
+                drawnReplies: Set<String>, drawnAt: Int) {
+        let drawn = drawnAt == revision ? drawnReplies : []
         self.init(paneID: paneID) {
-            PromptLogReplyMatch.drawnTurns(entries, entry: $0, drawn: drawnReplies)
+            PromptLogReplyMatch.drawnTurns(entries, entry: $0, drawn: drawn)
         }
     }
 }

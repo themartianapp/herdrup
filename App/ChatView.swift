@@ -50,9 +50,16 @@ final class ChatModel: ObservableObject {
     /// omp's `task` subagents: running, and finished since the newest prompt.
     @Published private(set) var subagents: [TranscriptSubagent] = []
     @Published private(set) var recap: TranscriptRecap?
+    /// Bumped with every change of `turns`, in the same update: the rows drawn from them carry
+    /// it (`ChatReplySeenProbe`), so a row's visibility is known to show the content it holds.
+    private(set) var turnsRevision = 0
     /// The reply rows on the reader's screen once the chat has landed (`ChatView`): the
     /// prompt history reads a reply once its row is seen. Not published: nothing here draws it.
     private(set) var seenReplyIDs: Set<String> = []
+    /// The `turnsRevision` the rows in `seenReplyIDs` were laid out at. Behind `turnsRevision`
+    /// from a transcript change until the rows drawn from it report: a reply replaced in place
+    /// under its id (progress turned final) is not seen from where its old row was.
+    private(set) var seenRevision = 0
     /// The store holds a fresh, error-free read of the session: a page kept from the last
     /// launch, or one a failed reload left, may not be the session as it is now, so the
     /// prompt history marks nothing from it.
@@ -60,9 +67,10 @@ final class ChatModel: ObservableObject {
     /// Called when `seenReplyIDs`, `transcriptLanded` or the turns change.
     var onSeenChange: (() -> Void)?
 
-    func setSeenReplies(_ ids: Set<String>) {
-        guard ids != seenReplyIDs else { return }
+    func setSeenReplies(_ ids: Set<String>, revision: Int) {
+        guard ids != seenReplyIDs || revision != seenRevision else { return }
         seenReplyIDs = ids
+        seenRevision = revision
         onSeenChange?()
     }
 
@@ -572,7 +580,10 @@ final class ChatModel: ObservableObject {
         let wasWorking = working != nil
         let turnsChanged = store.turns != turns
         let outgoingChanged = store.outbox.messages != outgoing
-        if turnsChanged { turns = store.turns }
+        if turnsChanged {
+            turns = store.turns
+            turnsRevision += 1
+        }
         if outgoingChanged { outgoing = store.outbox.messages }
         if turnsChanged || outgoingChanged { rebuildRows() }
         assign(\.matchedOutgoingIDs, store.outbox.matchedOutgoingIDs)
@@ -957,34 +968,57 @@ private struct ChatPromptTopProbe: ViewModifier {
     }
 }
 
-/// Reports whether a reply row overlaps the chat's viewport, for the prompt history's
-/// read-once-seen marks (`ChatModel.seenReplyIDs`); any other row is left as it is. Reports
-/// only crossings, so scrolling does not redraw the chat, and a row leaving the drawn window
-/// reports itself off screen.
+/// How far the composer covers the chat's bottom: it floats over the rows, growing upward from
+/// its resting slot (more lines, its toolbar, attachments) without shrinking the chat, so the
+/// rows it covers are not on screen (`PromptLogSeenViewport`). Set by the page that hosts both.
+private struct ChatComposerCoverKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 0
+}
+
+extension EnvironmentValues {
+    var chatComposerCover: CGFloat {
+        get { self[ChatComposerCoverKey.self] }
+        set { self[ChatComposerCoverKey.self] = newValue }
+    }
+}
+
+/// Reports whether a reply row shows in the chat's viewport above the composer, for the prompt
+/// history's read-once-seen marks (`ChatModel.seenReplyIDs`); any other row is left as it is.
+/// The report carries the `ChatModel.turnsRevision` the row was laid out at, nil off screen.
+/// Reports only changes, so scrolling does not redraw the chat; every transcript change
+/// reports each row on screen again, laid out with its new content; and a row leaving the drawn
+/// window reports itself off screen.
 private struct ChatReplySeenProbe: ViewModifier {
     let replyID: String?
-    let report: (String, Bool) -> Void
+    let revision: Int
+    let report: (String, Int?) -> Void
+    @Environment(\.chatComposerCover) private var composerCover
 
     func body(content: Content) -> some View {
         if let replyID {
             content
-                .onGeometryChange(for: Bool.self) { proxy in
-                    proxy.bounds(of: .scrollView).map {
-                        $0.intersects(CGRect(origin: .zero, size: proxy.size))
-                    } ?? false
-                } action: { onScreen in
-                    report(replyID, onScreen)
+                .onGeometryChange(for: Int?.self) { [revision, composerCover] proxy in
+                    guard let visible = proxy.bounds(of: .scrollView),
+                          PromptLogSeenViewport.exposes(
+                              rowTop: 0, rowBottom: Double(proxy.size.height),
+                              visibleTop: Double(visible.minY), visibleBottom: Double(visible.maxY),
+                              composerCover: Double(composerCover))
+                    else { return nil }
+                    return revision
+                } action: { shownAt in
+                    report(replyID, shownAt)
                 }
-                .onDisappear { report(replyID, false) }
+                .onDisappear { report(replyID, nil) }
         } else {
             content
         }
     }
 }
 
-/// The reply rows on screen (`ChatReplySeenProbe`). Kept by reference: a crossing redraws nothing.
+/// The reply rows on screen (`ChatReplySeenProbe`), each with the revision it was laid out at.
+/// Kept by reference: a crossing redraws nothing.
 private final class ChatReplyRows {
-    var onScreen: Set<String> = []
+    var onScreen: [String: Int] = [:]
 }
 
 /// What a search result answers: the query and the transcript it searched.
@@ -1220,7 +1254,7 @@ struct ChatView: View {
         .onDisappear {
             highlightClearTask?.cancel()
             highlightClearTask = nil
-            model.setSeenReplies([])
+            model.setSeenReplies([], revision: model.turnsRevision)
             #if DEBUG
             SnapshotStress.noteDrawn(model, rows: 0)
             #endif
@@ -1399,6 +1433,8 @@ struct ChatView: View {
         let actions = rowActions
         let probesPrompts = offersPreviousMine
         let start = drawnStart
+        // The revision of the turns these rows are drawn from (`ChatModel.sync` bumps it with them).
+        let revision = model.turnsRevision
         #if DEBUG
         SnapshotStress.noteDrawn(model, rows: model.rows.count - start)
         #endif
@@ -1411,8 +1447,8 @@ struct ChatView: View {
                                                  space: Self.scrollSpace) { id, above in
                         promptTopChanged(id, above: above)
                     })
-                    .modifier(ChatReplySeenProbe(replyID: row.replyEntryID) { id, onScreen in
-                        replySeenChanged(id, onScreen: onScreen)
+                    .modifier(ChatReplySeenProbe(replyID: row.replyEntryID, revision: revision) { id, shownAt in
+                        replySeenChanged(id, shownAt: shownAt)
                     })
                     .id(row.id)
                     .transition(rowTransition(row))
@@ -1688,20 +1724,20 @@ struct ChatView: View {
         if mineBoundary != boundary { mineBoundary = boundary }
     }
 
-    private func replySeenChanged(_ replyID: String, onScreen: Bool) {
-        if onScreen {
-            replyRows.onScreen.insert(replyID)
-        } else {
-            replyRows.onScreen.remove(replyID)
-        }
+    private func replySeenChanged(_ replyID: String, shownAt revision: Int?) {
+        replyRows.onScreen[replyID] = revision
         publishSeenReplies()
     }
 
     /// A reply on screen counts as seen only once the chat has landed (its first scroll to
     /// the newest turn done: before that, rows pass through the viewport on the way down) and
-    /// while the chat is the front view.
+    /// while the chat is the front view; and only as laid out from the turns the model holds
+    /// now: until a transcript change's rows report, they show what they held before.
     private func publishSeenReplies() {
-        model.setSeenReplies(landed && isActive ? replyRows.onScreen : [])
+        let revision = model.turnsRevision
+        let seen = landed && isActive
+            ? Set(replyRows.onScreen.lazy.filter { $0.value == revision }.map(\.key)) : []
+        model.setSeenReplies(seen, revision: revision)
     }
 
     /// Where a tap searches from: above the screen, and above the last jump while the chat is

@@ -34,10 +34,11 @@ final class PromptLogAutoReadTests: XCTestCase {
             #"{"pane_id":"\#(pane)","terminal_id":"\#(terminal)"\#(machineField)}"#.utf8))
     }
 
-    /// The board: w1:p1 (t1) and w1:p2 (t2) here, pi/w9:p1 (t9) on the saved machine pi.
+    /// The board: w1:p1 (t1) and w1:p2 (t2) here, pi/w9:p1 on the saved machine pi, whose
+    /// terminal the board qualifies (`pi/t1`) while pi's own log names it `t1`.
     private func board() throws -> [AgentInfo] {
         [try agent("w1:p1", terminal: "t1"), try agent("w1:p2", terminal: "t2"),
-         try agent("pi/w9:p1", terminal: "t9", machine: "pi")]
+         try agent("pi/w9:p1", terminal: "pi/t1", machine: "pi")]
     }
 
     /// Each logged reply its own drawn turn: no two compete.
@@ -64,7 +65,13 @@ final class PromptLogAutoReadTests: XCTestCase {
         let lower = first.flatMap { id in transcript.firstIndex { $0.id == id } } ?? 0
         let upper = last.flatMap { id in transcript.firstIndex { $0.id == id } } ?? transcript.count - 1
         let drawn = Set(transcript[lower...upper].map(\.id))
-        return PromptLogSeenChat(paneID: pane, entries: transcript, drawnReplies: drawn)
+        return seenChat(pane, transcript, drawn: drawn)
+    }
+
+    /// The chat over `transcript` with `drawn` on screen, laid out from that transcript.
+    private func seenChat(_ pane: String, _ transcript: [TranscriptEntry],
+                          drawn: Set<String>) -> PromptLogSeenChat {
+        PromptLogSeenChat(paneID: pane, entries: transcript, revision: 7, drawnReplies: drawn, drawnAt: 7)
     }
 
     /// The reply rows the app's chat draws for `entries` (`TranscriptGrouping.turns`).
@@ -105,12 +112,48 @@ final class PromptLogAutoReadTests: XCTestCase {
                 // Moved to another workspace: its terminal finds the agent shown, not its old pane.
                 entry("moved", state: .stopped, pane: "w0:p7"),
             ]),
-            // The same ids on a saved machine are its own agents'.
-            batch("pi", [entry("mine", terminal: "t9")]),
+            // The same ids on a saved machine are its own agents': pi's t1 is the board's pi/t1.
+            batch("pi", [entry("mine")]),
+            // And another saved machine's t1 is neither.
+            batch("mac", [entry("mine")]),
         ]
         XCTAssertEqual(ids(auto.next(chatOf("w1:p1"), batches: batches, agents: agents)), ["|mine", "|moved"])
         var federated = PromptLogAutoRead()
         XCTAssertEqual(ids(federated.next(chatOf("pi/w9:p1"), batches: batches, agents: agents)), ["pi|mine"])
+        let onPi = PromptLogItem(entry: entry("mine"), machineAlias: "pi", machineLabel: "pi")
+        XCTAssertEqual(onPi.openPaneID(in: agents), "pi/w9:p1")
+        XCTAssertNil(PromptLogItem(entry: entry("mine"), machineAlias: "mac", machineLabel: "mac")
+            .matchedAgent(in: agents))
+    }
+
+    func testRowsLaidOutBeforeTheTranscriptChangedProveNothing() throws {
+        let T = Self.T
+        // r1 was progress on screen at revision 3; the update to 4 made it final ("Done.") and
+        // may have pushed it off screen: only rows laid out at 4 show its final words.
+        let final = [said("u1", T + 2_000, "fix the build"), answer("r1", T + 30_000, "Done.")]
+        let b = entry("b", created: T + 1_000, replied: T + 120_000, reply: "Done.")
+        func marks(drawnAt: Int) throws -> [String] {
+            try marked(PromptLogSeenChat(paneID: "w1:p1", entries: final, revision: 4,
+                                         drawnReplies: ["r1"], drawnAt: drawnAt), [b])
+        }
+        XCTAssertEqual(try marks(drawnAt: 3), [])
+        XCTAssertEqual(try marks(drawnAt: 4), ["|b"])
+    }
+
+    func testARowShowsOnlyWhereTheComposerDoesNotCoverIt() {
+        // A 600 pt scroll view; the expanded composer covers its bottom 200 pt (400..<600).
+        func shows(_ top: Double, _ bottom: Double, cover: Double) -> Bool {
+            PromptLogSeenViewport.exposes(rowTop: top, rowBottom: bottom, visibleTop: 0,
+                                          visibleBottom: 600, composerCover: cover)
+        }
+        XCTAssertFalse(shows(450, 550, cover: 200), "fully behind the composer")
+        XCTAssertFalse(shows(400, 600, cover: 200), "flush with the composer's top")
+        XCTAssertTrue(shows(350, 450, cover: 200), "partly above the composer")
+        XCTAssertTrue(shows(450, 550, cover: 0), "the composer collapsed")
+        XCTAssertTrue(shows(450, 550, cover: -10), "no negative cover")
+        XCTAssertFalse(shows(-100, 0, cover: 0), "above the scroll view")
+        XCTAssertFalse(shows(650, 700, cover: 0), "below the scroll view")
+        XCTAssertFalse(shows(300, 300, cover: 0), "an empty row")
     }
 
     func testNothingWithoutAChatShownOrForAPaneNotOnTheBoard() throws {
@@ -256,7 +299,7 @@ final class PromptLogAutoReadTests: XCTestCase {
     func testAReplyWhoseDrawnTurnAnEntryOnAnUnreadOlderPageCouldOwnStaysUnread() throws {
         let T = Self.T
         let transcript = [said("u1", T + 2_000, "fix the build"), answer("r1", T + 30_000, "Done.")]
-        let chat = PromptLogSeenChat(paneID: "w1:p1", entries: transcript, drawnReplies: ["r1"])
+        let chat = seenChat("w1:p1", transcript, drawn: ["r1"])
         let b = entry("b", created: T + 1_000, replied: T + 120_000, reply: "Done.")
         // The whole log loaded: b alone could be the drawn turn.
         XCTAssertEqual(try marked(chat, [b]), ["|b"])
@@ -279,7 +322,7 @@ final class PromptLogAutoReadTests: XCTestCase {
         let transcript = [said("u1", T + 2_000, "fix the build"), answer("r1", T + 30_000, "Done."),
                           said("ul", T + 31_000, "lint"), answer("rl", T + 40_000, "Clean."),
                           said("u2", T + 50_000, "fix the build"), answer("r2", T + 60_000, "Done.")]
-        let chat = PromptLogSeenChat(paneID: "w1:p1", entries: transcript, drawnReplies: ["r1", "rl", "r2"])
+        let chat = seenChat("w1:p1", transcript, drawn: ["r1", "rl", "r2"])
         func done(_ id: String, _ created: UInt64, _ replied: UInt64, text: String = "fix the build",
                   reply: String = "Done.", read: Bool = false) -> PromptLogEntry {
             entry(id, created: created, text: text, replied: replied, reply: reply, read: read)
@@ -352,16 +395,16 @@ final class PromptLogAutoReadTests: XCTestCase {
     func testAFederatedPanesChatKeepsTheLegacyRule() throws {
         let T = Self.T
         let transcript = [said("u1", T + 2_000, "fix the build"), answer("r1", T + 30_000, "Done.")]
-        let chat = PromptLogSeenChat(paneID: "pi/w9:p1", entries: transcript, drawnReplies: ["r1"])
+        let chat = seenChat("pi/w9:p1", transcript, drawn: ["r1"])
         for via in [PromptLogVia.chat, .terminal] {
             var auto = PromptLogAutoRead()
-            let typed = entry("b", created: T + 1_000, terminal: "t9", via: via, replied: T + 120_000, reply: "Done.")
+            let typed = entry("b", created: T + 1_000, via: via, replied: T + 120_000, reply: "Done.")
             XCTAssertEqual(ids(auto.next(chat, batches: [batch("pi", [typed])], agents: try board())), ["pi|b"])
         }
         let other = [said("u1", T + 2_000, "fix the build", origin: .other), answer("r1", T + 30_000, "Done.")]
         var auto = PromptLogAutoRead()
-        XCTAssertEqual(auto.next(PromptLogSeenChat(paneID: "pi/w9:p1", entries: other, drawnReplies: ["r1"]),
-                                 batches: [batch("pi", [entry("b", created: T + 1_000, terminal: "t9",
+        XCTAssertEqual(auto.next(seenChat("pi/w9:p1", other, drawn: ["r1"]),
+                                 batches: [batch("pi", [entry("b", created: T + 1_000,
                                                               replied: T + 120_000, reply: "Done.")])],
                                  agents: try board()), [])
     }
@@ -560,7 +603,7 @@ final class PromptLogAutoReadTests: XCTestCase {
                 XCTAssertTrue(proven(prompt, loaded, drawn), "round \(round) \(prompt.id)")
             }
             var auto = PromptLogAutoRead()
-            let chat = PromptLogSeenChat(paneID: "w1:p1", entries: loaded, drawnReplies: drawn)
+            let chat = seenChat("w1:p1", loaded, drawn: drawn)
             let log = [batch(nil, prompts, hasOlder: rand.next(3) == 0)]
             for item in auto.next(chat, batches: log, agents: agents) {
                 marked += 1
