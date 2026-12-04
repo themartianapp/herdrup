@@ -1,7 +1,13 @@
 import XCTest
 import UIKit
 
+/// Shares one running app between consecutive tests with the same launch key (mock plus
+/// environment): the app is reset between them (App/UITestReset.swift) instead of
+/// relaunched. A test that leaves the app in the background or changes its environment gets
+/// a fresh launch next. testResetLeavesNoTerminalState checks the reset.
 final class TerminalControlTests: TerminalInteractionTestCase {
+    override class var reuseApp: Bool { true }
+
     /// The UIKit-backed terminal reply editor. Its delegate owns Return submission,
     /// which SwiftUI's multiline TextField could not observe.
     private var reply: XCUIElement { app.textViews["terminal-reply-input"] }
@@ -168,6 +174,99 @@ final class TerminalControlTests: TerminalInteractionTestCase {
         XCTAssertEqual(reply.value as? String, draft, "the reply chord leaked literal text into the draft")
         XCTAssertFalse(armed, "the reply path must consume the one-shot")
         attach("reply-field-control-preserved")
+    }
+
+    /// THE REUSE RESET LEAVES NO TERMINAL STATE (App/UITestReset.swift,
+    /// `TerminalInteractionHarness.resetForUITest`). This class shares one running app
+    /// between tests with the same launch key, so the reset between them must put the
+    /// terminal fixture back where a fresh launch starts. Read on a fresh launch; then that
+    /// app is dirtied (a picked file uploaded and sent, kitty on, a history key and typed
+    /// input, a reply draft, the fixture keyboard up, and the delayed scenario with a resize
+    /// still in flight when the reset starts) and reset. Every probe must read as on the
+    /// fresh launch, and still 1.5 s later, when anything of the old tree that the drain
+    /// missed would have landed.
+    func testResetLeavesNoTerminalState() throws {
+        launch("control", fresh: true)
+        let fresh = settledTerminalState("the fresh launch")
+        let launchedApp = app
+
+        // An upload and a prompt.
+        let paperclip = app.buttons["terminal-attach-button"]
+        XCTAssertTrue(paperclip.exists(within: 10), "the terminal composer should offer the paperclip")
+        paperclip.tap()
+        let file = app.buttons["composer-attach-file"]
+        XCTAssertTrue(file.exists(within: 5), "the paperclip should open the attach sheet")
+        file.tap()
+        let size = "picked through the paperclip".utf8.count
+        wait { ($0["uploadedBytes"] as? Int) == size }
+        let send = app.buttons["terminal-send-button"]
+        XCTAssertTrue(send.exists(within: 5), "a picked file should be sendable without text")
+        send.tap()
+        wait { ($0["prompts"] as? Int) == 1 && ($0["gramPosts"] as? Int) == 1 }
+        // Kitty on, a history key and a typed key in the terminal.
+        command("kitty"); focusTerminal()
+        chord("p"); input("second-known-command", previous: 1)
+        typeDirect("p"); input("second-known-commandp", previous: 1)
+        // A draft left in the reply field.
+        XCTAssertTrue(reply.exists(within: 5))
+        reply.tap()
+        reply.typeText("left-behind")
+        // The fixture keyboard up.
+        command("keyboard-show", until: { ($0["keyboardSpacer"] as? Int ?? 0) > 0 })
+        let dirty = terminalState()
+        XCTAssertNotEqual(dirty, fresh, "the dirtying never reached the probes")
+        // A resize the delayed scenario still has in flight when the reset starts: its reply,
+        // and the dismantled pane's lock:false release after it, take 900 ms each.
+        command("delayed")
+        command("120x24", until: fixtureFit("120x24"))
+
+        launch("control")
+        XCTAssertTrue(app === launchedApp,
+                      "the reset failed closed or never ran: this app was launched fresh, not reset")
+        let reset = settledTerminalState("the reset app")
+        XCTAssertEqual(reset, fresh, "the reset left terminal state behind: \(difference(fresh, reset))")
+        Thread.sleep(forTimeInterval: 1.5)
+        let later = settledTerminalState("the reset app 1.5 s later")
+        XCTAssertEqual(later, fresh, "the old tree's work landed after the reset: \(difference(fresh, later))")
+        attach("reuse-reset-matches-fresh-launch")
+    }
+
+    /// Probe keys that count what layout passes and clocks happened to do, not state: how
+    /// many size requests, commits, claims and cover installs a mount made, and timers.
+    private static let timingKeys: Set<String> = [
+        "requests", "commits", "claimsByPane", "coverInstalls", "lastCoverMs", "stableMs",
+    ]
+
+    /// Everything the terminal fixture shows a test, as text: the interaction probe (pane,
+    /// painted grid and viewport, the mock's input, history, kitty, scenario, stream opens,
+    /// uploads and prompts, fixture fits, keyboard spacer, sweep journal, drop targets)
+    /// minus `timingKeys`, the reply draft, staged attachments, the software keyboard, and
+    /// the selection probe up to its hardware and timing fields.
+    private func terminalState() -> [String: String] {
+        var state: [String: String] = [:]
+        for (key, value) in probe() where !Self.timingKeys.contains(key) {
+            state[key] = "\(value)"
+        }
+        state["draft"] = reply.exists ? (reply.value as? String ?? "") : "none"
+        state["attachments"] = "\(app.descendants(matching: .any).matching(identifier: "terminal-attachment").count)"
+        state["softwareKeyboard"] = "\(app.keyboards.firstMatch.exists)"
+        let selection = app.descendants(matching: .any).matching(identifier: "terminal-selection-probe").firstMatch
+        state["selection"] = selection.exists ? selection.label.components(separatedBy: " hardware=")[0] : "none"
+        return state
+    }
+
+    private func settledTerminalState(_ what: String, file: StaticString = #filePath,
+                                      line: UInt = #line) -> [String: String] {
+        let read = waitForStable(timeout: 30, interval: 0.5, matches: 2) { terminalState() }
+        XCTAssertTrue(read.stable, "\(what) never settled: \(read.value)", file: file, line: line)
+        return read.value
+    }
+
+    private func difference(_ expected: [String: String], _ actual: [String: String]) -> String {
+        Set(expected.keys).union(actual.keys).sorted()
+            .filter { expected[$0] != actual[$0] }
+            .map { "\($0): \(expected[$0] ?? "absent") -> \(actual[$0] ?? "absent")" }
+            .joined(separator: "; ")
     }
 
     func testDeleteNonASCIICompositionAndPasteDisarm() throws {

@@ -28,17 +28,27 @@ extension XCUIApplication {
         return app
     }
 
-    /// The `mock` fixture as a fresh launch shows it, from the running app when it can be:
-    /// a launch costs about 5 s (XCUITest's automation session, ending the previous app,
-    /// waiting for idle), so tests that share a mock and add no environment of their own
+    /// The `mock` fixture with `environment`, as a fresh launch shows it, from the running app
+    /// when it can be: a launch costs about 5 s (XCUITest's automation session, ending the
+    /// previous app, waiting for idle), so tests that share a launch key (the mock and the
+    /// exact environment, `HERDR_NO_ANIMATIONS` included: it cannot change in a running app)
     /// share one app. The app this launched (`HERDR_UITEST_REUSE=<token>`) draws the probe
-    /// `uitest-generation`, `<token>:<resets>`. When the running app is that one and nothing
-    /// else launched since, this posts the app's reset notification (App/UITestReset.swift)
-    /// and returns only once the probe reads the next generation: the reset finished.
-    /// Otherwise, a fresh launch. A reset that never finishes fails the test.
-    static func reused(mock: String) -> XCUIApplication {
-        if let last = ReusedApp.last, last.mock == mock, last.app.state == .runningForeground {
-            let probe = last.app.descendants(matching: .any)["uitest-generation"].firstMatch
+    /// `uitest-generation`, `<token>:<resets>`. When the running app is that one, in front,
+    /// launched with that key and nothing else launched or changed its environment since,
+    /// this posts the app's reset notification (App/UITestReset.swift) and returns only once
+    /// the probe reads the next generation: the reset finished. Otherwise, or with `fresh`,
+    /// a fresh launch. A reset that failed closed (the probe reads `:dirty`, work of the test
+    /// before still running past the drain's bound) fails this test, so a regression that
+    /// dirties every reset shows instead of passing as slower fresh launches (herdr-app's
+    /// #1061 review); its retry launches fresh. One that never finishes fails the test too.
+    static func reused(mock: String, environment: [String: String] = [:], fresh: Bool = false) -> XCUIApplication {
+        if !fresh, let last = ReusedApp.last, last.mock == mock, last.environment == environment,
+           last.app.launchEnvironment == last.launchEnvironment, last.app.state == .runningForeground {
+            // By identifier only: a string subscript also compares labels and values, and
+            // that walk can time out after the app was reactivated (`terminalSurface`).
+            let probe = last.app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier == %@", "uitest-generation"))
+                .firstMatch
             if probe.exists, probe.label == "\(last.token):\(last.generation)" {
                 ReusedApp.last = nil
                 // UITestReset.resetNotification(token:); the simulator's apps and this runner
@@ -48,17 +58,33 @@ extension XCUIApplication {
                     CFNotificationName("com.jerryfane.herdr.uitest-reset.\(last.token)" as CFString),
                     nil, nil, true)
                 let next = "\(last.token):\(last.generation + 1)"
-                guard poll(15, every: 0.1, { probe.exists && probe.label == next }) else {
-                    XCTFail("the reused app never finished its reset; probe says \(probe.exists ? probe.label : "nothing")")
+                let dirty = "\(last.token):\(last.generation):dirty"
+                var label = ""
+                _ = poll(15, every: 0.1) {
+                    label = probe.exists ? probe.label : "nothing"
+                    return label == next || label.hasPrefix(dirty)
+                }
+                if label == next {
+                    var reused = last
+                    reused.generation += 1
+                    ReusedApp.last = reused
                     return last.app
                 }
-                ReusedApp.last = (last.app, mock, last.token, last.generation + 1)
-                return last.app
+                guard label.hasPrefix(dirty) else {
+                    XCTFail("the reused app never finished its reset; probe says \(label)")
+                    return last.app
+                }
+                // Its terminal work did not drain: the app stays down. Say so, then launch a
+                // clean one for whatever of the test still runs.
+                XCTFail("the reused app's reset failed closed: \(label)")
             }
         }
         let token = UUID().uuidString
-        let app = launched(mock: mock, environment: ["HERDR_UITEST_REUSE": token])
-        ReusedApp.last = (app, mock, token, 0)
+        var launchEnvironment = environment
+        launchEnvironment["HERDR_UITEST_REUSE"] = token
+        let app = launched(mock: mock, environment: launchEnvironment)
+        ReusedApp.last = ReusedApp(app: app, mock: mock, environment: environment,
+                                   launchEnvironment: app.launchEnvironment, token: token, generation: 0)
         return app
     }
 
@@ -71,8 +97,17 @@ extension XCUIApplication {
     }
 }
 
-/// The app `XCUIApplication.reused(mock:)` launched or reset last: its mock, its launch token
-/// and the generation its probe reads. Nil after a reset that did not finish.
-private enum ReusedApp {
-    static var last: (app: XCUIApplication, mock: String, token: String, generation: Int)?
+/// The app `XCUIApplication.reused(mock:environment:fresh:)` launched or reset last: its
+/// launch key (mock and the caller's environment), the full environment it was launched
+/// with, its launch token and the generation its probe reads. Nil after a reset that did
+/// not finish.
+private struct ReusedApp {
+    static var last: ReusedApp?
+
+    let app: XCUIApplication
+    let mock: String
+    let environment: [String: String]
+    let launchEnvironment: [String: String]
+    let token: String
+    var generation: Int
 }
