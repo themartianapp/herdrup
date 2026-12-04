@@ -83,7 +83,6 @@ final class SpeechDictator: ObservableObject {
         guard state != .requesting, state != .recording, state != .transcribing else { return }
 
         let prefs = VoicePreferencesStore.shared
-        prefs.refreshFromKeychain()
         let config = prefs.configuration
         activeContext = context
         activeConfiguration = config

@@ -53,10 +53,11 @@ struct VoiceSettingsView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var apiKeyDraft = ""
-    @State private var keyLoaded = false
+    @State private var loadedKeySnapshot: String?
     @State private var showKey = false
     @State private var customModelMode = false
     @State private var customModelDraft = ""
+    @State private var lastLocalModelWrite: String?
     @State private var testingKey = false
     @State private var verifyTask: Task<Void, Never>?
     @State private var keyOpGeneration = 0
@@ -146,6 +147,10 @@ struct VoiceSettingsView: View {
             if phase == .active { refreshKeyFromKeychain() }
         }
         .onChange(of: store.openRouterModel) { _, updated in
+            if updated == lastLocalModelWrite {
+                lastLocalModelWrite = nil
+                return
+            }
             syncModelDraft(with: updated)
         }
         .onDisappear { cancelPendingVerification() }
@@ -218,8 +223,8 @@ struct VoiceSettingsView: View {
             .background(Palette.ground, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous).stroke(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
             .onSubmit { verifyAndSaveKey() }
-            .onChange(of: apiKeyDraft) { _, _ in
-                if keyStatus != nil {
+            .onChange(of: apiKeyDraft) { _, updated in
+                if keyStatus != nil && updated != loadedKeySnapshot {
                     keyStatus = nil
                 }
             }
@@ -293,6 +298,9 @@ struct VoiceSettingsView: View {
                     customModelDraft = store.openRouterModel
                 } else {
                     customModelMode = false
+                    if store.openRouterModel != picked {
+                        lastLocalModelWrite = picked
+                    }
                     store.openRouterModel = picked
                     customModelDraft = picked
                 }
@@ -340,7 +348,11 @@ struct VoiceSettingsView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled(true)
                 .onChange(of: customModelDraft) { _, updated in
-                    store.openRouterModel = VoiceOpenRouterPreset.resolvedModelID(updated)
+                    let resolved = VoiceOpenRouterPreset.resolvedModelID(updated)
+                    if store.openRouterModel != resolved {
+                        lastLocalModelWrite = resolved
+                        store.openRouterModel = resolved
+                    }
                 }
                 .accessibilityIdentifier("voice-custom-model-field")
         }
@@ -369,22 +381,26 @@ struct VoiceSettingsView: View {
     // MARK: - Actions
 
     private func loadInitialState() {
-        store.refreshFromKeychain()
-        if !keyLoaded {
-            keyLoaded = true
-            apiKeyDraft = (try? store.loadAPIKey()) ?? ""
-        } else if apiKeyDraft.isEmpty && !testingKey && store.hasAPIKey {
-            apiKeyDraft = (try? store.loadAPIKey()) ?? ""
-        }
+        refreshKeyFromKeychain()
         let isPreset = VoiceOpenRouterPreset.preset(for: store.openRouterModel) != nil
         customModelMode = !isPreset
         customModelDraft = store.openRouterModel
     }
 
     private func refreshKeyFromKeychain() {
-        store.refreshFromKeychain()
-        if apiKeyDraft.isEmpty && !testingKey && store.hasAPIKey {
-            apiKeyDraft = (try? store.loadAPIKey()) ?? ""
+        let draftUntouched = loadedKeySnapshot == nil || apiKeyDraft == loadedKeySnapshot
+        if !testingKey && draftUntouched {
+            do {
+                let latest = try store.loadAPIKey() ?? ""
+                loadedKeySnapshot = latest
+                if apiKeyDraft != latest {
+                    apiKeyDraft = latest
+                }
+            } catch {
+                // Keep last known draft and presence if Keychain is transiently unreadable.
+            }
+        } else {
+            store.refreshFromKeychain()
         }
     }
 
@@ -426,6 +442,7 @@ struct VoiceSettingsView: View {
                 let suffix = info.label.flatMap { $0.isEmpty ? nil : " (\($0))" } ?? ""
                 let currentDraft = apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                 if currentDraft == candidate {
+                    loadedKeySnapshot = apiKeyDraft
                     keyStatus = .verified("Key verified & saved\(suffix)")
                 } else {
                     keyStatus = .savedEarlier("Previous key saved\(suffix). Tap Save & test to verify this edited key.")
@@ -459,6 +476,7 @@ struct VoiceSettingsView: View {
         cancelPendingVerification()
         do {
             try store.deleteAPIKey()
+            loadedKeySnapshot = ""
             apiKeyDraft = ""
             keyStatus = nil
         } catch {

@@ -370,9 +370,12 @@ describe("schemas (allowlist)", () => {
       ["voice.engine", 1],
       ["voice.openRouterModel", ""],
       ["voice.openRouterModel", "google/gemini 3.5"],
+      ["voice.openRouterModel", "google/\uFEFFgemini"],
       ["voice.openRouterModel", "x".repeat(129)],
+      ["voice.openRouterModel", "prefix_sk-or-v1-0123456789abcdef"],
       ["voice.dictionary", "x".repeat(8193)],
       ["voice.dictionary", "herdr\u0000app"],
+      ["voice.dictionary", "prefix_sk-or-v1-" + "a".repeat(64) + "_suffix"],
       ["voice.dictionary", 42],
     ] as const) {
       expect(await refused(setting(id, value))).toEqual({ status: 400, error: "invalid_item", index: 0, field: "value" });

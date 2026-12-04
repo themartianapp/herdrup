@@ -430,8 +430,8 @@ enum SyncValidation {
             return false
         case SyncVoiceSettingKey.openRouterModel:
             if case .string(let s) = value {
-                return text(s, max: 128) && !s.isEmpty
-                    && !s.unicodeScalars.contains(where: { $0.properties.isWhitespace })
+                return !s.isEmpty && s.utf8.count <= 128
+                    && s.utf8.allSatisfy { $0 >= 0x21 && $0 <= 0x7E }
             }
             return false
         case SyncVoiceSettingKey.dictionary:

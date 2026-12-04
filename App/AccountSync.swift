@@ -17,7 +17,6 @@ final class SavedStoresAccountLocal: AccountLocalStore {
 
     private static let hostIDsKey = "account.sync.hostIDs"
     private static let promptIDsKey = "account.sync.promptIDs"
-    private static let settingKeysKey = "account.sync.settingKeys"
 
     init(
         hosts: SavedHostsStore,
@@ -34,7 +33,6 @@ final class SavedStoresAccountLocal: AccountLocalStore {
     static func forget(_ defaults: UserDefaults) {
         defaults.removeObject(forKey: hostIDsKey)
         defaults.removeObject(forKey: promptIDsKey)
-        defaults.removeObject(forKey: settingKeysKey)
     }
 
     var machines: [LocalMachine] {
@@ -85,6 +83,10 @@ final class SavedStoresAccountLocal: AccountLocalStore {
         voice.applySyncedSetting(key, value: value)
     }
 
+    func removeSetting(_ key: String) {
+        voice.removeSyncedSetting(key)
+    }
+
     var heldMachineIDs: Set<String> {
         get { Set(defaults.stringArray(forKey: Self.hostIDsKey) ?? []) }
         set { defaults.set(newValue.sorted(), forKey: Self.hostIDsKey) }
@@ -93,11 +95,6 @@ final class SavedStoresAccountLocal: AccountLocalStore {
     var heldPromptIDs: Set<String> {
         get { Set(defaults.stringArray(forKey: Self.promptIDsKey) ?? []) }
         set { defaults.set(newValue.sorted(), forKey: Self.promptIDsKey) }
-    }
-
-    var heldSettingKeys: Set<String> {
-        get { Set(defaults.stringArray(forKey: Self.settingKeysKey) ?? []) }
-        set { defaults.set(newValue.sorted(), forKey: Self.settingKeysKey) }
     }
 }
 

@@ -113,6 +113,8 @@ final class SyncNoSecretsTests: XCTestCase {
             ("pairing link", .prompt(SyncPrompt(text: "herdrup://pair#eyJ2IjoxfQ")), .prompt(id)),
             ("owner name", .setting(.string("-----BEGIN RSA PRIVATE KEY-----")), .setting("guest.ownerName")),
             ("openrouter key in voice dictionary", .setting(.string("herdr-app, \(openRouterKey)")), .setting("voice.dictionary")),
+            ("embedded openrouter key in voice dictionary", .setting(.string("prefix_\(openRouterKey)_suffix")), .setting("voice.dictionary")),
+            ("uppercase embedded openrouter key", .setting(.string("key=\(openRouterKey.uppercased())")), .setting("voice.dictionary")),
             ("openrouter key in prompt", .prompt(SyncPrompt(text: "use \(openRouterKey)")), .prompt(id)),
         ]
         for (name, body, key) in cases {
@@ -155,6 +157,7 @@ final class SyncNoSecretsTests: XCTestCase {
         XCTAssertThrowsError(try SyncChange.upsert(.setting("ui.theme"), .setting(.string("neon"))))
         XCTAssertThrowsError(try SyncChange.upsert(.setting("voice.engine"), .setting(.string("whisper"))))
         XCTAssertThrowsError(try SyncChange.upsert(.setting("voice.openRouterModel"), .setting(.string("bad model"))))
+        XCTAssertThrowsError(try SyncChange.upsert(.setting("voice.openRouterModel"), .setting(.string("google/\u{FEFF}gemini"))))
         XCTAssertThrowsError(try SyncChange.upsert(.setting("voice.openRouterModel"), .setting(.string(""))))
         XCTAssertThrowsError(try SyncChange.upsert(.setting("voice.dictionary"), .setting(.string("bad\u{0000}term"))))
         XCTAssertNoThrow(try SyncChange.upsert(.setting("notify.agentDone"), .setting(.bool(false))))

@@ -983,6 +983,9 @@ public enum VoiceKeyBackendError: Error, LocalizedError, Equatable, CustomString
 /// invariants are unit-tested on Linux.
 public protocol VoiceKeyBackend: Sendable {
     func load(synchronizable: Bool) throws -> String?
+    /// Creates the item only when absent (`SecItemAdd` without update). Returns `true` when
+    /// created, or `false` if an item already existed (`errSecDuplicateItem`).
+    func addIfAbsent(_ key: String, synchronizable: Bool) throws -> Bool
     func save(_ key: String, synchronizable: Bool) throws
     func delete(synchronizable: Bool) throws
 }
@@ -998,10 +1001,11 @@ public struct SynchronizableVoiceKeyStore<Backend: VoiceKeyBackend>: Sendable {
 
     /// Loads the OpenRouter API key.
     ///
-    /// Queries iCloud Keychain (`synchronizable: true`) first. If missing there, checks the legacy
-    /// local-only item (`synchronizable: false`); when found, migrates it one-way to iCloud
-    /// Keychain and removes the legacy local copy. If iCloud Keychain is unavailable (or migration
-    /// write fails), returns the local key without deleting or losing it.
+    /// Queries iCloud Keychain (`synchronizable: true`) first. When a synced key is authoritative,
+    /// any leftover legacy local copy is retired so a later remote Clear cannot resurrect it. If no
+    /// synced key exists yet, any legacy local-only item is migrated create-only (`addIfAbsent`) so
+    /// a synced key arriving concurrently is never overwritten. If iCloud Keychain is unavailable
+    /// (or migration fails), returns the local key without deleting or losing it.
     public func loadAPIKey() throws -> String? {
         let syncedKey: String?
         do {
@@ -1010,16 +1014,27 @@ public struct SynchronizableVoiceKeyStore<Backend: VoiceKeyBackend>: Sendable {
             return try normalized(backend.load(synchronizable: false))
         }
         if let syncedKey {
+            // Retire any stale legacy local copy now that a synced key is authoritative, so a
+            // remote Clear on another device cannot later resurrect the old local copy.
+            try? backend.delete(synchronizable: false)
             return syncedKey
         }
         guard let legacyKey = try normalized(backend.load(synchronizable: false)) else {
             return nil
         }
         do {
-            try backend.save(legacyKey, synchronizable: true)
-            // Only remove the legacy local copy after the synchronizable write succeeded so
-            // a migration failure never loses the user's key.
-            try? backend.delete(synchronizable: false)
+            let created = try backend.addIfAbsent(legacyKey, synchronizable: true)
+            if created {
+                // Only remove the legacy local copy after the create-only synced write succeeded.
+                try? backend.delete(synchronizable: false)
+                return legacyKey
+            }
+            // A synced key arrived concurrently between the miss and addIfAbsent: prefer it and
+            // retire the legacy local copy without overwriting the arriving key.
+            if let arriving = try normalized(backend.load(synchronizable: true)) {
+                try? backend.delete(synchronizable: false)
+                return arriving
+            }
         } catch {
             // Keep the legacy local copy intact and still return it.
         }
@@ -1028,7 +1043,8 @@ public struct SynchronizableVoiceKeyStore<Backend: VoiceKeyBackend>: Sendable {
 
     /// Saves the OpenRouter API key to iCloud Keychain (`synchronizable: true`) and deletes any
     /// legacy device-local copy so it can never shadow future synced updates. Falls back to
-    /// device-local storage when iCloud Keychain is unavailable.
+    /// device-local storage only when iCloud Keychain is confirmed unavailable (never when an
+    /// existing synced key remains readable and would shadow the local write).
     public func saveAPIKey(_ key: String) throws {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -1038,18 +1054,24 @@ public struct SynchronizableVoiceKeyStore<Backend: VoiceKeyBackend>: Sendable {
         do {
             try backend.save(trimmed, synchronizable: true)
             try? backend.delete(synchronizable: false)
-        } catch VoiceKeyBackendError.synchronizableUnavailable {
+        } catch VoiceKeyBackendError.synchronizableUnavailable(let status) {
+            try ensureNoActiveSyncedKey(mutationStatus: status)
             try backend.save(trimmed, synchronizable: false)
         }
     }
 
     /// Deletes both synchronizable and legacy device-local items so Remove clears everything.
+    /// Fails if an existing synced key remains readable after a refused synced delete.
     public func deleteAPIKey() throws {
         var firstError: Error?
         do {
             try backend.delete(synchronizable: true)
-        } catch VoiceKeyBackendError.synchronizableUnavailable {
-            // Nothing in the synchronizable partition on this build; still clear local-only below.
+        } catch VoiceKeyBackendError.synchronizableUnavailable(let status) {
+            do {
+                try ensureNoActiveSyncedKey(mutationStatus: status)
+            } catch {
+                firstError = error
+            }
         } catch {
             firstError = error
         }
@@ -1060,6 +1082,24 @@ public struct SynchronizableVoiceKeyStore<Backend: VoiceKeyBackend>: Sendable {
         }
         if let firstError {
             throw firstError
+        }
+    }
+
+    /// Verifies that no synced key remains readable before treating `.synchronizableUnavailable`
+    /// as a local-only runtime. If a synced key can still be read (or reading fails unexpectedly),
+    /// throws `.storageFailure` so Save/Clear never falsely report success while an old synced key
+    /// stays active.
+    private func ensureNoActiveSyncedKey(mutationStatus: Int32) throws {
+        do {
+            if try normalized(backend.load(synchronizable: true)) != nil {
+                throw VoiceKeyBackendError.storageFailure(status: mutationStatus)
+            }
+        } catch VoiceKeyBackendError.synchronizableUnavailable {
+            return
+        } catch let error as VoiceKeyBackendError {
+            throw error
+        } catch {
+            throw VoiceKeyBackendError.storageFailure(status: mutationStatus)
         }
     }
 

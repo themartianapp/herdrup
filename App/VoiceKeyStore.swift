@@ -60,6 +60,20 @@ struct KeychainVoiceKeyStore: VoiceKeyBackend {
         return trimmed.isEmpty ? nil : trimmed
     }
 
+    func addIfAbsent(_ key: String, synchronizable: Bool) throws -> Bool {
+        let value = Data(key.utf8)
+        let accessible = synchronizable
+            ? kSecAttrAccessibleAfterFirstUnlock
+            : kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        var add = baseQuery(synchronizable: synchronizable)
+        add[kSecValueData as String] = value
+        add[kSecAttrAccessible as String] = accessible
+        let status = SecItemAdd(add as CFDictionary, nil)
+        if status == errSecSuccess { return true }
+        if status == errSecDuplicateItem { return false }
+        throw mapStatus(status, synchronizable: synchronizable)
+    }
+
     func save(_ key: String, synchronizable: Bool) throws {
         let value = Data(key.utf8)
         let accessible = synchronizable
@@ -115,19 +129,19 @@ final class VoicePreferencesStore: ObservableObject {
 
     @Published var engine: VoiceEngine {
         didSet {
-            guard engine != oldValue else { return }
+            guard !suppressPersistence else { return }
             defaults.set(engine.rawValue, forKey: VoiceSettingsKeys.engine)
         }
     }
     @Published var openRouterModel: String {
         didSet {
-            guard openRouterModel != oldValue else { return }
+            guard !suppressPersistence else { return }
             defaults.set(openRouterModel, forKey: VoiceSettingsKeys.openRouterModel)
         }
     }
     @Published var dictionary: String {
         didSet {
-            guard dictionary != oldValue else { return }
+            guard !suppressPersistence, dictionary != oldValue else { return }
             defaults.set(dictionary, forKey: VoiceSettingsKeys.dictionary)
         }
     }
@@ -135,6 +149,7 @@ final class VoicePreferencesStore: ObservableObject {
 
     private let defaults: UserDefaults
     private let keychain: KeychainVoiceKeyStore
+    private var suppressPersistence = false
 
     init(defaults: UserDefaults = .standard, keychain: KeychainVoiceKeyStore = KeychainVoiceKeyStore()) {
         self.defaults = defaults
@@ -194,6 +209,8 @@ final class VoicePreferencesStore: ObservableObject {
 
     /// Applies one non-secret voice setting pulled from HerdrUp Account Sync.
     func applySyncedSetting(_ key: String, value: SyncValue) {
+        suppressPersistence = true
+        defer { suppressPersistence = false }
         switch key {
         case SyncVoiceSettingKey.engine:
             guard case .string(let raw) = value, let parsed = VoiceEngine(rawValue: raw) else { return }
@@ -208,6 +225,28 @@ final class VoicePreferencesStore: ObservableObject {
             guard case .string(let raw) = value else { return }
             defaults.set(raw, forKey: VoiceSettingsKeys.dictionary)
             if dictionary != raw { dictionary = raw }
+        default:
+            break
+        }
+    }
+
+    /// Clears one voice setting removed (tombstoned) on HerdrUp Account Sync, restoring its default
+    /// without re-persisting a stale value into `UserDefaults`.
+    func removeSyncedSetting(_ key: String) {
+        suppressPersistence = true
+        defer { suppressPersistence = false }
+        switch key {
+        case SyncVoiceSettingKey.engine:
+            defaults.removeObject(forKey: VoiceSettingsKeys.engine)
+            if engine != .onDevice { engine = .onDevice }
+        case SyncVoiceSettingKey.openRouterModel:
+            defaults.removeObject(forKey: VoiceSettingsKeys.openRouterModel)
+            if openRouterModel != VoiceOpenRouterPreset.defaultModelID {
+                openRouterModel = VoiceOpenRouterPreset.defaultModelID
+            }
+        case SyncVoiceSettingKey.dictionary:
+            defaults.removeObject(forKey: VoiceSettingsKeys.dictionary)
+            if !dictionary.isEmpty { dictionary = "" }
         default:
             break
         }

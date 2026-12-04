@@ -154,11 +154,12 @@ public actor SyncEngine {
     }
 
     /// Pushes the queue, then pulls. Concurrent calls share one run. A run that `clear()`
-    /// ended throws `CancellationError`.
-    public func sync() async throws -> SyncReport {
+    /// ended throws `CancellationError`. When `allowedSettingKeys` is non-nil, queued `.settings`
+    /// changes outside that set stay queued without being sent until the service advertises them.
+    public func sync(allowedSettingKeys: Set<String>? = nil) async throws -> SyncReport {
         if let running { return try await running.value }
         let started = epoch
-        let task = Task { try await self.run(epoch: started) }
+        let task = Task { try await self.run(epoch: started, allowedSettingKeys: allowedSettingKeys) }
         running = task
         defer { if running == task { running = nil } }
         return try await task.value
@@ -169,10 +170,10 @@ public actor SyncEngine {
         guard epoch == started else { throw CancellationError() }
     }
 
-    private func run(epoch started: Int) async throws -> SyncReport {
+    private func run(epoch started: Int, allowedSettingKeys: Set<String>?) async throws -> SyncReport {
         let before = effective()
         var report = SyncReport()
-        try await push(into: &report, epoch: started)
+        try await push(into: &report, epoch: started, allowedSettingKeys: allowedSettingKeys)
         try await pull(into: &report, epoch: started)
         try ensureCurrent(started)
         try store.saveSyncState(state)
@@ -187,17 +188,22 @@ public actor SyncEngine {
 
     // MARK: Push
 
-    private func push(into report: inout SyncReport, epoch started: Int) async throws {
+    private func push(into report: inout SyncReport, epoch started: Int, allowedSettingKeys: Set<String>?) async throws {
         // The queue boundary: a change from a stored state was never checked by `stage`.
+        var eligible: [SyncChange] = []
         for change in state.pending {
+            if let allowedSettingKeys, change.key.collection == .settings, !allowedSettingKeys.contains(change.key.id) {
+                continue
+            }
             do {
                 try change.validate()
+                eligible.append(change)
             } catch {
                 report.rejected.append(SyncRejection(change: change, field: Self.field(of: error)))
                 dropPending(change)
             }
         }
-        var queue = state.pending
+        var queue = eligible
         while !queue.isEmpty {
             let batch = try Self.nextBatch(of: queue)
             queue.removeFirst(batch.count)

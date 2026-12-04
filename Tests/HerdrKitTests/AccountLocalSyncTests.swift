@@ -252,14 +252,68 @@ final class AccountLocalSyncTests: XCTestCase {
             SyncVoiceSettingKey.openRouterModel: .string("google/gemini-3.8-flash"),
             SyncVoiceSettingKey.dictionary: .string("herdr-app"),
         ])
-        let summary = try await AccountLocalSync(engine: engine(), store: store, syncedSettingKeys: []).run()
+        let eng = try engine()
+        // Even a previously queued voice setting write must stay queued and NOT be pushed while the gate is off.
+        try await eng.stage(.upsert(.setting(SyncVoiceSettingKey.engine), .setting(.string("openrouter"))))
+        let summary = try await AccountLocalSync(engine: eng, store: store, syncedSettingKeys: []).run()
         XCTAssertTrue(summary.rejected.isEmpty)
         XCTAssertNil(service.body("settings", SyncVoiceSettingKey.engine))
         XCTAssertNil(service.body("settings", SyncVoiceSettingKey.openRouterModel))
         XCTAssertNil(service.body("settings", SyncVoiceSettingKey.dictionary))
+        let pendingWhileOff = await eng.currentState.pending
+        XCTAssertEqual(pendingWhileOff.count, 1, "disabled setting write stays queued until support is confirmed")
+
+        // Once the service advertises voice_settings, the retained queued write and remaining settings flush.
+        _ = try await AccountLocalSync(engine: eng, store: store, syncedSettingKeys: Set(SyncVoiceSettingKey.all)).run()
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.engine)?["value"] as? String, "openrouter")
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.openRouterModel)?["value"] as? String, "google/gemini-3.8-flash")
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.dictionary)?["value"] as? String, "herdr-app")
     }
 
     func testVoiceSettingsEditedDuringSyncSurviveAndPushNext() async throws {
+        final class PullBarrier: @unchecked Sendable {
+            private let lock = NSLock()
+            private var armed = false
+            private var didArrive = false
+            private var arrivalContinuation: CheckedContinuation<Void, Never>?
+            private let release = DispatchSemaphore(value: 0)
+
+            func arm() {
+                lock.lock()
+                armed = true
+                didArrive = false
+                lock.unlock()
+            }
+
+            func waitIfArmed() {
+                lock.lock()
+                let shouldWait = armed
+                armed = false
+                var cont: CheckedContinuation<Void, Never>?
+                if shouldWait {
+                    didArrive = true
+                    cont = arrivalContinuation
+                    arrivalContinuation = nil
+                }
+                lock.unlock()
+                guard shouldWait else { return }
+                cont?.resume()
+                _ = release.wait(timeout: .now() + 5)
+            }
+
+            func waitUntilArrived() async {
+                await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                    lock.lock()
+                    let alreadyArrived = didArrive
+                    if !alreadyArrived { arrivalContinuation = cont }
+                    lock.unlock()
+                    if alreadyArrived { cont.resume() }
+                }
+            }
+
+            func signalRelease() { release.signal() }
+        }
+
         let voiceKeys = Set(SyncVoiceSettingKey.all)
         service.write("settings", SyncVoiceSettingKey.dictionary, body: ["value": "initial"])
         let store = FakeLocalStore(machines: [])
@@ -267,34 +321,87 @@ final class AccountLocalSyncTests: XCTestCase {
         _ = try await sync.run()
         XCTAssertEqual(store.settings[SyncVoiceSettingKey.dictionary], .string("initial"))
 
-        // Another device updates the dictionary while this device's pull is slow; local edit during pull wins.
+        // Hold the next GET /v1/sync deterministically on a barrier until we make the local edit.
+        let barrier = PullBarrier()
+        let service = self.service!
+        AccountServiceStub.handler = { request in
+            if request.method == "GET", request.path == "/v1/sync" {
+                barrier.waitIfArmed()
+            }
+            return service.handle(request)
+        }
         service.write("settings", SyncVoiceSettingKey.dictionary, body: ["value": "from-other-device"])
-        pullDelay = 0.8
-        let loop = AccountSyncLoop { _ = try? await sync.run() }
+        barrier.arm()
+
+        var syncErrors: [Error] = []
+        let loop = AccountSyncLoop {
+            do {
+                _ = try await sync.run()
+            } catch {
+                syncErrors.append(error)
+            }
+        }
         loop.request()
-        try await Task.sleep(nanoseconds: 300_000_000)
-        XCTAssertTrue(loop.isRunning)
+        await barrier.waitUntilArrived()
         store.setSetting(SyncVoiceSettingKey.dictionary, value: .string("my-local-vocab"))
         loop.request()
+        barrier.signalRelease()
         await loop.waitUntilIdle()
 
+        XCTAssertTrue(syncErrors.isEmpty, "sync rounds should not fail: \(syncErrors)")
         XCTAssertEqual(store.settings[SyncVoiceSettingKey.dictionary], .string("my-local-vocab"))
         XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.dictionary)?["value"] as? String, "my-local-vocab")
     }
 
-    func testVoiceDictionaryWithAPIKeyIsRefusedAndNeverSent() async throws {
+    func testVoiceDictionaryWithAPIKeyAndOversizeEditAreRefusedWithoutOverwritingLocal() async throws {
         let voiceKeys = Set(SyncVoiceSettingKey.all)
         let store = FakeLocalStore(machines: [], settings: [
             SyncVoiceSettingKey.engine: .string(VoiceEngine.openRouter.rawValue),
             SyncVoiceSettingKey.openRouterModel: .string("google/gemini-3.5-flash-lite"),
-            SyncVoiceSettingKey.dictionary: .string("herdr-app, sk-or-v1-0123456789abcdef0123456789abcdef"),
+            SyncVoiceSettingKey.dictionary: .string("herdr-app, prefix_sk-or-v1-0123456789abcdef0123456789abcdef_suffix"),
         ])
-        let summary = try await AccountLocalSync(engine: engine(), store: store, syncedSettingKeys: voiceKeys).run()
+        let eng = try engine()
+        let sync = AccountLocalSync(engine: eng, store: store, syncedSettingKeys: voiceKeys)
+        let summary = try await sync.run()
         XCTAssertEqual(summary.rejected.count, 1)
         XCTAssertTrue(summary.rejected[0].contains("Voice dictionary"))
         XCTAssertNil(service.body("settings", SyncVoiceSettingKey.dictionary), "secret-like dictionary must never leave device")
         XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.engine)?["value"] as? String, "openrouter")
         XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.openRouterModel)?["value"] as? String, "google/gemini-3.5-flash-lite")
+
+        // Sync a valid dictionary first, then make a refused (>8192 byte) edit: the local edit must be preserved!
+        store.setSetting(SyncVoiceSettingKey.dictionary, value: .string("herdr-app, gitmoot"))
+        _ = try await sync.run()
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.dictionary)?["value"] as? String, "herdr-app, gitmoot")
+
+        let oversize = String(repeating: "é", count: 4100) // 8200 UTF-8 bytes > 8192 limit
+        store.setSetting(SyncVoiceSettingKey.dictionary, value: .string(oversize))
+        let refusedSummary = try await sync.run()
+        XCTAssertEqual(refusedSummary.rejected.count, 1)
+        XCTAssertTrue(refusedSummary.rejected[0].contains("Voice dictionary"))
+        XCTAssertEqual(store.settings[SyncVoiceSettingKey.dictionary], .string(oversize), "refused local edit must not be overwritten by old server value")
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.dictionary)?["value"] as? String, "herdr-app, gitmoot")
+    }
+
+    func testVoiceSettingCanBeRecreatedAfterServerTombstone() async throws {
+        let voiceKeys = Set(SyncVoiceSettingKey.all)
+        service.write("settings", SyncVoiceSettingKey.dictionary, body: ["value": "initial"])
+        let store = FakeLocalStore(machines: [])
+        let sync = try AccountLocalSync(engine: engine(), store: store, syncedSettingKeys: voiceKeys)
+        _ = try await sync.run()
+        XCTAssertEqual(store.settings[SyncVoiceSettingKey.dictionary], .string("initial"))
+
+        // Server deletes (tombstones) voice.dictionary: local copy clears to unset without re-pushing "initial".
+        service.write("settings", SyncVoiceSettingKey.dictionary, body: nil)
+        let deletedSummary = try await sync.run()
+        XCTAssertEqual(deletedSummary.settingsChanged, 1)
+        XCTAssertNil(store.settings[SyncVoiceSettingKey.dictionary])
+        XCTAssertNil(service.body("settings", SyncVoiceSettingKey.dictionary))
+
+        // A new local edit made after the tombstone recreates the setting on the server.
+        store.setSetting(SyncVoiceSettingKey.dictionary, value: .string("recreated-vocab"))
+        _ = try await sync.run()
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.dictionary)?["value"] as? String, "recreated-vocab")
     }
 }
 
@@ -308,7 +415,6 @@ final class FakeLocalStore: AccountLocalStore {
     private var passwords: Set<UUID>
     var heldMachineIDs: Set<String> = []
     var heldPromptIDs: Set<String> = []
-    var heldSettingKeys: Set<String> = []
 
     init(
         machines: [LocalMachine],
@@ -365,5 +471,9 @@ final class FakeLocalStore: AccountLocalStore {
 
     func setSetting(_ key: String, value: SyncValue) {
         settings[key] = value
+    }
+
+    func removeSetting(_ key: String) {
+        settings.removeValue(forKey: key)
     }
 }
