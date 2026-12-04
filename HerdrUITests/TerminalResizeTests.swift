@@ -278,7 +278,16 @@ class TerminalInteractionTestCase: XCTestCase {
     var terminal: XCUIElement { app.terminalSurface }
 }
 
+/// Shares one running app between consecutive tests with the same launch key (mock plus
+/// environment), like TerminalControlTests: the app is reset between them
+/// (App/UITestReset.swift) instead of relaunched. The claim-grace and boxed-history tests
+/// carry their own environment, and the background test leaves the app in the background,
+/// so each of those launches fresh. The resize fixture's state lives in the same driver and
+/// harness as the control fixture's, so TerminalControlTests' testResetLeavesNoTerminalState
+/// checks this class's reset too.
 final class TerminalResizeTests: TerminalInteractionTestCase {
+    override class var reuseApp: Bool { true }
+
     func testBoxedHistoryPansWithoutReflowOrFontShrinking() throws {
         launch("resize", environment: ["HERDR_HISTORY_BOX": "1"])
         command("natural")
