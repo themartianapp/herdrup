@@ -127,7 +127,12 @@ final class SettingsTests: XCTestCase {
 
     /// THE BEHAVIOUR, not the copy: a received document whose script rewrites the page
     /// is rendered by the shipping viewer, and what the page ends up SAYING is the
-    /// answer. With the switch off the script must not have run.
+    /// answer. With the switch off the script must not have run, in the page or in its
+    /// `<iframe srcdoc>`.
+    ///
+    /// With script off WebKit leaves the srcdoc frame EMPTY (the frame box draws, its
+    /// document does not: mac-evidence j_e88f8fcf, #1069), so this direction cannot also
+    /// show the frame rendering; the switch-on test below does.
     ///
     /// The value is forced through the argument domain rather than left to whatever a
     /// previous run on this simulator stored, so each direction is deterministic. The
@@ -139,15 +144,19 @@ final class SettingsTests: XCTestCase {
                       "the document must render unexecuted")
         XCTAssertFalse(app.webViews.staticTexts["script ran"].exists,
                        "and the script must not have rewritten it")
+        XCTAssertFalse(app.webViews.staticTexts["frame script ran"].exists,
+                       "and the frame's script must stay off with the switch")
     }
 
     /// And the switch has to actually reach the viewer: with it on, the same document
-    /// rewrites itself. Without this direction the test above would pass just as well
-    /// against a viewer that ignored the setting entirely.
+    /// rewrites itself, frame included. Without this direction the test above would pass
+    /// just as well against a viewer that ignored the setting entirely.
     func testAPreviewedScriptRunsWhenTheSwitchIsOn() {
         let app = launchPreview(javaScript: true)
         XCTAssertTrue(app.webViews.staticTexts["script ran"].exists(within: 20),
                       "turning the switch on must let the document's script run")
+        XCTAssertTrue(app.webViews.staticTexts["frame script ran"].exists(within: 10),
+                      "and the script in its srcdoc frame")
     }
 
     private func launchPreview(javaScript: Bool) -> XCUIApplication {

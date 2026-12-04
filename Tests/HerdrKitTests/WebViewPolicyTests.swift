@@ -74,6 +74,25 @@ final class WebViewPolicyTests: XCTestCase {
                       "uppercase file scheme must still be blocked")
     }
 
+    /// A frame inside the document may load inline content (an `<iframe srcdoc>`, a blank
+    /// frame, a `data:` document) but nothing that leaves the file. `about:blank` keeps a
+    /// query and still means blank (HTML's "matches about:blank"); `about:srcdoc` does not.
+    func testInlineFramesMayLoadOnlyInlineContent() {
+        for allowed in ["about:srcdoc", "about:blank", "ABOUT:SRCDOC", "about:blank#top",
+                        "about:blank?mode=preview", "about:blank?mode=preview#top",
+                        "data:text/html,hi", "data:image/png;base64,AAAA"] {
+            XCTAssertTrue(WebViewPolicy.allowsInlineFrameLoad(URL(string: allowed)),
+                          "\(allowed) is inline and must render in a frame")
+        }
+        for refused in ["https://host/x", "http://host/x", "file:///etc/passwd", "blob:abcdef",
+                        "javascript:alert(1)", "about:config", "about:srcdocx", "about:srcdoc?x",
+                        "about:blankx", "herdrup://pair"] {
+            XCTAssertFalse(WebViewPolicy.allowsInlineFrameLoad(URL(string: refused)),
+                           "\(refused) must stay frozen")
+        }
+        XCTAssertFalse(WebViewPolicy.allowsInlineFrameLoad(nil), "a load with no URL must stay frozen")
+    }
+
     private func urlFilters() throws -> [String] {
         let data = Data(WebViewPolicy.blockNetworkRuleListJSON.utf8)
         let rules = try XCTUnwrap(

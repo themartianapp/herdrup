@@ -20,7 +20,8 @@ import WebKit
 ///     document unprotected.
 ///   * **Navigation is frozen** to the initial document (see the coordinator): link
 ///     taps, `<form>` submits and `<meta http-equiv=refresh>` are all cancelled, so
-///     the file cannot navigate away.
+///     the file cannot navigate away. Frames inside it may load only inline content
+///     (`<iframe srcdoc>`, `about:blank`, `data:`).
 ///
 /// With script ON the first protection narrows to what it literally is — a rule over
 /// URL LOADS. Egress that never presents a URL to the loader (`RTCPeerConnection`
@@ -108,25 +109,38 @@ struct HtmlWebView: UIViewRepresentable {
     """
 
     final class Coordinator: NSObject, WKNavigationDelegate {
-        /// True once the initial programmatic load has been allowed through.
+        /// True once the initial programmatic main-frame load has been allowed through.
         private var didStartInitialLoad = false
 
-        /// Freeze the viewer on the document it was handed: allow ONLY the first load
-        /// (our `loadHTMLString`, an `about:blank` main-frame navigation), and cancel
-        /// every navigation after it — link taps (`.linkActivated`), form submits
-        /// (`.formSubmitted`) and `<meta http-equiv=refresh>` (`.other`) alike. This
-        /// closes the navigation-egress routes a content rule does not cover, and holds
-        /// even in the fail-closed placeholder case.
+        /// Freeze the viewer on the document it was handed: allow the first MAIN-FRAME
+        /// load (our `loadHTMLString`, an `about:blank` navigation), and cancel every
+        /// main-frame navigation after it — link taps (`.linkActivated`), form submits
+        /// (`.formSubmitted`) and `<meta http-equiv=refresh>` (`.other`) alike — and every
+        /// targetless one (a new window). This closes the navigation-egress routes a
+        /// content rule does not cover, and holds even in the fail-closed placeholder case.
+        /// A frame inside the document may load INLINE content only
+        /// (`WebViewPolicy.allowsInlineFrameLoad`: `<iframe srcdoc>`, `about:blank`,
+        /// `data:`), or a file of srcdoc mockups renders empty frames. A frame's action
+        /// never consumes the main frame's one-shot exception.
         func webView(
             _ webView: WKWebView,
             decidePolicyFor navigationAction: WKNavigationAction,
             decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
         ) {
-            if didStartInitialLoad {
+            guard let frame = navigationAction.targetFrame else {
                 decisionHandler(.cancel)
+                return
+            }
+            if frame.isMainFrame {
+                if didStartInitialLoad {
+                    decisionHandler(.cancel)
+                } else {
+                    didStartInitialLoad = true
+                    decisionHandler(.allow)
+                }
             } else {
-                didStartInitialLoad = true
-                decisionHandler(.allow)
+                decisionHandler(WebViewPolicy.allowsInlineFrameLoad(navigationAction.request.url)
+                                ? .allow : .cancel)
             }
         }
     }
