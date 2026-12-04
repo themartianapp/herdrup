@@ -187,22 +187,459 @@ final class AccountLocalSyncTests: XCTestCase {
         await loop.waitUntilIdle()
         XCTAssertEqual(rounds, 2, "requests during a run fold into one more round")
     }
+
+    // MARK: Voice settings sync
+
+    func testVoiceSettingsSyncRoundTripAndFreshDeviceAdoption() async throws {
+        let voiceKeys = Set(SyncVoiceSettingKey.all)
+
+        // Fresh iPad signs in FIRST with no explicit voice settings set yet: must NOT push defaults.
+        let freshPad = FakeLocalStore(machines: [])
+        let padEngine = try engine()
+        let padSync = AccountLocalSync(engine: padEngine, store: freshPad, syncedSettingKeys: voiceKeys)
+        _ = try await padSync.run()
+        XCTAssertNil(service.body("settings", SyncVoiceSettingKey.engine), "fresh device never pushes unset defaults")
+        XCTAssertNil(service.body("settings", SyncVoiceSettingKey.openRouterModel))
+        XCTAssertNil(service.body("settings", SyncVoiceSettingKey.dictionary))
+
+        // Configured iPhone signs in SECOND and pushes its non-secret voice preferences.
+        let phone = FakeLocalStore(machines: [], settings: [
+            SyncVoiceSettingKey.engine: .string(VoiceEngine.openRouter.rawValue),
+            SyncVoiceSettingKey.openRouterModel: .string("google/gemini-3.8-flash"),
+            SyncVoiceSettingKey.dictionary: .string("herdr-app, gitmoot\nTestFlight"),
+        ])
+        let phoneEngine = try engine()
+        let phoneSync = AccountLocalSync(engine: phoneEngine, store: phone, syncedSettingKeys: voiceKeys)
+        _ = try await phoneSync.run()
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.engine)?["value"] as? String, "openrouter")
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.openRouterModel)?["value"] as? String, "google/gemini-3.8-flash")
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.dictionary)?["value"] as? String, "herdr-app, gitmoot\nTestFlight")
+
+        // iPad syncs next and adopts iPhone's OpenRouter engine, model, and dictionary.
+        let padSummary = try await padSync.run()
+        XCTAssertEqual(padSummary.settingsChanged, 3)
+        XCTAssertEqual(freshPad.settings[SyncVoiceSettingKey.engine], .string("openrouter"))
+        XCTAssertEqual(freshPad.settings[SyncVoiceSettingKey.openRouterModel], .string("google/gemini-3.8-flash"))
+        XCTAssertEqual(freshPad.settings[SyncVoiceSettingKey.dictionary], .string("herdr-app, gitmoot\nTestFlight"))
+
+        // Even while iPad has no API key yet (hasAPIKey == false), resolving keeps engine == .openRouter
+        // and a subsequent sync NEVER clobbers voice.engine back to on_device on the server.
+        let padConfig = VoiceConfiguration.resolve(
+            engineRaw: freshPad.stringSetting(SyncVoiceSettingKey.engine),
+            modelRaw: freshPad.stringSetting(SyncVoiceSettingKey.openRouterModel),
+            dictionaryRaw: freshPad.stringSetting(SyncVoiceSettingKey.dictionary),
+            hasAPIKey: false
+        )
+        XCTAssertEqual(padConfig.engine, .openRouter)
+        XCTAssertEqual(padConfig.summaryLabel, "Needs key")
+        _ = try await padSync.run()
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.engine)?["value"] as? String, "openrouter")
+
+        // Explicit edit on iPad (clearing dictionary and switching back to on_device) propagates to iPhone.
+        freshPad.setSetting(SyncVoiceSettingKey.engine, value: .string(VoiceEngine.onDevice.rawValue))
+        freshPad.setSetting(SyncVoiceSettingKey.dictionary, value: .string(""))
+        _ = try await padSync.run()
+        let phoneUpdate = try await phoneSync.run()
+        XCTAssertEqual(phoneUpdate.settingsChanged, 2)
+        XCTAssertEqual(phone.settings[SyncVoiceSettingKey.engine], .string("on_device"))
+        XCTAssertEqual(phone.settings[SyncVoiceSettingKey.dictionary], .string(""))
+    }
+
+    func testVoiceSettingsStayDisabledWhenFeatureGateIsOffIncludingSubsequentEngineSync() async throws {
+        // Live AccountService v0.6.0 does not advertise `voice_settings`: syncedSettingKeys is empty.
+        let store = FakeLocalStore(machines: [], settings: [
+            SyncVoiceSettingKey.engine: .string(VoiceEngine.openRouter.rawValue),
+            SyncVoiceSettingKey.openRouterModel: .string("google/gemini-3.8-flash"),
+            SyncVoiceSettingKey.dictionary: .string("herdr-app"),
+        ])
+        let eng = try engine()
+        // Even a previously queued voice setting write must stay queued and NOT be pushed while the gate is off,
+        // including when another caller (e.g. AccountShareSync) subsequently invokes engine.sync().
+        try await eng.stage(.upsert(.setting(SyncVoiceSettingKey.engine), .setting(.string("openrouter"))))
+        let summary = try await AccountLocalSync(engine: eng, store: store, syncedSettingKeys: []).run()
+        XCTAssertTrue(summary.rejected.isEmpty)
+        // Simulate AccountShareSync staging a share and calling engine.sync() right after AccountLocalSync.
+        let hostID = "HostAAAAAAAAAAAAAAAAAA", guestID = "GuestAAAAAAAAAAAAAAAAA"
+        let nodePub = String(repeating: "N", count: 43)
+        try await eng.stage(.upsert(.share(hostID: hostID, guestID: guestID), .share(SyncShare(
+            relay: "https://guest.herdrup.app", hostID: hostID, nodePub: nodePub, guestID: guestID))))
+        _ = try await eng.sync()
+        XCTAssertNotNil(service.body("shares", "\(hostID)/\(guestID)"), "share sync still succeeds")
+        XCTAssertNil(service.body("settings", SyncVoiceSettingKey.engine), "voice setting must not leak through share sync")
+        XCTAssertNil(service.body("settings", SyncVoiceSettingKey.openRouterModel))
+        XCTAssertNil(service.body("settings", SyncVoiceSettingKey.dictionary))
+        let pendingWhileOff = await eng.currentState.pending
+        XCTAssertEqual(pendingWhileOff.count, 1, "disabled setting write stays queued until support is confirmed")
+
+        // Once the service advertises voice_settings, the retained queued write and remaining settings flush.
+        _ = try await AccountLocalSync(engine: eng, store: store, syncedSettingKeys: Set(SyncVoiceSettingKey.all)).run()
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.engine)?["value"] as? String, "openrouter")
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.openRouterModel)?["value"] as? String, "google/gemini-3.8-flash")
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.dictionary)?["value"] as? String, "herdr-app")
+    }
+
+    private final class PullBarrier: @unchecked Sendable {
+        private let lock = NSLock()
+        private var armed = false
+        private var didArrive = false
+        private var arrivalContinuation: CheckedContinuation<Bool, Never>?
+        private var releaseTimedOut = false
+        private let release = DispatchSemaphore(value: 0)
+
+        var didReleaseTimeOut: Bool {
+            lock.lock(); defer { lock.unlock() }
+            return releaseTimedOut
+        }
+
+        func arm() {
+            lock.lock()
+            armed = true
+            didArrive = false
+            releaseTimedOut = false
+            lock.unlock()
+        }
+
+        func waitIfArmed() {
+            lock.lock()
+            let shouldWait = armed
+            armed = false
+            var cont: CheckedContinuation<Bool, Never>?
+            if shouldWait {
+                didArrive = true
+                cont = arrivalContinuation
+                arrivalContinuation = nil
+            }
+            lock.unlock()
+            guard shouldWait else { return }
+            cont?.resume(returning: true)
+            if release.wait(timeout: .now() + 5) == .timedOut {
+                lock.lock(); releaseTimedOut = true; lock.unlock()
+            }
+        }
+
+        func waitUntilArrived(timeoutSeconds: Double = 5) async -> Bool {
+            await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+                lock.lock()
+                if didArrive {
+                    lock.unlock()
+                    cont.resume(returning: true)
+                    return
+                }
+                arrivalContinuation = cont
+                lock.unlock()
+                DispatchQueue.global().asyncAfter(deadline: .now() + timeoutSeconds) { [weak self] in
+                    guard let self else { return }
+                    self.lock.lock()
+                    let pending = self.arrivalContinuation
+                    self.arrivalContinuation = nil
+                    self.lock.unlock()
+                    pending?.resume(returning: false)
+                }
+            }
+        }
+
+        func signalRelease() { release.signal() }
+    }
+
+    func testVoiceSettingsEditedDuringSyncSurviveAndPushNext() async throws {
+        let voiceKeys = Set(SyncVoiceSettingKey.all)
+        service.write("settings", SyncVoiceSettingKey.dictionary, body: ["value": "initial"])
+        let store = FakeLocalStore(machines: [])
+        let sync = try AccountLocalSync(engine: engine(), store: store, syncedSettingKeys: voiceKeys)
+        _ = try await sync.run()
+        XCTAssertEqual(store.settings[SyncVoiceSettingKey.dictionary], .string("initial"))
+
+        // Hold the next GET /v1/sync deterministically on a bounded barrier until we make the local edit.
+        let barrier = PullBarrier()
+        let service = self.service!
+        AccountServiceStub.handler = { request in
+            if request.method == "GET", request.path == "/v1/sync" {
+                barrier.waitIfArmed()
+            }
+            return service.handle(request)
+        }
+        service.write("settings", SyncVoiceSettingKey.dictionary, body: ["value": "from-other-device"])
+        barrier.arm()
+
+        var syncErrors: [Error] = []
+        let loop = AccountSyncLoop {
+            do {
+                _ = try await sync.run()
+            } catch {
+                syncErrors.append(error)
+            }
+        }
+        loop.request()
+        let arrived = await barrier.waitUntilArrived(timeoutSeconds: 5)
+        XCTAssertTrue(arrived, "expected GET /v1/sync pull to arrive before timeout")
+        store.setSetting(SyncVoiceSettingKey.dictionary, value: .string("my-local-vocab"))
+        loop.request()
+        barrier.signalRelease()
+        await loop.waitUntilIdle()
+
+        XCTAssertFalse(barrier.didReleaseTimeOut, "held pull request timed out before release")
+        XCTAssertTrue(syncErrors.isEmpty, "sync rounds should not fail: \(syncErrors)")
+        XCTAssertEqual(store.settings[SyncVoiceSettingKey.dictionary], .string("my-local-vocab"))
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.dictionary)?["value"] as? String, "my-local-vocab")
+    }
+
+    func testVoiceDictionaryFirstPullRefusalAndExplicitOnDeviceChoiceArePreserved() async throws {
+        let voiceKeys = Set(SyncVoiceSettingKey.all)
+        // Server already holds OpenRouter and a remote dictionary.
+        service.write("settings", SyncVoiceSettingKey.engine, body: ["value": "openrouter"])
+        service.write("settings", SyncVoiceSettingKey.dictionary, body: ["value": "server-dict"])
+
+        // Local device has an explicit On-device choice AND an oversize (8200-byte) dictionary on first pull.
+        let oversize = String(repeating: "é", count: 4100)
+        let store = FakeLocalStore(machines: [], settings: [
+            SyncVoiceSettingKey.engine: .string(VoiceEngine.onDevice.rawValue),
+            SyncVoiceSettingKey.dictionary: .string(oversize),
+        ])
+        let eng = try engine()
+        let sync = AccountLocalSync(engine: eng, store: store, syncedSettingKeys: voiceKeys)
+        let summary = try await sync.run()
+
+        // First pull must NOT silently overwrite explicit on_device with openrouter OR overwrite the refused dictionary.
+        XCTAssertEqual(store.settings[SyncVoiceSettingKey.engine], .string("on_device"))
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.engine)?["value"] as? String, "on_device")
+        XCTAssertEqual(summary.rejected.count, 1)
+        XCTAssertTrue(summary.rejected[0].contains("Voice dictionary"))
+        XCTAssertEqual(store.settings[SyncVoiceSettingKey.dictionary], .string(oversize))
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.dictionary)?["value"] as? String, "server-dict")
+
+        // Embedded OpenRouter credential is also refused without leaving the device.
+        store.setSetting(
+            SyncVoiceSettingKey.dictionary,
+            value: .string("herdr-app, prefix_sk-or-v1-\(String(repeating: "a", count: 64))_suffix")
+        )
+        let secretSummary = try await sync.run()
+        XCTAssertEqual(secretSummary.rejected.count, 1)
+        XCTAssertTrue(secretSummary.rejected[0].contains("Voice dictionary"))
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.dictionary)?["value"] as? String, "server-dict")
+    }
+
+    func testVoiceReEnableHonorsRemoteChangesAndTombstonesPulledWhileDisabled() async throws {
+        let voiceKeys = Set(SyncVoiceSettingKey.all)
+        let store = FakeLocalStore(machines: [], settings: [
+            SyncVoiceSettingKey.engine: .string(VoiceEngine.openRouter.rawValue),
+            SyncVoiceSettingKey.dictionary: .string("initial"),
+        ])
+        let eng = try engine()
+        let enabledSync = AccountLocalSync(engine: eng, store: store, syncedSettingKeys: voiceKeys)
+        _ = try await enabledSync.run()
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.engine)?["value"] as? String, "openrouter")
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.dictionary)?["value"] as? String, "initial")
+
+        // While voice sync is disabled, another device switches engine to on_device and deletes voice.dictionary.
+        service.write("settings", SyncVoiceSettingKey.engine, body: ["value": "on_device"])
+        service.write("settings", SyncVoiceSettingKey.dictionary, body: nil)
+        let disabledSync = AccountLocalSync(engine: eng, store: store, syncedSettingKeys: [])
+        _ = try await disabledSync.run()
+        // Disabled run pulled into engine mirror without touching local voice settings.
+        XCTAssertEqual(store.settings[SyncVoiceSettingKey.engine], .string("openrouter"))
+        XCTAssertEqual(store.settings[SyncVoiceSettingKey.dictionary], .string("initial"))
+
+        // Re-enabling voice sync must adopt the remote on_device switch AND honor the delayed tombstone
+        // without republishing stale local values.
+        let reEnabledSummary = try await enabledSync.run()
+        XCTAssertEqual(reEnabledSummary.settingsChanged, 2)
+        XCTAssertEqual(store.settings[SyncVoiceSettingKey.engine], .string("on_device"))
+        XCTAssertNil(store.settings[SyncVoiceSettingKey.dictionary])
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.engine)?["value"] as? String, "on_device")
+        XCTAssertNil(service.body("settings", SyncVoiceSettingKey.dictionary))
+
+        // A new local edit made after the tombstone recreates the setting on the server.
+        store.setSetting(SyncVoiceSettingKey.dictionary, value: .string("recreated-vocab"))
+        _ = try await enabledSync.run()
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.dictionary)?["value"] as? String, "recreated-vocab")
+    }
+
+    func testRevertingToBaselineCancelsQueuedSettingWriteAfterQuotaFailure() async throws {
+        let voiceKeys = Set(SyncVoiceSettingKey.all)
+        let store = FakeLocalStore(machines: [], settings: [
+            SyncVoiceSettingKey.engine: .string(VoiceEngine.onDevice.rawValue),
+        ])
+        let eng = try engine()
+        let sync = AccountLocalSync(engine: eng, store: store, syncedSettingKeys: voiceKeys)
+        _ = try await sync.run()
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.engine)?["value"] as? String, "on_device")
+
+        // Switch to OpenRouter while server refuses pushes with 403 quota -> write stays queued in pending.
+        store.setSetting(SyncVoiceSettingKey.engine, value: .string(VoiceEngine.openRouter.rawValue))
+        service.pushRefusal = { _ in .error(403, "quota") }
+        let quotaSummary = try await sync.run()
+        XCTAssertTrue(quotaSummary.overQuota)
+        let pendingCount = await eng.currentState.pending.count
+        XCTAssertEqual(pendingCount, 1)
+
+        // User reverts back to On-device before quota recovers: next sync must unstage the stale OpenRouter write.
+        store.setSetting(SyncVoiceSettingKey.engine, value: .string(VoiceEngine.onDevice.rawValue))
+        service.pushRefusal = nil
+        _ = try await sync.run()
+        XCTAssertEqual(store.settings[SyncVoiceSettingKey.engine], .string("on_device"))
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.engine)?["value"] as? String, "on_device")
+    }
+
+    func testSigningBackInAdoptsNewerAccountSettingInsteadOfRepublishingRetainedValue() async throws {
+        let voiceKeys = Set(SyncVoiceSettingKey.all)
+        let store = FakeLocalStore(machines: [], settings: [
+            SyncVoiceSettingKey.engine: .string(VoiceEngine.openRouter.rawValue),
+        ])
+        let eng1 = try engine()
+        _ = try await AccountLocalSync(engine: eng1, store: store, syncedSettingKeys: voiceKeys).run()
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.engine)?["value"] as? String, "openrouter")
+
+        // User signs out: local setting stays, baseline moves to retainedSyncedSettings (as SavedStoresAccountLocal.forget does).
+        store.simulateSignOut()
+        // While signed out, another device switches the account to On-device.
+        service.write("settings", SyncVoiceSettingKey.engine, body: ["value": "on_device"])
+
+        // User signs back in with a fresh SyncEngine without touching local voice settings -> adopts On-device!
+        let eng2 = try engine()
+        let reconnectSummary = try await AccountLocalSync(engine: eng2, store: store, syncedSettingKeys: voiceKeys).run()
+        XCTAssertEqual(reconnectSummary.settingsChanged, 1)
+        XCTAssertEqual(store.settings[SyncVoiceSettingKey.engine], .string("on_device"))
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.engine)?["value"] as? String, "on_device")
+
+        // Signing out and reconnecting to an explicit tombstone clears the retained local value.
+        store.simulateSignOut()
+        service.write("settings", SyncVoiceSettingKey.engine, body: nil)
+        let engExplicitTombstone = try engine()
+        let tombstoneSummary = try await AccountLocalSync(engine: engExplicitTombstone, store: store, syncedSettingKeys: voiceKeys).run()
+        XCTAssertEqual(tombstoneSummary.settingsChanged, 1)
+        XCTAssertNil(store.settings[SyncVoiceSettingKey.engine], "explicit tombstone on reconnect clears retained value")
+        XCTAssertNil(service.body("settings", SyncVoiceSettingKey.engine))
+
+        // Signing out and reconnecting after a pruned tombstone does NOT resurrect the retained value onto the server.
+        store.setSetting(SyncVoiceSettingKey.engine, value: .string("openrouter"))
+        store.syncedSettingsBaseline = [SyncVoiceSettingKey.engine: .string("openrouter")]
+        store.simulateSignOut()
+        service.pruneTombstones()
+        let eng3 = try engine()
+        _ = try await AccountLocalSync(engine: eng3, store: store, syncedSettingKeys: voiceKeys).run()
+        XCTAssertNil(service.body("settings", SyncVoiceSettingKey.engine), "pruned tombstone must not be resurrected by retained value")
+    }
+
+    func testRevertingToBaselineDuringInFlightPushStillPushesRevertNext() async throws {
+        let voiceKeys = Set(SyncVoiceSettingKey.all)
+        let store = FakeLocalStore(machines: [], settings: [
+            SyncVoiceSettingKey.engine: .string(VoiceEngine.onDevice.rawValue),
+        ])
+        let eng = try engine()
+        let sync = AccountLocalSync(engine: eng, store: store, syncedSettingKeys: voiceKeys)
+        _ = try await sync.run()
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.engine)?["value"] as? String, "on_device")
+
+        // Switch to OpenRouter; let POST commit OpenRouter, hold the following GET while user reverts to On-device.
+        store.setSetting(SyncVoiceSettingKey.engine, value: .string(VoiceEngine.openRouter.rawValue))
+        let barrier = PullBarrier()
+        let service = self.service!
+        AccountServiceStub.handler = { request in
+            if request.method == "GET", request.path == "/v1/sync" {
+                barrier.waitIfArmed()
+            }
+            return service.handle(request)
+        }
+        barrier.arm()
+
+        var syncErrors: [Error] = []
+        let loop = AccountSyncLoop {
+            do { _ = try await sync.run() } catch { syncErrors.append(error) }
+        }
+        loop.request()
+        let arrived = await barrier.waitUntilArrived(timeoutSeconds: 5)
+        XCTAssertTrue(arrived)
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.engine)?["value"] as? String, "openrouter", "POST already landed")
+        // User reverts back to On-device while GET is held.
+        store.setSetting(SyncVoiceSettingKey.engine, value: .string(VoiceEngine.onDevice.rawValue))
+        loop.request()
+        barrier.signalRelease()
+        await loop.waitUntilIdle()
+
+        XCTAssertFalse(barrier.didReleaseTimeOut)
+        XCTAssertTrue(syncErrors.isEmpty, "sync rounds should not fail: \(syncErrors)")
+        XCTAssertEqual(store.settings[SyncVoiceSettingKey.engine], .string("on_device"))
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.engine)?["value"] as? String, "on_device")
+
+        // Also test when GET fails (503) after POST already committed OpenRouter while user reverted to On-device.
+        store.setSetting(SyncVoiceSettingKey.engine, value: .string(VoiceEngine.openRouter.rawValue))
+        let failBarrier = PullBarrier()
+        let failOnce = PullDelay() // non-zero means fail next GET with 503
+        failOnce.value = 1
+        AccountServiceStub.handler = { request in
+            if request.method == "GET", request.path == "/v1/sync" {
+                failBarrier.waitIfArmed()
+                if failOnce.value > 0 {
+                    failOnce.value = 0
+                    return .error(503, "unavailable")
+                }
+            }
+            return service.handle(request)
+        }
+        failBarrier.arm()
+        let failTask = Task { try await sync.run() }
+        let failArrived = await failBarrier.waitUntilArrived(timeoutSeconds: 5)
+        XCTAssertTrue(failArrived)
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.engine)?["value"] as? String, "openrouter", "POST already landed before 503")
+        store.setSetting(SyncVoiceSettingKey.engine, value: .string(VoiceEngine.onDevice.rawValue))
+        failBarrier.signalRelease()
+        do {
+            _ = try await failTask.value
+            XCTFail("expected 503 pull failure")
+        } catch {
+            // Expected 503 from GET; committed POST baseline must still have been recorded.
+        }
+        XCTAssertFalse(failBarrier.didReleaseTimeOut)
+        // Next successful round must push the newer On-device choice instead of restoring OpenRouter.
+        _ = try await sync.run()
+        XCTAssertEqual(store.settings[SyncVoiceSettingKey.engine], .string("on_device"))
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.engine)?["value"] as? String, "on_device")
+    }
+
+    func testFreshEngineHoldsBackVoiceSettingWritesUntilOptIn() async throws {
+        let eng = try engine()
+        try await eng.stage(.upsert(.setting(SyncVoiceSettingKey.engine), .setting(.string("openrouter"))))
+        _ = try await eng.sync()
+        XCTAssertNil(service.body("settings", SyncVoiceSettingKey.engine), "fresh engine must not push voice settings before opt-in")
+        await eng.setEnabledOptInSettingKeys(Set(SyncVoiceSettingKey.all))
+        _ = try await eng.sync()
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.engine)?["value"] as? String, "openrouter")
+    }
 }
 
-/// The app's stores, in memory: machines with which secrets this device holds, and prompts.
+/// The app's stores, in memory: machines with which secrets this device holds, prompts, and settings.
 @MainActor
 final class FakeLocalStore: AccountLocalStore {
     private(set) var machines: [LocalMachine]
     private(set) var prompts: [LocalPrompt] = []
+    private(set) var settings: [String: SyncValue]
     private var keys: Set<UUID>
     private var passwords: Set<UUID>
     var heldMachineIDs: Set<String> = []
     var heldPromptIDs: Set<String> = []
+    var syncedSettingsBaseline: [String: SyncValue] = [:]
+    var retainedSyncedSettings: [String: SyncValue] = [:]
 
-    init(machines: [LocalMachine], keys: Set<UUID> = [], passwords: Set<UUID> = []) {
+    func simulateSignOut() {
+        for (k, v) in syncedSettingsBaseline { retainedSyncedSettings[k] = v }
+        syncedSettingsBaseline = [:]
+    }
+
+    init(
+        machines: [LocalMachine],
+        keys: Set<UUID> = [],
+        passwords: Set<UUID> = [],
+        settings: [String: SyncValue] = [:]
+    ) {
         self.machines = machines
         self.keys = keys
         self.passwords = passwords
+        self.settings = settings
+    }
+
+    func stringSetting(_ key: String) -> String? {
+        if case .string(let s)? = settings[key] { return s }
+        return nil
     }
 
     func hasSecret(_ id: UUID, kind: SyncHost.AuthKind) -> Bool {
@@ -239,5 +676,13 @@ final class FakeLocalStore: AccountLocalStore {
 
     func setPrompts(_ prompts: [LocalPrompt]) {
         self.prompts = prompts
+    }
+
+    func setSetting(_ key: String, value: SyncValue) {
+        settings[key] = value
+    }
+
+    func removeSetting(_ key: String) {
+        settings.removeValue(forKey: key)
     }
 }

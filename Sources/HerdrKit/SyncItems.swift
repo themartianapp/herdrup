@@ -425,6 +425,20 @@ enum SyncValidation {
         case "guest.ownerName":
             if case .string(let s) = value { return text(s, max: 64) }
             return false
+        case SyncVoiceSettingKey.engine:
+            if case .string(let s) = value { return ["on_device", "openrouter"].contains(s) }
+            return false
+        case SyncVoiceSettingKey.openRouterModel:
+            if case .string(let s) = value {
+                return !s.isEmpty && s.utf8.count <= 128
+                    && s.utf8.allSatisfy { $0 >= 0x21 && $0 <= 0x7E }
+            }
+            return false
+        case SyncVoiceSettingKey.dictionary:
+            if case .string(let s) = value {
+                return s.utf8.count <= 8192 && noControls(s, lines: true)
+            }
+            return false
         default:
             guard isNotifyKey(key) else { return nil }
             if case .bool = value { return true }

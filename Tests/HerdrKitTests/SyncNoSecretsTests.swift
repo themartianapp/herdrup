@@ -20,6 +20,7 @@ final class SyncNoSecretsTests: XCTestCase {
     private let inviteSecret = Base64URL.encode(Data((0..<32).map { UInt8($0 * 7 & 0xff) }))
     private lazy var inviteLink = "https://guest.herdrup.app/i/AbCdEfGhIjKl\(inviteSecret)"
     private let refreshToken = "r1.SSSSSSSSSSSSSSSSSSSSSS." + Base64URL.encode(Data(repeating: 0x5a, count: 32))
+    private let openRouterKey = "sk-or-v1-a1b2c3d4e5f60718293a4b5c6d7e8f90"
     private let guestPrivateKey = Curve25519.KeyAgreement.PrivateKey()
 
     /// What the app keeps for a saved host, secrets included: the shape the sync encoder must
@@ -36,7 +37,7 @@ final class SyncNoSecretsTests: XCTestCase {
 
     private func knownSecrets() -> [String] {
         [sshPrivateKey, "-----BEGIN", password, sshPublicKey, hostKeyPin, hostKeyPinBase64, inviteSecret, inviteLink,
-         refreshToken, Base64URL.encode(guestPrivateKey.rawRepresentation)]
+         refreshToken, openRouterKey, Base64URL.encode(guestPrivateKey.rawRepresentation)]
     }
 
     override func setUp() {
@@ -54,13 +55,17 @@ final class SyncNoSecretsTests: XCTestCase {
         AccountServiceStub.handler = { service.handle($0) }
         let local = LocalHost(privateKey: sshPrivateKey, password: password, hostKeyPin: hostKeyPin)
         let engine = try SyncEngine(session: makeStubSession(), store: InMemorySyncStateStore())
+        await engine.setEnabledOptInSettingKeys(Set(SyncVoiceSettingKey.all))
 
         // The app's encoders take the allowlisted fields only.
         try await engine.stage(.upsert(.host(local.id), .host(SyncHost(nickname: local.nickname, host: local.host,
                                                                           username: local.username, authKind: .password))))
-        try await engine.stage(.upsert(.prompt(UUID()), .prompt(SyncPrompt(title: "Review", text: "Review this diff\n\tcarefully", order: 1.5))))
+        try await engine.stage(.upsert(.prompt(UUID()), .prompt(SyncPrompt(title: "Review", text: "Review this task-or-v2-postmortem-checklist diff\n\tcarefully", order: 1.5))))
         for (key, value) in [("terminal.fontSize", SyncValue.number(13)), ("ui.theme", .string("dark")),
-                             ("guest.ownerName", .string("Jerry")), ("notify.questions", .bool(true))] {
+                             ("guest.ownerName", .string("Jerry")), ("notify.questions", .bool(true)),
+                             ("voice.engine", .string("openrouter")),
+                             ("voice.openRouterModel", .string("google/gemini-3.5-flash-lite")),
+                             ("voice.dictionary", .string("herdr-app, gitmoot\nTestFlight, task-or-assignment, task-or-v2-postmortem-checklist"))] {
             try await engine.stage(.upsert(.setting(key), .setting(value)))
         }
         try await engine.stage(.upsert(.agentPref(host: local.id, agent: "claude-1"), .agentPref(SyncAgentPref(pinned: true, order: 2))))
@@ -108,6 +113,10 @@ final class SyncNoSecretsTests: XCTestCase {
             ("app invite link", .prompt(SyncPrompt(text: "herdrup://guest-invite#eyJ2IjoxfQ")), .prompt(id)),
             ("pairing link", .prompt(SyncPrompt(text: "herdrup://pair#eyJ2IjoxfQ")), .prompt(id)),
             ("owner name", .setting(.string("-----BEGIN RSA PRIVATE KEY-----")), .setting("guest.ownerName")),
+            ("openrouter key in voice dictionary", .setting(.string("herdr-app, \(openRouterKey)")), .setting("voice.dictionary")),
+            ("embedded 64-hex openrouter key in voice dictionary", .setting(.string("prefix_sk-or-v1-\(String(repeating: "a", count: 64))_suffix")), .setting("voice.dictionary")),
+            ("uppercase embedded openrouter key", .setting(.string("key=\(openRouterKey.uppercased())")), .setting("voice.dictionary")),
+            ("openrouter key in prompt", .prompt(SyncPrompt(text: "use \(openRouterKey)")), .prompt(id)),
         ]
         for (name, body, key) in cases {
             XCTAssertThrowsError(try SyncChange.upsert(key, body), name) { error in
@@ -147,7 +156,16 @@ final class SyncNoSecretsTests: XCTestCase {
         }
         XCTAssertThrowsError(try SyncChange.upsert(.setting("terminal.fontSize"), .setting(.number(200))))
         XCTAssertThrowsError(try SyncChange.upsert(.setting("ui.theme"), .setting(.string("neon"))))
+        XCTAssertThrowsError(try SyncChange.upsert(.setting("voice.engine"), .setting(.string("whisper"))))
+        XCTAssertThrowsError(try SyncChange.upsert(.setting("voice.openRouterModel"), .setting(.string("bad model"))))
+        XCTAssertThrowsError(try SyncChange.upsert(.setting("voice.openRouterModel"), .setting(.string("google/\u{FEFF}gemini"))))
+        XCTAssertThrowsError(try SyncChange.upsert(.setting("voice.openRouterModel"), .setting(.string(""))))
+        XCTAssertThrowsError(try SyncChange.upsert(.setting("voice.dictionary"), .setting(.string("bad\u{0000}term"))))
         XCTAssertNoThrow(try SyncChange.upsert(.setting("notify.agentDone"), .setting(.bool(false))))
+        XCTAssertNoThrow(try SyncChange.upsert(.setting("voice.engine"), .setting(.string("openrouter"))))
+        XCTAssertNoThrow(try SyncChange.upsert(.setting("voice.openRouterModel"), .setting(.string("google/gemini-3.8-flash"))))
+        XCTAssertNoThrow(try SyncChange.upsert(.setting("voice.dictionary"), .setting(.string("herdr-app\ngitmoot"))))
+        XCTAssertNoThrow(try SyncChange.upsert(.setting("voice.dictionary"), .setting(.string(""))))
     }
 
     func testTheScanFlagsSecretFieldNames() {

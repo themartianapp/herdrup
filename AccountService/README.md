@@ -63,7 +63,7 @@ something else.
 
 | Feature | Listed when |
 |---|---|
-| `native_sign_in`, `devices`, `statements`, `sync`, `delete`, `web_approve`, `approval_expiry_final`, `pair_v1` | always (this build); `web_approve` is the browser approval (approve-v1); `approval_expiry_final` says a reported `expired` is stored and final: no finish that started earlier commits after it; `pair_v1` is pairing an app device by code (DESIGN.md §13) with pair-request pushes |
+| `native_sign_in`, `devices`, `statements`, `sync`, `delete`, `web_approve`, `approval_expiry_final`, `pair_v1`, `voice_settings` | always (this build); `web_approve` is the browser approval (approve-v1); `approval_expiry_final` says a reported `expired` is stored and final: no finish that started earlier commits after it; `pair_v1` is pairing an app device by code (DESIGN.md §13) with pair-request pushes; `voice_settings` allows `voice.engine`, `voice.openRouterModel`, and `voice.dictionary` in `settings` sync |
 | `native_sign_in_google` | `GOOGLE_IOS_CLIENT_ID` is set: the iOS app may offer its own Google sign-in (ASWebAuthenticationSession + PKCE against the iOS client), which needs no secret |
 | `web_sign_in_apple` | `APPLE_WEB_CLIENT_ID` is set |
 | `web_sign_in_google` | `GOOGLE_WEB_CLIENT_ID` and `GOOGLE_WEB_CLIENT_SECRET` are both set |

@@ -340,4 +340,181 @@ final class VoiceTranscriptionTests: XCTestCase {
             XCTAssertEqual(wav.count, 44 + pcm.count * 2)
         }
     }
+
+    func testSynchronizableVoiceKeyStoreMigrationFallbackAndDelete() throws {
+        final class FakeVoiceKeyBackend: VoiceKeyBackend, @unchecked Sendable {
+            private let lock = NSLock()
+            var supportsSynchronizable = true
+            var synced: VoiceKeySlotState = .absent
+            var local: VoiceKeySlotState = .absent
+            var syncedLoadError: VoiceKeyBackendError?
+            var syncedSaveError: VoiceKeyBackendError?
+            var localDeleteError: VoiceKeyBackendError?
+            var localDeleteCalls = 0
+            /// Simulates a synced item arriving from iCloud right before `addIfAbsent` runs.
+            var concurrentArrivalOnAdd: VoiceKeySlotState?
+            /// Simulates an authoritative reread failure right after `addIfAbsent` returns duplicate.
+            var syncedLoadErrorAfterDuplicate: VoiceKeyBackendError?
+
+            func loadState(synchronizable: Bool) throws -> VoiceKeySlotState {
+                lock.lock(); defer { lock.unlock() }
+                if synchronizable {
+                    if let err = syncedLoadError { throw err }
+                    return synced
+                }
+                return local
+            }
+
+            func addIfAbsent(_ key: String, synchronizable: Bool) throws -> Bool {
+                lock.lock(); defer { lock.unlock() }
+                let slot: VoiceKeySlotState = key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? .cleared
+                    : .present(key.trimmingCharacters(in: .whitespacesAndNewlines))
+                if synchronizable {
+                    if let err = syncedSaveError { throw err }
+                    if let arrival = concurrentArrivalOnAdd {
+                        concurrentArrivalOnAdd = nil
+                        synced = arrival
+                        if let postErr = syncedLoadErrorAfterDuplicate {
+                            syncedLoadErrorAfterDuplicate = nil
+                            syncedLoadError = postErr
+                        }
+                        return false
+                    }
+                    if synced != .absent { return false }
+                    synced = slot
+                    return true
+                } else {
+                    if local != .absent { return false }
+                    local = slot
+                    return true
+                }
+            }
+
+            func save(_ key: String, synchronizable: Bool) throws {
+                lock.lock(); defer { lock.unlock() }
+                let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+                let slot: VoiceKeySlotState = trimmed.isEmpty ? .cleared : .present(trimmed)
+                if synchronizable {
+                    if let err = syncedSaveError { throw err }
+                    synced = slot
+                } else {
+                    local = slot
+                }
+            }
+
+            func markCleared() throws {
+                lock.lock(); defer { lock.unlock() }
+                if let err = syncedSaveError { throw err }
+                synced = .cleared
+            }
+
+            func deleteLocal() throws {
+                lock.lock(); defer { lock.unlock() }
+                localDeleteCalls += 1
+                if let err = localDeleteError { throw err }
+                local = .absent
+            }
+        }
+
+        // 1. One-way migration: legacy local-only key migrates create-only to iCloud Keychain and deletes legacy copy.
+        let backend = FakeVoiceKeyBackend()
+        backend.local = .present("sk-or-v1-legacykey000001")
+        let store = SynchronizableVoiceKeyStore(backend: backend)
+        XCTAssertEqual(try store.loadAPIKey(), "sk-or-v1-legacykey000001")
+        XCTAssertEqual(backend.synced, .present("sk-or-v1-legacykey000001"))
+        XCTAssertEqual(backend.local, .absent, "legacy local copy should be removed after migration succeeds")
+        let deletesAfterMigration = backend.localDeleteCalls
+        // Subsequent normal reads must NOT repeat SecItemDelete once legacy is retired.
+        XCTAssertEqual(try store.loadAPIKey(), "sk-or-v1-legacykey000001")
+        XCTAssertEqual(backend.localDeleteCalls, deletesAfterMigration)
+
+        // 2. Remote Clear writes a `.cleared` tombstone: even if a device had a failed legacy delete
+        //    OR never observed the live synced item before Clear, it must NEVER resurrect the legacy key.
+        let unmigratedBackend = FakeVoiceKeyBackend()
+        unmigratedBackend.local = .present("sk-or-v1-stale-legacy")
+        unmigratedBackend.synced = .present("sk-or-v1-live-synced")
+        unmigratedBackend.localDeleteError = .storageFailure(status: -25308)
+        let unmigratedStore = SynchronizableVoiceKeyStore(backend: unmigratedBackend)
+        XCTAssertEqual(try unmigratedStore.loadAPIKey(), "sk-or-v1-live-synced")
+        XCTAssertEqual(unmigratedBackend.local, .present("sk-or-v1-stale-legacy"), "failed delete left local copy behind")
+        // Remote device clears key (writing `.cleared` tombstone); local Keychain recovers.
+        unmigratedBackend.synced = .cleared
+        unmigratedBackend.localDeleteError = nil
+        XCTAssertNil(try unmigratedStore.loadAPIKey(), "remote Clear tombstone must never resurrect legacy key")
+        XCTAssertEqual(unmigratedBackend.synced, .cleared)
+        XCTAssertEqual(unmigratedBackend.local, .absent, "legacy copy retired on Clear observation")
+
+        // Brand-new store that never observed the live key before Clear also honors `.cleared`.
+        let neverSawLiveBackend = FakeVoiceKeyBackend()
+        neverSawLiveBackend.local = .present("sk-or-v1-old-local")
+        neverSawLiveBackend.synced = .cleared
+        let neverSawLiveStore = SynchronizableVoiceKeyStore(backend: neverSawLiveBackend)
+        XCTAssertNil(try neverSawLiveStore.loadAPIKey())
+        XCTAssertEqual(neverSawLiveBackend.local, .absent)
+
+        // 3. Create-only migration never overwrites a synced key arriving concurrently between miss and add,
+        //    and propagates authoritative reread failure instead of falling back to the obsolete legacy key.
+        let raceBackend = FakeVoiceKeyBackend()
+        raceBackend.local = .present("sk-or-v1-old-local-key")
+        raceBackend.concurrentArrivalOnAdd = .present("sk-or-v1-arriving-synced-key")
+        let raceStore = SynchronizableVoiceKeyStore(backend: raceBackend)
+        XCTAssertEqual(try raceStore.loadAPIKey(), "sk-or-v1-arriving-synced-key")
+        XCTAssertEqual(raceBackend.synced, .present("sk-or-v1-arriving-synced-key"))
+        XCTAssertEqual(raceBackend.local, .absent)
+
+        let rereadFailBackend = FakeVoiceKeyBackend()
+        rereadFailBackend.local = .present("sk-or-v1-obsolete-local")
+        rereadFailBackend.concurrentArrivalOnAdd = .cleared
+        rereadFailBackend.syncedLoadErrorAfterDuplicate = .storageFailure(status: -25308)
+        let rereadFailStore = SynchronizableVoiceKeyStore(backend: rereadFailBackend)
+        XCTAssertThrowsError(try rereadFailStore.loadAPIKey()) { error in
+            XCTAssertEqual(error as? VoiceKeyBackendError, .storageFailure(status: -25308))
+        }
+
+        // 4. Save updates synced key; Delete writes `.cleared` tombstone and clears legacy copy.
+        try store.saveAPIKey("  sk-or-v1-freshkey000002\n")
+        XCTAssertEqual(backend.synced, .present("sk-or-v1-freshkey000002"))
+        try store.deleteAPIKey()
+        XCTAssertEqual(backend.synced, .cleared)
+        XCTAssertEqual(backend.local, .absent)
+        XCTAssertNil(try store.loadAPIKey())
+
+        // 5. Failed migration write preserves and returns the local copy without losing it.
+        let migFailBackend = FakeVoiceKeyBackend()
+        migFailBackend.local = .present("sk-or-v1-keepme000003")
+        migFailBackend.syncedSaveError = .storageFailure(status: -25308)
+        let migFailStore = SynchronizableVoiceKeyStore(backend: migFailBackend)
+        XCTAssertEqual(try migFailStore.loadAPIKey(), "sk-or-v1-keepme000003")
+        XCTAssertEqual(migFailBackend.local, .present("sk-or-v1-keepme000003"))
+        XCTAssertEqual(migFailBackend.synced, .absent)
+
+        // 6. On a synchronizable runtime, transient synced errors on Save/Delete/Load propagate truthfully
+        //    (never silently falling back to local where an old synced key could shadow after recovery).
+        backend.synced = .present("sk-or-v1-active")
+        backend.syncedLoadError = .storageFailure(status: -25291)
+        backend.syncedSaveError = .storageFailure(status: -25291)
+        XCTAssertThrowsError(try store.loadAPIKey()) { error in
+            XCTAssertEqual(error as? VoiceKeyBackendError, .storageFailure(status: -25291))
+        }
+        XCTAssertThrowsError(try store.saveAPIKey("sk-or-v1-replacement")) { error in
+            XCTAssertEqual(error as? VoiceKeyBackendError, .storageFailure(status: -25291))
+        }
+        XCTAssertThrowsError(try store.deleteAPIKey()) { error in
+            XCTAssertEqual(error as? VoiceKeyBackendError, .storageFailure(status: -25291))
+        }
+        XCTAssertEqual(backend.local, .absent, "transient synced failure must not write a misleading local fallback")
+
+        // 7. On a known local-only runtime (e.g. unsigned simulator), store operates strictly local-only.
+        let simBackend = FakeVoiceKeyBackend()
+        simBackend.supportsSynchronizable = false
+        let simStore = SynchronizableVoiceKeyStore(backend: simBackend)
+        try simStore.saveAPIKey("sk-or-v1-localonly000004")
+        XCTAssertEqual(simBackend.local, .present("sk-or-v1-localonly000004"))
+        XCTAssertEqual(simBackend.synced, .absent)
+        XCTAssertEqual(try simStore.loadAPIKey(), "sk-or-v1-localonly000004")
+        try simStore.saveAPIKey("   ")
+        XCTAssertEqual(simBackend.local, .absent)
+        XCTAssertNil(try simStore.loadAPIKey())
+    }
 }

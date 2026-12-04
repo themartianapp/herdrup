@@ -129,12 +129,13 @@ final class AccountHealthTests: XCTestCase {
         AccountServiceStub.handler = { request in
             guard request.method == "GET", request.path == "/v1/health" else { return .error(404, "not_found") }
             return .json(200, ["ok": true, "version": "0.5.1",
-                               "features": ["native_sign_in", "native_sign_in_google", "sync"]])
+                               "features": ["native_sign_in", "native_sign_in_google", "sync", "voice_settings"]])
         }
         let health = try await AccountServiceStub.client().health()
         XCTAssertEqual(health.version, "0.5.1")
         XCTAssertTrue(health.offers(AccountHealth.nativeSignIn))
         XCTAssertTrue(health.offers(AccountHealth.nativeSignInGoogle))
+        XCTAssertTrue(health.offers(AccountHealth.voiceSettings))
         XCTAssertFalse(health.offers("web_sign_in_google"))
         XCTAssertNil(AccountServiceStub.requests(to: "/v1/health").first?.authorization, "health takes no token")
     }

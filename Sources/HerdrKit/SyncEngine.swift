@@ -107,6 +107,13 @@ public actor SyncEngine {
     /// ended: after every await it checks this, and drops its results without touching
     /// `state` or the store, so a sign-out mid-sync can't write the old account's copy back.
     private var epoch = 0
+    /// Setting keys that require explicit opt-in via `setEnabledOptInSettingKeys` (gated behind a
+    /// service `/v1/health` feature flag) so a fresh engine never pushes them before capability
+    /// confirmation, even if another sync step (e.g. `AccountShareSync`) runs first.
+    private static let optInSettingKeys: Set<String> = Set(SyncVoiceSettingKey.all)
+    /// Enabled subset of `optInSettingKeys`; ordinary settings outside `optInSettingKeys` are
+    /// always eligible for outbound pushes.
+    private var enabledOptInSettingKeys: Set<String> = []
 
     public init(session: AccountSession, store: SyncStateStore, now: @escaping @Sendable () -> Date = { Date() }) throws {
         self.session = session
@@ -142,6 +149,14 @@ public actor SyncEngine {
         try store.saveSyncState(state)
     }
 
+    /// Removes any queued local change for `key` (for example, when the user reverted a setting
+    /// back to its synced baseline before an earlier queued write could push).
+    public func unstage(_ key: SyncKey) throws {
+        guard state.pending.contains(where: { $0.key == key }) else { return }
+        state.pending.removeAll { $0.key == key }
+        try store.saveSyncState(state)
+    }
+
     /// Forgets everything: at sign-out and account deletion. The app's own copies stay. A sync
     /// in flight is cancelled and whatever it still receives is dropped; the next sync is a
     /// full pull from 0.
@@ -151,6 +166,12 @@ public actor SyncEngine {
         running = nil
         state = SyncState()
         try store.deleteSyncState()
+    }
+
+    /// Configures which opt-in `.settings` keys outbound pushes may send (applies to every
+    /// `sync()` call on this engine, including share syncs). Ordinary settings stay unaffected.
+    public func setEnabledOptInSettingKeys(_ keys: Set<String>) {
+        enabledOptInSettingKeys = keys
     }
 
     /// Pushes the queue, then pulls. Concurrent calls share one run. A run that `clear()`
@@ -189,15 +210,22 @@ public actor SyncEngine {
 
     private func push(into report: inout SyncReport, epoch started: Int) async throws {
         // The queue boundary: a change from a stored state was never checked by `stage`.
+        var eligible: [SyncChange] = []
         for change in state.pending {
+            if change.key.collection == .settings,
+               Self.optInSettingKeys.contains(change.key.id),
+               !enabledOptInSettingKeys.contains(change.key.id) {
+                continue
+            }
             do {
                 try change.validate()
+                eligible.append(change)
             } catch {
                 report.rejected.append(SyncRejection(change: change, field: Self.field(of: error)))
                 dropPending(change)
             }
         }
-        var queue = state.pending
+        var queue = eligible
         while !queue.isEmpty {
             let batch = try Self.nextBatch(of: queue)
             queue.removeFirst(batch.count)

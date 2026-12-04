@@ -349,6 +349,9 @@ public struct AccountHealth: Decodable, Equatable, Sendable {
     /// Pairing a native device from another (`kind: "pair"` requests, `/v1/pairs/self`,
     /// `/v1/devices/self/push`; DESIGN §13).
     public static let pairV1 = "pair_v1"
+    /// Sync of non-secret voice preferences (`voice.engine`, `voice.openRouterModel`,
+    /// `voice.dictionary`) in `SyncCollection.settings`.
+    public static let voiceSettings = "voice_settings"
 
     public let version: String
     public let features: [String]

@@ -287,6 +287,7 @@ struct RootView: View {
             if phase == .active {
                 UsagePingLaunch.foregrounded()
                 HerdrUpAccount.shared.foregrounded()
+                VoicePreferencesStore.shared.refreshFromKeychain()
             }
             // Browsers asking for approval are listed only in the foreground (no push, §5.9).
             webAccess.setActive(phase == .active)

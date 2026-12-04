@@ -156,6 +156,20 @@ interface Schema {
   cross?: (id: string, body: Record<string, unknown>) => string | null;
 }
 
+/** Recognizable OpenRouter API key (`sk-or-v1-<hex>`, defense in depth on free-text voice fields). */
+const OPENROUTER_KEY = /sk-or-v[0-9]+-[0-9a-f]{32,}/i;
+/** Visible printable ASCII (0x21..0x7E), 1..128 bytes — shared verbatim with Swift SyncValidation. */
+const VOICE_MODEL_ID = /^[\x21-\x7E]{1,128}$/;
+
+const voiceModelCheck: Check = (value) =>
+  typeof value === "string" && VOICE_MODEL_ID.test(value) && !OPENROUTER_KEY.test(value) ? value : INVALID;
+
+const voiceDictionaryText = text({ max: 8192, bytes: true, multiline: true });
+const voiceDictionaryCheck: Check = (value) => {
+  const checked = voiceDictionaryText(value);
+  return typeof checked === "string" && !OPENROUTER_KEY.test(checked) ? checked : INVALID;
+};
+
 /** Synced settings: these keys only, each with its type and range. Device-shaped keys stay local. */
 export const SETTINGS: Record<string, Check> = {
   "terminal.fontSize": number(6, 72),
@@ -164,6 +178,9 @@ export const SETTINGS: Record<string, Check> = {
   "ui.fontScale": number(0.5, 3),
   "ui.theme": oneOf("system", "light", "dark"),
   "guest.ownerName": text({ max: 64 }),
+  "voice.engine": oneOf("on_device", "openrouter"),
+  "voice.openRouterModel": voiceModelCheck,
+  "voice.dictionary": voiceDictionaryCheck,
 };
 /** Notification switches: `notify.<name>`, each a boolean. */
 const NOTIFY_KEY = /^notify\.[a-z][A-Za-z0-9]{0,47}$/;

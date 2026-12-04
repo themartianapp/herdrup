@@ -3,91 +3,136 @@ import Foundation
 import HerdrKit
 import Security
 
-/// Device-local Keychain store for the user's BYOK OpenRouter API key.
+/// iCloud Keychain backend for the user's BYOK OpenRouter API key.
 ///
-/// Every `OSStatus` is checked, updates happen in place, the item is never iCloud-synced
-/// (`kSecAttrSynchronizable = false`), and it is readable after first unlock on this device only.
-struct KeychainVoiceKeyStore {
-    struct Failure: Error, CustomStringConvertible {
-        let status: OSStatus
-        var description: String { "the Keychain refused the OpenRouter API key (\(status))" }
-    }
-
+/// Pure `Security` adapter implementing `VoiceKeyBackend`; migration, cleared tombstones, and
+/// local-only runtime selection live in `HerdrKit`'s `SynchronizableVoiceKeyStore`.
+struct KeychainVoiceKeyStore: VoiceKeyBackend {
     var service = "dev.herdr.voice"
     var account = "openrouter-api-key"
     var accessGroup: String? = AppKeychain.bundleAccessGroup
 
-    private var baseQuery: [String: Any] {
+    /// Signed builds carry `$(AppIdentifierPrefix)com.jerryfane.herdr` and use iCloud Keychain;
+    /// unsigned simulator builds omit `accessGroup` and operate strictly device-local.
+    var supportsSynchronizable: Bool { accessGroup != nil }
+
+    private func baseQuery(synchronizable: Bool) -> [String: Any] {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
-            kSecAttrSynchronizable as String: kCFBooleanFalse as Any,
+            kSecAttrSynchronizable as String: synchronizable ? (kCFBooleanTrue as Any) : (kCFBooleanFalse as Any),
         ]
         if let accessGroup { query[kSecAttrAccessGroup as String] = accessGroup }
         return query
     }
 
-    func loadAPIKey() throws -> String? {
-        var query = baseQuery
+    func loadState(synchronizable: Bool) throws -> VoiceKeySlotState {
+        var query = baseQuery(synchronizable: synchronizable)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = item as? Data else { throw Failure(status: status) }
-        guard let text = String(data: data, encoding: .utf8) else { return nil }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
-    }
-
-    func saveAPIKey(_ key: String) throws {
-        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            try deleteAPIKey()
-            return
+        if status == errSecItemNotFound { return .absent }
+        guard status == errSecSuccess, let data = item as? Data else {
+            throw VoiceKeyBackendError.storageFailure(status: status)
         }
-        let value = Data(trimmed.utf8)
-        let updated = SecItemUpdate(baseQuery as CFDictionary, [kSecValueData as String: value] as CFDictionary)
-        if updated == errSecSuccess { return }
-        guard updated == errSecItemNotFound else { throw Failure(status: updated) }
-        var add = baseQuery
-        add[kSecValueData as String] = value
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let added = SecItemAdd(add as CFDictionary, nil)
-        guard added == errSecSuccess else { throw Failure(status: added) }
+        guard let text = String(data: data, encoding: .utf8) else { return .cleared }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? .cleared : .present(trimmed)
     }
 
-    func deleteAPIKey() throws {
-        let status = SecItemDelete(baseQuery as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure(status: status) }
+    func addIfAbsent(_ key: String, synchronizable: Bool) throws -> Bool {
+        let value = Data(key.utf8)
+        let accessible = synchronizable
+            ? kSecAttrAccessibleAfterFirstUnlock
+            : kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        var add = baseQuery(synchronizable: synchronizable)
+        add[kSecValueData as String] = value
+        add[kSecAttrAccessible as String] = accessible
+        let status = SecItemAdd(add as CFDictionary, nil)
+        if status == errSecSuccess { return true }
+        if status == errSecDuplicateItem { return false }
+        throw VoiceKeyBackendError.storageFailure(status: status)
+    }
+
+    func save(_ key: String, synchronizable: Bool) throws {
+        let value = Data(key.utf8)
+        let accessible = synchronizable
+            ? kSecAttrAccessibleAfterFirstUnlock
+            : kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let query = baseQuery(synchronizable: synchronizable)
+        let attrs: [String: Any] = [
+            kSecValueData as String: value,
+            kSecAttrAccessible as String: accessible,
+        ]
+        let updated = SecItemUpdate(query as CFDictionary, attrs as CFDictionary)
+        if updated == errSecSuccess { return }
+        guard updated == errSecItemNotFound else {
+            throw VoiceKeyBackendError.storageFailure(status: updated)
+        }
+        var add = query
+        add[kSecValueData as String] = value
+        add[kSecAttrAccessible as String] = accessible
+        let added = SecItemAdd(add as CFDictionary, nil)
+        if added == errSecSuccess { return }
+        if added == errSecDuplicateItem {
+            // An item arrived from iCloud between SecItemUpdate and SecItemAdd: update it now.
+            let retry = SecItemUpdate(query as CFDictionary, attrs as CFDictionary)
+            if retry == errSecSuccess { return }
+            throw VoiceKeyBackendError.storageFailure(status: retry)
+        }
+        throw VoiceKeyBackendError.storageFailure(status: added)
+    }
+
+    func markCleared() throws {
+        try save("", synchronizable: true)
+    }
+
+    func deleteLocal() throws {
+        let status = SecItemDelete(baseQuery(synchronizable: false) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw VoiceKeyBackendError.storageFailure(status: status)
+        }
     }
 }
 
 /// Shared observable source of truth for Voice preferences across Settings and all `MicButton`
-/// composers. Non-secret preferences live in `UserDefaults`; the API key lives only in Keychain.
+/// composers. Non-secret preferences live in `UserDefaults` (and sync via HerdrUp Account Sync
+/// when signed in); the API key lives only in iCloud Keychain.
 @MainActor
 final class VoicePreferencesStore: ObservableObject {
     static let shared = VoicePreferencesStore()
 
     @Published var engine: VoiceEngine {
-        didSet { defaults.set(engine.rawValue, forKey: VoiceSettingsKeys.engine) }
+        didSet {
+            guard !suppressPersistence else { return }
+            defaults.set(engine.rawValue, forKey: VoiceSettingsKeys.engine)
+        }
     }
     @Published var openRouterModel: String {
-        didSet { defaults.set(openRouterModel, forKey: VoiceSettingsKeys.openRouterModel) }
+        didSet {
+            guard !suppressPersistence else { return }
+            defaults.set(openRouterModel, forKey: VoiceSettingsKeys.openRouterModel)
+        }
     }
     @Published var dictionary: String {
-        didSet { defaults.set(dictionary, forKey: VoiceSettingsKeys.dictionary) }
+        didSet {
+            guard !suppressPersistence, dictionary != oldValue else { return }
+            defaults.set(dictionary, forKey: VoiceSettingsKeys.dictionary)
+        }
     }
     @Published private(set) var hasAPIKey: Bool
 
     private let defaults: UserDefaults
-    private let keychain: KeychainVoiceKeyStore
+    private let keyStore: SynchronizableVoiceKeyStore<KeychainVoiceKeyStore>
+    private var suppressPersistence = false
 
     init(defaults: UserDefaults = .standard, keychain: KeychainVoiceKeyStore = KeychainVoiceKeyStore()) {
         self.defaults = defaults
-        self.keychain = keychain
-        let hasKey = ((try? keychain.loadAPIKey()) ?? nil) != nil
+        let store = SynchronizableVoiceKeyStore(backend: keychain)
+        self.keyStore = store
+        let hasKey = ((try? store.loadAPIKey()) ?? nil) != nil
         let resolved = VoiceConfiguration.resolve(
             engineRaw: defaults.string(forKey: VoiceSettingsKeys.engine),
             modelRaw: defaults.string(forKey: VoiceSettingsKeys.openRouterModel),
@@ -109,19 +154,95 @@ final class VoicePreferencesStore: ObservableObject {
         )
     }
 
+    /// Re-reads Keychain presence (for example, after iCloud Keychain delivers a key saved on
+    /// another device) without overwriting the stored engine preference in `UserDefaults`.
+    func refreshFromKeychain() {
+        do {
+            let present = try keyStore.loadAPIKey() != nil
+            if hasAPIKey != present {
+                hasAPIKey = present
+            }
+        } catch {
+            // Keep last known state if the Keychain is transiently unreadable (e.g. locked).
+        }
+    }
+
+    /// Non-secret voice preferences explicitly saved in `UserDefaults`, ready for HerdrUp Account
+    /// Sync (`SyncCollection.settings`). Absent keys indicate unset defaults so a fresh device
+    /// adopts synced values instead of overwriting them. Never includes the OpenRouter API key.
+    var syncedSettings: [String: SyncValue] {
+        var values: [String: SyncValue] = [:]
+        if let rawEngine = defaults.string(forKey: VoiceSettingsKeys.engine),
+           let parsed = VoiceEngine(rawValue: rawEngine) {
+            values[SyncVoiceSettingKey.engine] = .string(parsed.rawValue)
+        }
+        if let rawModel = defaults.string(forKey: VoiceSettingsKeys.openRouterModel) {
+            values[SyncVoiceSettingKey.openRouterModel] = .string(VoiceOpenRouterPreset.resolvedModelID(rawModel))
+        }
+        if let rawDictionary = defaults.string(forKey: VoiceSettingsKeys.dictionary) {
+            values[SyncVoiceSettingKey.dictionary] = .string(rawDictionary)
+        }
+        return values
+    }
+
+    /// Applies one non-secret voice setting pulled from HerdrUp Account Sync.
+    func applySyncedSetting(_ key: String, value: SyncValue) {
+        suppressPersistence = true
+        defer { suppressPersistence = false }
+        switch key {
+        case SyncVoiceSettingKey.engine:
+            guard case .string(let raw) = value, let parsed = VoiceEngine(rawValue: raw) else { return }
+            defaults.set(parsed.rawValue, forKey: VoiceSettingsKeys.engine)
+            if engine != parsed { engine = parsed }
+        case SyncVoiceSettingKey.openRouterModel:
+            guard case .string(let raw) = value else { return }
+            let resolved = VoiceOpenRouterPreset.resolvedModelID(raw)
+            defaults.set(resolved, forKey: VoiceSettingsKeys.openRouterModel)
+            if openRouterModel != resolved { openRouterModel = resolved }
+        case SyncVoiceSettingKey.dictionary:
+            guard case .string(let raw) = value else { return }
+            defaults.set(raw, forKey: VoiceSettingsKeys.dictionary)
+            if dictionary != raw { dictionary = raw }
+        default:
+            break
+        }
+    }
+
+    /// Clears one voice setting removed (tombstoned) on HerdrUp Account Sync, restoring its default
+    /// without re-persisting a stale value into `UserDefaults`.
+    func removeSyncedSetting(_ key: String) {
+        suppressPersistence = true
+        defer { suppressPersistence = false }
+        switch key {
+        case SyncVoiceSettingKey.engine:
+            defaults.removeObject(forKey: VoiceSettingsKeys.engine)
+            if engine != .onDevice { engine = .onDevice }
+        case SyncVoiceSettingKey.openRouterModel:
+            defaults.removeObject(forKey: VoiceSettingsKeys.openRouterModel)
+            if openRouterModel != VoiceOpenRouterPreset.defaultModelID {
+                openRouterModel = VoiceOpenRouterPreset.defaultModelID
+            }
+        case SyncVoiceSettingKey.dictionary:
+            defaults.removeObject(forKey: VoiceSettingsKeys.dictionary)
+            if !dictionary.isEmpty { dictionary = "" }
+        default:
+            break
+        }
+    }
+
     func loadAPIKey() throws -> String? {
-        let key = try keychain.loadAPIKey()
+        let key = try keyStore.loadAPIKey()
         hasAPIKey = key != nil
         return key
     }
 
     func saveAPIKey(_ key: String) throws {
-        try keychain.saveAPIKey(key)
+        try keyStore.saveAPIKey(key)
         hasAPIKey = !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     func deleteAPIKey() throws {
-        try keychain.deleteAPIKey()
+        try keyStore.deleteAPIKey()
         hasAPIKey = false
     }
 }
