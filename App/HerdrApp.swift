@@ -11318,7 +11318,7 @@ struct HtmlPreviewHarness: View {
     /// The paragraph says the safe thing; the script replaces it. Whichever sentence
     /// the webview ends up showing IS the answer, and it is plain DOM text, which
     /// XCUITest reads out of the web view. The `srcdoc` frame does the same inside a
-    /// frame, so the receipt also shows that an inline frame renders and obeys the switch.
+    /// frame: with script on, the receipt shows an inline frame renders and runs it.
     private static let document = """
     <!doctype html><meta charset="utf-8">
     <body style="font:17px -apple-system;padding:24px">
