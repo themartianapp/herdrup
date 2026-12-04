@@ -230,6 +230,9 @@ private struct ComposerAttachPicker: ViewModifier {
             }
             .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item],
                           allowsMultipleSelection: true) { stageFiles($0) }
+            // The sheet, the gap while it dismisses toward the picker it chose (`pending`),
+            // and the system picker all lie over the page's chat.
+            .coversChat(isPresented || pending != nil || showPhotoPicker || showFileImporter)
     }
 
     private var sheet: some View {

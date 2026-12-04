@@ -42,6 +42,25 @@ final class PromptLogStore: ObservableObject {
     private var lastIncludeGuests = false
     /// Generation counter so a slower earlier load cannot overwrite a newer one.
     private var generation = 0
+    /// The chat the owner sees, if any (`chatShown`), and which of its replies went read.
+    private var seen: SeenChat?
+    private var autoRead = PromptLogAutoRead()
+    /// A read of the shown chat is queued for the end of this main-queue turn (`queueSeenRead`).
+    private var seenReadQueued = false
+    /// The read due when the shown chat's youngest pending reply row has held for the dwell
+    /// (`PromptLogSeenChat.pendingUntil`), replaced on every read.
+    private var seenReadDue: DispatchWorkItem?
+
+    /// A shown chat (`chatShown`): its pane (`AgentInfo.paneID`), its conversation, the board
+    /// that finds each prompt's agent, the client its marks go through, and when (`SeenClock`)
+    /// it began to show: no reply's dwell starts earlier.
+    private struct SeenChat {
+        let paneID: String
+        let model: ChatModel
+        let agents: [AgentInfo]
+        let client: HerdrClient
+        let since: Double
+    }
 
     private struct MachineResult: Sendable {
         let machine: GuestMachine
@@ -125,7 +144,8 @@ final class PromptLogStore: ObservableObject {
                     entries: list.entries,
                     open: list.open,
                     unread: list.unread,
-                    countedGuests: includeGuests
+                    countedGuests: includeGuests,
+                    hasOlder: list.nextBeforeID != nil
                 )
             }
         }
@@ -133,6 +153,7 @@ final class PromptLogStore: ObservableObject {
                                                    fresh: fresh, started: started)
         loaded = true
         rebuildBoard()
+        readSeenReplies()
     }
 
     /// Re-filters locally right away (so turning off hides guests immediately) and refetches
@@ -159,6 +180,72 @@ final class PromptLogStore: ObservableObject {
         let shown = PromptLogMark.apply(pendingMarks.map(\.mark), to: batchesByMachine)
         send(PromptLogMark.markAll(Array(shown.values), includeGuests: lastIncludeGuests),
              client: client)
+    }
+
+    /// `paneID`'s chat is the one the owner sees, the app active: each finished reply it shows
+    /// on screen marks its prompt read, once while it stays shown (`PromptLogAutoRead`). Called
+    /// again as the board changes. Another chat starts over, as hiding does (`chatHidden`).
+    func chatShown(paneID: String, model: ChatModel, agents: [AgentInfo], client: HerdrClient) {
+        if let seen, seen.model !== model { seen.model.onSeenChange = nil }
+        if seen?.paneID != paneID { autoRead = PromptLogAutoRead() }
+        let stillShown = seen.map { $0.paneID == paneID && $0.model === model } ?? false
+        seen = SeenChat(paneID: paneID, model: model, agents: agents, client: client,
+                        since: stillShown ? seen!.since : SeenClock.now)
+        model.onSeenChange = { [weak self] in self?.queueSeenRead() }
+        queueSeenRead()
+    }
+
+    /// `paneID`'s chat no longer shows (another view, another pane, the app not active), so a
+    /// reply herdr refused is tried again when it shows again. A chat that took over stays.
+    func chatHidden(paneID: String) {
+        guard let seen, seen.paneID == paneID else { return }
+        seen.model.onSeenChange = nil
+        self.seen = nil
+        autoRead = PromptLogAutoRead()
+        seenReadDue?.cancel()
+        seenReadDue = nil
+    }
+
+    /// The shown chat changed (`ChatModel.onSeenChange`): read it once the main queue's turn
+    /// ends, after the layout pass's other geometry callbacks. Whatever their order, a reply
+    /// counts only once its row's sample has held, current, for the dwell
+    /// (`PromptLogRowSample.isSeen`), so a row sampled under a cover about to be replaced is
+    /// outdated before it could count.
+    private func queueSeenRead() {
+        guard !seenReadQueued else { return }
+        seenReadQueued = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            seenReadQueued = false
+            readSeenReplies()
+        }
+    }
+
+    /// Marks read the replies the shown chat shows, over the log as shown. Only a fresh read
+    /// of the session counts (`ChatModel.transcriptLanded`), and only rows sampled from the
+    /// turns it holds now under the composer's cover now that held for the dwell
+    /// (`PromptLogSeenChat`): a reply replaced in place since, or one the composer grew over
+    /// since, is seen only once its row reports again and holds. A row still within its dwell
+    /// schedules a read for when it matures, so it is marked with no further event.
+    private func readSeenReplies() {
+        seenReadDue?.cancel()
+        seenReadDue = nil
+        guard let seen, seen.model.transcriptLanded, !seen.model.seenReplies.isEmpty else { return }
+        let now = SeenClock.now
+        let chat = PromptLogSeenChat(paneID: seen.paneID, entries: seen.model.store.entries,
+                                     revision: seen.model.turnsRevision,
+                                     cover: seen.model.composerCover,
+                                     drawnReplies: seen.model.seenReplies,
+                                     since: max(seen.since, seen.model.seenSince), now: now)
+        if let due = chat.pendingUntil {
+            let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.readSeenReplies() } }
+            seenReadDue = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + max(0, due - now), execute: work)
+        }
+        guard !chat.drawsNothing else { return }
+        let batches = Array(PromptLogMark.apply(pendingMarks.map(\.mark), to: batchesByMachine).values)
+        let items = autoRead.next(chat, batches: batches, agents: seen.agents)
+        send(PromptLogAutoRead.marks(items), client: seen.client)
     }
 
     /// Shows `marks` read, sends them, drops the refused ones and keeps the ones herdr took until
@@ -329,6 +416,9 @@ struct PromptLogToolbarButton: View {
                 .presentationCompactAdaptation(.sheet)
                 .presentationDetents([.medium, .large])
             }
+            // Over the chat on iPhone (a sheet) and beside it on iPad (a popover): a reply
+            // that lands under it is not seen (prompt history's read once seen).
+            .coversChat(showing)
         }
     }
 

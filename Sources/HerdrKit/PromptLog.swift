@@ -410,15 +410,20 @@ public struct PromptLogMachineBatch: Equatable, Sendable {
     public let unread: Int?
     /// The `include_guests` the totals were read with.
     public let countedGuests: Bool
+    /// herdr has older entries than these (the paged read stopped before the log's start):
+    /// read-once-seen cannot rule out an unread older prompt competing for a reply's turn.
+    public let hasOlder: Bool
 
     public init(machineAlias: String?, machineLabel: String, entries: [PromptLogEntry],
-                open: Int? = nil, unread: Int? = nil, countedGuests: Bool = false) {
+                open: Int? = nil, unread: Int? = nil, countedGuests: Bool = false,
+                hasOlder: Bool = false) {
         self.machineAlias = machineAlias
         self.machineLabel = machineLabel
         self.entries = entries
         self.open = open
         self.unread = unread
         self.countedGuests = countedGuests
+        self.hasOlder = hasOlder
     }
 
     /// What this machine has waiting on the owner: herdr's unread total when it was read with
@@ -453,7 +458,7 @@ public struct PromptLogMachineBatch: Equatable, Sendable {
         let lowered = unread.map { max($0 - marked, stillUnread) }
         return PromptLogMachineBatch(machineAlias: machineAlias, machineLabel: machineLabel,
                                      entries: updated, open: open, unread: lowered,
-                                     countedGuests: countedGuests)
+                                     countedGuests: countedGuests, hasOlder: hasOlder)
     }
 }
 
@@ -565,15 +570,25 @@ public struct PromptLogItem: Equatable, Hashable, Identifiable, Sendable {
     /// The agent the prompt was sent to on the current board, live or archived. A known
     /// terminal id decides it alone (a pane keeps its terminal across a workspace move, while
     /// its pane id changes and may be reused by another terminal); only an entry without one is
-    /// matched by pane id.
+    /// matched by pane id. A saved machine's log names its terminals as that machine knows them
+    /// (`t1`), while the board qualifies them with the machine's alias (`<alias>/t1`, herdr
+    /// qualify_remote_id): both are compared within the entry's machine, unqualified.
     public func matchedAgent(in agents: [AgentInfo]) -> AgentInfo? {
         guard entry.terminalID.isEmpty else {
+            let terminal = machineLocal(entry.terminalID)
             return agents.first {
-                $0.terminalID == entry.terminalID && $0.machineID == machineAlias
+                $0.machineID == machineAlias && $0.terminalID.map(machineLocal) == terminal
             }
         }
         let qualified = qualifiedPaneID
         return agents.first { $0.paneID == qualified }
+    }
+
+    /// `id` without the entry's machine's `<alias>/` prefix; the connected machine's as is.
+    private func machineLocal(_ id: String) -> String {
+        guard let alias = machineAlias, !alias.isEmpty else { return id }
+        let prefix = "\(alias)/"
+        return id.hasPrefix(prefix) ? String(id.dropFirst(prefix.count)) : id
     }
 
     /// The pane Open shows: the live pane of the entry's terminal; nil when that terminal is

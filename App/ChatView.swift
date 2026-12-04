@@ -50,6 +50,41 @@ final class ChatModel: ObservableObject {
     /// omp's `task` subagents: running, and finished since the newest prompt.
     @Published private(set) var subagents: [TranscriptSubagent] = []
     @Published private(set) var recap: TranscriptRecap?
+    /// Bumped with every change of `turns`, in the same update: the rows drawn from them carry
+    /// it (`ChatReplySeenProbe`), so a row's visibility is known to show the content it holds.
+    private(set) var turnsRevision = 0
+    /// The reply rows on the reader's screen once the chat has landed (`ChatView`), each with
+    /// the sample it reported: the prompt history reads a reply once its row is seen, and only
+    /// a sample taken at the current `turnsRevision` and `composerCover` that has held for the
+    /// dwell proves that (`PromptLogRowSample.isSeen`). Not published: nothing here draws it.
+    private(set) var seenReplies: [String: PromptLogRowSample] = [:]
+    /// How far the page's composer covers the chat's bottom now, as the page last measured it
+    /// (`setComposerCover`). A change outdates every sample taken under the old cover until
+    /// its row reports again.
+    private(set) var composerCover: Double = 0
+    /// When (`SeenClock`) the turns, the cover, the landed read or whether rows are reported
+    /// at all last changed: a reply's dwell starts no earlier (`PromptLogSeenChat`'s `since`).
+    private(set) var seenSince: Double = -.infinity
+    /// The store holds a fresh, error-free read of the session: a page kept from the last
+    /// launch, or one a failed reload left, may not be the session as it is now, so the
+    /// prompt history marks nothing from it.
+    private(set) var transcriptLanded = false
+    /// Called when `seenReplies`, `composerCover`, `transcriptLanded` or the turns change.
+    var onSeenChange: (() -> Void)?
+
+    func setSeenReplies(_ samples: [String: PromptLogRowSample]) {
+        guard samples != seenReplies else { return }
+        if seenReplies.isEmpty { seenSince = SeenClock.now }
+        seenReplies = samples
+        onSeenChange?()
+    }
+
+    func setComposerCover(_ cover: Double) {
+        guard cover != composerCover else { return }
+        composerCover = cover
+        seenSince = SeenClock.now
+        onSeenChange?()
+    }
 
     var hasPendingSend: Bool {
         outgoing.contains {
@@ -557,7 +592,11 @@ final class ChatModel: ObservableObject {
         let wasWorking = working != nil
         let turnsChanged = store.turns != turns
         let outgoingChanged = store.outbox.messages != outgoing
-        if turnsChanged { turns = store.turns }
+        if turnsChanged {
+            turns = store.turns
+            turnsRevision += 1
+            seenSince = SeenClock.now
+        }
         if outgoingChanged { outgoing = store.outbox.messages }
         if turnsChanged || outgoingChanged { rebuildRows() }
         assign(\.matchedOutgoingIDs, store.outbox.matchedOutgoingIDs)
@@ -620,6 +659,12 @@ final class ChatModel: ObservableObject {
             assign(\.unsupported, false)
             assign(\.unsupportedRecoverable, false)
             assign(\.failure, nil)
+        }
+        let landed = store.hasSnapshot && !store.isShowingCached && store.lastError == nil
+        if turnsChanged || landed != transcriptLanded {
+            if landed != transcriptLanded { seenSince = SeenClock.now }
+            transcriptLanded = landed
+            onSeenChange?()
         }
     }
 
@@ -739,6 +784,12 @@ private enum ChatRow: Identifiable, Equatable {
     /// The turn whose prompt this row draws.
     var promptTurnID: String? {
         if case .prompt(let prompt) = self { return prompt.id }
+        return nil
+    }
+
+    /// The transcript entry whose reply this row draws.
+    var replyEntryID: String? {
+        if case .item(.reply(let id, _, _)) = self { return id }
         return nil
     }
 
@@ -931,6 +982,111 @@ private struct ChatPromptTopProbe: ViewModifier {
     }
 }
 
+/// How far the composer covers the chat's bottom: it floats over the rows, growing upward from
+/// its resting slot (more lines, its toolbar, attachments) without shrinking the chat, so the
+/// rows it covers are not on screen (`PromptLogSeenViewport`). Set by the page that hosts both,
+/// which hands the same value to `ChatModel.setComposerCover` as it measures it.
+private struct ChatComposerCoverKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 0
+}
+
+extension EnvironmentValues {
+    var chatComposerCover: CGFloat {
+        get { self[ChatComposerCoverKey.self] }
+        set { self[ChatComposerCoverKey.self] = newValue }
+    }
+}
+
+/// Something the app presents lies over the chat (a sheet, a popover, a full-screen cover, a
+/// system picker, a confirmation dialog), so its replies are not seen
+/// (`PromptLogChatVisibility`). Each presenter on the page or in the chat reports its own
+/// presentation (`coversChat`); the page reads the union. A presenter that goes away takes its
+/// report with it.
+struct ChatCoveredKey: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
+
+extension View {
+    /// Reports that this view's presentation covers the chat while `presented` (`ChatCoveredKey`),
+    /// on top of what its content reports: `preference(key:value:)` would replace the content's
+    /// reports (a fenced diagram's viewer under the chat's sheets), so this ORs into them.
+    func coversChat(_ presented: Bool) -> some View {
+        transformPreference(ChatCoveredKey.self) { $0 = $0 || presented }
+    }
+}
+
+/// A presentation around the pane covers it, handed down by the views that own it, each ORing
+/// its own into what it received: `RootView` (an invite or a pairing code) and then
+/// `TerminalHomeView` (the New agent or Gestures sheet, the fork notice, a roster sheet or
+/// dialog). The pane reads its own presenters' reports (`ChatCoveredKey`), but no preference
+/// reaches it from above.
+private struct ChatCoveredAboveKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var chatCoveredAbove: Bool {
+        get { self[ChatCoveredAboveKey.self] }
+        set { self[ChatCoveredAboveKey.self] = newValue }
+    }
+}
+
+/// The monotonic clock prompt history's reply samples are stamped with and judged against
+/// (`PromptLogRowSample.taken`), in seconds.
+enum SeenClock {
+    static var now: Double { ProcessInfo.processInfo.systemUptime }
+}
+
+/// A reply row found exposed: the `ChatModel.turnsRevision` it was laid out at and the composer
+/// cover it was found exposed under. Stamped into a `PromptLogRowSample` when it first reports.
+private struct ChatRowExposure: Equatable {
+    let revision: Int
+    let cover: Double
+}
+
+/// Reports whether a reply row shows in the chat's viewport above the composer, for the prompt
+/// history's read-once-seen marks (`ChatModel.seenReplies`); any other row is left as it is.
+/// The report is the row's exposure, nil off screen, so a later cover outdates it
+/// (`PromptLogRowSample.isCurrent`). Reports only changes, so scrolling does not redraw the
+/// chat; every transcript or cover change reports each row on screen again; and a row leaving
+/// the drawn window reports itself off screen.
+private struct ChatReplySeenProbe: ViewModifier {
+    let replyID: String?
+    let revision: Int
+    let report: (String, ChatRowExposure?) -> Void
+    @Environment(\.chatComposerCover) private var composerCover
+
+    func body(content: Content) -> some View {
+        if let replyID {
+            content
+                .onGeometryChange(for: ChatRowExposure?.self) { [revision, composerCover] proxy in
+                    let cover = Double(composerCover)
+                    guard let visible = proxy.bounds(of: .scrollView),
+                          PromptLogSeenViewport.exposes(
+                              rowTop: 0, rowBottom: Double(proxy.size.height),
+                              visibleTop: Double(visible.minY), visibleBottom: Double(visible.maxY),
+                              composerCover: cover)
+                    else { return nil }
+                    return ChatRowExposure(revision: revision, cover: cover)
+                } action: { exposure in
+                    report(replyID, exposure)
+                }
+                .onDisappear { report(replyID, nil) }
+        } else {
+            content
+        }
+    }
+}
+
+/// The reply rows on screen (`ChatReplySeenProbe`), each with its sample. Kept by reference: a
+/// crossing redraws nothing.
+private final class ChatReplyRows {
+    var onScreen: [String: PromptLogRowSample] = [:]
+}
+
 /// What a search result answers: the query and the transcript it searched.
 private struct ChatSearchKey: Equatable {
     let query: String
@@ -989,6 +1145,10 @@ struct ChatView: View {
     /// Opens one of the agent's topics by id (the page switches to Topics with it open): a
     /// suggestion's Start and its "Continued in topic" line. Nil where no topic can be opened.
     var onOpenTopic: ((String) -> Void)? = nil
+    /// The host reads which replies are on screen (`ChatModel.seenReplies`, prompt history's
+    /// read once seen): only then do reply rows measure themselves. Other chats (a guest's, a
+    /// topic's, a subagent's) have no reader for it and do no per-row geometry work.
+    var reportsSeenReplies = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(ChatTextSize.storageKey) private var chatFontSize = ChatTextSize.defaultPoints
@@ -1014,6 +1174,8 @@ struct ChatView: View {
     @State private var searchTexts = ChatSearchTextCache()
     /// Which drawn prompts sit above the viewport, as their rows report it (the up arrow).
     @State private var promptTops = ChatPromptTops()
+    /// The reply rows on screen, as their rows report it (`ChatModel.seenReplies`).
+    @State private var replyRows = ChatReplyRows()
     /// A form's review waiting to be shown from its top (`revealFormTop`).
     @State private var formReveal = ChatFormReveal()
     /// The oldest drawn prompt on screen or below it: the up arrow searches above this turn.
@@ -1162,11 +1324,14 @@ struct ChatView: View {
         .onDisappear {
             highlightClearTask?.cancel()
             highlightClearTask = nil
+            if reportsSeenReplies { model.setSeenReplies([:]) }
             #if DEBUG
             SnapshotStress.noteDrawn(model, rows: 0)
             #endif
         }
         .overlay(alignment: .top) { refreshStatus }
+        .onChange(of: landed) { _, _ in if reportsSeenReplies { publishSeenReplies() } }
+        .onChange(of: isActive) { _, _ in if reportsSeenReplies { publishSeenReplies() } }
         .task(id: [isActive, live]) {
             guard isActive else { return }
             if live {
@@ -1338,6 +1503,9 @@ struct ChatView: View {
         let actions = rowActions
         let probesPrompts = offersPreviousMine
         let start = drawnStart
+        // The revision of the turns these rows are drawn from (`ChatModel.sync` bumps it with
+        // them); nil when no host reads the reply rows on screen, so no row measures itself.
+        let seenRevision = reportsSeenReplies ? model.turnsRevision : nil
         #if DEBUG
         SnapshotStress.noteDrawn(model, rows: model.rows.count - start)
         #endif
@@ -1349,6 +1517,10 @@ struct ChatView: View {
                     .modifier(ChatPromptTopProbe(turnID: probesPrompts ? row.promptTurnID : nil,
                                                  space: Self.scrollSpace) { id, above in
                         promptTopChanged(id, above: above)
+                    })
+                    .modifier(ChatReplySeenProbe(replyID: seenRevision == nil ? nil : row.replyEntryID,
+                                                 revision: seenRevision ?? 0) { id, exposure in
+                        replySeenChanged(id, exposure: exposure)
                     })
                     .id(row.id)
                     .transition(rowTransition(row))
@@ -1622,6 +1794,30 @@ struct ChatView: View {
         promptTops.above[turnID] = above
         let boundary = currentMineBoundary
         if mineBoundary != boundary { mineBoundary = boundary }
+    }
+
+    /// A row's exposure changed: a new revision or cover is stamped now (its dwell starts
+    /// over); the same one again keeps its stamp.
+    private func replySeenChanged(_ replyID: String, exposure: ChatRowExposure?) {
+        if let exposure {
+            if replyRows.onScreen[replyID]?.isCurrent(revision: exposure.revision, cover: exposure.cover) == true {
+                return
+            }
+            replyRows.onScreen[replyID] = PromptLogRowSample(revision: exposure.revision, cover: exposure.cover,
+                                                             taken: SeenClock.now)
+        } else {
+            replyRows.onScreen[replyID] = nil
+        }
+        publishSeenReplies()
+    }
+
+    /// A reply on screen counts as seen only once the chat has landed (its first scroll to
+    /// the newest turn done: before that, rows pass through the viewport on the way down) and
+    /// while the chat is the front view. Whether each sample is still current (the turns and
+    /// the composer cover it was taken under) is the reader's to judge, against the model's
+    /// turns and cover then (`PromptLogSeenChat`).
+    private func publishSeenReplies() {
+        model.setSeenReplies(landed && isActive ? replyRows.onScreen : [:])
     }
 
     /// Where a tap searches from: above the screen, and above the last jump while the chat is
@@ -2264,6 +2460,7 @@ private struct ChatSheets: ViewModifier {
                 sheetContent(sheet)
                     .environment(\.chatTextScale, CGFloat(chatFontSize / ChatTextSize.defaultPoints))
             }
+            .coversChat(presentation.sheet != nil)
             .onChange(of: presents) { _, presents in
                 if !presents { presentation.sheet = nil }
             }
@@ -2389,6 +2586,7 @@ extension ChatView: Equatable {
                 && lhs.agentKind == rhs.agentKind
                 && lhs.ground == rhs.ground
                 && lhs.findRequest == rhs.findRequest
+                && lhs.reportsSeenReplies == rhs.reportsSeenReplies
         }
     }
 }

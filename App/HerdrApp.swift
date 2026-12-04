@@ -217,6 +217,11 @@ struct RootView: View {
                 openPairedMachine(nickname)
             }
         }
+        // An invite or a pairing code opened over a live pane covers its chat: added to what
+        // the home reports for its own presentations (`chatCoveredAbove`).
+        .transformEnvironment(\.chatCoveredAbove) { [covered = invites.pending != nil || pairing.pending != nil] in
+            $0 = $0 || covered
+        }
         .alert("Can't use this pairing code", isPresented: Binding(
             get: { pairing.failure != nil },
             set: { if !$0 { pairing.failure = nil } }
@@ -2559,6 +2564,10 @@ struct TerminalHomeView: View {
     /// sheet) is up — draining it from the sheet's onDismiss serializes the notice
     /// with `activeCover`, so the two presentations are never armed at once.
     @State private var pendingForkNotice = false
+    /// A presentation of this home is up (`coversChat`: its sheets, the fork notice, a roster
+    /// dialog, the section bar's prompt history), so the pane under it shows no reply as seen;
+    /// ORed into the `chatCoveredAbove` it receives (`RootView`'s) and handed down.
+    @State private var panesCovered = false
 
     /// The bottom tabs. Terminal is deliberately absent — a terminal fronts a
     /// keep-mounted pane over the tabs rather than being one.
@@ -3080,6 +3089,7 @@ struct TerminalHomeView: View {
                 .presentationDetents([.medium])
                 .presentationDragIndicator(.visible)
         }
+        .coversChat(showShortcuts)
         )
         // NavigationSplitView consumes corner insets before passing its environment
         // to the sidebar; pass the window controls' corner on for the shared bar.
@@ -3914,6 +3924,7 @@ struct TerminalHomeView: View {
         }) {
             ForkNoticeView(onDismiss: { showForkNotice = false })
         }
+        .coversChat(activeCover != nil || showForkNotice)
         .onChange(of: agents, initial: true) { _, roster in
             avatars.client = client
             avatars.update(agents: roster)
@@ -3927,6 +3938,8 @@ struct TerminalHomeView: View {
             checkedSessionTransferCapability = false
             Task { await load() }
         }
+        .onPreferenceChange(ChatCoveredKey.self) { panesCovered = $0 }
+        .transformEnvironment(\.chatCoveredAbove) { [panesCovered] in $0 = $0 || panesCovered }
     }
 
     /// The herdr update for this machine (herdrup#565), kept across reconnects by host and
@@ -4049,6 +4062,7 @@ struct TerminalHomeView: View {
             } message: { request in
                 Text(TopicsSwitchRequest.message(request))
             }
+            .coversChat(topicsSwitchCandidate != nil)
             .confirmationDialog(
                 "Restart agent?",
                 isPresented: $restartCandidate.isPresent(),
@@ -4069,6 +4083,7 @@ struct TerminalHomeView: View {
                     "Interrupts \(row.title)'s current turn. Its session is preserved and reopened with --resume."
                 )
             }
+            .coversChat(restartCandidate != nil)
             .confirmationDialog(
                 stopCandidate.map { "Stop \($0.title)?" } ?? "Stop agent?",
                 isPresented: $stopCandidate.isPresent(),
@@ -4080,6 +4095,7 @@ struct TerminalHomeView: View {
             } message: { _ in
                 Text("Closes its pane and ends the current turn. Start it again to resume.")
             }
+            .coversChat(stopCandidate != nil)
             .confirmationDialog(
                 archiveCandidate.map { "Archive \($0.title)?" } ?? "Archive agent?",
                 isPresented: $archiveCandidate.isPresent(),
@@ -4091,6 +4107,7 @@ struct TerminalHomeView: View {
             } message: { _ in
                 Text("Releases its pane and keeps the session. Unarchive it from the Archived list.")
             }
+            .coversChat(archiveCandidate != nil)
             .confirmationDialog(
                 "Swap subscription?",
                 isPresented: $swapCandidate.isPresent(),
@@ -4112,14 +4129,17 @@ struct TerminalHomeView: View {
                     "Switches \(cand.row.title) to \(cand.account.label) and restarts it. This interrupts its current turn. The session is reopened with --resume on the new subscription."
                 )
             }
+            .coversChat(swapCandidate != nil)
             .sheet(item: $renameTarget) { target in
                 renameSheet(for: target)
             }
+            .coversChat(renameTarget != nil)
             .sheet(item: $avatarRow) { row in
                 AgentAvatarSheet(agent: row.info, name: row.title,
                                  badge: row.info.isUnreachable ? .offline : AgentAvatarBadge(row.group),
                                  badgeLabel: row.info.isUnreachable ? "offline" : row.group.label)
             }
+            .coversChat(avatarRow != nil)
             .sheet(item: $transferCandidate) { candidate in
                 AgentSessionTransferSheet(
                     client: client,
@@ -4133,6 +4153,9 @@ struct TerminalHomeView: View {
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
             }
+            // On iPad and Mac these present beside (and over) the pane in the detail column;
+            // each presenter reports its own presentation (`coversChat`).
+            .coversChat(transferCandidate != nil)
     }
 
     /// The folder prompts (#552), on both layouts like `agentActions`: the swipe's "Move to
@@ -4146,6 +4169,7 @@ struct TerminalHomeView: View {
             } message: { row in
                 Text("Move \(row.title) to a folder")
             }
+            .coversChat(moveCandidate != nil)
             .alert(folderNamingTitle, isPresented: $folderNaming.isPresent(), presenting: folderNaming) { naming in
                 TextField("Folder name", text: $folderNameText)
                     .accessibilityIdentifier("folder-name-field")
@@ -4882,6 +4906,7 @@ struct TerminalHomeView: View {
         } message: { _ in
             Text("It leaves the Archived list. Its transcript stays on the machine.")
         }
+        .coversChat(forgetCandidate != nil)
     }
 
     /// The unarchive target: an archived agent's pane id is released, so resolve it by
@@ -6643,6 +6668,22 @@ struct TerminalPaneContent: View {
     }
     private static let replyBarTopPadding: CGFloat = 4
     private static let replyBarBottomPadding: CGFloat = 8
+    /// The layout height the bottom block reserves: its chrome and the composer's resting row.
+    private var bottomSlotHeight: CGFloat {
+        totalBottomChromeHeight + ComposerStyle.restingHeight + Self.replyBarTopPadding + Self.replyBarBottomPadding
+    }
+    /// The bottom block as drawn: the composer grows upward out of its slot, over the chat.
+    @State private var bottomBlockHeight: CGFloat = 0
+    /// How far the composer covers the chat's bottom: the block above its slot. The chat's rows
+    /// sample it (`chatComposerCover`) and the chat's model holds it as current
+    /// (`ChatModel.setComposerCover`), so a row sampled under another cover is not seen.
+    private var composerCover: CGFloat { Self.chatCover(block: bottomBlockHeight, slot: bottomSlotHeight) }
+    private static func chatCover(block: CGFloat, slot: CGFloat) -> CGFloat { max(0, block - slot) }
+    /// Something presented lies over the chat: a sheet, popover, full-screen cover or picker
+    /// of this page or its chat reports itself (`coversChat`). No reply is seen under it.
+    @State private var chatCovered = false
+    /// Something around the pane presents over it (`RootView`, `TerminalHomeView.panesCovered`).
+    @Environment(\.chatCoveredAbove) private var chatCoveredAbove
     /// Find-bar state. `findRequest` is nil while the bar is closed, which is also what
     /// clears the highlight — see `LiveTerminalView.performFind`.
     @State private var findOpen = false
@@ -6728,6 +6769,14 @@ struct TerminalPaneContent: View {
     }
     private var showingChat: Bool { shownMode == .chat }
     private var showingTopics: Bool { shownMode == .topics }
+    /// The owner sees this pane's chat: it is shown, the pane is in front, the app is active
+    /// and nothing presented covers it, so prompt history reads the replies it shows
+    /// (`PromptLogStore.chatShown`).
+    private var chatSeen: Bool {
+        PromptLogChatVisibility.seen(showingChat: showingChat, inFront: isForeground,
+                                     appActive: scenePhase == .active,
+                                     covered: chatCovered || chatCoveredAbove)
+    }
     /// iPhone, a topic open: the topic is its own screen ("Topics · A, revised"), with its own
     /// "‹ Topics" header, so the page's header and switch step aside. The terminal is not
     /// mounted under Topics, so this changes no terminal size.
@@ -6964,10 +7013,14 @@ struct TerminalPaneContent: View {
                                              setMode(.topics)
                                          }
                                      }
-                                 })
+                                 },
+                                 reportsSeenReplies: promptLog != nil)
                         // A composer keystroke redraws this page; the chat skips it
                         // (`ChatView ==`), so typing never re-evaluates the transcript.
                         .equatable()
+                        // The rows the composer grew over are not on screen (prompt history's
+                        // read once seen). Through the environment: the chat itself does not redraw.
+                        .environment(\.chatComposerCover, composerCover)
                         // An open suggestion shows in the Inbox as soon as the list (or its
                         // `agent.topics.changed`) has it, before the transcript entry lands.
                         // Every list answer reaches the chat, so the server's state for a
@@ -7013,8 +7066,7 @@ struct TerminalPaneContent: View {
                 // the agent redraw its whole screen and froze the terminal behind a
                 // snapshot for up to a second: the "reload" felt while only typing (#301).
                 Color.clear
-                    .frame(height: totalBottomChromeHeight + ComposerStyle.restingHeight
-                        + Self.replyBarTopPadding + Self.replyBarBottomPadding)
+                    .frame(height: bottomSlotHeight)
                     .overlay(alignment: .bottom) {
                         // Under Topics the page's composer is not drawn at all (its slot keeps
                         // its height, so the terminal keeps its size): a hidden UIKit text view
@@ -7055,6 +7107,12 @@ struct TerminalPaneContent: View {
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { chatNoteHeight = $0 }
                         }
                         .fixedSize(horizontal: false, vertical: true)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                            bottomBlockHeight = height
+                            // In the measuring callback itself, not a later update: rows
+                            // sampled under the old cover stop counting at once.
+                            chatModel.setComposerCover(Double(Self.chatCover(block: height, slot: bottomSlotHeight)))
+                        }
                         // Opaque, so rows the composer grows over do not show through the
                         // gaps between the keycaps and around the card.
                         .background(Palette.groundMachine)
@@ -7178,7 +7236,16 @@ struct TerminalPaneContent: View {
                 terminalInputFocused = false
             }
         }
-        .onDisappear { ctrlArmed = false }
+        .onDisappear {
+            ctrlArmed = false
+            promptLog?.chatHidden(paneID: paneID)
+        }
+        .onAppear { syncSeenChat() }
+        .onChange(of: chatSeen) { _, _ in syncSeenChat() }
+        // The slot can change under a block of the same height (its chrome).
+        .onChange(of: composerCover) { _, cover in chatModel.setComposerCover(Double(cover)) }
+        .onPreferenceChange(ChatCoveredKey.self) { chatCovered = $0 }
+        .onChange(of: rosterAgents) { _, _ in if chatSeen { syncSeenChat() } }
         // When the app returns to the foreground, reseed the FRONT pane the same way the
         // header refresh button does (bump streamGen → remount → a fresh keyframe, which
         // carries the scrollback on current servers; startBackfill()'s read is the fallback
@@ -7236,6 +7303,8 @@ struct TerminalPaneContent: View {
                 break
             }
         }
+        // This pane's reports are read above; the home's `panesCovered` takes only its own.
+        .transformPreference(ChatCoveredKey.self) { $0 = false }
     }
 
     // MARK: header
@@ -7422,6 +7491,17 @@ struct TerminalPaneContent: View {
                                  badge: group.map(AgentAvatarBadge.init) ?? .none,
                                  badgeLabel: group?.label ?? "")
             }
+        }
+        .coversChat(editingAvatar)
+    }
+
+    /// Tells prompt history whether the owner sees this pane's chat (`chatSeen`).
+    private func syncSeenChat() {
+        guard let promptLog else { return }
+        if chatSeen {
+            promptLog.chatShown(paneID: paneID, model: chatModel, agents: rosterAgents, client: client)
+        } else {
+            promptLog.chatHidden(paneID: paneID)
         }
     }
 
