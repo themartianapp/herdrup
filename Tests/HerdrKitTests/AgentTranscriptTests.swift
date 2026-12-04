@@ -1339,6 +1339,154 @@ final class TranscriptStoreTests: XCTestCase {
         XCTAssertFalse(store.canRecoverUnsubmitted(id))
     }
 
+    /// P1 fix (#1049 follow-up): two pending sends with the same normalized text cannot safely
+    /// keep inline `Press Enter` armed because FIFO reconciliation assigns a single echo to the
+    /// older send, leaving the newer send `.unconfirmed`. Staging a same-text peer immediately
+    /// invalidates recovery on both (notifying SwiftUI via `onChange`), keeps recovery disarmed
+    /// after a single echo consumes the older send, and leaves distinct-text sends (or retries
+    /// after `.notDelivered`) recoverable.
+    func testSameTextPendingSendsInvalidateUnsubmittedRecoveryWhileDistinctSendsStayRecoverable() async {
+        var clock = Date(timeIntervalSince1970: 8_000)
+        var round = 0
+        let (client, _) = scripted { _ in
+            defer { round += 1 }
+            switch round {
+            case 0:
+                return Self.page([Self.entry("old", "user", extra: #""text":"Earlier","author":"owner""#)],
+                                 after: "a1", session: "session-A")
+            case 1:
+                // Single echo arrives for "Run tests" (e.g., s2 submitted from another terminal).
+                return Self.page([Self.entry("echo-1", "user", extra: #""text":"Run tests","author":"owner""#)],
+                                 after: "a2", session: "session-A")
+            default:
+                return Self.page([], after: "a3", session: "session-A")
+            }
+        }
+        let store = TranscriptStore(target: "agent", now: { clock })
+        await store.refresh(client: client)
+
+        // First send armed as .unconfirmed.
+        let s1 = store.stageOutgoing(text: "Run tests", author: .owner)
+        store.updateOutgoing(s1, state: .unconfirmed)
+        XCTAssertTrue(store.canRecoverUnsubmitted(s1))
+
+        let messagesBeforeDuplicate = store.outbox.messages
+        var disarmedOnChange = 0
+        store.onChange = {
+            if !store.canRecoverUnsubmitted(s1) {
+                disarmedOnChange += 1
+            }
+        }
+
+        // Second send with same normalized text (leading/trailing whitespace + CRLF) disarms both.
+        let s2 = store.stageOutgoing(text: "  Run tests\r\n", author: .owner)
+        XCTAssertNotEqual(store.outbox.messages, messagesBeforeDuplicate,
+                          "outbox messages must change so SwiftUI .onChange(of: chatModel.outgoing) disarms Press Enter")
+        XCTAssertGreaterThan(disarmedOnChange, 0,
+                             "onChange must fire when staging a same-text peer invalidates recovery")
+        XCTAssertFalse(store.canRecoverUnsubmitted(s1),
+                       "older same-text pending send must disarm recovery once a duplicate is staged")
+
+        store.updateOutgoing(s2, state: .unconfirmed)
+        XCTAssertFalse(store.canRecoverUnsubmitted(s2),
+                       "newer same-text send must not arm Press Enter while an identical send is pending")
+
+        // Single echo matches s1 (FIFO); s2 remains .unconfirmed but must stay disarmed.
+        await store.refresh(client: client)
+        XCTAssertTrue(store.isOutgoingMatched(s1))
+        XCTAssertEqual(store.outbox.messages.first(where: { $0.id == s2 })?.state, .unconfirmed)
+        XCTAssertFalse(store.canRecoverUnsubmitted(s2),
+                       "after a single echo consumes s1, s2 must not keep Press Enter armed")
+
+        // A third same-text send while s2 is still pending also stays disarmed.
+        let s3 = store.stageOutgoing(text: "Run tests", author: .owner)
+        store.updateOutgoing(s3, state: .unconfirmed)
+        XCTAssertFalse(store.canRecoverUnsubmitted(s3),
+                       "a third same-text send against an already-invalidated peer must also stay disarmed")
+
+        // Two distinct-text sends still arm recovery normally.
+        let d1 = store.stageOutgoing(text: "Check logs", author: .owner)
+        let d2 = store.stageOutgoing(text: "Ship it", author: .owner)
+        store.updateOutgoing(d1, state: .unconfirmed)
+        store.updateOutgoing(d2, state: .unconfirmed)
+        XCTAssertTrue(store.canRecoverUnsubmitted(d1))
+        XCTAssertTrue(store.canRecoverUnsubmitted(d2))
+
+        // A prior `.notDelivered` send cannot match in reconcile, so retrying the same text recovers.
+        let failedID = store.stageOutgoing(text: "Retry me", author: .owner)
+        store.updateOutgoing(failedID, state: .notDelivered("offline"))
+        let retryID = store.stageOutgoing(text: "Retry me", author: .owner)
+        store.updateOutgoing(retryID, state: .unconfirmed)
+        XCTAssertTrue(store.canRecoverUnsubmitted(retryID),
+                      "a failed .notDelivered bubble cannot steal an echo and must not block retry recovery")
+
+        // A prior `.notSeen` send CAN still match in reconcile, so a same-text follow-up stays disarmed.
+        let agedID = store.stageOutgoing(text: "Timed out", author: .owner)
+        store.updateOutgoing(agedID, state: .unconfirmed)
+        clock += 61
+        await store.refresh(client: client)
+        XCTAssertEqual(store.outbox.messages.first(where: { $0.id == agedID })?.state, .notSeen)
+        let afterAgedID = store.stageOutgoing(text: "Timed out", author: .owner)
+        store.updateOutgoing(afterAgedID, state: .unconfirmed)
+        XCTAssertFalse(store.canRecoverUnsubmitted(afterAgedID),
+                       "a .notSeen bubble still participates in reconciliation and must invalidate same-text recovery")
+    }
+
+    /// Attachment sends only learn their final wire payload in `markWireReady`: uploading a second
+    /// attachment with the same caption must not prematurely disarm an armed attachment send while
+    /// distinct Gram payloads keep both recoverable, whereas an identical final `wireText` must
+    /// immediately invalidate recovery on both peers.
+    func testMarkWireReadySameTextAmbiguityInvalidatesBothAttachmentRecoveryPaths() async {
+        let (client, _) = scripted { _ in
+            Self.page([Self.entry("old", "user", extra: #""text":"Earlier","author":"owner""#)],
+                      after: "a1", session: "session-A")
+        }
+        let store = TranscriptStore(target: "agent")
+        await store.refresh(client: client)
+
+        let file1 = TranscriptAttachment(id: "f1", name: "shot.png", isImage: true, messageID: nil)
+        let a1 = store.stageOutgoing(text: "See shot", author: .owner, files: [file1])
+        let wire1 = GramAttachmentPrompt.text(
+            "See shot",
+            delivered: [.init(name: "shot.png", isImage: true, messageID: "gram-1")]
+        )
+        store.updateOutgoing(a1, state: .unconfirmed, wireText: wire1)
+        XCTAssertTrue(store.canRecoverUnsubmitted(a1))
+
+        // Staging a second attachment with the same caption before upload completes does not disarm a1.
+        let file2 = TranscriptAttachment(id: "f2", name: "shot2.png", isImage: true, messageID: nil)
+        let a2 = store.stageOutgoing(text: "See shot", author: .owner, files: [file2])
+        XCTAssertTrue(store.canRecoverUnsubmitted(a1),
+                      "uploading attachment without final wireText must not prematurely disarm a1")
+
+        // Distinct final wire payload keeps both a1 and a2 recoverable.
+        let wire2 = GramAttachmentPrompt.text(
+            "See shot",
+            delivered: [.init(name: "shot2.png", isImage: true, messageID: "gram-2")]
+        )
+        store.updateOutgoing(a2, state: .unconfirmed, wireText: wire2)
+        XCTAssertTrue(store.canRecoverUnsubmitted(a1))
+        XCTAssertTrue(store.canRecoverUnsubmitted(a2))
+
+        // An attachment whose final wireText matches a1 invalidates both a1 and a3, leaving a2 intact.
+        let file3 = TranscriptAttachment(id: "f3", name: "shot.png", isImage: true, messageID: nil)
+        let a3 = store.stageOutgoing(text: "See shot", author: .owner, files: [file3])
+        var disarmedOnChange = 0
+        store.onChange = {
+            if !store.canRecoverUnsubmitted(a1) {
+                disarmedOnChange += 1
+            }
+        }
+        store.updateOutgoing(a3, state: .unconfirmed, wireText: wire1)
+        XCTAssertGreaterThan(disarmedOnChange, 0)
+        XCTAssertFalse(store.canRecoverUnsubmitted(a1),
+                       "markWireReady conflict must immediately disarm the older matching attachment send")
+        XCTAssertFalse(store.canRecoverUnsubmitted(a3),
+                       "markWireReady conflict must keep the newly ready duplicate disarmed")
+        XCTAssertTrue(store.canRecoverUnsubmitted(a2),
+                      "distinct attachment wireText must remain recoverable")
+    }
+
     func testFirstPageCannotConsumeAnOutgoingMessageBeforeItsSendBoundary() async {
         var round = 0
         let (client, _) = scripted { _ in

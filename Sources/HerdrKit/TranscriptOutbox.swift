@@ -42,9 +42,10 @@ public struct TranscriptOutgoingMessage: Identifiable, Sendable, Equatable {
     /// actively working while this message was awaiting record. The next live idle refresh
     /// resets `handedOverAt` to that transition time instead of expiring across a polling gap.
     fileprivate var seenWorking = false
-    /// True once the transcript cursor/baseline this send was staged against expired (for
-    /// example `cursor_expired` during a session rollover). Keeps `canRecoverUnsubmitted`
-    /// disabled without blocking normal transcript reconciliation on a same-session reload.
+    /// True once recovery can no longer safely attribute this send to a single unsubmitted
+    /// prompt — for example after `cursor_expired` during a session rollover, or when another
+    /// reconcilable outgoing message shares the same normalized wire text and author. Keeps
+    /// `canRecoverUnsubmitted` disabled without blocking normal transcript reconciliation.
     fileprivate var recoveryInvalidated = false
     /// A prompt this message did not match was recorded after it was sent; the end of
     /// that turn means this one was not recorded as sent.
@@ -75,11 +76,17 @@ public struct TranscriptOutbox: Sendable, Equatable {
             if case .user = entry.kind { return entry.id }
             return nil
         })
+        let wireReady = files.isEmpty
+        var invalidated = recoveryInvalidated
+        if wireReady,
+           invalidateSameTextRecovery(normalizedText: Self.normalized(text), author: author, sessionID: sessionID) {
+            invalidated = true
+        }
         messages.append(TranscriptOutgoingMessage(id: id, text: text, author: author,
                                                  state: .sending, files: files, wireText: text,
                                                  existingPromptIDs: existing, sessionID: sessionID,
-                                                 baselineReady: baselineReady, wireReady: files.isEmpty,
-                                                 recoveryInvalidated: recoveryInvalidated))
+                                                 baselineReady: baselineReady, wireReady: wireReady,
+                                                 recoveryInvalidated: invalidated))
         return id
     }
 
@@ -103,8 +110,9 @@ public struct TranscriptOutbox: Sendable, Equatable {
     }
 
     /// True ONLY when `id` is still an active, baselined, wire-ready `.unconfirmed` entry in
-    /// the current session whose cursor baseline has not expired (not matched, discarded,
-    /// demoted, invalidated by `cursor_expired`, or rolled into a previous session).
+    /// the current session whose recovery has not been invalidated (not matched, discarded,
+    /// demoted, invalidated by `cursor_expired` or same-text ambiguity, or rolled into a
+    /// previous session).
     public func canRecoverUnsubmitted(_ id: String) -> Bool {
         guard let message = messages.first(where: { $0.id == id }) else { return false }
         guard message.state == .unconfirmed,
@@ -142,6 +150,13 @@ public struct TranscriptOutbox: Sendable, Equatable {
             }
         }
         if let parsed = GramAttachmentPrompt.parse(wireText) { messages[index].files = parsed.files }
+        if messages[index].isReconcilable,
+           invalidateSameTextRecovery(normalizedText: Self.normalized(wireText),
+                                      author: messages[index].author,
+                                      sessionID: messages[index].sessionID,
+                                      excluding: id) {
+            messages[index].recoveryInvalidated = true
+        }
     }
 
     public mutating func prepare(_ id: String, entries: [TranscriptEntry], sessionID: String?) {
@@ -180,16 +195,15 @@ public struct TranscriptOutbox: Sendable, Equatable {
                 guard !recordedPromptIDs.contains(entry.id) else { continue }
                 let recorded = Self.normalized(text)
                 if let index = messages.firstIndex(where: { message in
-                    switch message.state {
-                    case .notDelivered, .previousSession: return false
-                    default: break
-                    }
-                    return message.baselineReady && message.wireReady && !message.existingPromptIDs.contains(entry.id)
+                    message.isReconcilable
+                        && message.baselineReady && message.wireReady
+                        && !message.existingPromptIDs.contains(entry.id)
                         && Self.normalized(message.wireText) == recorded && message.author == author
                 }) {
                     recordedPromptIDs.insert(entry.id)
                     matchedOutgoingIDs.insert(messages[index].id)
                     messages.remove(at: index)
+                    invalidateSameTextRecovery(normalizedText: recorded, author: author, sessionID: sessionID)
                     continue
                 }
                 for index in messages.indices where messages[index].isAwaitingRecord
@@ -242,6 +256,31 @@ public struct TranscriptOutbox: Sendable, Equatable {
     /// How long a returned prompt may stay unmatched before it stops reading as pending.
     public static let unseenAfter: TimeInterval = 60
 
+    /// Marks every reconcilable, wire-ready outgoing message matching `(normalizedText, author)`
+    /// (in the same session when both have a session ID) as `recoveryInvalidated = true`,
+    /// excluding `excludedID` when provided. Returns `true` whenever at least one conflicting
+    /// peer existed so a newly staged/ready message is invalidated too.
+    @discardableResult
+    private mutating func invalidateSameTextRecovery(normalizedText: String,
+                                                     author: TranscriptAuthor,
+                                                     sessionID: String? = nil,
+                                                     excluding excludedID: String? = nil) -> Bool {
+        var foundConflict = false
+        for index in messages.indices {
+            if let excludedID, messages[index].id == excludedID { continue }
+            guard messages[index].isReconcilable,
+                  messages[index].wireReady,
+                  messages[index].author == author,
+                  Self.normalized(messages[index].wireText) == normalizedText else { continue }
+            if let sessionID, let messageSession = messages[index].sessionID, messageSession != sessionID {
+                continue
+            }
+            messages[index].recoveryInvalidated = true
+            foundConflict = true
+        }
+        return foundConflict
+    }
+
     /// The text as the agent records a submitted prompt: trimmed of surrounding spaces and
     /// newlines, with CRLF and a lone CR read as LF.
     static func normalized(_ text: String) -> String {
@@ -265,6 +304,15 @@ private extension TranscriptOutgoingMessage {
         switch state {
         case .submitted, .unconfirmed: return baselineReady
         default: return false
+        }
+    }
+
+    /// True while this outgoing message can still participate in transcript reconciliation
+    /// (not failed before delivery and not rolled into an earlier session).
+    var isReconcilable: Bool {
+        switch state {
+        case .notDelivered, .previousSession: return false
+        case .sending, .submitted, .unconfirmed, .notSeen: return true
         }
     }
 }
