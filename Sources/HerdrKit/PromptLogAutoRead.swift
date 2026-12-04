@@ -199,11 +199,46 @@ public enum PromptLogReplyMatch {
 public enum PromptLogSeenViewport {
     /// Whether a row spanning `rowTop..<rowBottom` shows in a scroll view whose visible span is
     /// `visibleTop..<visibleBottom`, the composer covering its bottom `composerCover` points.
-    /// All in one vertical coordinate space, growing downward; an empty row shows nothing.
+    /// All in one vertical coordinate space, growing downward. Shows means a non-empty span of
+    /// the row lies in the exposed span: an empty row, or a composer that leaves the viewport
+    /// no exposed span (it can overshoot past the viewport's top while dragged), shows nothing.
     public static func exposes(rowTop: Double, rowBottom: Double, visibleTop: Double,
                                visibleBottom: Double, composerCover: Double) -> Bool {
         let exposedBottom = visibleBottom - max(0, composerCover)
-        return rowTop < rowBottom && rowTop < exposedBottom && rowBottom > visibleTop
+        return max(rowTop, visibleTop) < min(rowBottom, exposedBottom)
+    }
+}
+
+/// What a reply row reported of itself while on screen: the transcript revision it was laid out
+/// from and the composer cover its visibility was computed under. The row's position and the
+/// composer's height reach the chat by separate geometry callbacks, so a sample proves the row
+/// seen only while both still hold (`isCurrent`).
+public struct PromptLogRowSample: Equatable, Sendable {
+    /// The chat's transcript revision (bumped with every change of its turns) the row showed.
+    public let revision: Int
+    /// How far the composer covered the chat's bottom when the row was found exposed.
+    public let cover: Double
+
+    public init(revision: Int, cover: Double) {
+        self.revision = revision
+        self.cover = cover
+    }
+
+    /// Whether the sample still proves its row seen: laid out from the turns the chat holds now
+    /// (a reply replaced in place under its id is not seen from where its old row was), under
+    /// the cover the composer has now (one that grew since may hide the row). Anything else
+    /// waits for the row to report again.
+    public func isCurrent(revision: Int, cover: Double) -> Bool {
+        self.revision == revision && self.cover == cover
+    }
+}
+
+/// Whether the owner sees a pane's chat at all: it is the pane's shown view, the pane is in
+/// front, the app is active, and nothing the app presents (a sheet, a popover, a full-screen
+/// cover, a picker) lies over it. While any of that fails, no reply of it is read.
+public enum PromptLogChatVisibility {
+    public static func seen(showingChat: Bool, inFront: Bool, appActive: Bool, covered: Bool) -> Bool {
+        showingChat && inFront && appActive && !covered
     }
 }
 
@@ -221,14 +256,16 @@ public struct PromptLogSeenChat {
         self.turns = turns
     }
 
-    /// `entries`: the chat's loaded transcript (a fresh read of it), whose turns the
-    /// chat drew as `revision` (bumped on every change of them); `drawnReplies`: the reply rows
-    /// on screen, by entry id, as laid out at revision `drawnAt`. Rows of another layout prove
-    /// nothing: the transcript replaces a reply in place under its id (progress turned final),
-    /// so only rows laid out from these entries show their content.
-    public init(paneID: String, entries: [TranscriptEntry], revision: Int,
-                drawnReplies: Set<String>, drawnAt: Int) {
-        let drawn = drawnAt == revision ? drawnReplies : []
+    /// `entries`: the chat's loaded transcript (a fresh read of it), whose turns the chat drew
+    /// as `revision` (bumped on every change of them), the composer covering its bottom
+    /// `cover` points now; `drawnReplies`: the reply rows on screen, by entry id, each with
+    /// the sample it reported. Only current samples count (`PromptLogRowSample.isCurrent`):
+    /// the transcript replaces a reply in place under its id (progress turned final), and the
+    /// composer grows over rows, so a row laid out from other entries or under another cover
+    /// proves nothing.
+    public init(paneID: String, entries: [TranscriptEntry], revision: Int, cover: Double,
+                drawnReplies: [String: PromptLogRowSample]) {
+        let drawn = Set(drawnReplies.lazy.filter { $0.value.isCurrent(revision: revision, cover: cover) }.map(\.key))
         self.init(paneID: paneID) {
             PromptLogReplyMatch.drawnTurns(entries, entry: $0, drawn: drawn)
         }

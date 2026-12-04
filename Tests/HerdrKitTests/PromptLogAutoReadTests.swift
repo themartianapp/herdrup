@@ -68,10 +68,13 @@ final class PromptLogAutoReadTests: XCTestCase {
         return seenChat(pane, transcript, drawn: drawn)
     }
 
-    /// The chat over `transcript` with `drawn` on screen, laid out from that transcript.
+    /// The chat over `transcript` with `drawn` on screen, laid out from that transcript under
+    /// the composer's current cover.
     private func seenChat(_ pane: String, _ transcript: [TranscriptEntry],
                           drawn: Set<String>) -> PromptLogSeenChat {
-        PromptLogSeenChat(paneID: pane, entries: transcript, revision: 7, drawnReplies: drawn, drawnAt: 7)
+        let sample = PromptLogRowSample(revision: 7, cover: 0)
+        return PromptLogSeenChat(paneID: pane, entries: transcript, revision: 7, cover: 0,
+                                 drawnReplies: Dictionary(uniqueKeysWithValues: drawn.map { ($0, sample) }))
     }
 
     /// The reply rows the app's chat draws for `entries` (`TranscriptGrouping.turns`).
@@ -133,11 +136,41 @@ final class PromptLogAutoReadTests: XCTestCase {
         let final = [said("u1", T + 2_000, "fix the build"), answer("r1", T + 30_000, "Done.")]
         let b = entry("b", created: T + 1_000, replied: T + 120_000, reply: "Done.")
         func marks(drawnAt: Int) throws -> [String] {
-            try marked(PromptLogSeenChat(paneID: "w1:p1", entries: final, revision: 4,
-                                         drawnReplies: ["r1"], drawnAt: drawnAt), [b])
+            try marked(PromptLogSeenChat(paneID: "w1:p1", entries: final, revision: 4, cover: 0,
+                                         drawnReplies: ["r1": PromptLogRowSample(revision: drawnAt, cover: 0)]), [b])
         }
         XCTAssertEqual(try marks(drawnAt: 3), [])
         XCTAssertEqual(try marks(drawnAt: 4), ["|b"])
+    }
+
+    func testARowSampledUnderAnotherComposerCoverProvesNothing() throws {
+        let T = Self.T
+        // r1 was found exposed with the composer covering 40 pt; the composer has since grown to
+        // 300 pt and r1 has not reported again: it may sit behind the composer now.
+        let transcript = [said("u1", T + 2_000, "fix the build"), answer("r1", T + 30_000, "Done.")]
+        let b = entry("b", created: T + 1_000, replied: T + 120_000, reply: "Done.")
+        let sample = PromptLogRowSample(revision: 4, cover: 40)
+        XCTAssertFalse(sample.isCurrent(revision: 4, cover: 300), "the cover changed since")
+        XCTAssertFalse(sample.isCurrent(revision: 5, cover: 40), "the transcript changed since")
+        XCTAssertTrue(sample.isCurrent(revision: 4, cover: 40))
+        func marks(cover: Double) throws -> [String] {
+            try marked(PromptLogSeenChat(paneID: "w1:p1", entries: transcript, revision: 4, cover: cover,
+                                         drawnReplies: ["r1": sample]), [b])
+        }
+        XCTAssertEqual(try marks(cover: 300), [])
+        XCTAssertEqual(try marks(cover: 40), ["|b"])
+    }
+
+    func testNothingIsSeenUnderAPresentationOrOutOfView() {
+        func seen(_ showing: Bool, _ front: Bool, _ active: Bool, covered: Bool) -> Bool {
+            PromptLogChatVisibility.seen(showingChat: showing, inFront: front, appActive: active,
+                                         covered: covered)
+        }
+        XCTAssertTrue(seen(true, true, true, covered: false))
+        XCTAssertFalse(seen(true, true, true, covered: true), "a sheet over the chat")
+        XCTAssertFalse(seen(false, true, true, covered: false), "the terminal or topics shown")
+        XCTAssertFalse(seen(true, false, true, covered: false), "another pane in front")
+        XCTAssertFalse(seen(true, true, false, covered: false), "the app not active")
     }
 
     func testARowShowsOnlyWhereTheComposerDoesNotCoverIt() {
@@ -154,6 +187,19 @@ final class PromptLogAutoReadTests: XCTestCase {
         XCTAssertFalse(shows(-100, 0, cover: 0), "above the scroll view")
         XCTAssertFalse(shows(650, 700, cover: 0), "below the scroll view")
         XCTAssertFalse(shows(300, 300, cover: 0), "an empty row")
+    }
+
+    func testNothingShowsWhereTheComposerLeavesNoExposedSpan() {
+        // The reviewer's case: a 300 pt viewport at 100..<400 and a row spanning 0..<500. A
+        // composer covering 310 pt leaves the exposed span ending at 90, above the viewport.
+        func shows(cover: Double) -> Bool {
+            PromptLogSeenViewport.exposes(rowTop: 0, rowBottom: 500, visibleTop: 100,
+                                          visibleBottom: 400, composerCover: cover)
+        }
+        XCTAssertFalse(shows(cover: 310), "the exposed span ends above the viewport")
+        XCTAssertFalse(shows(cover: 300), "the cover equal to the viewport's height")
+        XCTAssertFalse(shows(cover: 900), "the cover taller than the viewport")
+        XCTAssertTrue(shows(cover: 299), "one point of the viewport exposed")
     }
 
     func testNothingWithoutAChatShownOrForAPaneNotOnTheBoard() throws {

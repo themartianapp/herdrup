@@ -514,5 +514,6 @@ struct GuestSharePresenter: ViewModifier {
                         .presentationCornerRadius(30)
                 }
             }
+            .coversChat(model.isSharing)
     }
 }

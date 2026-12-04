@@ -104,6 +104,7 @@ struct ChatMermaidView: View {
             }
         }
         .fullScreenCover(isPresented: $viewing) { viewer }
+        .coversChat(viewing)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(tag)
     }

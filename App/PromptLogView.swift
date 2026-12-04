@@ -45,6 +45,8 @@ final class PromptLogStore: ObservableObject {
     /// The chat the owner sees, if any (`chatShown`), and which of its replies went read.
     private var seen: SeenChat?
     private var autoRead = PromptLogAutoRead()
+    /// A read of the shown chat is queued for the end of this main-queue turn (`queueSeenRead`).
+    private var seenReadQueued = false
 
     /// A shown chat (`chatShown`): its pane (`AgentInfo.paneID`), its conversation, the board
     /// that finds each prompt's agent, and the client its marks go through.
@@ -182,8 +184,8 @@ final class PromptLogStore: ObservableObject {
         if let seen, seen.model !== model { seen.model.onSeenChange = nil }
         if seen?.paneID != paneID { autoRead = PromptLogAutoRead() }
         seen = SeenChat(paneID: paneID, model: model, agents: agents, client: client)
-        model.onSeenChange = { [weak self] in self?.readSeenReplies() }
-        readSeenReplies()
+        model.onSeenChange = { [weak self] in self?.queueSeenRead() }
+        queueSeenRead()
     }
 
     /// `paneID`'s chat no longer shows (another view, another pane, the app not active), so a
@@ -195,18 +197,33 @@ final class PromptLogStore: ObservableObject {
         autoRead = PromptLogAutoRead()
     }
 
+    /// The shown chat changed (`ChatModel.onSeenChange`): read it once the main queue's turn
+    /// ends. A reply row's sample and the composer's cover come from separate geometry
+    /// callbacks of one layout pass, in no set order; read after all of them, a row sampled
+    /// under a cover the same pass replaced is outdated (`PromptLogRowSample.isCurrent`)
+    /// whichever ran first.
+    private func queueSeenRead() {
+        guard !seenReadQueued else { return }
+        seenReadQueued = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            seenReadQueued = false
+            readSeenReplies()
+        }
+    }
+
     /// Marks read the replies the shown chat shows, over the log as shown. Only a fresh read
-    /// of the session counts (`ChatModel.transcriptLanded`), and only rows laid out from the
-    /// turns it holds now (`ChatModel.seenRevision`): a reply replaced in place since is seen
-    /// only once its new row is.
+    /// of the session counts (`ChatModel.transcriptLanded`), and only rows sampled from the
+    /// turns it holds now under the composer's cover now (`PromptLogSeenChat`): a reply
+    /// replaced in place since, or one the composer grew over since, is seen only once its
+    /// row reports again.
     private func readSeenReplies() {
-        guard let seen, seen.model.transcriptLanded, !seen.model.seenReplyIDs.isEmpty,
-              seen.model.seenRevision == seen.model.turnsRevision else { return }
+        guard let seen, seen.model.transcriptLanded, !seen.model.seenReplies.isEmpty else { return }
         let batches = Array(PromptLogMark.apply(pendingMarks.map(\.mark), to: batchesByMachine).values)
         let chat = PromptLogSeenChat(paneID: seen.paneID, entries: seen.model.store.entries,
                                      revision: seen.model.turnsRevision,
-                                     drawnReplies: seen.model.seenReplyIDs,
-                                     drawnAt: seen.model.seenRevision)
+                                     cover: seen.model.composerCover,
+                                     drawnReplies: seen.model.seenReplies)
         let items = autoRead.next(chat, batches: batches, agents: seen.agents)
         send(PromptLogAutoRead.marks(items), client: seen.client)
     }
@@ -379,6 +396,9 @@ struct PromptLogToolbarButton: View {
                 .presentationCompactAdaptation(.sheet)
                 .presentationDetents([.medium, .large])
             }
+            // Over the chat on iPhone (a sheet) and beside it on iPad (a popover): a reply
+            // that lands under it is not seen (prompt history's read once seen).
+            .coversChat(showing)
         }
     }
 
