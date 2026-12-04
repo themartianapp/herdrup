@@ -28,18 +28,18 @@ final class TerminalControlTests: TerminalInteractionTestCase {
         let top = try XCTUnwrap(reading["top"] as? String)
         let rows = try XCTUnwrap(reading["rows"] as? Int)
         let editor = try XCTUnwrap(app.textViews.matching(identifier: "terminal-reply-input")
-            .allElementsBoundByIndex.first(where: { $0.isHittable }))
+            .allElementsBoundByIndex.first(where: { $0.isHittableOnScreen }))
         editor.tap()
         wait { ($0["rows"] as? Int ?? rows) < rows && ($0["top"] as? String) == top }
         editor.typeText("Keep my place in this history while writing a wrapped reply.")
         XCTAssertEqual(probe()["top"] as? String, top)
         let send = try XCTUnwrap(app.buttons.matching(identifier: "terminal-send-button")
-            .allElementsBoundByIndex.first(where: { $0.isHittable }))
+            .allElementsBoundByIndex.first(where: { $0.isHittableOnScreen }))
         send.tap()
         wait { ($0["prompts"] as? Int) == 1 && ($0["top"] as? String) == top }
         if UIDevice.current.userInterfaceIdiom == .pad {
             let collapse = try XCTUnwrap(app.buttons.matching(NSPredicate(format: "label == %@", "Collapse keyboard"))
-                .allElementsBoundByIndex.first(where: { $0.isHittable }))
+                .allElementsBoundByIndex.first(where: { $0.isHittableOnScreen }))
             collapse.tap()
         }
         wait { ($0["rows"] as? Int) == rows && ($0["top"] as? String) == top }

@@ -124,6 +124,14 @@ extension XCUIElement {
         return poll(timeout, every: 0.1) { !hasFrame(within: bounds) || !isHittable }
     }
 
+    /// `isHittable` without its raise: an element with no on-screen frame is not hittable. Use
+    /// it to pick "the hittable one" of several matches. The `resize` fixture's offscreen pane,
+    /// which PaneKeepAliveContainer keeps alive, has the same header buttons with no frame, and
+    /// asking it `isHittable` stopped TerminalSearchTests.testClosingSearchKeepsThePosition
+    /// with "Failed to determine hittability of terminal-find Button: Activation point
+    /// invalid" (#1053 iphone-terminal, 2026-12-03 23:55).
+    var isHittableOnScreen: Bool { hasFrame(within: Self.screenBounds) && isHittable }
+
     /// The app's frame and SpringBoard's frame, read once per wait.
     private static var screenBounds: [CGRect] {
         [XCUIApplication().frame,

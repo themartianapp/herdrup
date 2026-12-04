@@ -53,7 +53,9 @@ final class GuestShareTests: XCTestCase {
             menu.tap()
             _ = item.exists(within: 3)
         }
-        XCTAssertTrue(item.exists, "••• should offer Share with someone")
+        // The item exists while the menu is still animating in, with no frame yet; tapping it then
+        // fails "Activation point invalid" (#1070 iphone-app, 2026-12-04 09:32).
+        XCTAssertTrue(item.waitForHittable(timeout: 3), "••• should offer Share with someone")
         item.tap()
         XCTAssertTrue(element("guest-share-name").exists(within: Self.actionTimeout), "share sheet did not open")
     }
@@ -142,13 +144,13 @@ final class GuestShareTests: XCTestCase {
         owner.tap()
         owner.typeText("Jerry")
         let create = element("guest-share-create")
-        XCTAssertTrue(create.isEnabled)
+        XCTAssertTrue(create.isEnabled, "typing the owner's name must enable the invite")
         create.tap()
-        XCTAssertTrue(element("guest-invite-qr").exists(within: Self.actionTimeout))
+        XCTAssertTrue(element("guest-invite-qr").exists(within: Self.actionTimeout), "creating the invite must show its QR")
 
         // Close and share again: the name is remembered.
         app.swipeDown(velocity: .fast)
-        XCTAssertTrue(element("guest-invite-qr").gone(within: Self.actionTimeout))
+        XCTAssertTrue(element("guest-invite-qr").gone(within: Self.actionTimeout), "swiping down must close the invite")
         openShareSheet()
         XCTAssertFalse(element("guest-owner-name").exists, "Your name must only be asked the first time")
     }
