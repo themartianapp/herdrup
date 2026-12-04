@@ -238,21 +238,20 @@ public struct PromptLogRowSample: Equatable, Sendable {
         self.revision == revision && self.cover == cover
     }
 
-    /// When the sample proves its row seen, if it is current: `dwell` after it was taken and
-    /// after `since`, the last time the chat's evidence changed (it showed, its turns or cover
-    /// changed). Nil for a stale sample.
-    public func seenAt(revision: Int, cover: Double, since: Double = -.infinity,
-                       dwell: Double = PromptLogAutoRead.seenDwell) -> Double? {
+    /// When the sample proves its row seen, if it is current: `PromptLogAutoRead.seenDwell`
+    /// after it was taken and after `since`, the last time the chat's evidence changed (it
+    /// showed, its turns or cover changed). Nil for a stale sample. The dwell is a reading
+    /// threshold: a row glimpsed for less than it is not read. Internal: the app gets the
+    /// eligible set and the next deadline from `PromptLogSeenChat`.
+    func seenAt(revision: Int, cover: Double, since: Double = -.infinity) -> Double? {
         guard isCurrent(revision: revision, cover: cover) else { return nil }
-        return max(taken, since) + dwell
+        return max(taken, since) + PromptLogAutoRead.seenDwell
     }
 
-    /// Whether the sample proves its row seen at `now`: current, and held for `dwell` (since
-    /// it was taken and since `since`). A cover published just after the row was sampled makes
-    /// it stale before it could count.
-    public func isSeen(revision: Int, cover: Double, now: Double, since: Double = -.infinity,
-                       dwell: Double = PromptLogAutoRead.seenDwell) -> Bool {
-        guard let at = seenAt(revision: revision, cover: cover, since: since, dwell: dwell) else { return false }
+    /// Whether the sample proves its row seen at `now` (tests): current, and held for the
+    /// dwell since it was taken and since `since`.
+    func isSeen(revision: Int, cover: Double, now: Double, since: Double = -.infinity) -> Bool {
+        guard let at = seenAt(revision: revision, cover: cover, since: since) else { return false }
         return now >= at
     }
 }
