@@ -231,6 +231,44 @@ final class TerminalControlTests: TerminalInteractionTestCase {
         attach("reuse-reset-matches-fresh-launch")
     }
 
+    /// Probe keys that count what layout passes and clocks happened to do, not state: how
+    /// many size requests, commits, claims and cover installs a mount made, and timers.
+    private static let timingKeys: Set<String> = [
+        "requests", "commits", "claimsByPane", "coverInstalls", "lastCoverMs", "stableMs",
+    ]
+
+    /// Everything the terminal fixture shows a test, as text: the interaction probe (pane,
+    /// painted grid and viewport, the mock's input, history, kitty, scenario, stream opens,
+    /// uploads and prompts, fixture fits, keyboard spacer, sweep journal, drop targets)
+    /// minus `timingKeys`, the reply draft, staged attachments, the software keyboard, and
+    /// the selection probe up to its hardware and timing fields.
+    private func terminalState() -> [String: String] {
+        var state: [String: String] = [:]
+        for (key, value) in probe() where !Self.timingKeys.contains(key) {
+            state[key] = "\(value)"
+        }
+        state["draft"] = reply.exists ? (reply.value as? String ?? "") : "none"
+        state["attachments"] = "\(app.descendants(matching: .any).matching(identifier: "terminal-attachment").count)"
+        state["softwareKeyboard"] = "\(app.keyboards.firstMatch.exists)"
+        let selection = app.descendants(matching: .any).matching(identifier: "terminal-selection-probe").firstMatch
+        state["selection"] = selection.exists ? selection.label.components(separatedBy: " hardware=")[0] : "none"
+        return state
+    }
+
+    private func settledTerminalState(_ what: String, file: StaticString = #filePath,
+                                      line: UInt = #line) -> [String: String] {
+        let read = waitForStable(timeout: 30, interval: 0.5, matches: 2) { terminalState() }
+        XCTAssertTrue(read.stable, "\(what) never settled: \(read.value)", file: file, line: line)
+        return read.value
+    }
+
+    private func difference(_ expected: [String: String], _ actual: [String: String]) -> String {
+        Set(expected.keys).union(actual.keys).sorted()
+            .filter { expected[$0] != actual[$0] }
+            .map { "\($0): \(expected[$0] ?? "absent") -> \(actual[$0] ?? "absent")" }
+            .joined(separator: "; ")
+    }
+
     func testDeleteNonASCIICompositionAndPasteDisarm() throws {
         launch("control"); focusTerminal()
         typeDirect("x")

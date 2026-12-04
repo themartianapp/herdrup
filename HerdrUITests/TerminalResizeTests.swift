@@ -275,46 +275,6 @@ class TerminalInteractionTestCase: XCTestCase {
         XCTAssertEqual(state["tail"] as? Bool, false, file: file, line: line)
     }
 
-    /// Probe keys that count what layout passes and clocks happened to do, not state: how
-    /// many size requests, commits, claims and cover installs a mount made, and timers.
-    static let timingKeys: Set<String> = [
-        "requests", "commits", "claimsByPane", "coverInstalls", "lastCoverMs", "stableMs",
-    ]
-
-    /// Everything the terminal fixture shows a test, as text: the interaction probe (pane,
-    /// painted grid and viewport, the mock's input, history, kitty, scenario, stream opens,
-    /// uploads and prompts, fixture fits, keyboard spacer, sweep journal, drop targets)
-    /// minus `timingKeys`, the reply draft, staged attachments, the software keyboard, and
-    /// the selection probe up to its hardware and timing fields. The reuse reset tests
-    /// compare it between a fresh launch and a reset.
-    func terminalState() -> [String: String] {
-        var state: [String: String] = [:]
-        for (key, value) in probe() where !Self.timingKeys.contains(key) {
-            state[key] = "\(value)"
-        }
-        let reply = app.textViews["terminal-reply-input"]
-        state["draft"] = reply.exists ? (reply.value as? String ?? "") : "none"
-        state["attachments"] = "\(app.descendants(matching: .any).matching(identifier: "terminal-attachment").count)"
-        state["softwareKeyboard"] = "\(app.keyboards.firstMatch.exists)"
-        let selection = app.descendants(matching: .any).matching(identifier: "terminal-selection-probe").firstMatch
-        state["selection"] = selection.exists ? selection.label.components(separatedBy: " hardware=")[0] : "none"
-        return state
-    }
-
-    func settledTerminalState(_ what: String, file: StaticString = #filePath,
-                              line: UInt = #line) -> [String: String] {
-        let read = waitForStable(timeout: 30, interval: 0.5, matches: 2) { self.terminalState() }
-        XCTAssertTrue(read.stable, "\(what) never settled: \(read.value)", file: file, line: line)
-        return read.value
-    }
-
-    func difference(_ expected: [String: String], _ actual: [String: String]) -> String {
-        Set(expected.keys).union(actual.keys).sorted()
-            .filter { expected[$0] != actual[$0] }
-            .map { "\($0): \(expected[$0] ?? "absent") -> \(actual[$0] ?? "absent")" }
-            .joined(separator: "; ")
-    }
-
     var terminal: XCUIElement { app.terminalSurface }
 }
 
@@ -322,40 +282,11 @@ class TerminalInteractionTestCase: XCTestCase {
 /// environment), like TerminalControlTests: the app is reset between them
 /// (App/UITestReset.swift) instead of relaunched. The claim-grace and boxed-history tests
 /// carry their own environment, and the background test leaves the app in the background,
-/// so each of those launches fresh. testResetLeavesNoResizeState checks the reset.
+/// so each of those launches fresh. The resize fixture's state lives in the same driver and
+/// harness as the control fixture's, so TerminalControlTests' testResetLeavesNoTerminalState
+/// checks this class's reset too.
 final class TerminalResizeTests: TerminalInteractionTestCase {
     override class var reuseApp: Bool { true }
-
-    /// A reset after this class's own state (history scrolled to its anchor, a committed
-    /// fixture fit, the wider viewer's shared grid, and a delayed resize still in flight when
-    /// the reset starts) leaves the app as a fresh launch shows it.
-    func testResetLeavesNoResizeState() throws {
-        launch("resize", fresh: true)
-        let fresh = settledTerminalState("the fresh launch")
-        let launchedApp = app
-
-        command("history"); anchor()
-        command("80x24", until: fixtureFit("80x24")); settled(cols: 80, rows: 24)
-        command("wider")
-        command("120x24", until: fixtureFit("120x24"))
-        settled(cols: 140)
-        let dirty = settledTerminalState("the dirtied app")
-        XCTAssertNotEqual(dirty, fresh, "the dirtying never reached the probes")
-        // A resize the delayed scenario still has in flight when the reset starts: its reply,
-        // and the dismantled pane's lock:false release after it, take 900 ms each.
-        command("delayed")
-        command("80x32")
-
-        launch("resize")
-        XCTAssertTrue(app === launchedApp,
-                      "the reset failed closed or never ran: this app was launched fresh, not reset")
-        let reset = settledTerminalState("the reset app")
-        XCTAssertEqual(reset, fresh, "the reset left resize state behind: \(difference(fresh, reset))")
-        Thread.sleep(forTimeInterval: 1.5)
-        let later = settledTerminalState("the reset app 1.5 s later")
-        XCTAssertEqual(later, fresh, "the old tree's work landed after the reset: \(difference(fresh, later))")
-        attach("resize-reuse-reset-matches-fresh-launch")
-    }
 
     func testBoxedHistoryPansWithoutReflowOrFontShrinking() throws {
         launch("resize", environment: ["HERDR_HISTORY_BOX": "1"])
