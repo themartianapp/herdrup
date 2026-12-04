@@ -164,6 +164,9 @@ export const SETTINGS: Record<string, Check> = {
   "ui.fontScale": number(0.5, 3),
   "ui.theme": oneOf("system", "light", "dark"),
   "guest.ownerName": text({ max: 64 }),
+  "voice.engine": oneOf("on_device", "openrouter"),
+  "voice.openRouterModel": text({ max: 128, noSpace: true, required: true }),
+  "voice.dictionary": text({ max: 8192, bytes: true, multiline: true }),
 };
 /** Notification switches: `notify.<name>`, each a boolean. */
 const NOTIFY_KEY = /^notify\.[a-z][A-Za-z0-9]{0,47}$/;

@@ -279,8 +279,16 @@ final class HerdrUpAccount: ObservableObject {
     /// Back in the foreground: sync, at most once a minute.
     func foregrounded() {
         guard signedIn, Date().timeIntervalSince(lastAutoSync) > 60 else { return }
+        let isFirstLaunchSync = lastAutoSync == .distantPast
         lastAutoSync = Date()
-        localEditSync()
+        if !isFirstLaunchSync && !offersVoiceSettings {
+            Task {
+                await loadHealth()
+                localEditSync()
+            }
+        } else {
+            localEditSync()
+        }
     }
 
     func loadHealth() async {
@@ -304,6 +312,10 @@ final class HerdrUpAccount: ObservableObject {
         #endif
         return (Bundle.main.object(forInfoDictionaryKey: "HerdrGoogleIOSClientID") as? String)?.isEmpty == false
     }
+
+    /// Voice preference sync (`voice.engine`, `voice.openRouterModel`, `voice.dictionary`) activates
+    /// only when the live AccountService advertises `voice_settings`.
+    var offersVoiceSettings: Bool { health?.offers(AccountHealth.voiceSettings) == true }
 
     /// The first-launch screen (1B) shows until it is answered, and only while this device has
     /// no account, no saved machine and no share: anyone already set up keeps today's list. A
@@ -578,8 +590,12 @@ final class HerdrUpAccount: ObservableObject {
         reportNextSyncFailure = false
         syncing = true
         defer { syncing = false }
-        let local = SavedStoresAccountLocal(hosts: .shared, prompts: .shared, defaults: defaults)
-        let run = AccountLocalSync(engine: sync, store: local) { [weak self] active in
+        if report && !offersVoiceSettings {
+            await loadHealth()
+        }
+        let local = SavedStoresAccountLocal(hosts: .shared, prompts: .shared, voice: .shared, defaults: defaults)
+        let syncedSettingKeys: Set<String> = offersVoiceSettings ? Set(SyncVoiceSettingKey.all) : []
+        let run = AccountLocalSync(engine: sync, store: local, syncedSettingKeys: syncedSettingKeys) { [weak self] active in
             self?.applying = active
         }
         do {
@@ -610,13 +626,20 @@ final class HerdrUpAccount: ObservableObject {
         }
     }
 
-    /// A machine or prompt added, edited or removed here reaches the account a few seconds later.
+    /// A machine, prompt, or synced voice setting added, edited, or removed here reaches the
+    /// account a few seconds later.
     private func observeLocalEdits() {
         // Each store's current value is published at once on subscribing: drop each one's own
         // first value, not the first two of the merged stream (#776 F3).
         let hosts = SavedHostsStore.shared.$hosts.dropFirst().map { _ in () }
         let prompts = SavedPromptsStore.shared.$prompts.dropFirst().map { _ in () }
-        hosts.merge(with: prompts)
+        let voice = Publishers.Merge3(
+            VoicePreferencesStore.shared.$engine.dropFirst().map { _ in () },
+            VoicePreferencesStore.shared.$openRouterModel.dropFirst().map { _ in () },
+            VoicePreferencesStore.shared.$dictionary.dropFirst().map { _ in () }
+        )
+        .filter { [weak self] in self?.offersVoiceSettings == true }
+        Publishers.Merge3(hosts, prompts, voice)
             .filter { [weak self] in self?.applying == false && self?.signedIn == true }
             .debounce(for: .seconds(3), scheduler: RunLoop.main)
             .sink { [weak self] in self?.localEditSync() }

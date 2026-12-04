@@ -366,6 +366,14 @@ describe("schemas (allowlist)", () => {
       ["notify.gram", "yes"],
       ["guest.ownerName", "x".repeat(65)],
       ["guest.ownerName", "a\u0000b"],
+      ["voice.engine", "whisper"],
+      ["voice.engine", 1],
+      ["voice.openRouterModel", ""],
+      ["voice.openRouterModel", "google/gemini 3.5"],
+      ["voice.openRouterModel", "x".repeat(129)],
+      ["voice.dictionary", "x".repeat(8193)],
+      ["voice.dictionary", "herdr\u0000app"],
+      ["voice.dictionary", 42],
     ] as const) {
       expect(await refused(setting(id, value))).toEqual({ status: 400, error: "invalid_item", index: 0, field: "value" });
     }
@@ -376,8 +384,19 @@ describe("schemas (allowlist)", () => {
       setting("notify.needsInput", false),
       setting("guest.ownerName", "Luca"),
       setting("guest.terminal.fontSize", 13),
+      setting("voice.engine", "openrouter"),
+      setting("voice.openRouterModel", "google/gemini-3.8-flash"),
+      setting("voice.dictionary", "herdr-app, gitmoot\nTestFlight"),
     ]);
-    expect(ok.applied).toHaveLength(4);
+    expect(ok.applied).toHaveLength(7);
+    const cleared = await push(session, [setting("voice.engine", "on_device"), setting("voice.dictionary", "")]);
+    expect(cleared.applied).toHaveLength(2);
+    const pulledVoice = Object.fromEntries((await pull(session)).changes.filter((c) => c.id.startsWith("voice.")).map((c) => [c.id, c.body?.value]));
+    expect(pulledVoice).toEqual({
+      "voice.engine": "on_device",
+      "voice.openRouterModel": "google/gemini-3.8-flash",
+      "voice.dictionary": "",
+    });
   });
 
   it("checks ids, required fields and value ranges per collection", async () => {

@@ -31,13 +31,17 @@ public struct LocalPrompt: Equatable, Sendable {
     }
 }
 
-/// The app's own copies of what syncs (saved machines and prompts), as `AccountLocalSync`
-/// reads and changes them. The secrets stay behind this protocol: the sync only asks whether
-/// one is here.
+/// The app's own copies of what syncs (saved machines, prompts, and allowlisted settings), as
+/// `AccountLocalSync` reads and changes them. The secrets stay behind this protocol: the sync only
+/// asks whether one is here.
 @MainActor
 public protocol AccountLocalStore: AnyObject {
     var machines: [LocalMachine] { get }
     var prompts: [LocalPrompt] { get }
+    /// Non-secret settings explicitly stored on this device, keyed by sync setting id.
+    /// Absent keys mean unset defaults, so a fresh device adopts the account's copy instead of
+    /// pushing defaults over it.
+    var settings: [String: SyncValue] { get }
     /// Whether this device holds machine `id`'s secret of `kind`.
     func hasSecret(_ id: UUID, kind: SyncHost.AuthKind) -> Bool
     /// Adds the machine, or updates the one with its id. Never touches a secret.
@@ -49,10 +53,13 @@ public protocol AccountLocalStore: AnyObject {
     /// Removes the machine and its secret. False changes nothing.
     func removeMachine(_ id: UUID) -> Bool
     func setPrompts(_ prompts: [LocalPrompt])
+    /// Applies one synced setting pulled from the account.
+    func setSetting(_ key: String, value: SyncValue)
     /// The ids this device held in step with the account at the end of the last sync: only
     /// these, when missing here, count as deleted here.
     var heldMachineIDs: Set<String> { get set }
     var heldPromptIDs: Set<String> { get set }
+    var heldSettingKeys: Set<String> { get set }
 }
 
 /// What one sync did, for the account screen and its notices.
@@ -63,6 +70,7 @@ public struct AccountSyncSummary: Equatable, Sendable {
     public var machinesRemoved = 0
     public var machinesPushed = 0
     public var promptsChanged = 0
+    public var settingsChanged = 0
     /// One line per item the account didn't take: refused as invalid, or holding something that
     /// looks like a secret (DESIGN #698 §5.4), which never leaves the device.
     public var rejected: [String] = []
@@ -106,6 +114,7 @@ public struct AccountSyncSummary: Equatable, Sendable {
         machinesRemoved += other.machinesRemoved
         machinesPushed += other.machinesPushed
         promptsChanged += other.promptsChanged
+        settingsChanged += other.settingsChanged
         rejected += other.rejected
         conflicts += other.conflicts
         overQuota = overQuota || other.overQuota
@@ -122,6 +131,13 @@ public struct AccountSyncSummary: Equatable, Sendable {
             switch key.collection {
             case .hosts: name = "A machine"
             case .shares: name = "A share"
+            case .settings:
+                switch key.id {
+                case SyncVoiceSettingKey.engine: name = "Voice engine"
+                case SyncVoiceSettingKey.openRouterModel: name = "Voice model"
+                case SyncVoiceSettingKey.dictionary: name = "Voice dictionary"
+                default: name = "Setting “\(key.id)”"
+                }
             default: name = "A prompt"
             }
         }
@@ -158,13 +174,22 @@ public struct AccountSyncSummary: Equatable, Sendable {
 public struct AccountLocalSync {
     public let engine: SyncEngine
     public let store: AccountLocalStore
+    /// Which `settings` keys to sync in this run (empty when the live service does not advertise
+    /// support for them yet).
+    public let syncedSettingKeys: Set<String>
     /// Told when the run starts and stops writing to the store, so those writes aren't taken
     /// for local edits.
     public let applying: (Bool) -> Void
 
-    public init(engine: SyncEngine, store: AccountLocalStore, applying: @escaping (Bool) -> Void = { _ in }) {
+    public init(
+        engine: SyncEngine,
+        store: AccountLocalStore,
+        syncedSettingKeys: Set<String> = [],
+        applying: @escaping (Bool) -> Void = { _ in }
+    ) {
         self.engine = engine
         self.store = store
+        self.syncedSettingKeys = syncedSettingKeys
         self.applying = applying
     }
 
@@ -173,25 +198,51 @@ public struct AccountLocalSync {
         let before = await engine.currentState
         let knownHosts = Set(before.items.filter { $0.key.collection == .hosts }.map(\.key.id))
         let knownPrompts = Set(before.items.filter { $0.key.collection == .prompts }.map(\.key.id))
+        let knownSettings = Set(
+            before.items
+                .filter { $0.key.collection == .settings && syncedSettingKeys.contains($0.key.id) }
+                .map(\.key.id)
+        )
         let machinesBefore = store.machines
         let promptsBefore = store.prompts
+        let settingsBefore = syncedSettingKeys.isEmpty
+            ? [:]
+            : store.settings.filter { syncedSettingKeys.contains($0.key) }
 
         try await stageMachineEdits(machinesBefore, into: &summary)
         try await stagePromptEdits(promptsBefore, into: &summary)
+        try await stageSettingEdits(settingsBefore, into: &summary)
         summary.absorb(try await engine.sync())
 
         let hostMirror = await engine.items(in: .hosts)
         let promptMirror = await engine.items(in: .prompts)
+        let settingMirror = syncedSettingKeys.isEmpty ? [] : await engine.items(in: .settings)
         // No await from here to the end of the merge: what was edited meanwhile is known, and
         // nothing more can be edited before the merge has written.
         let dirtyMachines = Self.dirty(before: machinesBefore, now: store.machines, id: \.id)
         let dirtyPrompts = Self.dirty(before: promptsBefore, now: store.prompts, id: \.id)
+        let settingsNow = syncedSettingKeys.isEmpty
+            ? [:]
+            : store.settings.filter { syncedSettingKeys.contains($0.key) }
+        let dirtySettings = Set(settingsBefore.keys).union(settingsNow.keys).filter {
+            settingsBefore[$0] != settingsNow[$0]
+        }
         applying(true)
         var changes = mergeMachines(hostMirror, known: knownHosts, dirty: dirtyMachines, into: &summary)
         changes += mergePrompts(promptMirror, known: knownPrompts, dirty: dirtyPrompts, into: &summary)
+        changes += mergeSettings(
+            settingMirror,
+            known: knownSettings,
+            dirty: dirtySettings,
+            local: settingsNow,
+            into: &summary
+        )
         applying(false)
         let mergedMachineIDs = Set(store.machines.map { Self.id($0.id) })
         let mergedPromptIDs = Set(store.prompts.map { Self.id($0.id) })
+        let mergedSettingKeys = syncedSettingKeys.isEmpty
+            ? Set<String>()
+            : Set(store.settings.keys).intersection(syncedSettingKeys)
 
         var staged = false
         for (key, body) in changes {
@@ -205,6 +256,10 @@ public struct AccountLocalSync {
         let accountPrompts = Set(await engine.items(in: .prompts).map(\.key.id))
         store.heldMachineIDs = mergedMachineIDs.union(dirtyMachines.map(Self.id)).intersection(accountHosts)
         store.heldPromptIDs = mergedPromptIDs.union(dirtyPrompts.map(Self.id)).intersection(accountPrompts)
+        if !syncedSettingKeys.isEmpty {
+            let accountSettings = Set(await engine.items(in: .settings).map(\.key.id)).intersection(syncedSettingKeys)
+            store.heldSettingKeys = mergedSettingKeys.union(dirtySettings).intersection(accountSettings)
+        }
         return summary
     }
 
@@ -352,6 +407,54 @@ public struct AccountLocalSync {
             let order = Double(next.firstIndex(of: prompt) ?? next.count)
             return (SyncKey(.prompts, Self.id(prompt.id)), .prompt(Self.syncBody(prompt, order: order)))
         }
+    }
+
+    // MARK: Settings
+
+    private func stageSettingEdits(_ settings: [String: SyncValue], into summary: inout AccountSyncSummary) async throws {
+        guard !syncedSettingKeys.isEmpty else { return }
+        let mirror = Dictionary(
+            await engine.items(in: .settings)
+                .filter { syncedSettingKeys.contains($0.key.id) }
+                .map { ($0.key.id, $0) }
+        ) { first, _ in first }
+        for key in settings.keys.sorted() {
+            guard let value = settings[key],
+                  case .setting(let remote)? = mirror[key]?.body,
+                  value != remote else { continue }
+            try await stage(SyncKey(.settings, key), .setting(value), into: &summary)
+        }
+    }
+
+    private func mergeSettings(
+        _ mirror: [SyncItem],
+        known: Set<String>,
+        dirty: Set<String>,
+        local: [String: SyncValue],
+        into summary: inout AccountSyncSummary
+    ) -> [(SyncKey, SyncBody?)] {
+        guard !syncedSettingKeys.isEmpty else { return [] }
+        var remote: [String: SyncValue] = [:]
+        for item in mirror where syncedSettingKeys.contains(item.key.id) && !dirty.contains(item.key.id) {
+            if case .setting(let value)? = item.body {
+                remote[item.key.id] = value
+            }
+        }
+        var toPush: [(SyncKey, SyncBody?)] = []
+        var changed = 0
+        for key in syncedSettingKeys.sorted() {
+            if dirty.contains(key) { continue }
+            if let remoteValue = remote[key] {
+                if local[key] != remoteValue {
+                    store.setSetting(key, value: remoteValue)
+                    changed += 1
+                }
+            } else if !known.contains(key), let localValue = local[key] {
+                toPush.append((SyncKey(.settings, key), .setting(localValue)))
+            }
+        }
+        summary.settingsChanged += changed
+        return toPush
     }
 
     // MARK: Staging

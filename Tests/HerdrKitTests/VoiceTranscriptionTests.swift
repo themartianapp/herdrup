@@ -340,4 +340,103 @@ final class VoiceTranscriptionTests: XCTestCase {
             XCTAssertEqual(wav.count, 44 + pcm.count * 2)
         }
     }
+
+    func testSynchronizableVoiceKeyStoreMigrationFallbackAndDelete() throws {
+        final class FakeVoiceKeyBackend: VoiceKeyBackend, @unchecked Sendable {
+            private let lock = NSLock()
+            var synced: String?
+            var local: String?
+            var syncedLoadError: VoiceKeyBackendError?
+            var syncedSaveError: VoiceKeyBackendError?
+            var syncedDeleteError: VoiceKeyBackendError?
+            var localDeleteError: VoiceKeyBackendError?
+
+            func load(synchronizable: Bool) throws -> String? {
+                lock.lock(); defer { lock.unlock() }
+                if synchronizable {
+                    if let err = syncedLoadError { throw err }
+                    return synced
+                }
+                return local
+            }
+
+            func save(_ key: String, synchronizable: Bool) throws {
+                lock.lock(); defer { lock.unlock() }
+                if synchronizable {
+                    if let err = syncedSaveError { throw err }
+                    synced = key
+                } else {
+                    local = key
+                }
+            }
+
+            func delete(synchronizable: Bool) throws {
+                lock.lock(); defer { lock.unlock() }
+                if synchronizable {
+                    if let err = syncedDeleteError { throw err }
+                    synced = nil
+                } else {
+                    if let err = localDeleteError { throw err }
+                    local = nil
+                }
+            }
+        }
+
+        // 1. One-way migration: legacy local-only key migrates to iCloud Keychain and deletes legacy copy.
+        let backend = FakeVoiceKeyBackend()
+        backend.local = "  sk-or-v1-legacykey000001  "
+        let store = SynchronizableVoiceKeyStore(backend: backend)
+        XCTAssertEqual(try store.loadAPIKey(), "sk-or-v1-legacykey000001")
+        XCTAssertEqual(backend.synced, "sk-or-v1-legacykey000001")
+        XCTAssertNil(backend.local, "legacy local copy should be removed after migration succeeds")
+
+        // 2. Synced copy takes precedence over any stale local copy on load.
+        backend.local = "sk-or-v1-stale-local"
+        XCTAssertEqual(try store.loadAPIKey(), "sk-or-v1-legacykey000001")
+
+        // 3. Save writes to synchronizable store and deletes any legacy local copy.
+        try store.saveAPIKey("  sk-or-v1-freshkey000002\n")
+        XCTAssertEqual(backend.synced, "sk-or-v1-freshkey000002")
+        XCTAssertNil(backend.local)
+
+        // 4. Delete clears both synchronizable and legacy local copies.
+        backend.local = "sk-or-v1-stray-local"
+        try store.deleteAPIKey()
+        XCTAssertNil(backend.synced)
+        XCTAssertNil(backend.local)
+
+        // 5. Failed migration write (iCloud Keychain unavailable) preserves and returns local copy.
+        backend.local = "sk-or-v1-keepme000003"
+        backend.syncedSaveError = .synchronizableUnavailable(status: -34018)
+        XCTAssertEqual(try store.loadAPIKey(), "sk-or-v1-keepme000003")
+        XCTAssertEqual(backend.local, "sk-or-v1-keepme000003", "legacy local key must never be lost if migration fails")
+        XCTAssertNil(backend.synced)
+
+        // 6. When iCloud Keychain is unavailable on save/load/delete, store falls back cleanly to local-only.
+        backend.syncedLoadError = .synchronizableUnavailable(status: -34018)
+        backend.syncedDeleteError = .synchronizableUnavailable(status: -34018)
+        try store.saveAPIKey("sk-or-v1-localfallback04")
+        XCTAssertEqual(backend.local, "sk-or-v1-localfallback04")
+        XCTAssertEqual(try store.loadAPIKey(), "sk-or-v1-localfallback04")
+        try store.saveAPIKey("   ")
+        XCTAssertNil(backend.local, "saving whitespace clears the key")
+
+        // 7. Genuine storage failure (e.g. locked Keychain) propagates instead of hiding or overwriting.
+        backend.syncedLoadError = .storageFailure(status: -25308)
+        XCTAssertThrowsError(try store.loadAPIKey()) { error in
+            XCTAssertEqual(error as? VoiceKeyBackendError, .storageFailure(status: -25308))
+        }
+        backend.syncedLoadError = nil
+        backend.syncedSaveError = .storageFailure(status: -25308)
+        XCTAssertThrowsError(try store.saveAPIKey("sk-or-v1-shouldthrow05")) { error in
+            XCTAssertEqual(error as? VoiceKeyBackendError, .storageFailure(status: -25308))
+        }
+        backend.syncedSaveError = nil
+        backend.syncedDeleteError = .storageFailure(status: -25308)
+        backend.local = "sk-or-v1-still-cleared"
+        XCTAssertThrowsError(try store.deleteAPIKey()) { error in
+            XCTAssertEqual(error as? VoiceKeyBackendError, .storageFailure(status: -25308))
+        }
+        XCTAssertNil(backend.local, "local delete still ran even when synced delete failed")
+    }
 }

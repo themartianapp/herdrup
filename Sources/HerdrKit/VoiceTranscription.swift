@@ -22,11 +22,21 @@ public enum VoiceEngine: String, Codable, Hashable, CaseIterable, Sendable {
 }
 
 /// Shared `UserDefaults` keys for non-secret voice preferences. The OpenRouter API key itself
-/// NEVER lives in `UserDefaults` — it lives in the device Keychain (`KeychainVoiceKeyStore`).
+/// NEVER lives in `UserDefaults` — it lives in iCloud Keychain (`KeychainVoiceKeyStore`).
 public enum VoiceSettingsKeys {
     public static let engine = "voice.engine"
     public static let openRouterModel = "voice.openRouter.model"
     public static let dictionary = "voice.dictionary"
+}
+
+/// Synced `SyncCollection.settings` keys for non-secret voice preferences. The OpenRouter API key
+/// NEVER appears here; it syncs exclusively via iCloud Keychain.
+public enum SyncVoiceSettingKey {
+    public static let engine = "voice.engine"
+    public static let openRouterModel = "voice.openRouterModel"
+    public static let dictionary = "voice.dictionary"
+
+    public static let all: [String] = [engine, openRouterModel, dictionary]
 }
 
 /// Curated OpenRouter audio-input models verified against `https://openrouter.ai/api/v1/models`.
@@ -943,5 +953,119 @@ public final class OpenRouterVoiceClient: Sendable {
                 self.code = nil
             }
         }
+    }
+}
+
+/// Storage errors surfaced by `VoiceKeyBackend` implementations.
+public enum VoiceKeyBackendError: Error, LocalizedError, Equatable, CustomStringConvertible, Sendable {
+    /// Synchronizable (iCloud Keychain) storage is unavailable on this runtime or build
+    /// (e.g., unsigned simulator or missing sync entitlement). Callers fall back to local-only.
+    case synchronizableUnavailable(status: Int32)
+    /// Any other storage failure (for example, a locked Keychain or unexpected `OSStatus`).
+    case storageFailure(status: Int32)
+
+    public var status: Int32 {
+        switch self {
+        case .synchronizableUnavailable(let status), .storageFailure(let status):
+            return status
+        }
+    }
+
+    public var description: String {
+        "the Keychain refused the OpenRouter API key (\(status))"
+    }
+
+    public var errorDescription: String? { description }
+}
+
+/// Minimal Keychain seam for storing the user's BYOK OpenRouter API key across synchronizable
+/// (iCloud Keychain) and legacy device-local partitions. Platform-free so migration and fallback
+/// invariants are unit-tested on Linux.
+public protocol VoiceKeyBackend: Sendable {
+    func load(synchronizable: Bool) throws -> String?
+    func save(_ key: String, synchronizable: Bool) throws
+    func delete(synchronizable: Bool) throws
+}
+
+/// Synchronizable-first OpenRouter API key store with seamless one-way migration from legacy
+/// device-local Keychain items and clean fallback when iCloud Keychain is unavailable.
+public struct SynchronizableVoiceKeyStore<Backend: VoiceKeyBackend>: Sendable {
+    public let backend: Backend
+
+    public init(backend: Backend) {
+        self.backend = backend
+    }
+
+    /// Loads the OpenRouter API key.
+    ///
+    /// Queries iCloud Keychain (`synchronizable: true`) first. If missing there, checks the legacy
+    /// local-only item (`synchronizable: false`); when found, migrates it one-way to iCloud
+    /// Keychain and removes the legacy local copy. If iCloud Keychain is unavailable (or migration
+    /// write fails), returns the local key without deleting or losing it.
+    public func loadAPIKey() throws -> String? {
+        let syncedKey: String?
+        do {
+            syncedKey = try normalized(backend.load(synchronizable: true))
+        } catch VoiceKeyBackendError.synchronizableUnavailable {
+            return try normalized(backend.load(synchronizable: false))
+        }
+        if let syncedKey {
+            return syncedKey
+        }
+        guard let legacyKey = try normalized(backend.load(synchronizable: false)) else {
+            return nil
+        }
+        do {
+            try backend.save(legacyKey, synchronizable: true)
+            // Only remove the legacy local copy after the synchronizable write succeeded so
+            // a migration failure never loses the user's key.
+            try? backend.delete(synchronizable: false)
+        } catch {
+            // Keep the legacy local copy intact and still return it.
+        }
+        return legacyKey
+    }
+
+    /// Saves the OpenRouter API key to iCloud Keychain (`synchronizable: true`) and deletes any
+    /// legacy device-local copy so it can never shadow future synced updates. Falls back to
+    /// device-local storage when iCloud Keychain is unavailable.
+    public func saveAPIKey(_ key: String) throws {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            try deleteAPIKey()
+            return
+        }
+        do {
+            try backend.save(trimmed, synchronizable: true)
+            try? backend.delete(synchronizable: false)
+        } catch VoiceKeyBackendError.synchronizableUnavailable {
+            try backend.save(trimmed, synchronizable: false)
+        }
+    }
+
+    /// Deletes both synchronizable and legacy device-local items so Remove clears everything.
+    public func deleteAPIKey() throws {
+        var firstError: Error?
+        do {
+            try backend.delete(synchronizable: true)
+        } catch VoiceKeyBackendError.synchronizableUnavailable {
+            // Nothing in the synchronizable partition on this build; still clear local-only below.
+        } catch {
+            firstError = error
+        }
+        do {
+            try backend.delete(synchronizable: false)
+        } catch {
+            if firstError == nil { firstError = error }
+        }
+        if let firstError {
+            throw firstError
+        }
+    }
+
+    private func normalized(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 }

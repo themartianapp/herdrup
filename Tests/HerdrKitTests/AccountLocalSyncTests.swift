@@ -187,22 +187,144 @@ final class AccountLocalSyncTests: XCTestCase {
         await loop.waitUntilIdle()
         XCTAssertEqual(rounds, 2, "requests during a run fold into one more round")
     }
+
+    // MARK: Voice settings sync
+
+    func testVoiceSettingsSyncRoundTripAndFreshDeviceAdoption() async throws {
+        let voiceKeys = Set(SyncVoiceSettingKey.all)
+
+        // Fresh iPad signs in FIRST with no explicit voice settings set yet: must NOT push defaults.
+        let freshPad = FakeLocalStore(machines: [])
+        let padEngine = try engine()
+        let padSync = AccountLocalSync(engine: padEngine, store: freshPad, syncedSettingKeys: voiceKeys)
+        _ = try await padSync.run()
+        XCTAssertNil(service.body("settings", SyncVoiceSettingKey.engine), "fresh device never pushes unset defaults")
+        XCTAssertNil(service.body("settings", SyncVoiceSettingKey.openRouterModel))
+        XCTAssertNil(service.body("settings", SyncVoiceSettingKey.dictionary))
+
+        // Configured iPhone signs in SECOND and pushes its non-secret voice preferences.
+        let phone = FakeLocalStore(machines: [], settings: [
+            SyncVoiceSettingKey.engine: .string(VoiceEngine.openRouter.rawValue),
+            SyncVoiceSettingKey.openRouterModel: .string("google/gemini-3.8-flash"),
+            SyncVoiceSettingKey.dictionary: .string("herdr-app, gitmoot\nTestFlight"),
+        ])
+        let phoneEngine = try engine()
+        let phoneSync = AccountLocalSync(engine: phoneEngine, store: phone, syncedSettingKeys: voiceKeys)
+        _ = try await phoneSync.run()
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.engine)?["value"] as? String, "openrouter")
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.openRouterModel)?["value"] as? String, "google/gemini-3.8-flash")
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.dictionary)?["value"] as? String, "herdr-app, gitmoot\nTestFlight")
+
+        // iPad syncs next and adopts iPhone's OpenRouter engine, model, and dictionary.
+        let padSummary = try await padSync.run()
+        XCTAssertEqual(padSummary.settingsChanged, 3)
+        XCTAssertEqual(freshPad.settings[SyncVoiceSettingKey.engine], .string("openrouter"))
+        XCTAssertEqual(freshPad.settings[SyncVoiceSettingKey.openRouterModel], .string("google/gemini-3.8-flash"))
+        XCTAssertEqual(freshPad.settings[SyncVoiceSettingKey.dictionary], .string("herdr-app, gitmoot\nTestFlight"))
+
+        // Even while iPad has no API key yet (hasAPIKey == false), resolving keeps engine == .openRouter
+        // and a subsequent sync NEVER clobbers voice.engine back to on_device on the server.
+        let padConfig = VoiceConfiguration.resolve(
+            engineRaw: freshPad.stringSetting(SyncVoiceSettingKey.engine),
+            modelRaw: freshPad.stringSetting(SyncVoiceSettingKey.openRouterModel),
+            dictionaryRaw: freshPad.stringSetting(SyncVoiceSettingKey.dictionary),
+            hasAPIKey: false
+        )
+        XCTAssertEqual(padConfig.engine, .openRouter)
+        XCTAssertEqual(padConfig.summaryLabel, "Needs key")
+        _ = try await padSync.run()
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.engine)?["value"] as? String, "openrouter")
+
+        // Explicit edit on iPad (clearing dictionary and switching back to on_device) propagates to iPhone.
+        freshPad.setSetting(SyncVoiceSettingKey.engine, value: .string(VoiceEngine.onDevice.rawValue))
+        freshPad.setSetting(SyncVoiceSettingKey.dictionary, value: .string(""))
+        _ = try await padSync.run()
+        let phoneUpdate = try await phoneSync.run()
+        XCTAssertEqual(phoneUpdate.settingsChanged, 2)
+        XCTAssertEqual(phone.settings[SyncVoiceSettingKey.engine], .string("on_device"))
+        XCTAssertEqual(phone.settings[SyncVoiceSettingKey.dictionary], .string(""))
+    }
+
+    func testVoiceSettingsStayDisabledWhenFeatureGateIsOff() async throws {
+        // Live AccountService v0.6.0 does not advertise `voice_settings`: syncedSettingKeys is empty.
+        let store = FakeLocalStore(machines: [], settings: [
+            SyncVoiceSettingKey.engine: .string(VoiceEngine.openRouter.rawValue),
+            SyncVoiceSettingKey.openRouterModel: .string("google/gemini-3.8-flash"),
+            SyncVoiceSettingKey.dictionary: .string("herdr-app"),
+        ])
+        let summary = try await AccountLocalSync(engine: engine(), store: store, syncedSettingKeys: []).run()
+        XCTAssertTrue(summary.rejected.isEmpty)
+        XCTAssertNil(service.body("settings", SyncVoiceSettingKey.engine))
+        XCTAssertNil(service.body("settings", SyncVoiceSettingKey.openRouterModel))
+        XCTAssertNil(service.body("settings", SyncVoiceSettingKey.dictionary))
+    }
+
+    func testVoiceSettingsEditedDuringSyncSurviveAndPushNext() async throws {
+        let voiceKeys = Set(SyncVoiceSettingKey.all)
+        service.write("settings", SyncVoiceSettingKey.dictionary, body: ["value": "initial"])
+        let store = FakeLocalStore(machines: [])
+        let sync = try AccountLocalSync(engine: engine(), store: store, syncedSettingKeys: voiceKeys)
+        _ = try await sync.run()
+        XCTAssertEqual(store.settings[SyncVoiceSettingKey.dictionary], .string("initial"))
+
+        // Another device updates the dictionary while this device's pull is slow; local edit during pull wins.
+        service.write("settings", SyncVoiceSettingKey.dictionary, body: ["value": "from-other-device"])
+        pullDelay = 0.8
+        let loop = AccountSyncLoop { _ = try? await sync.run() }
+        loop.request()
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertTrue(loop.isRunning)
+        store.setSetting(SyncVoiceSettingKey.dictionary, value: .string("my-local-vocab"))
+        loop.request()
+        await loop.waitUntilIdle()
+
+        XCTAssertEqual(store.settings[SyncVoiceSettingKey.dictionary], .string("my-local-vocab"))
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.dictionary)?["value"] as? String, "my-local-vocab")
+    }
+
+    func testVoiceDictionaryWithAPIKeyIsRefusedAndNeverSent() async throws {
+        let voiceKeys = Set(SyncVoiceSettingKey.all)
+        let store = FakeLocalStore(machines: [], settings: [
+            SyncVoiceSettingKey.engine: .string(VoiceEngine.openRouter.rawValue),
+            SyncVoiceSettingKey.openRouterModel: .string("google/gemini-3.5-flash-lite"),
+            SyncVoiceSettingKey.dictionary: .string("herdr-app, sk-or-v1-0123456789abcdef0123456789abcdef"),
+        ])
+        let summary = try await AccountLocalSync(engine: engine(), store: store, syncedSettingKeys: voiceKeys).run()
+        XCTAssertEqual(summary.rejected.count, 1)
+        XCTAssertTrue(summary.rejected[0].contains("Voice dictionary"))
+        XCTAssertNil(service.body("settings", SyncVoiceSettingKey.dictionary), "secret-like dictionary must never leave device")
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.engine)?["value"] as? String, "openrouter")
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.openRouterModel)?["value"] as? String, "google/gemini-3.5-flash-lite")
+    }
 }
 
-/// The app's stores, in memory: machines with which secrets this device holds, and prompts.
+/// The app's stores, in memory: machines with which secrets this device holds, prompts, and settings.
 @MainActor
 final class FakeLocalStore: AccountLocalStore {
     private(set) var machines: [LocalMachine]
     private(set) var prompts: [LocalPrompt] = []
+    private(set) var settings: [String: SyncValue]
     private var keys: Set<UUID>
     private var passwords: Set<UUID>
     var heldMachineIDs: Set<String> = []
     var heldPromptIDs: Set<String> = []
+    var heldSettingKeys: Set<String> = []
 
-    init(machines: [LocalMachine], keys: Set<UUID> = [], passwords: Set<UUID> = []) {
+    init(
+        machines: [LocalMachine],
+        keys: Set<UUID> = [],
+        passwords: Set<UUID> = [],
+        settings: [String: SyncValue] = [:]
+    ) {
         self.machines = machines
         self.keys = keys
         self.passwords = passwords
+        self.settings = settings
+    }
+
+    func stringSetting(_ key: String) -> String? {
+        if case .string(let s)? = settings[key] { return s }
+        return nil
     }
 
     func hasSecret(_ id: UUID, kind: SyncHost.AuthKind) -> Bool {
@@ -239,5 +361,9 @@ final class FakeLocalStore: AccountLocalStore {
 
     func setPrompts(_ prompts: [LocalPrompt]) {
         self.prompts = prompts
+    }
+
+    func setSetting(_ key: String, value: SyncValue) {
+        settings[key] = value
     }
 }

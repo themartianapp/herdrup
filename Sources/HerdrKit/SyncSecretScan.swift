@@ -36,6 +36,7 @@ public enum SyncSecretScan {
         ("host key pin", #"(?<![0-9A-Fa-f])[0-9A-Fa-f]{64}(?![0-9A-Fa-f])"#),
         ("invite link", #"herdrup://(guest-invite|pair|account)"#),
         ("invite link", #"(?i)\bhttps?://[^\s/]+(/[^\s?#]*)?/i([/#]|$|\s)"#),
+        ("api key", #"(?<![A-Za-z0-9_-])sk-or-(?:v\d+-)?[A-Za-z0-9_-]{8,}"#),
     ].map { ($0.0, try! NSRegularExpression(pattern: $0.1)) }
 
     /// Findings in one item body (a JSON object).
