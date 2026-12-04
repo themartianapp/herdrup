@@ -50,6 +50,21 @@ final class ChatModel: ObservableObject {
     /// omp's `task` subagents: running, and finished since the newest prompt.
     @Published private(set) var subagents: [TranscriptSubagent] = []
     @Published private(set) var recap: TranscriptRecap?
+    /// The reply rows on the reader's screen once the chat has landed (`ChatView`): the
+    /// prompt history reads a reply once its row is seen. Not published: nothing here draws it.
+    private(set) var seenReplyIDs: Set<String> = []
+    /// The store holds a fresh, error-free read of the session: a page kept from the last
+    /// launch, or one a failed reload left, may not be the session as it is now, so the
+    /// prompt history marks nothing from it.
+    private(set) var transcriptLanded = false
+    /// Called when `seenReplyIDs`, `transcriptLanded` or the turns change.
+    var onSeenChange: (() -> Void)?
+
+    func setSeenReplies(_ ids: Set<String>) {
+        guard ids != seenReplyIDs else { return }
+        seenReplyIDs = ids
+        onSeenChange?()
+    }
 
     var hasPendingSend: Bool {
         outgoing.contains {
@@ -621,6 +636,11 @@ final class ChatModel: ObservableObject {
             assign(\.unsupportedRecoverable, false)
             assign(\.failure, nil)
         }
+        let landed = store.hasSnapshot && !store.isShowingCached && store.lastError == nil
+        if turnsChanged || landed != transcriptLanded {
+            transcriptLanded = landed
+            onSeenChange?()
+        }
     }
 
     private func assign<Value: Equatable>(_ keyPath: ReferenceWritableKeyPath<ChatModel, Value>, _ value: Value) {
@@ -739,6 +759,12 @@ private enum ChatRow: Identifiable, Equatable {
     /// The turn whose prompt this row draws.
     var promptTurnID: String? {
         if case .prompt(let prompt) = self { return prompt.id }
+        return nil
+    }
+
+    /// The transcript entry whose reply this row draws.
+    var replyEntryID: String? {
+        if case .item(.reply(let id, _, _)) = self { return id }
         return nil
     }
 
@@ -931,6 +957,36 @@ private struct ChatPromptTopProbe: ViewModifier {
     }
 }
 
+/// Reports whether a reply row overlaps the chat's viewport, for the prompt history's
+/// read-once-seen marks (`ChatModel.seenReplyIDs`); any other row is left as it is. Reports
+/// only crossings, so scrolling does not redraw the chat, and a row leaving the drawn window
+/// reports itself off screen.
+private struct ChatReplySeenProbe: ViewModifier {
+    let replyID: String?
+    let report: (String, Bool) -> Void
+
+    func body(content: Content) -> some View {
+        if let replyID {
+            content
+                .onGeometryChange(for: Bool.self) { proxy in
+                    proxy.bounds(of: .scrollView).map {
+                        $0.intersects(CGRect(origin: .zero, size: proxy.size))
+                    } ?? false
+                } action: { onScreen in
+                    report(replyID, onScreen)
+                }
+                .onDisappear { report(replyID, false) }
+        } else {
+            content
+        }
+    }
+}
+
+/// The reply rows on screen (`ChatReplySeenProbe`). Kept by reference: a crossing redraws nothing.
+private final class ChatReplyRows {
+    var onScreen: Set<String> = []
+}
+
 /// What a search result answers: the query and the transcript it searched.
 private struct ChatSearchKey: Equatable {
     let query: String
@@ -1014,6 +1070,8 @@ struct ChatView: View {
     @State private var searchTexts = ChatSearchTextCache()
     /// Which drawn prompts sit above the viewport, as their rows report it (the up arrow).
     @State private var promptTops = ChatPromptTops()
+    /// The reply rows on screen, as their rows report it (`ChatModel.seenReplyIDs`).
+    @State private var replyRows = ChatReplyRows()
     /// A form's review waiting to be shown from its top (`revealFormTop`).
     @State private var formReveal = ChatFormReveal()
     /// The oldest drawn prompt on screen or below it: the up arrow searches above this turn.
@@ -1162,11 +1220,14 @@ struct ChatView: View {
         .onDisappear {
             highlightClearTask?.cancel()
             highlightClearTask = nil
+            model.setSeenReplies([])
             #if DEBUG
             SnapshotStress.noteDrawn(model, rows: 0)
             #endif
         }
         .overlay(alignment: .top) { refreshStatus }
+        .onChange(of: landed) { _, _ in publishSeenReplies() }
+        .onChange(of: isActive) { _, _ in publishSeenReplies() }
         .task(id: [isActive, live]) {
             guard isActive else { return }
             if live {
@@ -1349,6 +1410,9 @@ struct ChatView: View {
                     .modifier(ChatPromptTopProbe(turnID: probesPrompts ? row.promptTurnID : nil,
                                                  space: Self.scrollSpace) { id, above in
                         promptTopChanged(id, above: above)
+                    })
+                    .modifier(ChatReplySeenProbe(replyID: row.replyEntryID) { id, onScreen in
+                        replySeenChanged(id, onScreen: onScreen)
                     })
                     .id(row.id)
                     .transition(rowTransition(row))
@@ -1622,6 +1686,22 @@ struct ChatView: View {
         promptTops.above[turnID] = above
         let boundary = currentMineBoundary
         if mineBoundary != boundary { mineBoundary = boundary }
+    }
+
+    private func replySeenChanged(_ replyID: String, onScreen: Bool) {
+        if onScreen {
+            replyRows.onScreen.insert(replyID)
+        } else {
+            replyRows.onScreen.remove(replyID)
+        }
+        publishSeenReplies()
+    }
+
+    /// A reply on screen counts as seen only once the chat has landed (its first scroll to
+    /// the newest turn done: before that, rows pass through the viewport on the way down) and
+    /// while the chat is the front view.
+    private func publishSeenReplies() {
+        model.setSeenReplies(landed && isActive ? replyRows.onScreen : [])
     }
 
     /// Where a tap searches from: above the screen, and above the last jump while the chat is

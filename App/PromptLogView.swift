@@ -42,6 +42,18 @@ final class PromptLogStore: ObservableObject {
     private var lastIncludeGuests = false
     /// Generation counter so a slower earlier load cannot overwrite a newer one.
     private var generation = 0
+    /// The chat the owner sees, if any (`chatShown`), and which of its replies went read.
+    private var seen: SeenChat?
+    private var autoRead = PromptLogAutoRead()
+
+    /// A shown chat (`chatShown`): its pane (`AgentInfo.paneID`), its conversation, the board
+    /// that finds each prompt's agent, and the client its marks go through.
+    private struct SeenChat {
+        let paneID: String
+        let model: ChatModel
+        let agents: [AgentInfo]
+        let client: HerdrClient
+    }
 
     private struct MachineResult: Sendable {
         let machine: GuestMachine
@@ -125,7 +137,8 @@ final class PromptLogStore: ObservableObject {
                     entries: list.entries,
                     open: list.open,
                     unread: list.unread,
-                    countedGuests: includeGuests
+                    countedGuests: includeGuests,
+                    hasOlder: list.nextBeforeID != nil
                 )
             }
         }
@@ -133,6 +146,7 @@ final class PromptLogStore: ObservableObject {
                                                    fresh: fresh, started: started)
         loaded = true
         rebuildBoard()
+        readSeenReplies()
     }
 
     /// Re-filters locally right away (so turning off hides guests immediately) and refetches
@@ -159,6 +173,41 @@ final class PromptLogStore: ObservableObject {
         let shown = PromptLogMark.apply(pendingMarks.map(\.mark), to: batchesByMachine)
         send(PromptLogMark.markAll(Array(shown.values), includeGuests: lastIncludeGuests),
              client: client)
+    }
+
+    /// `paneID`'s chat is the one the owner sees, the app active: each finished reply it shows
+    /// on screen marks its prompt read, once while it stays shown (`PromptLogAutoRead`). Called
+    /// again as the board changes.
+    func chatShown(paneID: String, model: ChatModel, agents: [AgentInfo], client: HerdrClient) {
+        if let seen, seen.model !== model { seen.model.onSeenChange = nil }
+        seen = SeenChat(paneID: paneID, model: model, agents: agents, client: client)
+        model.onSeenChange = { [weak self] in self?.readSeenReplies() }
+        readSeenReplies()
+    }
+
+    /// `paneID`'s chat no longer shows (another view, another pane, the app not active), so a
+    /// reply herdr refused is tried again when it shows again. A chat that took over stays.
+    func chatHidden(paneID: String) {
+        guard let seen, seen.paneID == paneID else { return }
+        seen.model.onSeenChange = nil
+        self.seen = nil
+        readSeenReplies()
+    }
+
+    /// Marks read the replies the shown chat shows, over the log as shown. Only a fresh read
+    /// of the session counts (`ChatModel.transcriptLanded`).
+    private func readSeenReplies() {
+        let batches = PromptLogMark.apply(pendingMarks.map(\.mark), to: batchesByMachine)
+            .sorted { $0.key < $1.key }
+            .map(\.value)
+        let chat = seen.map { seen in
+            PromptLogSeenChat(paneID: seen.paneID,
+                              entries: seen.model.transcriptLanded ? seen.model.store.entries : [],
+                              drawnReplies: seen.model.seenReplyIDs)
+        }
+        let items = autoRead.next(chat, batches: batches, agents: seen?.agents ?? [])
+        guard let seen else { return }
+        send(PromptLogAutoRead.marks(items), client: seen.client)
     }
 
     /// Shows `marks` read, sends them, drops the refused ones and keeps the ones herdr took until

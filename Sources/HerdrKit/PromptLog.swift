@@ -410,15 +410,20 @@ public struct PromptLogMachineBatch: Equatable, Sendable {
     public let unread: Int?
     /// The `include_guests` the totals were read with.
     public let countedGuests: Bool
+    /// herdr has older entries than these (the paged read stopped before the log's start):
+    /// read-once-seen cannot rule out an unread older prompt competing for a reply's turn.
+    public let hasOlder: Bool
 
     public init(machineAlias: String?, machineLabel: String, entries: [PromptLogEntry],
-                open: Int? = nil, unread: Int? = nil, countedGuests: Bool = false) {
+                open: Int? = nil, unread: Int? = nil, countedGuests: Bool = false,
+                hasOlder: Bool = false) {
         self.machineAlias = machineAlias
         self.machineLabel = machineLabel
         self.entries = entries
         self.open = open
         self.unread = unread
         self.countedGuests = countedGuests
+        self.hasOlder = hasOlder
     }
 
     /// What this machine has waiting on the owner: herdr's unread total when it was read with
@@ -453,7 +458,7 @@ public struct PromptLogMachineBatch: Equatable, Sendable {
         let lowered = unread.map { max($0 - marked, stillUnread) }
         return PromptLogMachineBatch(machineAlias: machineAlias, machineLabel: machineLabel,
                                      entries: updated, open: open, unread: lowered,
-                                     countedGuests: countedGuests)
+                                     countedGuests: countedGuests, hasOlder: hasOlder)
     }
 }
 

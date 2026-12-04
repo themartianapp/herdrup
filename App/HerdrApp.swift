@@ -6728,6 +6728,9 @@ struct TerminalPaneContent: View {
     }
     private var showingChat: Bool { shownMode == .chat }
     private var showingTopics: Bool { shownMode == .topics }
+    /// The owner sees this pane's chat: it is shown, the pane is in front and the app is
+    /// active, so prompt history reads the replies it shows (`PromptLogStore.chatShown`).
+    private var chatSeen: Bool { showingChat && isForeground && scenePhase == .active }
     /// iPhone, a topic open: the topic is its own screen ("Topics · A, revised"), with its own
     /// "‹ Topics" header, so the page's header and switch step aside. The terminal is not
     /// mounted under Topics, so this changes no terminal size.
@@ -7178,7 +7181,13 @@ struct TerminalPaneContent: View {
                 terminalInputFocused = false
             }
         }
-        .onDisappear { ctrlArmed = false }
+        .onDisappear {
+            ctrlArmed = false
+            promptLog?.chatHidden(paneID: paneID)
+        }
+        .onAppear { syncSeenChat() }
+        .onChange(of: chatSeen) { _, _ in syncSeenChat() }
+        .onChange(of: rosterAgents) { _, _ in if chatSeen { syncSeenChat() } }
         // When the app returns to the foreground, reseed the FRONT pane the same way the
         // header refresh button does (bump streamGen → remount → a fresh keyframe, which
         // carries the scrollback on current servers; startBackfill()'s read is the fallback
@@ -7422,6 +7431,16 @@ struct TerminalPaneContent: View {
                                  badge: group.map(AgentAvatarBadge.init) ?? .none,
                                  badgeLabel: group?.label ?? "")
             }
+        }
+    }
+
+    /// Tells prompt history whether the owner sees this pane's chat (`chatSeen`).
+    private func syncSeenChat() {
+        guard let promptLog else { return }
+        if chatSeen {
+            promptLog.chatShown(paneID: paneID, model: chatModel, agents: rosterAgents, client: client)
+        } else {
+            promptLog.chatHidden(paneID: paneID)
         }
     }
 
