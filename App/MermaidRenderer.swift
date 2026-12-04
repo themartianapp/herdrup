@@ -175,6 +175,15 @@ final class MermaidRenderer: NSObject {
     /// carries it as its accessibility value): which step, and after how long.
     private var failureNotes: [String: String] = [:]
     func failureNote(_ request: Request) -> String { failureNotes[request.key] ?? "" }
+
+    /// A UI test reusing the app (UITestReset): what a relaunch forgets, the memory cache (a
+    /// relaunch finds rendered diagrams on disk only) and this session's failures. The page
+    /// stays: a warm page renders the same, only sooner.
+    func resetForUITest() {
+        memory.removeAllObjects()
+        failed.removeAll()
+        failureNotes.removeAll()
+    }
     #endif
     private func note(_ key: String, _ text: String, since start: ContinuousClock.Instant) {
         #if DEBUG

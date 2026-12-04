@@ -10,13 +10,35 @@ import HerdrKit
 // Connect over the Citadel transport, list agents, read a pane, render it.
 // Termius-inspired dark. ANSI styling and gestures are follow-ups; plain
 // monospace is a readable terminal v1.
+/// The process entry. A UI test that reuses the running app (`HERDR_UITEST_REUSE`,
+/// App/UITestReset.swift) runs `UITestReuseApp`, whose root can be torn down and rebuilt.
+/// Every other run, and every release build, runs `HerdrApp` with nothing around RootView:
+/// any view layer there changes how RootView's alerts present (HerdrUpAccountTests'
+/// sign-out alert lost its tap under one, #1053).
 @main
+enum HerdrMain {
+    @MainActor static func main() {
+        #if DEBUG
+        if UITestReset.token != nil {
+            UITestReuseApp.main()
+            return
+        }
+        #endif
+        HerdrApp.main()
+    }
+}
+
 struct HerdrApp: App {
     // The app is otherwise pure SwiftUI; the adaptor is only for APNs registration + notification
     // callbacks, which have no SwiftUI equivalent. It bridges to PushCenter; RootView does the rest.
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     init() {
+        Self.launch()
+    }
+
+    /// What every launch does before the first view exists (UITestReuseApp's too).
+    static func launch() {
         // Start the tip-jar transaction listener at launch (mirroring PushCenter), so a
         // transaction that completes outside a purchase() call — e.g. an Ask-to-Buy
         // approved later — is finished promptly instead of waiting for Settings to open.
@@ -24,41 +46,36 @@ struct HerdrApp: App {
         // Chat's column width became the width Chat and Gram share (#541): keep the reader's.
         ConversationColumnWidth.migrate(.standard)
         #if DEBUG
-        // A mock run starts with no downloaded gram files, so what a test sees (the image
-        // card's fetched preview) comes from this run's canned replies, not an earlier one's.
-        if ScreenshotMock.mode != nil { GramView.Downloads.invalidate() }
-        // And from the default column width, so one test's choice can't leak into the next,
-        // unless `HERDR_MOCK_COLUMN_WIDTH=keep` (a relaunch checking the width is remembered).
-        if ScreenshotMock.mode != nil, ProcessInfo.processInfo.environment["HERDR_MOCK_COLUMN_WIDTH"] != "keep" {
-            UserDefaults.standard.removeObject(forKey: ConversationColumnWidth.storageKey)
-        }
-        // And from no prompts sent and no star card answered, unless `HERDR_MOCK_STAR_PROMPT=keep`.
-        if ScreenshotMock.mode != nil {
-            GitHubStarPrompt.resetForMockLaunch(ProcessInfo.processInfo.environment, in: .standard)
-        }
+        // A mock run starts clean: no downloaded gram files, the default column width, no
+        // star prompt answered. A UI test reusing the app gets the same at each reset.
+        UITestReset.launchResets()
+        UITestReset.listen()
         #endif
     }
 
     var body: some Scene {
         WindowGroup {
             RootView()
-                .onOpenURL { url in
-                    // A pairing link (herdrup://pair#…) opens its confirmation; nothing
-                    // connects before the person taps Connect.
-                    if PairingRouter.isPairingLink(url) {
-                        PairingRouter.shared.open(url.absoluteString)
-                        return
-                    }
-                    // A guest invite (herdrup://guest-invite#…, or the relay's https /i/… page)
-                    // opens the Accept screen; everything else is the agent deep link.
-                    if GuestInviteRouter.isInviteLink(url) {
-                        GuestInviteRouter.shared.open(url.absoluteString)
-                        return
-                    }
-                    guard let paneID = AgentActivityDeepLink.agentID(from: url) else { return }
-                    PushCenter.shared.tapped(paneID: paneID)
-                }
+                .onOpenURL(perform: Self.open)
         }
+    }
+
+    /// Every launch's URL handling (UITestReuseApp's too).
+    static func open(_ url: URL) {
+        // A pairing link (herdrup://pair#…) opens its confirmation; nothing
+        // connects before the person taps Connect.
+        if PairingRouter.isPairingLink(url) {
+            PairingRouter.shared.open(url.absoluteString)
+            return
+        }
+        // A guest invite (herdrup://guest-invite#…, or the relay's https /i/… page)
+        // opens the Accept screen; everything else is the agent deep link.
+        if GuestInviteRouter.isInviteLink(url) {
+            GuestInviteRouter.shared.open(url.absoluteString)
+            return
+        }
+        guard let paneID = AgentActivityDeepLink.agentID(from: url) else { return }
+        PushCenter.shared.tapped(paneID: paneID)
     }
 }
 
@@ -12227,6 +12244,8 @@ final class GramPostRecorder: @unchecked Sendable {
             stored.append((to: to, text: text, file: file))
         }
     }
+
+    func reset() { lock.withLock { stored = [] } }
 }
 
 /// Per-`MockTransport` `HERDR_MOCK_GRAM_POST_FAIL=N` refusal counter: the first N attachment
@@ -12237,6 +12256,9 @@ final class GramPostRecorder: @unchecked Sendable {
 final class GramPostFailureCounter: @unchecked Sendable {
     /// Uploads refused on any transport in this process.
     private static let refused = RefusedUploads()
+
+    /// A UI test reusing the app (UITestReset): no upload refused yet.
+    static func resetForUITest() { refused.removeAll() }
 
     private let lock = NSLock()
     private var remaining: Int
@@ -12267,6 +12289,7 @@ private final class RefusedUploads: @unchecked Sendable {
 
     func contains(_ key: String) -> Bool { lock.withLock { keys.contains(key) } }
     func insert(_ key: String) { lock.withLock { _ = keys.insert(key) } }
+    func removeAll() { lock.withLock { keys = [] } }
 }
 
 /// `HERDR_MOCK_GRAM_LIST_FAIL=1` gate: the first page head `gram.list` (the page's first load;
@@ -12292,6 +12315,8 @@ final class GramListFailureGate: @unchecked Sendable {
             return headLists > 1
         }
     }
+
+    func reset() { lock.withLock { headLists = 0 } }
 }
 
 /// The mock daemon's read state: the ids `gram.mark_read` marked, which later `gram.list`
@@ -12328,6 +12353,14 @@ final class GramOwnerReads: @unchecked Sendable {
         }
         try? await Task.sleep(nanoseconds: 1_000_000_000)
     }
+
+    func reset() {
+        lock.withLock {
+            stored = []
+            marks = 0
+            headLists = 0
+        }
+    }
 }
 
 /// The `gram.get_file` calls MockTransport answered, counted per message id. Read through
@@ -12341,6 +12374,8 @@ final class GramGetFileRecorder: @unchecked Sendable {
     func record(_ id: String) {
         lock.withLock { stored[id, default: 0] += 1 }
     }
+
+    func reset() { lock.withLock { stored = [:] } }
 }
 
 /// The paged Gram mock's server side (`HERDR_MOCK_GRAM_PAGED=1`): how many older pages it
@@ -12361,6 +12396,27 @@ final class GramPagingMock: @unchecked Sendable {
             servedPages = max(servedPages, page)
             requests += 1
         }
+    }
+
+    func reset() {
+        lock.withLock {
+            servedPages = 0
+            requests = 0
+        }
+    }
+}
+
+extension MockTransport {
+    /// A UI test reusing the app (UITestReset): the mock daemon's process-wide state as a
+    /// fresh launch has it. What a transport value holds itself (GramPostFailureCounter's
+    /// budget) starts over with the new transport the rebuilt tree makes.
+    static func resetForUITest() {
+        gramPostRecorder.reset()
+        gramGetFileRecorder.reset()
+        gramOwnerReads.reset()
+        gramListFailures.reset()
+        GramPostFailureCounter.resetForUITest()
+        GramPagingMock.shared.reset()
     }
 }
 

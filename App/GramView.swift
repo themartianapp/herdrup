@@ -3051,6 +3051,8 @@ private struct GramSavedFeed: View {
 enum GramRowRenders {
     private(set) static var count = 0
     static func record() { count += 1 }
+    /// A UI test reusing the app (UITestReset): no row drawn yet.
+    static func reset() { count = 0 }
 }
 
 /// The `gram-row-renders` probe: `GramRowRenders.count` as its label, polled. Its own view and

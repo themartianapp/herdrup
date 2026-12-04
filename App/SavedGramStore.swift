@@ -91,6 +91,17 @@ final class SavedGramStore: ObservableObject {
         ids = Set(decoded.map(\.id))
     }
 
+    #if DEBUG
+    /// A UI test reusing the app (UITestReset): the saves a fresh launch starts with, from
+    /// the same environment (none in a mock run, or `HERDR_MOCK_GRAM_SAVED`'s).
+    func resetForUITest() {
+        let fresh = SavedGramStore()
+        saved = fresh.saved
+        ids = fresh.ids
+        persists = fresh.persists
+    }
+    #endif
+
     func isSaved(_ id: String) -> Bool { ids.contains(id) }
 
     /// Save a copy of the message, or un-save it if already saved.

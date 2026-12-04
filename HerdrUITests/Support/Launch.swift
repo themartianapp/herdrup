@@ -28,6 +28,40 @@ extension XCUIApplication {
         return app
     }
 
+    /// The `mock` fixture as a fresh launch shows it, from the running app when it can be:
+    /// a launch costs about 5 s (XCUITest's automation session, ending the previous app,
+    /// waiting for idle), so tests that share a mock and add no environment of their own
+    /// share one app. The app this launched (`HERDR_UITEST_REUSE=<token>`) draws the probe
+    /// `uitest-generation`, `<token>:<resets>`. When the running app is that one and nothing
+    /// else launched since, this posts the app's reset notification (App/UITestReset.swift)
+    /// and returns only once the probe reads the next generation: the reset finished.
+    /// Otherwise, a fresh launch. A reset that never finishes fails the test.
+    static func reused(mock: String) -> XCUIApplication {
+        if let last = ReusedApp.last, last.mock == mock, last.app.state == .runningForeground {
+            let probe = last.app.descendants(matching: .any)["uitest-generation"].firstMatch
+            if probe.exists, probe.label == "\(last.token):\(last.generation)" {
+                ReusedApp.last = nil
+                // UITestReset.resetNotification(token:); the simulator's apps and this runner
+                // share one Darwin notification center.
+                CFNotificationCenterPostNotification(
+                    CFNotificationCenterGetDarwinNotifyCenter(),
+                    CFNotificationName("com.jerryfane.herdr.uitest-reset.\(last.token)" as CFString),
+                    nil, nil, true)
+                let next = "\(last.token):\(last.generation + 1)"
+                guard poll(15, every: 0.1, { probe.exists && probe.label == next }) else {
+                    XCTFail("the reused app never finished its reset; probe says \(probe.exists ? probe.label : "nothing")")
+                    return last.app
+                }
+                ReusedApp.last = (last.app, mock, last.token, last.generation + 1)
+                return last.app
+            }
+        }
+        let token = UUID().uuidString
+        let app = launched(mock: mock, environment: ["HERDR_UITEST_REUSE": token])
+        ReusedApp.last = (app, mock, token, 0)
+        return app
+    }
+
     var terminalSurface: XCUIElement {
         // String subscripts also compare labels/values. A first-match walk can
         // time out fetching those unrelated attributes after app reactivation.
@@ -35,4 +69,10 @@ extension XCUIApplication {
             .matching(NSPredicate(format: "identifier == %@", "terminal-surface"))
             .firstMatch
     }
+}
+
+/// The app `XCUIApplication.reused(mock:)` launched or reset last: its mock, its launch token
+/// and the generation its probe reads. Nil after a reset that did not finish.
+private enum ReusedApp {
+    static var last: (app: XCUIApplication, mock: String, token: String, generation: Int)?
 }
