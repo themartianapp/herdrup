@@ -48,17 +48,21 @@ public enum WebViewPolicy {
     public static let allowedInlineURLs = ["about:blank", "data:text/html,hi", "data:image/png;base64,AAAA"]
 
     /// Whether the viewer may let a frame INSIDE the document (an `<iframe>`, never the
-    /// main frame) load `url` once the document itself has loaded. Only inline sources
-    /// qualify: `about:srcdoc` (an `<iframe srcdoc>`), `about:blank` and `data:`. Their
-    /// content is already in the file, and the network rule list still applies inside
-    /// the frame. Everything else, `javascript:` included, stays frozen with the main frame.
+    /// main frame) load `url`, when WebKit asks the navigation delegate. Only inline
+    /// sources qualify: `about:srcdoc` (an `<iframe srcdoc>`), `about:blank` (with any
+    /// query, as HTML defines it) and `data:`. Their content is already in the file, and
+    /// the network rule list still applies inside the frame. This decides loads only:
+    /// WebKit runs a `javascript:` URL as script without asking the delegate, so the
+    /// JavaScript switch governs those, as it governs the page's own scripts.
     public static func allowsInlineFrameLoad(_ url: URL?) -> Bool {
         guard let url, let scheme = url.scheme?.lowercased() else { return false }
         if scheme == "data" { return true }
         guard scheme == "about" else { return false }
         let page = url.absoluteString.lowercased().split(separator: "#", maxSplits: 1,
                                                          omittingEmptySubsequences: false)[0]
-        return page == "about:srcdoc" || page == "about:blank"
+        if page == "about:srcdoc" { return true }
+        return page.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)[0]
+            == "about:blank"
     }
 
     /// `UserDefaults` key behind the Settings switch that lets a previewed document run
