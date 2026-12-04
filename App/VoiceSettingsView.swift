@@ -53,7 +53,8 @@ struct VoiceSettingsView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var apiKeyDraft = ""
-    @State private var loadedKeySnapshot: String?
+    @State private var lastLoadedKey = ""
+    @State private var keyDraftEdited = false
     @State private var showKey = false
     @State private var customModelMode = false
     @State private var customModelDraft = ""
@@ -224,7 +225,8 @@ struct VoiceSettingsView: View {
             .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous).stroke(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
             .onSubmit { verifyAndSaveKey() }
             .onChange(of: apiKeyDraft) { _, updated in
-                if keyStatus != nil && updated != loadedKeySnapshot {
+                if updated != lastLoadedKey {
+                    keyDraftEdited = true
                     keyStatus = nil
                 }
             }
@@ -388,16 +390,18 @@ struct VoiceSettingsView: View {
     }
 
     private func refreshKeyFromKeychain() {
-        let draftUntouched = loadedKeySnapshot == nil || apiKeyDraft == loadedKeySnapshot
-        if !testingKey && draftUntouched {
+        if !testingKey && !keyDraftEdited {
             do {
                 let latest = try store.loadAPIKey() ?? ""
-                loadedKeySnapshot = latest
-                if apiKeyDraft != latest {
-                    apiKeyDraft = latest
+                if latest != lastLoadedKey {
+                    lastLoadedKey = latest
+                    if apiKeyDraft != latest {
+                        apiKeyDraft = latest
+                        keyStatus = nil
+                    }
                 }
             } catch {
-                // Keep last known draft and presence if Keychain is transiently unreadable.
+                // Keep last known draft, edit state, and presence if Keychain is transiently unreadable.
             }
         } else {
             store.refreshFromKeychain()
@@ -442,7 +446,8 @@ struct VoiceSettingsView: View {
                 let suffix = info.label.flatMap { $0.isEmpty ? nil : " (\($0))" } ?? ""
                 let currentDraft = apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                 if currentDraft == candidate {
-                    loadedKeySnapshot = apiKeyDraft
+                    lastLoadedKey = apiKeyDraft
+                    keyDraftEdited = false
                     keyStatus = .verified("Key verified & saved\(suffix)")
                 } else {
                     keyStatus = .savedEarlier("Previous key saved\(suffix). Tap Save & test to verify this edited key.")
@@ -476,8 +481,9 @@ struct VoiceSettingsView: View {
         cancelPendingVerification()
         do {
             try store.deleteAPIKey()
-            loadedKeySnapshot = ""
+            lastLoadedKey = ""
             apiKeyDraft = ""
+            keyDraftEdited = false
             keyStatus = nil
         } catch {
             keyStatus = .failed("Couldn't clear key: \(error)")

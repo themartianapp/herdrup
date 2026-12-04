@@ -958,15 +958,12 @@ public final class OpenRouterVoiceClient: Sendable {
 
 /// Storage errors surfaced by `VoiceKeyBackend` implementations.
 public enum VoiceKeyBackendError: Error, LocalizedError, Equatable, CustomStringConvertible, Sendable {
-    /// Synchronizable (iCloud Keychain) storage is unavailable on this runtime or build
-    /// (e.g., unsigned simulator or missing sync entitlement). Callers fall back to local-only.
-    case synchronizableUnavailable(status: Int32)
-    /// Any other storage failure (for example, a locked Keychain or unexpected `OSStatus`).
+    /// A Keychain operation failed with the given `OSStatus`.
     case storageFailure(status: Int32)
 
     public var status: Int32 {
         switch self {
-        case .synchronizableUnavailable(let status), .storageFailure(let status):
+        case .storageFailure(let status):
             return status
         }
     }
@@ -978,134 +975,149 @@ public enum VoiceKeyBackendError: Error, LocalizedError, Equatable, CustomString
     public var errorDescription: String? { description }
 }
 
+/// Stored state of one Keychain partition for the OpenRouter API key.
+public enum VoiceKeySlotState: Equatable, Sendable {
+    /// No item exists in this partition (`errSecItemNotFound`).
+    case absent
+    /// An explicit empty-data tombstone exists, meaning a device cleared the key.
+    case cleared
+    /// An active, non-empty trimmed API key is stored.
+    case present(String)
+
+    public var key: String? {
+        if case .present(let value) = self { return value }
+        return nil
+    }
+}
+
 /// Minimal Keychain seam for storing the user's BYOK OpenRouter API key across synchronizable
 /// (iCloud Keychain) and legacy device-local partitions. Platform-free so migration and fallback
 /// invariants are unit-tested on Linux.
 public protocol VoiceKeyBackend: Sendable {
-    func load(synchronizable: Bool) throws -> String?
+    /// Whether this runtime/build supports synchronizable iCloud Keychain items (true on signed
+    /// device/App Store builds with a Keychain access group; false on unsigned simulator builds).
+    var supportsSynchronizable: Bool { get }
+    func loadState(synchronizable: Bool) throws -> VoiceKeySlotState
     /// Creates the item only when absent (`SecItemAdd` without update). Returns `true` when
     /// created, or `false` if an item already existed (`errSecDuplicateItem`).
     func addIfAbsent(_ key: String, synchronizable: Bool) throws -> Bool
+    /// Saves or updates the item (including writing an empty `""` cleared tombstone).
     func save(_ key: String, synchronizable: Bool) throws
     func delete(synchronizable: Bool) throws
 }
 
-/// Synchronizable-first OpenRouter API key store with seamless one-way migration from legacy
-/// device-local Keychain items and clean fallback when iCloud Keychain is unavailable.
-public struct SynchronizableVoiceKeyStore<Backend: VoiceKeyBackend>: Sendable {
+/// Synchronizable-first OpenRouter API key store with seamless create-only migration from legacy
+/// device-local Keychain items, cleared tombstones so remote Clear cannot resurrect a legacy copy,
+/// and deterministic local-only storage when `backend.supportsSynchronizable` is false.
+public final class SynchronizableVoiceKeyStore<Backend: VoiceKeyBackend>: @unchecked Sendable {
     public let backend: Backend
+    private let lock = NSLock()
+    /// True once this process has confirmed the legacy local-only slot is absent/deleted, avoiding
+    /// redundant `SecItemDelete` calls on every read.
+    private var legacyRetired = false
 
     public init(backend: Backend) {
         self.backend = backend
     }
 
-    /// Loads the OpenRouter API key.
-    ///
-    /// Queries iCloud Keychain (`synchronizable: true`) first. When a synced key is authoritative,
-    /// any leftover legacy local copy is retired so a later remote Clear cannot resurrect it. If no
-    /// synced key exists yet, any legacy local-only item is migrated create-only (`addIfAbsent`) so
-    /// a synced key arriving concurrently is never overwritten. If iCloud Keychain is unavailable
-    /// (or migration fails), returns the local key without deleting or losing it.
-    public func loadAPIKey() throws -> String? {
-        let syncedKey: String?
-        do {
-            syncedKey = try normalized(backend.load(synchronizable: true))
-        } catch VoiceKeyBackendError.synchronizableUnavailable {
-            return try normalized(backend.load(synchronizable: false))
-        }
-        if let syncedKey {
-            // Retire any stale legacy local copy now that a synced key is authoritative, so a
-            // remote Clear on another device cannot later resurrect the old local copy.
-            try? backend.delete(synchronizable: false)
-            return syncedKey
-        }
-        guard let legacyKey = try normalized(backend.load(synchronizable: false)) else {
-            return nil
-        }
-        do {
-            let created = try backend.addIfAbsent(legacyKey, synchronizable: true)
-            if created {
-                // Only remove the legacy local copy after the create-only synced write succeeded.
-                try? backend.delete(synchronizable: false)
-                return legacyKey
-            }
-            // A synced key arrived concurrently between the miss and addIfAbsent: prefer it and
-            // retire the legacy local copy without overwriting the arriving key.
-            if let arriving = try normalized(backend.load(synchronizable: true)) {
-                try? backend.delete(synchronizable: false)
-                return arriving
-            }
-        } catch {
-            // Keep the legacy local copy intact and still return it.
-        }
-        return legacyKey
+    private func isLegacyRetired() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return legacyRetired
     }
 
-    /// Saves the OpenRouter API key to iCloud Keychain (`synchronizable: true`) and deletes any
-    /// legacy device-local copy so it can never shadow future synced updates. Falls back to
-    /// device-local storage only when iCloud Keychain is confirmed unavailable (never when an
-    /// existing synced key remains readable and would shadow the local write).
+    private func markLegacyRetired() {
+        lock.lock()
+        legacyRetired = true
+        lock.unlock()
+    }
+
+    private func retireLegacyIfNeeded() {
+        guard !isLegacyRetired() else { return }
+        do {
+            try backend.delete(synchronizable: false)
+            markLegacyRetired()
+        } catch {
+            // Retry cleanup on the next read; the synced item or `.cleared` tombstone remains
+            // authoritative so this legacy copy can never be resurrected.
+        }
+    }
+
+    /// Loads the OpenRouter API key.
+    ///
+    /// On runtimes where `backend.supportsSynchronizable` is false (e.g., unsigned simulator),
+    /// reads directly from the device-local partition. Otherwise reads iCloud Keychain first:
+    /// - `.present(key)`: retires any leftover legacy copy once and returns `key`.
+    /// - `.cleared`: retires any leftover legacy copy once and returns `nil` (never resurrects).
+    /// - `.absent`: checks the legacy local partition and, if present, migrates create-only via
+    ///   `addIfAbsent` so a concurrently arriving synced key or cleared tombstone is never overwritten.
+    public func loadAPIKey() throws -> String? {
+        guard backend.supportsSynchronizable else {
+            return try backend.loadState(synchronizable: false).key
+        }
+        switch try backend.loadState(synchronizable: true) {
+        case .present(let syncedKey):
+            retireLegacyIfNeeded()
+            return syncedKey
+        case .cleared:
+            retireLegacyIfNeeded()
+            return nil
+        case .absent:
+            guard !isLegacyRetired() else { return nil }
+            guard case .present(let legacyKey) = try backend.loadState(synchronizable: false) else {
+                markLegacyRetired()
+                return nil
+            }
+            do {
+                let created = try backend.addIfAbsent(legacyKey, synchronizable: true)
+                if created {
+                    retireLegacyIfNeeded()
+                    return legacyKey
+                }
+                // A synced key or cleared tombstone arrived concurrently between `.absent` and
+                // `addIfAbsent`: honor it and retire the legacy copy without overwriting.
+                switch try backend.loadState(synchronizable: true) {
+                case .present(let arriving):
+                    retireLegacyIfNeeded()
+                    return arriving
+                case .cleared:
+                    retireLegacyIfNeeded()
+                    return nil
+                case .absent:
+                    return legacyKey
+                }
+            } catch {
+                // Keep the legacy local copy intact and still return it if migration write fails.
+                return legacyKey
+            }
+        }
+    }
+
+    /// Saves the OpenRouter API key. On synchronizable runtimes, writes to iCloud Keychain and
+    /// retires any legacy local copy. Never falls back silently on a transient synced failure.
     public func saveAPIKey(_ key: String) throws {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             try deleteAPIKey()
             return
         }
-        do {
-            try backend.save(trimmed, synchronizable: true)
-            try? backend.delete(synchronizable: false)
-        } catch VoiceKeyBackendError.synchronizableUnavailable(let status) {
-            try ensureNoActiveSyncedKey(mutationStatus: status)
+        guard backend.supportsSynchronizable else {
             try backend.save(trimmed, synchronizable: false)
-        }
-    }
-
-    /// Deletes both synchronizable and legacy device-local items so Remove clears everything.
-    /// Fails if an existing synced key remains readable after a refused synced delete.
-    public func deleteAPIKey() throws {
-        var firstError: Error?
-        do {
-            try backend.delete(synchronizable: true)
-        } catch VoiceKeyBackendError.synchronizableUnavailable(let status) {
-            do {
-                try ensureNoActiveSyncedKey(mutationStatus: status)
-            } catch {
-                firstError = error
-            }
-        } catch {
-            firstError = error
-        }
-        do {
-            try backend.delete(synchronizable: false)
-        } catch {
-            if firstError == nil { firstError = error }
-        }
-        if let firstError {
-            throw firstError
-        }
-    }
-
-    /// Verifies that no synced key remains readable before treating `.synchronizableUnavailable`
-    /// as a local-only runtime. If a synced key can still be read (or reading fails unexpectedly),
-    /// throws `.storageFailure` so Save/Clear never falsely report success while an old synced key
-    /// stays active.
-    private func ensureNoActiveSyncedKey(mutationStatus: Int32) throws {
-        do {
-            if try normalized(backend.load(synchronizable: true)) != nil {
-                throw VoiceKeyBackendError.storageFailure(status: mutationStatus)
-            }
-        } catch VoiceKeyBackendError.synchronizableUnavailable {
             return
-        } catch let error as VoiceKeyBackendError {
-            throw error
-        } catch {
-            throw VoiceKeyBackendError.storageFailure(status: mutationStatus)
         }
+        try backend.save(trimmed, synchronizable: true)
+        retireLegacyIfNeeded()
     }
 
-    private func normalized(_ raw: String?) -> String? {
-        guard let raw else { return nil }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+    /// Clears the OpenRouter API key. On synchronizable runtimes, writes an empty `.cleared`
+    /// tombstone to iCloud Keychain (so another device with an un-migrated legacy key never
+    /// resurrects it) and deletes any legacy local copy.
+    public func deleteAPIKey() throws {
+        guard backend.supportsSynchronizable else {
+            try backend.delete(synchronizable: false)
+            return
+        }
+        try backend.save("", synchronizable: true)
+        try backend.delete(synchronizable: false)
+        markLegacyRetired()
     }
 }

@@ -157,7 +157,7 @@ interface Schema {
 }
 
 /** Recognizable OpenRouter API key (defense in depth on free-text voice fields). */
-const OPENROUTER_KEY = /sk-or-(?:v\d+-)?[A-Za-z0-9_-]{8,}/i;
+const OPENROUTER_KEY = /sk-or-v[0-9]+-[A-Za-z0-9_-]{16,}/i;
 /** Visible printable ASCII (0x21..0x7E), 1..128 bytes — shared verbatim with Swift SyncValidation. */
 const VOICE_MODEL_ID = /^[\x21-\x7E]{1,128}$/;
 

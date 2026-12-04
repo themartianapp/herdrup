@@ -595,6 +595,7 @@ final class HerdrUpAccount: ObservableObject {
         }
         let local = SavedStoresAccountLocal(hosts: .shared, prompts: .shared, voice: .shared, defaults: defaults)
         let syncedSettingKeys: Set<String> = offersVoiceSettings ? Set(SyncVoiceSettingKey.all) : []
+        await sync.setAllowedSettingKeys(syncedSettingKeys)
         let run = AccountLocalSync(engine: sync, store: local, syncedSettingKeys: syncedSettingKeys) { [weak self] active in
             self?.applying = active
         }

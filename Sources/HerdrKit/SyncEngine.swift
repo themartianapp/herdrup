@@ -107,6 +107,9 @@ public actor SyncEngine {
     /// ended: after every await it checks this, and drops its results without touching
     /// `state` or the store, so a sign-out mid-sync can't write the old account's copy back.
     private var epoch = 0
+    /// When non-nil, outbound pushes only send `.settings` changes whose key is in this set; other
+    /// queued `.settings` changes stay pending until the service advertises support for them.
+    private var allowedSettingKeys: Set<String>?
 
     public init(session: AccountSession, store: SyncStateStore, now: @escaping @Sendable () -> Date = { Date() }) throws {
         self.session = session
@@ -153,13 +156,18 @@ public actor SyncEngine {
         try store.deleteSyncState()
     }
 
+    /// Configures which `.settings` keys outbound pushes may send (`nil` allows all valid keys).
+    /// Applies to every `sync()` call on this engine (including share syncs).
+    public func setAllowedSettingKeys(_ keys: Set<String>?) {
+        allowedSettingKeys = keys
+    }
+
     /// Pushes the queue, then pulls. Concurrent calls share one run. A run that `clear()`
-    /// ended throws `CancellationError`. When `allowedSettingKeys` is non-nil, queued `.settings`
-    /// changes outside that set stay queued without being sent until the service advertises them.
-    public func sync(allowedSettingKeys: Set<String>? = nil) async throws -> SyncReport {
+    /// ended throws `CancellationError`.
+    public func sync() async throws -> SyncReport {
         if let running { return try await running.value }
         let started = epoch
-        let task = Task { try await self.run(epoch: started, allowedSettingKeys: allowedSettingKeys) }
+        let task = Task { try await self.run(epoch: started) }
         running = task
         defer { if running == task { running = nil } }
         return try await task.value
@@ -170,10 +178,10 @@ public actor SyncEngine {
         guard epoch == started else { throw CancellationError() }
     }
 
-    private func run(epoch started: Int, allowedSettingKeys: Set<String>?) async throws -> SyncReport {
+    private func run(epoch started: Int) async throws -> SyncReport {
         let before = effective()
         var report = SyncReport()
-        try await push(into: &report, epoch: started, allowedSettingKeys: allowedSettingKeys)
+        try await push(into: &report, epoch: started)
         try await pull(into: &report, epoch: started)
         try ensureCurrent(started)
         try store.saveSyncState(state)
@@ -188,7 +196,7 @@ public actor SyncEngine {
 
     // MARK: Push
 
-    private func push(into report: inout SyncReport, epoch started: Int, allowedSettingKeys: Set<String>?) async throws {
+    private func push(into report: inout SyncReport, epoch started: Int) async throws {
         // The queue boundary: a change from a stored state was never checked by `stage`.
         var eligible: [SyncChange] = []
         for change in state.pending {

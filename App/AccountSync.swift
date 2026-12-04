@@ -17,6 +17,7 @@ final class SavedStoresAccountLocal: AccountLocalStore {
 
     private static let hostIDsKey = "account.sync.hostIDs"
     private static let promptIDsKey = "account.sync.promptIDs"
+    private static let settingsBaselineKey = "account.sync.settingsBaseline"
 
     init(
         hosts: SavedHostsStore,
@@ -33,6 +34,7 @@ final class SavedStoresAccountLocal: AccountLocalStore {
     static func forget(_ defaults: UserDefaults) {
         defaults.removeObject(forKey: hostIDsKey)
         defaults.removeObject(forKey: promptIDsKey)
+        defaults.removeObject(forKey: settingsBaselineKey)
     }
 
     var machines: [LocalMachine] {
@@ -95,6 +97,23 @@ final class SavedStoresAccountLocal: AccountLocalStore {
     var heldPromptIDs: Set<String> {
         get { Set(defaults.stringArray(forKey: Self.promptIDsKey) ?? []) }
         set { defaults.set(newValue.sorted(), forKey: Self.promptIDsKey) }
+    }
+
+    var syncedSettingsBaseline: [String: SyncValue] {
+        get {
+            guard let data = defaults.data(forKey: Self.settingsBaselineKey),
+                  let decoded = try? JSONDecoder().decode([String: SyncValue].self, from: data) else {
+                return [:]
+            }
+            return decoded
+        }
+        set {
+            if newValue.isEmpty {
+                defaults.removeObject(forKey: Self.settingsBaselineKey)
+            } else if let encoded = try? JSONEncoder().encode(newValue) {
+                defaults.set(encoded, forKey: Self.settingsBaselineKey)
+            }
+        }
     }
 }
 

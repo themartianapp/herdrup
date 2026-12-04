@@ -3,18 +3,18 @@ import Foundation
 import HerdrKit
 import Security
 
-/// iCloud Keychain store for the user's BYOK OpenRouter API key.
+/// iCloud Keychain backend for the user's BYOK OpenRouter API key.
 ///
-/// Stores the key as a synchronizable iCloud Keychain item (`kSecAttrSynchronizable = true`,
-/// `kSecAttrAccessibleAfterFirstUnlock`) so it syncs automatically across the user's Apple devices
-/// signed into the same Apple Account while never touching HerdrUp servers. Existing device-local
-/// items (`kSecAttrSynchronizable = false`) migrate one-way on read/write, and environments where
-/// iCloud Keychain is unavailable (such as unsigned simulator builds) fall back cleanly to
-/// device-local storage (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`).
+/// Pure `Security` adapter implementing `VoiceKeyBackend`; migration, cleared tombstones, and
+/// local-only runtime selection live in `HerdrKit`'s `SynchronizableVoiceKeyStore`.
 struct KeychainVoiceKeyStore: VoiceKeyBackend {
     var service = "dev.herdr.voice"
     var account = "openrouter-api-key"
     var accessGroup: String? = AppKeychain.bundleAccessGroup
+
+    /// Signed builds carry `$(AppIdentifierPrefix)com.jerryfane.herdr` and use iCloud Keychain;
+    /// unsigned simulator builds omit `accessGroup` and operate strictly device-local.
+    var supportsSynchronizable: Bool { accessGroup != nil }
 
     private func baseQuery(synchronizable: Bool) -> [String: Any] {
         var query: [String: Any] = [
@@ -27,37 +27,19 @@ struct KeychainVoiceKeyStore: VoiceKeyBackend {
         return query
     }
 
-    private func mapStatus(_ status: OSStatus, synchronizable: Bool) -> VoiceKeyBackendError {
-        if synchronizable && Self.isSynchronizableUnavailable(status) {
-            return .synchronizableUnavailable(status: status)
-        }
-        return .storageFailure(status: status)
-    }
-
-    static func isSynchronizableUnavailable(_ status: OSStatus) -> Bool {
-        switch status {
-        case errSecMissingEntitlement, errSecNotAvailable, errSecUnimplemented, errSecParam:
-            return true
-        default:
-            return false
-        }
-    }
-
-    // MARK: VoiceKeyBackend
-
-    func load(synchronizable: Bool) throws -> String? {
+    func loadState(synchronizable: Bool) throws -> VoiceKeySlotState {
         var query = baseQuery(synchronizable: synchronizable)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
-        if status == errSecItemNotFound { return nil }
+        if status == errSecItemNotFound { return .absent }
         guard status == errSecSuccess, let data = item as? Data else {
-            throw mapStatus(status, synchronizable: synchronizable)
+            throw VoiceKeyBackendError.storageFailure(status: status)
         }
-        guard let text = String(data: data, encoding: .utf8) else { return nil }
+        guard let text = String(data: data, encoding: .utf8) else { return .cleared }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+        return trimmed.isEmpty ? .cleared : .present(trimmed)
     }
 
     func addIfAbsent(_ key: String, synchronizable: Bool) throws -> Bool {
@@ -71,7 +53,7 @@ struct KeychainVoiceKeyStore: VoiceKeyBackend {
         let status = SecItemAdd(add as CFDictionary, nil)
         if status == errSecSuccess { return true }
         if status == errSecDuplicateItem { return false }
-        throw mapStatus(status, synchronizable: synchronizable)
+        throw VoiceKeyBackendError.storageFailure(status: status)
     }
 
     func save(_ key: String, synchronizable: Bool) throws {
@@ -87,36 +69,27 @@ struct KeychainVoiceKeyStore: VoiceKeyBackend {
         let updated = SecItemUpdate(query as CFDictionary, attrs as CFDictionary)
         if updated == errSecSuccess { return }
         guard updated == errSecItemNotFound else {
-            throw mapStatus(updated, synchronizable: synchronizable)
+            throw VoiceKeyBackendError.storageFailure(status: updated)
         }
         var add = query
         add[kSecValueData as String] = value
         add[kSecAttrAccessible as String] = accessible
         let added = SecItemAdd(add as CFDictionary, nil)
-        guard added == errSecSuccess else {
-            throw mapStatus(added, synchronizable: synchronizable)
+        if added == errSecSuccess { return }
+        if added == errSecDuplicateItem {
+            // An item arrived from iCloud between SecItemUpdate and SecItemAdd: update it now.
+            let retry = SecItemUpdate(query as CFDictionary, attrs as CFDictionary)
+            if retry == errSecSuccess { return }
+            throw VoiceKeyBackendError.storageFailure(status: retry)
         }
+        throw VoiceKeyBackendError.storageFailure(status: added)
     }
 
     func delete(synchronizable: Bool) throws {
         let status = SecItemDelete(baseQuery(synchronizable: synchronizable) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw mapStatus(status, synchronizable: synchronizable)
+            throw VoiceKeyBackendError.storageFailure(status: status)
         }
-    }
-
-    // MARK: High-level API
-
-    func loadAPIKey() throws -> String? {
-        try SynchronizableVoiceKeyStore(backend: self).loadAPIKey()
-    }
-
-    func saveAPIKey(_ key: String) throws {
-        try SynchronizableVoiceKeyStore(backend: self).saveAPIKey(key)
-    }
-
-    func deleteAPIKey() throws {
-        try SynchronizableVoiceKeyStore(backend: self).deleteAPIKey()
     }
 }
 
@@ -148,13 +121,14 @@ final class VoicePreferencesStore: ObservableObject {
     @Published private(set) var hasAPIKey: Bool
 
     private let defaults: UserDefaults
-    private let keychain: KeychainVoiceKeyStore
+    private let keyStore: SynchronizableVoiceKeyStore<KeychainVoiceKeyStore>
     private var suppressPersistence = false
 
     init(defaults: UserDefaults = .standard, keychain: KeychainVoiceKeyStore = KeychainVoiceKeyStore()) {
         self.defaults = defaults
-        self.keychain = keychain
-        let hasKey = ((try? keychain.loadAPIKey()) ?? nil) != nil
+        let store = SynchronizableVoiceKeyStore(backend: keychain)
+        self.keyStore = store
+        let hasKey = ((try? store.loadAPIKey()) ?? nil) != nil
         let resolved = VoiceConfiguration.resolve(
             engineRaw: defaults.string(forKey: VoiceSettingsKeys.engine),
             modelRaw: defaults.string(forKey: VoiceSettingsKeys.openRouterModel),
@@ -180,7 +154,7 @@ final class VoicePreferencesStore: ObservableObject {
     /// another device) without overwriting the stored engine preference in `UserDefaults`.
     func refreshFromKeychain() {
         do {
-            let present = try keychain.loadAPIKey() != nil
+            let present = try keyStore.loadAPIKey() != nil
             if hasAPIKey != present {
                 hasAPIKey = present
             }
@@ -253,18 +227,18 @@ final class VoicePreferencesStore: ObservableObject {
     }
 
     func loadAPIKey() throws -> String? {
-        let key = try keychain.loadAPIKey()
+        let key = try keyStore.loadAPIKey()
         hasAPIKey = key != nil
         return key
     }
 
     func saveAPIKey(_ key: String) throws {
-        try keychain.saveAPIKey(key)
+        try keyStore.saveAPIKey(key)
         hasAPIKey = !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     func deleteAPIKey() throws {
-        try keychain.deleteAPIKey()
+        try keyStore.deleteAPIKey()
         hasAPIKey = false
     }
 }

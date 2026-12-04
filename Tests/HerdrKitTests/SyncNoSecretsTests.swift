@@ -59,12 +59,12 @@ final class SyncNoSecretsTests: XCTestCase {
         // The app's encoders take the allowlisted fields only.
         try await engine.stage(.upsert(.host(local.id), .host(SyncHost(nickname: local.nickname, host: local.host,
                                                                           username: local.username, authKind: .password))))
-        try await engine.stage(.upsert(.prompt(UUID()), .prompt(SyncPrompt(title: "Review", text: "Review this diff\n\tcarefully", order: 1.5))))
+        try await engine.stage(.upsert(.prompt(UUID()), .prompt(SyncPrompt(title: "Review", text: "Review this task-or-assignment diff\n\tcarefully", order: 1.5))))
         for (key, value) in [("terminal.fontSize", SyncValue.number(13)), ("ui.theme", .string("dark")),
                              ("guest.ownerName", .string("Jerry")), ("notify.questions", .bool(true)),
                              ("voice.engine", .string("openrouter")),
                              ("voice.openRouterModel", .string("google/gemini-3.5-flash-lite")),
-                             ("voice.dictionary", .string("herdr-app, gitmoot\nTestFlight"))] {
+                             ("voice.dictionary", .string("herdr-app, gitmoot\nTestFlight, task-or-assignment, ask-or-tell"))] {
             try await engine.stage(.upsert(.setting(key), .setting(value)))
         }
         try await engine.stage(.upsert(.agentPref(host: local.id, agent: "claude-1"), .agentPref(SyncAgentPref(pinned: true, order: 2))))
@@ -113,7 +113,7 @@ final class SyncNoSecretsTests: XCTestCase {
             ("pairing link", .prompt(SyncPrompt(text: "herdrup://pair#eyJ2IjoxfQ")), .prompt(id)),
             ("owner name", .setting(.string("-----BEGIN RSA PRIVATE KEY-----")), .setting("guest.ownerName")),
             ("openrouter key in voice dictionary", .setting(.string("herdr-app, \(openRouterKey)")), .setting("voice.dictionary")),
-            ("embedded openrouter key in voice dictionary", .setting(.string("prefix_\(openRouterKey)_suffix")), .setting("voice.dictionary")),
+            ("embedded 64-hex openrouter key in voice dictionary", .setting(.string("prefix_sk-or-v1-\(String(repeating: "a", count: 64))_suffix")), .setting("voice.dictionary")),
             ("uppercase embedded openrouter key", .setting(.string("key=\(openRouterKey.uppercased())")), .setting("voice.dictionary")),
             ("openrouter key in prompt", .prompt(SyncPrompt(text: "use \(openRouterKey)")), .prompt(id)),
         ]

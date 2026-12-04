@@ -61,6 +61,10 @@ public protocol AccountLocalStore: AnyObject {
     /// these, when missing here, count as deleted here.
     var heldMachineIDs: Set<String> { get set }
     var heldPromptIDs: Set<String> { get set }
+    /// The last setting values this device actually synced (applied locally or confirmed on the
+    /// account). Used for 3-way setting merge so disabled pulls, tombstones, explicit first-contact
+    /// choices, and refused edits all resolve accurately.
+    var syncedSettingsBaseline: [String: SyncValue] { get set }
 }
 
 /// What one sync did, for the account screen and its notices.
@@ -196,24 +200,23 @@ public struct AccountLocalSync {
 
     public func run() async throws -> AccountSyncSummary {
         var summary = AccountSyncSummary()
+        await engine.setAllowedSettingKeys(syncedSettingKeys)
         let before = await engine.currentState
         let knownHosts = Set(before.items.filter { $0.key.collection == .hosts }.map(\.key.id))
         let knownPrompts = Set(before.items.filter { $0.key.collection == .prompts }.map(\.key.id))
-        let liveSettingsBefore = Set(
-            before.items
-                .filter { !$0.deleted && $0.key.collection == .settings && syncedSettingKeys.contains($0.key.id) }
-                .map(\.key.id)
-        )
         let machinesBefore = store.machines
         let promptsBefore = store.prompts
+        let settingsBaseline = syncedSettingKeys.isEmpty
+            ? [:]
+            : store.syncedSettingsBaseline.filter { syncedSettingKeys.contains($0.key) }
         let settingsBefore = syncedSettingKeys.isEmpty
             ? [:]
             : store.settings.filter { syncedSettingKeys.contains($0.key) }
 
         try await stageMachineEdits(machinesBefore, into: &summary)
         try await stagePromptEdits(promptsBefore, into: &summary)
-        var refusedSettings = try await stageSettingEdits(settingsBefore, into: &summary)
-        let firstReport = try await engine.sync(allowedSettingKeys: syncedSettingKeys)
+        var refusedSettings = try await stageSettingEdits(settingsBefore, baseline: settingsBaseline, into: &summary)
+        let firstReport = try await engine.sync()
         summary.absorb(firstReport)
         for rejection in firstReport.rejected where rejection.change.key.collection == .settings {
             refusedSettings.insert(rejection.change.key.id)
@@ -222,6 +225,9 @@ public struct AccountLocalSync {
         let hostMirror = await engine.items(in: .hosts)
         let promptMirror = await engine.items(in: .prompts)
         let settingMirror = syncedSettingKeys.isEmpty ? [] : await engine.items(in: .settings)
+        let pendingSettings = syncedSettingKeys.isEmpty
+            ? Set<String>()
+            : Set(await engine.currentState.pending.filter { $0.key.collection == .settings }.map(\.key.id))
         // No await from here to the end of the merge: what was edited meanwhile is known, and
         // nothing more can be edited before the merge has written.
         let dirtyMachines = Self.dirty(before: machinesBefore, now: store.machines, id: \.id)
@@ -232,13 +238,13 @@ public struct AccountLocalSync {
         let dirtySettings = Set(settingsBefore.keys).union(settingsNow.keys).filter {
             settingsBefore[$0] != settingsNow[$0]
         }
-        let excludedSettings = dirtySettings.union(refusedSettings)
+        let excludedSettings = dirtySettings.union(refusedSettings).union(pendingSettings)
         applying(true)
         var changes = mergeMachines(hostMirror, known: knownHosts, dirty: dirtyMachines, into: &summary)
         changes += mergePrompts(promptMirror, known: knownPrompts, dirty: dirtyPrompts, into: &summary)
-        changes += mergeSettings(
+        mergeSettings(
             settingMirror,
-            liveBefore: liveSettingsBefore,
+            baseline: settingsBaseline,
             excluded: excludedSettings,
             local: settingsNow,
             into: &summary
@@ -251,7 +257,7 @@ public struct AccountLocalSync {
         for (key, body) in changes {
             if try await stage(key, body, into: &summary) { staged = true }
         }
-        if staged { summary.absorb(try await engine.sync(allowedSettingKeys: syncedSettingKeys)) }
+        if staged { summary.absorb(try await engine.sync()) }
 
         // In step: what the merge left here and the account holds, plus what was deleted here
         // during the sync (still to be deleted there by the next run).
@@ -410,20 +416,18 @@ public struct AccountLocalSync {
 
     // MARK: Settings
 
-    /// Stages modified settings and returns the keys whose local edits were refused (validation
-    /// or secret scan) so the merge preserves them locally instead of overwriting with old values.
-    private func stageSettingEdits(_ settings: [String: SyncValue], into summary: inout AccountSyncSummary) async throws -> Set<String> {
+    /// Stages explicit local settings that differ from the last applied local baseline (including
+    /// first-contact local selections and edits made after a tombstone), returning keys whose edits
+    /// were refused so the merge preserves them locally instead of overwriting with remote values.
+    private func stageSettingEdits(
+        _ settings: [String: SyncValue],
+        baseline: [String: SyncValue],
+        into summary: inout AccountSyncSummary
+    ) async throws -> Set<String> {
         guard !syncedSettingKeys.isEmpty else { return [] }
-        let mirror = Dictionary(
-            await engine.items(in: .settings)
-                .filter { syncedSettingKeys.contains($0.key.id) }
-                .map { ($0.key.id, $0) }
-        ) { first, _ in first }
         var refused: Set<String> = []
         for key in settings.keys.sorted() {
-            guard let value = settings[key],
-                  case .setting(let remote)? = mirror[key]?.body,
-                  value != remote else { continue }
+            guard let value = settings[key], value != baseline[key] else { continue }
             if !(try await stage(SyncKey(.settings, key), .setting(value), into: &summary)) {
                 refused.insert(key)
             }
@@ -433,19 +437,19 @@ public struct AccountLocalSync {
 
     private func mergeSettings(
         _ mirror: [SyncItem],
-        liveBefore: Set<String>,
+        baseline: [String: SyncValue],
         excluded: Set<String>,
         local: [String: SyncValue],
         into summary: inout AccountSyncSummary
-    ) -> [(SyncKey, SyncBody?)] {
-        guard !syncedSettingKeys.isEmpty else { return [] }
+    ) {
+        guard !syncedSettingKeys.isEmpty else { return }
         var remote: [String: SyncValue] = [:]
         for item in mirror where syncedSettingKeys.contains(item.key.id) && !excluded.contains(item.key.id) {
             if case .setting(let value)? = item.body {
                 remote[item.key.id] = value
             }
         }
-        var toPush: [(SyncKey, SyncBody?)] = []
+        var nextBaseline = store.syncedSettingsBaseline
         var changed = 0
         for key in syncedSettingKeys.sorted() {
             if excluded.contains(key) { continue }
@@ -454,17 +458,19 @@ public struct AccountLocalSync {
                     store.setSetting(key, value: remoteValue)
                     changed += 1
                 }
-            } else if liveBefore.contains(key) {
+                nextBaseline[key] = remoteValue
+            } else if baseline[key] != nil {
+                // Previously synced setting disappeared on the account (tombstoned or reset): clear
+                // the stale local value and reset baseline so a later edit can recreate it cleanly.
                 if local[key] != nil {
                     store.removeSetting(key)
                     changed += 1
                 }
-            } else if let localValue = local[key] {
-                toPush.append((SyncKey(.settings, key), .setting(localValue)))
+                nextBaseline.removeValue(forKey: key)
             }
         }
+        store.syncedSettingsBaseline = nextBaseline
         summary.settingsChanged += changed
-        return toPush
     }
 
     // MARK: Staging

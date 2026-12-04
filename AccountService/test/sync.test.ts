@@ -389,7 +389,7 @@ describe("schemas (allowlist)", () => {
       setting("guest.terminal.fontSize", 13),
       setting("voice.engine", "openrouter"),
       setting("voice.openRouterModel", "google/gemini-3.8-flash"),
-      setting("voice.dictionary", "herdr-app, gitmoot\nTestFlight"),
+      setting("voice.dictionary", "herdr-app, gitmoot\nTestFlight, task-or-assignment, ask-or-tell"),
     ]);
     expect(ok.applied).toHaveLength(7);
     const cleared = await push(session, [setting("voice.engine", "on_device"), setting("voice.dictionary", "")]);
