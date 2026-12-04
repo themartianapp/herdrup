@@ -5,7 +5,16 @@ import XCTest
 /// The `resize` fixture seeds a hundred numbered ~90-cell records, so a search for a
 /// known record has exactly one match at a known place in history — which is what makes
 /// "did it actually find and reveal it" checkable rather than "did a field accept text".
+///
+/// Shares one running app between consecutive tests with the same launch key, like
+/// TerminalControlTests (App/UITestReset.swift). The find bar's state (open, term, matches,
+/// direction) is `@State` in the pane view, so the reset's rebuilt tree starts without it; the
+/// fixture's state is the driver's and the harness's, which TerminalControlTests'
+/// testResetLeavesNoTerminalState checks. The boxed-history test has its own environment, so it
+/// launches fresh.
 final class TerminalSearchTests: TerminalInteractionTestCase {
+    override class var reuseApp: Bool { true }
+
     /// The `resize` fixture mounts TWO panes (`livePaneIDs: ["ix:a", "ix:b"]`) and
     /// PaneKeepAliveContainer keeps the offscreen one alive, so a bare identifier query
     /// matches more than one header. The VISIBLE pane is the hittable one — tree order is
