@@ -403,14 +403,10 @@ final class VoiceTranscriptionTests: XCTestCase {
                 }
             }
 
-            func markCleared(synchronizable: Bool) throws {
+            func markCleared() throws {
                 lock.lock(); defer { lock.unlock() }
-                if synchronizable {
-                    if let err = syncedSaveError { throw err }
-                    synced = .cleared
-                } else {
-                    local = .cleared
-                }
+                if let err = syncedSaveError { throw err }
+                synced = .cleared
             }
 
             func delete(synchronizable: Bool) throws {

@@ -272,21 +272,17 @@ final class HerdrUpAccount: ObservableObject {
                 return
             }
             await refreshDevices()
-            foregrounded()
+            lastAutoSync = Date()
+            localEditSync()
         }
     }
 
     /// Back in the foreground: refresh service capabilities and sync, at most once a minute.
     func foregrounded() {
-        guard signedIn, Date().timeIntervalSince(lastAutoSync) > 60 else { return }
-        let isFirstLaunchSync = lastAutoSync == .distantPast
+        guard signedIn, health != nil, Date().timeIntervalSince(lastAutoSync) > 60 else { return }
         lastAutoSync = Date()
-        if !isFirstLaunchSync {
-            Task {
-                await loadHealth()
-                localEditSync()
-            }
-        } else {
+        Task {
+            await loadHealth()
             localEditSync()
         }
     }

@@ -463,6 +463,8 @@ struct VoiceSettingsView: View {
                     hasUserEditedWithoutSnapshot = false
                     keyStatus = .verified("Key verified & saved\(suffix)")
                 } else {
+                    loadedKeySnapshot = candidate
+                    hasUserEditedWithoutSnapshot = false
                     keyStatus = .savedEarlier("Previous key saved\(suffix). Tap Save & test to verify this edited key.")
                 }
             } catch let err as OpenRouterVoiceError {

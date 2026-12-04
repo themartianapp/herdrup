@@ -107,8 +107,12 @@ public actor SyncEngine {
     /// ended: after every await it checks this, and drops its results without touching
     /// `state` or the store, so a sign-out mid-sync can't write the old account's copy back.
     private var epoch = 0
-    /// When non-nil, outbound pushes only send `.settings` changes whose key is in this set; other
-    /// queued `.settings` changes stay pending until the service advertises support for them.
+    /// Setting keys that require explicit opt-in via `setAllowedSettingKeys` (gated behind a
+    /// service `/v1/health` feature flag) so a fresh engine never pushes them before capability
+    /// confirmation, even if another sync step (e.g. `AccountShareSync`) runs first.
+    private static let optInSettingKeys: Set<String> = Set(SyncVoiceSettingKey.all)
+    /// When non-nil, outbound pushes only send `.settings` changes whose key is in this set; when
+    /// nil, `optInSettingKeys` stay held back until explicitly enabled.
     private var allowedSettingKeys: Set<String>?
 
     public init(session: AccountSession, store: SyncStateStore, now: @escaping @Sendable () -> Date = { Date() }) throws {
@@ -208,8 +212,12 @@ public actor SyncEngine {
         // The queue boundary: a change from a stored state was never checked by `stage`.
         var eligible: [SyncChange] = []
         for change in state.pending {
-            if let allowedSettingKeys, change.key.collection == .settings, !allowedSettingKeys.contains(change.key.id) {
-                continue
+            if change.key.collection == .settings {
+                if let allowedSettingKeys {
+                    if !allowedSettingKeys.contains(change.key.id) { continue }
+                } else if Self.optInSettingKeys.contains(change.key.id) {
+                    continue
+                }
             }
             do {
                 try change.validate()

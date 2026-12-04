@@ -500,6 +500,103 @@ final class AccountLocalSyncTests: XCTestCase {
         XCTAssertEqual(reconnectSummary.settingsChanged, 1)
         XCTAssertEqual(store.settings[SyncVoiceSettingKey.engine], .string("on_device"))
         XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.engine)?["value"] as? String, "on_device")
+
+        // Signing out and reconnecting after a pruned tombstone does NOT resurrect the retained value onto the server.
+        store.simulateSignOut()
+        service.write("settings", SyncVoiceSettingKey.engine, body: nil)
+        service.pruneTombstones()
+        let eng3 = try engine()
+        _ = try await AccountLocalSync(engine: eng3, store: store, syncedSettingKeys: voiceKeys).run()
+        XCTAssertNil(service.body("settings", SyncVoiceSettingKey.engine), "pruned tombstone must not be resurrected by retained value")
+    }
+
+    func testRevertingToBaselineDuringInFlightPushStillPushesRevertNext() async throws {
+        final class PullBarrier: @unchecked Sendable {
+            private let lock = NSLock()
+            private var armed = false
+            private var didArrive = false
+            private var arrivalContinuation: CheckedContinuation<Bool, Never>?
+            private var releaseTimedOut = false
+            private let release = DispatchSemaphore(value: 0)
+            var didReleaseTimeOut: Bool { lock.lock(); defer { lock.unlock() }; return releaseTimedOut }
+            func arm() { lock.lock(); armed = true; didArrive = false; releaseTimedOut = false; lock.unlock() }
+            func waitIfArmed() {
+                lock.lock()
+                let shouldWait = armed; armed = false
+                var cont: CheckedContinuation<Bool, Never>?
+                if shouldWait { didArrive = true; cont = arrivalContinuation; arrivalContinuation = nil }
+                lock.unlock()
+                guard shouldWait else { return }
+                cont?.resume(returning: true)
+                if release.wait(timeout: .now() + 5) == .timedOut { lock.lock(); releaseTimedOut = true; lock.unlock() }
+            }
+            func waitUntilArrived(timeoutSeconds: Double = 5) async -> Bool {
+                await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+                    lock.lock()
+                    if didArrive { lock.unlock(); cont.resume(returning: true); return }
+                    arrivalContinuation = cont
+                    lock.unlock()
+                    DispatchQueue.global().asyncAfter(deadline: .now() + timeoutSeconds) { [weak self] in
+                        guard let self else { return }
+                        self.lock.lock()
+                        let pending = self.arrivalContinuation; self.arrivalContinuation = nil
+                        self.lock.unlock()
+                        pending?.resume(returning: false)
+                    }
+                }
+            }
+            func signalRelease() { release.signal() }
+        }
+
+        let voiceKeys = Set(SyncVoiceSettingKey.all)
+        let store = FakeLocalStore(machines: [], settings: [
+            SyncVoiceSettingKey.engine: .string(VoiceEngine.onDevice.rawValue),
+        ])
+        let eng = try engine()
+        let sync = AccountLocalSync(engine: eng, store: store, syncedSettingKeys: voiceKeys)
+        _ = try await sync.run()
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.engine)?["value"] as? String, "on_device")
+
+        // Switch to OpenRouter; let POST commit OpenRouter, hold the following GET while user reverts to On-device.
+        store.setSetting(SyncVoiceSettingKey.engine, value: .string(VoiceEngine.openRouter.rawValue))
+        let barrier = PullBarrier()
+        let service = self.service!
+        AccountServiceStub.handler = { request in
+            if request.method == "GET", request.path == "/v1/sync" {
+                barrier.waitIfArmed()
+            }
+            return service.handle(request)
+        }
+        barrier.arm()
+
+        var syncErrors: [Error] = []
+        let loop = AccountSyncLoop {
+            do { _ = try await sync.run() } catch { syncErrors.append(error) }
+        }
+        loop.request()
+        let arrived = await barrier.waitUntilArrived(timeoutSeconds: 5)
+        XCTAssertTrue(arrived)
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.engine)?["value"] as? String, "openrouter", "POST already landed")
+        // User reverts back to On-device while GET is held.
+        store.setSetting(SyncVoiceSettingKey.engine, value: .string(VoiceEngine.onDevice.rawValue))
+        loop.request()
+        barrier.signalRelease()
+        await loop.waitUntilIdle()
+
+        XCTAssertFalse(barrier.didReleaseTimeOut)
+        XCTAssertTrue(syncErrors.isEmpty, "sync rounds should not fail: \(syncErrors)")
+        XCTAssertEqual(store.settings[SyncVoiceSettingKey.engine], .string("on_device"))
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.engine)?["value"] as? String, "on_device")
+    }
+
+    func testFreshEngineHoldsBackVoiceSettingWritesUntilOptIn() async throws {
+        let eng = try engine()
+        try await eng.stage(.upsert(.setting(SyncVoiceSettingKey.engine), .setting(.string("openrouter"))))
+        _ = try await eng.sync()
+        XCTAssertNil(service.body("settings", SyncVoiceSettingKey.engine), "fresh engine must not push voice settings before opt-in")
+        await eng.setAllowedSettingKeys(Set(SyncVoiceSettingKey.all))
+        _ = try await eng.sync()
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.engine)?["value"] as? String, "openrouter")
     }
 }
 

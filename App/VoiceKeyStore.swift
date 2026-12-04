@@ -85,8 +85,8 @@ struct KeychainVoiceKeyStore: VoiceKeyBackend {
         throw VoiceKeyBackendError.storageFailure(status: added)
     }
 
-    func markCleared(synchronizable: Bool) throws {
-        try save("", synchronizable: synchronizable)
+    func markCleared() throws {
+        try save("", synchronizable: true)
     }
 
     func delete(synchronizable: Bool) throws {

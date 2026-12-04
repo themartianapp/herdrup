@@ -55,6 +55,7 @@ final class SyncNoSecretsTests: XCTestCase {
         AccountServiceStub.handler = { service.handle($0) }
         let local = LocalHost(privateKey: sshPrivateKey, password: password, hostKeyPin: hostKeyPin)
         let engine = try SyncEngine(session: makeStubSession(), store: InMemorySyncStateStore())
+        await engine.setAllowedSettingKeys(Set(["terminal.fontSize", "ui.theme", "guest.ownerName", "notify.questions"] + SyncVoiceSettingKey.all))
 
         // The app's encoders take the allowlisted fields only.
         try await engine.stage(.upsert(.host(local.id), .host(SyncHost(nickname: local.nickname, host: local.host,

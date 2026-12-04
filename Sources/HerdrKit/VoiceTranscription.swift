@@ -1004,8 +1004,8 @@ public protocol VoiceKeyBackend: Sendable {
     /// Saves or updates a non-empty API key.
     func save(_ key: String, synchronizable: Bool) throws
     /// Writes a cleared tombstone to the synchronizable partition so other devices distinguish an
-    /// explicit Clear from never having synced. Encoding details stay inside the adapter.
-    func markCleared(synchronizable: Bool) throws
+    /// explicit Clear from never having synced. Partition and encoding details stay in the adapter.
+    func markCleared() throws
     func delete(synchronizable: Bool) throws
 }
 
@@ -1121,7 +1121,7 @@ public final class SynchronizableVoiceKeyStore<Backend: VoiceKeyBackend>: @unche
             try backend.delete(synchronizable: false)
             return
         }
-        try backend.markCleared(synchronizable: true)
+        try backend.markCleared()
         try backend.delete(synchronizable: false)
         markLegacyRetired()
     }
