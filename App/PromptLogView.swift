@@ -47,14 +47,19 @@ final class PromptLogStore: ObservableObject {
     private var autoRead = PromptLogAutoRead()
     /// A read of the shown chat is queued for the end of this main-queue turn (`queueSeenRead`).
     private var seenReadQueued = false
+    /// The read due when the shown chat's youngest pending reply row has held for the dwell
+    /// (`PromptLogSeenChat.pendingUntil`), replaced on every read.
+    private var seenReadDue: DispatchWorkItem?
 
     /// A shown chat (`chatShown`): its pane (`AgentInfo.paneID`), its conversation, the board
-    /// that finds each prompt's agent, and the client its marks go through.
+    /// that finds each prompt's agent, the client its marks go through, and when (`SeenClock`)
+    /// it began to show: no reply's dwell starts earlier.
     private struct SeenChat {
         let paneID: String
         let model: ChatModel
         let agents: [AgentInfo]
         let client: HerdrClient
+        let since: Double
     }
 
     private struct MachineResult: Sendable {
@@ -183,7 +188,9 @@ final class PromptLogStore: ObservableObject {
     func chatShown(paneID: String, model: ChatModel, agents: [AgentInfo], client: HerdrClient) {
         if let seen, seen.model !== model { seen.model.onSeenChange = nil }
         if seen?.paneID != paneID { autoRead = PromptLogAutoRead() }
-        seen = SeenChat(paneID: paneID, model: model, agents: agents, client: client)
+        let stillShown = seen.map { $0.paneID == paneID && $0.model === model } ?? false
+        seen = SeenChat(paneID: paneID, model: model, agents: agents, client: client,
+                        since: stillShown ? seen!.since : SeenClock.now)
         model.onSeenChange = { [weak self] in self?.queueSeenRead() }
         queueSeenRead()
     }
@@ -195,13 +202,15 @@ final class PromptLogStore: ObservableObject {
         seen.model.onSeenChange = nil
         self.seen = nil
         autoRead = PromptLogAutoRead()
+        seenReadDue?.cancel()
+        seenReadDue = nil
     }
 
     /// The shown chat changed (`ChatModel.onSeenChange`): read it once the main queue's turn
-    /// ends. A reply row's sample and the composer's cover come from separate geometry
-    /// callbacks of one layout pass, in no set order; read after all of them, a row sampled
-    /// under a cover the same pass replaced is outdated (`PromptLogRowSample.isCurrent`)
-    /// whichever ran first.
+    /// ends, after the layout pass's other geometry callbacks. Whatever their order, a reply
+    /// counts only once its row's sample has held, current, for the dwell
+    /// (`PromptLogRowSample.isSeen`), so a row sampled under a cover about to be replaced is
+    /// outdated before it could count.
     private func queueSeenRead() {
         guard !seenReadQueued else { return }
         seenReadQueued = true
@@ -214,16 +223,27 @@ final class PromptLogStore: ObservableObject {
 
     /// Marks read the replies the shown chat shows, over the log as shown. Only a fresh read
     /// of the session counts (`ChatModel.transcriptLanded`), and only rows sampled from the
-    /// turns it holds now under the composer's cover now (`PromptLogSeenChat`): a reply
-    /// replaced in place since, or one the composer grew over since, is seen only once its
-    /// row reports again.
+    /// turns it holds now under the composer's cover now that held for the dwell
+    /// (`PromptLogSeenChat`): a reply replaced in place since, or one the composer grew over
+    /// since, is seen only once its row reports again and holds. A row still within its dwell
+    /// schedules a read for when it matures, so it is marked with no further event.
     private func readSeenReplies() {
+        seenReadDue?.cancel()
+        seenReadDue = nil
         guard let seen, seen.model.transcriptLanded, !seen.model.seenReplies.isEmpty else { return }
-        let batches = Array(PromptLogMark.apply(pendingMarks.map(\.mark), to: batchesByMachine).values)
+        let now = SeenClock.now
         let chat = PromptLogSeenChat(paneID: seen.paneID, entries: seen.model.store.entries,
                                      revision: seen.model.turnsRevision,
                                      cover: seen.model.composerCover,
-                                     drawnReplies: seen.model.seenReplies)
+                                     drawnReplies: seen.model.seenReplies,
+                                     since: max(seen.since, seen.model.seenSince), now: now)
+        if let due = chat.pendingUntil {
+            let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.readSeenReplies() } }
+            seenReadDue = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + max(0, due - now), execute: work)
+        }
+        guard !chat.drawsNothing else { return }
+        let batches = Array(PromptLogMark.apply(pendingMarks.map(\.mark), to: batchesByMachine).values)
         let items = autoRead.next(chat, batches: batches, agents: seen.agents)
         send(PromptLogAutoRead.marks(items), client: seen.client)
     }

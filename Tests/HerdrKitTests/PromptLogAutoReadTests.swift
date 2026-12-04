@@ -72,9 +72,10 @@ final class PromptLogAutoReadTests: XCTestCase {
     /// the composer's current cover.
     private func seenChat(_ pane: String, _ transcript: [TranscriptEntry],
                           drawn: Set<String>) -> PromptLogSeenChat {
-        let sample = PromptLogRowSample(revision: 7, cover: 0)
+        let sample = PromptLogRowSample(revision: 7, cover: 0, taken: 0)
         return PromptLogSeenChat(paneID: pane, entries: transcript, revision: 7, cover: 0,
-                                 drawnReplies: Dictionary(uniqueKeysWithValues: drawn.map { ($0, sample) }))
+                                 drawnReplies: Dictionary(uniqueKeysWithValues: drawn.map { ($0, sample) }),
+                                 now: PromptLogAutoRead.seenDwell)
     }
 
     /// The reply rows the app's chat draws for `entries` (`TranscriptGrouping.turns`).
@@ -137,7 +138,8 @@ final class PromptLogAutoReadTests: XCTestCase {
         let b = entry("b", created: T + 1_000, replied: T + 120_000, reply: "Done.")
         func marks(drawnAt: Int) throws -> [String] {
             try marked(PromptLogSeenChat(paneID: "w1:p1", entries: final, revision: 4, cover: 0,
-                                         drawnReplies: ["r1": PromptLogRowSample(revision: drawnAt, cover: 0)]), [b])
+                                         drawnReplies: ["r1": PromptLogRowSample(revision: drawnAt, cover: 0, taken: 0)],
+                                         now: 1), [b])
         }
         XCTAssertEqual(try marks(drawnAt: 3), [])
         XCTAssertEqual(try marks(drawnAt: 4), ["|b"])
@@ -149,16 +151,86 @@ final class PromptLogAutoReadTests: XCTestCase {
         // 300 pt and r1 has not reported again: it may sit behind the composer now.
         let transcript = [said("u1", T + 2_000, "fix the build"), answer("r1", T + 30_000, "Done.")]
         let b = entry("b", created: T + 1_000, replied: T + 120_000, reply: "Done.")
-        let sample = PromptLogRowSample(revision: 4, cover: 40)
+        let sample = PromptLogRowSample(revision: 4, cover: 40, taken: 0)
         XCTAssertFalse(sample.isCurrent(revision: 4, cover: 300), "the cover changed since")
         XCTAssertFalse(sample.isCurrent(revision: 5, cover: 40), "the transcript changed since")
         XCTAssertTrue(sample.isCurrent(revision: 4, cover: 40))
         func marks(cover: Double) throws -> [String] {
             try marked(PromptLogSeenChat(paneID: "w1:p1", entries: transcript, revision: 4, cover: cover,
-                                         drawnReplies: ["r1": sample]), [b])
+                                         drawnReplies: ["r1": sample], now: 1), [b])
         }
         XCTAssertEqual(try marks(cover: 300), [])
         XCTAssertEqual(try marks(cover: 40), ["|b"])
+    }
+
+    // MARK: - Dwell
+
+    /// r1's chat: one prompt, its final reply "Done.", and the log entry it answers.
+    private func dwellChat(_ samples: [String: PromptLogRowSample], revision: Int = 4, cover: Double,
+                           since: Double = -.infinity, now: Double) -> PromptLogSeenChat {
+        let T = Self.T
+        let transcript = [said("u1", T + 2_000, "fix the build"), answer("r1", T + 30_000, "Done.")]
+        return PromptLogSeenChat(paneID: "w1:p1", entries: transcript, revision: revision, cover: cover,
+                                 drawnReplies: samples, since: since, now: now)
+    }
+
+    private var dwellEntry: PromptLogEntry {
+        entry("b", created: Self.T + 1_000, replied: Self.T + 120_000, reply: "Done.")
+    }
+
+    func testASampleTakenBeforeTheCoverIsPublishedIsNotSeen() throws {
+        // The reviewer's order: r1 is sampled exposed under cover 0 at t=10, and the store
+        // reads at once, before the composer's 310 pt is published.
+        let early = PromptLogRowSample(revision: 4, cover: 0, taken: 10)
+        let atOnce = dwellChat(["r1": early], cover: 0, now: 10)
+        XCTAssertEqual(try marked(atOnce, [dwellEntry]), [], "read at the sample's own moment")
+        XCTAssertTrue(atOnce.drawsNothing)
+        XCTAssertEqual(atOnce.pendingUntil, 10.5)
+        // Then 310 pt is published: the sample is stale, however long it waits.
+        let covered = dwellChat(["r1": early], cover: 310, now: 20)
+        XCTAssertEqual(try marked(covered, [dwellEntry]), [])
+        XCTAssertNil(covered.pendingUntil)
+        XCTAssertFalse(early.isSeen(revision: 4, cover: 310, now: 20))
+    }
+
+    func testACurrentSampleIsSeenOnlyAfterTheDwell() throws {
+        let sample = PromptLogRowSample(revision: 4, cover: 0, taken: 10)
+        XCTAssertFalse(sample.isSeen(revision: 4, cover: 0, now: 10.49))
+        XCTAssertTrue(sample.isSeen(revision: 4, cover: 0, now: 10.5))
+        XCTAssertTrue(sample.isSeen(revision: 4, cover: 0, now: 11))
+        XCTAssertEqual(try marked(dwellChat(["r1": sample], cover: 0, now: 10.49), [dwellEntry]), [])
+        XCTAssertEqual(try marked(dwellChat(["r1": sample], cover: 0, now: 10.5), [dwellEntry]), ["|b"])
+        // The chat shown (or its turns or cover changed) after the sample restarts the dwell.
+        XCTAssertEqual(try marked(dwellChat(["r1": sample], cover: 0, since: 10.3, now: 10.6), [dwellEntry]), [])
+        XCTAssertEqual(try marked(dwellChat(["r1": sample], cover: 0, since: 10.3, now: 10.81), [dwellEntry]), ["|b"])
+    }
+
+    func testAChangeDuringTheDwellNeedsAFullNewDwell() throws {
+        let first = PromptLogRowSample(revision: 4, cover: 0, taken: 0)
+        // At 0.4 s the revision moves to 5 (or the cover to 40) and r1 is sampled again.
+        for (revision, cover) in [(5, 0.0), (4, 40.0)] {
+            let again = PromptLogRowSample(revision: revision, cover: cover, taken: 0.4)
+            XCTAssertFalse(first.isSeen(revision: revision, cover: cover, now: 0.5), "the old sample is stale")
+            for (now, want) in [(0.5, [String]()), (0.89, []), (0.91, ["|b"])] {
+                let chat = dwellChat(["r1": again], revision: revision, cover: cover, since: 0.4, now: now)
+                XCTAssertEqual(try marked(chat, [dwellEntry]), want, "\(revision) \(cover) at \(now)")
+            }
+        }
+    }
+
+    func testTheRefreshReadUsesTheSameEligibility() throws {
+        // A log refresh reads the chat directly (no queued read): the same reducer input
+        // gates it, so a young sample still waits and a stale one never counts.
+        let agents = try board()
+        let batches = [batch(nil, [dwellEntry])]
+        let young = PromptLogRowSample(revision: 4, cover: 0, taken: 10)
+        var auto = PromptLogAutoRead()
+        XCTAssertEqual(ids(auto.next(dwellChat(["r1": young], cover: 0, now: 10.2), batches: batches,
+                                     agents: agents)), [])
+        XCTAssertEqual(ids(auto.next(dwellChat(["r1": young], cover: 310, now: 11), batches: batches,
+                                     agents: agents)), [])
+        XCTAssertEqual(ids(auto.next(dwellChat(["r1": young], cover: 0, now: 10.5), batches: batches,
+                                     agents: agents)), ["|b"])
     }
 
     func testNothingIsSeenUnderAPresentationOrOutOfView() {

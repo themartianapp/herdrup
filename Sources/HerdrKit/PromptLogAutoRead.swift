@@ -210,26 +210,50 @@ public enum PromptLogSeenViewport {
 }
 
 /// What a reply row reported of itself while on screen: the transcript revision it was laid out
-/// from and the composer cover its visibility was computed under. The row's position and the
-/// composer's height reach the chat by separate geometry callbacks, so a sample proves the row
-/// seen only while both still hold (`isCurrent`).
+/// from, the composer cover its visibility was computed under, and when it was taken. The row's
+/// position and the composer's height reach the chat by separate geometry callbacks in no set
+/// order, so a row may be sampled under a cover the composer is about to replace; a sample
+/// proves the row seen only once it has held, current, for the dwell (`isSeen`).
 public struct PromptLogRowSample: Equatable, Sendable {
     /// The chat's transcript revision (bumped with every change of its turns) the row showed.
     public let revision: Int
     /// How far the composer covered the chat's bottom when the row was found exposed.
     public let cover: Double
+    /// When the row was found exposed under `revision` and `cover`, in seconds of a monotonic
+    /// clock (the app's `ProcessInfo.systemUptime`). A row that reports the same revision and
+    /// cover again keeps its first stamp.
+    public let taken: Double
 
-    public init(revision: Int, cover: Double) {
+    public init(revision: Int, cover: Double, taken: Double) {
         self.revision = revision
         self.cover = cover
+        self.taken = taken
     }
 
-    /// Whether the sample still proves its row seen: laid out from the turns the chat holds now
-    /// (a reply replaced in place under its id is not seen from where its old row was), under
-    /// the cover the composer has now (one that grew since may hide the row). Anything else
-    /// waits for the row to report again.
+    /// Whether the sample is laid out from the turns the chat holds now (a reply replaced in
+    /// place under its id is not seen from where its old row was) under the cover the composer
+    /// has now (one that grew since may hide the row). Anything else waits for the row to
+    /// report again.
     public func isCurrent(revision: Int, cover: Double) -> Bool {
         self.revision == revision && self.cover == cover
+    }
+
+    /// When the sample proves its row seen, if it is current: `dwell` after it was taken and
+    /// after `since`, the last time the chat's evidence changed (it showed, its turns or cover
+    /// changed). Nil for a stale sample.
+    public func seenAt(revision: Int, cover: Double, since: Double = -.infinity,
+                       dwell: Double = PromptLogAutoRead.seenDwell) -> Double? {
+        guard isCurrent(revision: revision, cover: cover) else { return nil }
+        return max(taken, since) + dwell
+    }
+
+    /// Whether the sample proves its row seen at `now`: current, and held for `dwell` (since
+    /// it was taken and since `since`). A cover published just after the row was sampled makes
+    /// it stale before it could count.
+    public func isSeen(revision: Int, cover: Double, now: Double, since: Double = -.infinity,
+                       dwell: Double = PromptLogAutoRead.seenDwell) -> Bool {
+        guard let at = seenAt(revision: revision, cover: cover, since: since, dwell: dwell) else { return false }
+        return now >= at
     }
 }
 
@@ -259,23 +283,46 @@ public struct PromptLogSeenChat {
     /// `entries`: the chat's loaded transcript (a fresh read of it), whose turns the chat drew
     /// as `revision` (bumped on every change of them), the composer covering its bottom
     /// `cover` points now; `drawnReplies`: the reply rows on screen, by entry id, each with
-    /// the sample it reported. Only current samples count (`PromptLogRowSample.isCurrent`):
-    /// the transcript replaces a reply in place under its id (progress turned final), and the
-    /// composer grows over rows, so a row laid out from other entries or under another cover
-    /// proves nothing.
+    /// the sample it reported; `since`: when the chat last showed or its turns or cover last
+    /// changed; `now`: the sample clock now. Only samples seen by `now`
+    /// (`PromptLogRowSample.isSeen`) count: the transcript replaces a reply in place under its
+    /// id (progress turned final), and the composer grows over rows, so a row laid out from
+    /// other entries or under another cover proves nothing, and one sampled just before the
+    /// cover changed proves nothing until it held for the dwell.
     public init(paneID: String, entries: [TranscriptEntry], revision: Int, cover: Double,
-                drawnReplies: [String: PromptLogRowSample]) {
-        let drawn = Set(drawnReplies.lazy.filter { $0.value.isCurrent(revision: revision, cover: cover) }.map(\.key))
+                drawnReplies: [String: PromptLogRowSample], since: Double = -.infinity, now: Double) {
+        var drawn = Set<String>()
+        var pending: Double?
+        for (id, sample) in drawnReplies {
+            guard let at = sample.seenAt(revision: revision, cover: cover, since: since) else { continue }
+            if now >= at {
+                drawn.insert(id)
+            } else {
+                pending = min(pending ?? at, at)
+            }
+        }
         self.init(paneID: paneID) {
             PromptLogReplyMatch.drawnTurns(entries, entry: $0, drawn: drawn)
         }
+        drawsNothing = drawn.isEmpty
+        pendingUntil = pending
     }
+
+    /// No drawn reply is seen yet: nothing to read now.
+    public private(set) var drawsNothing = false
+    /// The earliest a current reply row not yet seen will be (`PromptLogRowSample.seenAt`):
+    /// when to read again if nothing else changes. Nil when none waits.
+    public private(set) var pendingUntil: Double?
 }
 
 /// Read once seen's state: which replies went while the chat shown shows. A reply is sent once
 /// while that chat stays shown; another chat, or none (hidden, app inactive), starts over, so a
 /// reply herdr refused is tried again when its chat shows again.
 public struct PromptLogAutoRead {
+    /// How long a reply row's current sample must hold, the chat seen throughout, before the
+    /// reply counts as seen (`PromptLogRowSample.isSeen`).
+    public static let seenDwell: Double = 0.5
+
     private var shownPane = ""
     /// `PromptLogItem.id`s sent while `shownPane` shows.
     private var sent: Set<String> = []

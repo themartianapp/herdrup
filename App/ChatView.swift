@@ -55,13 +55,16 @@ final class ChatModel: ObservableObject {
     private(set) var turnsRevision = 0
     /// The reply rows on the reader's screen once the chat has landed (`ChatView`), each with
     /// the sample it reported: the prompt history reads a reply once its row is seen, and only
-    /// a sample taken at the current `turnsRevision` and `composerCover` proves that
-    /// (`PromptLogRowSample.isCurrent`). Not published: nothing here draws it.
+    /// a sample taken at the current `turnsRevision` and `composerCover` that has held for the
+    /// dwell proves that (`PromptLogRowSample.isSeen`). Not published: nothing here draws it.
     private(set) var seenReplies: [String: PromptLogRowSample] = [:]
     /// How far the page's composer covers the chat's bottom now, as the page last measured it
     /// (`setComposerCover`). A change outdates every sample taken under the old cover until
     /// its row reports again.
     private(set) var composerCover: Double = 0
+    /// When (`SeenClock`) the turns, the cover, the landed read or whether rows are reported
+    /// at all last changed: a reply's dwell starts no earlier (`PromptLogSeenChat`'s `since`).
+    private(set) var seenSince: Double = -.infinity
     /// The store holds a fresh, error-free read of the session: a page kept from the last
     /// launch, or one a failed reload left, may not be the session as it is now, so the
     /// prompt history marks nothing from it.
@@ -71,6 +74,7 @@ final class ChatModel: ObservableObject {
 
     func setSeenReplies(_ samples: [String: PromptLogRowSample]) {
         guard samples != seenReplies else { return }
+        if seenReplies.isEmpty { seenSince = SeenClock.now }
         seenReplies = samples
         onSeenChange?()
     }
@@ -78,6 +82,7 @@ final class ChatModel: ObservableObject {
     func setComposerCover(_ cover: Double) {
         guard cover != composerCover else { return }
         composerCover = cover
+        seenSince = SeenClock.now
         onSeenChange?()
     }
 
@@ -590,6 +595,7 @@ final class ChatModel: ObservableObject {
         if turnsChanged {
             turns = store.turns
             turnsRevision += 1
+            seenSince = SeenClock.now
         }
         if outgoingChanged { outgoing = store.outbox.messages }
         if turnsChanged || outgoingChanged { rebuildRows() }
@@ -656,6 +662,7 @@ final class ChatModel: ObservableObject {
         }
         let landed = store.hasSnapshot && !store.isShowingCached && store.lastError == nil
         if turnsChanged || landed != transcriptLanded {
+            if landed != transcriptLanded { seenSince = SeenClock.now }
             transcriptLanded = landed
             onSeenChange?()
         }
@@ -1027,23 +1034,35 @@ extension EnvironmentValues {
     }
 }
 
+/// The monotonic clock prompt history's reply samples are stamped with and judged against
+/// (`PromptLogRowSample.taken`), in seconds.
+enum SeenClock {
+    static var now: Double { ProcessInfo.processInfo.systemUptime }
+}
+
+/// A reply row found exposed: the `ChatModel.turnsRevision` it was laid out at and the composer
+/// cover it was found exposed under. Stamped into a `PromptLogRowSample` when it first reports.
+private struct ChatRowExposure: Equatable {
+    let revision: Int
+    let cover: Double
+}
+
 /// Reports whether a reply row shows in the chat's viewport above the composer, for the prompt
 /// history's read-once-seen marks (`ChatModel.seenReplies`); any other row is left as it is.
-/// The report is the row's sample, nil off screen: the `ChatModel.turnsRevision` the row was
-/// laid out at and the composer cover it was found exposed under, so a later cover outdates it
+/// The report is the row's exposure, nil off screen, so a later cover outdates it
 /// (`PromptLogRowSample.isCurrent`). Reports only changes, so scrolling does not redraw the
 /// chat; every transcript or cover change reports each row on screen again; and a row leaving
 /// the drawn window reports itself off screen.
 private struct ChatReplySeenProbe: ViewModifier {
     let replyID: String?
     let revision: Int
-    let report: (String, PromptLogRowSample?) -> Void
+    let report: (String, ChatRowExposure?) -> Void
     @Environment(\.chatComposerCover) private var composerCover
 
     func body(content: Content) -> some View {
         if let replyID {
             content
-                .onGeometryChange(for: PromptLogRowSample?.self) { [revision, composerCover] proxy in
+                .onGeometryChange(for: ChatRowExposure?.self) { [revision, composerCover] proxy in
                     let cover = Double(composerCover)
                     guard let visible = proxy.bounds(of: .scrollView),
                           PromptLogSeenViewport.exposes(
@@ -1051,9 +1070,9 @@ private struct ChatReplySeenProbe: ViewModifier {
                               visibleTop: Double(visible.minY), visibleBottom: Double(visible.maxY),
                               composerCover: cover)
                     else { return nil }
-                    return PromptLogRowSample(revision: revision, cover: cover)
-                } action: { sample in
-                    report(replyID, sample)
+                    return ChatRowExposure(revision: revision, cover: cover)
+                } action: { exposure in
+                    report(replyID, exposure)
                 }
                 .onDisappear { report(replyID, nil) }
         } else {
@@ -1500,8 +1519,8 @@ struct ChatView: View {
                         promptTopChanged(id, above: above)
                     })
                     .modifier(ChatReplySeenProbe(replyID: seenRevision == nil ? nil : row.replyEntryID,
-                                                 revision: seenRevision ?? 0) { id, sample in
-                        replySeenChanged(id, sample: sample)
+                                                 revision: seenRevision ?? 0) { id, exposure in
+                        replySeenChanged(id, exposure: exposure)
                     })
                     .id(row.id)
                     .transition(rowTransition(row))
@@ -1777,8 +1796,18 @@ struct ChatView: View {
         if mineBoundary != boundary { mineBoundary = boundary }
     }
 
-    private func replySeenChanged(_ replyID: String, sample: PromptLogRowSample?) {
-        replyRows.onScreen[replyID] = sample
+    /// A row's exposure changed: a new revision or cover is stamped now (its dwell starts
+    /// over); the same one again keeps its stamp.
+    private func replySeenChanged(_ replyID: String, exposure: ChatRowExposure?) {
+        if let exposure {
+            if replyRows.onScreen[replyID]?.isCurrent(revision: exposure.revision, cover: exposure.cover) == true {
+                return
+            }
+            replyRows.onScreen[replyID] = PromptLogRowSample(revision: exposure.revision, cover: exposure.cover,
+                                                             taken: SeenClock.now)
+        } else {
+            replyRows.onScreen[replyID] = nil
+        }
         publishSeenReplies()
     }
 

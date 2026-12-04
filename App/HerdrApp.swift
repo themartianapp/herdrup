@@ -4062,6 +4062,7 @@ struct TerminalHomeView: View {
             } message: { request in
                 Text(TopicsSwitchRequest.message(request))
             }
+            .coversChat(topicsSwitchCandidate != nil)
             .confirmationDialog(
                 "Restart agent?",
                 isPresented: $restartCandidate.isPresent(),
@@ -4082,6 +4083,7 @@ struct TerminalHomeView: View {
                     "Interrupts \(row.title)'s current turn. Its session is preserved and reopened with --resume."
                 )
             }
+            .coversChat(restartCandidate != nil)
             .confirmationDialog(
                 stopCandidate.map { "Stop \($0.title)?" } ?? "Stop agent?",
                 isPresented: $stopCandidate.isPresent(),
@@ -4093,6 +4095,7 @@ struct TerminalHomeView: View {
             } message: { _ in
                 Text("Closes its pane and ends the current turn. Start it again to resume.")
             }
+            .coversChat(stopCandidate != nil)
             .confirmationDialog(
                 archiveCandidate.map { "Archive \($0.title)?" } ?? "Archive agent?",
                 isPresented: $archiveCandidate.isPresent(),
@@ -4104,6 +4107,7 @@ struct TerminalHomeView: View {
             } message: { _ in
                 Text("Releases its pane and keeps the session. Unarchive it from the Archived list.")
             }
+            .coversChat(archiveCandidate != nil)
             .confirmationDialog(
                 "Swap subscription?",
                 isPresented: $swapCandidate.isPresent(),
@@ -4125,14 +4129,17 @@ struct TerminalHomeView: View {
                     "Switches \(cand.row.title) to \(cand.account.label) and restarts it. This interrupts its current turn. The session is reopened with --resume on the new subscription."
                 )
             }
+            .coversChat(swapCandidate != nil)
             .sheet(item: $renameTarget) { target in
                 renameSheet(for: target)
             }
+            .coversChat(renameTarget != nil)
             .sheet(item: $avatarRow) { row in
                 AgentAvatarSheet(agent: row.info, name: row.title,
                                  badge: row.info.isUnreachable ? .offline : AgentAvatarBadge(row.group),
                                  badgeLabel: row.info.isUnreachable ? "offline" : row.group.label)
             }
+            .coversChat(avatarRow != nil)
             .sheet(item: $transferCandidate) { candidate in
                 AgentSessionTransferSheet(
                     client: client,
@@ -4146,10 +4153,9 @@ struct TerminalHomeView: View {
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
             }
-            // On iPad and Mac these present beside (and over) the pane in the detail column.
-            .coversChat(topicsSwitchCandidate != nil || restartCandidate != nil || stopCandidate != nil
-                        || archiveCandidate != nil || swapCandidate != nil || renameTarget != nil
-                        || avatarRow != nil || transferCandidate != nil || moveCandidate != nil)
+            // On iPad and Mac these present beside (and over) the pane in the detail column;
+            // each presenter reports its own presentation (`coversChat`).
+            .coversChat(transferCandidate != nil)
     }
 
     /// The folder prompts (#552), on both layouts like `agentActions`: the swipe's "Move to
@@ -4163,6 +4169,7 @@ struct TerminalHomeView: View {
             } message: { row in
                 Text("Move \(row.title) to a folder")
             }
+            .coversChat(moveCandidate != nil)
             .alert(folderNamingTitle, isPresented: $folderNaming.isPresent(), presenting: folderNaming) { naming in
                 TextField("Folder name", text: $folderNameText)
                     .accessibilityIdentifier("folder-name-field")
