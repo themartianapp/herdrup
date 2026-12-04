@@ -145,6 +145,14 @@ public actor SyncEngine {
         try store.saveSyncState(state)
     }
 
+    /// Removes any queued local change for `key` (for example, when the user reverted a setting
+    /// back to its synced baseline before an earlier queued write could push).
+    public func unstage(_ key: SyncKey) throws {
+        guard state.pending.contains(where: { $0.key == key }) else { return }
+        state.pending.removeAll { $0.key == key }
+        try store.saveSyncState(state)
+    }
+
     /// Forgets everything: at sign-out and account deletion. The app's own copies stay. A sync
     /// in flight is cancelled and whatever it still receives is dropped; the next sync is a
     /// full pull from 0.

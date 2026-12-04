@@ -18,11 +18,12 @@ final class SavedStoresAccountLocal: AccountLocalStore {
     private static let hostIDsKey = "account.sync.hostIDs"
     private static let promptIDsKey = "account.sync.promptIDs"
     private static let settingsBaselineKey = "account.sync.settingsBaseline"
+    private static let retainedSettingsKey = "account.sync.retainedSettings"
 
     init(
         hosts: SavedHostsStore,
         prompts: SavedPromptsStore,
-        voice: VoicePreferencesStore = .shared,
+        voice: VoicePreferencesStore,
         defaults: UserDefaults
     ) {
         self.hosts = hosts
@@ -34,6 +35,15 @@ final class SavedStoresAccountLocal: AccountLocalStore {
     static func forget(_ defaults: UserDefaults) {
         defaults.removeObject(forKey: hostIDsKey)
         defaults.removeObject(forKey: promptIDsKey)
+        // Preserve previously synced settings as retained (not fresh local edits) across sign-out
+        // so signing back in adopts newer account values instead of republishing stale settings.
+        if let baselineData = defaults.data(forKey: settingsBaselineKey),
+           let baseline = try? JSONDecoder().decode([String: SyncValue].self, from: baselineData),
+           !baseline.isEmpty {
+            var retained = decodeSettings(defaults, key: retainedSettingsKey)
+            for (k, v) in baseline { retained[k] = v }
+            encodeSettings(retained, into: defaults, key: retainedSettingsKey)
+        }
         defaults.removeObject(forKey: settingsBaselineKey)
     }
 
@@ -100,19 +110,28 @@ final class SavedStoresAccountLocal: AccountLocalStore {
     }
 
     var syncedSettingsBaseline: [String: SyncValue] {
-        get {
-            guard let data = defaults.data(forKey: Self.settingsBaselineKey),
-                  let decoded = try? JSONDecoder().decode([String: SyncValue].self, from: data) else {
-                return [:]
-            }
-            return decoded
+        get { Self.decodeSettings(defaults, key: Self.settingsBaselineKey) }
+        set { Self.encodeSettings(newValue, into: defaults, key: Self.settingsBaselineKey) }
+    }
+
+    var retainedSyncedSettings: [String: SyncValue] {
+        get { Self.decodeSettings(defaults, key: Self.retainedSettingsKey) }
+        set { Self.encodeSettings(newValue, into: defaults, key: Self.retainedSettingsKey) }
+    }
+
+    private static func decodeSettings(_ defaults: UserDefaults, key: String) -> [String: SyncValue] {
+        guard let data = defaults.data(forKey: key),
+              let decoded = try? JSONDecoder().decode([String: SyncValue].self, from: data) else {
+            return [:]
         }
-        set {
-            if newValue.isEmpty {
-                defaults.removeObject(forKey: Self.settingsBaselineKey)
-            } else if let encoded = try? JSONEncoder().encode(newValue) {
-                defaults.set(encoded, forKey: Self.settingsBaselineKey)
-            }
+        return decoded
+    }
+
+    private static func encodeSettings(_ values: [String: SyncValue], into defaults: UserDefaults, key: String) {
+        if values.isEmpty {
+            defaults.removeObject(forKey: key)
+        } else if let encoded = try? JSONEncoder().encode(values) {
+            defaults.set(encoded, forKey: key)
         }
     }
 }

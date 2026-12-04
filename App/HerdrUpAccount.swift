@@ -276,12 +276,12 @@ final class HerdrUpAccount: ObservableObject {
         }
     }
 
-    /// Back in the foreground: sync, at most once a minute.
+    /// Back in the foreground: refresh service capabilities and sync, at most once a minute.
     func foregrounded() {
         guard signedIn, Date().timeIntervalSince(lastAutoSync) > 60 else { return }
         let isFirstLaunchSync = lastAutoSync == .distantPast
         lastAutoSync = Date()
-        if !isFirstLaunchSync && !offersVoiceSettings {
+        if !isFirstLaunchSync {
             Task {
                 await loadHealth()
                 localEditSync()
@@ -590,12 +590,11 @@ final class HerdrUpAccount: ObservableObject {
         reportNextSyncFailure = false
         syncing = true
         defer { syncing = false }
-        if report && !offersVoiceSettings {
+        if report {
             await loadHealth()
         }
         let local = SavedStoresAccountLocal(hosts: .shared, prompts: .shared, voice: .shared, defaults: defaults)
         let syncedSettingKeys: Set<String> = offersVoiceSettings ? Set(SyncVoiceSettingKey.all) : []
-        await sync.setAllowedSettingKeys(syncedSettingKeys)
         let run = AccountLocalSync(engine: sync, store: local, syncedSettingKeys: syncedSettingKeys) { [weak self] active in
             self?.applying = active
         }

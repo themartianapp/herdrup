@@ -453,6 +453,54 @@ final class AccountLocalSyncTests: XCTestCase {
         _ = try await enabledSync.run()
         XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.dictionary)?["value"] as? String, "recreated-vocab")
     }
+
+    func testRevertingToBaselineCancelsQueuedSettingWriteAfterQuotaFailure() async throws {
+        let voiceKeys = Set(SyncVoiceSettingKey.all)
+        let store = FakeLocalStore(machines: [], settings: [
+            SyncVoiceSettingKey.engine: .string(VoiceEngine.onDevice.rawValue),
+        ])
+        let eng = try engine()
+        let sync = AccountLocalSync(engine: eng, store: store, syncedSettingKeys: voiceKeys)
+        _ = try await sync.run()
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.engine)?["value"] as? String, "on_device")
+
+        // Switch to OpenRouter while server refuses pushes with 403 quota -> write stays queued in pending.
+        store.setSetting(SyncVoiceSettingKey.engine, value: .string(VoiceEngine.openRouter.rawValue))
+        service.pushRefusal = { _ in .error(403, "quota") }
+        let quotaSummary = try await sync.run()
+        XCTAssertTrue(quotaSummary.overQuota)
+        let pendingCount = await eng.currentState.pending.count
+        XCTAssertEqual(pendingCount, 1)
+
+        // User reverts back to On-device before quota recovers: next sync must unstage the stale OpenRouter write.
+        store.setSetting(SyncVoiceSettingKey.engine, value: .string(VoiceEngine.onDevice.rawValue))
+        service.pushRefusal = nil
+        _ = try await sync.run()
+        XCTAssertEqual(store.settings[SyncVoiceSettingKey.engine], .string("on_device"))
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.engine)?["value"] as? String, "on_device")
+    }
+
+    func testSigningBackInAdoptsNewerAccountSettingInsteadOfRepublishingRetainedValue() async throws {
+        let voiceKeys = Set(SyncVoiceSettingKey.all)
+        let store = FakeLocalStore(machines: [], settings: [
+            SyncVoiceSettingKey.engine: .string(VoiceEngine.openRouter.rawValue),
+        ])
+        let eng1 = try engine()
+        _ = try await AccountLocalSync(engine: eng1, store: store, syncedSettingKeys: voiceKeys).run()
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.engine)?["value"] as? String, "openrouter")
+
+        // User signs out: local setting stays, baseline moves to retainedSyncedSettings (as SavedStoresAccountLocal.forget does).
+        store.simulateSignOut()
+        // While signed out, another device switches the account to On-device.
+        service.write("settings", SyncVoiceSettingKey.engine, body: ["value": "on_device"])
+
+        // User signs back in with a fresh SyncEngine without touching local voice settings -> adopts On-device!
+        let eng2 = try engine()
+        let reconnectSummary = try await AccountLocalSync(engine: eng2, store: store, syncedSettingKeys: voiceKeys).run()
+        XCTAssertEqual(reconnectSummary.settingsChanged, 1)
+        XCTAssertEqual(store.settings[SyncVoiceSettingKey.engine], .string("on_device"))
+        XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.engine)?["value"] as? String, "on_device")
+    }
 }
 
 /// The app's stores, in memory: machines with which secrets this device holds, prompts, and settings.
@@ -466,6 +514,12 @@ final class FakeLocalStore: AccountLocalStore {
     var heldMachineIDs: Set<String> = []
     var heldPromptIDs: Set<String> = []
     var syncedSettingsBaseline: [String: SyncValue] = [:]
+    var retainedSyncedSettings: [String: SyncValue] = [:]
+
+    func simulateSignOut() {
+        for (k, v) in syncedSettingsBaseline { retainedSyncedSettings[k] = v }
+        syncedSettingsBaseline = [:]
+    }
 
     init(
         machines: [LocalMachine],

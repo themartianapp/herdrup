@@ -59,12 +59,12 @@ final class SyncNoSecretsTests: XCTestCase {
         // The app's encoders take the allowlisted fields only.
         try await engine.stage(.upsert(.host(local.id), .host(SyncHost(nickname: local.nickname, host: local.host,
                                                                           username: local.username, authKind: .password))))
-        try await engine.stage(.upsert(.prompt(UUID()), .prompt(SyncPrompt(title: "Review", text: "Review this task-or-assignment diff\n\tcarefully", order: 1.5))))
+        try await engine.stage(.upsert(.prompt(UUID()), .prompt(SyncPrompt(title: "Review", text: "Review this task-or-v2-postmortem-checklist diff\n\tcarefully", order: 1.5))))
         for (key, value) in [("terminal.fontSize", SyncValue.number(13)), ("ui.theme", .string("dark")),
                              ("guest.ownerName", .string("Jerry")), ("notify.questions", .bool(true)),
                              ("voice.engine", .string("openrouter")),
                              ("voice.openRouterModel", .string("google/gemini-3.5-flash-lite")),
-                             ("voice.dictionary", .string("herdr-app, gitmoot\nTestFlight, task-or-assignment, ask-or-tell"))] {
+                             ("voice.dictionary", .string("herdr-app, gitmoot\nTestFlight, task-or-assignment, task-or-v2-postmortem-checklist"))] {
             try await engine.stage(.upsert(.setting(key), .setting(value)))
         }
         try await engine.stage(.upsert(.agentPref(host: local.id, agent: "claude-1"), .agentPref(SyncAgentPref(pinned: true, order: 2))))

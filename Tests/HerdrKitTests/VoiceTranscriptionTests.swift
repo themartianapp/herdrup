@@ -353,6 +353,8 @@ final class VoiceTranscriptionTests: XCTestCase {
             var localDeleteCalls = 0
             /// Simulates a synced item arriving from iCloud right before `addIfAbsent` runs.
             var concurrentArrivalOnAdd: VoiceKeySlotState?
+            /// Simulates an authoritative reread failure right after `addIfAbsent` returns duplicate.
+            var syncedLoadErrorAfterDuplicate: VoiceKeyBackendError?
 
             func loadState(synchronizable: Bool) throws -> VoiceKeySlotState {
                 lock.lock(); defer { lock.unlock() }
@@ -373,6 +375,10 @@ final class VoiceTranscriptionTests: XCTestCase {
                     if let arrival = concurrentArrivalOnAdd {
                         concurrentArrivalOnAdd = nil
                         synced = arrival
+                        if let postErr = syncedLoadErrorAfterDuplicate {
+                            syncedLoadErrorAfterDuplicate = nil
+                            syncedLoadError = postErr
+                        }
                         return false
                     }
                     if synced != .absent { return false }
@@ -394,6 +400,16 @@ final class VoiceTranscriptionTests: XCTestCase {
                     synced = slot
                 } else {
                     local = slot
+                }
+            }
+
+            func markCleared(synchronizable: Bool) throws {
+                lock.lock(); defer { lock.unlock() }
+                if synchronizable {
+                    if let err = syncedSaveError { throw err }
+                    synced = .cleared
+                } else {
+                    local = .cleared
                 }
             }
 
@@ -445,7 +461,8 @@ final class VoiceTranscriptionTests: XCTestCase {
         XCTAssertNil(try neverSawLiveStore.loadAPIKey())
         XCTAssertEqual(neverSawLiveBackend.local, .absent)
 
-        // 3. Create-only migration never overwrites a synced key arriving concurrently between miss and add.
+        // 3. Create-only migration never overwrites a synced key arriving concurrently between miss and add,
+        //    and propagates authoritative reread failure instead of falling back to the obsolete legacy key.
         let raceBackend = FakeVoiceKeyBackend()
         raceBackend.local = .present("sk-or-v1-old-local-key")
         raceBackend.concurrentArrivalOnAdd = .present("sk-or-v1-arriving-synced-key")
@@ -453,6 +470,15 @@ final class VoiceTranscriptionTests: XCTestCase {
         XCTAssertEqual(try raceStore.loadAPIKey(), "sk-or-v1-arriving-synced-key")
         XCTAssertEqual(raceBackend.synced, .present("sk-or-v1-arriving-synced-key"))
         XCTAssertEqual(raceBackend.local, .absent)
+
+        let rereadFailBackend = FakeVoiceKeyBackend()
+        rereadFailBackend.local = .present("sk-or-v1-obsolete-local")
+        rereadFailBackend.concurrentArrivalOnAdd = .cleared
+        rereadFailBackend.syncedLoadErrorAfterDuplicate = .storageFailure(status: -25308)
+        let rereadFailStore = SynchronizableVoiceKeyStore(backend: rereadFailBackend)
+        XCTAssertThrowsError(try rereadFailStore.loadAPIKey()) { error in
+            XCTAssertEqual(error as? VoiceKeyBackendError, .storageFailure(status: -25308))
+        }
 
         // 4. Save updates synced key; Delete writes `.cleared` tombstone and clears legacy copy.
         try store.saveAPIKey("  sk-or-v1-freshkey000002\n")

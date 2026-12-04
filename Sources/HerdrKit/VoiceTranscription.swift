@@ -1001,8 +1001,11 @@ public protocol VoiceKeyBackend: Sendable {
     /// Creates the item only when absent (`SecItemAdd` without update). Returns `true` when
     /// created, or `false` if an item already existed (`errSecDuplicateItem`).
     func addIfAbsent(_ key: String, synchronizable: Bool) throws -> Bool
-    /// Saves or updates the item (including writing an empty `""` cleared tombstone).
+    /// Saves or updates a non-empty API key.
     func save(_ key: String, synchronizable: Bool) throws
+    /// Writes a cleared tombstone to the synchronizable partition so other devices distinguish an
+    /// explicit Clear from never having synced. Encoding details stay inside the adapter.
+    func markCleared(synchronizable: Bool) throws
     func delete(synchronizable: Bool) throws
 }
 
@@ -1067,26 +1070,28 @@ public final class SynchronizableVoiceKeyStore<Backend: VoiceKeyBackend>: @unche
                 markLegacyRetired()
                 return nil
             }
+            let created: Bool
             do {
-                let created = try backend.addIfAbsent(legacyKey, synchronizable: true)
-                if created {
-                    retireLegacyIfNeeded()
-                    return legacyKey
-                }
-                // A synced key or cleared tombstone arrived concurrently between `.absent` and
-                // `addIfAbsent`: honor it and retire the legacy copy without overwriting.
-                switch try backend.loadState(synchronizable: true) {
-                case .present(let arriving):
-                    retireLegacyIfNeeded()
-                    return arriving
-                case .cleared:
-                    retireLegacyIfNeeded()
-                    return nil
-                case .absent:
-                    return legacyKey
-                }
+                created = try backend.addIfAbsent(legacyKey, synchronizable: true)
             } catch {
                 // Keep the legacy local copy intact and still return it if migration write fails.
+                return legacyKey
+            }
+            if created {
+                retireLegacyIfNeeded()
+                return legacyKey
+            }
+            // A synced key or cleared tombstone arrived concurrently between `.absent` and
+            // `addIfAbsent`: reread the authoritative synced slot (propagating any reread failure
+            // instead of falling back to the obsolete legacy key).
+            switch try backend.loadState(synchronizable: true) {
+            case .present(let arriving):
+                retireLegacyIfNeeded()
+                return arriving
+            case .cleared:
+                retireLegacyIfNeeded()
+                return nil
+            case .absent:
                 return legacyKey
             }
         }
@@ -1108,15 +1113,15 @@ public final class SynchronizableVoiceKeyStore<Backend: VoiceKeyBackend>: @unche
         retireLegacyIfNeeded()
     }
 
-    /// Clears the OpenRouter API key. On synchronizable runtimes, writes an empty `.cleared`
-    /// tombstone to iCloud Keychain (so another device with an un-migrated legacy key never
-    /// resurrects it) and deletes any legacy local copy.
+    /// Clears the OpenRouter API key. On synchronizable runtimes, writes a `.cleared` tombstone
+    /// to iCloud Keychain (so another device with an un-migrated legacy key never resurrects it)
+    /// and deletes any legacy local copy.
     public func deleteAPIKey() throws {
         guard backend.supportsSynchronizable else {
             try backend.delete(synchronizable: false)
             return
         }
-        try backend.save("", synchronizable: true)
+        try backend.markCleared(synchronizable: true)
         try backend.delete(synchronizable: false)
         markLegacyRetired()
     }

@@ -372,7 +372,7 @@ describe("schemas (allowlist)", () => {
       ["voice.openRouterModel", "google/gemini 3.5"],
       ["voice.openRouterModel", "google/\uFEFFgemini"],
       ["voice.openRouterModel", "x".repeat(129)],
-      ["voice.openRouterModel", "prefix_sk-or-v1-0123456789abcdef"],
+      ["voice.openRouterModel", "prefix_sk-or-v1-" + "0123456789abcdef".repeat(2)],
       ["voice.dictionary", "x".repeat(8193)],
       ["voice.dictionary", "herdr\u0000app"],
       ["voice.dictionary", "prefix_sk-or-v1-" + "a".repeat(64) + "_suffix"],
@@ -389,7 +389,7 @@ describe("schemas (allowlist)", () => {
       setting("guest.terminal.fontSize", 13),
       setting("voice.engine", "openrouter"),
       setting("voice.openRouterModel", "google/gemini-3.8-flash"),
-      setting("voice.dictionary", "herdr-app, gitmoot\nTestFlight, task-or-assignment, ask-or-tell"),
+      setting("voice.dictionary", "herdr-app, gitmoot\nTestFlight, task-or-assignment, task-or-v2-postmortem-checklist"),
     ]);
     expect(ok.applied).toHaveLength(7);
     const cleared = await push(session, [setting("voice.engine", "on_device"), setting("voice.dictionary", "")]);
