@@ -273,14 +273,16 @@ final class TopicSuggestionsTests: XCTestCase {
         let app = launch("chatview", ["HERDR_MOCK_TOPICS_SWITCH_BUSY": "1", "HERDR_MOCK_TOPICS_SWITCH_PENDING": "1",
                                       "HERDR_MOCK_TOPICS_SWITCH_APPLY_AFTER": "8"])
         let row = any(app, "agent-row-w9:p1")
-        XCTAssertTrue(row.exists(within: 12))
+        XCTAssertTrue(row.waitForHittable(timeout: 12), "herdr-app's row must show")
         row.press(forDuration: 1.0)
         XCTAssertTrue(app.buttons["Topics switch pending"].exists(within: 5), "pending while it works")
         dismissMenu(of: row, in: app)
 
         XCTAssertTrue(poll(20, every: 0.3) { !row.exists }, "it goes idle, into the collapsed Idle group")
         openIdleGroup(app)
-        XCTAssertTrue(row.exists(within: 5))
+        // The row exists while the Idle group is still opening, with no frame yet; pressing it
+        // then raised "point.x != INFINITY" (#1069 iphone-terminal, 2026-12-04 07:56).
+        XCTAssertTrue(row.waitForHittable(timeout: 5), "the row must show in the opened Idle group")
         row.press(forDuration: 1.0)
         XCTAssertTrue(app.buttons["Turn off topics"].exists(within: 5), "herdr applied it: topics are on")
         XCTAssertFalse(app.buttons["Cancel pending switch"].exists, "nothing is pending any more")

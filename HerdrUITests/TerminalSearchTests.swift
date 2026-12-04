@@ -22,17 +22,17 @@ final class TerminalSearchTests: TerminalInteractionTestCase {
     private func headerButton(_ id: String) -> XCUIElement {
         let matches = app.buttons.matching(identifier: id)
         XCTAssertTrue(matches.firstMatch.exists(within: 10), "no \(id) in the header")
-        return matches.allElementsBoundByIndex.first(where: { $0.isHittable }) ?? matches.firstMatch
+        return matches.allElementsBoundByIndex.first(where: { $0.isHittableOnScreen }) ?? matches.firstMatch
     }
 
     private func findField() -> XCUIElement {
         let fields = app.textFields.matching(identifier: "terminal-find-field")
-        return fields.allElementsBoundByIndex.first(where: { $0.isHittable }) ?? fields.firstMatch
+        return fields.allElementsBoundByIndex.first(where: { $0.isHittableOnScreen }) ?? fields.firstMatch
     }
 
     private func findCount() -> XCUIElement {
         let labels = app.staticTexts.matching(identifier: "terminal-find-count")
-        return labels.allElementsBoundByIndex.first(where: { $0.isHittable }) ?? labels.firstMatch
+        return labels.allElementsBoundByIndex.first(where: { $0.isHittableOnScreen }) ?? labels.firstMatch
     }
 
     private func waitForLabelChange(_ element: XCUIElement, from: String, timeout: TimeInterval = 5) -> Bool {
@@ -134,7 +134,7 @@ final class TerminalSearchTests: TerminalInteractionTestCase {
         let atMatch = probe()["top"] as? String
 
         headerButton("terminal-find").tap()   // close
-        XCTAssertFalse(findField().isHittable)
+        XCTAssertFalse(findField().isHittableOnScreen)
         XCTAssertEqual(probe()["top"] as? String, atMatch,
                        "closing the find bar must not jump back to the newest output")
     }
