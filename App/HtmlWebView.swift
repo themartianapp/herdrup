@@ -20,7 +20,8 @@ import WebKit
 ///     document unprotected.
 ///   * **Navigation is frozen** to the initial document (see the coordinator): link
 ///     taps, `<form>` submits and `<meta http-equiv=refresh>` are all cancelled, so
-///     the file cannot navigate away.
+///     the file cannot navigate away. Frames inside it may load only inline content
+///     (`<iframe srcdoc>`, `about:blank`, `data:`).
 ///
 /// With script ON the first protection narrows to what it literally is — a rule over
 /// URL LOADS. Egress that never presents a URL to the loader (`RTCPeerConnection`
@@ -111,22 +112,27 @@ struct HtmlWebView: UIViewRepresentable {
         /// True once the initial programmatic load has been allowed through.
         private var didStartInitialLoad = false
 
-        /// Freeze the viewer on the document it was handed: allow ONLY the first load
-        /// (our `loadHTMLString`, an `about:blank` main-frame navigation), and cancel
-        /// every navigation after it — link taps (`.linkActivated`), form submits
+        /// Freeze the viewer on the document it was handed: allow the first load (our
+        /// `loadHTMLString`, an `about:blank` main-frame navigation), and cancel every
+        /// main-frame navigation after it — link taps (`.linkActivated`), form submits
         /// (`.formSubmitted`) and `<meta http-equiv=refresh>` (`.other`) alike. This
         /// closes the navigation-egress routes a content rule does not cover, and holds
-        /// even in the fail-closed placeholder case.
+        /// even in the fail-closed placeholder case. A frame inside the document may still
+        /// load INLINE content (`WebViewPolicy.allowsInlineFrameLoad`: `<iframe srcdoc>`,
+        /// `about:blank`, `data:`), or a file of srcdoc mockups renders empty frames.
         func webView(
             _ webView: WKWebView,
             decidePolicyFor navigationAction: WKNavigationAction,
             decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
         ) {
-            if didStartInitialLoad {
-                decisionHandler(.cancel)
-            } else {
+            if !didStartInitialLoad {
                 didStartInitialLoad = true
                 decisionHandler(.allow)
+            } else if let frame = navigationAction.targetFrame, !frame.isMainFrame,
+                      WebViewPolicy.allowsInlineFrameLoad(navigationAction.request.url) {
+                decisionHandler(.allow)
+            } else {
+                decisionHandler(.cancel)
             }
         }
     }
