@@ -237,35 +237,11 @@ struct SectionTopBar<Leading: View, Actions: View>: View {
     }
 }
 
-/// One smoked-glass pill in `SectionTopBar` (leading or trailing). Applies `gramGlass(Capsule())`
-/// only when the slot actually contains visible controls so an empty slot (such as `leading` in an
-/// iPad window where Back moves to trailing, or a bar with no actions) never draws a stray pill.
-/// Always produces a single layout subview for `SectionBarLayout`.
+/// One smoked-glass pill in `SectionTopBar` (leading or trailing). Keeps `content` in a plain
+/// `HStack` with stable identity and draws non-interactive `gramGlass(Capsule(), interactive: false)`
+/// behind it only when its height is non-zero, so an empty slot never draws a stray pill and iOS 26
+/// `.interactive()` glass never competes with `.buttonStyle(.barIcon)` taps inside the bar.
 private struct SectionBarCapsule<Content: View>: View {
-    @ViewBuilder var content: () -> Content
-
-    var body: some View {
-        if #available(iOS 18.0, *) {
-            Group(subviews: content()) { subviews in
-                if !subviews.isEmpty {
-                    HStack(spacing: 0) { subviews }
-                        .padding(.horizontal, 2)
-                        .gramGlass(Capsule())
-                } else {
-                    Color.clear
-                        .frame(width: 0, height: 0)
-                        .accessibilityHidden(true)
-                }
-            }
-        } else {
-            SectionBarCapsuleFallback(content: content)
-        }
-    }
-}
-
-/// iOS 17 fallback before `Group(subviews:)`: keeps `content` under one structural identity and
-/// draws the pre-26 `gramGlass(Capsule())` behind it only once its height is non-zero.
-private struct SectionBarCapsuleFallback<Content: View>: View {
     @ViewBuilder var content: () -> Content
     @State private var hasContent = false
 
@@ -275,7 +251,9 @@ private struct SectionBarCapsuleFallback<Content: View>: View {
             .onGeometryChange(for: Bool.self) { $0.size.height > 0 } action: { hasContent = $0 }
             .background {
                 if hasContent {
-                    Color.clear.gramGlass(Capsule())
+                    Color.clear
+                        .gramGlass(Capsule(), interactive: false)
+                        .allowsHitTesting(false)
                 }
             }
     }
