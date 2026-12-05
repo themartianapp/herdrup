@@ -4,8 +4,9 @@ import HerdrKit
 
 /// The needs-you pill's mock daemon (`HERDR_SCREENSHOT_MOCK=needsyou`, herdrup#551): a roster
 /// long enough to scroll the waiting rows out of sight, on an iPad's sidebar too.
-/// `HERDR_MOCK_WAITING` says how many agents are asking (default 3, may be 0); sixteen
-/// working agents follow them. `HERDR_MOCK_WAITING_MANUAL=1` holds the asking agents
+/// `HERDR_MOCK_WAITING` says how many agents are asking (default 3, may be 0); twenty
+/// working agents follow them so even with `waiting == 0` and search collapsed the list
+/// scrolls past the top row on a 13-inch iPad sidebar. `HERDR_MOCK_WAITING_MANUAL=1` holds the asking agents
 /// until the fixture button is tapped after the test establishes its scroll position.
 struct NeedsYouMockTransport: HerdrTransport {
     private let base = MockTransport()
@@ -14,7 +15,7 @@ struct NeedsYouMockTransport: HerdrTransport {
     static let workingNames = [
         "herdr-app", "trend-scout", "bank-qa", "huurjacht", "aste-screener", "discovery",
         "clientloop", "enyo-efm", "deimos", "fleet-tools", "gram-relay", "omp-docs",
-        "mcb-sync", "vesta", "kairos", "ledger",
+        "mcb-sync", "vesta", "kairos", "ledger", "apollo", "orion", "helios", "selene",
     ]
 
     static var waitingCount: Int {

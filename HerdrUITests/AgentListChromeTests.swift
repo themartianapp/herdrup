@@ -109,16 +109,35 @@ final class AgentListChromeTests: XCTestCase {
 
     func testSearchFiltersAndClears() {
         let app = XCUIApplication.launched(mock: "list")
+        let toggle = app.buttons["agent-search-toggle"].firstMatch
+        XCTAssertTrue(toggle.exists(within: 10), "floating top bar should offer search toggle")
+        XCTAssertTrue(toggle.isHittable)
+
         let search = app.textFields["agent-search"]
-        XCTAssertTrue(search.exists(within: 10))
+        XCTAssertFalse(search.exists, "agent search starts collapsed")
+
+        toggle.tap()
+        XCTAssertTrue(search.exists(within: 5), "tapping search toggle should reveal agent-search")
         XCTAssertFalse(app.buttons["Clear search"].exists, "nothing to clear yet")
+
         search.tap()
         search.typeText("jarvis")
         XCTAssertTrue(app.staticTexts["jarvis"].exists)
         XCTAssertFalse(app.staticTexts["vetrina"].exists)
+
         app.buttons["Clear search"].tap()
         XCTAssertTrue(app.staticTexts["vetrina"].exists(within: 5))
         XCTAssertFalse(app.buttons["Clear search"].exists)
+        XCTAssertTrue(search.exists, "clearing search text keeps the field open")
+
+        // Closing via the toggle clears an active filter and collapses the field.
+        search.tap()
+        search.typeText("jarvis")
+        XCTAssertFalse(app.staticTexts["vetrina"].exists)
+        toggle.tap()
+        XCTAssertTrue(search.gone(within: 5), "tapping search toggle again should collapse the field")
+        XCTAssertTrue(app.staticTexts["vetrina"].exists(within: 5),
+                      "closing search should clear the filter and restore the roster")
     }
 
     func testTabletSidebarCanHideAndRestoreInEverySection() throws {

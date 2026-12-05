@@ -211,9 +211,7 @@ struct SectionTopBar<Leading: View, Actions: View>: View {
         // (an iPad window); Mac keeps its controls in their own row above.
         let backLeads = !windowed || ProcessInfo.processInfo.isiOSAppOnMac
         return SectionBarLayout(leadingInset: leading, trailingInset: trailing) {
-            HStack(spacing: 0, content: self.leading)
-                .padding(.horizontal, 2)
-                .background(Capsule().fill(Palette.surfaceRaised))
+            SectionBarCapsule(content: self.leading)
             HStack(spacing: DesignTokens.Space.stackSmall) {
                 Text(title)
                     .font(Typography.app(DesignTokens.Text.BarTitle.size, DesignTokens.Text.BarTitle.weight))
@@ -232,12 +230,32 @@ struct SectionTopBar<Leading: View, Actions: View>: View {
                 }
             }
             .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: count)
-            HStack(spacing: 0, content: actions)
-                .padding(.horizontal, 2)
-                .background(Capsule().fill(Palette.surfaceRaised))
+            SectionBarCapsule(content: actions)
         }
         .environment(\.sectionBackLeads, backLeads)
         .environment(\.sectionBarRowHeight, rowHeight)
+    }
+}
+
+/// One smoked-glass pill in `SectionTopBar` (leading or trailing). Keeps `content` in a plain
+/// `HStack` with stable identity and draws non-interactive `gramGlass(Capsule(), interactive: false)`
+/// behind it only when its height is non-zero, so an empty slot never draws a stray pill and iOS 26
+/// `.interactive()` glass never competes with `.buttonStyle(.barIcon)` taps inside the bar.
+private struct SectionBarCapsule<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+    @State private var hasContent = false
+
+    var body: some View {
+        HStack(spacing: 0, content: content)
+            .padding(.horizontal, 2)
+            .onGeometryChange(for: Bool.self) { $0.size.height > 0 } action: { hasContent = $0 }
+            .background {
+                if hasContent {
+                    Color.clear
+                        .gramGlass(Capsule(), interactive: false)
+                        .allowsHitTesting(false)
+                }
+            }
     }
 }
 
@@ -255,8 +273,10 @@ private struct SectionBarLayout: Layout {
         let actions = subviews[2].sizeThatFits(.unspecified)
         let leading = subviews[0].sizeThatFits(.unspecified)
         let leadingWidth = leading.height > 0 ? leading.width : 0
+        let actionsWidth = actions.height > 0 ? actions.width : 0
         let titleLeading = leadingInset + (leadingWidth > 0 ? leadingWidth + 8 : 0)
-        let available = max(0, bounds.width - titleLeading - trailingInset - actions.width - 8)
+        let titleTrailing = trailingInset + (actionsWidth > 0 ? actionsWidth + 8 : 0)
+        let available = max(0, bounds.width - titleLeading - titleTrailing)
         let titleProposal = ProposedViewSize(width: available, height: bounds.height)
         let title = subviews[1].sizeThatFits(titleProposal)
         let barCentred = bounds.width / 2 - title.width / 2 >= titleLeading
@@ -264,11 +284,19 @@ private struct SectionBarLayout: Layout {
         let titleX = barCentred ? bounds.width / 2 : titleLeading + available / 2
         subviews[1].place(at: CGPoint(x: bounds.minX + titleX, y: bounds.midY),
                           anchor: .center, proposal: titleProposal)
-        subviews[2].place(at: CGPoint(x: bounds.maxX - trailingInset, y: bounds.midY),
-                          anchor: .trailing, proposal: .unspecified)
+        if actionsWidth > 0 {
+            subviews[2].place(at: CGPoint(x: bounds.maxX - trailingInset, y: bounds.midY),
+                              anchor: .trailing, proposal: .unspecified)
+        } else {
+            subviews[2].place(at: CGPoint(x: bounds.maxX - trailingInset, y: bounds.midY),
+                              anchor: .trailing, proposal: .zero)
+        }
         if leadingWidth > 0 {
             subviews[0].place(at: CGPoint(x: bounds.minX + leadingInset, y: bounds.midY),
                               anchor: .leading, proposal: .unspecified)
+        } else {
+            subviews[0].place(at: CGPoint(x: bounds.minX + leadingInset, y: bounds.midY),
+                              anchor: .leading, proposal: .zero)
         }
     }
 }
@@ -311,10 +339,10 @@ private struct SectionBarSlot: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            // A row shorter than 44 (an iPad window) gets slightly smaller glyphs, like
-            // the controls beside it.
+            // A row shorter than 44 (an iPad window) scales glyphs down and narrows each slot
+            // from 40 to 32 pt so a 5-button trailing capsule leaves full room for "Agents".
             .scaleEffect(rowHeight < 44 ? 13.0 / 15.0 : 1)
-            .frame(width: 40, height: rowHeight)
+            .frame(width: rowHeight < 44 ? 32 : 40, height: rowHeight)
             // A short row keeps a 44 pt tap target by growing it up and down only;
             // growing sideways would hand a neighbour's taps to this control.
             .contentShape(VerticalBand(extra: max(0, (44 - rowHeight) / 2)))

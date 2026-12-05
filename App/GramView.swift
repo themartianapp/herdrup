@@ -3664,12 +3664,15 @@ struct BubbleTail: Shape {
 }
 
 extension View {
-    /// The spec's glass for Gram's floating controls (nav capsules, the pill): Liquid Glass on
+    /// The spec's glass for floating chrome (nav capsules, the pill): Liquid Glass on
     /// iOS 26; before it, surfaceRaised at 72 % over a blur, with a hairline edge.
+    /// Pass `interactive: false` on containers whose child `Button`s carry their own press
+    /// style (`.barIcon` / `PaneHeaderCirclePressStyle`) so iOS 26's `.interactive()` glass
+    /// gesture recognizer cannot swallow taps or stick inflated over a button.
     @ViewBuilder
-    func gramGlass<S: InsettableShape>(_ shape: S) -> some View {
+    func gramGlass<S: InsettableShape>(_ shape: S, interactive: Bool = true) -> some View {
         if #available(iOS 26.0, *) {
-            glassEffect(.regular.interactive(), in: shape)
+            glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
         } else {
             background {
                 shape.fill(Palette.surfaceRaised.opacity(0.72))
