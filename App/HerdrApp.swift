@@ -2358,7 +2358,16 @@ struct TerminalHomeView: View {
     /// Latches the "Copied ✓" state on the install-command copy button.
     @State private var installCmdCopied = false
     @State private var search = ""
+    @State private var searchOpen = false
+    /// Shown while opened via the header toggle, or whenever `search` is non-empty
+    /// (e.g. restored state), so a hidden field can never leave the roster silently filtered.
+    private var searchFieldIsOpen: Bool { searchOpen || !search.isEmpty }
     @FocusState private var searchFocused: Bool
+    /// Measured height of the floating Agents `SectionTopBar`, used as the scroll content's
+    /// top margin and the top offset of `NeedsYouPill`, `CachedContentBadge`, skeleton, and
+    /// error views so nothing starts under the glass bar. Initialised to the bar's standard
+    /// height (`topBar` + 8 pt bottom padding) to avoid a frame-0 jump.
+    @State private var agentsHeaderHeight: CGFloat = DesignTokens.Size.topBar + 8
     /// The agent a pending "Restart agent" confirmation is about (nil = no
     /// dialog). Set from the agent card's context menu; a restart interrupts a
     /// busy agent's turn, so it is confirmed before firing.
@@ -2929,19 +2938,7 @@ struct TerminalHomeView: View {
                 VStack(spacing: 0) {
                     switch selectedTab {
                     case .agents:
-                        header
-                        if let error {
-                            errorView(error)
-                                .transition(AppMotion.opacityTransition)
-                        } else if loading && agents.isEmpty {
-                            AgentRowsSkeleton(sidebar: hSizeClass == .regular)
-                                .transition(AppMotion.opacityTransition)
-                                .accessibilityIdentifier("agents-loading")
-                            Spacer()
-                        } else {
-                            agentList
-                                .transition(AppMotion.opacityTransition)
-                        }
+                        agentsBody
                     case .settings:
                         SectionTopBar(title: "Settings") {
                             hideSidebarButton
@@ -4195,36 +4192,72 @@ struct TerminalHomeView: View {
         return "Create"
     }
 
-    /// The Agents tab: the app-drawn header plus the agents list (or the first-load
-    /// spinner / error). It carries the connect lifecycle — load, fork-probe, the
-    /// first-run gestures tutorial, and the push deep-link hooks. Terminal is not a
-    /// tab; it fronts a keep-mounted pane over the whole TabView.
+    /// The Agents tab: the floating smoked-glass top bar over the agents list (or the
+    /// first-load skeleton / error). Terminal is not a tab; it fronts a keep-mounted pane
+    /// over the whole TabView.
     private var agentsTab: some View {
         NavigationStack {
             ZStack {
                 Palette.ground.ignoresSafeArea()
-                VStack(spacing: 0) {
-                    header
-                    if let error {
+                agentsBody
+            }
+            .toolbar(.hidden, for: .navigationBar)
+        }
+    }
+
+    /// The Agents surface: the roster (or error / first-load skeleton) with the floating
+    /// smoked-glass `SectionTopBar` layered cleanly over the top over a subtle `GramGroundFade`.
+    /// Shared by `agentsTab` (iPhone) and the `adaptiveLayout` sidebar (iPad / Mac).
+    private var agentsBody: some View {
+        ZStack(alignment: .top) {
+            Group {
+                if let error {
+                    VStack(spacing: 0) {
                         errorView(error)
-                            .transition(AppMotion.opacityTransition)
-                    } else if loading && agents.isEmpty {
-                        // Skeleton rows ONLY on a genuine first load (or after reconnect clears
-                        // `agents`). A re-entry with data in hand refreshes silently rather
-                        // than blanking the still-valid list to placeholders.
+                    }
+                    .padding(.top, agentsHeaderHeight)
+                    .transition(AppMotion.opacityTransition)
+                } else if loading && agents.isEmpty {
+                    // Skeleton rows ONLY on a genuine first load (or after reconnect clears
+                    // `agents`). A re-entry with data in hand refreshes silently rather
+                    // than blanking the still-valid list to placeholders.
+                    VStack(spacing: 0) {
                         AgentRowsSkeleton(sidebar: hSizeClass == .regular)
                             .transition(AppMotion.opacityTransition)
                             .accessibilityIdentifier("agents-loading")
                         Spacer()
-                    } else {
-                        agentList
-                            .transition(AppMotion.opacityTransition)
                     }
+                    .padding(.top, agentsHeaderHeight)
+                } else {
+                    agentList
+                        .transition(AppMotion.opacityTransition)
                 }
-                .animation(AppMotion.fade(reduceMotion: reduceMotion), value: loading && agents.isEmpty)
             }
-            .toolbar(.hidden, for: .navigationBar)
+            .animation(AppMotion.fade(reduceMotion: reduceMotion), value: loading && agents.isEmpty)
+
+            header
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    if abs(height - agentsHeaderHeight) > 0.5 { agentsHeaderHeight = height }
+                }
+                .background {
+                    GramGroundFade()
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+                .background(alignment: .top) {
+                    // Extend solid `ground` upward into the top safe-area band (status bar)
+                    // without touching global window coordinates, so scrolled rows never peek
+                    // behind the clock on iPhone or full-screen iPad.
+                    Color.clear
+                        .frame(height: 1)
+                        .background(Palette.ground, ignoresSafeAreaEdges: .top)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+                .accessibilitySortPriority(1)
+                .zIndex(1)
         }
+        .accessibilityElement(children: .contain)
     }
 
     /// The rename form for an agent or a terminal. Agent names are coerced to the server grammar
@@ -4278,17 +4311,48 @@ struct TerminalHomeView: View {
 
     // MARK: chrome
 
-    /// One bar on every device: a small centred "Agents" title, Back and the New terminal /
-    /// New agent actions. Back sits on the left on iPhone, Mac and a full-screen iPad; in an
-    /// iPad window the system window controls take the left corner, so it joins the
-    /// right-hand capsule (`SectionBackSlot`). The old "N need you" subtitle is gone: the
-    /// rows' amber marks and the minimised rail's counts carry it.
+    private var canSearchAgents: Bool { error == nil && !(loading && agents.isEmpty) }
+
+    /// Opens and focuses the collapsible agent search field (scrolling back to the top if
+    /// needed so the field is immediately visible), or closes it and clears the filter.
+    private func toggleAgentSearch() {
+        if searchFieldIsOpen {
+            closeAgentSearch()
+        } else {
+            withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) {
+                searchOpen = true
+            }
+            needsYouSight.scrollToTop()
+            searchFocused = true
+        }
+    }
+
+    private func closeAgentSearch() {
+        withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) {
+            searchOpen = false
+            search = ""
+        }
+        searchFocused = false
+    }
+
+    /// One bar on every device: a small centred "Agents" title, Back and the Search / Prompt
+    /// history / New terminal / New agent actions. Back sits on the left on iPhone, Mac and a
+    /// full-screen iPad; in an iPad window the system window controls take the left corner, so
+    /// it joins the right-hand capsule (`SectionBackSlot`). The old "N need you" subtitle is
+    /// gone: the rows' amber marks and the minimised rail's counts carry it.
     private var header: some View {
         SectionTopBar(title: "Agents", leading: {
             SectionBackSlot(.leading) { sectionBackButton }
         }) {
             if hSizeClass == .regular { hideSidebarButton }
             SectionBackSlot(.trailing) { sectionBackButton }
+            if canSearchAgents {
+                InlineSearchToggle(isOpen: searchFieldIsOpen,
+                                   identifier: "agent-search-toggle",
+                                   inSectionBar: true) {
+                    toggleAgentSearch()
+                }
+            }
             promptLogButton(identifier: "prompt-log-button")
             // A plain shell terminal: a small icon so agents stay the priority (the
             // re-entry guard in createTerminal absorbs an eager double-tap).
@@ -4345,13 +4409,17 @@ struct TerminalHomeView: View {
                          identifier: "agents-back", action: onDisconnect)
     }
 
-    /// The top of the roster's scroll content: the search field and session pills, which
-    /// scroll away with the list.
+    /// The top of the roster's scroll content: the collapsible search field (toggled from the
+    /// floating top bar) and session pills, which scroll away with the list.
     private var rosterTitleBlock: some View {
         let showsSessions = runningSessions.count >= 2
+        let showsSearch = searchFieldIsOpen
         return VStack(alignment: .leading, spacing: 6) {
             VStack(spacing: 0) {
-                searchField
+                if showsSearch {
+                    searchField
+                        .transition(AppMotion.searchBarTransition(reduceMotion: reduceMotion))
+                }
                 if showsSessions {
                     SessionPills(
                         sessions: runningSessions,
@@ -4363,6 +4431,7 @@ struct TerminalHomeView: View {
                     .transition(AppMotion.searchBarTransition(reduceMotion: reduceMotion))
                 }
             }
+            .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: showsSearch)
             .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: showsSessions)
         }
     }
@@ -4440,33 +4509,43 @@ struct TerminalHomeView: View {
         showingCachedRoster = true
     }
 
-    /// The agent search: a plain text field with Clear once there is text. No mic: the
-    /// owner found dictating a name to filter the list useless.
+    /// The agent search: a collapsible plain text field with Clear once there is text, and Esc
+    /// collapsing and clearing it. No mic: the owner found dictating a name to filter the list
+    /// useless.
     private var searchField: some View {
-        sidebarSearchField(text: $search, focus: $searchFocused, identifier: "agent-search")
+        sidebarSearchField(text: $search, focus: $searchFocused, identifier: "agent-search",
+                           onEscape: { closeAgentSearch() })
     }
 
     /// A sidebar search field: magnifier, text, and Clear once there is text. Shared by the
     /// agents list and Gram's sidebar. Deliberately no mic on either (owner rule): dictating a
     /// filter was useless, and the Gram composer below keeps dictation where it helps.
     /// `outlined` adds the 1 pt hairline the Gram design draws around its field at rest; the
-    /// look is `searchFieldChrome`, Esc clears.
+    /// look is `searchFieldChrome`, Esc clears (or runs `onEscape` for a collapsible field).
     private func sidebarSearchField(text: Binding<String>, focus: FocusState<Bool>.Binding,
                                     identifier: String, height: CGFloat = DesignTokens.Size.searchField,
-                                    outlined: Bool = false) -> some View {
+                                    outlined: Bool = false,
+                                    onEscape: (() -> Void)? = nil) -> some View {
         HStack(spacing: DesignTokens.Space.stackSmall) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(Palette.textDim)
                 .accessibilityHidden(true)
-            TextField("Search", text: text)
+            let field = TextField("Search", text: text)
                 .font(Typography.app(DesignTokens.Text.Search.size, DesignTokens.Text.Search.weight))
                 .foregroundStyle(Palette.text)
                 .tint(Palette.brand)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
                 .focused(focus)
-                .clearsOnEscape(text)
                 .accessibilityIdentifier(identifier)
+            if let onEscape {
+                field.onKeyPress(.escape) {
+                    onEscape()
+                    return .handled
+                }
+            } else {
+                field.clearsOnEscape(text)
+            }
             if !text.wrappedValue.isEmpty {
                 Button { text.wrappedValue = "" } label: {
                     Image(systemName: "xmark.circle.fill")
@@ -4527,7 +4606,8 @@ struct TerminalHomeView: View {
         // A covered or hidden roster keeps its rows built; their working rings must not
         // keep turning behind the pane or another tab.
         .environment(\.statusMotion, agentRosterIsVisible && Self.rosterStatusMayMove)
-        // Pinned under the top bar (the sidebar's top on iPad and Mac). An overlay, so it
+        .contentMargins(.top, agentsHeaderHeight, for: .scrollContent)
+        // Pinned under the floating top bar (the sidebar's top on iPad and Mac). An overlay, so it
         // never takes part in the list's layout. Hidden while searching: the filtered list
         // may not show the waiting rows at all.
         .overlay(alignment: .top) {
@@ -4540,9 +4620,11 @@ struct TerminalHomeView: View {
                                   initialReply: "", siblings: orderedSiblings))
                 }
             )
+            .padding(.top, agentsHeaderHeight)
         }
         .overlay(alignment: .top) {
             CachedContentBadge.shown(showingCachedRoster, identifier: "agents-updating")
+                .padding(.top, agentsHeaderHeight)
         }
         // The one-time GitHub star bar, floating over the bottom of the roster: just above
         // the tab bar on iPhone, above the sidebar's section bar on iPad. It covers the list

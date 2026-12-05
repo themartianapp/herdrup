@@ -7,7 +7,8 @@ import UIKit
 // button, the top-right capsule and its buttons, the ⋯ menu's label and the sections both
 // pages offer, and the "Latest" pill over the terminal.
 
-/// The back button at the header's leading edge: the ghost icon button (`.circle()`).
+/// The back button at the header's leading edge: a 44 × 44 smoked-glass circle matching
+/// `PaneHeaderCapsule` and `SectionTopBar`.
 struct PaneHeaderBackButton: View {
     var identifier: String?
     let action: () -> Void
@@ -15,23 +16,47 @@ struct PaneHeaderBackButton: View {
     @ViewBuilder var body: some View {
         let button = Button(action: action) {
             Image(systemName: "chevron.left")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(Palette.text)
+                .frame(width: DesignTokens.Size.topBarRow, height: DesignTokens.Size.topBarRow)
+                .gramGlass(Circle())
+                .contentShape(Circle())
         }
-        .buttonStyle(.circle())
+        .buttonStyle(PaneHeaderCirclePressStyle())
+        .hoverEffect(.highlight)
         .accessibilityLabel("Back")
         .help("Back")
         if let identifier { button.accessibilityIdentifier(identifier) } else { button }
     }
 }
 
+private struct PaneHeaderCirclePressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.modifier(PaneHeaderCirclePressLook(pressed: configuration.isPressed))
+    }
+}
+
+private struct PaneHeaderCirclePressLook: ViewModifier {
+    let pressed: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(pressed && !reduceMotion && AppMotion.allowed ? 0.93 : 1)
+            .opacity(pressed ? 0.85 : 1)
+            .animation(AppMotion.press(reduceMotion: reduceMotion), value: pressed)
+    }
+}
+
 /// The header's top-right capsule: its buttons side by side (40 × 44 each) on one
-/// `surfaceRaised` capsule.
+/// smoked-glass capsule (`gramGlass(Capsule())`).
 struct PaneHeaderCapsule<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         HStack(spacing: 0) { content() }
             .padding(.horizontal, 2)
-            .background(Capsule().fill(Palette.surfaceRaised))
+            .gramGlass(Capsule())
     }
 }
 

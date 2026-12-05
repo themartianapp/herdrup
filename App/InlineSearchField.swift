@@ -132,8 +132,10 @@ struct InlineSearchToggle: View {
                     .contentShape(Rectangle())
             }
         }
+        .buttonStyle(.barIcon)
         .hoverEffect(.highlight)
         .accessibilityIdentifier(identifier)
         .accessibilityLabel(isOpen ? "Close search" : "Search")
+        .help(isOpen ? "Close search" : "Search")
     }
 }

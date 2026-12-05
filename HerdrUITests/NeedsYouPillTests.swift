@@ -108,11 +108,12 @@ final class NeedsYouPillTests: XCTestCase {
 
     func testNoPillWhenNobodyWaits() {
         let app = launch(waiting: 0)
-        let search = app.descendants(matching: .any)["agent-search"]
-        XCTAssertTrue(search.waitForHittable(timeout: 10), "the roster did not load")
-        XCTAssertTrue(row(app, "w2:p1").exists(within: 10), "the roster did not load")
+        let toggle = app.buttons["agent-search-toggle"].firstMatch
+        XCTAssertTrue(toggle.waitForHittable(timeout: 10), "the roster did not load")
+        XCTAssertFalse(app.descendants(matching: .any)["agent-search"].exists, "agent search starts collapsed")
+        waitForTopOfList(app, firstRow: "w2:p1")
         scrollDown(app, swipes: 4)
-        XCTAssertFalse(onScreen(search), "the list scrolled")
+        XCTAssertFalse(onScreen(row(app, "w2:p1")), "the list scrolled")
         XCTAssertFalse(poll(1.5, every: 0.1) { needsYouPill(app).exists }, "nobody waits: no pill")
     }
 }
