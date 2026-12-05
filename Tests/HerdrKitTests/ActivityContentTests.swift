@@ -23,17 +23,22 @@ final class ActivityContentTests: XCTestCase {
     /// Same decoder-first construction as AgentListTests, for the same reason: an in-memory
     /// AgentInfo can hold a shape the wire cannot produce.
     private func agent(
-        pane: String, status: String?, name: String? = nil, completedUnixMs: Int64? = nil,
+        pane: String, status: String?, name: String? = nil, agent: String? = nil,
+        cwd: String? = nil, completedUnixMs: Int64? = nil,
         statusSinceUnixMs: UInt64? = nil, lastKnownStatus: String? = nil,
-        machineID: String? = nil, reachability: String? = nil, archivedBy: String? = nil
+        machineID: String? = nil, machineLabel: String? = nil,
+        reachability: String? = nil, archivedBy: String? = nil
     ) throws -> AgentInfo {
         var obj: [String: Any] = ["pane_id": pane]
         if let status { obj["agent_status"] = status }
         if let name { obj["name"] = name }
+        if let agent { obj["agent"] = agent }
+        if let cwd { obj["cwd"] = cwd }
         if let completedUnixMs { obj["last_completed_turn"] = ["completed_unix_ms": completedUnixMs] }
         if let statusSinceUnixMs { obj["status_since_unix_ms"] = statusSinceUnixMs }
         if let lastKnownStatus { obj["last_known_status"] = lastKnownStatus }
         if let machineID { obj["machine_id"] = machineID }
+        if let machineLabel { obj["machine_label"] = machineLabel }
         if let reachability { obj["reachability"] = reachability }
         // Archived agents are pulled out of `rows` entirely by AgentList's init, which is the
         // property one of the residual mutants exploits.
@@ -92,7 +97,17 @@ final class ActivityContentTests: XCTestCase {
             totalCount: c.totalCount,
             workingSince: c.workingSinceUnixSeconds,
             blockedSince: c.blockedSinceUnixSeconds,
-            agentID: c.agentID)
+            agentID: c.agentID,
+            rows: c.rows.map { row in
+                AgentActivityRow(
+                    id: row.id,
+                    name: row.name,
+                    harness: row.harness,
+                    context: row.context,
+                    status: AgentActivityStatus(rawValue: row.statusWord) ?? .needsYou,
+                    unconfirmed: row.unconfirmed
+                )
+            })
     }
 
     // MARK: - the premise: HerdrKit can only emit words this enum accepts
@@ -552,5 +567,82 @@ final class ActivityContentTests: XCTestCase {
         let since = try XCTUnwrap(l.activityContent.workingSinceUnixSeconds)
         XCTAssertEqual(since, 1_723_000_000.5, accuracy: 0.0001,
                        "the divide must happen in Double; integer division silently truncates the millisecond remainder")
+    }
+
+    // MARK: - Lock Screen roster rows
+
+    func testActivityRowsFollowSectionPriorityAndCapAtFive() throws {
+        let l = AgentList(agents: [
+            try agent(pane: "p-idle-1", status: "idle", name: "idle-one", agent: "claude", cwd: "/root/docs"),
+            try agent(pane: "p-work-1", status: "working", name: "work-one", agent: "codex", cwd: "/root/api"),
+            try agent(pane: "p-unrec", status: "mystery_state", name: "unrec-one", agent: "omp", cwd: "/root/mystery"),
+            try agent(pane: "p-stop", status: "working", name: "stopped-one", agent: "claude", cwd: "/root/e2e"),
+            try agent(pane: "p-unconf", status: "unknown", name: "stale-blocked", agent: "claude",
+                      cwd: "/srv/box2box", lastKnownStatus: "blocked", machineID: "m1",
+                      machineLabel: "eliran", reachability: "degraded"),
+            try agent(pane: "p-block", status: "blocked", name: "live-blocked", agent: "opus", cwd: "/root/herdrup"),
+            try agent(pane: "p-arch", status: "blocked", name: "archived-blocked", archivedBy: "jerry"),
+        ], livePaneIDs: ["p-idle-1", "p-work-1", "p-unrec", "p-unconf", "p-block", "p-arch"])
+
+        let rows = l.activityContent.rows
+        XCTAssertEqual(rows.count, 5, "Lock Screen roster must cap at 5 rows")
+        XCTAssertEqual(rows.map(\.id), ["p-block", "p-unconf", "p-stop", "p-unrec", "p-work-1"],
+                       "priority must be confirmed needsYou -> unconfirmed needsYou -> stopped -> unrecognised -> working -> idle, excluding archived")
+        XCTAssertEqual(rows.map(\.statusWord), ["needsYou", "needsYou", "stopped", "needsYou", "working"])
+        XCTAssertEqual(rows.map(\.unconfirmed), [false, true, false, true, false])
+        XCTAssertEqual(rows[0].harness, "opus")
+        XCTAssertEqual(rows[0].context, "herdrup")
+        XCTAssertEqual(rows[1].context, "eliran · box2box")
+        for row in rows {
+            XCTAssertNotNil(AgentActivityStatus(rawValue: row.statusWord),
+                            "every emitted ActivityRow statusWord must map cleanly to AgentActivityStatus")
+        }
+    }
+
+    func testActivityRowContextDerivesFolderAndMachineLabelCleanly() throws {
+        let l = AgentList(agents: [
+            try agent(pane: "p1", status: "working", name: "trailing-slash", cwd: "/root/hq-ext-plugin/"),
+            try agent(pane: "p2", status: "working", name: "root-only", cwd: "/"),
+            try agent(pane: "p3", status: "working", name: "build/relay", cwd: "/srv/relay",
+                      machineID: "build", machineLabel: "build"),
+            try agent(pane: "p4", status: "working", name: "remote-only", cwd: nil,
+                      machineID: "mac1", machineLabel: "mac-studio"),
+        ], livePaneIDs: ["p1", "p2", "p3", "p4"])
+
+        let byID = Dictionary(uniqueKeysWithValues: l.activityContent.rows.map { ($0.id, $0) })
+        XCTAssertEqual(byID["p1"]?.context, "hq-ext-plugin")
+        XCTAssertNil(byID["p2"]?.context, "root slash is not a meaningful project label")
+        XCTAssertEqual(byID["p3"]?.context, "relay",
+                       "must not duplicate machineLabel when displayName already carries machineLabel/")
+        XCTAssertEqual(byID["p4"]?.context, "mac-studio")
+    }
+
+    func testActivityRowsTruncateLongStringsAndKeepEncodedStateUnderTwoKilobytes() throws {
+        let agents = try (1...8).map { i in
+            try agent(
+                pane: "w1:p\(i)",
+                status: "working",
+                name: "very-long-agent-name-\(i)-" + String(repeating: "x", count: 80),
+                agent: "super-long-harness-identifier-\(i)",
+                cwd: "/Users/owner/workspaces/extremely-long-repository-folder-name-\(i)-extra"
+            )
+        }
+        let l = AgentList(agents: agents, livePaneIDs: Set((1...8).map { "w1:p\($0)" }))
+        let activityState = state(l)
+
+        XCTAssertEqual(activityState.rows.count, 5)
+        for row in activityState.rows {
+            XCTAssertLessThanOrEqual(row.name.count, 36)
+            XCTAssertTrue(row.name.hasSuffix("…"))
+            XCTAssertLessThanOrEqual(row.harness?.count ?? 0, 16)
+            XCTAssertLessThanOrEqual(row.context?.count ?? 0, 24)
+        }
+        let encoded = try JSONEncoder().encode(activityState)
+        XCTAssertLessThan(encoded.count, 2048,
+                          "encoded AgentActivityState (\(encoded.count) bytes) must stay well under 2 KB for ActivityKit APNs")
+    }
+
+    func testEmptyRosterEmitsEmptyActivityRows() {
+        XCTAssertTrue(AgentList(agents: []).activityContent.rows.isEmpty)
     }
 }

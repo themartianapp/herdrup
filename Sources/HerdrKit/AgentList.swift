@@ -323,6 +323,39 @@ public struct AgentList: Equatable, Sendable {
     /// `Shared/`, which the widget compiles without HerdrKit. The words are exactly
     /// `AgentActivityStatus`'s raw values, and a cross-target test asserts that rather than
     /// trusting this comment.
+    /// One compact roster row carried inside `ActivityContent` for the Lock Screen Live
+    /// Activity (capped at 5 rows and bounded in text length to stay well below ActivityKit's
+    /// 4 KB APNs payload ceiling).
+    public struct ActivityRow: Equatable, Sendable {
+        public let id: String
+        public let name: String
+        public let harness: String?
+        public let context: String?
+        public let statusWord: String
+        public let unconfirmed: Bool
+
+        public init(
+            id: String,
+            name: String,
+            harness: String?,
+            context: String?,
+            statusWord: String,
+            unconfirmed: Bool
+        ) {
+            self.id = id
+            self.name = name
+            self.harness = harness
+            self.context = context
+            self.statusWord = statusWord
+            self.unconfirmed = unconfirmed
+        }
+    }
+
+    public static let maxActivityRows = 5
+    private static let maxActivityNameChars = 36
+    private static let maxActivityHarnessChars = 16
+    private static let maxActivityContextChars = 24
+
     public struct ActivityContent: Equatable, Sendable {
         public let headline: String
         public let statusWord: String
@@ -333,6 +366,52 @@ public struct AgentList: Equatable, Sendable {
         public let workingSinceUnixSeconds: Double?
         public let blockedSinceUnixSeconds: Double?
         public let agentID: String?
+        public let rows: [ActivityRow]
+    }
+
+    /// Priority order for the up-to-5 Lock Screen roster rows: section order
+    /// (`needsYou` -> `stopped` -> `unrecognised` -> `working` -> `idle`), keeping
+    /// confirmed waiting agents ahead of unconfirmed last-known guesses.
+    private static func activityRowRank(_ row: AgentRow) -> Int {
+        switch row.group {
+        case .needsYou:     return row.hasUnconfirmedState ? 1 : 0
+        case .stopped:      return 2
+        case .unrecognised: return 3
+        case .working:      return 4
+        case .idle:         return 5
+        }
+    }
+
+    private static func boundedActivityText(_ text: String, maxCharacters: Int) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard maxCharacters > 1, trimmed.count > maxCharacters else { return trimmed }
+        return String(trimmed.prefix(maxCharacters - 1)) + "…"
+    }
+
+    /// Short secondary context for a Lock Screen row: `cwd` last path component and/or
+    /// peer `machineLabel` (without duplicating a `machineLabel/` prefix already in the name).
+    private static func activityContext(for info: AgentInfo) -> String? {
+        let folder: String? = info.cwd.flatMap { raw in
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            let last = trimmed.split(separator: "/").last.map(String.init)
+            return last.flatMap { $0.isEmpty ? nil : $0 }
+        }
+        let machine = info.machineLabel
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .flatMap { $0.isEmpty ? nil : $0 }
+        let raw: String?
+        switch (machine, folder) {
+        case let (m?, f?) where !info.displayName.hasPrefix("\(m)/"):
+            raw = "\(m) · \(f)"
+        case (_, let f?):
+            raw = f
+        case (let m?, nil):
+            raw = m
+        case (nil, nil):
+            raw = nil
+        }
+        return raw.map { boundedActivityText($0, maxCharacters: maxActivityContextChars) }
     }
 
     /// THE ATTENTION COUNTS DIVERGE FROM THE ROSTER'S ON PURPOSE, and this is the reason.
@@ -372,6 +451,46 @@ public struct AgentList: Equatable, Sendable {
         let blockedSince: Double? = word == "needsYou"
             ? lead?.info.statusSinceUnixMs.map { Double($0) / 1000 }
             : nil
+        let orderedActivityRows = rows.enumerated().sorted { lhs, rhs in
+            let lr = Self.activityRowRank(lhs.element)
+            let rr = Self.activityRowRank(rhs.element)
+            if lr != rr { return lr < rr }
+            return lhs.offset < rhs.offset
+        }
+        let topRows: [ActivityRow] = orderedActivityRows.prefix(Self.maxActivityRows).map { _, row in
+            let rowStatusWord: String
+            let rowUnconfirmed: Bool
+            switch row.group {
+            case .needsYou:
+                rowStatusWord = "needsYou"
+                rowUnconfirmed = row.hasUnconfirmedState
+            case .unrecognised:
+                rowStatusWord = "needsYou"
+                rowUnconfirmed = true
+            case .stopped:
+                rowStatusWord = "stopped"
+                rowUnconfirmed = false
+            case .working:
+                rowStatusWord = "working"
+                rowUnconfirmed = false
+            case .idle:
+                rowStatusWord = "idle"
+                rowUnconfirmed = false
+            }
+            let trimmedTitle = row.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawName = trimmedTitle.isEmpty ? row.info.paneID : trimmedTitle
+            let harness = row.info.agent
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .flatMap { $0.isEmpty ? nil : Self.boundedActivityText($0, maxCharacters: Self.maxActivityHarnessChars) }
+            return ActivityRow(
+                id: row.info.paneID,
+                name: Self.boundedActivityText(rawName, maxCharacters: Self.maxActivityNameChars),
+                harness: harness,
+                context: Self.activityContext(for: row.info),
+                statusWord: rowStatusWord,
+                unconfirmed: rowUnconfirmed
+            )
+        }
         return ActivityContent(
             headline: lead?.title ?? "No agents",
             statusWord: word,
@@ -381,7 +500,8 @@ public struct AgentList: Equatable, Sendable {
             totalCount: rows.count,
             workingSinceUnixSeconds: since,
             blockedSinceUnixSeconds: blockedSince,
-            agentID: lead?.info.paneID)
+            agentID: lead?.info.paneID,
+            rows: topRows)
     }
 
     /// THE WORDING SPEC for "N need you", in HerdrKit so every surface can share one rule

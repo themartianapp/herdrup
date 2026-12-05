@@ -18,6 +18,48 @@ import Foundation
 // far too generic. `AgentActivityAttributes` re-exposes them under its old nested names via
 // typealiases, so every existing reference keeps working.
 
+/// One compact agent row rendered in the Lock Screen Live Activity roster (up to 5).
+///
+/// Kept flat and compact so five rows encode well below ActivityKit's 4 KB APNs cap.
+/// Resilient `init(from:)` mirrors `AgentActivityState`: optional metadata uses
+/// `decodeIfPresent`, and an unrecognised status word falls back to `.needsYou` so an
+/// activity is never dropped by ActivityKit on decode.
+struct AgentActivityRow: Codable, Hashable, Identifiable {
+    var id: String
+    var name: String
+    var harness: String?
+    var context: String?
+    var status: AgentActivityStatus
+    var unconfirmed: Bool = false
+
+    init(
+        id: String,
+        name: String,
+        harness: String? = nil,
+        context: String? = nil,
+        status: AgentActivityStatus,
+        unconfirmed: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.harness = harness
+        self.context = context
+        self.status = status
+        self.unconfirmed = unconfirmed
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        harness = try c.decodeIfPresent(String.self, forKey: .harness)
+        context = try c.decodeIfPresent(String.self, forKey: .context)
+        let rawStatus = try c.decode(String.self, forKey: .status)
+        status = AgentActivityStatus(rawValue: rawStatus) ?? .needsYou
+        unconfirmed = try c.decodeIfPresent(Bool.self, forKey: .unconfirmed) ?? false
+    }
+}
+
 struct AgentActivityState: Codable, Hashable {
     /// The agent shown in the headline — the session's highest-priority one.
     var headline: String
@@ -63,6 +105,10 @@ struct AgentActivityState: Codable, Hashable {
     var agentID: String?
     /// When this snapshot was produced (Unix seconds), for honest stale-state copy.
     var updatedAt: Double?
+    /// Up to 5 highest-priority agent rows rendered in the Lock Screen roster banner.
+    /// Absent on older daemon APNs payloads and persisted activities; decoded via
+    /// `decodeIfPresent` so they remain decodable and render the compact fallback.
+    var rows: [AgentActivityRow] = []
 
     /// Hand-written because additive metadata and enum cases must not make an existing
     /// Live Activity undecodable. ActivityKit drops an undecodable activity, so it could
@@ -93,6 +139,7 @@ struct AgentActivityState: Codable, Hashable {
         defaultAnswer = try c.decodeIfPresent(String.self, forKey: .defaultAnswer)
         agentID = try c.decodeIfPresent(String.self, forKey: .agentID)
         updatedAt = try c.decodeIfPresent(Double.self, forKey: .updatedAt)
+        rows = try c.decodeIfPresent([AgentActivityRow].self, forKey: .rows) ?? []
     }
 
     /// Restored because writing `init(from:)` suppresses the synthesized memberwise
@@ -100,7 +147,7 @@ struct AgentActivityState: Codable, Hashable {
     init(headline: String, status: AgentActivityStatus, needsYouCount: Int, unconfirmedCount: Int = 0,
          workingCount: Int, totalCount: Int, workingSince: Double?, blockedSince: Double? = nil,
          question: String? = nil, defaultAnswer: String? = nil, agentID: String? = nil,
-         updatedAt: Double? = nil) {
+         updatedAt: Double? = nil, rows: [AgentActivityRow] = []) {
         self.headline = headline
         self.status = status
         self.needsYouCount = needsYouCount
@@ -113,6 +160,7 @@ struct AgentActivityState: Codable, Hashable {
         self.defaultAnswer = defaultAnswer
         self.agentID = agentID
         self.updatedAt = updatedAt
+        self.rows = rows
     }
 
     /// Whether the status mark should render HOLLOW: every waiting agent rests on a state
@@ -214,6 +262,22 @@ enum AgentActivitySummary {
         }
         if s.workingCount > 0 { return "\(s.workingCount) working" }
         return s.status.label
+    }
+
+    /// Concise centered summary for the Lock Screen roster banner header.
+    ///
+    /// Attention states reuse `line(_:)` so unconfirmed and stale qualifiers stay aligned
+    /// across every surface; active working fleets read `"N active agent(s)"`.
+    static func bannerHeader(_ s: AgentActivityState) -> String {
+        if s.needsYouCount > 0 { return line(s) }
+        if s.workingCount > 0 {
+            return "\(s.workingCount) active agent\(s.workingCount == 1 ? "" : "s")"
+        }
+        if s.status == .stopped { return "Stopped" }
+        if s.totalCount > 0 {
+            return "All clear · \(s.totalCount) agent\(s.totalCount == 1 ? "" : "s")"
+        }
+        return s.headline.isEmpty ? s.status.label : s.headline
     }
 }
 

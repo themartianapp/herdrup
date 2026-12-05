@@ -30,6 +30,7 @@ final class AgentActivityStateTests: XCTestCase {
         XCTAssertNil(s.defaultAnswer)
         XCTAssertNil(s.agentID)
         XCTAssertNil(s.updatedAt)
+        XCTAssertTrue(s.rows.isEmpty, "an old payload predating rows must decode to an empty row list")
     }
 
     /// The tolerance is scoped to documented additive metadata. A genuinely malformed
@@ -190,5 +191,133 @@ final class AgentActivityStateTests: XCTestCase {
             headline: "prod-deploy", status: .needsYou, needsYouCount: 23,
             workingCount: 7, totalCount: 31, workingSince: nil)
         XCTAssertEqual(state.presentationHeadline, "prod-deploy")
+    }
+
+    // MARK: - roster rows & backward compatibility
+
+    func testRoundTripWithFiveRosterRowsPreservesEveryField() throws {
+        let rows = [
+            AgentActivityRow(id: "w1:p1", name: "conductor456", harness: "opus", context: "HQ conductor", status: .needsYou, unconfirmed: false),
+            AgentActivityRow(id: "w1:p2", name: "mac-studio/build", harness: "codex", context: "herdrup", status: .needsYou, unconfirmed: true),
+            AgentActivityRow(id: "w1:p3", name: "flaky-e2e", harness: nil, context: "ci-runner", status: .stopped, unconfirmed: false),
+            AgentActivityRow(id: "w1:p4", name: "door-2", harness: "sonnet", context: "hq-ext-plugin", status: .working, unconfirmed: false),
+            AgentActivityRow(id: "w1:p5", name: "docs-sweep", harness: nil, context: nil, status: .idle, unconfirmed: false),
+        ]
+        let original = AgentActivityState(
+            headline: "conductor456",
+            status: .needsYou,
+            needsYouCount: 2,
+            unconfirmedCount: 1,
+            workingCount: 1,
+            totalCount: 5,
+            workingSince: nil,
+            blockedSince: 1_788_200_000,
+            question: "Approve deploy?",
+            agentID: "w1:p1",
+            updatedAt: 1_788_200_050,
+            rows: rows
+        )
+        let data = try JSONEncoder().encode(original)
+        let decoded = try JSONDecoder().decode(AgentActivityState.self, from: data)
+        XCTAssertEqual(decoded, original)
+        XCTAssertEqual(decoded.rows.count, 5)
+    }
+
+    func testRowOptionalFieldsDefaultCleanlyAndUnknownRowStatusFallsBackToNeedsYou() throws {
+        let json = #"""
+        {
+          "headline": "remote-agent",
+          "status": "needsYou",
+          "needsYouCount": 1,
+          "workingCount": 0,
+          "totalCount": 1,
+          "rows": [
+            { "id": "p1", "name": "remote-agent", "status": "future_state" }
+          ]
+        }
+        """#
+        let state = try decode(json)
+        XCTAssertEqual(state.rows.count, 1)
+        let row = try XCTUnwrap(state.rows.first)
+        XCTAssertEqual(row.id, "p1")
+        XCTAssertEqual(row.name, "remote-agent")
+        XCTAssertNil(row.harness)
+        XCTAssertNil(row.context)
+        XCTAssertEqual(row.status, .needsYou, "unknown row status must surface as needsYou instead of dropping the activity")
+        XCTAssertFalse(row.unconfirmed)
+    }
+
+    func testRowMissingRequiredKeysStillThrows() throws {
+        for missing in ["id", "name", "status"] {
+            var row: [String: Any] = ["id": "p1", "name": "agent", "status": "working"]
+            row.removeValue(forKey: missing)
+            let payload: [String: Any] = [
+                "headline": "agent",
+                "status": "working",
+                "needsYouCount": 0,
+                "workingCount": 1,
+                "totalCount": 1,
+                "rows": [row],
+            ]
+            let data = try JSONSerialization.data(withJSONObject: payload)
+            XCTAssertThrowsError(try JSONDecoder().decode(AgentActivityState.self, from: data),
+                                 "a row missing \(missing) must fail decoding")
+        }
+    }
+
+    func testBannerHeaderWordingCoversEveryFleetState() {
+        func header(
+            headline: String = "agent",
+            status: AgentActivityStatus = .idle,
+            needsYou: Int = 0,
+            unconfirmed: Int = 0,
+            working: Int = 0,
+            total: Int = 5
+        ) -> String {
+            AgentActivitySummary.bannerHeader(AgentActivityState(
+                headline: headline, status: status, needsYouCount: needsYou,
+                unconfirmedCount: unconfirmed, workingCount: working,
+                totalCount: total, workingSince: nil
+            ))
+        }
+        XCTAssertEqual(header(status: .needsYou, needsYou: 3, working: 7, total: 18), "3 need you")
+        XCTAssertEqual(header(status: .needsYou, needsYou: 2, unconfirmed: 1, working: 4, total: 9), "2 need you · 1 stale")
+        XCTAssertEqual(header(status: .needsYou, needsYou: 3, unconfirmed: 3, working: 0, total: 3), "3 may need you")
+        XCTAssertEqual(header(status: .working, working: 1, total: 1), "1 active agent")
+        XCTAssertEqual(header(status: .working, working: 22, total: 22), "22 active agents")
+        XCTAssertEqual(header(status: .stopped, total: 2), "Stopped")
+        XCTAssertEqual(header(status: .idle, total: 1), "All clear · 1 agent")
+        XCTAssertEqual(header(status: .idle, total: 12), "All clear · 12 agents")
+        XCTAssertEqual(header(headline: "Connecting…", status: .idle, total: 0), "Connecting…")
+    }
+
+    func testFiveLongRowsEncodeWellUnderTwoKilobytes() throws {
+        let rows = (1...5).map { idx in
+            AgentActivityRow(
+                id: "machine-alias-01/w\(idx):p\(idx)",
+                name: String(repeating: "a", count: 36),
+                harness: String(repeating: "h", count: 16),
+                context: String(repeating: "c", count: 24),
+                status: .working,
+                unconfirmed: true
+            )
+        }
+        let state = AgentActivityState(
+            headline: String(repeating: "a", count: 36),
+            status: .needsYou,
+            needsYouCount: 5,
+            unconfirmedCount: 2,
+            workingCount: 17,
+            totalCount: 22,
+            workingSince: 1_788_200_000,
+            blockedSince: 1_788_200_100,
+            question: "Run database migration on production cluster?",
+            agentID: "machine-alias-01/w1:p1",
+            updatedAt: 1_788_200_200,
+            rows: rows
+        )
+        let data = try JSONEncoder().encode(state)
+        XCTAssertLessThan(data.count, 2048,
+                          "encoded state with 5 max-length rows (\(data.count) bytes) must stay well under 2 KB (APNs cap is 4 KB)")
     }
 }

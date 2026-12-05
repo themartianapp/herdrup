@@ -232,7 +232,17 @@ final class LiveActivityController: ObservableObject {
             workingSince: c.workingSinceUnixSeconds,
             blockedSince: c.blockedSinceUnixSeconds,
             agentID: c.agentID,
-            updatedAt: Date().timeIntervalSince1970
+            updatedAt: Date().timeIntervalSince1970,
+            rows: c.rows.map { row in
+                AgentActivityRow(
+                    id: row.id,
+                    name: row.name,
+                    harness: row.harness,
+                    context: row.context,
+                    status: AgentActivityAttributes.Status(rawValue: row.statusWord) ?? .needsYou,
+                    unconfirmed: row.unconfirmed
+                )
+            }
         )
     }
 

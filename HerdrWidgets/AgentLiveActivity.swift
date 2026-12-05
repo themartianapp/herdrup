@@ -10,8 +10,8 @@ struct AgentLiveActivity: Widget {
                 state: context.state
             )
             .widgetURL(context.state.deepLinkURL)
-            // Match the card's bottom stop at the system-owned edges.
-            .activityBackgroundTint(WidgetPalette.cardBottom)
+            // Match the frosted glass surface at the system-owned edges.
+            .activityBackgroundTint(WidgetPalette.glassActivityTint)
             .activitySystemActionForegroundColor(WidgetPalette.text)
         } dynamicIsland: { context in
             DynamicIsland {
@@ -207,115 +207,285 @@ private struct LockScreenView: View {
     let state: AgentActivityAttributes.ContentState
     @Environment(\.isLuminanceReduced) private var isLuminanceReduced
 
+    private var visibleRows: [AgentActivityRow] {
+        Array(state.rows.prefix(5))
+    }
+
     var body: some View {
-        // Design: count, mark + headline + detail, app icon; one full-width action.
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 14) {
-                lockHero
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 7) {
-                        StatusMark(
-                            status: state.status,
-                            diameter: 12,
-                            isUnconfirmed: state.markIsUnconfirmed
-                        )
-                        Text(lockHeadline)
-                            .font(WidgetFont.geistSemiBold(17))
-                            .foregroundStyle(primaryInk)
-                            .lineLimit(1)
-                    }
-                    if let question = state.question, !question.isEmpty {
-                        Text(question)
-                            .font(WidgetFont.plex(13))
-                            .foregroundStyle(secondaryInk)
-                            .lineLimit(1)
-                    } else if state.needsYouCount > 0 {
-                        // INK, not the status hue: a 13pt text run on a surface whose
-                        // brightness we do not control. The hue keeps its meaning in
-                        // the mark beside it, which is a shape as well as a colour.
-                        Text(AgentActivitySummary.line(state))
-                            .font(WidgetFont.plex(13))
-                            .foregroundStyle(secondaryInk)
-                            .lineLimit(1)
-                    }
-                    // The fleet line and the age both go under Always-On: the spec drops
-                    // them there, and the refresh rate cannot carry a timer anyway.
-                    if !isLuminanceReduced {
-                        lockDetail
+        VStack(alignment: .leading, spacing: 8) {
+            LockScreenHeader(
+                hostLabel: hostLabel,
+                state: state,
+                isLuminanceReduced: isLuminanceReduced
+            )
+
+            if visibleRows.isEmpty {
+                emptyRowsFallback
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(visibleRows.enumerated()), id: \.offset) { index, row in
+                        rowItem(row, isFirst: index == 0)
                     }
                 }
-                .padding(.top, 2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                // SIZED FOR THIS SLOT, AND THAT IS THE WHOLE POINT. Build 148 shipped
-                // `AppLogo` here when that asset was the 1024x1024 app icon, and the
-                // device drew a flat grey square: a Live Activity refuses to render an
-                // asset whose resolution exceeds its presentation, silently, with no
-                // build error. The in-app gallery receipt CANNOT catch it — those views
-                // render in-process where no such limit applies, which is exactly why
-                // 148 passed CI and failed on the Lock Screen. So this slot gets its own
-                // 26pt asset at 1x/2x/3x (26/52/78 px) and `AppLogo` stays the app's
-                // 64pt header mark. Resize the view, resize the asset with it.
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            ZStack {
+                if !isLuminanceReduced {
+                    Rectangle().fill(.ultraThinMaterial)
+                }
+                Rectangle().fill(
+                    WidgetPalette.glassBase.opacity(isLuminanceReduced ? 0.90 : 0.78)
+                )
+            }
+        }
+        .overlay {
+            ContainerRelativeShape()
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(isLuminanceReduced ? 0.14 : 0.28),
+                            Color.white.opacity(isLuminanceReduced ? 0.06 : 0.10),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.75
+                )
+        }
+    }
+
+    @ViewBuilder
+    private func rowItem(_ row: AgentActivityRow, isFirst: Bool) -> some View {
+        if !row.id.isEmpty {
+            if isFirst {
+                Link(destination: AgentActivityDeepLink.url(agentID: row.id)) {
+                    LockScreenRow(row: row, isLuminanceReduced: isLuminanceReduced)
+                }
+                .accessibilityIdentifier("live-activity-open")
+            } else {
+                Link(destination: AgentActivityDeepLink.url(agentID: row.id)) {
+                    LockScreenRow(row: row, isLuminanceReduced: isLuminanceReduced)
+                }
+            }
+        } else if isFirst {
+            LockScreenRow(row: row, isLuminanceReduced: isLuminanceReduced)
+                .accessibilityIdentifier("live-activity-open")
+        } else {
+            LockScreenRow(row: row, isLuminanceReduced: isLuminanceReduced)
+        }
+    }
+
+    /// Compact single-row fallback when `state.rows` is empty (older daemon APNs payloads
+    /// predating `rows`, or initial `Connecting…` state). Never renders a blank banner.
+    private var emptyRowsFallback: some View {
+        Link(destination: state.deepLinkURL) {
+            HStack(spacing: 10) {
+                // Sized specifically for this 26pt slot at 1x/2x/3x (26/52/78 px) so
+                // ActivityKit never rejects an over-resolution raster.
                 Image("AppLogoSmall")
                     .resizable()
                     .interpolation(.high)
                     .frame(width: 26, height: 26)
                     .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                     .accessibilityHidden(true)
-            }
 
-            if state.needsYouCount > 0 || state.status == .stopped {
-                ActivityAction(
-                    title: state.headline.isEmpty ? "Open herdrup" : "Open \(state.headline)",
-                    destination: state.deepLinkURL
-                )
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        StatusMark(
+                            status: state.status,
+                            diameter: 9,
+                            isUnconfirmed: state.markIsUnconfirmed
+                        )
+                        Text(state.presentationHeadline)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(isLuminanceReduced ? WidgetPalette.textDim : WidgetPalette.text)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    if let detail = fallbackDetail, !isLuminanceReduced {
+                        Text(detail)
+                            .font(.system(size: 11.5, weight: .regular))
+                            .foregroundStyle(WidgetPalette.contextInk)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Spacer(minLength: 8)
+
+                Text(state.status.label)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(isLuminanceReduced ? WidgetPalette.textDim : WidgetPalette.color(state.status))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        // The owner chose an opaque vertical gradient after viewing the system surface.
-        .background(WidgetPalette.cardGradient)
+        .accessibilityIdentifier("live-activity-open")
     }
 
-    // Fixed ink on the owned gradient, independent of wallpaper.
-    private var primaryInk: AnyShapeStyle { AnyShapeStyle(WidgetPalette.text) }
-    private var secondaryInk: AnyShapeStyle { AnyShapeStyle(WidgetPalette.textDim) }
-    private var tertiaryInk: AnyShapeStyle { AnyShapeStyle(WidgetPalette.textFaint) }
-    /// The hero number takes the status hue again. It went system-ink while the card
-    /// sat on the system's surface, where amber measured 1.4:1 over a white wallpaper;
-    /// on our own gradient it measures 7.7:1 at the lightest stop, so the design's
-    /// amber hero comes back.
-    private var heroInk: AnyShapeStyle { AnyShapeStyle(state.markColor) }
+    private var fallbackDetail: String? {
+        if let question = state.question, !question.isEmpty { return question }
+        if state.needsYouCount > 0 { return AgentActivitySummary.line(state) }
+        if state.totalCount > 0 { return "\(state.workingCount) working · \(state.totalCount) agents" }
+        return nil
+    }
+}
 
-    private var lockHeadline: String {
-        state.presentationHeadline
+/// Compact single-line header: leading bold `hostLabel` and centered fleet summary.
+/// Uses `ViewThatFits` so short/medium host labels keep the summary dead-center while
+/// very long hostnames truncate cleanly instead of colliding with the summary.
+private struct LockScreenHeader: View {
+    let hostLabel: String
+    let state: AgentActivityAttributes.ContentState
+    let isLuminanceReduced: Bool
+
+    private var summaryText: String {
+        AgentActivitySummary.bannerHeader(state)
     }
 
-    /// HERO: the number and its caption, nothing else. The mark moved to the centre
-    /// column where the spec puts it, so at a count of one — where the matrix drops the
-    /// digit and makes the agent's name the hero — this column renders nothing at all
-    /// rather than a stray dot.
-    @ViewBuilder
-    private var lockHero: some View {
-        if state.needsYouCount > 1 {
-            VStack(alignment: .leading, spacing: -1) {
-                Text(verbatim: "\(state.needsYouCount)")
-                    .font(WidgetFont.plexSemiBold(34))
-                    .monospacedDigit()
-                    .foregroundStyle(heroInk)
-                Text(state.markIsUnconfirmed ? "may need you" : "need you")
-                    .font(WidgetFont.geist(13))
-                    .foregroundStyle(secondaryInk)
+    private var summaryInk: Color {
+        if isLuminanceReduced { return WidgetPalette.textDim }
+        if state.needsYouCount > 0 { return WidgetPalette.waiting }
+        if state.status == .stopped { return WidgetPalette.died }
+        if state.workingCount > 0 { return WidgetPalette.text }
+        return WidgetPalette.textDim
+    }
+
+    private var hostInk: Color {
+        isLuminanceReduced ? WidgetPalette.textDim : WidgetPalette.text
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                Text(hostLabel)
+                    .font(WidgetFont.geistSemiBold(14))
+                    .foregroundStyle(hostInk)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(summaryText)
+                    .font(WidgetFont.geistSemiBold(13.5))
+                    .foregroundStyle(summaryInk)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                Color.clear
+                    .frame(minWidth: 0, maxWidth: .infinity, maxHeight: 1)
             }
-            .fixedSize(horizontal: true, vertical: false)
+            HStack(spacing: 8) {
+                Text(hostLabel)
+                    .font(WidgetFont.geistSemiBold(14))
+                    .foregroundStyle(hostInk)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 8)
+                Text(summaryText)
+                    .font(WidgetFont.geistSemiBold(13.5))
+                    .foregroundStyle(summaryInk)
+                    .lineLimit(1)
+                    .layoutPriority(1)
+            }
         }
     }
+}
 
-    private var lockDetail: some View {
-        Text("\(hostLabel) · \(state.workingCount) working · \(state.totalCount) agents")
-            .font(WidgetFont.plex(11))
-            .foregroundStyle(tertiaryInk)
-            .lineLimit(1)
+/// One compact single-line agent row: 16pt leading glyph, baseline-aligned
+/// `name · harness  context` run that truncates cleanly, and an untruncatable
+/// right-aligned colored status word.
+private struct LockScreenRow: View {
+    let row: AgentActivityRow
+    let isLuminanceReduced: Bool
+
+    private var statusInk: Color {
+        isLuminanceReduced ? WidgetPalette.textDim : WidgetPalette.color(row.status)
+    }
+
+    private var rowPrimaryText: Text {
+        let base: Text = Text(row.name)
+            .font(.system(size: 12.5, weight: .semibold))
+            .foregroundStyle(isLuminanceReduced ? WidgetPalette.textDim : WidgetPalette.text)
+        var combined = base
+        if let harness = row.harness, !harness.isEmpty {
+            let harnessRun: Text = Text(" · \(harness)")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(isLuminanceReduced ? WidgetPalette.textFaint : WidgetPalette.harnessInk)
+            combined = combined + harnessRun
+        }
+        if let context = row.context, !context.isEmpty, !isLuminanceReduced {
+            let contextRun: Text = Text("  \(context)")
+                .font(.system(size: 11, weight: .regular))
+                .foregroundStyle(WidgetPalette.contextInk)
+            combined = combined + contextRun
+        }
+        return combined
+    }
+
+    var body: some View {
+        HStack(spacing: 7) {
+            RowLeadingIcon(row: row, isLuminanceReduced: isLuminanceReduced)
+            rowPrimaryText
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Spacer(minLength: 8)
+            Text(row.status.label)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(statusInk)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+}
+
+private struct RowLeadingIcon: View {
+    let row: AgentActivityRow
+    let isLuminanceReduced: Bool
+
+    private var tint: Color {
+        isLuminanceReduced ? WidgetPalette.textDim : WidgetPalette.color(row.status)
+    }
+
+    var body: some View {
+        Group {
+            switch row.status {
+            case .needsYou:
+                Image(systemName: row.unconfirmed ? "questionmark.circle" : "exclamationmark.circle.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(tint)
+            case .stopped:
+                Image(systemName: "stop.circle.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(tint)
+            case .working:
+                Image(systemName: Self.workingSymbol(for: row.harness))
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(tint)
+            case .idle:
+                StatusMark(status: .idle, diameter: 10)
+            }
+        }
+        .frame(width: 16, height: 16, alignment: .center)
+        .accessibilityHidden(true)
+    }
+
+    private static func workingSymbol(for harness: String?) -> String {
+        switch harness?.lowercased() {
+        case "claude", "opus", "sonnet", "haiku":
+            return "sparkles"
+        case "codex", "openai":
+            return "terminal"
+        case "omp", "pi":
+            return "bolt.fill"
+        case "gemini":
+            return "diamond.fill"
+        default:
+            return "circle.dotted"
+        }
     }
 }
 
@@ -402,27 +572,26 @@ private enum WidgetFont {
 
 private enum WidgetPalette {
     static let ground = Color(hex6: 0x13162A)
-    // Keep the original top and lighten the formerly near-black bottom.
-    static let cardBottom = Color(hex6: 0x171B30)
-    static let cardGradient = LinearGradient(
-        colors: [Color(hex6: 0x1B1F3A), cardBottom],
-        startPoint: .top,
-        endPoint: .bottom
-    )
+    /// Frosted dark translucent glass base tuned to keep >= 4.5:1 text legibility over
+    /// both bright white and dark photo Lock Screen wallpapers.
+    static let glassBase = Color(hex6: 0x101322)
+    static let glassActivityTint = Color(hex6: 0x101322).opacity(0.68)
     static let text = Color(hex6: 0xEEF0F7)
+    static let harnessInk = Color(hex6: 0xEEF0F7).opacity(0.82)
+    static let contextInk = Color(hex6: 0xEEF0F7).opacity(0.58)
     /// Lift the small island text above the lock-screen token for contrast on black.
     static let islandTextFaint = Color(hex6: 0x767DA3)
     static let textDim = Color(hex6: 0x99A0BC)
     static let textFaint = Color(hex6: 0x666D91)
-    static let waiting = Color(hex6: 0xE9A63C)
-    static let died = Color(hex6: 0xE2584E)
-    static let working = Color(hex6: 0x5B9BE8)
+    static let waiting = Color(hex6: 0xF0B24A)
+    static let died = Color(hex6: 0xF06A60)
+    static let working = Color(hex6: 0x7AB8FF)
 
     static func color(_ status: AgentActivityAttributes.Status) -> Color {
         switch status {
         case .needsYou: return waiting
         case .working: return working
-        case .idle: return textFaint
+        case .idle: return textDim
         case .stopped: return died
         }
     }
@@ -474,44 +643,90 @@ private extension Color {
 ///
 /// Reached only through `ScreenshotMock.widgets`; the shipping app has no path to it.
 struct WidgetGallery: View {
-    /// The design's state matrix, including unknown prompts and an all-clear roster.
+    /// Realistic 5-row fleets, mixed statuses, truncation stress, legacy empty-rows APNs
+    /// fallback, connecting state, and Always-On dimmed presentation.
     private static let cases: [(String, AgentActivityState)] = [
-        ("needsYou · many", AgentActivityState(
-            headline: "api-refactor", status: .needsYou, needsYouCount: 23,
-            workingCount: 7, totalCount: 31, workingSince: nil,
-            blockedSince: Date().addingTimeInterval(-252).timeIntervalSince1970,
-            question: "Run migration on prod db?", agentID: "a1")),
-        ("needsYou · one", AgentActivityState(
-            headline: "docs-sweep", status: .needsYou, needsYouCount: 1,
-            workingCount: 2, totalCount: 9, workingSince: nil,
-            blockedSince: Date().addingTimeInterval(-41).timeIntervalSince1970,
-            question: "Overwrite README?", agentID: "a2")),
-        ("needsYou · no question", AgentActivityState(
-            headline: "prod-deploy", status: .needsYou, needsYouCount: 4,
-            workingCount: 3, totalCount: 18, workingSince: nil,
-            blockedSince: Date().addingTimeInterval(-120).timeIntervalSince1970,
-            agentID: "a5")),
-        ("working only", AgentActivityState(
-            headline: "index-rebuild", status: .working, needsYouCount: 0,
-            workingCount: 1, totalCount: 12,
+        ("working · 5 rows", AgentActivityState(
+            headline: "conductor456", status: .working, needsYouCount: 0,
+            workingCount: 22, totalCount: 22,
             workingSince: Date().addingTimeInterval(-903).timeIntervalSince1970,
-            agentID: "a3")),
-        ("stopped", AgentActivityState(
-            headline: "flaky-e2e", status: .stopped, needsYouCount: 0,
-            workingCount: 0, totalCount: 5, workingSince: nil, agentID: "a4")),
-        ("idle", AgentActivityState(
-            headline: "docs-sweep", status: .idle, needsYouCount: 0,
-            workingCount: 0, totalCount: 31, workingSince: nil, agentID: "a6")),
-        ("working · many", AgentActivityState(
-            headline: "index-rebuild", status: .working, needsYouCount: 0,
-            workingCount: 7, totalCount: 31, workingSince: nil, agentID: "a8")),
+            agentID: "w1:p1",
+            rows: [
+                AgentActivityRow(id: "w1:p1", name: "conductor456", harness: "opus", context: "HQ conductor", status: .working),
+                AgentActivityRow(id: "w1:p2", name: "door-2", harness: "sonnet", context: "hq-ext-plugin", status: .working),
+                AgentActivityRow(id: "w1:p3", name: "eliran-onboarding-plugin", harness: nil, context: "eliran · box2box", status: .working),
+                AgentActivityRow(id: "w1:p4", name: "orchestkit-site-design", harness: "codex", context: "orchestkit", status: .working),
+                AgentActivityRow(id: "w1:p5", name: "guard-fps", harness: "sonnet", context: "hq-ext-plugin", status: .working),
+            ])),
+        ("needsYou · many", AgentActivityState(
+            headline: "api-refactor", status: .needsYou, needsYouCount: 3,
+            workingCount: 7, totalCount: 18, workingSince: nil,
+            blockedSince: Date().addingTimeInterval(-252).timeIntervalSince1970,
+            question: "Run migration on prod db?", agentID: "a1",
+            rows: [
+                AgentActivityRow(id: "a1", name: "api-refactor", harness: "claude", context: "herdrup-api", status: .needsYou),
+                AgentActivityRow(id: "a2", name: "prod-deploy", harness: "codex", context: "infra-prod", status: .needsYou),
+                AgentActivityRow(id: "a3", name: "ios-release", harness: "omp", context: "herdrup", status: .needsYou),
+                AgentActivityRow(id: "a4", name: "index-rebuild", harness: "claude", context: "search-svc", status: .working),
+                AgentActivityRow(id: "a5", name: "docs-sweep", harness: "gemini", context: "docs", status: .working),
+            ])),
+        ("mixed · all statuses", AgentActivityState(
+            headline: "schema-migrator", status: .needsYou, needsYouCount: 2,
+            unconfirmedCount: 1, workingCount: 1, totalCount: 5, workingSince: nil,
+            blockedSince: Date().addingTimeInterval(-120).timeIntervalSince1970,
+            agentID: "m1",
+            rows: [
+                AgentActivityRow(id: "m1", name: "schema-migrator", harness: "claude", context: "billing-db", status: .needsYou),
+                AgentActivityRow(id: "m2", name: "flaky-e2e", harness: "codex", context: "ci-runner", status: .stopped),
+                AgentActivityRow(id: "m3", name: "mac-studio/build", harness: "omp", context: "xcode-ci", status: .needsYou, unconfirmed: true),
+                AgentActivityRow(id: "m4", name: "worker-pool", harness: "claude", context: "queue-svc", status: .working),
+                AgentActivityRow(id: "m5", name: "triage-bot", harness: "gemini", context: "support", status: .idle),
+            ])),
+        ("long names · truncation", AgentActivityState(
+            headline: "extremely-long-agent-name-for-lock-screen-testing", status: .working,
+            needsYouCount: 0, workingCount: 5, totalCount: 5, workingSince: nil, agentID: "l1",
+            rows: [
+                AgentActivityRow(id: "l1", name: "extremely-long-agent-name-for-lock…", harness: "claude-opus-4", context: "monorepo-service-alpha", status: .needsYou),
+                AgentActivityRow(id: "l2", name: "federated-peer/very-long-worker-name", harness: "codex", context: "eu-west · checkout-api", status: .working),
+                AgentActivityRow(id: "l3", name: "database-compaction-coordinator-v2", harness: "omp", context: "postgres-cluster", status: .stopped),
+                AgentActivityRow(id: "l4", name: "frontend-design-system-audit-agent", harness: "sonnet", context: "design-tokens", status: .working),
+                AgentActivityRow(id: "l5", name: "nightly-regression-watch-sentinel", harness: "gemini", context: "qa-suite", status: .idle),
+            ])),
         ("needsYou · unconfirmed", AgentActivityState(
             headline: "remote-build", status: .needsYou, needsYouCount: 3,
             unconfirmedCount: 3, workingCount: 0, totalCount: 3, workingSince: nil,
-            agentID: "a7")),
+            agentID: "a7",
+            rows: [
+                AgentActivityRow(id: "a7", name: "mac-mini/remote-build", harness: "claude", context: "herdrup", status: .needsYou, unconfirmed: true),
+                AgentActivityRow(id: "a8", name: "mac-mini/ios-archive", harness: "codex", context: "herdrup", status: .needsYou, unconfirmed: true),
+                AgentActivityRow(id: "a9", name: "mac-mini/testflight", harness: "omp", context: "release", status: .needsYou, unconfirmed: true),
+            ])),
+        ("empty rows · legacy APNs", AgentActivityState(
+            headline: "api-refactor", status: .needsYou, needsYouCount: 2,
+            workingCount: 3, totalCount: 9, workingSince: nil,
+            blockedSince: Date().addingTimeInterval(-95).timeIntervalSince1970,
+            question: "Run migration on prod db?", agentID: "legacy-1")),
+        ("connecting · empty", AgentActivityState(
+            headline: "Connecting…", status: .idle, needsYouCount: 0,
+            workingCount: 0, totalCount: 0, workingSince: nil)),
+        ("stopped", AgentActivityState(
+            headline: "flaky-e2e", status: .stopped, needsYouCount: 0,
+            workingCount: 0, totalCount: 2, workingSince: nil, agentID: "s1",
+            rows: [
+                AgentActivityRow(id: "s1", name: "flaky-e2e", harness: "codex", context: "herdrup", status: .stopped),
+                AgentActivityRow(id: "s2", name: "sim-harness", harness: "claude", context: "herdrup", status: .stopped),
+            ])),
+        ("idle · all clear", AgentActivityState(
+            headline: "docs-sweep", status: .idle, needsYouCount: 0,
+            workingCount: 0, totalCount: 12, workingSince: nil, agentID: "i1",
+            rows: [
+                AgentActivityRow(id: "i1", name: "docs-sweep", harness: "claude", context: "herdrup", status: .idle),
+                AgentActivityRow(id: "i2", name: "release-notes", harness: "omp", context: "changelog", status: .idle),
+            ])),
     ]
 
-    /// Both wallpapers exercise the same opaque card. System clipping remains a stand-in.
+    /// Both wallpapers exercise the frosted dark glass banner to verify legibility over
+    /// bright and dark backgrounds alike.
     private static let backdrops: [(String, LinearGradient)] = [
         ("bright", LinearGradient(colors: [Color(white: 1.0), Color(white: 0.82)],
                                   startPoint: .top, endPoint: .bottom)),
@@ -526,7 +741,8 @@ struct WidgetGallery: View {
                     ForEach(Array(Self.cases.enumerated()), id: \.offset) { _, item in
                         card(item, backdrop: backdrop)
                     }
-                    card(("needsYou · always-on", Self.cases[0].1), backdrop: backdrop, dimmed: true)
+                    card(("working · always-on", Self.cases[0].1), backdrop: backdrop, dimmed: true)
+                    card(("needsYou · always-on", Self.cases[1].1), backdrop: backdrop, dimmed: true)
                 }
                 ForEach(Array(Self.cases.enumerated()), id: \.offset) { _, item in
                     island(item)
@@ -542,7 +758,7 @@ struct WidgetGallery: View {
         .accessibilityIdentifier("widget-gallery")
     }
 
-    /// Render the production card at the design's phone width.
+    /// Render the production card at the design's phone width over a wallpaper swatch.
     private func card(
         _ item: (String, AgentActivityState),
         backdrop: (String, LinearGradient),
@@ -552,15 +768,14 @@ struct WidgetGallery: View {
             Text("\(item.0) · \(backdrop.0)")
                 .font(.caption2.monospaced())
                 .foregroundStyle(.secondary)
-            LockScreenView(hostLabel: "tower", state: item.1)
+            LockScreenView(hostLabel: "T3", state: item.1)
                 .environment(\.isLuminanceReduced, dimmed)
                 .frame(width: 353)
+                .containerShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                 .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                .background {
-                    backdrop.1
-                        .frame(width: 373)
-                        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-                }
+                .padding(10)
+                .background(backdrop.1)
+                .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
         }
     }
 
