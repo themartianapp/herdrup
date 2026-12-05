@@ -306,6 +306,7 @@ struct GuestGramConversation: View {
                 anchorID: $anchorID,
                 onLanded: { Task { @MainActor in if visibility.sentinelOnScreen { loadOlder(top: rows.first?.id) } } },
                 onSentinelArrival: { loadOlder(top: rows.first?.id) },
+                isMounted: active,
                 sentinel: {
                     Button {
                         // A tap retries the failed page: the feeds' failure clears, then a

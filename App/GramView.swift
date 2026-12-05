@@ -57,6 +57,10 @@ struct GramView: View {
     /// Prompt history store and open handler for the compact Gram top bar.
     var promptLog: PromptLogStore? = nil
     var onOpenPromptLog: ((PromptLogItem) -> Void)? = nil
+    /// Whether Gram is the active tab on screen. Tab-bar hosts pass `selectedTab == .gram`
+    /// so leaving Gram unmounts the eager feed instead of keeping it in the hierarchy for
+    /// background snapshots; standalone hosts keep the default `true`.
+    var isTabActive: Bool = true
 
     /// The last server snapshot (newest first) and the owner's just-posted messages
     /// not yet reflected in a snapshot. `messages` composes them so a background poll
@@ -168,6 +172,7 @@ struct GramView: View {
     /// sidebar on screen. iPhone keeps its single column with the header toggle.
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     /// Counts accepted sends so `ChatSendPress` plays on Gram's trailing composer slot.
     @State private var sendPresses = 0
     /// Messages with a mark-read in flight, so a re-`onAppear` (scroll) does not fire
@@ -472,6 +477,14 @@ struct GramView: View {
             // During a search only the reader's own arrival at the top searches older
             // history: a short result list shows the sentinel at once, which asks nothing.
             feedVisibility.pageArmed = new.isEmpty
+        }
+        // Reset an expanded render window when going to `.background` or leaving the tab so
+        // returning never remounts hundreds of eager rows at once.
+        .onChange(of: scenePhase) { _, phase in
+            if !phase.mountsChat { trimWindowForOffscreen() }
+        }
+        .onChange(of: isTabActive) { _, active in
+            if !active { trimWindowForOffscreen() }
         }
         // The "Gram ›" pill: Read all, the agents seen in Gram, and the shared queue.
         .sheet(isPresented: $showingAgentsSheet) { agentsSheet }
@@ -1077,6 +1090,7 @@ struct GramView: View {
                 search: search,
                 headerBottom: headerBottom,
                 newestToken: newestToken,
+                isTabActive: isTabActive,
                 downloadingFileFor: downloadingFileFor,
                 downloadBytes: downloadBytes,
                 onOpenFile: { s in openFile(id: s.id, expectedBytes: Self.expectedReplyBytes(for: s.file?.size ?? 0)) },
@@ -1201,7 +1215,10 @@ struct GramView: View {
                 // Read when it is ON SCREEN, once the feed has landed where it opens.
                 onRowSeen: { entry in markReadIfNeeded(entry.message) },
                 onSentinelArrival: requestOlderPage,
-                onBottomReached: { showingNewMessages = false },
+                onBottomReached: {
+                    showingNewMessages = false
+                    trimWindowIfAtBottom(feed: feed)
+                },
                 onLeave: { showingNewMessages = false },
                 // Only while the composer is one row (see `composerAtRest`).
                 followsShrink: { composerAtRest },
@@ -1211,6 +1228,7 @@ struct GramView: View {
                 // Not into another search of older pages: that is bounded per arrival, and a
                 // result list that fits on screen would otherwise walk the whole store.
                 chainsAfterAnchor: { search.isEmpty || hasHiddenOlder },
+                isMounted: isTabActive,
                 sentinel: { inboxSentinel },
                 row: { index, entry in inboxRow(index: index, entry: entry) },
                 footer: { if shouldShowSetupCard { setupCard.padding(.top, 14) } }
@@ -1222,6 +1240,7 @@ struct GramView: View {
             .onChange(of: feedTip) { old, new in
                 guard didInitialScroll, let new, new.createdUnixMs > (old?.createdUnixMs ?? 0) else { return }
                 if feedVisibility.atBottom || pendingPosts.contains(where: { $0.id == new.id }) {
+                    trimWindowIfAtBottom()
                     feed.scrollTo(Self.feedBottomID, anchor: .bottom)
                 } else {
                     showingNewMessages = true
@@ -2799,6 +2818,41 @@ struct GramView: View {
         return true
     }
 
+    /// Slides the drawn window back to `renderWindow` once it grows past
+    /// `GramFeedWindow.followedCap` while following the bottom (mirroring
+    /// `ChatView.slideWindowToTail`). Animations disabled so removing off-screen rows above
+    /// the viewport does not jump what the reader sees.
+    private func trimWindowIfAtBottom(feed: ScrollViewProxy? = nil) {
+        guard didInitialScroll else { return }
+        let next = GramFeedWindow.trimmedLimit(
+            current: renderLimit,
+            window: Self.renderWindow,
+            atBottom: feedVisibility.atBottom,
+            isSearching: !search.isEmpty
+        )
+        guard next != renderLimit else { return }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { renderLimit = next }
+        if let feed {
+            Task { @MainActor in feed.scrollTo(Self.feedBottomID, anchor: .bottom) }
+        }
+    }
+
+    /// Resets an expanded window back to `renderWindow` when Gram goes off-screen
+    /// (backgrounded or inactive tab) so remounting never rebuilds hundreds of eager rows.
+    private func trimWindowForOffscreen() {
+        let next = GramFeedWindow.backgroundLimit(
+            current: renderLimit,
+            window: Self.renderWindow,
+            isSearching: !search.isEmpty
+        )
+        guard next != renderLimit else { return }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { renderLimit = next }
+    }
+
     /// Opens or folds one "Read more" segment of a message.
     private func setExpanded(_ id: String, segment: Int, _ open: Bool) {
         if open {
@@ -2951,12 +3005,16 @@ private struct GramSavedFeed: View {
     let headerBottom: CGFloat
     /// `GramView.newestToken`: a re-tap of the selected Gram tab goes to the newest saved.
     let newestToken: Int
+    /// Whether the hosting Gram tab is active on screen.
+    let isTabActive: Bool
     let downloadingFileFor: String?
     let downloadBytes: (received: Int, total: Int)?
     let onOpenFile: (SavedGram) -> Void
     let onSaveFile: (SavedGram) -> Void
     let onCancelDownload: (SavedGram) -> Void
     let onUnsave: (SavedGram) -> Void
+
+    @Environment(\.scenePhase) private var scenePhase
 
     /// How many of the newest saved messages are drawn. Grows by a window per arrival at the
     /// top; a new search starts it over.
@@ -3003,6 +3061,8 @@ private struct GramSavedFeed: View {
                 // A feed that fits shows the top too.
                 onLanded: { if visibility.sentinelOnScreen { revealOlder() } },
                 onSentinelArrival: revealOlder,
+                onBottomReached: { trimWindowIfAtBottom(feed: feed) },
+                isMounted: isTabActive,
                 sentinel: {
                     HStack(spacing: 8) {
                         Spinner()
@@ -3030,7 +3090,43 @@ private struct GramSavedFeed: View {
                 footer: { EmptyView() }
             )
             .onChange(of: search) { _, _ in renderLimit = GramView.renderWindow }
+            .onChange(of: scenePhase) { _, phase in
+                if !phase.mountsChat { trimWindowForOffscreen() }
+            }
+            .onChange(of: isTabActive) { _, active in
+                if !active { trimWindowForOffscreen() }
+            }
         }
+    }
+
+    /// Slides an expanded Saved window back to `GramView.renderWindow` once the reader
+    /// returns to the bottom (mirroring `GramView.trimWindowIfAtBottom`).
+    private func trimWindowIfAtBottom(feed: ScrollViewProxy) {
+        guard visibility.landed else { return }
+        let next = GramFeedWindow.trimmedLimit(
+            current: renderLimit,
+            window: GramView.renderWindow,
+            atBottom: visibility.atBottom,
+            isSearching: !search.isEmpty
+        )
+        guard next != renderLimit else { return }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { renderLimit = next }
+        Task { @MainActor in feed.scrollTo("gram-saved-bottom", anchor: .bottom) }
+    }
+
+    /// Resets an expanded Saved window when going off-screen (background or inactive tab).
+    private func trimWindowForOffscreen() {
+        let next = GramFeedWindow.backgroundLimit(
+            current: renderLimit,
+            window: GramView.renderWindow,
+            isSearching: !search.isEmpty
+        )
+        guard next != renderLimit else { return }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { renderLimit = next }
     }
 
     /// One older window per arrival of the sentinel, after the feed has landed. The message on
