@@ -3152,7 +3152,8 @@ struct TerminalHomeView: View {
                              newestToken: gramNewestToken,
                              roster: orderedSiblings,
                              promptLog: promptLog,
-                             onOpenPromptLog: { openPromptLogItem($0) })
+                             onOpenPromptLog: { openPromptLogItem($0) },
+                             isTabActive: selectedTab == .gram)
                         .safeAreaInset(edge: .bottom, spacing: 0) { phoneTopicsSwitchNotice }
                         .tag(HomeTab.gram)
                         .tabItem { Label(HomeTab.gram.label, systemImage: HomeTab.gram.icon) }
@@ -4626,21 +4627,29 @@ struct TerminalHomeView: View {
 
     @ViewBuilder
     private var agentRosterStack: some View {
-        let reorderAnimation: Animation? = AppMotion.allowed && !reduceMotion
-            ? AppMotion.smooth(reduceMotion: false) : nil
-        if ProcessInfo.processInfo.isiOSAppOnMac || forceEagerAgentRosterStack || groups.document != nil {
-            VStack(alignment: .leading, spacing: 0) {
-                rosterTitleBlock
-                agentRosterRows
-            }
-            .animation(reorderAnimation, value: rosterGroupOrder)
-            .onAppear { onEagerAgentRosterStackAppear?() }
+        if !scenePhase.mountsChat {
+            // Unmount the roster (especially the eager VStack used when folders are enabled)
+            // in `.background` so iOS app-switcher snapshots and exit teardown never lay out
+            // an 80-agent folder tree under the 10 s `scene-update` / 5 s `process-exit`
+            // watchdogs (0x8BADF00D). All roster state lives on `TerminalHomeView`.
+            Color.clear
         } else {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                rosterTitleBlock
-                agentRosterRows
+            let reorderAnimation: Animation? = AppMotion.allowed && !reduceMotion
+                ? AppMotion.smooth(reduceMotion: false) : nil
+            if ProcessInfo.processInfo.isiOSAppOnMac || forceEagerAgentRosterStack || groups.document != nil {
+                VStack(alignment: .leading, spacing: 0) {
+                    rosterTitleBlock
+                    agentRosterRows
+                }
+                .animation(reorderAnimation, value: rosterGroupOrder)
+                .onAppear { onEagerAgentRosterStackAppear?() }
+            } else {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    rosterTitleBlock
+                    agentRosterRows
+                }
+                .animation(reorderAnimation, value: rosterGroupOrder)
             }
-            .animation(reorderAnimation, value: rosterGroupOrder)
         }
     }
 

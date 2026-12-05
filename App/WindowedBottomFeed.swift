@@ -85,9 +85,15 @@ where Item.ID == String {
     var armedOnReturn: () -> Bool = { true }
     /// Whether a sentinel still in view once the anchor settled is an arrival at the top.
     var chainsAfterAnchor: () -> Bool = { true }
+    /// Whether this feed's hosting tab is currently active on screen. Defaults to `true` for
+    /// standalone hosts; tab-bar hosts pass `selectedTab == .gram` (or `active`) so a visited
+    /// Gram tab unmounts its eager stack when hidden behind another tab.
+    var isMounted: Bool = true
     @ViewBuilder var sentinel: () -> Sentinel
     @ViewBuilder var row: (Int, Item) -> Row
     @ViewBuilder var footer: () -> Footer
+
+    @Environment(\.scenePhase) private var scenePhase
 
     /// How long a shrinking feed must stay still before the reader is kept at the bottom:
     /// longer than one frame, short enough to read as part of the keyboard/editor motion.
@@ -96,6 +102,20 @@ where Item.ID == String {
     private static var openMarkerID: String { "feed-open-marker" }
 
     var body: some View {
+        // Unmount the eager stack in `.background` (`ScenePhase.mountsChat`) and while hidden
+        // on an inactive tab (`!isMounted`): iOS snapshots the scene in the other orientation
+        // and appearance under a 10 s watchdog (0x8BADF00D), and laying out an eager feed of
+        // Gram rows with geometry probes during those snapshots or exit teardown trips
+        // `scene-update` / `process-exit` watchdog kills. The owner's store, composer draft,
+        // staged attachments, search and sheets live outside this view and stay intact.
+        if scenePhase.mountsChat && isMounted {
+            mountedBody
+        } else {
+            Color.clear
+        }
+    }
+
+    private var mountedBody: some View {
         let opening = openAt()
         return ScrollView {
             VStack(spacing: spacing) {
@@ -336,6 +356,7 @@ where Item.ID == String {
         }
         .onDisappear {
             landed = false
+            anchorID = nil
             visibility.initialScrollIssued = false
             // During a search the inbox's next feed waits for the reader to bring the
             // sentinel in (see the page's `onChange(of: search)`).
