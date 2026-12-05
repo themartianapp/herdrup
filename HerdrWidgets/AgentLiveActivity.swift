@@ -768,7 +768,7 @@ struct WidgetGallery: View {
             Text("\(item.0) · \(backdrop.0)")
                 .font(.caption2.monospaced())
                 .foregroundStyle(.secondary)
-            LockScreenView(hostLabel: "T3", state: item.1)
+            LockScreenView(hostLabel: "tower", state: item.1)
                 .environment(\.isLuminanceReduced, dimmed)
                 .frame(width: 353)
                 .containerShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
