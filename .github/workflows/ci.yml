@@ -183,6 +183,14 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      # Machine AGENTS.md "UI: no decorative colour on cards": no coloured side stripe on a
+      # card, row or panel in any web UI here (the served guest web, the Workers' pages,
+      # the app's Mermaid page). scripts/ui-color-lint.py is a pinned copy of the fleet's
+      # shared checker (/root/fleet-tools/bin/ui-color-lint, sha256 5bad3aee…); it lives
+      # under GuestRelay/ so a change to it alone never runs the simulator matrix.
+      - name: No coloured side stripes on cards
+        run: python3 scripts/ui-color-lint.py . ../AccountService ../PushRelay ../App/Resources/Mermaid
+
   # The account service Worker (AccountService, herdrup#698): its tests in workerd against a
   # local D1 database, with generated Apple and Google keys (nothing reaches the network),
   # and its typecheck.
