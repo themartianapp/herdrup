@@ -207,12 +207,14 @@ private struct LockScreenView: View {
     let state: AgentActivityAttributes.ContentState
     @Environment(\.isLuminanceReduced) private var isLuminanceReduced
 
+    /// Four rows, the approved design A (owner, 2026-12-05): the header's two counts cover the
+    /// rest of the fleet, and five 24 pt rows would not fit under the 160 pt ceiling.
     private var visibleRows: [AgentActivityRow] {
-        Array(state.rows.prefix(5))
+        Array(state.rows.prefix(4))
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             LockScreenHeader(
                 hostLabel: hostLabel,
                 state: state,
@@ -222,7 +224,7 @@ private struct LockScreenView: View {
             if visibleRows.isEmpty {
                 emptyRowsFallback
             } else {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 2) {
                     ForEach(Array(visibleRows.enumerated()), id: \.offset) { index, row in
                         rowItem(row, isFirst: index == 0)
                     }
@@ -279,213 +281,186 @@ private struct LockScreenView: View {
         }
     }
 
-    /// Compact single-row fallback when `state.rows` is empty (older daemon APNs payloads
-    /// predating `rows`, or initial `Connecting…` state). Never renders a blank banner.
+    /// Single-row fallback when `state.rows` is empty (a herdr server push, which carries no
+    /// rows, or the initial `Connecting…` state), drawn like one roster row so the card keeps
+    /// its shape. The header above it already carries the logo and the counts.
     private var emptyRowsFallback: some View {
         Link(destination: state.deepLinkURL) {
-            HStack(spacing: 10) {
-                // Sized specifically for this 26pt slot at 1x/2x/3x (26/52/78 px) so
-                // ActivityKit never rejects an over-resolution raster.
-                Image("AppLogoSmall")
-                    .resizable()
-                    .interpolation(.high)
-                    .frame(width: 26, height: 26)
-                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    .accessibilityHidden(true)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        StatusMark(
-                            status: state.status,
-                            diameter: 9,
-                            isUnconfirmed: state.markIsUnconfirmed
-                        )
-                        Text(state.presentationHeadline)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(isLuminanceReduced ? WidgetPalette.textDim : WidgetPalette.text)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                    if let detail = fallbackDetail, !isLuminanceReduced {
-                        Text(detail)
-                            .font(.system(size: 11.5, weight: .regular))
-                            .foregroundStyle(WidgetPalette.contextInk)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                Spacer(minLength: 8)
-
-                Text(state.status.label)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(isLuminanceReduced ? WidgetPalette.textDim : WidgetPalette.color(state.status))
+            HStack(spacing: 9) {
+                LockScreenDot(
+                    status: state.status,
+                    isUnconfirmed: state.markIsUnconfirmed,
+                    isLuminanceReduced: isLuminanceReduced
+                )
+                fallbackText
                     .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .frame(height: 24)
         }
         .accessibilityIdentifier("live-activity-open")
     }
 
-    private var fallbackDetail: String? {
-        if let question = state.question, !question.isEmpty { return question }
-        if state.needsYouCount > 0 { return AgentActivitySummary.line(state) }
-        if state.totalCount > 0 { return "\(state.workingCount) working · \(state.totalCount) agents" }
-        return nil
+    private var fallbackText: Text {
+        var text = Text(state.presentationHeadline)
+            .font(WidgetFont.geistSemiBold(15))
+            .foregroundStyle(isLuminanceReduced ? WidgetPalette.textDim : WidgetPalette.text)
+        if let question = state.question, !question.isEmpty, !isLuminanceReduced {
+            text = text + Text("  \(question)")
+                .font(WidgetFont.geist(13))
+                .foregroundStyle(WidgetPalette.contextInk)
+        }
+        return text
     }
 }
 
-/// Compact single-line header: leading bold `hostLabel` and centered fleet summary.
-/// Uses `ViewThatFits` so short/medium host labels keep the summary dead-center while
-/// very long hostnames truncate cleanly instead of colliding with the summary.
+/// Logo and host on the left; the waiting and working counts on the right as plain text, each
+/// after its dot. No pills or tinted capsules: the owner removed them from design A.
 private struct LockScreenHeader: View {
     let hostLabel: String
     let state: AgentActivityAttributes.ContentState
     let isLuminanceReduced: Bool
 
-    private var summaryText: String {
-        AgentActivitySummary.bannerHeader(state)
-    }
-
-    private var summaryInk: Color {
-        if isLuminanceReduced { return WidgetPalette.textDim }
-        if state.needsYouCount > 0 { return WidgetPalette.waiting }
-        if state.status == .stopped { return WidgetPalette.died }
-        if state.workingCount > 0 { return WidgetPalette.text }
-        return WidgetPalette.textDim
-    }
-
-    private var hostInk: Color {
-        isLuminanceReduced ? WidgetPalette.textDim : WidgetPalette.text
+    private var countInk: Color {
+        isLuminanceReduced ? WidgetPalette.textDim : WidgetPalette.harnessInk
     }
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) {
-                Text(hostLabel)
-                    .font(WidgetFont.geistSemiBold(14))
-                    .foregroundStyle(hostInk)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Text(summaryText)
-                    .font(WidgetFont.geistSemiBold(13.5))
-                    .foregroundStyle(summaryInk)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                Color.clear
-                    .frame(minWidth: 0, maxWidth: .infinity, maxHeight: 1)
+        HStack(spacing: 8) {
+            // Its own 20/40/60 px asset: ActivityKit rejects a raster larger than its slot.
+            Image("AppLogoHeader")
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 20, height: 20)
+                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .accessibilityHidden(true)
+            Text(hostLabel)
+                .font(WidgetFont.geistSemiBold(15))
+                .foregroundStyle(isLuminanceReduced ? WidgetPalette.textDim : WidgetPalette.text)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 8)
+            counts
+                .font(WidgetFont.geist(13))
+                .foregroundStyle(countInk)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(1)
+        }
+        .frame(height: 22)
+    }
+
+    /// "N need you" uses the shared wording rule (so an unconfirmed wait reads "may need you",
+    /// as on every other surface). With nothing waiting or working there is no count to show,
+    /// so the banner wording ("All clear · N agents", "Stopped", "Connecting…") stands alone.
+    @ViewBuilder
+    private var counts: some View {
+        HStack(spacing: 12) {
+            if state.needsYouCount > 0 {
+                count(AgentActivitySummary.line(state), status: .needsYou, unconfirmed: state.markIsUnconfirmed)
             }
-            HStack(spacing: 8) {
-                Text(hostLabel)
-                    .font(WidgetFont.geistSemiBold(14))
-                    .foregroundStyle(hostInk)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer(minLength: 8)
-                Text(summaryText)
-                    .font(WidgetFont.geistSemiBold(13.5))
-                    .foregroundStyle(summaryInk)
-                    .lineLimit(1)
-                    .layoutPriority(1)
+            if state.workingCount > 0 {
+                count("\(state.workingCount) working", status: .working, unconfirmed: false)
             }
+            if state.needsYouCount == 0, state.workingCount == 0 {
+                Text(AgentActivitySummary.bannerHeader(state))
+            }
+        }
+    }
+
+    private func count(_ text: String, status: AgentActivityAttributes.Status, unconfirmed: Bool) -> some View {
+        HStack(spacing: 5) {
+            LockScreenDot(status: status, isUnconfirmed: unconfirmed, isLuminanceReduced: isLuminanceReduced)
+            Text(text)
         }
     }
 }
 
-/// One compact single-line agent row: 16pt leading glyph, baseline-aligned
-/// `name · harness  context` run that truncates cleanly, and an untruncatable
-/// right-aligned colored status word.
+/// One agent: its status dot, the name, `harness · context` in faint ink, and on the right
+/// how long a waiting or working agent has been in that state.
 private struct LockScreenRow: View {
     let row: AgentActivityRow
     let isLuminanceReduced: Bool
 
-    private var statusInk: Color {
-        isLuminanceReduced ? WidgetPalette.textDim : WidgetPalette.color(row.status)
+    private var detail: String? {
+        let parts = [row.harness, row.context].compactMap { part -> String? in
+            guard let part, !part.isEmpty else { return nil }
+            return part
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    private var rowPrimaryText: Text {
-        let base: Text = Text(row.name)
-            .font(.system(size: 12.5, weight: .semibold))
+    private var label: Text {
+        var text = Text(row.name)
+            .font(WidgetFont.geistSemiBold(15))
             .foregroundStyle(isLuminanceReduced ? WidgetPalette.textDim : WidgetPalette.text)
-        var combined = base
-        if let harness = row.harness, !harness.isEmpty {
-            let harnessRun: Text = Text(" · \(harness)")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(isLuminanceReduced ? WidgetPalette.textFaint : WidgetPalette.harnessInk)
-            combined = combined + harnessRun
-        }
-        if let context = row.context, !context.isEmpty, !isLuminanceReduced {
-            let contextRun: Text = Text("  \(context)")
-                .font(.system(size: 11, weight: .regular))
+        if let detail, !isLuminanceReduced {
+            text = text + Text("  \(detail)")
+                .font(WidgetFont.geist(13))
                 .foregroundStyle(WidgetPalette.contextInk)
-            combined = combined + contextRun
         }
-        return combined
+        return text
+    }
+
+    /// A Live Activity is a snapshot between pushes, so a static "3m" would freeze; the
+    /// system `.timer` style is the one text that keeps counting on a locked phone. Idle and
+    /// stopped rows show no time, and Always-On drops it with the other secondary text.
+    private var timerStart: Date? {
+        guard !isLuminanceReduced, row.status == .needsYou || row.status == .working,
+              let since = row.since else { return nil }
+        return Date(timeIntervalSince1970: since)
     }
 
     var body: some View {
-        HStack(spacing: 7) {
-            RowLeadingIcon(row: row, isLuminanceReduced: isLuminanceReduced)
-            rowPrimaryText
+        HStack(spacing: 9) {
+            LockScreenDot(
+                status: row.status,
+                isUnconfirmed: row.status == .needsYou && row.unconfirmed,
+                isLuminanceReduced: isLuminanceReduced
+            )
+            label
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Spacer(minLength: 8)
-            Text(row.status.label)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(statusInk)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
+            if let timerStart {
+                // A `.timer` Text claims the widest value it could show; pin its width.
+                Text(timerStart, style: .timer)
+                    .font(WidgetFont.plex(12))
+                    .monospacedDigit()
+                    .foregroundStyle(WidgetPalette.contextInk)
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 58, alignment: .trailing)
+            }
         }
+        .frame(height: 24)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(row.name), \(row.status.label)")
     }
 }
 
-private struct RowLeadingIcon: View {
-    let row: AgentActivityRow
+/// The lock-screen card's one mark per item: a plain 8 pt dot in the status colour, hollow
+/// only for a waiting state the host could not confirm. Status is never a coloured word or
+/// card here; the dot is the only colour in the row.
+private struct LockScreenDot: View {
+    let status: AgentActivityAttributes.Status
+    var isUnconfirmed = false
     let isLuminanceReduced: Bool
 
     private var tint: Color {
-        isLuminanceReduced ? WidgetPalette.textDim : WidgetPalette.color(row.status)
+        isLuminanceReduced ? WidgetPalette.textDim : WidgetPalette.color(status)
     }
 
     var body: some View {
         Group {
-            switch row.status {
-            case .needsYou:
-                Image(systemName: row.unconfirmed ? "questionmark.circle" : "exclamationmark.circle.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(tint)
-            case .stopped:
-                Image(systemName: "stop.circle.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(tint)
-            case .working:
-                Image(systemName: Self.workingSymbol(for: row.harness))
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(tint)
-            case .idle:
-                StatusMark(status: .idle, diameter: 10)
+            if isUnconfirmed {
+                Circle().strokeBorder(tint, lineWidth: 1.5)
+            } else {
+                Circle().fill(tint)
             }
         }
-        .frame(width: 16, height: 16, alignment: .center)
+        .frame(width: 8, height: 8)
         .accessibilityHidden(true)
-    }
-
-    private static func workingSymbol(for harness: String?) -> String {
-        switch harness?.lowercased() {
-        case "claude", "opus", "sonnet", "haiku":
-            return "sparkles"
-        case "codex", "openai":
-            return "terminal"
-        case "omp", "pi":
-            return "bolt.fill"
-        case "gemini":
-            return "diamond.fill"
-        default:
-            return "circle.dotted"
-        }
     }
 }
 
@@ -643,32 +618,32 @@ private extension Color {
 ///
 /// Reached only through `ScreenshotMock.widgets`; the shipping app has no path to it.
 struct WidgetGallery: View {
-    /// Realistic 5-row fleets, mixed statuses, truncation stress, legacy empty-rows APNs
-    /// fallback, connecting state, and Always-On dimmed presentation.
+    /// Design A's two approved states first (one waiting, all working), then mixed statuses,
+    /// truncation stress, the rows-less server push fallback, connecting, and Always-On.
     private static let cases: [(String, AgentActivityState)] = [
-        ("working · 5 rows", AgentActivityState(
-            headline: "conductor456", status: .working, needsYouCount: 0,
-            workingCount: 22, totalCount: 22,
-            workingSince: Date().addingTimeInterval(-903).timeIntervalSince1970,
-            agentID: "w1:p1",
+        ("one waiting", AgentActivityState(
+            headline: "herdr-app", status: .needsYou, needsYouCount: 1,
+            workingCount: 14, totalCount: 22, workingSince: nil,
+            blockedSince: ago(192),
+            question: "Merge PR #1102 into main?", agentID: "a1",
             rows: [
-                AgentActivityRow(id: "w1:p1", name: "conductor456", harness: "opus", context: "HQ conductor", status: .working),
-                AgentActivityRow(id: "w1:p2", name: "door-2", harness: "sonnet", context: "hq-ext-plugin", status: .working),
-                AgentActivityRow(id: "w1:p3", name: "eliran-onboarding-plugin", harness: nil, context: "eliran · box2box", status: .working),
-                AgentActivityRow(id: "w1:p4", name: "orchestkit-site-design", harness: "codex", context: "orchestkit", status: .working),
-                AgentActivityRow(id: "w1:p5", name: "guard-fps", harness: "sonnet", context: "hq-ext-plugin", status: .working),
+                AgentActivityRow(id: "a1", name: "herdr-app", harness: "omp", context: "herdr", status: .needsYou, since: ago(192)),
+                AgentActivityRow(id: "a2", name: "jarvis", harness: "claude", context: "fleet-tools", status: .working, since: ago(2_465)),
+                AgentActivityRow(id: "a3", name: "agy", harness: "gemini", context: "herdrup", status: .working, since: ago(731)),
+                AgentActivityRow(id: "a4", name: "fleetup", harness: "omp", context: "fleetup", status: .working, since: ago(7_514)),
+                AgentActivityRow(id: "a5", name: "lenscale", harness: "codex", context: "lenscale", status: .idle, since: ago(900)),
             ])),
-        ("needsYou · many", AgentActivityState(
-            headline: "api-refactor", status: .needsYou, needsYouCount: 3,
-            workingCount: 7, totalCount: 18, workingSince: nil,
-            blockedSince: Date().addingTimeInterval(-252).timeIntervalSince1970,
-            question: "Run migration on prod db?", agentID: "a1",
+        ("all working", AgentActivityState(
+            headline: "jarvis", status: .working, needsYouCount: 0,
+            workingCount: 15, totalCount: 22,
+            workingSince: ago(2_465),
+            agentID: "w1",
             rows: [
-                AgentActivityRow(id: "a1", name: "api-refactor", harness: "claude", context: "herdrup-api", status: .needsYou),
-                AgentActivityRow(id: "a2", name: "prod-deploy", harness: "codex", context: "infra-prod", status: .needsYou),
-                AgentActivityRow(id: "a3", name: "ios-release", harness: "omp", context: "herdrup", status: .needsYou),
-                AgentActivityRow(id: "a4", name: "index-rebuild", harness: "claude", context: "search-svc", status: .working),
-                AgentActivityRow(id: "a5", name: "docs-sweep", harness: "gemini", context: "docs", status: .working),
+                AgentActivityRow(id: "w1", name: "jarvis", harness: "claude", context: "fleet-tools", status: .working, since: ago(2_465)),
+                AgentActivityRow(id: "w2", name: "agy", harness: "gemini", context: "herdrup", status: .working, since: ago(731)),
+                AgentActivityRow(id: "w3", name: "fleetup", harness: "omp", context: "fleetup", status: .working, since: ago(7_514)),
+                AgentActivityRow(id: "w4", name: "herdr-app", harness: "omp", context: "herdr", status: .working, since: ago(372)),
+                AgentActivityRow(id: "w5", name: "lenscale", harness: "codex", context: "lenscale", status: .working, since: ago(1_080)),
             ])),
         ("mixed · all statuses", AgentActivityState(
             headline: "schema-migrator", status: .needsYou, needsYouCount: 2,
@@ -734,6 +709,11 @@ struct WidgetGallery: View {
                                 startPoint: .top, endPoint: .bottom)),
     ]
 
+    /// Unix seconds `seconds` ago, so the row timers read as live values in the gallery.
+    private static func ago(_ seconds: TimeInterval) -> Double {
+        Date().addingTimeInterval(-seconds).timeIntervalSince1970
+    }
+
     var body: some View {
         ScrollView {
             VStack(spacing: 18) {
@@ -741,8 +721,8 @@ struct WidgetGallery: View {
                     ForEach(Array(Self.cases.enumerated()), id: \.offset) { _, item in
                         card(item, backdrop: backdrop)
                     }
-                    card(("working · always-on", Self.cases[0].1), backdrop: backdrop, dimmed: true)
-                    card(("needsYou · always-on", Self.cases[1].1), backdrop: backdrop, dimmed: true)
+                    card(("one waiting · always-on", Self.cases[0].1), backdrop: backdrop, dimmed: true)
+                    card(("all working · always-on", Self.cases[1].1), backdrop: backdrop, dimmed: true)
                 }
                 ForEach(Array(Self.cases.enumerated()), id: \.offset) { _, item in
                     island(item)

@@ -105,7 +105,8 @@ final class ActivityContentTests: XCTestCase {
                     harness: row.harness,
                     context: row.context,
                     status: AgentActivityStatus(rawValue: row.statusWord) ?? .needsYou,
-                    unconfirmed: row.unconfirmed
+                    unconfirmed: row.unconfirmed,
+                    since: row.sinceUnixSeconds
                 )
             })
     }
@@ -409,6 +410,25 @@ final class ActivityContentTests: XCTestCase {
         let working = try list([.working])
         XCTAssertNil(working.activityContent.blockedSinceUnixSeconds)
         XCTAssertEqual(working.activityContent.agentID, "p0")
+    }
+
+    /// Each lock-screen row times its OWN agent from the moment it entered its state, in
+    /// seconds, and falls back to the last completed turn only for a server too old to send
+    /// `status_since` — the same anchor the roster badge uses.
+    func testEachRowCarriesItsOwnStateStartInSeconds() throws {
+        let l = AgentList(
+            agents: [
+                try agent(pane: "a", status: "blocked", name: "waiting",
+                          completedUnixMs: 1_700_000_000_000, statusSinceUnixMs: 1_723_000_000_000),
+                try agent(pane: "b", status: "working", name: "old-server",
+                          completedUnixMs: 1_722_000_500_000),
+                try agent(pane: "c", status: "idle", name: "no-times"),
+            ],
+            livePaneIDs: ["a", "b", "c"]
+        )
+        let rows = state(l).rows
+        XCTAssertEqual(rows.map(\.name), ["waiting", "old-server", "no-times"])
+        XCTAssertEqual(rows.map(\.since), [1_723_000_000, 1_722_000_500, nil])
     }
 
     // MARK: - the residual mutants #207's review left surviving
