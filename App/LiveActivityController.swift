@@ -240,7 +240,8 @@ final class LiveActivityController: ObservableObject {
                     harness: row.harness,
                     context: row.context,
                     status: AgentActivityAttributes.Status(rawValue: row.statusWord) ?? .needsYou,
-                    unconfirmed: row.unconfirmed
+                    unconfirmed: row.unconfirmed,
+                    since: row.sinceUnixSeconds
                 )
             }
         )

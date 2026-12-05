@@ -333,6 +333,10 @@ public struct AgentList: Equatable, Sendable {
         public let context: String?
         public let statusWord: String
         public let unconfirmed: Bool
+        /// When the agent entered its current state, in Unix SECONDS (the widget's `.timer`
+        /// takes a Date). Same anchor as the roster badge and terminal header
+        /// (`statusAnchorUnixMs`), so the lock screen cannot disagree with them.
+        public let sinceUnixSeconds: Double?
 
         public init(
             id: String,
@@ -340,7 +344,8 @@ public struct AgentList: Equatable, Sendable {
             harness: String?,
             context: String?,
             statusWord: String,
-            unconfirmed: Bool
+            unconfirmed: Bool,
+            sinceUnixSeconds: Double? = nil
         ) {
             self.id = id
             self.name = name
@@ -348,6 +353,7 @@ public struct AgentList: Equatable, Sendable {
             self.context = context
             self.statusWord = statusWord
             self.unconfirmed = unconfirmed
+            self.sinceUnixSeconds = sinceUnixSeconds
         }
     }
 
@@ -488,7 +494,11 @@ public struct AgentList: Equatable, Sendable {
                 harness: harness,
                 context: Self.activityContext(for: row.info),
                 statusWord: rowStatusWord,
-                unconfirmed: rowUnconfirmed
+                unconfirmed: rowUnconfirmed,
+                sinceUnixSeconds: statusAnchorUnixMs(
+                    statusSinceUnixMs: row.info.statusSinceUnixMs,
+                    lastCompletedUnixMs: row.info.lastCompletedTurn?.completedUnixMs
+                ).map { Double($0) / 1000 }
             )
         }
         return ActivityContent(

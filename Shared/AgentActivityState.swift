@@ -31,6 +31,9 @@ struct AgentActivityRow: Codable, Hashable, Identifiable {
     var context: String?
     var status: AgentActivityStatus
     var unconfirmed: Bool = false
+    /// When this agent entered its current state, Unix seconds. Optional and additive: an
+    /// older payload without it decodes to nil and the row simply shows no timer.
+    var since: Double?
 
     init(
         id: String,
@@ -38,7 +41,8 @@ struct AgentActivityRow: Codable, Hashable, Identifiable {
         harness: String? = nil,
         context: String? = nil,
         status: AgentActivityStatus,
-        unconfirmed: Bool = false
+        unconfirmed: Bool = false,
+        since: Double? = nil
     ) {
         self.id = id
         self.name = name
@@ -46,6 +50,7 @@ struct AgentActivityRow: Codable, Hashable, Identifiable {
         self.context = context
         self.status = status
         self.unconfirmed = unconfirmed
+        self.since = since
     }
 
     init(from decoder: Decoder) throws {
@@ -57,6 +62,7 @@ struct AgentActivityRow: Codable, Hashable, Identifiable {
         let rawStatus = try c.decode(String.self, forKey: .status)
         status = AgentActivityStatus(rawValue: rawStatus) ?? .needsYou
         unconfirmed = try c.decodeIfPresent(Bool.self, forKey: .unconfirmed) ?? false
+        since = try c.decodeIfPresent(Double.self, forKey: .since)
     }
 }
 

@@ -197,7 +197,7 @@ final class AgentActivityStateTests: XCTestCase {
 
     func testRoundTripWithFiveRosterRowsPreservesEveryField() throws {
         let rows = [
-            AgentActivityRow(id: "w1:p1", name: "conductor456", harness: "opus", context: "HQ conductor", status: .needsYou, unconfirmed: false),
+            AgentActivityRow(id: "w1:p1", name: "conductor456", harness: "opus", context: "HQ conductor", status: .needsYou, unconfirmed: false, since: 1_788_199_800),
             AgentActivityRow(id: "w1:p2", name: "mac-studio/build", harness: "codex", context: "herdrup", status: .needsYou, unconfirmed: true),
             AgentActivityRow(id: "w1:p3", name: "flaky-e2e", harness: nil, context: "ci-runner", status: .stopped, unconfirmed: false),
             AgentActivityRow(id: "w1:p4", name: "door-2", harness: "sonnet", context: "hq-ext-plugin", status: .working, unconfirmed: false),
@@ -245,6 +245,7 @@ final class AgentActivityStateTests: XCTestCase {
         XCTAssertNil(row.context)
         XCTAssertEqual(row.status, .needsYou, "unknown row status must surface as needsYou instead of dropping the activity")
         XCTAssertFalse(row.unconfirmed)
+        XCTAssertNil(row.since, "a row from a payload predating per-row times shows no timer")
     }
 
     func testRowMissingRequiredKeysStillThrows() throws {
