@@ -286,7 +286,7 @@ private struct LockScreenView: View {
     /// its shape. The header above it already carries the logo and the counts.
     private var emptyRowsFallback: some View {
         Link(destination: state.deepLinkURL) {
-            HStack(spacing: 9) {
+            HStack(spacing: 8) {
                 LockScreenDot(
                     status: state.status,
                     isUnconfirmed: state.markIsUnconfirmed,
@@ -353,7 +353,8 @@ private struct LockScreenHeader: View {
 
     /// "N need you" uses the shared wording rule (so an unconfirmed wait reads "may need you",
     /// as on every other surface). With nothing waiting or working there is no count to show,
-    /// so the banner wording ("All clear · N agents", "Stopped", "Connecting…") stands alone.
+    /// so the banner wording ("All clear · N agents", "Stopped", "Connecting…") stands alone,
+    /// unless the fallback row below already says the same words.
     @ViewBuilder
     private var counts: some View {
         HStack(spacing: 12) {
@@ -363,14 +364,15 @@ private struct LockScreenHeader: View {
             if state.workingCount > 0 {
                 count("\(state.workingCount) working", status: .working, unconfirmed: false)
             }
-            if state.needsYouCount == 0, state.workingCount == 0 {
+            if state.needsYouCount == 0, state.workingCount == 0,
+               !(state.rows.isEmpty && AgentActivitySummary.bannerHeader(state) == state.presentationHeadline) {
                 Text(AgentActivitySummary.bannerHeader(state))
             }
         }
     }
 
     private func count(_ text: String, status: AgentActivityAttributes.Status, unconfirmed: Bool) -> some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 6) {
             LockScreenDot(status: status, isUnconfirmed: unconfirmed, isLuminanceReduced: isLuminanceReduced)
             Text(text)
         }
@@ -391,29 +393,55 @@ private struct LockScreenRow: View {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
+    /// Always-On drops the detail and the timer, so the status takes the detail's place as a
+    /// plain word: the dimmed dots alone cannot tell a waiting row from a stopped one.
+    private var statusWord: String {
+        row.status == .needsYou && row.unconfirmed ? "may need you" : row.status.label.lowercased()
+    }
+
     private var label: Text {
         var text = Text(row.name)
             .font(WidgetFont.geistSemiBold(15))
             .foregroundStyle(isLuminanceReduced ? WidgetPalette.textDim : WidgetPalette.text)
-        if let detail, !isLuminanceReduced {
-            text = text + Text("  \(detail)")
+        if let secondary = isLuminanceReduced ? Optional(statusWord) : detail {
+            text = text + Text("  \(secondary)")
                 .font(WidgetFont.geist(13))
                 .foregroundStyle(WidgetPalette.contextInk)
         }
         return text
     }
 
+    private enum Elapsed {
+        case ticking(Date)
+        case days(Int)
+    }
+
     /// A Live Activity is a snapshot between pushes, so a static "3m" would freeze; the
     /// system `.timer` style is the one text that keeps counting on a locked phone. Idle and
     /// stopped rows show no time, and Always-On drops it with the other secondary text.
-    private var timerStart: Date? {
+    private var elapsed: Elapsed? {
         guard !isLuminanceReduced, row.status == .needsYou || row.status == .working,
               let since = row.since else { return nil }
-        return Date(timeIntervalSince1970: since)
+        let now = Date()
+        // `since` is the host's clock; if it runs ahead of the phone's, a future start
+        // would make the system timer count down to zero first.
+        let start = min(Date(timeIntervalSince1970: since), now)
+        let seconds = now.timeIntervalSince(start)
+        // From one day on, a day count: it does not go stale between pushes, and the ticking
+        // timer stays under "100:00:00", the first value wider than its 58 pt column.
+        if seconds >= 86_400 { return .days(Int(seconds / 86_400)) }
+        return .ticking(start)
+    }
+
+    private func elapsedText(_ elapsed: Elapsed) -> Text {
+        switch elapsed {
+        case .ticking(let start): return Text(start, style: .timer)
+        case .days(let days): return Text("\(days)d")
+        }
     }
 
     var body: some View {
-        HStack(spacing: 9) {
+        HStack(spacing: 8) {
             LockScreenDot(
                 status: row.status,
                 isUnconfirmed: row.status == .needsYou && row.unconfirmed,
@@ -423,9 +451,9 @@ private struct LockScreenRow: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if let timerStart {
+            if let elapsed {
                 // A `.timer` Text claims the widest value it could show; pin its width.
-                Text(timerStart, style: .timer)
+                elapsedText(elapsed)
                     .font(WidgetFont.plex(12))
                     .monospacedDigit()
                     .foregroundStyle(WidgetPalette.contextInk)
@@ -441,14 +469,14 @@ private struct LockScreenRow: View {
 
 /// The lock-screen card's one mark per item: a plain 8 pt dot in the status colour, hollow
 /// only for a waiting state the host could not confirm. Status is never a coloured word or
-/// card here; the dot is the only colour in the row.
+/// card here; the dot is the only colour in the row. Always-On keeps the hue, dimmed.
 private struct LockScreenDot: View {
     let status: AgentActivityAttributes.Status
     var isUnconfirmed = false
     let isLuminanceReduced: Bool
 
     private var tint: Color {
-        isLuminanceReduced ? WidgetPalette.textDim : WidgetPalette.color(status)
+        WidgetPalette.color(status).opacity(isLuminanceReduced ? 0.7 : 1)
     }
 
     var body: some View {
@@ -651,7 +679,7 @@ struct WidgetGallery: View {
             blockedSince: Date().addingTimeInterval(-120).timeIntervalSince1970,
             agentID: "m1",
             rows: [
-                AgentActivityRow(id: "m1", name: "schema-migrator", harness: "claude", context: "billing-db", status: .needsYou),
+                AgentActivityRow(id: "m1", name: "schema-migrator", harness: "claude", context: "billing-db", status: .needsYou, since: ago(266_400)),
                 AgentActivityRow(id: "m2", name: "flaky-e2e", harness: "codex", context: "ci-runner", status: .stopped),
                 AgentActivityRow(id: "m3", name: "mac-studio/build", harness: "omp", context: "xcode-ci", status: .needsYou, unconfirmed: true),
                 AgentActivityRow(id: "m4", name: "worker-pool", harness: "claude", context: "queue-svc", status: .working),
@@ -723,6 +751,7 @@ struct WidgetGallery: View {
                     }
                     card(("one waiting · always-on", Self.cases[0].1), backdrop: backdrop, dimmed: true)
                     card(("all working · always-on", Self.cases[1].1), backdrop: backdrop, dimmed: true)
+                    card(("mixed · always-on", Self.cases[2].1), backdrop: backdrop, dimmed: true)
                 }
                 ForEach(Array(Self.cases.enumerated()), id: \.offset) { _, item in
                     island(item)
