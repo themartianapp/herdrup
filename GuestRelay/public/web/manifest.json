@@ -1,5 +1,5 @@
 {
- "sourceCommit": "0ebbb0d25934f974fef87c0864d6c12b8d193d42",
+ "sourceCommit": "eab9abe449ddc01f166e49cfa7ee903942520aa7",
  "sourceDirty": false,
  "buildCommand": "bun install --frozen-lockfile && bun run build:guest-web",
  "files": {
