@@ -339,10 +339,10 @@ private struct SectionBarSlot: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            // A row shorter than 44 (an iPad window) gets slightly smaller glyphs, like
-            // the controls beside it.
+            // A row shorter than 44 (an iPad window) scales glyphs down and narrows each slot
+            // from 40 to 32 pt so a 5-button trailing capsule leaves full room for "Agents".
             .scaleEffect(rowHeight < 44 ? 13.0 / 15.0 : 1)
-            .frame(width: 40, height: rowHeight)
+            .frame(width: rowHeight < 44 ? 32 : 40, height: rowHeight)
             // A short row keeps a 44 pt tap target by growing it up and down only;
             // growing sideways would hand a neighbour's taps to this control.
             .contentShape(VerticalBand(extra: max(0, (44 - rowHeight) / 2)))
