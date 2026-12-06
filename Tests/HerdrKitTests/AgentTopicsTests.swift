@@ -93,6 +93,28 @@ final class AgentTopicsTests: XCTestCase {
         XCTAssertNil(try older.last().params["relay_entries"], "not advertised: not sent")
     }
 
+    /// herdr #409: the chat's first page asks for `max_bytes` only from a server advertising
+    /// `transcript_max_bytes` (an older one may refuse the unknown param), and an `after` page
+    /// never does.
+    @MainActor
+    func testTheNewestPageIsCappedByBytesOnlyWhenAdvertised() async throws {
+        let bytesPong =
+            #"{"id":"x","result":{"type":"pong","version":"0.9.9","protocol":22,"capabilities":{"agent_transcript":true,"agent_topics":true,"agent_transcript_topic":true,"transcript_max_bytes":true}}}"#
+        let offered = RecordingTransport { method, _ in method == "ping" ? bytesPong : Self.emptyPage }
+        let client = HerdrClient(transport: offered)
+        _ = try await client.agentTranscript(target: "w1:p1", topic: "t1")
+        await TranscriptStore(target: "w1:p1").reload(client: client)
+        XCTAssertEqual(try offered.last().params["max_bytes"] as? Int, Int(TranscriptStore.newestPageBytes))
+        _ = try await client.agentTranscript(target: "w1:p1", after: "a", maxBytes: 1024)
+        XCTAssertNil(try offered.last().params["max_bytes"], "an after page sends none")
+
+        let older = RecordingTransport { method, _ in method == "ping" ? Self.pongWithTopics : Self.emptyPage }
+        let olderClient = HerdrClient(transport: older)
+        _ = try await olderClient.agentTranscript(target: "w1:p1", topic: "t1")
+        await TranscriptStore(target: "w1:p1").reload(client: olderClient)
+        XCTAssertNil(try older.last().params["max_bytes"], "not advertised: not sent")
+    }
+
     /// The Inbox's first page went out before the client knew the server offers relays, so
     /// it came without them. Once a topic's page learns the capability, the Inbox's next
     /// refresh reloads the newest page with `relay_entries`, once, and sends no `ping` of

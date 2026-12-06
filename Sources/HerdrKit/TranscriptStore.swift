@@ -224,6 +224,12 @@ public final class TranscriptStore {
     /// so on a long agent session 20 turns ran to ~1700 entries (~760 KB) before the chat
     /// could draw; the reader scrolls up for more, a `pageTurns` page at a time.
     public nonisolated static let newestPageTurns: UInt32 = 5
+    /// Bytes on the first page, from a server that honours `max_bytes`. Five turns of a
+    /// long-running agent still came to 600 KB+ (1,400 entries), all fetched over SSH before
+    /// the chat drew; 64 KB is ~200 entries, and the older rest loads on scroll.
+    public nonisolated static let newestPageBytes: UInt32 = 65_536
+    /// Bytes on an older page (20 turns reached 1.2 MB).
+    public nonisolated static let olderPageBytes: UInt32 = 262_144
 
     public let target: String
     /// The subagent whose own conversation this store pages (read-only), or nil for the
@@ -441,7 +447,8 @@ public final class TranscriptStore {
         let version = generation
         do {
             let page = try await client.agentTranscript(target: target, limit: newestPageTurns, subagent: subagent,
-                                                        review: review, topic: topic)
+                                                        review: review, topic: topic,
+                                                        maxBytes: Self.newestPageBytes)
             guard version == generation else { return false }
             applyNewest(page)
             return true
@@ -500,7 +507,8 @@ public final class TranscriptStore {
         let page: AgentTranscriptPage
         do {
             page = try await client.agentTranscript(target: target, before: before, limit: pageTurns,
-                                                    subagent: subagent, review: review, topic: topic)
+                                                    subagent: subagent, review: review, topic: topic,
+                                                    maxBytes: Self.olderPageBytes)
         } catch AgentTranscriptError.cursorExpired {
             guard version == generation else { return false }
             // The file was replaced under us: the history we hold is no longer pageable.
