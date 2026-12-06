@@ -145,13 +145,15 @@ final class AgentListChromeTests: XCTestCase {
         let app = XCUIApplication.launched(mock: "list")
         for section in ["Agents", "Gram", "Settings"] {
             if section != "Agents" { app.buttons[section].firstMatch.tap() }
-            let hide = app.buttons["Minimise sidebar"].firstMatch
+            let hide = app.buttons["Hide sidebar"].firstMatch
             XCTAssertTrue(hide.exists(within: 10), section)
             hide.tap()
-            let restore = app.buttons["Expand sidebar"].firstMatch
-            XCTAssertTrue(restore.exists(within: 5), section)
+            let restore = app.buttons["Show sidebar"].firstMatch
+            XCTAssertTrue(restore.waitForHittable(timeout: 5), section)
             restore.tap()
-            XCTAssertTrue(hide.exists(within: 5), section)
+            // The hidden panel's controls can stay in the tree: wait for the Hide button to be on
+            // screen, not merely to exist.
+            XCTAssertTrue(hide.waitForHittable(timeout: 5), section)
         }
     }
 }

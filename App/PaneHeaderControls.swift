@@ -7,11 +7,26 @@ import UIKit
 // button, the top-right capsule and its buttons, the ⋯ menu's label and the sections both
 // pages offer, and the "Latest" pill over the terminal.
 
+private struct DetailLeadingSidebarClearanceKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 0
+}
+
+extension EnvironmentValues {
+    /// Leading clearance reserved for the floating "Show sidebar" button when the iPad
+    /// sidebar is collapsed, so `PaneHeaderBackButton` sits beside it without overlapping.
+    var detailLeadingSidebarClearance: CGFloat {
+        get { self[DetailLeadingSidebarClearanceKey.self] }
+        set { self[DetailLeadingSidebarClearanceKey.self] = newValue }
+    }
+}
+
 /// The back button at the header's leading edge: a 44 × 44 smoked-glass circle matching
 /// `PaneHeaderCapsule` and `SectionTopBar`.
 struct PaneHeaderBackButton: View {
     var identifier: String?
     let action: () -> Void
+    @Environment(\.detailLeadingSidebarClearance) private var sidebarClearance
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @ViewBuilder var body: some View {
         let button = Button(action: action) {
@@ -26,11 +41,13 @@ struct PaneHeaderBackButton: View {
         .hoverEffect(.highlight)
         .accessibilityLabel("Back")
         .help("Back")
+        .padding(.leading, sidebarClearance)
+        .animation(AppMotion.sidebar(reduceMotion: reduceMotion), value: sidebarClearance)
         if let identifier { button.accessibilityIdentifier(identifier) } else { button }
     }
 }
 
-private struct PaneHeaderCirclePressStyle: ButtonStyle {
+struct PaneHeaderCirclePressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.modifier(PaneHeaderCirclePressLook(pressed: configuration.isPressed))
     }

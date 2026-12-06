@@ -25,12 +25,28 @@ private struct SectionBarRowHeightKey: EnvironmentKey {
     static let defaultValue: CGFloat = 44
 }
 
+private struct SectionBarCompactActionSlotsKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+private struct SectionBarSlotWidthKey: EnvironmentKey {
+    static let defaultValue: CGFloat? = nil
+}
+
 extension EnvironmentValues {
-    /// Set where the window's corner insets are still visible (NavigationSplitView
-    /// consumes them before its sidebar sees any), so the bar inside can line up.
+    /// Set where the window's corner insets are still visible (the floating sidebar's
+    /// clipped container consumes them before its top bar sees any), so the bar inside
+    /// can line up with the system window controls.
     var sectionWindowControls: SectionWindowControls? {
         get { self[SectionWindowControlsKey.self] }
         set { self[SectionWindowControlsKey.self] = newValue }
+    }
+    /// Set on the iPad floating sidebar so trailing header capsule slots use the
+    /// owner-approved 30 pt width (STYLE.md exception) while the leading Back button
+    /// stays a 44 pt circle. Compact (iPhone) and detail bars keep 40 pt slots.
+    var sectionBarCompactActionSlots: Bool {
+        get { self[SectionBarCompactActionSlotsKey.self] }
+        set { self[SectionBarCompactActionSlotsKey.self] = newValue }
     }
     /// Set by `SectionTopBar` for its own content: whether Back belongs on the left.
     fileprivate(set) var sectionBackLeads: Bool {
@@ -42,6 +58,12 @@ extension EnvironmentValues {
     fileprivate(set) var sectionBarRowHeight: CGFloat {
         get { self[SectionBarRowHeightKey.self] }
         set { self[SectionBarRowHeightKey.self] = newValue }
+    }
+    /// Set by `SectionTopBar` on each capsule: overrides the per-slot width inside the
+    /// trailing actions capsule when `sectionBarCompactActionSlots` is true.
+    fileprivate(set) var sectionBarSlotWidth: CGFloat? {
+        get { self[SectionBarSlotWidthKey.self] }
+        set { self[SectionBarSlotWidthKey.self] = newValue }
     }
 }
 
@@ -148,6 +170,7 @@ struct SectionTopBar<Leading: View, Actions: View>: View {
     @ViewBuilder var leading: () -> Leading
     @ViewBuilder var actions: () -> Actions
     @Environment(\.sectionWindowControls) private var hostWindowControls
+    @Environment(\.sectionBarCompactActionSlots) private var compactActionSlots
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(title: String, count: Int = 0,
@@ -212,6 +235,7 @@ struct SectionTopBar<Leading: View, Actions: View>: View {
         let backLeads = !windowed || ProcessInfo.processInfo.isiOSAppOnMac
         return SectionBarLayout(leadingInset: leading, trailingInset: trailing) {
             SectionBarCapsule(content: self.leading)
+                .environment(\.sectionBarSlotWidth, nil)
             HStack(spacing: DesignTokens.Space.stackSmall) {
                 Text(title)
                     .font(Typography.app(DesignTokens.Text.BarTitle.size, DesignTokens.Text.BarTitle.weight))
@@ -231,6 +255,7 @@ struct SectionTopBar<Leading: View, Actions: View>: View {
             }
             .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: count)
             SectionBarCapsule(content: actions)
+                .environment(\.sectionBarSlotWidth, compactActionSlots ? 30 : nil)
         }
         .environment(\.sectionBackLeads, backLeads)
         .environment(\.sectionBarRowHeight, rowHeight)
@@ -336,13 +361,16 @@ extension View {
 /// sets the row height on its own content.
 private struct SectionBarSlot: ViewModifier {
     @Environment(\.sectionBarRowHeight) private var rowHeight
+    @Environment(\.sectionBarSlotWidth) private var slotWidth
 
     func body(content: Content) -> some View {
+        let width: CGFloat = slotWidth ?? (rowHeight < 44 ? 32 : 40)
         content
             // A row shorter than 44 (an iPad window) scales glyphs down and narrows each slot
-            // from 40 to 32 pt so a 5-button trailing capsule leaves full room for "Agents".
+            // from 40 to 32 pt (or keeps 30 pt inside the floating sidebar) so a 5-button
+            // trailing capsule leaves full room for "Agents".
             .scaleEffect(rowHeight < 44 ? 13.0 / 15.0 : 1)
-            .frame(width: rowHeight < 44 ? 32 : 40, height: rowHeight)
+            .frame(width: width, height: rowHeight)
             // A short row keeps a 44 pt tap target by growing it up and down only;
             // growing sideways would hand a neighbour's taps to this control.
             .contentShape(VerticalBand(extra: max(0, (44 - rowHeight) / 2)))

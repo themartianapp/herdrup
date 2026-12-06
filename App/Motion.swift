@@ -30,6 +30,12 @@ enum AppMotion {
         return reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.32, dampingFraction: 0.86)
     }
 
+    /// Critically damped smooth curve for floating sidebar collapse/expand (matches desktop `smooth(0.3)`).
+    static func sidebar(reduceMotion: Bool) -> Animation? {
+        guard allowed else { return nil }
+        return reduceMotion ? .easeInOut(duration: 0.15) : .smooth(duration: 0.3)
+    }
+
     /// Fast ease for tactile button presses and row selection highlights.
     static func press(reduceMotion: Bool) -> Animation? {
         guard allowed else { return nil }

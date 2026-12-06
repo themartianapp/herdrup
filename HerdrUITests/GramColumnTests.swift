@@ -176,9 +176,9 @@ final class GramColumnTests: XCTestCase {
         // An earlier class may leave the app in a smaller window (iPadOS restores its size):
         // minimising the sidebar gives Gram the window's width.
         if available < 780 {
-            let minimise = app.buttons.matching(NSPredicate(format: "label == %@", "Minimise sidebar")).firstMatch
-            XCTAssertTrue(minimise.exists(within: 5), "Gram only \(available) pt wide: \(app.debugDescription)")
-            minimise.tap()
+            let hide = app.buttons.matching(NSPredicate(format: "label == %@", "Hide sidebar")).firstMatch
+            XCTAssertTrue(hide.exists(within: 5), "Gram only \(available) pt wide: \(app.debugDescription)")
+            hide.tap()
             minimisedSidebar = true
             available = settle(within: 8, { area.frame.width }, until: { $0 >= 780 })
         }
@@ -279,8 +279,8 @@ final class GramColumnTests: XCTestCase {
     override func tearDown() {
         if minimisedSidebar {
             let app = XCUIApplication()
-            let expand = app.buttons.matching(NSPredicate(format: "label == %@", "Expand sidebar")).firstMatch
-            if app.state == .runningForeground, expand.exists { expand.tap() }
+            let show = app.buttons.matching(NSPredicate(format: "label == %@", "Show sidebar")).firstMatch
+            if app.state == .runningForeground, show.exists { show.tap() }
             minimisedSidebar = false
         }
         if rotated {

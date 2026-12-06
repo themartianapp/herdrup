@@ -27,6 +27,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         // what an earlier launch queued (gated on the usage-count switch inside).
         CrashReportsLaunch.start()
         #if DEBUG
+        // Every UI test starts with the sidebar shown: the collapsed state is saved, and a
+        // collapsed v3 sidebar is fully off screen, so one test that hid it would hide the roster
+        // and the section buttons from every later launch on the same simulator.
+        if ScreenshotMock.mode != nil {
+            UserDefaults.standard.removeObject(forKey: TerminalHomeView.sidebarMinimizedKey)
+        }
         // UI tests can't tap a real notification: `HERDR_MOCK_PUSH_TAP` carries a payload's JSON,
         // routed exactly as a tap on it would be.
         if ScreenshotMock.mode != nil,

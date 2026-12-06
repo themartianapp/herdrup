@@ -180,6 +180,7 @@ enum DesignTokens {
         static let tabBar: CGFloat = 62
         static let tabBarMaxWidth: CGFloat = 320
         static let sidebarMin: CGFloat = 320
+        static let sidebarDefault: CGFloat = 400
         static let sidebarMax: CGFloat = 460
         static let machineCardAvatar: CGFloat = 60
         static let rail: CGFloat = 64

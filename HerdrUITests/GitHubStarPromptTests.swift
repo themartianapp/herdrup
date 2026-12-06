@@ -14,12 +14,24 @@ final class GitHubStarPromptTests: XCTestCase {
 
     /// Answered at launch so herdr-app takes a reply as a prompt, not as menu keys; not
     /// `HERDR_MOCK_STILL`, so herdr-app stays out of the collapsed Idle section.
-    private func launch(_ flag: String) -> XCUIApplication {
-        XCUIApplication.launched(mock: "chatview", environment: [
+    private func launch(_ flag: String, arguments: [String] = []) -> XCUIApplication {
+        let env = [
             "HERDR_STEADY_CARET": "1",
             "HERDR_MOCK_CHAT_ANSWERED": "Yes, merge and deploy",
             "HERDR_MOCK_STAR_PROMPT": flag,
-        ])
+        ]
+        guard !arguments.isEmpty else {
+            return XCUIApplication.launched(mock: "chatview", environment: env)
+        }
+        let app = XCUIApplication.forUITest()
+        app.launchArguments += arguments
+        app.launchEnvironment["HERDR_SCREENSHOT_MOCK"] = "chatview"
+        app.launchEnvironment.merge(env) { _, new in new }
+        app.launch()
+        if pad, app.windows.firstMatch.exists(within: 10), !app.isFullScreen {
+            app.restoreFullScreen()
+        }
+        return app
     }
 
     private func openHerdrApp(_ app: XCUIApplication) {
@@ -104,7 +116,7 @@ final class GitHubStarPromptTests: XCTestCase {
     /// here means pushed past the pill or the capsule, or wrapped onto a second line.
     func testBarFitsTheIPadSidebar() throws {
         try XCTSkipUnless(pad, "the 320 pt sidebar is iPad only")
-        let app = launch("1")
+        let app = launch("1", arguments: ["-ui.sidebarWidth", "320"])
         showBarAfterFivePrompts(app)
         let card = bar(app)
         let title = app.staticTexts["github-star-card-title"]
