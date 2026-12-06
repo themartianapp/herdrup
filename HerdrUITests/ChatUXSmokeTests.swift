@@ -260,13 +260,10 @@ final class ChatUXSmokeTests: XCTestCase {
         app.buttons["chat-mermaid-viewer-done"].tap()
         XCTAssertTrue(viewer.gone(within: 10))
 
-        // The chat follows its tail, so the block's header can sit under the top bar: bring
-        // it into view the way a reader would.
+        // The chat follows its tail, so the block's header can sit under the pane's floating
+        // header, where a tap lands on Refresh: bring it into view the way a reader would.
         let toggle = app.buttons["chat-mermaid-toggle"]
-        let chat = app.descendants(matching: .any)["chat-view"].firstMatch
-        for _ in 0..<4 where !toggle.isHittable {
-            chat.swipeDown(velocity: .slow)
-        }
+        bringIntoView(toggle, in: app, "the diagram's code toggle")
         XCTAssertTrue(toggle.isHittable, "\(toggle.frame)")
         toggle.tap()
         XCTAssertTrue(code.exists(within: 5), app.debugDescription)
@@ -550,7 +547,7 @@ final class ChatUXSmokeTests: XCTestCase {
         waitForExpectations(timeout: 5)
         record(app, "Following latest keeps the final line above the keyboard and composer")
 
-        chat.swipeDown(velocity: .fast)
+        swipeChatDown(app)
         XCTAssertFalse(app.staticTexts["chat-model"].isHittable, "The drag must move into history before refreshing")
         let incoming = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Incoming update ")).firstMatch
         let previousUpdate = incoming.label
@@ -692,25 +689,54 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
     }
 
-    /// Scrolls the chat until `element` sits well inside the transcript: clear of the header,
-    /// and of the composer and the fade above it, so its pixels are the colours drawn. It
+    /// Scrolls the chat until `element` sits well inside the transcript: clear of the floating
+    /// header, and of the composer and the fade above it, so its pixels are the colours drawn. It
     /// drags toward the element, whichever side it is on; `steps` bounds how far it goes.
     private func bringIntoView(_ element: XCUIElement, in app: XCUIApplication, _ what: String, steps: Int = 8,
                                file: StaticString = #filePath, line: UInt = #line) {
         let chat = app.descendants(matching: .any)["chat-view"].firstMatch
         let composer = app.descendants(matching: .any)["composer-card"].firstMatch
         for _ in 0..<steps {
-            let top = chat.frame.minY + 48
-            let bottom = (composer.exists ? composer.frame.minY : chat.frame.maxY) - 48
+            let visibleTop = visibleChatTop(app, chat)
+            let visibleBottom = composer.exists ? composer.frame.minY : chat.frame.maxY
+            let top = visibleTop + 48
+            let bottom = visibleBottom - 48
             let frame = element.frame
             if frame.minY >= top, frame.maxY <= bottom { return }
-            let middle = chat.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+            let middle = chatPoint(chat, y: visibleTop + (visibleBottom - visibleTop) * 0.45)
             let step = min(180, max(60, frame.minY < top ? top - frame.minY : frame.maxY - bottom))
             middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: frame.minY < top ? step : -step)))
             // The drag's scroll comes to rest before the next frame read aims the next step.
             element.waitForSettledFrame()
         }
         XCTFail("\(what) never came into view: \(element.frame)", file: file, line: line)
+    }
+
+    /// The top of the chat a reader sees. The chat runs on up under the pane's floating header
+    /// (#1114), whose lowest control is the Chat | Terminal switch; a tap above its foot lands
+    /// on the header (the switch, Find, Refresh), not on the row beneath.
+    private func visibleChatTop(_ app: XCUIApplication, _ chat: XCUIElement) -> CGFloat {
+        let chatSwitch = app.descendants(matching: .any)["chat-switch"].firstMatch
+        return chatSwitch.exists ? max(chat.frame.minY, chatSwitch.frame.maxY) : chat.frame.minY
+    }
+
+    /// A point at window height `y`, across the middle of the chat.
+    private func chatPoint(_ chat: XCUIElement, y: CGFloat) -> XCUICoordinate {
+        chat.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: chat.frame.width / 2, dy: y - chat.frame.minY))
+    }
+
+    /// A fast drag down from the middle of the chat a reader sees. Not `chat.swipeDown`: that
+    /// starts at the frame's centre, which under the floating header and with the keyboard up
+    /// sits just below the header's refresh notice.
+    private func swipeChatDown(_ app: XCUIApplication) {
+        let chat = app.descendants(matching: .any)["chat-view"].firstMatch
+        let composer = app.descendants(matching: .any)["composer-card"].firstMatch
+        let top = visibleChatTop(app, chat)
+        let bottom = composer.exists ? composer.frame.minY : chat.frame.maxY
+        let start = chatPoint(chat, y: (top + bottom) / 2)
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 300)),
+                    withVelocity: .fast, thenHoldForDuration: 0)
     }
 
     /// #550: the chat in omp's theme (dark-tokyo-night). Headings and each step's tool name
@@ -730,6 +756,8 @@ final class ChatUXSmokeTests: XCTestCase {
         let toggles = app.buttons.matching(identifier: "chat-steps").allElementsBoundByIndex
         let toggle = try XCTUnwrap(toggles.filter { $0.frame.maxY <= heading.frame.minY }.max { $0.frame.minY < $1.frame.minY },
                                    app.debugDescription)
+        // Under the floating header a tap above the switch's foot changes the page's mode.
+        bringIntoView(toggle, in: app, "the steps toggle")
         toggle.tap()
         let read = app.descendants(matching: .any).matching(NSPredicate(
             format: "identifier == 'chat-step' AND label == %@", "read, Reading the sort in AgentList.swift")).firstMatch
