@@ -1149,6 +1149,10 @@ struct ChatView: View {
     /// read once seen): only then do reply rows measure themselves. Other chats (a guest's, a
     /// topic's, a subagent's) have no reader for it and do no per-row geometry work.
     var reportsSeenReplies = false
+    /// The height of the page's header floating over the chat (the owner's pane): the rows
+    /// start below it and scroll on up under its glass; the find bar and the top overlays
+    /// sit below it. 0 where nothing floats over the chat.
+    var topInset: CGFloat = 0
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(ChatTextSize.storageKey) private var chatFontSize = ChatTextSize.defaultPoints
@@ -1329,7 +1333,7 @@ struct ChatView: View {
             SnapshotStress.noteDrawn(model, rows: 0)
             #endif
         }
-        .overlay(alignment: .top) { refreshStatus }
+        .overlay(alignment: .top) { refreshStatus.padding(.top, topInset) }
         .onChange(of: landed) { _, _ in if reportsSeenReplies { publishSeenReplies() } }
         .onChange(of: isActive) { _, _ in if reportsSeenReplies { publishSeenReplies() } }
         .task(id: [isActive, live]) {
@@ -1361,17 +1365,25 @@ struct ChatView: View {
         ScrollView {
             transcriptColumn(proxy, hits: hits)
         }
+        // Under a floating header the rows begin below it. While find is open its scope bar
+        // carries the inset instead (below), so the two are never added together.
+        .contentMargins(.top, findRequest == nil ? topInset : 0, for: .scrollContent)
+        .contentMargins(.top, topInset, for: .scrollIndicators)
         .coordinateSpace(name: Self.scrollSpace)
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .top, spacing: 0) {
             if findRequest != nil {
                 searchScope(proxy).padding(.horizontal, 16).padding(.vertical, 8).background(ground)
+                    .padding(.top, topInset)
             }
         }
+        // The top fade, where no header floats over the chat; a floating header brings its own.
         .overlay(alignment: .top) {
-            LinearGradient(colors: [ground, ground.opacity(0)], startPoint: .top, endPoint: .bottom)
-                .frame(height: 26)
-                .allowsHitTesting(false)
+            if topInset == 0 {
+                LinearGradient(colors: [ground, ground.opacity(0)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 26)
+                    .allowsHitTesting(false)
+            }
         }
         // Fades rows into the composer only while there are rows under it: at the tail the
         // last line sits clear of the composer, with nothing to fade.
@@ -1416,6 +1428,7 @@ struct ChatView: View {
         // The kept page from the last launch is on screen until the first refresh lands.
         .overlay(alignment: .top) {
             CachedContentBadge.shown(model.showingCached, identifier: "chat-updating")
+                .padding(.top, topInset)
         }
         // The resizer's width is the chat's whole width: the most the column can take.
         .conversationColumnResizer(.chat)
@@ -2587,6 +2600,7 @@ extension ChatView: Equatable {
                 && lhs.ground == rhs.ground
                 && lhs.findRequest == rhs.findRequest
                 && lhs.reportsSeenReplies == rhs.reportsSeenReplies
+                && lhs.topInset == rhs.topInset
         }
     }
 }

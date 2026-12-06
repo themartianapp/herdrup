@@ -218,3 +218,23 @@ struct TerminalHistoryCapsule: View {
             .padding(.top, 8)
     }
 }
+
+/// The ground fade behind the pane's floating header, as on desktop: 82 % ground at the top,
+/// 46 % by 58 %, clear at the foot, running 22 pt below the controls so the rows passing
+/// under them soften instead of meeting a hard edge.
+struct PaneHeaderFade: View {
+    let ground: Color
+
+    var body: some View {
+        LinearGradient(
+            stops: [
+                .init(color: ground.opacity(0.82), location: 0),
+                .init(color: ground.opacity(0.46), location: 0.58),
+                .init(color: ground.opacity(0), location: 1),
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+        .padding(.bottom, -22)
+    }
+}

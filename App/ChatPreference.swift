@@ -110,8 +110,8 @@ struct ChatTerminalSwitch: View {
             segment("Terminal", selected: mode == .terminal, id: "chat-switch-terminal") { mode = .terminal }
         }
         .padding(3)
-        .background(Capsule().fill(Palette.surface))
-        .overlay(Capsule().strokeBorder(Palette.hairline, lineWidth: 1))
+        // Glass like the header's back button and capsule: it floats over the content with them.
+        .gramGlass(Capsule(), interactive: false)
         .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: mode)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-switch")

@@ -6750,6 +6750,9 @@ struct TerminalPaneContent: View {
     @State private var loadEarlierHistoryToken = 0
     /// The terminal's current height: the room the composer grows over.
     @State private var terminalHeight: CGFloat = 0
+    /// The floating header's height (bar, switch and banner), measured: the terminal starts
+    /// below it and the chat's rows begin below it, then scroll on up under its glass.
+    @State private var headerInset: CGFloat = 0
     /// The note and quick-key row above the composer (Terminal mode). With the composer's
     /// resting row and `chatNoteHeight`, the only layout height the bottom block reserves.
     @State private var bottomChromeHeight: CGFloat = 0
@@ -6961,30 +6964,6 @@ struct TerminalPaneContent: View {
             // the chrome floats over it; this is that base shade.
             Palette.groundMachine.ignoresSafeArea()
             VStack(spacing: 0) {
-                if !topicFullScreen { header }
-                // omp agents on a machine with `agent_transcript`: the Chat | Terminal switch
-                // (#481), with Topics first where the agent offers them. An agent with topics
-                // whose own transcript is refused still gets Topics | Terminal (#760). Other
-                // agents and older servers keep exactly today's page.
-                if (chatAvailable || topicsAvailable) && !topicFullScreen {
-                    ChatTerminalSwitch(mode: Binding(get: { shownMode }, set: { setMode($0) }),
-                                       showsTopics: topicsAvailable, showsChat: chatAvailable)
-                        .padding(.top, 2).padding(.bottom, 10)
-                        .frame(maxWidth: .infinity)
-                        .accessibilityHidden(!isForeground)
-                }
-                // A one-time, dismissible offer to move Claude Code off its laggy
-                // fullscreen renderer onto the smooth inline "classic" one. Sits BELOW
-                // the header and ABOVE the terminal so it takes its own flow space and
-                // never covers output or fights the header/edge-back gestures; Claude
-                // Code panes only, shown at most once (see showTuiBanner).
-                VStack(spacing: 0) {
-                    if showTuiBanner {
-                        tuiBanner
-                            .transition(AppMotion.searchBarTransition(reduceMotion: reduceMotion))
-                    }
-                }
-                .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: showTuiBanner)
                 // The live terminal: a real SwiftTerm VT fed by the pane.stream raw
                 // byte firehose (#40), full-bleed as the machine ground. A terminal
                 // tap enables direct PTY input; the reply bar remains the deliberate
@@ -7074,6 +7053,9 @@ struct TerminalPaneContent: View {
                                 }
                                 .animation(AppMotion.fade(reduceMotion: reduceMotion), value: terminalHistoryPaging)
                             }
+                            // Below the floating header, so the grid never sits under it (only
+                            // the header's fade reaches over the first rows, as on desktop).
+                            .padding(.top, topInset)
                     } else {
                         // Chat, Topics, or an omp page still learning whether it can show them:
                         // no terminal underneath. Its backfill, stream and size claim used to load
@@ -7083,6 +7065,7 @@ struct TerminalPaneContent: View {
                         Color.clear
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { terminalHeight = $0 }
+                            .padding(.top, topInset)
                     }
                 }
                 .overlay {
@@ -7106,7 +7089,8 @@ struct TerminalPaneContent: View {
                                          }
                                      }
                                  },
-                                 reportsSeenReplies: promptLog != nil)
+                                 reportsSeenReplies: promptLog != nil,
+                                 topInset: topInset)
                         // A composer keystroke redraws this page; the chat skips it
                         // (`ChatView ==`), so typing never re-evaluates the transcript.
                         .equatable()
@@ -7146,6 +7130,7 @@ struct TerminalPaneContent: View {
                                    inboxPreview: agent?.activityText,
                                    onOpenInbox: { setMode(.chat) },
                                    onOpenTerminal: { setMode(.terminal) })
+                            .padding(.top, topInset)
                             .padding(.bottom, -(totalBottomChromeHeight + ComposerStyle.restingHeight
                                 + Self.replyBarTopPadding + Self.replyBarBottomPadding))
                     }
@@ -7210,6 +7195,11 @@ struct TerminalPaneContent: View {
                         .background(Palette.groundMachine)
                         }
                     }
+            }
+            // THE HEADER FLOATS OVER THE CONTENT, as on desktop (owner, 2026-12-06): no band,
+            // the chat scrolls on up under its glass controls over a fade of the ground.
+            .overlay(alignment: .top) {
+                if !topicFullScreen { floatingHeader }
             }
         }
         // Left-edge swipe → back to the agents list. Edge-only, so it never fights the
@@ -7401,6 +7391,62 @@ struct TerminalPaneContent: View {
 
     // MARK: header
 
+    /// The floating header's height while it shows; 0 under a full-screen topic, which hides it.
+    private var topInset: CGFloat { topicFullScreen ? 0 : headerInset }
+
+    /// The header, the Chat | Terminal switch and the Claude Code banner, floating over the
+    /// content as on desktop (owner, 2026-12-06). The controls are glass; behind them a fade of
+    /// the ground (82 % → 46 % → clear, running 22 pt below), and solid ground above them over
+    /// the status bar, so rows scrolled up there never show under the clock. Its height is the
+    /// chat's top margin and the terminal's top padding: a constant in every state but the
+    /// banner, so the terminal keeps its size as before (a height change resizes the PTY).
+    private var floatingHeader: some View {
+        VStack(spacing: 0) {
+            header
+            // omp agents on a machine with `agent_transcript`: the Chat | Terminal switch
+            // (#481), with Topics first where the agent offers them. An agent with topics
+            // whose own transcript is refused still gets Topics | Terminal (#760). Other
+            // agents and older servers keep exactly today's page.
+            if chatAvailable || topicsAvailable {
+                ChatTerminalSwitch(mode: Binding(get: { shownMode }, set: { setMode($0) }),
+                                   showsTopics: topicsAvailable, showsChat: chatAvailable)
+                    .padding(.top, 2).padding(.bottom, 10)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityHidden(!isForeground)
+            }
+            // A one-time, dismissible offer to move Claude Code off its laggy fullscreen
+            // renderer onto the smooth inline "classic" one. Under the header and above the
+            // terminal, inside the header's height, so it never covers output or fights the
+            // header/edge-back gestures; Claude Code panes only, shown at most once.
+            VStack(spacing: 0) {
+                if showTuiBanner {
+                    tuiBanner
+                        .transition(AppMotion.searchBarTransition(reduceMotion: reduceMotion))
+                }
+            }
+            .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: showTuiBanner)
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+            if abs(height - headerInset) > 0.5 { headerInset = height }
+        }
+        .background {
+            PaneHeaderFade(ground: Palette.groundMachine)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .background(alignment: .top) {
+            GeometryReader { geometry in
+                let band = max(0, geometry.frame(in: .global).minY)
+                Palette.groundMachine
+                    .frame(width: geometry.size.width, height: band)
+                    .offset(y: -band)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+        .accessibilitySortPriority(1)
+    }
+
     /// One bar (#358): back, the title block (heading over status · live time), and one
     /// capsule holding Find, Reconnect and the ⋯ actions. The bar's height is constant in
     /// every state (44 pt at 100 % text, scaled with the app text size up to 62 pt), so opening
@@ -7463,7 +7509,7 @@ struct TerminalPaneContent: View {
         // Off the glass where nothing sits above the pane (iPhone Duo's side status bar).
         .topEdgeClearance(base: 6, rowHeight: 44)
         .padding(.bottom, 8)
-        .background(Palette.groundMachine)
+        // No background: the header floats (see `floatingHeader`).
         .modifier(GuestSharePresenter(model: guestShare, client: client, agent: agent,
                                       fallbackTitle: title, isForeground: isForeground))
     }
