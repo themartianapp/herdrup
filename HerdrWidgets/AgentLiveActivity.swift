@@ -444,11 +444,13 @@ private struct LockScreenRow: View {
                     .fixedSize()
             }
             if let elapsed {
-                // A `.timer` Text claims the widest value it could show; pin its width.
+                // A `.timer` Text claims the widest value it could show; pin its width. Small
+                // digits on the system glass need more than the context ink to read over a
+                // bright wallpaper.
                 elapsedText(elapsed)
                     .font(WidgetFont.plex(12))
                     .monospacedDigit()
-                    .foregroundStyle(LockInk.context)
+                    .foregroundStyle(LockInk.harness)
                     .multilineTextAlignment(.trailing)
                     .frame(width: 58, alignment: .trailing)
             }
