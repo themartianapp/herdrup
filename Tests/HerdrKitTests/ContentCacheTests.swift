@@ -618,6 +618,23 @@ final class ContentCacheTests: XCTestCase {
         }
         XCTAssertEqual(scope.transcript(target: "w1:p1", review: "run-1")?.sessionID, "run-1")
     }
+
+    /// #1121 post-merge P1: a build before the live check kept the agent's own conversation
+    /// under the review's key. Read back for that review it is a miss; the review's own page
+    /// and the agent's own page still read.
+    func testAKeptReviewPageForAnotherSessionIsAMiss() {
+        let scope = cache().scope(machine: "me@mac:22", session: nil)
+        func line(_ session: String) -> String {
+            #"{"id":"x","result":{"type":"agent_transcript","session_id":"\#(session)","entries":[{"id":"e1","ts_ms":1,"kind":"reply","text":"\#(session) says","final":true}],"before":null,"after":"a"}}"#
+        }
+        scope.recordTranscript(line("parent-session"), target: "w1:p1", subagent: nil, review: "run-1")
+        XCTAssertNil(scope.transcript(target: "w1:p1", review: "run-1"))
+
+        scope.recordTranscript(line("run-1"), target: "w1:p1", subagent: nil, review: "run-1")
+        XCTAssertEqual(scope.transcript(target: "w1:p1", review: "run-1")?.sessionID, "run-1")
+        scope.recordTranscript(line("parent-session"), target: "w1:p1", subagent: nil, review: nil)
+        XCTAssertEqual(scope.transcript(target: "w1:p1")?.sessionID, "parent-session")
+    }
 }
 
 /// The Chat's cold start: a kept page shows at once, and the first refresh replaces it.

@@ -1033,6 +1033,23 @@ public struct TranscriptReview: Decodable, Sendable, Equatable, Identifiable {
     }
 }
 
+/// The reviews card's header counts. `unknown` with no finish time is a run gitmoot has not
+/// answered for yet: it may already be running, so it is counted as pending, never as queued.
+public struct TranscriptReviewCounts: Equatable, Sendable {
+    public let running: Int
+    public let queued: Int
+    /// Requested, but gitmoot has not reported a state yet.
+    public let unconfirmed: Int
+    public let finished: Int
+
+    public init(_ reviews: [TranscriptReview]) {
+        running = reviews.filter { $0.status == .running }.count
+        queued = reviews.filter { $0.status == .queued }.count
+        unconfirmed = reviews.filter { !$0.isFinished && !$0.status.isPending }.count
+        finished = reviews.filter(\.isFinished).count
+    }
+}
+
 /// Result of `agent.transcript` (`type: "agent_transcript"`), entries oldest first.
 public struct AgentTranscriptPage: Decodable, Sendable, Equatable {
     public let agent: String?
