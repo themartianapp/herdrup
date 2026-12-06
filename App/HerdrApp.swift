@@ -3115,6 +3115,11 @@ struct TerminalHomeView: View {
                             } else {
                                 agentsTab
                                     .safeAreaInset(edge: .bottom, spacing: 0) { topicsSwitchNotice }
+                                    // Under a front pane the list is covered, not gone: without this
+                                    // its rows stayed in the accessibility tree beneath the pane and
+                                    // won VoiceOver touches and XCUITest hit tests over the pane's
+                                    // own controls ("Open question" under the floating header).
+                                    .accessibilityHidden(frontID != nil)
                             }
                         }
                         // The tab owns native presentation; the pane tree stays in this
@@ -7203,13 +7208,6 @@ struct TerminalPaneContent: View {
                 floatingHeader.zIndex(1)
             }
         }
-        // The page is one accessibility container, as the agent list's `agentsBody`: the
-        // header's sort priority (VoiceOver reads it first, though it is drawn last) then
-        // orders it within this page. Without the container the priority sorted it against the
-        // navigation stack's other page, the agent list kept underneath, whose rows then came
-        // after the chat and won accessibility hit tests over it: "Open question" was not
-        // hittable where a list row lay beneath it (ChatUXSmokeTests), though a finger tap worked.
-        .accessibilityElement(children: .contain)
         // Left-edge swipe → back to the agents list. Edge-only, so it never fights the
         // terminal scroll. Rendered ONLY for the front pane: EdgeSwipeBack attaches its
         // recognizer to the WINDOW, so N keep-mounted panes would otherwise stack N
