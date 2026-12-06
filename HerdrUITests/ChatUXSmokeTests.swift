@@ -1086,9 +1086,9 @@ final class ChatUXSmokeTests: XCTestCase {
         // An earlier class may leave the app in a smaller window (iPadOS restores its size):
         // minimising the sidebar gives the chat the window's width.
         if available < 780 {
-            let minimise = app.buttons.matching(NSPredicate(format: "label == %@", "Minimise sidebar")).firstMatch
-            XCTAssertTrue(minimise.exists(within: 5), "chat only \(available) pt wide: \(app.debugDescription)")
-            minimise.tap()
+            let hide = app.buttons.matching(NSPredicate(format: "label == %@", "Hide sidebar")).firstMatch
+            XCTAssertTrue(hide.exists(within: 5), "chat only \(available) pt wide: \(app.debugDescription)")
+            hide.tap()
             minimisedSidebar = true
             available = settle(within: 8, { chat.frame.width }, until: { $0 >= 780 })
         }
@@ -1178,8 +1178,8 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertTrue(right.exists(within: 10), app.debugDescription)
         XCTAssertTrue(left.exists, app.debugDescription)
         let available = chat.frame.width
-        XCTAssertTrue((520..<760).contains(available),
-                      "a portrait iPad's chat beside the sidebar is between 520 and 760 pt wide: \(available)")
+        XCTAssertTrue((400..<760).contains(available),
+                      "a portrait iPad's chat beside the sidebar is between 400 and 760 pt wide: \(available)")
         let full = settle({ column.frame.width }, until: { abs($0 - available) < 0.5 })
         XCTAssertEqual(full, available, accuracy: 0.5, "Wide shows as Full: the whole chat")
         record(app, "Narrow chat at Full (\(Int(available)) pt) before the drag")
@@ -1267,8 +1267,8 @@ final class ChatUXSmokeTests: XCTestCase {
     override func tearDown() {
         if minimisedSidebar {
             let app = XCUIApplication()
-            let expand = app.buttons.matching(NSPredicate(format: "label == %@", "Expand sidebar")).firstMatch
-            if app.state == .runningForeground, expand.exists { expand.tap() }
+            let show = app.buttons.matching(NSPredicate(format: "label == %@", "Show sidebar")).firstMatch
+            if app.state == .runningForeground, show.exists { show.tap() }
             minimisedSidebar = false
         }
         if rotated {

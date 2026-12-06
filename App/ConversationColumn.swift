@@ -300,7 +300,7 @@ private struct ConversationColumnResizer: View {
 /// gesture. Not on the Mac: a Designed-for-iPad app cannot name AppKit's column-resize cursor
 /// (SwiftUI's `pointerStyle` is macOS/visionOS only), and a beam there would read as a text
 /// cursor; the hover hairline and grip mark the edge instead.
-private struct ColumnResizePointer: UIViewRepresentable {
+struct ColumnResizePointer: UIViewRepresentable {
     func makeUIView(context: Context) -> HoverOnlyView {
         let view = HoverOnlyView()
         view.backgroundColor = .clear

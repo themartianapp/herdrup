@@ -48,6 +48,7 @@ enum DesktopReferenceMock {
     @MainActor static let prepared: Void = {
         UIView.setAnimationsEnabled(false)
         UserDefaults.standard.removeObject(forKey: TerminalHomeView.sidebarMinimizedKey)
+        UserDefaults.standard.removeObject(forKey: TerminalHomeView.sidebarWidthKey)
         UserDefaults.standard.removeObject(forKey: AgentGroupsStore.openFoldersKey(host: ""))
         if state == .gram || state == .gramLoading {
             // Capture the inbox's empty state, not the first-use setup instructions.

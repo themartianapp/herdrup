@@ -145,10 +145,10 @@ final class AgentListChromeTests: XCTestCase {
         let app = XCUIApplication.launched(mock: "list")
         for section in ["Agents", "Gram", "Settings"] {
             if section != "Agents" { app.buttons[section].firstMatch.tap() }
-            let hide = app.buttons["Minimise sidebar"].firstMatch
+            let hide = app.buttons["Hide sidebar"].firstMatch
             XCTAssertTrue(hide.exists(within: 10), section)
             hide.tap()
-            let restore = app.buttons["Expand sidebar"].firstMatch
+            let restore = app.buttons["Show sidebar"].firstMatch
             XCTAssertTrue(restore.exists(within: 5), section)
             restore.tap()
             XCTAssertTrue(hide.exists(within: 5), section)

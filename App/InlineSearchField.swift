@@ -123,7 +123,11 @@ struct InlineSearchToggle: View {
         Button(action: action) {
             let glyph = Image(systemName: "magnifyingglass")
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(isOpen ? Palette.text : Palette.textDim)
+                .foregroundStyle(
+                    inSectionBar
+                        ? (isOpen ? Palette.brand : Palette.text)
+                        : (isOpen ? Palette.text : Palette.textDim)
+                )
             if inSectionBar {
                 glyph.sectionBarSlot()
             } else {

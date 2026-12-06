@@ -141,16 +141,17 @@ final class DesktopReferenceShots: DesktopReferenceCaptureCase {
         capture(app, device: device, state: "needs-you-pill")
     }
 
-    /// The minimised sidebar: the rail's needs-you and working counts.
+    /// The collapsed floating sidebar: panel slid out and the round glass Show sidebar button
+    /// at the leading edge of the detail header.
     func testNeedsYouRail() throws {
         let (app, device) = try launch("needs-you", served: "needs-you")
         XCTAssertTrue(row(app, "w1:p1").exists(within: 20), "the roster should load")
         let toggle = app.buttons["terminal-sidebar-toggle"]
-        XCTAssertTrue(toggle.waitForHittable(timeout: 10), "the sidebar's Minimise button should be on screen")
+        XCTAssertTrue(toggle.waitForHittable(timeout: 10), "the sidebar's Hide button should be on screen")
         toggle.tap()
-        let count = app.descendants(matching: .any)["3 need you"]
-        XCTAssertTrue(count.exists(within: 10), "the rail should count 3 agents that need you")
-        XCTAssertTrue(app.descendants(matching: .any)["20 working"].exists, "the rail should count 20 working")
+        let show = app.buttons["Show sidebar"].firstMatch
+        XCTAssertTrue(show.waitForHittable(timeout: 10), "the detail should show the Show sidebar button")
+        XCTAssertFalse(row(app, "w1:p1").isHittable, "collapsing should hide the sidebar roster")
         capture(app, device: device, state: "needs-you-rail")
     }
 

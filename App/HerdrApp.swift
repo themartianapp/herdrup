@@ -2247,22 +2247,6 @@ struct ScrollActivityObserver: UIViewRepresentable {
 
 /// Lists the agents on the host; tapping one opens its pane. A failed load is
 /// recoverable (retry, or disconnect back to the connect form).
-/// The sidebar section bar's material: Apple's Liquid Glass where the system has it (iPadOS 26,
-/// and macOS 26 for the iPad app on Mac), the frosted bar of #369 before that.
-private struct SidebarTabBarMaterial: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.glassEffect(.regular.interactive(), in: .capsule)
-        } else {
-            content
-                .background(.ultraThinMaterial, in: Capsule())
-                .background(Palette.surfaceRaised.opacity(0.72), in: Capsule())
-                .overlay(Capsule().stroke(Color.white.opacity(0.08), lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.45), radius: 15, y: 6)
-        }
-    }
-}
-
 struct TerminalHomeView: View {
     @Environment(\.scenePhase) private var scenePhase
     let client: HerdrClient
@@ -2459,50 +2443,27 @@ struct TerminalHomeView: View {
     @Environment(\.horizontalSizeClass) private var hSizeClass
     /// Row separators are one device pixel, like the system's and Messages'.
     @Environment(\.displayScale) private var displayScale
-    /// Internal only so the DEBUG desktop reference can start expanded.
+    /// Internal so the DEBUG desktop reference resets both persisted sidebar keys.
     static let sidebarMinimizedKey = "ui.sidebarMinimized"
-    /// The user owns regular-width visibility. Compact adaptation is a derived
-    /// request, not another writer that can leave the sidebar collapsed on expansion.
-    private var columnVisibility: NavigationSplitViewVisibility {
-        hSizeClass == .compact || sidebarMinimized ? .detailOnly : .all
+    static let sidebarWidthKey = "ui.sidebarWidth"
+    /// Floating panel inset from the window's top, leading and bottom edges (v3 spec: 8 pt).
+    private static let sidebarInset: CGFloat = DesignTokens.Space.stackMedium
+    /// Whether the floating sidebar is currently visible on screen.
+    private var sidebarVisible: Bool {
+        hSizeClass == .regular && !sidebarMinimized
     }
-    /// Whether the sidebar is MINIMISED to the icon rail, remembered across launches.
-    ///
-    /// There is deliberately no fully-hidden state. Hiding the column outright loses
-    /// the section badges and the activity counts and leaves nothing to click, so the
-    /// only way back was ⌘K on a hardware keyboard; the rail keeps a compact signal
-    /// and a one-click way back, which makes a third state pure surface area.
-    ///
+    /// Whether the floating sidebar is collapsed, remembered across launches.
     /// Remember deliberate changes across launches, never system adaptation.
     @AppStorage(Self.sidebarMinimizedKey) private var sidebarMinimized = false
-    /// The sidebar's width, remembered across launches.
-    ///
-    /// `navigationSplitViewColumnWidth` takes an `ideal` but reports nothing back, and
-    /// there is no SwiftUI hook for "the user dragged the divider" — so the column
-    /// measures itself (see `iPadLayout`) and the settled value is stored here.
-    @AppStorage("ui.sidebarWidth") private var sidebarWidth = Double(DesignTokens.Size.sidebarMin)
-    /// The column's last MEASURED width, pre-persistence. Debounced into `sidebarWidth`
-    /// so a transient layout value cannot become the stored preference (it would also
-    /// become the new `ideal`, which is what makes a bad sample stick).
-    @State private var measuredSidebarWidth: CGFloat = 0
-    /// When `measuredSidebarWidth` last changed. The pre-collapse commit in
-    /// `toggleSidebar` bypasses the debounce, so it needs its own way to tell a width
-    /// the owner settled on from one the split view is sweeping through.
-    @State private var measuredSidebarWidthAt = Date.distantPast
-    /// How still a measurement must be for the PRE-COLLAPSE commit to trust it.
-    ///
-    /// During the split view's own column animation a new sample arrives roughly every
-    /// frame (~16ms); after a divider drag the owner still has to reach the toggle,
-    /// which takes far longer. 50ms separates those two cases cleanly, and unlike
-    /// `sidebarWidthSettle` this is not a wait — it is a freshness test on a value
-    /// that already exists.
-    private static let sidebarWidthStillFor: TimeInterval = 0.05
-    /// How long a measured width must hold still before it is persisted. Comfortably
-    /// longer than the split view's own column animation, so a minimise/expand sweep
-    /// commits once, at the width it ended on.
-    private static let sidebarWidthSettle: UInt64 = 500_000_000
-    /// Four 40 pt actions, the title and the system window corner must fit together.
-    /// Keep the stored width, clamp and split-view modifier on the same bounds.
+    /// The floating sidebar's width, remembered across launches (default 400, range 320...460).
+    @AppStorage(Self.sidebarWidthKey) private var sidebarWidth = Double(DesignTokens.Size.sidebarDefault)
+    /// Live width while the user is dragging the sidebar's trailing edge; nil at rest.
+    @State private var draggingSidebarWidth: CGFloat?
+    /// Width at the start of the active edge drag.
+    @State private var sidebarDragStartWidth: CGFloat?
+    /// Pointer hover state on the sidebar's trailing resize strip.
+    @State private var sidebarResizerHovered = false
+    /// Clamp bounds for the floating sidebar (320...460 pt).
     private static let sidebarWidthRange: ClosedRange<CGFloat> =
         DesignTokens.Size.sidebarMin...DesignTokens.Size.sidebarMax
     /// iPad: which grouped detail the sidebar index has selected (rendered in the split's
@@ -2924,175 +2885,257 @@ struct TerminalHomeView: View {
 
     private static func disclosureKey(_ group: AgentGroup) -> String { "disclosure:\(group)" }
 
-    /// The iPad (regular-width) layout: a two-column `NavigationSplitView`. Sidebar = the section
-    /// pill + the agents list; detail = the selected agent's LIVE TERMINAL (or Gram / Settings for
-    /// those sections). Reuses the SAME views + terminal machinery as the phone layout — only the
-    /// arrangement differs. iPhone / narrow width keeps the tab-bar-with-terminal-over layout.
+    /// The iPad (regular-width) layout: an iMessage-style floating sidebar panel beside the
+    /// detail column on `groundMachine`, with drag-to-resize on the panel's trailing edge and
+    /// smooth collapse/expand. Compact width (iPhone) keeps `detailColumn` full-screen with
+    /// its system tab bar and terminal overlay unchanged.
     private var adaptiveLayout: some View {
         GeometryReader { geometry in
-        agentActions(
-        NavigationSplitView(columnVisibility: .constant(columnVisibility),
-                            preferredCompactColumn: .constant(.detail)) {
-            ZStack {
-                Palette.ground.ignoresSafeArea()
-                VStack(spacing: 0) {
-                    switch selectedTab {
-                    case .agents:
-                        agentsBody
-                    case .settings:
-                        SectionTopBar(title: "Settings") {
-                            hideSidebarButton
-                            promptLogButton(identifier: "settings-prompt-log-button")
+            agentActions(
+                ZStack(alignment: .topLeading) {
+                    Palette.groundMachine.ignoresSafeArea()
+
+                    detailColumn
+                        .environment(\.detailLeadingSidebarClearance, detailLeadingSidebarClearance(in: geometry))
+                        .overlay(alignment: .topLeading) {
+                            if hSizeClass == .regular {
+                                showSidebarButton(in: geometry)
+                            }
                         }
-                        settingsIndex   // the section index; each jumps the detail pane
-                    case .gram:
-                        // Gram's Inbox/Saved selector belongs in THIS column, beside the section
-                        // picker, the same way the agents list does. It used to render an empty
-                        // Spacer() here while GramView drew its own 260pt rail in the detail
-                        // pane, which put two sidebars on screen — one of them blank.
-                        gramSidebar
+                        .padding(.leading, detailLeadingPadding(in: geometry))
+                        .animation(
+                            draggingSidebarWidth == nil ? AppMotion.sidebar(reduceMotion: reduceMotion) : nil,
+                            value: sidebarMinimized
+                        )
+
+                    if hSizeClass == .regular {
+                        floatingSidebar(in: geometry)
+                        sidebarResizeHandle(in: geometry)
                     }
                 }
-                .animation(AppMotion.fade(reduceMotion: reduceMotion), value: loading && agents.isEmpty)
-                // #360: the sections live in the iPhone tab bar's shape at the bottom of the
-                // column, with the Topics switch notice above them. A safe-area inset (not an
-                // overlay) so the lists end above both and can still scroll their last row
-                // into view.
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    VStack(spacing: 0) {
-                        topicsSwitchNotice
-                        sidebarTabBar
-                    }
+                .tint(Palette.brand)
+                // Hardware-keyboard shortcuts (iPad): ⌘K hides/shows the sidebar, ⌘/ opens the
+                // shortcut reference. Hidden zero-size buttons carry the key bindings.
+                .background { keyboardShortcuts }
+                .sheet(isPresented: $showShortcuts) {
+                    ShortcutsSheet(onClose: { showShortcuts = false })
+                        .presentationDetents([.medium])
+                        .presentationDragIndicator(.visible)
                 }
-            }
-            // Remembered width. SwiftUI exposes no way to READ a divider drag, so the
-            // column measures itself and feeds the settled value back as `ideal` on the
-            // next launch. Clamped to the same min/max the modifier enforces, so a
-            // stored value can never put the sidebar outside its own bounds.
-            //
-            // DEBOUNCED, because the stored value also drives `ideal` below and that
-            // makes an intermediate measurement SELF-FULFILLING: persist 250 mid-sweep
-            // and `ideal` retargets to 250, so the column settles at a width the owner
-            // never chose and every later launch opens there. The measurement lands in
-            // `@State` immediately (cheap, no persistence) and only reaches `AppStorage`
-            // once it has stopped moving for `sidebarWidthSettle`.
-            .background {
-                GeometryReader { proxy in
-                    Color.clear.onChange(of: proxy.size.width, initial: true) { _, width in
-                        measuredSidebarWidth = width
-                        measuredSidebarWidthAt = Date()
-                    }
-                }
-            }
-            // `task(id:)` IS the debounce: a new measurement cancels the pending commit
-            // and restarts the wait, so only a width that survives the interval is kept.
-            .task(id: measuredSidebarWidth) {
-                try? await Task.sleep(nanoseconds: Self.sidebarWidthSettle)
-                guard !Task.isCancelled else { return }
-                recordSidebarWidth(measuredSidebarWidth)
-            }
-            .navigationSplitViewColumnWidth(
-                min: Self.sidebarWidthRange.lowerBound,
-                ideal: sidebarWidth,
-                max: Self.sidebarWidthRange.upperBound)
-            .toolbar(.hidden, for: .navigationBar)
-        } detail: {
-            // THE RAIL STAYS AN HSTACK SIBLING, and the inset I tried is withdrawn too.
-            //
-            // I replaced this with `detailColumn.safeAreaInset(edge: .leading)` on the
-            // theory that an inset CHANGE re-proposes the inset region while a sibling
-            // insertion does not. Review held the two against the documented contract:
-            // in steady state both inset the column by the rail's 64pt, so the content
-            // width is identical before and after, and the entire bet rested on an
-            // undocumented re-proposal property. If a stale proposal exists it comes
-            // from the split view's own animated column width, which NEITHER form
-            // influences. It also carried a real regression risk on this exact surface:
-            // `safeAreaInset` takes a vertical alignment, which only means anything if
-            // the content is not stretched to the container's height — so `sidebarRail`'s
-            // `Spacer()` greed could collapse into a short, vertically centred block,
-            // and `groundMachine.ignoresSafeArea()` would then bleed under the leading
-            // 64pt as a dark strip above and below it.
-            //
-            // So this PR changes NO layout. Four guesses at the owner's geometry have been
-            // refuted: a GramView anchor, a ZStack anchor, a detail frame, and this inset.
-            //
-            // AND IT SHIPS NO TEST EITHER. An iPad guard was carried by five reviewed heads,
-            // with a sixth round reviewing its removal, because after each fix its defect only
-            // moved rather than disappearing: the waiter
-            // asserted on the same axis as the assertion; the wall-clock floor that
-            // replaced it could return a pre-collapse rect and fail a CORRECT layout with
-            // a message byte-identical to the true finding, so a red run could not be told
-            // from a flake; and nothing re-checked the row existed before measuring it.
-            // That last one I could only half establish, and the half I could not is the
-            // point: the predicates were verified to BOTH pass on a zero rect, so IF an
-            // unresolved query returns `CGRect.zero` a blank detail column greened the
-            // case — but XCUITest's documented behaviour there is unspecified, it may
-            // instead raise, and no run ever settled it. Untrustworthy either way, which
-            // is enough. The owner has since confirmed the symptom does not occur on
-            // iPad and can no longer reproduce it on the Mac, so the guard could not have
-            // seen its target either way. If it returns, the instrument is a TestFlight
-            // build and the owner's account of what preceded it, not another commit here.
-            HStack(spacing: 0) {
-                // Compact adaptation never changes the user's regular-width choice.
-                // No transition: a sliding rail animates the detail column's width, and
-                // every intermediate width reflows the live terminal (see `toggleSidebar`).
-                if hSizeClass == .regular && columnVisibility == .detailOnly { sidebarRail }
-                detailColumn
-            }
-            // A floor under the detail column, so a window just wider than two columns keeps
-            // them side by side. Without it the split's automatic minimum for the detail does
-            // not fit beside the 320 pt sidebar: on iOS 27 a 715 pt iPad window (full screen
-            // dragged into a window) went secondaryOnly, `columnVisibility` became
-            // `.detailOnly` and the sidebar collapsed to the rail (CI 40847167282). The same
-            // floor keeps the columns side by side on iPhone Duo held tall (669 pt).
-            .navigationSplitViewColumnWidth(min: DesignTokens.Size.sidebarMin,
-                                            ideal: DesignTokens.Size.sidebarMin)
-            // NO SIZE CONTRACT IS ADDED HERE, AND THE ONE I TRIED IS WITHDRAWN.
-            //
-            // It was `.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)`,
-            // on the theory that an undersized page was being centre-placed by the split
-            // view. Review refuted the premise with the code: `detailColumn`'s ZStack has
-            // `Palette.groundMachine.ignoresSafeArea()` as its first child, and that is a
-            // `Color` (DesignSystem.swift:21) — no intrinsic size, accepts any finite
-            // proposal — so the ZStack already fills, and a flexible frame cannot enlarge
-            // a child that is not small. Inert. The same premise was refuted once before,
-            // at #268, when I put the modifier one level lower.
-            //
-            // I also claimed here that it was WORSE than inert in the overflow case, by
-            // clamping the reported size and sending the whole excess off the bottom. That
-            // was wrong, and the rule I asserted does not exist. Apple's contract for
-            // `frame(minWidth:...maxHeight:alignment:)` adopts the proposal unconditionally
-            // only when BOTH constraints are given in a dimension. With a MAXIMUM only, it
-            // reports "the proposed size, clamped to that maximum" when the proposal
-            // exceeds the child, and "the size of this view" otherwise. The maximum here
-            // was `.infinity`, for which that clamp is the identity — so for THIS modifier
-            // an overflowing child was reported at its own oversized size and placed as
-            // before. Inert there too, not harmful. (State the clamp when quoting the rule
-            // generally: at a finite maximum it does bound the result.)
-            //
-            // So the vertical half of the owner's report is UNDIAGNOSED and unmeasured,
-            // deliberately: four diagnoses were refuted and the instrument built to tell
-            // them apart false-failed on correct layouts, so it was removed rather than
-            // recalibrated a fourth time.
-            .toolbar(.hidden, for: .navigationBar)
+                .coversChat(showShortcuts)
+            )
+            // Pass the window controls' corner on for `SectionTopBar` inside the floating panel.
+            .environment(\.sectionWindowControls, sectionWindowControls(geometry))
         }
-        .navigationSplitViewStyle(.balanced)
-        // Visibility is derived above, with no system-writeback or restoration race.
-        .tint(Palette.brand)
-        // Hardware-keyboard shortcuts (iPad): ⌘K minimises/expands the sidebar, ⌘/ opens the
-        // shortcut reference. Hidden zero-size buttons carry the key bindings.
-        .background { keyboardShortcuts }
-        .sheet(isPresented: $showShortcuts) {
-            ShortcutsSheet(onClose: { showShortcuts = false })
-                .presentationDetents([.medium])
-                .presentationDragIndicator(.visible)
+    }
+
+    /// Clamps a sidebar width to the allowed `320...460` range.
+    private func clampedSidebarWidth(_ width: CGFloat) -> CGFloat {
+        min(Self.sidebarWidthRange.upperBound, max(Self.sidebarWidthRange.lowerBound, width.rounded()))
+    }
+
+    /// Maximum sidebar width that still leaves at least `sidebarMin` (320 pt) for the detail
+    /// column in narrow iPad windows or tall foldable layouts.
+    private func maxSidebarWidth(in geometry: GeometryProxy) -> CGFloat {
+        let totalWidth = geometry.size.width + geometry.safeAreaInsets.leading + geometry.safeAreaInsets.trailing
+        guard totalWidth > 0 else { return Self.sidebarWidthRange.upperBound }
+        let room = totalWidth - DesignTokens.Size.sidebarMin - Self.sidebarInset
+        return min(Self.sidebarWidthRange.upperBound, max(Self.sidebarWidthRange.lowerBound, room))
+    }
+
+    /// The rendered floating sidebar width: active drag width if dragging, else persisted width,
+    /// clamped to both `320...460` and the window's available room.
+    private func effectiveSidebarWidth(in geometry: GeometryProxy) -> CGFloat {
+        let raw = draggingSidebarWidth ?? CGFloat(sidebarWidth)
+        let clamped = clampedSidebarWidth(raw)
+        return min(clamped, maxSidebarWidth(in: geometry))
+    }
+
+    /// Leading padding applied to `detailColumn` on regular width so it sits beside the floating
+    /// panel (`inset + panelWidth`) when expanded and fills the window (`0`) when collapsed.
+    private func detailLeadingPadding(in geometry: GeometryProxy) -> CGFloat {
+        guard sidebarVisible else { return 0 }
+        return max(0, Self.sidebarInset + effectiveSidebarWidth(in: geometry) - geometry.safeAreaInsets.leading)
+    }
+
+    /// Width of the iPad's top-leading inline window controls (●●●), or 0 in full screen / Mac.
+    private func windowCornerLeading(in geometry: GeometryProxy) -> CGFloat {
+        guard appWindowsHaveChrome, !ProcessInfo.processInfo.isiOSAppOnMac else { return 0 }
+        if #available(iOS 26.0, *) {
+            return geometry.containerCornerInsets.topLeading.width
         }
-        .coversChat(showShortcuts)
+        return 0
+    }
+
+    /// Leading clearance `PaneHeaderBackButton` adds when the floating sidebar is collapsed so
+    /// the round glass "Show sidebar" button sits cleanly at the detail header's leading edge.
+    private func detailLeadingSidebarClearance(in geometry: GeometryProxy) -> CGFloat {
+        guard hSizeClass == .regular && sidebarMinimized else { return 0 }
+        let cornerLeading = windowCornerLeading(in: geometry)
+        let extraForWindowControls = cornerLeading > 0 ? max(0, cornerLeading - DesignTokens.Space.stackMedium) : 0
+        return DesignTokens.Size.topBarRow + DesignTokens.Space.stackLarge + extraForWindowControls
+    }
+
+    /// The floating sidebar panel: inset 8 pt from top, leading and bottom edges, 18 pt
+    /// continuous corners, `ground` fill, 1 pt `hairline` inner border, no shadow.
+    private func floatingSidebar(in geometry: GeometryProxy) -> some View {
+        let inset = Self.sidebarInset
+        let panelWidth = effectiveSidebarWidth(in: geometry)
+        let panelShape = RoundedRectangle(cornerRadius: DesignTokens.Radius.group, style: .continuous)
+        let topSafe = max(0, geometry.safeAreaInsets.top - inset)
+        let leadingSafe = max(0, geometry.safeAreaInsets.leading - inset)
+        let slideOut = -(panelWidth + inset + 24)
+
+        return ZStack {
+            Palette.ground
+            VStack(spacing: 0) {
+                switch selectedTab {
+                case .agents:
+                    agentsBody
+                case .settings:
+                    SectionTopBar(title: "Settings") {
+                        hideSidebarButton
+                        promptLogButton(identifier: "settings-prompt-log-button")
+                    }
+                    settingsIndex   // the section index; each jumps the detail pane
+                case .gram:
+                    // Gram's Inbox/Saved selector belongs in THIS panel, beside the section
+                    // picker, the same way the agents list does.
+                    gramSidebar
+                }
+            }
+            .animation(AppMotion.fade(reduceMotion: reduceMotion), value: loading && agents.isEmpty)
+            // #360: the sections live in the iPhone tab bar's shape at the bottom of the
+            // panel, with the Topics switch notice above them. A safe-area inset (not an
+            // overlay) so the lists end above both and can still scroll their last row
+            // into view.
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 0) {
+                    topicsSwitchNotice
+                    sidebarTabBar
+                }
+            }
+            .safeAreaPadding(.top, topSafe)
+            .safeAreaPadding(.leading, leadingSafe)
+        }
+        .environment(\.sectionBarCompactActionSlots, true)
+        .frame(width: panelWidth)
+        .frame(maxHeight: .infinity)
+        .clipShape(panelShape)
+        .overlay {
+            panelShape
+                .strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline)
+                .allowsHitTesting(false)
+        }
+        .padding(EdgeInsets(top: inset, leading: inset, bottom: inset, trailing: 0))
+        .ignoresSafeArea(.container, edges: [.top, .bottom, .leading])
+        .offset(x: sidebarMinimized && !reduceMotion ? slideOut : 0)
+        .opacity(sidebarMinimized && reduceMotion ? 0 : 1)
+        .allowsHitTesting(!sidebarMinimized)
+        .accessibilityHidden(sidebarMinimized)
+        .animation(
+            draggingSidebarWidth == nil ? AppMotion.sidebar(reduceMotion: reduceMotion) : nil,
+            value: sidebarMinimized
         )
-        // NavigationSplitView consumes corner insets before passing its environment
-        // to the sidebar; pass the window controls' corner on for the shared bar.
-        .environment(\.sectionWindowControls, sectionWindowControls(geometry))
+    }
+
+    /// Trailing-edge drag handle for the floating sidebar: 6 pt hit strip on pointer (22 pt on
+    /// touch), 2 pt `brand` glow while hovered or dragged, double-tap resets to 400 pt.
+    private func sidebarResizeHandle(in geometry: GeometryProxy) -> some View {
+        let inset = Self.sidebarInset
+        let panelWidth = effectiveSidebarWidth(in: geometry)
+        let cornerInset = inset + DesignTokens.Radius.group
+        let onMac = ProcessInfo.processInfo.isiOSAppOnMac
+        let hitWidth: CGFloat = onMac ? DesignTokens.Space.stackSmall : 22
+        let active = sidebarResizerHovered || draggingSidebarWidth != nil
+
+        return ZStack {
+            RoundedRectangle(cornerRadius: DesignTokens.Size.focusRing / 2, style: .continuous)
+                .fill(Palette.brand)
+                .frame(width: DesignTokens.Size.focusRing)
+                .opacity(active ? 0.85 : 0)
+                .animation(AppMotion.fade(reduceMotion: reduceMotion, duration: 0.15), value: active)
+                .allowsHitTesting(false)
         }
+        .frame(width: hitWidth)
+        .frame(maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .background { if !onMac { ColumnResizePointer() } }
+        .onHover { sidebarResizerHovered = $0 }
+        .gesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .onChanged { value in
+                    let start = sidebarDragStartWidth ?? effectiveSidebarWidth(in: geometry)
+                    if sidebarDragStartWidth == nil { sidebarDragStartWidth = start }
+                    guard abs(value.translation.width) >= 1 || draggingSidebarWidth != nil else { return }
+                    let proposed = clampedSidebarWidth(start + value.translation.width)
+                    draggingSidebarWidth = min(proposed, maxSidebarWidth(in: geometry))
+                }
+                .onEnded { _ in
+                    if let finalWidth = draggingSidebarWidth {
+                        sidebarWidth = Double(clampedSidebarWidth(finalWidth))
+                    }
+                    draggingSidebarWidth = nil
+                    sidebarDragStartWidth = nil
+                }
+        )
+        .simultaneousGesture(TapGesture(count: 2).onEnded { resetSidebarWidth() })
+        .padding(.vertical, cornerInset)
+        .ignoresSafeArea(.container, edges: [.top, .bottom, .leading])
+        .offset(x: inset + panelWidth - hitWidth / 2)
+        .opacity(sidebarMinimized ? 0 : 1)
+        .allowsHitTesting(!sidebarMinimized)
+        .accessibilityElement()
+        .accessibilityIdentifier("sidebar-resize-handle")
+        .accessibilityLabel("Resize sidebar")
+        .accessibilityValue("\(Int(panelWidth.rounded())) points")
+        .accessibilityHint("Drag to resize the sidebar. Double-tap to reset to 400 points.")
+        .accessibilityAdjustableAction { direction in
+            let current = effectiveSidebarWidth(in: geometry)
+            switch direction {
+            case .increment:
+                sidebarWidth = Double(min(clampedSidebarWidth(current + 10), maxSidebarWidth(in: geometry)))
+            case .decrement:
+                sidebarWidth = Double(clampedSidebarWidth(current - 10))
+            @unknown default:
+                break
+            }
+        }
+        .accessibilityAction { resetSidebarWidth() }
+        .accessibilityHidden(sidebarMinimized)
+    }
+
+    /// Round glass "Show sidebar" button at the leading end of the detail header, revealed as
+    /// the floating panel slides out.
+    private func showSidebarButton(in geometry: GeometryProxy) -> some View {
+        let cornerLeading = windowCornerLeading(in: geometry)
+        let leadingPad = cornerLeading > 0
+            ? cornerLeading + DesignTokens.Space.stackMedium
+            : DesignTokens.Space.screenInset
+        let collapsed = sidebarMinimized
+
+        return Button { toggleSidebar() } label: {
+            Image(systemName: "sidebar.leading")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(Palette.text)
+                .frame(width: DesignTokens.Size.topBarRow, height: DesignTokens.Size.topBarRow)
+                .gramGlass(Circle(), interactive: false)
+                .contentShape(Circle())
+        }
+        .buttonStyle(PaneHeaderCirclePressStyle())
+        .hoverEffect(.highlight)
+        .accessibilityLabel("Show sidebar")
+        .accessibilityIdentifier("terminal-sidebar-toggle")
+        .help("Show sidebar (⌘K)")
+        .padding(.leading, leadingPad)
+        .padding(.top, DesignTokens.Space.stackSmall)
+        .topEdgeClearance(base: DesignTokens.Space.stackSmall, rowHeight: DesignTokens.Size.topBarRow)
+        .opacity(collapsed ? 1 : 0)
+        .scaleEffect(collapsed || reduceMotion || !AppMotion.allowed ? 1 : 0.7)
+        .offset(x: collapsed || reduceMotion || !AppMotion.allowed ? 0 : -14)
+        .allowsHitTesting(collapsed)
+        .accessibilityHidden(!collapsed)
+        .animation(AppMotion.sidebar(reduceMotion: reduceMotion), value: collapsed)
     }
 
     /// The detail column's content, factored out so the rail can sit beside it.
@@ -3248,7 +3291,7 @@ struct TerminalHomeView: View {
                     SectionBarButton(icon: "arrow.clockwise", label: "Refresh") { gramRefreshToken += 1 }
                 }
                 sidebarSearchField(text: $gramSearch, focus: $gramSearchFocused,
-                                   identifier: "gram-search-field", height: 40, outlined: true)
+                                   identifier: "gram-search-field", outlined: true)
                     .padding(.top, 2)
                 GramSidebarConversations(showingSaved: $gramShowingSaved, unreadCount: count)
                     .padding(.horizontal, 8)
@@ -3259,10 +3302,10 @@ struct TerminalHomeView: View {
         }
     }
 
-    /// ⌘F on Gram: the cursor goes to the sidebar search. A minimised sidebar is opened first;
-    /// the field only mounts with its column, so the focus waits out the column's animation.
+    /// ⌘F on Gram: the cursor goes to the sidebar search. A collapsed sidebar is opened first;
+    /// the focus waits out the panel's slide-in animation.
     private func focusGramSearch() {
-        guard columnVisibility == .detailOnly else {
+        guard !sidebarVisible else {
             gramSearchFocused = true
             return
         }
@@ -3322,7 +3365,7 @@ struct TerminalHomeView: View {
                                              @ViewBuilder row: () -> Row) -> some View {
             Button(action: select, label: row)
                 .buttonStyle(.plain)
-                .contentShape(.hoverEffect, RoundedRectangle(cornerRadius: DesignTokens.Radius.selection))
+                .contentShape(.hoverEffect, RoundedRectangle(cornerRadius: DesignTokens.Radius.selection, style: .continuous))
                 .hoverEffect(.highlight)
                 .accessibilityIdentifier(identifier)
                 .accessibilityAddTraits(selected ? .isSelected : [])
@@ -3383,8 +3426,8 @@ struct TerminalHomeView: View {
     }
 
     private var hideSidebarButton: some View {
-        SectionBarButton(icon: "sidebar.leading", label: "Minimise sidebar",
-                         identifier: "terminal-sidebar-toggle", help: "Minimise sidebar (⌘K)",
+        SectionBarButton(icon: "sidebar.leading", label: "Hide sidebar",
+                         identifier: "terminal-sidebar-toggle", help: "Hide sidebar (⌘K)",
                          action: toggleSidebar)
     }
     /// The sections as the iPhone tab bar, at the bottom of the sidebar (#360): the same
@@ -3393,11 +3436,11 @@ struct TerminalHomeView: View {
     /// view's sidebar column, so it is drawn to the iPhone bar's metrics: 62 pt tall,
     /// 31 pt corners, 14 pt from the column's sides.
     ///
-    /// Liquid Glass (owner 2026-10-05): on iPadOS 26 / macOS 26 the bar is Apple's own glass,
-    /// the same material as the iPhone tab bar, and the selected pill slides between tabs.
+    /// Liquid Glass (owner 2026-10-05): on iPadOS 26 / macOS 26 the bar uses `gramGlass`,
+    /// the same material as the header capsules, and the selected pill slides between tabs.
     /// The list scrolls underneath (the bar is a safe-area inset), which is what the glass
-    /// shows. Earlier systems keep the frosted bar. It follows the sidebar's width but never
-    /// grows past `sidebarTabBarMaxWidth`, centred, so a wide sidebar doesn't stretch it.
+    /// shows. It follows the sidebar's width but never grows past `sidebarTabBarMaxWidth`,
+    /// centred, so a wide sidebar doesn't stretch it.
     private var sidebarTabBar: some View {
         GramUnreadContent(unread: gramUnread) { count in
             HStack(spacing: 0) {
@@ -3406,21 +3449,16 @@ struct TerminalHomeView: View {
                 }
             }
         }
-        .animation(
-            AppMotion.allowed
-                ? (reduceMotion ? Animation.easeInOut(duration: 0.15) : .smooth(duration: 0.3))
-                : nil,
-            value: selectedTab
-        )
+        .animation(AppMotion.sidebar(reduceMotion: reduceMotion), value: selectedTab)
         .padding(4)
         .frame(height: DesignTokens.Size.tabBar)
-        .modifier(SidebarTabBarMaterial())
+        .gramGlass(Capsule())
         .frame(maxWidth: Self.sidebarTabBarMaxWidth)
         .frame(maxWidth: .infinity)
-        .padding(.horizontal, 14).padding(.bottom, 12).padding(.top, 6)
+        .padding(.horizontal, 14).padding(.bottom, DesignTokens.Space.stackLarge).padding(.top, DesignTokens.Space.stackSmall)
     }
 
-    /// About three iPhone tab items wide; the sidebar ranges 250-460 pt.
+    /// About three iPhone tab items wide; the sidebar ranges 320-460 pt.
     private static let sidebarTabBarMaxWidth: CGFloat = DesignTokens.Size.tabBarMaxWidth
 
     /// Selects a section. Gram tapped while it is already selected goes to its newest message
@@ -3490,144 +3528,19 @@ struct TerminalHomeView: View {
         .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: count)
     }
 
-    /// The minimise / restore control. ⌘K was the only trigger before, bound to a
-    /// zero-opacity button, and the navigation bar is hidden in both columns — so on
-    /// an iPad without a hardware keyboard, or on the Mac build where a click is the
-    /// expected gesture, there was nothing to hit. The ghost icon button (#360).
-    private func sidebarToggleButton(icon: String, hint: String, minimize: Bool) -> some View {
-        Button { toggleSidebar() } label: {
-            Image(systemName: icon)
-        }
-        .buttonStyle(.circle())
-        .accessibilityLabel(minimize ? "Minimise sidebar" : "Expand sidebar")
-        .accessibilityIdentifier("terminal-sidebar-toggle")
-        .help(hint)
-    }
-
-    /// Records a measured sidebar width, ignoring anything that is not a real resize.
-    ///
-    /// Ignore compact adaptation, minimised columns, out-of-bounds animation samples
-    /// and sub-point jitter. The caller also requires a settled measurement.
-    private func recordSidebarWidth(_ width: CGFloat) {
-        guard hSizeClass == .regular, !sidebarMinimized else { return }
-        guard Self.sidebarWidthRange.contains(width) else { return }
-        guard abs(width - CGFloat(sidebarWidth)) >= 1 else { return }
-        sidebarWidth = Double(width)
-    }
-
-    /// Minimises or expands the sidebar, WITHOUT animating it.
-    ///
-    /// An animated width change is not cosmetic here: the detail column holds a live
-    /// terminal, and every intermediate width makes SwiftTerm reflow the grid and fire
-    /// `sizeChanged` -> `sendPTYSize`, so one animated collapse costs dozens of
-    /// reflows and a `set_pty_size` round-trip for each distinct width. That is the
-    /// visible re-scrolling/re-wrapping churn. One step = one reflow.
-    ///
-    /// Only explicit user actions change the persisted regular-width choice.
+    /// Collapses or expands the floating sidebar with `AppMotion.sidebar` (`smooth(0.3)`,
+    /// honouring Reduce Motion). Only explicit user actions change the persisted choice.
     private func toggleSidebar() {
-        let minimize = !sidebarMinimized
-        // Commit any pending measurement before collapsing: the debounce is 500ms, and
-        // a drag followed straight away by a minimise would otherwise lose the width
-        // the owner just chose. Runs while the column is still open, so the layout
-        // guard in `recordSidebarWidth` passes.
-        //
-        // Only a STILL measurement, though. This path bypasses the debounce, and the
-        // split view sweeps intermediate widths through `measuredSidebarWidth` during
-        // its own ~0.3s column animation — so minimising again inside that window (⌘K
-        // key repeat, an impatient double-tap) would otherwise persist a width the
-        // owner never chose, and because the stored value feeds `ideal` the column
-        // would then open there on every later launch. That is exactly the
-        // self-fulfilling corruption the debounce exists to prevent, and bypassing it
-        // must not reopen the hole.
-        if minimize,
-           Date().timeIntervalSince(measuredSidebarWidthAt) >= Self.sidebarWidthStillFor {
-            recordSidebarWidth(measuredSidebarWidth)
-        }
-        sidebarMinimized = minimize
-    }
-
-    /// The minimised sidebar: a 64pt icon rail that keeps the section badges and the
-    /// activity counts visible and is one click from expanding.
-    ///
-    /// It lives in the DETAIL column rather than as a narrow sidebar column on
-    /// purpose. `NavigationSplitView` enforces its own minimum sidebar width on iPad,
-    /// so a 64pt column is not reliably honoured, and a control whose width the
-    /// platform may override is not something to ship untested on a device. Rendering
-    /// the rail ourselves is exact on both platforms.
-    private var sidebarRail: some View {
-        let activity = fullList.activityContent
-        return VStack(spacing: 6) {
-            sidebarToggleButton(
-                icon: "sidebar.left", hint: "Expand sidebar (⌘K)", minimize: false)
-                .padding(.bottom, 2)
-            GramUnreadContent(unread: gramUnread) { count in
-                ForEach(HomeTab.allCases, id: \.self) { tab in
-                    railSectionButton(tab, badge: tabBadgeCount(for: tab, gram: count))
-                }
-            }
-            // Gated on the same condition as the counts below it: a separator with
-            // nothing on its far side is precisely the zero-value noise those counts
-            // are suppressed to avoid, and the quiet state is the COMMON rendering.
-            if fullList.needsYouCount > 0 || activity.workingCount > 0 {
-                Divider().overlay(Palette.hairlineQuiet)
-                    .padding(.horizontal, 10).padding(.vertical, 4)
-            }
-            // The counts are the reason to minimise rather than hide. `needsYou` is the
-            // ROSTER's STRICT count (`AgentList.needsYouCount`), deliberately NOT
-            // `activityContent.needsYouCount`: that one folds `.unrecognised` rows into
-            // the total for the section-less Live Activity, so it would print a BIGGER
-            // number than the expanded list's NEEDS YOU section this rail stands in for.
-            // One unrecognised agent and the two surfaces would disagree one click apart.
-            //
-            // The same fold is why the wording spec (`AgentList.needsYouSummary`) hedges
-            // unrecognised agents as "N may need you": they are unconfirmed, not facts. A
-            // bare number cannot carry that hedge, so the rail shows only what IS confirmed.
-            railCount(fullList.needsYouCount, tone: .waiting, label: "need you")
-            railCount(activity.workingCount, tone: .working, label: "working")
-            Spacer()
-        }
-        .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: fullList.needsYouCount)
-        .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: activity.workingCount)
-        .frame(width: DesignTokens.Size.rail)
-        .padding(.top, 12)
-        // The top bars' clearance from the glass: on iPhone Duo's inner display held wide the
-        // status bar is on the side, so the rail starts at the window's top edge, and its
-        // expand button sat 12 pt from the glass, 4 pt above the terminal bar's controls
-        // beside it. It now keeps their 16 pt. No change where there is a status bar above
-        // or window chrome (iPad, Mac).
-        .topEdgeClearance(base: 12, rowHeight: DesignTokens.Size.topBarRow)
-        .background(Palette.ground)
-        .overlay(alignment: .trailing) {
-            Rectangle().fill(Palette.hairlineQuiet).frame(width: 0.5).ignoresSafeArea()
+        withAnimation(AppMotion.sidebar(reduceMotion: reduceMotion)) {
+            sidebarMinimized.toggle()
         }
     }
 
-    /// A rail section icon. Tapping selects the section AND expands, which is the
-    /// predictable reading of a click on a minimised menu; the chevron above expands
-    /// without changing section.
-    private func railSectionButton(_ tab: HomeTab, badge: Int = 0) -> some View {
-        let isSelected = selectedTab == tab
-        return Button {
-            select(tab)
-            // Selecting a rail section explicitly expands the regular-width sidebar.
-            sidebarMinimized = false
-        } label: {
-            Image(systemName: tab.icon)
-                .environment(\.symbolVariants, .fill)
-                .font(.system(size: 18, weight: .medium))
-                .overlay(alignment: .topTrailing) { tabBadge(badge).offset(x: 11, y: -6) }
-                .foregroundStyle(isSelected ? Palette.text : Palette.textDim)
-                .frame(width: 44, height: 40)
-                .background(isSelected ? Palette.surfaceRaised : Color.clear,
-                            in: Capsule())
-                .overlay(Capsule().strokeBorder(isSelected ? Palette.hairline : Color.clear,
-                                                lineWidth: DesignTokens.Size.hairline))
-                .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: isSelected)
+    /// Resets the floating sidebar width to the default 400 pt on double-tap of the resize handle.
+    private func resetSidebarWidth() {
+        withAnimation(AppMotion.fade(reduceMotion: reduceMotion, duration: 0.15)) {
+            sidebarWidth = Double(DesignTokens.Size.sidebarDefault)
         }
-        .buttonStyle(.plain)
-        .hoverEffect(.highlight)
-        .accessibilityLabel(tab.label)
-        .accessibilityValue(badgeValue(tab, badge))
     }
 
     /// The count a section's tab carries: Gram's unread messages, Settings' herdr update.
@@ -3642,26 +3555,6 @@ struct TerminalHomeView: View {
     private func badgeValue(_ tab: HomeTab, _ badge: Int) -> String {
         guard badge > 0 else { return "" }
         return tab == .settings ? "\(badge) update" : "\(badge) unread"
-    }
-
-    /// One activity count. Rendered only when non-zero: a rail of zeroes is noise.
-    @ViewBuilder
-    private func railCount(_ count: Int, tone: StatusDot.Status, label: String) -> some View {
-        if count > 0 {
-            VStack(spacing: 2) {
-                StatusDot(tone)
-                Text("\(count)")
-                    .font(Typography.machine(13, .semibold))
-                    .monospacedDigit()
-                    .contentTransition(AppMotion.numericText(reduceMotion: reduceMotion))
-                    .foregroundStyle(Palette.text)
-            }
-            .frame(width: 40)
-            .padding(.vertical, 2)
-            .transition(AppMotion.badgeTransition(reduceMotion: reduceMotion))
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(count) \(label)")
-        }
     }
 
     private struct GramUnreadContent<Content: View>: View {
@@ -4007,7 +3900,7 @@ struct TerminalHomeView: View {
     private var topicsSwitchSighting: TopicsSwitchSighting? {
         guard let status = topicsSwitchStatus, scenePhase == .active else { return nil }
         if hSizeClass == .regular {
-            return columnVisibility == .detailOnly ? nil : TopicsSwitchSighting(status: status, host: .sidebar)
+            return sidebarVisible ? TopicsSwitchSighting(status: status, host: .sidebar) : nil
         }
         if selectedTab == .agents && frontID != nil { return nil }
         return TopicsSwitchSighting(status: status, host: .tab(selectedTab))
@@ -4354,13 +4247,13 @@ struct TerminalHomeView: View {
                     toggleAgentSearch()
                 }
             }
-            promptLogButton(identifier: "prompt-log-button")
             // A plain shell terminal: a small icon so agents stay the priority (the
             // re-entry guard in createTerminal absorbs an eager double-tap).
             SectionBarButton(icon: "terminal", label: "New terminal") {
                 Task { await createTerminal() }
             }
             SectionBarButton(icon: "plus", label: "New agent") { activeCover = .newAgent }
+            promptLogButton(identifier: "prompt-log-button")
         }
     }
 
@@ -4515,7 +4408,7 @@ struct TerminalHomeView: View {
     /// useless.
     private var searchField: some View {
         sidebarSearchField(text: $search, focus: $searchFocused, identifier: "agent-search",
-                           onEscape: { closeAgentSearch() })
+                           outlined: true, onEscape: { closeAgentSearch() })
     }
 
     /// A sidebar search field: magnifier, text, and Clear once there is text. Shared by the
@@ -4669,7 +4562,7 @@ struct TerminalHomeView: View {
     private var agentRosterIsVisible: Bool {
         guard selectedTab == .agents, scenePhase == .active else { return false }
         if hSizeClass == .regular {
-            return columnVisibility != .detailOnly
+            return sidebarVisible
         }
         return frontID == nil
     }
@@ -5572,7 +5465,7 @@ struct TerminalHomeView: View {
             }
         }
         .background {
-            RoundedRectangle(cornerRadius: DesignTokens.Radius.selection).fill(Palette.surfaceRaised)
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.selection, style: .continuous).fill(Palette.surfaceRaised)
                 .padding(.horizontal, DesignTokens.Size.selectionInset)
                 .opacity(isOpen ? 1 : 0)
                 .animation(AppMotion.fade(reduceMotion: reduceMotion, duration: 0.14), value: isOpen)
