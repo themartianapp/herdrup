@@ -110,7 +110,10 @@ final class TopicsTests: XCTestCase {
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(keyboard.exists(within: 5), "focusing the topic composer brings up the keyboard")
         let window = app.windows.firstMatch.frame
-        XCTAssertTrue(poll(5, every: 0.3) { field.isHittable }, "the composer stays reachable over the keyboard")
+        // The message is built only on failure: frames plus the element tree name what covers
+        // the composer's hit point.
+        XCTAssertTrue(poll(5, every: 0.3) { field.isHittable },
+                      "the composer stays reachable over the keyboard: field \(field.frame) keyboard \(keyboard.frame) window \(window)\n\(app.debugDescription)")
         _ = poll(3, every: 0.3) { field.frame.maxY <= keyboard.frame.minY + 1 }
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "topics-composer-keyboard"
