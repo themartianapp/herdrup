@@ -11,10 +11,13 @@ struct AgentLiveActivity: Widget {
                 state: context.state
             )
             .widgetURL(context.state.deepLinkURL)
-            // No tint and no surface of our own: the system draws its default glass (light in
-            // Light Mode, dark in Dark Mode; owner, 2026-12-06). The card's ink follows it
-            // through `LockInk`. A tint plus an opaque fill here is what made build 1.3.36 a
-            // solid dark slab on the device.
+            // A clear tint and no surface of our own, so only the system's frosted platter shows
+            // (owner chose the system glass, 2026-12-06). Without a tint iOS 26 fills the card
+            // solid black (the simulator's real Lock Screen shot at cd62d0f0); a widget's own
+            // material cannot sample the wallpaper, so the glass has to be the system's. The
+            // card's ink follows the system appearance through `LockInk`. A tint plus an opaque
+            // fill here is what made build 1.3.36 a solid dark slab on the device.
+            .activityBackgroundTint(Color.clear)
         } dynamicIsland: { context in
             DynamicIsland {
                 // THE SPEC'S REGION MAP LOST ON DEVICE. It puts the hero leading, the
