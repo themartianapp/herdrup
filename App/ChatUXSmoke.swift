@@ -13,8 +13,11 @@ enum ChatUXSmoke {
         guard request["method"] as? String == "agent.transcript" else { return nil }
         let id = request["id"] as? String ?? "smoke"
         let params = request["params"] as? [String: Any] ?? [:]
-        // A subagent's own conversation: the mock's, at once, without counting as a refresh.
-        if params["subagent"] != nil { return ChatMockConversation.owner.transcript(id: id, params: params) }
+        // A subagent's or a review's own conversation: the mock's, at once, without counting
+        // as a refresh.
+        if params["subagent"] != nil || params["review"] != nil {
+            return ChatMockConversation.owner.transcript(id: id, params: params)
+        }
         responses += 1
         if responses > 1 {
             try? await Task.sleep(for: .seconds(3))

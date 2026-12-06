@@ -141,6 +141,35 @@ final class AgentTranscriptDecodingTests: XCTestCase {
         XCTAssertNil(without.subagents)
     }
 
+    func testDecodesReviewsWithMissingOptionalsAndUnknownValues() throws {
+        let page = try decodePage(#"""
+        {"type":"agent_transcript","entries":[],"before":null,"after":"a",
+         "reviews":[
+          {"run_id":"local-review-herdr-697-1","repo":"o/herdr","pull_request":697,"head_sha":"18ee953",
+           "reviewer":"herdr-astra-review","model":"m","status":"running","location":"remote",
+           "machine":null,"sandbox":"gitmoot-omp-review-rust-v1","requested_ms":1000,"finished_ms":null,
+           "summary":null,"findings":null,"has_transcript":true},
+          {"run_id":"local-review-herdrup-1-1","status":"changes_requested","location":"local",
+           "machine":"host","requested_ms":900,"finished_ms":1900,"summary":"Fix it.","findings":3,
+           "has_transcript":false},
+          {"run_id":"later","status":"paused","location":"moon"}
+         ]}
+        """#)
+        XCTAssertEqual(page.reviews, [
+            TranscriptReview(runID: "local-review-herdr-697-1", repo: "o/herdr", pullRequest: 697,
+                             headSHA: "18ee953", reviewer: "herdr-astra-review", model: "m", status: .running,
+                             location: .remote, sandbox: "gitmoot-omp-review-rust-v1", requestedMs: 1000,
+                             hasTranscript: true),
+            TranscriptReview(runID: "local-review-herdrup-1-1", status: .changesRequested, location: .local,
+                             machine: "host", requestedMs: 900, finishedMs: 1900, summary: "Fix it.", findings: 3),
+            TranscriptReview(runID: "later", status: .unknown, location: .unknown, requestedMs: 0),
+        ])
+        XCTAssertEqual(page.reviews?.map(\.status.isPending), [true, false, false])
+        XCTAssertEqual(page.reviews?.first?.id, "local-review-herdr-697-1")
+        let without = try decodePage(#"{"type":"agent_transcript","entries":[],"before":null,"after":"a"}"#)
+        XCTAssertNil(without.reviews)
+    }
+
     func testModelThinkingLevelDecodesAndLabelsTheEffort() throws {
         func model(_ json: String) throws -> TranscriptModel {
             try JSONDecoder().decode(TranscriptModel.self, from: Data(json.utf8))
@@ -211,6 +240,50 @@ final class AgentTranscriptClientTests: XCTestCase {
         } catch {
             XCTAssertEqual(error as? AgentTranscriptError, .subagentNotFound)
         }
+    }
+
+    func testReviewTranscriptRequestCarriesTheReviewAndItsRefusalsAreTyped() async throws {
+        let reviewPong =
+            #"{"id":"x","result":{"type":"pong","version":"0.9.9","protocol":22,"capabilities":{"agent_transcript":true,"agent_transcript_review":true}}}"#
+        let page = #"{"id":"x","result":{"type":"agent_transcript","entries":[],"before":null,"after":"a"}}"#
+        let transport = RecordingTransport(replies: ["ping": reviewPong], otherwise: page)
+        let client = HerdrClient(transport: transport)
+        _ = try await client.agentTranscript(target: "w1:p1", review: "local-review-herdr-697-1")
+        XCTAssertEqual(try transport.last().1["review"] as? String, "local-review-herdr-697-1")
+        XCTAssertNil(try transport.last().1["subagent"])
+        _ = try await client.agentTranscript(target: "w1:p1")
+        XCTAssertNil(try transport.last().1["review"], "the agent's own page sends no review")
+
+        let cases: [(String, AgentTranscriptError)] = [
+            ("review_not_found", .reviewNotFound),
+            ("review_unavailable", .reviewUnavailable),
+        ]
+        for (code, expected) in cases {
+            let refusing = HerdrClient(transport: RecordingTransport(
+                replies: ["ping": reviewPong], otherwise: RecordingTransport.errorReply(code: code, message: "no")))
+            do {
+                _ = try await refusing.agentTranscript(target: "w1:p1", review: "gone")
+                XCTFail("\(code) should throw")
+            } catch {
+                XCTAssertEqual(error as? AgentTranscriptError, expected, code)
+            }
+        }
+    }
+
+    /// herdr #698: a server without `agent_transcript_review` ignores `review` and would answer
+    /// with the agent's own conversation as the review's, so the request is never sent to it.
+    func testReviewTranscriptNeedsAgentTranscriptReview() async throws {
+        let olderPong =
+            #"{"id":"x","result":{"type":"pong","version":"0.9.9","protocol":22,"capabilities":{"agent_transcript":true}}}"#
+        let page = #"{"id":"x","result":{"type":"agent_transcript","entries":[],"before":null,"after":"a"}}"#
+        let older = RecordingTransport(replies: ["ping": olderPong], otherwise: page)
+        do {
+            _ = try await HerdrClient(transport: older).agentTranscript(target: "w1:p1", review: "run-1")
+            XCTFail("a server without agent_transcript_review must not be asked for a review")
+        } catch {
+            XCTAssertEqual(error as? AgentTranscriptError, .unsupported)
+        }
+        XCTAssertFalse(older.requests.contains { $0.method == "agent.transcript" })
     }
 
     func testTranscriptRefusalsAreTyped() async {

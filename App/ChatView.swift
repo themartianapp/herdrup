@@ -49,6 +49,8 @@ final class ChatModel: ObservableObject {
     @Published private(set) var currentPlan: [TranscriptPlanItem] = []
     /// omp's `task` subagents: running, and finished since the newest prompt.
     @Published private(set) var subagents: [TranscriptSubagent] = []
+    /// The gitmoot reviews the agent requested: pending, and finished since the newest prompt.
+    @Published private(set) var reviews: [TranscriptReview] = []
     @Published private(set) var recap: TranscriptRecap?
     /// Bumped with every change of `turns`, in the same update: the rows drawn from them carry
     /// it (`ChatReplySeenProbe`), so a row's visibility is known to show the content it holds.
@@ -138,10 +140,11 @@ final class ChatModel: ObservableObject {
     /// unmount in the background (`ChatPresentation`).
     let presentation: ChatPresentation
 
-    /// `subagent`: the model pages that subagent's own conversation (read-only) instead.
+    /// `subagent`: the model pages that subagent's own conversation (read-only) instead;
+    /// `review`: that gitmoot review's conversation (read-only).
     /// `topic`: the model pages that topic's conversation (`agent.transcript` with `topic`).
-    init(target: String, subagent: String? = nil, topic: String? = nil) {
-        store = TranscriptStore(target: target, subagent: subagent, topic: topic)
+    init(target: String, subagent: String? = nil, review: String? = nil, topic: String? = nil) {
+        store = TranscriptStore(target: target, subagent: subagent, review: review, topic: topic)
         presentation = ChatPresentation()
         store.onChange = { [weak self] in self?.sync() }
         #if DEBUG
@@ -149,9 +152,9 @@ final class ChatModel: ObservableObject {
         #endif
     }
 
-    /// omp's question UI is the Inbox's, in the terminal: a subagent's or a topic's question
-    /// is answered there, not from this chat.
-    var answersQuestions: Bool { store.subagent == nil && store.topic == nil }
+    /// omp's question UI is the Inbox's, in the terminal: a subagent's, a review's or a topic's
+    /// question is answered there, not from this chat.
+    var answersQuestions: Bool { !store.pagesSideConversation && store.topic == nil }
 
     var target: String { store.target }
 
@@ -214,7 +217,8 @@ final class ChatModel: ObservableObject {
     /// never a topic's (the cache keeps the Inbox's page only).
     private func showKeptPage(client: HerdrClient) {
         guard !store.loaded, store.topic == nil,
-              let page = client.contentCache?.transcript(target: store.target, subagent: store.subagent)
+              let page = client.contentCache?.transcript(target: store.target, subagent: store.subagent,
+                                                         review: store.review)
         else { return }
         store.showCached(page)
     }
@@ -609,6 +613,7 @@ final class ChatModel: ObservableObject {
         assign(\.sessionModel, store.model)
         assign(\.currentPlan, store.currentPlan)
         assign(\.subagents, store.subagents)
+        assign(\.reviews, store.reviews)
         assign(\.recap, store.recap)
         assign(\.hasOlder, store.hasOlder)
         assign(\.loadingOlder, store.loadingOlder)
@@ -637,6 +642,14 @@ final class ChatModel: ObservableObject {
                 assign(\.unsupported, false)
                 assign(\.unsupportedRecoverable, false)
                 assign(\.failure, "This subagent's conversation can't be found.")
+            case .reviewNotFound:
+                assign(\.unsupported, false)
+                assign(\.unsupportedRecoverable, false)
+                assign(\.failure, "This review's conversation can't be found.")
+            case .reviewUnavailable:
+                assign(\.unsupported, false)
+                assign(\.unsupportedRecoverable, false)
+                assign(\.failure, "gitmoot can't read this review's conversation right now.")
             case .topicNotFound:
                 assign(\.unsupported, false)
                 assign(\.unsupportedRecoverable, false)
@@ -684,6 +697,7 @@ final class ChatPresentation: ObservableObject {
         case question(id: String)
         case selectText(ChatSelectableText)
         case subagent(TranscriptSubagent)
+        case review(TranscriptReview)
 
         var id: String {
             switch self {
@@ -691,6 +705,7 @@ final class ChatPresentation: ObservableObject {
             case .question(let id): "question:\(id)"
             case .selectText(let text): "text:\(text.id)"
             case .subagent(let subagent): "subagent:\(subagent.id)"
+            case .review(let review): "review:\(review.runID)"
             }
         }
     }
@@ -1602,6 +1617,7 @@ struct ChatView: View {
     @ViewBuilder private var sessionFooter: some View {
         if !model.currentPlan.isEmpty { planCard(model.currentPlan) }
         if !model.subagents.isEmpty { subagentsCard(model.subagents) }
+        if !model.reviews.isEmpty { reviewsCard(model.reviews) }
         if live, model.failure == nil,
            agentStatus == "working" || model.working != nil {
             ChatWorkingDots(intent: model.working?.intent)
@@ -1766,9 +1782,9 @@ struct ChatView: View {
     // MARK: - My previous message (the up arrow)
 
     /// The up arrow is for the owner's own conversation with the agent: not a guest (whose
-    /// prompts are not the owner's) and not a subagent's read-only transcript.
+    /// prompts are not the owner's) and not a subagent's or a review's read-only transcript.
     private var offersPreviousMine: Bool {
-        viewer == .owner && model.store.subagent == nil
+        viewer == .owner && !model.store.pagesSideConversation
     }
 
     /// A turn the up arrow stops at is loaded above the screen, or older pages may hold one.
@@ -2302,6 +2318,73 @@ struct ChatView: View {
         .equatable()
     }
 
+    /// The gitmoot reviews the agent requested (`gitmoot review request`), like the Subagents
+    /// card: each pending one with where it runs and for how long, the finished ones folded
+    /// into one line. An owner's row with a transcript opens that review's conversation
+    /// read-only; a guest's rows do not open.
+    private func reviewsCard(_ reviews: [TranscriptReview]) -> some View {
+        let pending = reviews.filter(\.status.isPending)
+        let finished = reviews.filter { !$0.status.isPending }
+        let open = !expanded.contains("reviews-closed")
+        let showsFinished = expanded.contains("reviews-finished")
+        let running = pending.filter { $0.status == .running }.count
+        let queued = pending.count - running
+        let counts: [String] = pending.isEmpty
+            ? ["\(finished.count) finished"]
+            : [running > 0 ? "\(running) running" : nil, queued > 0 ? "\(queued) queued" : nil].compactMap { $0 }
+        return VStack(alignment: .leading, spacing: 8) {
+            Button { toggleCard("reviews-closed") } label: {
+                HStack(spacing: 6) {
+                    ChatRowView.chevron(open: open, color: Palette.textFaint)
+                    Text("GITMOOT REVIEW · \(counts.joined(separator: " · ").uppercased())")
+                        .font(Typography.machine(10.5 * textScale, .semibold)).tracking(1.2).foregroundStyle(Palette.textFaint)
+                    Spacer(minLength: 8)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Gitmoot review, \(counts.joined(separator: ", "))")
+            .accessibilityHint(open ? "Hides the reviews" : "Shows the reviews")
+            .accessibilityIdentifier("chat-gitmoot-reviews-toggle")
+            if open {
+                ForEach(pending) { reviewRow($0) }
+                if !finished.isEmpty {
+                    Button { toggleCard("reviews-finished") } label: {
+                        HStack(spacing: 6) {
+                            ChatRowView.chevron(open: showsFinished, color: Palette.textFaint)
+                            Text("\(finished.count) finished")
+                                .font(Typography.app(12 * textScale, .semibold)).foregroundStyle(Palette.textFaint)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(finished.count) finished")
+                    .accessibilityHint(showsFinished ? "Hides the finished reviews" : "Shows the finished reviews")
+                    .accessibilityIdentifier("chat-gitmoot-reviews-finished")
+                    if showsFinished {
+                        ForEach(finished) { reviewRow($0) }
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).fill(Palette.surface))
+        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).strokeBorder(Palette.hairline, lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat-gitmoot-reviews")
+    }
+
+    private func reviewRow(_ review: TranscriptReview) -> some View {
+        ChatReviewRow(review: review,
+                      opens: !viewer.isGuest && review.hasTranscript && model.store.topic == nil) {
+            model.presentation.sheet = .review(review)
+        }
+        .equatable()
+    }
+
     private func toggleCard(_ key: String) {
         withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) { toggle(key) }
     }
@@ -2433,6 +2516,170 @@ private struct ChatSubagentRow: View, Equatable {
     }
 }
 
+private extension TranscriptReview {
+    /// `PR #697 · herdr`: the pull request and the repo's short name; the repo alone without a
+    /// pull request, the run id without either.
+    var chatTitle: String {
+        let repoName = repo.flatMap { $0.split(separator: "/").last.map(String.init) }
+        guard let pullRequest else { return repoName ?? runID }
+        return ["PR #\(pullRequest)", repoName].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// The sandbox template's short name: `gitmoot-omp-review-rust-v1` reads `rust`.
+    var sandboxName: String? {
+        guard var name = sandbox, !name.isEmpty else { return nil }
+        let prefix = "gitmoot-omp-review-"
+        if name.hasPrefix(prefix) { name.removeFirst(prefix.count) }
+        if let dash = name.lastIndex(of: "-") {
+            let version = name[name.index(after: dash)...]
+            if version.count > 1, version.first == "v", version.dropFirst().allSatisfy(\.isNumber) {
+                name = String(name[..<dash])
+            }
+        }
+        return name.isEmpty ? nil : name
+    }
+}
+
+/// One gitmoot review in the chat's Gitmoot review card: its pull request, who reviews it and
+/// where it runs, and how long it has been pending (ticking in its own `TimelineView`, so only
+/// that text redraws each second) or its verdict. Equatable on what it draws, like
+/// `ChatSubagentRow`.
+private struct ChatReviewRow: View, Equatable {
+    let review: TranscriptReview
+    /// Tapping opens its conversation (an owner's review with a transcript).
+    let opens: Bool
+    let onOpen: () -> Void
+
+    @Environment(\.chatTextScale) private var textScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    nonisolated static func == (lhs: ChatReviewRow, rhs: ChatReviewRow) -> Bool {
+        lhs.review == rhs.review && lhs.opens == rhs.opens
+    }
+
+    var body: some View {
+        if opens {
+            Button(action: onOpen) { content }
+                .buttonStyle(.plain)
+                .accessibilityLabel(spoken)
+                .accessibilityHint("Opens its conversation")
+                .accessibilityIdentifier("chat-gitmoot-review-row")
+        } else {
+            content
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(spoken)
+                .accessibilityIdentifier("chat-gitmoot-review-row")
+        }
+    }
+
+    private var content: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            StatusDot(dot)
+                .alignmentGuide(.firstTextBaseline) { $0[.bottom] }
+                .frame(width: 12)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(review.chatTitle)
+                    .font(Typography.app(14 * textScale, .semibold))
+                    .foregroundStyle(Palette.text)
+                    .lineLimit(1)
+                place
+                    .font(Typography.app(12.5 * textScale))
+                    .foregroundStyle(Palette.textFaint)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            outcome
+                .font(Typography.app(12.5 * textScale))
+                .foregroundStyle(Palette.textFaint)
+                .lineLimit(1)
+            if opens {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(Palette.textFaint)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    private var dot: StatusDot.Status {
+        switch review.status {
+        case .queued, .cancelled, .unknown: return .idle
+        case .running: return .working
+        case .approved: return .done
+        case .changesRequested: return .waiting
+        case .blocked, .failed: return .died
+        }
+    }
+
+    /// Who reviews it and where: `herdr-astra-review · remote sandbox · rust`, or
+    /// `this machine · <host>` (the host in the machine face).
+    private var place: Text {
+        let reviewer = review.reviewer.map { Text("\($0) · ") } ?? Text("")
+        switch review.location {
+        case .remote:
+            return reviewer + Text("remote sandbox") + (review.sandboxName.map { Text(" · \($0)") } ?? Text(""))
+        case .local:
+            let host = review.machine.map { Text(" · ") + Text($0).font(Typography.machine(12.5 * textScale)) }
+            return reviewer + Text("this machine") + (host ?? Text(""))
+        case .unknown:
+            return reviewer + Text("location unknown")
+        }
+    }
+
+    private var placeWords: String {
+        let reviewer = review.reviewer.map { "\($0), " } ?? ""
+        switch review.location {
+        case .remote: return reviewer + (["remote sandbox", review.sandboxName].compactMap { $0 }.joined(separator: ", "))
+        case .local: return reviewer + (["this machine", review.machine].compactMap { $0 }.joined(separator: ", "))
+        case .unknown: return reviewer + "location unknown"
+        }
+    }
+
+    /// Pending: how long since it was requested, ticking. Finished: the verdict.
+    @ViewBuilder private var outcome: some View {
+        if review.status.isPending {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                let nowMs = UInt64(max(context.date.timeIntervalSince1970 * 1000, 0))
+                let elapsed = review.requestedMs > 0 && nowMs > review.requestedMs
+                    ? ChatDay.duration(ms: nowMs - review.requestedMs) : statusWord
+                Text(elapsed)
+                    .monospacedDigit()
+                    .contentTransition(AppMotion.numericText(reduceMotion: reduceMotion))
+                    .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: elapsed)
+                    .fixedSize()
+            }
+        } else {
+            // The verdict keeps its width; the place line truncates first.
+            Text(verdict).fixedSize()
+        }
+    }
+
+    private var statusWord: String {
+        switch review.status {
+        case .queued: return "queued"
+        case .running: return "running"
+        case .approved: return "approved"
+        case .changesRequested: return "changes requested"
+        case .blocked: return "blocked"
+        case .failed: return "failed"
+        case .cancelled: return "cancelled"
+        case .unknown: return "status unknown"
+        }
+    }
+
+    /// `changes requested · 3 findings`; no count when there are none or gitmoot gave none.
+    private var verdict: String {
+        guard let findings = review.findings, findings > 0 else { return statusWord }
+        return "\(statusWord) · \(findings) \(findings == 1 ? "finding" : "findings")"
+    }
+
+    private var spoken: String {
+        [review.chatTitle, placeWords, review.status.isPending ? statusWord : verdict.replacingOccurrences(of: " · ", with: ", ")]
+            .joined(separator: ", ")
+    }
+}
+
 extension View {
     /// The chat's sheets (`ChatPresentation`), attached by the page that mounts the chat rather
     /// than by ChatView, so they stay presented while the chat is unmounted in the background.
@@ -2479,7 +2726,9 @@ private struct ChatSheets: ViewModifier {
         case .selectText(let text):
             ChatSelectTextSheet(text: text.text)
         case .subagent(let subagent):
-            ChatSubagentSheet(client: client, target: model.target, subagent: subagent)
+            ChatReadOnlySheet(client: client, target: model.target, source: .subagent(subagent))
+        case .review(let review):
+            ChatReadOnlySheet(client: client, target: model.target, source: .review(review))
         }
     }
 }
@@ -2524,19 +2773,56 @@ private struct ChatQuestionSheet: View {
     }
 }
 
-/// A subagent's own conversation, read-only: the chat over its session file
-/// (`agent.transcript` with `subagent`), with no composer. It polls while the subagent runs.
-private struct ChatSubagentSheet: View {
+/// A subagent's or a gitmoot review's conversation, read-only: the chat over its transcript
+/// (`agent.transcript` with `subagent` or `review`), with no composer. It polls while the
+/// subagent runs or the review is pending.
+private struct ChatReadOnlySheet: View {
+    enum Source {
+        case subagent(TranscriptSubagent)
+        case review(TranscriptReview)
+
+        var live: Bool {
+            switch self {
+            case .subagent(let subagent): return subagent.status.isRunning
+            case .review(let review): return review.status.isPending
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .subagent(let subagent): return subagent.id
+            case .review(let review):
+                guard let pullRequest = review.pullRequest else { return "Gitmoot review" }
+                return "Gitmoot review · PR #\(pullRequest)"
+            }
+        }
+
+        /// The accessibility identifier stem: `chat-subagent` or `chat-gitmoot-review`.
+        var identifier: String {
+            switch self {
+            case .subagent: return "chat-subagent"
+            case .review: return "chat-gitmoot-review"
+            }
+        }
+
+        @MainActor func model(target: String) -> ChatModel {
+            switch self {
+            case .subagent(let subagent): return ChatModel(target: target, subagent: subagent.id)
+            case .review(let review): return ChatModel(target: target, review: review.runID)
+            }
+        }
+    }
+
     let client: HerdrClient
-    let subagent: TranscriptSubagent
+    let source: Source
     @StateObject private var model: ChatModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
 
-    init(client: HerdrClient, target: String, subagent: TranscriptSubagent) {
+    init(client: HerdrClient, target: String, source: Source) {
         self.client = client
-        self.subagent = subagent
-        _model = StateObject(wrappedValue: ChatModel(target: target, subagent: subagent.id))
+        self.source = source
+        _model = StateObject(wrappedValue: source.model(target: target))
     }
 
     var body: some View {
@@ -2547,22 +2833,22 @@ private struct ChatSubagentSheet: View {
                 // again on return.
                 if scenePhase.mountsChat {
                     ChatView(client: client, model: model, viewer: .owner, eventsPaneID: nil, isActive: true,
-                             live: subagent.status.isRunning, agentStatus: nil, ground: Palette.groundMachine,
+                             live: source.live, agentStatus: nil, ground: Palette.groundMachine,
                              onOpenTerminal: { dismiss() })
                 } else {
                     Palette.groundMachine.ignoresSafeArea()
                 }
             }
-            .navigationTitle(subagent.id)
+            .navigationTitle(source.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
-                        .accessibilityIdentifier("chat-subagent-done")
+                        .accessibilityIdentifier("\(source.identifier)-done")
                 }
             }
         }
-        .accessibilityIdentifier("chat-subagent-transcript")
+        .accessibilityIdentifier("\(source.identifier)-transcript")
         // Its own notes, questions and Select Text, above its background unmount too.
         .chatSheets(client: client, model: model, viewer: .owner, presents: true, onOpenTerminal: { dismiss() })
     }
