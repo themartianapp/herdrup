@@ -120,15 +120,16 @@ final class GuestShellTests: XCTestCase {
         for _ in 0..<6 where !picker.exists || !picker.isHittable { app.swipeDown() }
         XCTAssertTrue(picker.isHittable, "the omp picker should be on screen")
         XCTAssertEqual(picker.value as? String, "Chat", "Chat should be the default")
-        // The menu's items are the Chat and Terminal buttons that appear when it opens: a guest
-        // page's own Chat | Terminal switch, if one is on screen beside Settings, is never tapped.
-        let named = { (label: String) in app.buttons.matching(NSPredicate(format: "label == %@", label)) }
-        let onScreen = Set((named("Chat").allElementsBoundByIndex + named("Terminal").allElementsBoundByIndex)
-            .map { NSCoder.string(for: $0.frame) })
+        // The menu's items are the Chat and Terminal buttons that appear when it opens. The
+        // app's other Chat and Terminal buttons (a guest page's tabs, an agent's Chat | Terminal
+        // switch or a topic's Terminal button beside Settings on the iPad) carry these
+        // identifiers, and the menu's UIActions carry none of them, so a moved page control can
+        // never pass for an item, whatever its frame.
+        let pageSwitches = ["guest-tab-chat", "guest-tab-terminal", "chat-switch-chat", "chat-switch-terminal",
+                            "topic-terminal"]
         let menuItem = { (label: String) in
-            named(label).allElementsBoundByIndex.first {
-                !onScreen.contains(NSCoder.string(for: $0.frame)) && $0.isHittable
-            }
+            app.buttons.matching(NSPredicate(format: "label == %@ AND NOT (identifier IN %@)", label, pageSwitches))
+                .allElementsBoundByIndex.first { $0.isHittableOnScreen }
         }
         picker.tap()
         XCTAssertTrue(poll(5, every: 0.2) { menuItem("Terminal") != nil && menuItem("Chat") != nil },

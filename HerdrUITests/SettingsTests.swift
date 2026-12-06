@@ -95,13 +95,39 @@ final class SettingsTests: XCTestCase {
     ///
     /// Drives both directions from whatever state the simulator was left in, and leaves
     /// it OFF, so neither the assertion nor a later test depends on run order.
+    ///
+    /// The row above it in the same group, Instant typing, is launched holding a stored value
+    /// no version wrote: the menu picker must read its fallback, Auto (the default the runtime
+    /// uses too, `PredictiveEchoSetting`), and the open menu with Auto checked is attached as
+    /// the receipt for that checkmark (#1052 review). The argument domain only overrides the
+    /// read for this launch, so nothing is left behind.
     func testJavaScriptPreviewSwitchFlipsAndExplainsItself() {
-        let app = XCUIApplication.launched(mock: "settings")
+        let app = XCUIApplication.forUITest()
+        app.launchEnvironment["HERDR_SCREENSHOT_MOCK"] = "settings"
+        app.launchArguments += ["-predictiveEcho", "no-such-mode"]
+        app.launch()
 
         // Proposal B (#572): the switch is an inline row of the root's Preferences group,
         // its explanation the row's subtitle.
         let heading = app.staticTexts["PREFERENCES"]
         XCTAssertTrue(heading.exists(within: 10), "Settings should carry a Preferences group")
+
+        let typing = app.buttons["settings-instant-typing"]
+        for _ in 0..<8 where !typing.isHittableOnScreen { app.swipeUp() }
+        XCTAssertTrue(typing.waitForHittable(timeout: 5), "Preferences should offer Instant typing")
+        XCTAssertEqual(typing.value as? String, "Auto", "an unknown stored value must read as the default")
+        typing.tap()
+        // The menu's Auto, found as testAgentFinishesOffersOnlyMyRequestsWithAFallbackNote finds
+        // its items: not the picker, not a static text.
+        let auto = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label == 'Auto' AND identifier != 'settings-instant-typing' AND elementType != %lu",
+            XCUIElement.ElementType.staticText.rawValue)).firstMatch
+        XCTAssertTrue(auto.waitForHittable(timeout: 5), "the menu should offer Auto")
+        auto.waitForSettledFrame()
+        attach(app, "settings-instant-typing-unknown-value-menu")
+        auto.tap()
+        XCTAssertTrue(auto.waitForNotHittable(timeout: 5), "choosing Auto should close the menu")
+        XCTAssertEqual(typing.value as? String, "Auto")
 
         let row = app.staticTexts["Run JavaScript in previews"]
         XCTAssertTrue(row.exists(within: 10))

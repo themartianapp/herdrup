@@ -25,11 +25,13 @@ class TerminalInteractionTestCase: XCTestCase {
     /// Mounts the `mode` fixture with `environment`. In a class that reuses the app, the
     /// running app is reset instead when it has the same launch key, unless `fresh`; the
     /// readiness checks below are the same either way. Without reuse `fresh` changes nothing:
-    /// every launch is fresh.
-    func launch(_ mode: String, environment: [String: String] = [:], fresh: Bool = false) {
+    /// every launch is fresh. `duringReset`: `XCUIApplication.reused`'s.
+    func launch(_ mode: String, environment: [String: String] = [:], fresh: Bool = false,
+                duringReset: ((_ generation: XCUIElement, _ current: String) -> Void)? = nil) {
         fixtureMode = mode
         if type(of: self).reuseApp {
-            app = XCUIApplication.reused(mock: mode, environment: environment, fresh: fresh)
+            app = XCUIApplication.reused(mock: mode, environment: environment, fresh: fresh,
+                                         duringReset: duringReset)
         } else {
             app = XCUIApplication.forUITest()
             app.launchEnvironment.merge(environment) { _, new in new }

@@ -14,13 +14,15 @@ extension XCUIApplication {
     }
 
     /// A new app launched into the `HERDR_SCREENSHOT_MOCK` fixture `mock`, with
-    /// `environment` added to its launch environment (a key there wins over the mock).
+    /// `environment` added to its launch environment. `mock` wins over a
+    /// `HERDR_SCREENSHOT_MOCK` in `environment`, as in `TerminalInteractionTestCase.launch`
+    /// without reuse, so reusing an app changes how long it lives, never which fixture it shows.
     /// On iPad, a window an earlier test or job left behind is returned to full screen
     /// first (FullScreen.swift): one frame read when it is already full screen.
     static func launched(mock: String, environment: [String: String] = [:]) -> XCUIApplication {
         let app = XCUIApplication.forUITest()
-        app.launchEnvironment["HERDR_SCREENSHOT_MOCK"] = mock
         app.launchEnvironment.merge(environment) { _, new in new }
+        app.launchEnvironment["HERDR_SCREENSHOT_MOCK"] = mock
         app.launch()
         if UIDevice.current.userInterfaceIdiom == .pad, app.windows.firstMatch.exists(within: 10), !app.isFullScreen {
             app.restoreFullScreen()
@@ -41,7 +43,14 @@ extension XCUIApplication {
     /// before still running past the drain's bound) fails this test, so a regression that
     /// dirties every reset shows instead of passing as slower fresh launches (herdr-app's
     /// #1061 review); its retry launches fresh. One that never finishes fails the test too.
-    static func reused(mock: String, environment: [String: String] = [:], fresh: Bool = false) -> XCUIApplication {
+    /// `duringReset` runs right after the reset notification is posted, before this waits for
+    /// the next generation, with the generation's probe and the label it reads until the reset
+    /// is done.
+    static func reused(mock: String, environment: [String: String] = [:], fresh: Bool = false,
+                       duringReset: ((_ generation: XCUIElement, _ current: String) -> Void)? = nil) -> XCUIApplication {
+        // The launch key holds what the app gets: `mock` decides the fixture (`launched`).
+        var environment = environment
+        environment["HERDR_SCREENSHOT_MOCK"] = nil
         if !fresh, let last = ReusedApp.last, last.mock == mock, last.environment == environment,
            last.app.launchEnvironment == last.launchEnvironment, last.app.state == .runningForeground {
             // By identifier only: a string subscript also compares labels and values, and
@@ -57,6 +66,7 @@ extension XCUIApplication {
                     CFNotificationCenterGetDarwinNotifyCenter(),
                     CFNotificationName("com.jerryfane.herdr.uitest-reset.\(last.token)" as CFString),
                     nil, nil, true)
+                duringReset?(probe, "\(last.token):\(last.generation)")
                 let next = "\(last.token):\(last.generation + 1)"
                 let dirty = "\(last.token):\(last.generation):dirty"
                 var label = ""
@@ -87,6 +97,19 @@ extension XCUIApplication {
                                    launchEnvironment: app.launchEnvironment, token: token, generation: 0)
         return app
     }
+
+    /// Holds or releases the resize gate of the app `reused` launched last, or of the one it is
+    /// resetting (App/TerminalInteractionHarness.swift `TerminalInteractionDriver.gate`;
+    /// `UITestReset.gateNotification`, change both together). `hold` is false to release.
+    static func holdResizes(_ hold: Bool, token: String) {
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            CFNotificationName("com.jerryfane.herdr.uitest-gate-\(hold ? "hold" : "release").\(token)" as CFString),
+            nil, nil, true)
+    }
+
+    /// The reuse token of the app `reused` launched or reset last, nil when none is current.
+    static var reuseToken: String? { ReusedApp.last?.token }
 
     var terminalSurface: XCUIElement {
         // String subscripts also compare labels/values. A first-match walk can

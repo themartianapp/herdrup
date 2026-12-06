@@ -17,17 +17,19 @@ import UIKit
 
 /// A menu Picker drawn by `label`: a tap opens `choices` with the current one checked, and a
 /// chosen item writes `selection`. The current choice is the one `selection` holds, or
-/// `fallback` when it holds none of them (an unset or unknown stored setting); its label is
-/// both the button's accessibility value and the text `label` gets, so what the row reads and
-/// what the menu checks can't disagree. The button carries the accessibility element: `title`,
-/// the value and `identifier`, as `.accessibilityLabel/Value/Identifier` on a `Menu`. `label`
-/// is told the current choice's label and whether the button is pressed.
+/// `fallback` when it holds none of them (an unset or unknown stored setting). A caller whose
+/// choices cover every value its binding can hold (an exhaustive enum) passes no fallback.
+/// The current choice's label is both the button's accessibility value and the text `label`
+/// gets, so what the row reads and what the menu checks can't disagree. The button carries the
+/// accessibility element: `title`, the value and `identifier`, as
+/// `.accessibilityLabel/Value/Identifier` on a `Menu`. `label` is told the current choice's
+/// label and whether the button is pressed.
 struct StablePickerMenu<Value: Hashable, Label: View>: View {
     let title: String
     let identifier: String
     let selection: Binding<Value>
     let choices: [(label: String, value: Value)]
-    let fallback: Value
+    let fallback: Value?
     let label: (_ value: String, _ pressed: Bool) -> Label
 
     /// Kept for the view's life: the button holds only this, so a redraw never touches its menu.
@@ -37,7 +39,7 @@ struct StablePickerMenu<Value: Hashable, Label: View>: View {
     @Environment(\.isEnabled) private var isEnabled
 
     init(_ title: String, identifier: String, selection: Binding<Value>,
-         choices: [(label: String, value: Value)], fallback: Value,
+         choices: [(label: String, value: Value)], fallback: Value? = nil,
          @ViewBuilder label: @escaping (_ value: String, _ pressed: Bool) -> Label) {
         self.title = title
         self.identifier = identifier
@@ -47,9 +49,9 @@ struct StablePickerMenu<Value: Hashable, Label: View>: View {
         self.label = label
     }
 
-    /// The choice `selection` holds, or `fallback`'s when it holds none of them.
+    /// The choice `selection` holds, or `fallback` when it holds none of them (nil without one).
     private static func current(_ choices: [(label: String, value: Value)], _ selection: Value,
-                                fallback: Value) -> Value {
+                                fallback: Value?) -> Value? {
         choices.contains { $0.value == selection } ? selection : fallback
     }
 

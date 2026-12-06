@@ -9799,7 +9799,7 @@ struct SettingsView: View {
             glyphRow("Instant typing", systemImage: "keyboard",
                      subtitle: "Shows what you type at once and checks it against the server.") {
                 SettingsMenuPicker("Instant typing", identifier: "settings-instant-typing",
-                                   selection: $predictiveEcho, fallback: PredictionEngine.Mode.auto.rawValue,
+                                   selection: $predictiveEcho, fallback: PredictiveEchoSetting.defaultValue,
                                    choices: [(label: "Auto", value: PredictionEngine.Mode.auto.rawValue),
                                              (label: "Always", value: PredictionEngine.Mode.always.rawValue),
                                              (label: "Off", value: PredictionEngine.Mode.off.rawValue)])
@@ -10611,9 +10611,9 @@ struct SettingsView: View {
             HStack {
                 Text("An agent finishes").font(Typography.app(17)).foregroundStyle(Palette.text)
                 Spacer()
-                // Every case is a choice, so the stored value is always one of them.
+                // Every case is a choice, so the stored value is always one of them: no fallback.
                 SettingsMenuPicker("An agent finishes", identifier: "settings-notify-finishes",
-                                   selection: finishNotifications, fallback: finishNotifications.wrappedValue,
+                                   selection: finishNotifications,
                                    choices: FinishNotifications.allCases.map { (label: $0.label, value: $0) })
             }
             if finishNotifications.wrappedValue == .mine, turnOriginSupported == false {
