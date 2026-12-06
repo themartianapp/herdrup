@@ -6958,7 +6958,7 @@ struct TerminalPaneContent: View {
     var body: some View {
         // Observe the text-size setting so the pane chrome re-renders at the new scale.
         let _ = uiFontScale
-        return ZStack {
+        return ZStack(alignment: .top) {
             // The terminal is its own ground — one shade under the app (groundMachine
             // #0B0D1C vs ground #13162A). Per the design, the output IS the ground and
             // the chrome floats over it; this is that base shade.
@@ -7197,9 +7197,12 @@ struct TerminalPaneContent: View {
                     }
             }
             // THE HEADER FLOATS OVER THE CONTENT, as on desktop (owner, 2026-12-06): no band,
-            // the chat scrolls on up under its glass controls over a fade of the ground.
-            .overlay(alignment: .top) {
-                if !topicFullScreen { floatingHeader }
+            // the chat scrolls on up under its glass controls over a fade of the ground. A
+            // sibling layer above the content, as Gram's floating header (`GramFloatingHeader`),
+            // not an overlay of it: with the overlay, a question's "Open question" below the
+            // header was not hittable after find closed (ChatUXSmokeTests).
+            if !topicFullScreen {
+                floatingHeader.zIndex(1)
             }
         }
         // Left-edge swipe → back to the agents list. Edge-only, so it never fights the
