@@ -359,7 +359,9 @@ final class TerminalResizeTests: TerminalInteractionTestCase {
             settled(); anchor(); attach("sidebar-\(orientation.rawValue)")
             XCUIDevice.shared.orientation = orientation
             settled(); anchor(); attach("orientation-\(orientation.rawValue)")
-            onscreen("terminal-sidebar-toggle")?.tap()
+            // Hidden, the panel and its toggle are off screen: the round Show sidebar button
+            // at the detail's leading edge brings it back.
+            onscreen("Show sidebar", requiringHittable: true)?.tap()
             settled(); anchor()
         }
         let originalColumns = try XCTUnwrap(probe()["cols"] as? Int)
