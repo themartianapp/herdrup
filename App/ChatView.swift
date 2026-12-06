@@ -2327,11 +2327,12 @@ struct ChatView: View {
         let finished = reviews.filter(\.isFinished)
         let open = !expanded.contains("reviews-closed")
         let showsFinished = expanded.contains("reviews-finished")
-        let running = pending.filter { $0.status == .running }.count
-        let queued = pending.count - running
+        let tally = TranscriptReviewCounts(reviews)
         let counts: [String] = pending.isEmpty
-            ? ["\(finished.count) finished"]
-            : [running > 0 ? "\(running) running" : nil, queued > 0 ? "\(queued) queued" : nil].compactMap { $0 }
+            ? ["\(tally.finished) finished"]
+            : [tally.running > 0 ? "\(tally.running) running" : nil,
+               tally.queued > 0 ? "\(tally.queued) queued" : nil,
+               tally.unconfirmed > 0 ? "\(tally.unconfirmed) pending" : nil].compactMap { $0 }
         return VStack(alignment: .leading, spacing: 8) {
             Button { toggleCard("reviews-closed") } label: {
                 HStack(spacing: 6) {

@@ -296,6 +296,22 @@ final class AgentTranscriptClientTests: XCTestCase {
         XCTAssertTrue(TranscriptReview(runID: "r", status: .approved, requestedMs: 1).isFinished)
     }
 
+    /// #1121 post-merge P1: `unknown` with no finish time has not been reported by gitmoot; it
+    /// may already be running, so the header counts it as pending, not queued.
+    func testAnUnconfirmedReviewCountsAsPendingNotQueued() {
+        let counts = TranscriptReviewCounts([
+            TranscriptReview(runID: "new", status: .unknown, requestedMs: 1),
+            TranscriptReview(runID: "q", status: .queued, requestedMs: 1),
+            TranscriptReview(runID: "r", status: .running, requestedMs: 1),
+            TranscriptReview(runID: "done", status: .approved, requestedMs: 1),
+            TranscriptReview(runID: "gone", status: .unknown, requestedMs: 1, finishedMs: 2),
+        ])
+        XCTAssertEqual(counts.unconfirmed, 1)
+        XCTAssertEqual(counts.queued, 1)
+        XCTAssertEqual(counts.running, 1)
+        XCTAssertEqual(counts.finished, 2)
+    }
+
     func testTranscriptRefusalsAreTyped() async {
         let cases: [(String, String, AgentTranscriptError)] = [
             ("agent_not_found", "no agent", .agentNotFound),

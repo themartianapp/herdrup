@@ -341,11 +341,16 @@ public struct ContentCacheScope: Sendable {
     /// Whether an agent list is kept, without reading it.
     public func hasAgents() -> Bool { cache.contains(agentsPath) }
 
-    /// The newest chat page last fetched for `target`.
+    /// The newest chat page last fetched for `target`. A review's kept page that names another
+    /// session (kept by a build that cached a daemon's fallback to the agent's own
+    /// conversation) is a miss: it is never painted as the review's.
     public func transcript(target: String, subagent: String? = nil, review: String? = nil) -> AgentTranscriptPage? {
         guard shows(target),
-              let data = cache.read(transcriptPath(target: target, subagent: subagent, review: review)) else { return nil }
-        return try? JSONDecoder().decode(ResultEnvelope<AgentTranscriptPage>.self, from: data).result
+              let data = cache.read(transcriptPath(target: target, subagent: subagent, review: review)),
+              let page = try? JSONDecoder().decode(ResultEnvelope<AgentTranscriptPage>.self, from: data).result
+        else { return nil }
+        if let review, page.sessionID != review { return nil }
+        return page
     }
 
     /// Whether a chat page is kept for `target`, without reading it.
