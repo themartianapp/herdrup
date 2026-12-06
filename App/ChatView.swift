@@ -1365,16 +1365,18 @@ struct ChatView: View {
         ScrollView {
             transcriptColumn(proxy, hits: hits)
         }
-        // Under a floating header the rows begin below it. While find is open its scope bar
-        // carries the inset instead (below), so the two are never added together.
-        .contentMargins(.top, findRequest == nil ? topInset : 0, for: .scrollContent)
-        .contentMargins(.top, topInset, for: .scrollIndicators)
         .coordinateSpace(name: Self.scrollSpace)
         .scrollDismissesKeyboard(.interactively)
+        // Under a floating header the rows begin below it and scroll on up under its glass: a
+        // clear spacer of its height in the top safe area, with the find scope bar below it.
+        // ONE inset for both, never contentMargins for the header beside a safe-area bar for
+        // find: switching between the two as find closed left the found row under the header.
         .safeAreaInset(edge: .top, spacing: 0) {
-            if findRequest != nil {
-                searchScope(proxy).padding(.horizontal, 16).padding(.vertical, 8).background(ground)
-                    .padding(.top, topInset)
+            VStack(spacing: 0) {
+                Color.clear.frame(height: topInset).allowsHitTesting(false)
+                if findRequest != nil {
+                    searchScope(proxy).padding(.horizontal, 16).padding(.vertical, 8).background(ground)
+                }
             }
         }
         // The top fade, where no header floats over the chat; a floating header brings its own.
