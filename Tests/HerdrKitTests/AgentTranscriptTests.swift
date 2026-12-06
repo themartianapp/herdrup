@@ -245,7 +245,8 @@ final class AgentTranscriptClientTests: XCTestCase {
     func testReviewTranscriptRequestCarriesTheReviewAndItsRefusalsAreTyped() async throws {
         let reviewPong =
             #"{"id":"x","result":{"type":"pong","version":"0.9.9","protocol":22,"capabilities":{"agent_transcript":true,"agent_transcript_review":true}}}"#
-        let page = #"{"id":"x","result":{"type":"agent_transcript","entries":[],"before":null,"after":"a"}}"#
+        // As herdr: a review's page carries its run as the session.
+        let page = #"{"id":"x","result":{"type":"agent_transcript","session_id":"local-review-herdr-697-1","entries":[],"before":null,"after":"a"}}"#
         let transport = RecordingTransport(replies: ["ping": reviewPong], otherwise: page)
         let client = HerdrClient(transport: transport)
         _ = try await client.agentTranscript(target: "w1:p1", review: "local-review-herdr-697-1")
@@ -284,6 +285,15 @@ final class AgentTranscriptClientTests: XCTestCase {
             XCTAssertEqual(error as? AgentTranscriptError, .unsupported)
         }
         XCTAssertFalse(older.requests.contains { $0.method == "agent.transcript" })
+    }
+
+    /// herdrup#1115: herdr answers `unknown` with no finish time while its status lookup of a
+    /// new request is still out; that review is not finished.
+    func testAReviewIsFinishedOnlyOnAFinalStatusOrAFinishTime() {
+        XCTAssertFalse(TranscriptReview(runID: "r", status: .unknown, requestedMs: 1).isFinished)
+        XCTAssertTrue(TranscriptReview(runID: "r", status: .unknown, requestedMs: 1, finishedMs: 2).isFinished)
+        XCTAssertFalse(TranscriptReview(runID: "r", status: .running, requestedMs: 1).isFinished)
+        XCTAssertTrue(TranscriptReview(runID: "r", status: .approved, requestedMs: 1).isFinished)
     }
 
     func testTranscriptRefusalsAreTyped() async {

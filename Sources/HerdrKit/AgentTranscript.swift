@@ -968,6 +968,13 @@ public struct TranscriptReview: Decodable, Sendable, Equatable, Identifiable {
 
     public var id: String { runID }
 
+    /// Finished: a final status, or gitmoot's finish time. `unknown` without one is a run
+    /// gitmoot has not answered for yet (a review just requested): it stays with the pending.
+    public var isFinished: Bool {
+        if status.isPending { return false }
+        return status != .unknown || finishedMs != nil
+    }
+
     public init(runID: String, repo: String? = nil, pullRequest: UInt64? = nil, headSHA: String? = nil,
                 reviewer: String? = nil, model: String? = nil, status: TranscriptReviewStatus,
                 location: TranscriptReviewLocation = .unknown, machine: String? = nil, sandbox: String? = nil,

@@ -300,7 +300,8 @@ final class ChatMockConversation: @unchecked Sendable {
             "type": "agent_transcript",
             "agent": "herdr-app",
             "pane_id": ChatMockTransport.paneID,
-            "session_id": "mock-review-\(review)",
+            // As herdr: a review's page carries its run as the session (the client checks it).
+            "session_id": review,
             "entries": [
                 Self.entry("\(review)-prompt", requested, ["kind": "user",
                                                            "text": "Review pull request #\(pr) at its head."]),

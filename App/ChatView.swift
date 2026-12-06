@@ -2323,8 +2323,8 @@ struct ChatView: View {
     /// into one line. An owner's row with a transcript opens that review's conversation
     /// read-only; a guest's rows do not open.
     private func reviewsCard(_ reviews: [TranscriptReview]) -> some View {
-        let pending = reviews.filter(\.status.isPending)
-        let finished = reviews.filter { !$0.status.isPending }
+        let pending = reviews.filter { !$0.isFinished }
+        let finished = reviews.filter(\.isFinished)
         let open = !expanded.contains("reviews-closed")
         let showsFinished = expanded.contains("reviews-finished")
         let running = pending.filter { $0.status == .running }.count
@@ -2638,7 +2638,7 @@ private struct ChatReviewRow: View, Equatable {
 
     /// Pending: how long since it was requested, ticking. Finished: the verdict.
     @ViewBuilder private var outcome: some View {
-        if review.status.isPending {
+        if !review.isFinished {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 let nowMs = UInt64(max(context.date.timeIntervalSince1970 * 1000, 0))
                 let elapsed = review.requestedMs > 0 && nowMs > review.requestedMs
@@ -2675,7 +2675,7 @@ private struct ChatReviewRow: View, Equatable {
     }
 
     private var spoken: String {
-        [review.chatTitle, placeWords, review.status.isPending ? statusWord : verdict.replacingOccurrences(of: " · ", with: ", ")]
+        [review.chatTitle, placeWords, review.isFinished ? verdict.replacingOccurrences(of: " · ", with: ", ") : statusWord]
             .joined(separator: ", ")
     }
 }
@@ -2784,7 +2784,7 @@ private struct ChatReadOnlySheet: View {
         var live: Bool {
             switch self {
             case .subagent(let subagent): return subagent.status.isRunning
-            case .review(let review): return review.status.isPending
+            case .review(let review): return !review.isFinished
             }
         }
 

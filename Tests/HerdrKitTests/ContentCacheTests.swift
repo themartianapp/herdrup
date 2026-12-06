@@ -593,6 +593,31 @@ final class ContentCacheTests: XCTestCase {
         scope.storeTerminalText("screen", pane: long)
         XCTAssertEqual(scope.terminalText(pane: long), "screen")
     }
+
+    /// herdrup#1115: a daemon older than the capability this client learned ignores `review`
+    /// and answers with the agent's own conversation. That page is neither shown nor kept as
+    /// the review's, and the review's kept page stays.
+    func testAReviewPageForAnotherSessionIsRefusedAndNotKept() async throws {
+        let scope = cache().scope(machine: "me@mac:22", session: nil)
+        let pong = #"{"id":"x","result":{"type":"pong","version":"0.9.9","protocol":22,"capabilities":{"agent_transcript":true,"agent_transcript_review":true}}}"#
+        var session = "run-1"
+        let transport = RecordingTransport { method, _ in
+            if method == "ping" { return pong }
+            return #"{"id":"x","result":{"type":"agent_transcript","session_id":"\#(session)","entries":[{"id":"e1","ts_ms":1,"kind":"reply","text":"\#(session) says","final":true}],"before":null,"after":"a"}}"#
+        }
+        let client = HerdrClient(transport: transport, contentCache: scope)
+        let review = try await client.agentTranscript(target: "w1:p1", review: "run-1")
+        XCTAssertEqual(review.sessionID, "run-1")
+
+        session = "parent-session"
+        do {
+            _ = try await client.agentTranscript(target: "w1:p1", review: "run-1")
+            XCTFail("another session's page must not be shown as the review's")
+        } catch {
+            XCTAssertEqual(error as? AgentTranscriptError, .unsupported)
+        }
+        XCTAssertEqual(scope.transcript(target: "w1:p1", review: "run-1")?.sessionID, "run-1")
+    }
 }
 
 /// The Chat's cold start: a kept page shows at once, and the first refresh replaces it.
