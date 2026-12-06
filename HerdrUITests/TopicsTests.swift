@@ -139,7 +139,15 @@ final class TopicsTests: XCTestCase {
         }
         app.buttons["topics-inbox-row"].tap()
         XCTAssertTrue(app.otherElements["chat-view"].firstMatch.exists(within: 8), "the Inbox is the agent's own Chat")
-        XCTAssertTrue(app.buttons["chat-switch-chat"].isSelected)
+        if isPad {
+            // Owner, 2026-12-06: the Inbox opens beside the topics column, like a topic.
+            XCTAssertTrue(app.buttons["chat-switch-topics"].isSelected, "the topics column stays")
+            XCTAssertTrue(poll(5, every: 0.3) { app.buttons["topics-inbox-row"].isSelected },
+                          "the Inbox is the open conversation")
+            XCTAssertTrue(diokan.exists, "beside the topics")
+        } else {
+            XCTAssertTrue(app.buttons["chat-switch-chat"].isSelected)
+        }
         XCTAssertTrue(app.descendants(matching: .any)["chat-ask"].exists(within: 8),
                       "the agent's own conversation, with its question")
     }
