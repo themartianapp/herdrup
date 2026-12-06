@@ -2151,10 +2151,17 @@ public actor HerdrClient {
         let keeper = before == nil && after == nil && topic == nil ? contentCache : nil
         do {
             var page = try await call("agent.transcript", params, as: AgentTranscriptPage.self,
-                                      record: keeper.map { cache in { line, _ in
+                                      record: keeper.map { cache in { line, served in
+                                          // A review's page names its run; any other is never
+                                          // kept as that review's (see the check below).
+                                          guard review == nil || served.sessionID == review else { return }
                                           cache.recordTranscript(line, target: target, subagent: subagent,
                                                                  review: review)
                                       } })
+            // A review's page carries the run as its session. One that does not came from a
+            // server that ignored `review` (a daemon older than the capability this client
+            // learned) and is the agent's own conversation: not shown as the review's.
+            if let review, page.sessionID != review { throw AgentTranscriptError.unsupported }
             page.askedForRelays = relayEntries == true
             return page
         } catch let error as APIError {
