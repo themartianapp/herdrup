@@ -2111,7 +2111,8 @@ public actor HerdrClient {
     /// `before` pages back from an older page's cursor; `after` returns what was appended
     /// (or changed) since a page's `after` cursor; neither asks for the newest turns.
     /// `limit` counts turns and is clamped to the server's 1...50. `subagent` pages that
-    /// subagent's own conversation (a `TranscriptSubagent.id` with `hasTranscript`). `topic`
+    /// subagent's own conversation (a `TranscriptSubagent.id` with `hasTranscript`); `review`
+    /// pages a gitmoot review's (a `TranscriptReview.runID` with `hasTranscript`). `topic`
     /// pages that topic's conversation (an `AgentTopic.id`); it is sent only to a server that
     /// advertises `agent_transcript_topic`, and refused here as `.unsupported` otherwise,
     /// because a server that ignores it would answer with the agent's own conversation.
@@ -2121,7 +2122,7 @@ public actor HerdrClient {
     /// that cannot deserialize the method reports `.unsupported` like a non-omp agent.
     public func agentTranscript(
         target: String, before: String? = nil, after: String? = nil, limit: UInt32? = nil,
-        subagent: String? = nil, heldFrom: String? = nil, topic: String? = nil
+        subagent: String? = nil, review: String? = nil, heldFrom: String? = nil, topic: String? = nil
     ) async throws -> AgentTranscriptPage {
         // One read of the capabilities decides both the topic gate and the relay entries. A
         // topic's page waits on them (the probe, or the `ping` already on its way). The Inbox's
@@ -2139,15 +2140,17 @@ public actor HerdrClient {
         let relayEntries: Bool? = capabilities?.transcriptRelayEntries == true ? true : nil
         let params = AgentTranscriptParams(target: target, before: before, after: after,
                                            limit: limit.map { min(max($0, 1), 50) }, subagent: subagent,
-                                           heldFrom: heldFrom, topic: topic, relayEntries: relayEntries)
+                                           review: review, heldFrom: heldFrom, topic: topic,
+                                           relayEntries: relayEntries)
         // The newest page (no cursor) is what a chat opens on, so it is what a cold start
         // paints from; a page of older history or of appended entries is not. A topic's page
-        // is not kept: the cache holds one page per agent (and subagent), the Inbox's.
+        // is not kept: the cache holds one page per agent (and subagent or review), the Inbox's.
         let keeper = before == nil && after == nil && topic == nil ? contentCache : nil
         do {
             var page = try await call("agent.transcript", params, as: AgentTranscriptPage.self,
                                       record: keeper.map { cache in { line, _ in
-                                          cache.recordTranscript(line, target: target, subagent: subagent)
+                                          cache.recordTranscript(line, target: target, subagent: subagent,
+                                                                 review: review)
                                       } })
             page.askedForRelays = relayEntries == true
             return page
@@ -2158,6 +2161,8 @@ public actor HerdrClient {
             case "transcript_unavailable": throw AgentTranscriptError.unavailable
             case "cursor_expired": throw AgentTranscriptError.cursorExpired
             case "subagent_not_found": throw AgentTranscriptError.subagentNotFound
+            case "review_not_found": throw AgentTranscriptError.reviewNotFound
+            case "review_unavailable": throw AgentTranscriptError.reviewUnavailable
             case "topic_not_found": throw AgentTranscriptError.topicNotFound
             case "invalid_request"
                 where error.message.lowercased().contains("unknown variant")

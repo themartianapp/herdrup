@@ -4,7 +4,7 @@ import XCTest
 final class ChatUXSmokeTests: XCTestCase {
     private func launch(failingRefresh: Bool = false, pendingQuestion: Bool = false, large: Bool = false,
                         copyFixture: Bool = false, plan: String = "", mermaid: Bool = false, svg: Bool = false,
-                        longSession: Bool = false, subagents: Bool = false,
+                        longSession: Bool = false, subagents: Bool = false, reviews: Bool = false,
                         environment: [String: String] = [:]) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication.launched(mock: "chatview", environment: [
@@ -17,7 +17,8 @@ final class ChatUXSmokeTests: XCTestCase {
             "HERDR_CHAT_UX_MERMAID": mermaid ? "1" : "0",
             "HERDR_CHAT_UX_SVG": svg ? "1" : "0",
             "HERDR_CHAT_UX_LONG_SESSION": longSession ? "1" : "0",
-            "HERDR_CHAT_UX_SUBAGENTS": subagents ? "1" : "0"
+            "HERDR_CHAT_UX_SUBAGENTS": subagents ? "1" : "0",
+            "HERDR_CHAT_UX_REVIEWS": reviews ? "1" : "0"
         ].merging(environment) { _, new in new })
         let agent = app.staticTexts["herdr-app"].firstMatch
         if !agent.exists {
@@ -184,6 +185,41 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertTrue(app.buttons["chat-subagent-done"].exists)
         record(app, "A subagent's own conversation, read-only")
         app.buttons["chat-subagent-done"].tap()
+        XCTAssertTrue(conversation.gone(within: 5), app.debugDescription)
+        XCTAssertTrue(toggle.exists)
+    }
+
+    /// gitmoot reviews the agent requested show in their own card, like the Subagents card:
+    /// the pending one as a row saying where it runs, the finished one folded with its
+    /// verdict; an owner's row opens that review's conversation, read-only.
+    func testGitmootReviewCardShowsWhereReviewsRunAndOpensAReviewTranscript() {
+        let app = launch(reviews: true)
+        let toggle = app.buttons["chat-gitmoot-reviews-toggle"]
+        XCTAssertTrue(toggle.exists(within: 12), app.debugDescription)
+        XCTAssertEqual(toggle.label, "Gitmoot review, 1 running")
+        XCTAssertTrue(app.descendants(matching: .any)["chat-gitmoot-reviews"].firstMatch.exists)
+        let rows = app.descendants(matching: .any).matching(identifier: "chat-gitmoot-review-row")
+        XCTAssertEqual(rows.count, 1, "finished reviews start folded: \(app.debugDescription)")
+        XCTAssertTrue(rows.element(boundBy: 0).label.hasPrefix(
+            "PR #697 · herdr, herdr-astra-review, remote sandbox, rust, running"), rows.element(boundBy: 0).label)
+        let finished = app.buttons["chat-gitmoot-reviews-finished"]
+        XCTAssertTrue(finished.exists, app.debugDescription)
+        XCTAssertEqual(finished.label, "1 finished")
+
+        finished.tap()
+        expectation(for: NSPredicate(format: "count == 2"), evaluatedWith: rows)
+        waitForExpectations(timeout: 5)
+        XCTAssertEqual(rows.element(boundBy: 1).label,
+                       "PR #1112 · herdrup, herdrup-kimi-review, this machine, fixture-host, approved")
+        record(app, "chat-gitmoot-review")
+
+        rows.element(boundBy: 0).tap()
+        let conversation = app.staticTexts["Review #697 fixture conversation."]
+        XCTAssertTrue(conversation.exists(within: 10), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Review pull request #697 at its head."].exists, app.debugDescription)
+        XCTAssertTrue(app.buttons["chat-gitmoot-review-done"].exists)
+        record(app, "chat-gitmoot-review-sheet")
+        app.buttons["chat-gitmoot-review-done"].tap()
         XCTAssertTrue(conversation.gone(within: 5), app.debugDescription)
         XCTAssertTrue(toggle.exists)
     }

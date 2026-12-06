@@ -309,8 +309,17 @@ public struct ContentCacheScope: Sendable {
 
     private var agentsPath: String { directory + "/agents.json" }
     private var gramPath: String { directory + "/gram.json" }
-    private func transcriptPath(target: String, subagent: String?) -> String {
-        directory + "/chat-" + ContentCache.fileSafe(subagent.map { target + "\u{1F}" + $0 } ?? target) + ".json"
+    /// One page per agent, and one per subagent or gitmoot review of it (their read-only sheets).
+    private func transcriptPath(target: String, subagent: String?, review: String?) -> String {
+        let key: String
+        if let review {
+            key = target + "\u{1F}review\u{1F}" + review
+        } else if let subagent {
+            key = target + "\u{1F}" + subagent
+        } else {
+            key = target
+        }
+        return directory + "/chat-" + ContentCache.fileSafe(key) + ".json"
     }
     private func terminalPath(pane: String) -> String {
         directory + "/term-" + ContentCache.fileSafe(pane) + ".txt"
@@ -333,14 +342,15 @@ public struct ContentCacheScope: Sendable {
     public func hasAgents() -> Bool { cache.contains(agentsPath) }
 
     /// The newest chat page last fetched for `target`.
-    public func transcript(target: String, subagent: String? = nil) -> AgentTranscriptPage? {
-        guard shows(target), let data = cache.read(transcriptPath(target: target, subagent: subagent)) else { return nil }
+    public func transcript(target: String, subagent: String? = nil, review: String? = nil) -> AgentTranscriptPage? {
+        guard shows(target),
+              let data = cache.read(transcriptPath(target: target, subagent: subagent, review: review)) else { return nil }
         return try? JSONDecoder().decode(ResultEnvelope<AgentTranscriptPage>.self, from: data).result
     }
 
     /// Whether a chat page is kept for `target`, without reading it.
     public func hasTranscript(target: String) -> Bool {
-        shows(target) && cache.contains(transcriptPath(target: target, subagent: nil))
+        shows(target) && cache.contains(transcriptPath(target: target, subagent: nil, review: nil))
     }
 
     /// The Gram inbox's last first page. Never for a guest: a share has no owner inbox.
@@ -396,9 +406,9 @@ public struct ContentCacheScope: Sendable {
         put(filtered, at: agentsPath, sentAt: sentAt)
     }
 
-    func recordTranscript(_ responseLine: String, target: String, subagent: String?) {
+    func recordTranscript(_ responseLine: String, target: String, subagent: String?, review: String?) {
         guard shows(target) else { return }
-        put(Data(responseLine.utf8), at: transcriptPath(target: target, subagent: subagent))
+        put(Data(responseLine.utf8), at: transcriptPath(target: target, subagent: subagent, review: review))
     }
 
     func recordGramHead(_ responseLine: String) {

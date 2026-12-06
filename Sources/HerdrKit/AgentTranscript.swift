@@ -11,7 +11,8 @@ import Foundation
 
 /// Params of `agent.transcript`. `before` and `after` are mutually exclusive (the server
 /// refuses both); neither asks for the newest page. `subagent` pages that subagent's own
-/// conversation (owner only) instead of the agent's. `topic` pages that topic's conversation
+/// conversation (owner only) instead of the agent's; `review` pages a gitmoot review run's
+/// conversation (owner only) the same way. `topic` pages that topic's conversation
 /// instead (servers advertising `agent_topics` only). Nil values are left out of the request,
 /// so a server that predates topics never sees the key.
 public struct AgentTranscriptParams: Encodable, Sendable, Equatable {
@@ -20,6 +21,8 @@ public struct AgentTranscriptParams: Encodable, Sendable, Equatable {
     public let after: String?
     public let limit: UInt32?
     public let subagent: String?
+    /// A gitmoot run id (`TranscriptReview.runID`): pages that review's conversation.
+    public let review: String?
     /// With `after`: the `before` cursor of the oldest page held, or "" when the whole
     /// session is held, so herdr re-sends changed origin marks for scrolled-in history too
     /// (herdr #430). Older servers ignore it.
@@ -29,19 +32,20 @@ public struct AgentTranscriptParams: Encodable, Sendable, Equatable {
     public let relayEntries: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case target, before, after, limit, subagent, topic
+        case target, before, after, limit, subagent, review, topic
         case heldFrom = "held_from"
         case relayEntries = "relay_entries"
     }
 
     public init(target: String, before: String? = nil, after: String? = nil, limit: UInt32? = nil,
-                subagent: String? = nil, heldFrom: String? = nil, topic: String? = nil,
+                subagent: String? = nil, review: String? = nil, heldFrom: String? = nil, topic: String? = nil,
                 relayEntries: Bool? = nil) {
         self.target = target
         self.before = before
         self.after = after
         self.limit = limit
         self.subagent = subagent
+        self.review = review
         self.heldFrom = heldFrom
         self.topic = topic
         self.relayEntries = relayEntries
@@ -914,6 +918,110 @@ public struct TranscriptSubagent: Decodable, Sendable, Equatable, Identifiable {
     }
 }
 
+/// Where a gitmoot review stands (`gitmoot run show`'s state and the verdict's decision).
+public enum TranscriptReviewStatus: String, Sendable, Equatable {
+    case queued, running, approved
+    case changesRequested = "changes_requested"
+    case blocked, failed, cancelled, unknown
+
+    /// Queued or running: no verdict yet.
+    public var isPending: Bool {
+        switch self {
+        case .queued, .running: return true
+        case .approved, .changesRequested, .blocked, .failed, .cancelled, .unknown: return false
+        }
+    }
+}
+
+/// Where gitmoot runs a review: on the host (`local`), in a remote sandbox (`remote`), or not
+/// known yet (gitmoot has not answered).
+public enum TranscriptReviewLocation: String, Sendable, Equatable {
+    case local, remote, unknown
+}
+
+/// A gitmoot review the agent requested (`gitmoot review request`), as the page's live
+/// metadata like `TranscriptSubagent`: every one still pending, plus those that finished in
+/// the newest turn.
+public struct TranscriptReview: Decodable, Sendable, Equatable, Identifiable {
+    /// gitmoot's run id, e.g. `local-review-review-router-18ee9537d62f231e-1`.
+    public let runID: String
+    /// `owner/repo`.
+    public let repo: String?
+    public let pullRequest: UInt64?
+    public let headSHA: String?
+    /// gitmoot's reviewer, e.g. `herdr-astra-review`.
+    public let reviewer: String?
+    public let model: String?
+    public let status: TranscriptReviewStatus
+    public let location: TranscriptReviewLocation
+    /// `local` only: the host's name.
+    public let machine: String?
+    /// `remote` only: gitmoot's sandbox template, e.g. `gitmoot-omp-review-rust-v1`.
+    public let sandbox: String?
+    public let requestedMs: UInt64
+    public let finishedMs: UInt64?
+    /// The verdict's summary (owner only).
+    public let summary: String?
+    public let findings: UInt32?
+    /// The review's own conversation can be paged (`agent.transcript` with `review`).
+    public let hasTranscript: Bool
+
+    public var id: String { runID }
+
+    public init(runID: String, repo: String? = nil, pullRequest: UInt64? = nil, headSHA: String? = nil,
+                reviewer: String? = nil, model: String? = nil, status: TranscriptReviewStatus,
+                location: TranscriptReviewLocation = .unknown, machine: String? = nil, sandbox: String? = nil,
+                requestedMs: UInt64, finishedMs: UInt64? = nil, summary: String? = nil,
+                findings: UInt32? = nil, hasTranscript: Bool = false) {
+        self.runID = runID
+        self.repo = repo
+        self.pullRequest = pullRequest
+        self.headSHA = headSHA
+        self.reviewer = reviewer
+        self.model = model
+        self.status = status
+        self.location = location
+        self.machine = machine
+        self.sandbox = sandbox
+        self.requestedMs = requestedMs
+        self.finishedMs = finishedMs
+        self.summary = summary
+        self.findings = findings
+        self.hasTranscript = hasTranscript
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case repo, reviewer, model, status, location, machine, sandbox, summary, findings
+        case runID = "run_id"
+        case pullRequest = "pull_request"
+        case headSHA = "head_sha"
+        case requestedMs = "requested_ms"
+        case finishedMs = "finished_ms"
+        case hasTranscript = "has_transcript"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(runID: try c.decode(String.self, forKey: .runID),
+                  repo: try c.decodeIfPresent(String.self, forKey: .repo),
+                  pullRequest: try c.decodeIfPresent(UInt64.self, forKey: .pullRequest),
+                  headSHA: try c.decodeIfPresent(String.self, forKey: .headSHA),
+                  reviewer: try c.decodeIfPresent(String.self, forKey: .reviewer),
+                  model: try c.decodeIfPresent(String.self, forKey: .model),
+                  status: try c.decodeIfPresent(String.self, forKey: .status)
+                    .flatMap(TranscriptReviewStatus.init(rawValue:)) ?? .unknown,
+                  location: try c.decodeIfPresent(String.self, forKey: .location)
+                    .flatMap(TranscriptReviewLocation.init(rawValue:)) ?? .unknown,
+                  machine: try c.decodeIfPresent(String.self, forKey: .machine),
+                  sandbox: try c.decodeIfPresent(String.self, forKey: .sandbox),
+                  requestedMs: try c.decodeIfPresent(UInt64.self, forKey: .requestedMs) ?? 0,
+                  finishedMs: try c.decodeIfPresent(UInt64.self, forKey: .finishedMs),
+                  summary: try c.decodeIfPresent(String.self, forKey: .summary),
+                  findings: try c.decodeIfPresent(UInt32.self, forKey: .findings),
+                  hasTranscript: try c.decodeIfPresent(Bool.self, forKey: .hasTranscript) ?? false)
+    }
+}
+
 /// Result of `agent.transcript` (`type: "agent_transcript"`), entries oldest first.
 public struct AgentTranscriptPage: Decodable, Sendable, Equatable {
     public let agent: String?
@@ -931,6 +1039,8 @@ public struct AgentTranscriptPage: Decodable, Sendable, Equatable {
     public let recap: TranscriptRecap?
     /// The subagents omp's `task` tool spawned (running, and finished this turn); nil when none.
     public let subagents: [TranscriptSubagent]?
+    /// The gitmoot reviews the agent requested (pending, and finished this turn); nil when none.
+    public let reviews: [TranscriptReview]?
     /// On an `after` page, the ids of the entries herdr re-sent from before the cursor (origin
     /// marks, steps whose status changed) rather than appended since; every other entry is
     /// new. nil from a herdr that does not say (see `TranscriptStore.mergeAfter`).
@@ -945,7 +1055,7 @@ public struct AgentTranscriptPage: Decodable, Sendable, Equatable {
                 pendingAsk: TranscriptPendingAsk? = nil, working: TranscriptWorking? = nil,
                 model: TranscriptModel? = nil, plan: [TranscriptPlanItem]? = nil,
                 recap: TranscriptRecap? = nil, subagents: [TranscriptSubagent]? = nil,
-                resent: [String]? = nil) {
+                reviews: [TranscriptReview]? = nil, resent: [String]? = nil) {
         self.agent = agent
         self.paneID = paneID
         self.sessionID = sessionID
@@ -958,11 +1068,12 @@ public struct AgentTranscriptPage: Decodable, Sendable, Equatable {
         self.plan = plan
         self.recap = recap
         self.subagents = subagents
+        self.reviews = reviews
         self.resent = resent
     }
 
     enum CodingKeys: String, CodingKey {
-        case agent, entries, before, after, working, model, plan, recap, subagents, resent
+        case agent, entries, before, after, working, model, plan, recap, subagents, reviews, resent
         case paneID = "pane_id"
         case sessionID = "session_id"
         case pendingAsk = "pending_ask"
@@ -980,6 +1091,10 @@ public enum AgentTranscriptError: Error, Equatable, Sendable {
     case cursorExpired
     /// `subagent` names no subagent conversation of this agent (or the reader is a guest).
     case subagentNotFound
+    /// `review` names no gitmoot review this agent requested (or the reader is a guest).
+    case reviewNotFound
+    /// gitmoot is not installed or the review's transcript could not be read right now.
+    case reviewUnavailable
     /// `topic` names no topic of this agent (`topic_not_found`).
     case topicNotFound
 }

@@ -110,6 +110,9 @@ final class ChatMockConversation: @unchecked Sendable {
         if let subagent = params["subagent"] as? String {
             return subagentTranscript(id: id, subagent: subagent)
         }
+        if let review = params["review"] as? String {
+            return reviewTranscript(id: id, review: review)
+        }
         let limit = max(1, min(params["limit"] as? Int ?? 20, 50))
         let (turns, sent) = lock.withLock {
             // A live refresh finds the agent's newest work (`HERDR_MOCK_CHAT_GROWTH`).
@@ -181,6 +184,9 @@ final class ChatMockConversation: @unchecked Sendable {
         if let subagents = subagents {
             result["subagents"] = subagents
         }
+        if let reviews = reviews {
+            result["reviews"] = reviews
+        }
         return Self.encode(id: id, result: result)
     }
 
@@ -244,6 +250,71 @@ final class ChatMockConversation: @unchecked Sendable {
             "working": NSNull(),
             "pending_ask": NSNull(),
             "model": ["provider": "fixture", "id": "fixture-subagent-model", "thinking_level": "medium"],
+        ]
+        return Self.encode(id: id, result: result)
+    }
+
+    // MARK: Gitmoot reviews
+
+    /// `HERDR_CHAT_UX_REVIEWS=1`: the agent requested two gitmoot reviews, ordered as herdr
+    /// sends them (pending first, newest first): one running in a remote Rust sandbox, one
+    /// approved on this machine with no findings. A guest gets no summary and no transcript.
+    private var reviews: [[String: Any]]? {
+        guard ProcessInfo.processInfo.environment["HERDR_CHAT_UX_REVIEWS"] == "1" else { return nil }
+        let owner = audience == .owner
+        let now = Self.launchMs
+        func review(_ runID: String, repo: String, pr: UInt64, reviewer: String, status: String,
+                    location: String, machine: String? = nil, sandbox: String? = nil, requestedAgo: UInt64,
+                    finishedAgo: UInt64? = nil, summary: String? = nil, findings: Int? = nil) -> [String: Any] {
+            // A nil field goes out as JSON null, as herdr sends it.
+            let fields: [String: Any?] = [
+                "run_id": runID, "repo": repo, "pull_request": pr, "head_sha": "18ee9537d62f",
+                "reviewer": reviewer, "model": "fixture-review-model", "status": status,
+                "location": location, "machine": machine, "sandbox": sandbox,
+                "requested_ms": now - requestedAgo, "finished_ms": finishedAgo.map { now - $0 },
+                "summary": owner ? summary : nil, "findings": findings,
+                "has_transcript": owner,
+            ]
+            return fields.mapValues { $0 ?? NSNull() }
+        }
+        return [
+            review("local-review-herdr-697-1", repo: "fixture/herdr", pr: 697, reviewer: "herdr-astra-review",
+                   status: "running", location: "remote", sandbox: "gitmoot-omp-review-rust-v1",
+                   requestedAgo: 95_000),
+            review("local-review-herdrup-1112-1", repo: "fixture/herdrup", pr: 1112,
+                   reviewer: "herdrup-kimi-review", status: "approved", location: "local", machine: "fixture-host",
+                   requestedAgo: 900_000, finishedAgo: 420_000, summary: "No blocking issues.", findings: 0),
+        ]
+    }
+
+    /// `agent.transcript` with `review`: that review's conversation, one turn (the reviewer's
+    /// prompt, one tool call, its answer so far). A guest is refused like a forged target.
+    private func reviewTranscript(id: String, review: String) -> String {
+        guard audience == .owner,
+              let fixture = reviews?.first(where: { $0["run_id"] as? String == review }) else {
+            return Self.error(id: id, code: "review_not_found", message: "no such review")
+        }
+        let requested = fixture["requested_ms"] as? UInt64 ?? Self.launchMs
+        let pr = fixture["pull_request"] as? UInt64 ?? 0
+        let result: [String: Any] = [
+            "type": "agent_transcript",
+            "agent": "herdr-app",
+            "pane_id": ChatMockTransport.paneID,
+            "session_id": "mock-review-\(review)",
+            "entries": [
+                Self.entry("\(review)-prompt", requested, ["kind": "user",
+                                                           "text": "Review pull request #\(pr) at its head."]),
+                Self.entry("\(review)-step", requested + 5_000, ["kind": "step", "tool": "bash", "status": "ok",
+                                                                 "intent": "Running cargo test",
+                                                                 "detail": "412 passed, 0 failed"]),
+                Self.entry("\(review)-reply", requested + 9_000, ["kind": "reply", "final": true,
+                                                                  "text": "Review #\(pr) fixture conversation."]),
+            ],
+            "before": NSNull(),
+            "after": "a1",
+            "working": NSNull(),
+            "pending_ask": NSNull(),
+            "model": ["provider": "fixture", "id": "fixture-review-model", "thinking_level": "medium"],
         ]
         return Self.encode(id: id, result: result)
     }

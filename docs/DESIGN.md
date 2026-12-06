@@ -71,9 +71,13 @@ herdr's JSON API exposes both, so panes and agents become real UI objects instea
   and completion divider use current session metadata. A blocked checklist item shows its pause
   icon without the blocker text. A Subagents card lists the subagents omp's `task` tool runs
   (what each does now and for how long; finished ones fold into one line), and an owner can open
-  a subagent's own conversation read-only. A compaction summary is not a completion recap; guests
-  do not receive private recap text, blocker details, subagent assignments or subagent
-  conversations. Chat text size is separate from terminal text size; the existing size controls
+  a subagent's own conversation read-only. A Gitmoot review card lists the reviews the agent
+  requested with `gitmoot review request` (the pull request, the reviewer, where gitmoot runs it:
+  this machine and its hostname, or a remote sandbox and its template; how long a pending one has
+  run, else its verdict and findings), and an owner can open a review's conversation read-only.
+  A compaction summary is not a completion recap; guests do not receive private recap text,
+  blocker details, subagent assignments, review summaries, or subagent or review conversations.
+  Chat text size is separate from terminal text size; the existing size controls
   and shortcuts affect the selected surface. Markdown tables wrap to the available width and
   scroll horizontally only when their columns cannot fit readably.
   Find searches the active Chat or Terminal view. Chat search treats punctuation literally,

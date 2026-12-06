@@ -229,6 +229,8 @@ public final class TranscriptStore {
     /// The subagent whose own conversation this store pages (read-only), or nil for the
     /// agent's.
     public let subagent: String?
+    /// The gitmoot review (run id) whose conversation this store pages (read-only), or nil.
+    public let review: String?
     /// The topic whose conversation this store pages (`agent.transcript` with `topic`), or nil
     /// for the agent's own one (the Inbox). One store per (agent, topic).
     public let topic: String?
@@ -242,6 +244,11 @@ public final class TranscriptStore {
     /// Live metadata like `plan`: the newest and every `after` page replace it (absent
     /// clears it); an older page never rolls it back.
     public private(set) var subagents: [TranscriptSubagent] = []
+    /// The gitmoot reviews the agent requested: live metadata like `subagents`.
+    public private(set) var reviews: [TranscriptReview] = []
+
+    /// A subagent's or a gitmoot review's conversation: read-only, never the agent's own.
+    public var pagesSideConversation: Bool { subagent != nil || review != nil }
 
     public var currentPlan: [TranscriptPlanItem] {
         if let plan { return plan }
@@ -308,12 +315,13 @@ public final class TranscriptStore {
     /// The clock that ages unmatched sends (`TranscriptOutbox.demoteUnseen`); tests inject one.
     private let now: () -> Date
 
-    public init(target: String, subagent: String? = nil, topic: String? = nil,
+    public init(target: String, subagent: String? = nil, review: String? = nil, topic: String? = nil,
                 pageTurns: UInt32 = TranscriptStore.pageTurns,
                 newestPageTurns: UInt32 = TranscriptStore.newestPageTurns,
                 now: @escaping () -> Date = { Date() }) {
         self.target = target
         self.subagent = subagent
+        self.review = review
         self.topic = topic
         self.pageTurns = pageTurns
         self.newestPageTurns = newestPageTurns
@@ -390,7 +398,7 @@ public final class TranscriptStore {
             // What this store holds, so marks herdr learns late reach scrolled-in history too.
             let heldFrom = hasOlder ? beforeCursor : ""
             let page = try await client.agentTranscript(target: target, after: after, subagent: subagent,
-                                                        heldFrom: heldFrom, topic: topic)
+                                                        review: review, heldFrom: heldFrom, topic: topic)
             guard version == generation else { return false }
             if let session = page.sessionID, let known = sessionID, session != known {
                 // omp started a new session in this pane: the old cursor's history is not
@@ -433,7 +441,7 @@ public final class TranscriptStore {
         let version = generation
         do {
             let page = try await client.agentTranscript(target: target, limit: newestPageTurns, subagent: subagent,
-                                                        topic: topic)
+                                                        review: review, topic: topic)
             guard version == generation else { return false }
             applyNewest(page)
             return true
@@ -460,6 +468,7 @@ public final class TranscriptStore {
         model = page.model
         plan = page.plan
         subagents = page.subagents ?? []
+        reviews = page.reviews ?? []
         recap = page.recap
         pendingAsk = page.pendingAsk
         working = page.working
@@ -491,7 +500,7 @@ public final class TranscriptStore {
         let page: AgentTranscriptPage
         do {
             page = try await client.agentTranscript(target: target, before: before, limit: pageTurns,
-                                                    subagent: subagent, topic: topic)
+                                                    subagent: subagent, review: review, topic: topic)
         } catch AgentTranscriptError.cursorExpired {
             guard version == generation else { return false }
             // The file was replaced under us: the history we hold is no longer pageable.
@@ -583,7 +592,7 @@ public final class TranscriptStore {
         let unchanged = loaded && lastError == nil && hasSnapshot
             && newest == entries && (page.before != nil) == hasOlder
             && page.model == model && page.plan == plan && page.recap == recap
-            && (page.subagents ?? []) == subagents
+            && (page.subagents ?? []) == subagents && (page.reviews ?? []) == reviews
             && page.pendingAsk == pendingAsk && page.working == working
             && page.sessionID == sessionID && outbox == outboxBefore
         hasSnapshot = true
@@ -592,6 +601,7 @@ public final class TranscriptStore {
         model = page.model
         plan = page.plan
         subagents = page.subagents ?? []
+        reviews = page.reviews ?? []
         recap = page.recap
         entries = newest
         beforeCursor = page.before
@@ -678,11 +688,12 @@ public final class TranscriptStore {
             || (page.working == nil) != (working == nil)
         let notifies = regroups || page.working != working
             || page.model != model || page.plan != plan || page.recap != recap
-            || (page.subagents ?? []) != subagents
+            || (page.subagents ?? []) != subagents || (page.reviews ?? []) != reviews
             || outbox != outboxBefore || lastError != nil || !loaded
         model = page.model
         plan = page.plan
         subagents = page.subagents ?? []
+        reviews = page.reviews ?? []
         recap = page.recap
         pendingAsk = page.pendingAsk
         working = page.working
