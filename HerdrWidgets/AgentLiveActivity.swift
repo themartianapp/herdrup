@@ -564,6 +564,7 @@ private enum WidgetFont {
 
 private enum WidgetPalette {
     static let ground = Color(hex6: 0x13162A)
+    static let text = Color(hex6: 0xEEF0F7)
     /// Lift the small island text above the lock-screen token for contrast on black.
     static let islandTextFaint = Color(hex6: 0x767DA3)
     static let textDim = Color(hex6: 0x99A0BC)
