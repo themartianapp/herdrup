@@ -388,6 +388,29 @@ final class GuestShareTests: XCTestCase {
         XCTAssertTrue(header.label.contains("HerdrUp account · 2 devices"), header.label)
     }
 
+    /// iPad with the sidebar hidden: the round Show sidebar button must not cover the person
+    /// page's Back (#1116 post-merge P1), whose bar is a `SectionTopBar`, not the pane header.
+    func testHiddenSidebarLeavesThePersonPagesBackReachable() throws {
+        guard UIDevice.current.userInterfaceIdiom == .pad else {
+            throw XCTSkip("the floating sidebar and its Show sidebar button are iPad-only")
+        }
+        openAccountPeople()
+        openPerson("Nike")
+        let hide = app.buttons["Hide sidebar"].firstMatch
+        XCTAssertTrue(hide.waitForHittable(timeout: Self.actionTimeout), "the sidebar offers Hide sidebar")
+        hide.tap()
+        let show = app.buttons["Show sidebar"].firstMatch
+        let back = element("guest-person-back")
+        XCTAssertTrue(show.waitForHittable(timeout: Self.actionTimeout), "Show sidebar appears once the sidebar is hidden")
+        XCTAssertTrue(back.waitForHittable(timeout: Self.actionTimeout), "Back stays on screen")
+        let showFrame = show.frame, backFrame = back.frame
+        designShot("shares-o2-person-sidebar-hidden")
+        // The hidden state is remembered across launches: bring the sidebar back first.
+        show.tap()
+        XCTAssertTrue(hide.waitForHittable(timeout: Self.actionTimeout), "Show sidebar brings the sidebar back")
+        XCTAssertFalse(showFrame.intersects(backFrame), "Show sidebar \(showFrame) covers Back \(backFrame)")
+    }
+
     /// An agent's Remove ends that one share only, and its confirmation names the devices
     /// that share reaches: the browser never opened orgstudio.
     func testRemovingOneAgentKeepsTheOther() {

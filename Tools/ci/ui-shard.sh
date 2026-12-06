@@ -998,6 +998,7 @@ case "$shard" in
     run_suite iPadGuestPeople "$IPAD_UDID" 10m \
       -only-testing:HerdrUITests/GuestShareTests/testPeopleListOneRowPerPersonWithTheirDevices \
       -only-testing:HerdrUITests/GuestShareTests/testPersonPageListsAgentsAndDevicesAndRemovesADevice \
+      -only-testing:HerdrUITests/GuestShareTests/testHiddenSidebarLeavesThePersonPagesBackReachable \
       -only-testing:HerdrUITests/GuestShareTests/testRemovingAPersonAsksThenRemovesEveryShare || failed=1
     check_classes_ran TestReceipts/iPadGuestPeople-first.xcresult GuestShareTests || failed=1
     # AgentListChromeTests shrinks the app into a window on purpose, and iPadOS keeps that
