@@ -399,12 +399,14 @@ private struct LockScreenRow: View {
         row.status == .needsYou && row.unconfirmed ? "may need you" : row.status.label.lowercased()
     }
 
+    /// The name, then `harness · context` in normal mode. In Always-On the status word is a
+    /// separate label after it (see `body`), so a long name truncates before the status does.
     private var label: Text {
         var text = Text(row.name)
             .font(WidgetFont.geistSemiBold(15))
             .foregroundStyle(isLuminanceReduced ? WidgetPalette.textDim : WidgetPalette.text)
-        if let secondary = isLuminanceReduced ? Optional(statusWord) : detail {
-            text = text + Text("  \(secondary)")
+        if !isLuminanceReduced, let detail {
+            text = text + Text("  \(detail)")
                 .font(WidgetFont.geist(13))
                 .foregroundStyle(WidgetPalette.contextInk)
         }
@@ -421,22 +423,23 @@ private struct LockScreenRow: View {
     /// stopped rows show no time, and Always-On drops it with the other secondary text.
     private var elapsed: Elapsed? {
         guard !isLuminanceReduced, row.status == .needsYou || row.status == .working,
-              let since = row.since else { return nil }
+              let since = row.since, since > 0 else { return nil }
         let now = Date()
         // `since` is the host's clock; if it runs ahead of the phone's, a future start
         // would make the system timer count down to zero first.
         let start = min(Date(timeIntervalSince1970: since), now)
         let seconds = now.timeIntervalSince(start)
-        // From one day on, a day count: it does not go stale between pushes, and the ticking
-        // timer stays under "100:00:00", the first value wider than its 58 pt column.
-        if seconds >= 86_400 { return .days(Int(seconds / 86_400)) }
+        // From one day on, a day count, which keeps the column under "100:00:00", the first
+        // timer value wider than 58 pt. It cannot tick, so it reads as a lower bound ("2d+")
+        // that stays true however long the card goes without a push.
+        if seconds >= 86_400 { return .days(Int(min(seconds / 86_400, 999))) }
         return .ticking(start)
     }
 
     private func elapsedText(_ elapsed: Elapsed) -> Text {
         switch elapsed {
         case .ticking(let start): return Text(start, style: .timer)
-        case .days(let days): return Text("\(days)d")
+        case .days(let days): return Text("\(days)d+")
         }
     }
 
@@ -451,6 +454,14 @@ private struct LockScreenRow: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            if isLuminanceReduced {
+                // Its own label at its full width: the name truncates first.
+                Text(statusWord)
+                    .font(WidgetFont.geist(13))
+                    .foregroundStyle(WidgetPalette.contextInk)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
             if let elapsed {
                 // A `.timer` Text claims the widest value it could show; pin its width.
                 elapsedText(elapsed)
@@ -742,6 +753,10 @@ struct WidgetGallery: View {
         Date().addingTimeInterval(-seconds).timeIntervalSince1970
     }
 
+    /// The cases also drawn in Always-On, by title: long names included, where the status
+    /// word must survive a truncated name.
+    private static let alwaysOnTitles = ["one waiting", "all working", "mixed · all statuses", "long names · truncation"]
+
     var body: some View {
         ScrollView {
             VStack(spacing: 18) {
@@ -749,9 +764,11 @@ struct WidgetGallery: View {
                     ForEach(Array(Self.cases.enumerated()), id: \.offset) { _, item in
                         card(item, backdrop: backdrop)
                     }
-                    card(("one waiting · always-on", Self.cases[0].1), backdrop: backdrop, dimmed: true)
-                    card(("all working · always-on", Self.cases[1].1), backdrop: backdrop, dimmed: true)
-                    card(("mixed · always-on", Self.cases[2].1), backdrop: backdrop, dimmed: true)
+                    ForEach(Self.alwaysOnTitles, id: \.self) { title in
+                        if let state = Self.cases.first(where: { $0.0 == title })?.1 {
+                            card(("\(title) · always-on", state), backdrop: backdrop, dimmed: true)
+                        }
+                    }
                 }
                 ForEach(Array(Self.cases.enumerated()), id: \.offset) { _, item in
                     island(item)
