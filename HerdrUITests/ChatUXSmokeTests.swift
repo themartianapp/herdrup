@@ -571,7 +571,8 @@ final class ChatUXSmokeTests: XCTestCase {
         expectation(for: NSPredicate(format: "label == %@", "1/2"), evaluatedWith: count)
         waitForExpectations(timeout: 5)
         app.buttons["terminal-find-next"].tap()
-        XCTAssertEqual(count.label, "2/2")
+        // On failure the element tree names what took the tap over the Next chevron.
+        XCTAssertEqual(count.label, "2/2", app.debugDescription)
         app.buttons["terminal-find-next"].tap()
         XCTAssertEqual(count.label, "1/2")
         app.buttons["terminal-find-previous"].tap()
@@ -618,7 +619,10 @@ final class ChatUXSmokeTests: XCTestCase {
             last = counter.label
             return last == label
         }
-        if !met { XCTFail("the search counter should read \(label), last read \(last)", file: file, line: line) }
+        if !met {
+            XCTFail("the search counter should read \(label), last read \(last)\n\(app.debugDescription)",
+                    file: file, line: line)
+        }
     }
 
     /// The newest page is five turns (three synthetic prompts and the mockup's two); each
