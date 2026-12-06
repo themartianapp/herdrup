@@ -8,14 +8,16 @@ struct SettingsMenuPicker<Value: Hashable>: View {
     let title: String
     let identifier: String
     let selection: Binding<Value>
-    let fallback: Value
+    let fallback: Value?
     let choices: [(label: String, value: Value)]
 
+    /// `fallback`: the choice to show when `selection` holds none of `choices` (an unset or
+    /// unknown stored value). Omit it when the choices cover every value `selection` can hold.
     init(
         _ title: String,
         identifier: String,
         selection: Binding<Value>,
-        fallback: Value,
+        fallback: Value? = nil,
         choices: [(label: String, value: Value)]
     ) {
         self.title = title

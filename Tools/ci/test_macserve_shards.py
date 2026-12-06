@@ -121,9 +121,14 @@ class MacserveShardTests(unittest.TestCase):
         for step in ("testCompactSettingsSurviveResizeAndResume", "swiftterm_api iPad", "swiftterm_api iPhone"):
             self.assertIn(step, case.group(1), "settings-stack no longer runs %s" % step)
         self.assertIn("CFBundleShortVersionString", case.group(1), "the built-version check is gone")
-        self.assertIn("Distribution-iphonesimulator/Herdr.app", case.group(1),
-                      "the built-version check must read the Distribution app settings-stack builds, "
-                      "not the template's Debug prebuild")
+        # One source for the bundle: the check reads the app the Settings regression installs,
+        # and that is the Distribution app settings-stack builds, not the template's Debug prebuild.
+        self.assertIn('"$SETTINGS_APP_UNDER_TEST/Info.plist"', case.group(1),
+                      "the built-version check must read the app settings-stack installs")
+        app = re.search(r"(?m)^SETTINGS_APP_UNDER_TEST=(\S+)$", self.ui_shard)
+        self.assertIsNotNone(app, "ui-shard.sh no longer sets SETTINGS_APP_UNDER_TEST")
+        self.assertTrue(app.group(1).endswith("/Distribution-iphonesimulator/Herdr.app"),
+                        "settings-stack must install and check the Distribution app: %s" % app.group(1))
 
     def test_the_herdr_scheme_tests_only_hosted_bundles(self):
         # Review of #750: SwiftTerm's package test target in the Herdr scheme's test action

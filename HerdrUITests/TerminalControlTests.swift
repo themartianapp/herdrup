@@ -181,10 +181,12 @@ final class TerminalControlTests: TerminalInteractionTestCase {
     /// between tests with the same launch key, so the reset between them must put the
     /// terminal fixture back where a fresh launch starts. Read on a fresh launch; then that
     /// app is dirtied (a picked file uploaded and sent, kitty on, a history key and typed
-    /// input, a reply draft, the fixture keyboard up, and the delayed scenario with a resize
-    /// still in flight when the reset starts) and reset. Every probe must read as on the
-    /// fresh launch, and still 1.5 s later, when anything of the old tree that the drain
-    /// missed would have landed.
+    /// input, a reply draft, the fixture keyboard up, and a resize held in flight by the
+    /// fixture's resize gate when the reset starts) and reset. The reset must not finish while
+    /// that resize (and the dismantled pane's lock:false release queued behind it) is held:
+    /// the generation stays put until the test releases the gate. Every probe must then read
+    /// as on the fresh launch, and still 1.5 s later, when anything of the old tree that the
+    /// drain missed would have landed.
     func testResetLeavesNoTerminalState() throws {
         launch("control", fresh: true)
         let fresh = settledTerminalState("the fresh launch")
@@ -215,12 +217,22 @@ final class TerminalControlTests: TerminalInteractionTestCase {
         command("keyboard-show", until: { ($0["keyboardSpacer"] as? Int ?? 0) > 0 })
         let dirty = terminalState()
         XCTAssertNotEqual(dirty, fresh, "the dirtying never reached the probes")
-        // A resize the delayed scenario still has in flight when the reset starts: its reply,
-        // and the dismantled pane's lock:false release after it, take 900 ms each.
-        command("delayed")
-        command("120x24", until: fixtureFit("120x24"))
+        // A resize the driver has received and holds, in flight, when the reset starts (#1061
+        // review: prove the work is pending, not that the button recorded a grid).
+        let token = try XCTUnwrap(XCUIApplication.reuseToken, "this class should reuse its app")
+        XCUIApplication.holdResizes(true, token: token)
+        wait { ($0["gate"] as? String) == "held" }
+        let requested = probe()["requests"] as? Int ?? 0
+        command("120x24", until: { ($0["requests"] as? Int ?? 0) > requested })
 
-        launch("control")
+        var withheld = true
+        launch("control", duringReset: { generation, current in
+            // The drain must wait for the held resize: the generation stays, neither the next
+            // nor `:dirty`, for 1.5 s (the drain's bound is 5 s), then the gate opens.
+            withheld = poll(1.5, every: 0.1) { !generation.exists || generation.label != current } == false
+            XCUIApplication.holdResizes(false, token: token)
+        })
+        XCTAssertTrue(withheld, "the reset finished while a resize was still held in flight")
         XCTAssertTrue(app === launchedApp,
                       "the reset failed closed or never ran: this app was launched fresh, not reset")
         let reset = settledTerminalState("the reset app")

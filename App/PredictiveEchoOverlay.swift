@@ -4,13 +4,16 @@ import HerdrKit
 import SwiftTerm
 import UIKit
 
-/// Settings › Typing › Instant typing, stored as a `PredictionEngine.Mode` raw value.
+/// Settings › Typing › Instant typing, stored as a `PredictionEngine.Mode` raw value. One default
+/// for the stored setting, the picker's checkmark and the runtime: an unset or unknown value is
+/// `defaultMode`.
 enum PredictiveEchoSetting {
     static let key = "predictiveEcho"
-    static let defaultValue = PredictionEngine.Mode.auto.rawValue
+    static let defaultMode = PredictionEngine.Mode.auto
+    static let defaultValue = defaultMode.rawValue
 
     static func mode(_ raw: String) -> PredictionEngine.Mode {
-        PredictionEngine.Mode(rawValue: raw) ?? .auto
+        PredictionEngine.Mode(rawValue: raw) ?? defaultMode
     }
 }
 

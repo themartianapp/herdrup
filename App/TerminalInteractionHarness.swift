@@ -13,6 +13,46 @@ final class TerminalInteractionDriver: @unchecked Sendable {
     enum Scenario: String, CaseIterable {
         case quiet, delayed, wider, failure, busy, synchronized, beforeMarker, afterResponse
     }
+
+    /// A UI test's hold on every new `set_pty_size` reply, every pane's and every driver's:
+    /// while held, a resize reaches the driver (it is counted in `requests`) and then waits,
+    /// in flight, until the test releases it. HerdrUITests holds and releases it with Darwin
+    /// notifications (`UITestReset.gateNotification`), which still arrive while a reset has
+    /// the tree down and no fixture button exists; TerminalControlTests'
+    /// testResetLeavesNoTerminalState proves with it that the reset waits for such work. A
+    /// fresh process starts released.
+    static let gate = ResizeGate()
+
+    final class ResizeGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var held = false
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+
+        func hold() { lock.withLock { held = true } }
+        /// On the probe (`gate`), so a test acts only once its hold has arrived.
+        var isHeld: Bool { lock.withLock { held } }
+
+        func release() {
+            let resumed = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+                held = false
+                defer { waiting = [] }
+                return waiting
+            }
+            resumed.forEach { $0.resume() }
+        }
+
+        /// Returns at once when released, else once `release()` runs.
+        func pass() async {
+            await withCheckedContinuation { continuation in
+                let open = lock.withLock { () -> Bool in
+                    if held { waiting.append(continuation) }
+                    return !held
+                }
+                if open { continuation.resume() }
+            }
+        }
+    }
+
     private struct Request: Decodable {
         let id: String
         let method: String
@@ -239,6 +279,7 @@ final class TerminalInteractionDriver: @unchecked Sendable {
             throw NSError(domain: "TerminalInteractionFixture", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "deliberate PTY request failure"])
         }
+        await Self.gate.pass()
         if plan.0 == .delayed { try await Task.sleep(nanoseconds: 450_000_000) }
         let effectiveCols = plan.0 == .wider ? max(140, plan.1) : plan.1
         let commit = { [self] in
@@ -442,7 +483,7 @@ final class TerminalInteractionDriver: @unchecked Sendable {
                   "legacyPrevious": legacyPrevious, "kittyPrevious": kittyPrevious,
                   "input": input, "historyIndex": historyIndex, "offset": offset,
                   "scenario": scenario.rawValue, "epoch": epoch, "bytes": receivedHex,
-                  "kitty": kitty] }
+                  "kitty": kitty, "gate": Self.gate.isHeld ? "held" : "open"] }
     }
 
     /// This driver's open streams and running requests, with every pane's: zero when
@@ -589,25 +630,25 @@ final class TerminalInteractionHarness: ObservableObject {
     }
     static var enabled: Bool { ScreenshotMock.mode == .resize || ScreenshotMock.mode == .control }
 
-    /// The fixture's own delayed work (`keyboard-show-live`, `bounce`, `reply-dictation`),
-    /// kept so a UI test reusing the app can cancel it and wait until none is still running:
-    /// dictation would otherwise post its lines into the next test's reply field.
-    private var fixtureTasks: [Task<Void, Never>] = []
-    private var fixtureTasksRunning = 0
+    /// The fixture's own delayed work (`keyboard-show-live`, `bounce`, `reply-dictation`) still
+    /// running, so a UI test reusing the app can cancel it and wait until none is left:
+    /// dictation would otherwise post its lines into the next test's reply field. A task removes
+    /// itself when it ends, so the count is the live work.
+    private var fixtureTasks: [UUID: Task<Void, Never>] = [:]
     private func fixtureTask(_ body: @escaping @MainActor () async -> Void) {
-        fixtureTasksRunning += 1
-        fixtureTasks.append(Task { @MainActor in
+        let id = UUID()
+        // Main-actor work: the task cannot start, and so cannot finish and remove itself,
+        // before it is stored here.
+        fixtureTasks[id] = Task { @MainActor in
             await body()
-            self.fixtureTasksRunning -= 1
-        })
+            self.fixtureTasks[id] = nil
+        }
     }
 
-    /// How long the old tree's work must have stayed at zero before the reset trusts it.
-    /// A pane's geometry release (`LiveTerminalView`'s `releaseGeometryOwnership`) is a
-    /// detached task that awaits the resize in flight, hops to the main actor, and only
-    /// then sends its `lock:false`: between the resize finishing and that send nothing is
-    /// counted for a moment. 200 ms is many times that hop; the delayed release itself is
-    /// counted from the moment it is sent until the 900 ms `.delayed` reply returns.
+    /// How long the old tree's work must have stayed at zero before the reset trusts it: a
+    /// margin for hops between two counted pieces of work (a stream ending as its reader is
+    /// cancelled). The pane's geometry release is counted itself, from the moment it starts
+    /// (`LiveTerminalView.Coordinator.geometryReleasesRunning`), so this does not stand in for it.
     private static let resetQuietWindow: CFTimeInterval = 0.2
 
     /// PUT THE FIXTURE BACK WHERE A FRESH LAUNCH STARTS, for a UI test reusing the app
@@ -618,16 +659,16 @@ final class TerminalInteractionHarness: ObservableObject {
     /// 1. Cancel the fixture's own tasks and the sweep journal's timer.
     /// 2. Drain, polling every 20 ms: the old root driver's (and its panes') open streams and
     ///    requests in flight (`outstanding`: the pane streams end when HerdrKit's reader is
-    ///    cancelled; the late `lock:false` of a dismantled pane and any `.delayed` /
-    ///    `.afterResponse` resize are counted until they finish), fixture tasks still
-    ///    running, and panes still registered (a pane unregisters in its `stop()`). All
-    ///    must stay zero for `resetQuietWindow`.
+    ///    cancelled; any `.delayed` / `.afterResponse` resize is counted until it finishes),
+    ///    every pane's geometry release from its start until it is done (sent or skipped),
+    ///    fixture tasks still running, and panes still registered (a pane unregisters in its
+    ///    `stop()`). All must stay zero for `resetQuietWindow`.
     /// 3. Swap in a fresh root driver, so anything of the old tree that still arrives lands
     ///    in the old one, and clear the harness's per-run state.
     static func resetForUITest(timeout: CFTimeInterval = 5) async -> String? {
         guard enabled else { return nil }
         let harness = shared
-        harness.fixtureTasks.forEach { $0.cancel() }
+        harness.fixtureTasks.values.forEach { $0.cancel() }
         harness.journalTimer?.invalidate()
         harness.journalTimer = nil
         let old = driver
@@ -635,10 +676,11 @@ final class TerminalInteractionHarness: ObservableObject {
         var quietSince: CFTimeInterval?
         while true {
             let work = old.outstanding()
-            let tasks = harness.fixtureTasksRunning
+            let releases = LiveTerminalView.Coordinator.geometryReleasesRunning
+            let tasks = harness.fixtureTasks.count
             let panes = harness.surfaces.count
             let now = CACurrentMediaTime()
-            if work.streams == 0, work.requests == 0, tasks == 0, panes == 0 {
+            if work.streams == 0, work.requests == 0, releases == 0, tasks == 0, panes == 0 {
                 let since = quietSince ?? now
                 quietSince = since
                 if now - since >= resetQuietWindow { break }
@@ -646,12 +688,11 @@ final class TerminalInteractionHarness: ObservableObject {
                 quietSince = nil
             }
             if now - start >= timeout {
-                return "streams=\(work.streams) requests=\(work.requests) tasks=\(tasks) panes=\(panes)"
+                return "streams=\(work.streams) requests=\(work.requests) releases=\(releases) tasks=\(tasks) panes=\(panes)"
             }
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
         TerminalInteractionDriver.replaceRoot()
-        harness.fixtureTasks = []
         harness.surfaces = [:]
         harness.fits = [:]
         harness.naturalPanes = []

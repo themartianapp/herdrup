@@ -43,13 +43,15 @@ import UIKit
 /// | Holder | Reset | Why |
 /// |---|---|---|
 /// | `TerminalInteractionHarness.driver` (root mock driver, its pane children, their streams and tickers) | YES, replaced | Counts every input, claim, upload and prompt; the old tree's transports keep the old instance, so late work lands there. |
-/// | Old driver's open streams, requests in flight, `.delayed`/`.afterResponse` resizes, a pane's late `lock:false` release | YES, drained | Counted on the driver (`outstanding`); the reset waits for zero, bounded, and fails closed. |
+/// | Old driver's open streams, requests in flight, `.delayed`/`.afterResponse` resizes | YES, drained | Counted on the driver (`outstanding`); the reset waits for zero, bounded, and fails closed. |
+/// | A dismantled pane's geometry release (`lock:false`), from its start | YES, drained | Counted by `LiveTerminalView.Coordinator.geometryReleasesRunning` until sent or skipped; a late one would make the next mount wait for it. |
 /// | `TerminalInteractionHarness.shared` fits, natural panes, committed fits, stability, sweep journal and its timer, drop-target count, registered panes | YES | Per-run fixture state the probe reports; registered panes must already be gone (each unregisters in `stop()`). |
-/// | Fixture tasks (`reply-dictation`, `bounce`, `keyboard-show-live`) | YES, cancelled and drained | Dictation would post into the next test's reply field. |
+/// | Fixture tasks (`reply-dictation`, `bounce`, `keyboard-show-live`) | YES, cancelled and drained | Dictation would post into the next test's reply field. Each removes itself when it ends. |
+/// | `TerminalInteractionDriver.gate` (a test's hold on resize replies) | NO | Released by the test that held it; a reset with a held resize cannot drain and fails closed, and a fresh launch starts released. |
 /// | `KeyboardSpacerBox.height` (the fixture keyboard) | YES | `keyboard-show` leaves 220 pt that would squeeze the next pane. |
 /// | `TypingLatencyRecorder.shared` | YES | Process-wide samples and keys in flight from typed input. |
 /// | `MockTransport` recorders, `GramPostFailureCounter` | YES (`holders`) | Already reset for GramTests. |
-/// | `LiveTerminalView` coordinator geometry generation / release task | NO | Per coordinator, die with the tree; the old release is drained above. |
+/// | `LiveTerminalView` coordinator geometry generation / release registry | NO | Per pane id; the old releases are drained above, so their entries are done. |
 /// | `TerminalInteractionDriver.activity`, `echoDelayNanos`, other static lets | NO | Immutable for the process (environment or a fixed observer). |
 /// | `UITestMotion.off` (`HERDR_NO_ANIMATIONS`) | NO | Read once at launch; part of the reuse key, so a different value launches fresh. |
 /// | `AppActivity` | NO | Mirrors the app's real foreground state; a test that left the app inactive gets a fresh launch. |
@@ -74,6 +76,13 @@ final class UITestReset: ObservableObject {
         "com.jerryfane.herdr.uitest-reset.\(token)"
     }
 
+    /// The Darwin notifications that hold and release the terminal fixture's resize gate
+    /// (`TerminalInteractionDriver.gate`) in the app launched with `token`. HerdrUITests posts
+    /// the same names (Support/Launch.swift); change both together.
+    nonisolated static func gateNotification(_ action: String, token: String) -> String {
+        "com.jerryfane.herdr.uitest-gate-\(action).\(token)"
+    }
+
     /// Whether the tree is down for a reset.
     @Published private(set) var resetting = false
     /// The tree's identity: a new value builds it from scratch.
@@ -88,13 +97,23 @@ final class UITestReset: ObservableObject {
 
     private init() {}
 
-    /// In a reusing run, starts listening for the reset notification (HerdrApp.init).
+    /// In a reusing run, starts listening for the reset notification and the resize gate's
+    /// (HerdrApp.init).
     static func listen() {
         guard let token else { return }
+        let center = CFNotificationCenterGetDarwinNotifyCenter()
         CFNotificationCenterAddObserver(
-            CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(shared).toOpaque(),
+            center, Unmanaged.passUnretained(shared).toOpaque(),
             { _, _, _, _, _ in Task { @MainActor in await UITestReset.shared.reset() } },
             resetNotification(token: token) as CFString, nil, .deliverImmediately)
+        CFNotificationCenterAddObserver(
+            center, Unmanaged.passUnretained(shared).toOpaque(),
+            { _, _, _, _, _ in TerminalInteractionDriver.gate.hold() },
+            gateNotification("hold", token: token) as CFString, nil, .deliverImmediately)
+        CFNotificationCenterAddObserver(
+            center, Unmanaged.passUnretained(shared).toOpaque(),
+            { _, _, _, _, _ in TerminalInteractionDriver.gate.release() },
+            gateNotification("release", token: token) as CFString, nil, .deliverImmediately)
     }
 
     /// What a mock launch resets before the first view exists (HerdrApp.init) and every

@@ -1042,8 +1042,9 @@ case "$shard" in
     # template's Debug prebuild ("prebuild": false in .macserve.json, macserve v0.1.79). A
     # hosted test in a UI shard cannot: those run relocated,
     # prebuilt products in another workspace, where the build's checkout may be gone (#750).
-    APP=.build-dd-settings-stack/Build/Products/Distribution-iphonesimulator/Herdr.app
-    BUILT=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist" 2>/dev/null)
+    # The app this shard installs for the Settings regression ($SETTINGS_APP_UNDER_TEST), so
+    # the check and the install can never read two different bundles.
+    BUILT=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$SETTINGS_APP_UNDER_TEST/Info.plist" 2>/dev/null)
     EXPECTED=$(grep -m1 'MARKETING_VERSION:' project.yml | sed 's/.*MARKETING_VERSION:[[:space:]]*//' | tr -d '" ')
     echo "built CFBundleShortVersionString=${BUILT:-<none>}  project.yml MARKETING_VERSION=$EXPECTED"
     if [ -z "$BUILT" ] || [ "$BUILT" != "$EXPECTED" ]; then

@@ -1533,6 +1533,12 @@ struct LiveTerminalView: UIViewRepresentable {
         /// AWAIT it before re-locking — the re-lock can then never be overtaken by a reordered
         /// release that would leave the visible pane unlocked.
         private static var geometryReleaseTask: [String: Task<Void, Never>] = [:]
+        /// Releases started and not yet finished, every pane's (bailed ones included). A UI test
+        /// reusing the app waits for zero (`TerminalInteractionHarness.resetForUITest`): a
+        /// detached release is in no driver's count until it sends, and a late one would make the
+        /// next test's mount wait for it. Counted from the moment `releaseGeometryOwnership`
+        /// starts it; main-actor only, like the registry above.
+        private(set) static var geometryReleasesRunning = 0
         /// Whether this (keep-mounted) pane is currently on screen. Only a FOREGROUND pane
         /// refreshes or re-takes the PTY width-lock; a hidden pane keeps it for the grace, then
         /// releases it (see `setForeground`), and its async `sizeChanged` tracks the grid but
@@ -2689,28 +2695,33 @@ struct LiveTerminalView: UIViewRepresentable {
             // lock:false lands, leaving the visible pane unlocked.
             let previous = Self.geometryReleaseTask[pane]
             let gate = self.resizeGate
+            Self.geometryReleasesRunning += 1
             let release = Task.detached {
                 await previous?.value        // an older release's lock:false must land BEFORE ours
                 _ = await inflight?.value    // let the in-flight lock:true finish its round-trip
                 await keepalive?.value
                 // If a newer coordinator OR a re-claim took this pane while we awaited, it owns
-                // the lock now — releasing would unlock a pane still on screen. Bail so its
-                // lock:true stands. (And if this release DID commit before the re-claim bumped the
-                // generation, `reclaimGeometry` AWAITS this task before it re-locks.)
+                // the lock now — releasing would unlock a pane still on screen. Skip the send so
+                // its lock:true stands. (And if this release DID commit before the re-claim bumped
+                // the generation, `reclaimGeometry` AWAITS this task before it re-locks.)
                 let current = await MainActor.run { Coordinator.geometryGeneration[pane] }
-                guard current == myGen else { return }
-                // Through the gate, deciding NOW: the in-flight lock:true awaited above may have
-                // just been refused, and a refused host must not be asked again.
-                _ = try? await gate.send {
-                    try await client.setPTYSize(pane: pane, cols: cols, rows: rows, lock: false, viewerID: viewerID)
+                if current == myGen {
+                    // Through the gate, deciding NOW: the in-flight lock:true awaited above may
+                    // have just been refused, and a refused host must not be asked again.
+                    _ = try? await gate.send {
+                        try await client.setPTYSize(pane: pane, cols: cols, rows: rows, lock: false, viewerID: viewerID)
+                    }
                 }
                 // Best-effort: drop our own registry entry once settled (no newer show/hide/attach
-                // bumped the generation). This only runs once past the generation guard (sent, or
-                // withheld by a closed gate); a release that bailed on that guard leaves the entry for the newer owner
-                // (which is correct — clearing it there could clobber a live newer release). So the
-                // map holds at most one entry per pane id, overwritten by the next release.
+                // bumped the generation). Only a release past the generation guard (sent, or
+                // withheld by a closed gate) does; one that skipped leaves the entry for the newer
+                // owner (clearing it there could clobber a live newer release). So the map holds
+                // at most one entry per pane id, overwritten by the next release.
                 await MainActor.run {
-                    if Coordinator.geometryGeneration[pane] == myGen { Coordinator.geometryReleaseTask[pane] = nil }
+                    if current == myGen, Coordinator.geometryGeneration[pane] == myGen {
+                        Coordinator.geometryReleaseTask[pane] = nil
+                    }
+                    Coordinator.geometryReleasesRunning -= 1
                 }
             }
             Self.geometryReleaseTask[pane] = release
