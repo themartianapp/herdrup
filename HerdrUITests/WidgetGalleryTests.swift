@@ -24,6 +24,15 @@ final class WidgetGalleryTests: XCTestCase {
             .matching(identifier: "live-activity-open").firstMatch.exists(within: 10),
                       "the card's action must render, not just the gallery container")
 
+        // Whether the real activity started (or why not), so an empty Lock Screen shot says why.
+        let outcome = app.staticTexts.matching(identifier: "widget-activity-outcome").firstMatch
+        let settled = NSPredicate(format: "label != %@", "activity: …")
+        _ = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: settled, object: outcome)], timeout: 10)
+        let report = XCTAttachment(string: outcome.exists ? outcome.label : "activity: no outcome shown")
+        report.name = "widget-activity-outcome"
+        report.lifetime = .keepAlways
+        add(report)
+
         // Kept (all sleeps here): the product is the image. The widgets' timers and the scroll's
         // deceleration have no element condition marking them settled for a screenshot.
         Thread.sleep(forTimeInterval: 1.5)

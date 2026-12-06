@@ -617,13 +617,7 @@ struct RootView: View {
                 // The gallery test's Lock Screen shot needs a REAL activity on the system's own
                 // glass, which the gallery's material only approximates. Its last launch passes
                 // HERDR_WIDGET_ACTIVITY=end to clear it, so no later test runs under the banner.
-                .task {
-                    if ProcessInfo.processInfo.environment["HERDR_WIDGET_ACTIVITY"] == "end" {
-                        LiveActivityController.shared.end()
-                    } else if let sample = WidgetGallery.lockScreenSample {
-                        LiveActivityController.shared.start(hostLabel: "tower", state: sample)
-                    }
-                }
+                .overlay(alignment: .bottom) { WidgetActivityProbe() }
         case .scroll:
             // A REAL SwiftTerm pane (not a stub) fed 200 lines of scrollback, so the
             // HerdrUITests swipe exercises the actual library scroll path — the only
