@@ -19,7 +19,9 @@ public struct TranscriptStepRow: Identifiable, Sendable, Equatable {
 /// A run of thinking and tool steps between two things worth showing (a reply, a note, a
 /// question): one "Thought" line and one "Worked for … · N steps" line in the chat.
 public struct TranscriptWork: Identifiable, Sendable, Equatable {
-    public let id: String
+    /// The first entry's id, unless the group was already drawn under a later entry's id (an
+    /// older page merged in front of it): then that one, so the chat's row id holds.
+    public internal(set) var id: String
     /// Non-empty thoughts, oldest first. The collapsed line shows the newest.
     public internal(set) var thoughts: [String]
     public internal(set) var steps: [TranscriptStepRow]
@@ -99,10 +101,14 @@ public enum TranscriptGrouping {
     /// it, consecutive thinking and steps fold into one work group, while replies (including
     /// mid-task ones), notes, plans, questions and failures stand on their own in order.
     /// Only the newest plan of a turn is kept, where it arrived.
+    /// `keepWorkIDs` are the ids work groups were already drawn under. A group that now starts
+    /// earlier (an older page, capped mid-group, merged in front of it) keeps the first of them
+    /// it contains, so the chat's scroll anchor and open disclosures stay on the same row.
     public static func turns(
         _ entries: [TranscriptEntry],
         pendingAsk: TranscriptPendingAsk? = nil,
-        working: Bool = false
+        working: Bool = false,
+        keepWorkIDs: Set<String> = []
     ) -> [TranscriptTurn] {
         var turns: [TranscriptTurn] = []
         var current: TranscriptTurn?
@@ -135,6 +141,7 @@ public enum TranscriptGrouping {
                 }
                 var work = openWork ?? TranscriptWork(id: entry.id, thoughts: [], steps: [], startMs: entry.tsMs,
                                                       endMs: entry.tsMs, live: false)
+                if keepWorkIDs.contains(entry.id), !keepWorkIDs.contains(work.id) { work.id = entry.id }
                 work.endMs = max(work.endMs, entry.tsMs)
                 if case .thinking(let text) = entry.kind {
                     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -242,6 +249,8 @@ public final class TranscriptStore {
     public let topic: String?
     public private(set) var entries: [TranscriptEntry] = []
     public private(set) var turns: [TranscriptTurn] = []
+    /// Every id a work group was drawn under, for `TranscriptGrouping.turns(keepWorkIDs:)`.
+    private var drawnWorkIDs: Set<String> = []
     public private(set) var pendingAsk: TranscriptPendingAsk?
     public private(set) var working: TranscriptWorking?
     public private(set) var model: TranscriptModel?
@@ -725,7 +734,11 @@ public final class TranscriptStore {
             return TranscriptEntry(id: entry.id, tsMs: entry.tsMs, kind: .ask(local.applied(to: ask)))
         }
         let pending = pendingAsk.flatMap { localAnswers[$0.id] == nil ? $0 : nil }
-        turns = TranscriptGrouping.turns(shown, pendingAsk: pending, working: working != nil)
+        turns = TranscriptGrouping.turns(shown, pendingAsk: pending, working: working != nil,
+                                         keepWorkIDs: drawnWorkIDs)
+        for turn in turns {
+            for case .work(let work) in turn.items { drawnWorkIDs.insert(work.id) }
+        }
         onChange?()
     }
 
