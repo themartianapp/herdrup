@@ -59,6 +59,15 @@ final class WidgetGalleryTests: XCTestCase {
             .press(forDuration: 0.1,
                    thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.75)))
         Thread.sleep(forTimeInterval: 2.0)
+        // A fresh simulator shows iOS's first-time "Allow Live Activities from herdrup?" inside
+        // the card, and iOS draws that prompt on solid black, not the glass. Kept as its own
+        // shot, then allowed, so the next shot is the card as an allowed app shows it.
+        let allow = springboard.buttons["Allow"]
+        if allow.exists(within: 2) {
+            attach(XCUIScreen.main.screenshot(), "widget-lockscreen-permission")
+            allow.tap()
+            Thread.sleep(forTimeInterval: 2.0)
+        }
         attach(XCUIScreen.main.screenshot(), "widget-lockscreen-real")
         springboard.swipeUp()
 
