@@ -2119,12 +2119,15 @@ public actor HerdrClient {
     /// advertises `agent_transcript_topic`, and refused here as `.unsupported` otherwise,
     /// because a server that ignores it would answer with the agent's own conversation.
     /// `agent_topics` alone is not enough: it covers `agent.topics.*` only (herdrup#757).
+    /// `maxBytes` caps a newest or `before` page's entries (their JSON) for a server that
+    /// advertises `transcript_max_bytes`; it is not sent otherwise, nor on an `after` page.
     ///
     /// The refusals the view acts on are typed (`AgentTranscriptError`); an older server
     /// that cannot deserialize the method reports `.unsupported` like a non-omp agent.
     public func agentTranscript(
         target: String, before: String? = nil, after: String? = nil, limit: UInt32? = nil,
-        subagent: String? = nil, review: String? = nil, heldFrom: String? = nil, topic: String? = nil
+        subagent: String? = nil, review: String? = nil, heldFrom: String? = nil, topic: String? = nil,
+        maxBytes: UInt32? = nil
     ) async throws -> AgentTranscriptPage {
         // One read of the capabilities decides both the topic gate and the relay entries. A
         // topic's page waits on them (the probe, or the `ping` already on its way). The Inbox's
@@ -2141,10 +2144,11 @@ public actor HerdrClient {
         // Handovers as `relay` entries only from a server that offers them: asked for, an
         // older one could refuse the unknown param.
         let relayEntries: Bool? = capabilities?.transcriptRelayEntries == true ? true : nil
+        let pageBytes = after == nil && capabilities?.transcriptMaxBytes == true ? maxBytes : nil
         let params = AgentTranscriptParams(target: target, before: before, after: after,
                                            limit: limit.map { min(max($0, 1), 50) }, subagent: subagent,
                                            review: review, heldFrom: heldFrom, topic: topic,
-                                           relayEntries: relayEntries)
+                                           relayEntries: relayEntries, maxBytes: pageBytes)
         // The newest page (no cursor) is what a chat opens on, so it is what a cold start
         // paints from; a page of older history or of appended entries is not. A topic's page
         // is not kept: the cache holds one page per agent (and subagent or review), the Inbox's.

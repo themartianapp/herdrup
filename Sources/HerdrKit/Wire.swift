@@ -1245,6 +1245,10 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
     /// run's own conversation. A server without it ignores the param and would answer with the
     /// agent's own conversation, so no request sends `review` unless this is true.
     public let agentTranscriptReview: Bool
+    /// `agent.transcript` honours `max_bytes` on a newest or `before` page (herdr #409): the
+    /// page keeps only its newest entries whose JSON fits, and its `before` cursor pages the
+    /// rest. An older server may refuse the unknown param, so it is sent only when this is true.
+    public let transcriptMaxBytes: Bool
 
     enum CodingKeys: String, CodingKey {
         case liveHandoff = "live_handoff"
@@ -1273,6 +1277,7 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         case pairAddKey = "pair_add_key"
         case promptLog = "prompt_log"
         case agentTranscriptReview = "agent_transcript_review"
+        case transcriptMaxBytes = "transcript_max_bytes"
     }
 
     public init(from decoder: Decoder) throws {
@@ -1306,6 +1311,7 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         pairAddKey = try c.decodeIfPresent(Bool.self, forKey: .pairAddKey) ?? false
         promptLog = try c.decodeIfPresent(Bool.self, forKey: .promptLog) ?? false
         agentTranscriptReview = try c.decodeIfPresent(Bool.self, forKey: .agentTranscriptReview) ?? false
+        transcriptMaxBytes = try c.decodeIfPresent(Bool.self, forKey: .transcriptMaxBytes) ?? false
     }
 }
 
