@@ -753,11 +753,11 @@ final class ChatUXSmokeTests: XCTestCase {
     }
 
     /// The top of the chat a reader sees. The chat runs on up under the pane's floating header
-    /// (#1114), whose lowest control is the Chat | Terminal switch; a tap above its foot lands
-    /// on the header (the switch, Find, Refresh), not on the row beneath.
+    /// (#1114): a tap above the header's foot lands on the header (the switch, Find, Refresh),
+    /// not on the row beneath.
     private func visibleChatTop(_ app: XCUIApplication, _ chat: XCUIElement) -> CGFloat {
-        let chatSwitch = app.descendants(matching: .any)["chat-switch"].firstMatch
-        return chatSwitch.exists ? max(chat.frame.minY, chatSwitch.frame.maxY) : chat.frame.minY
+        let header = app.descendants(matching: .any)["pane-header"].firstMatch
+        return header.exists ? max(chat.frame.minY, header.frame.maxY) : chat.frame.minY
     }
 
     /// A point at window height `y`, across the middle of the chat.

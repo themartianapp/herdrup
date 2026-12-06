@@ -61,10 +61,15 @@ final class ChatViewTests: XCTestCase {
         let target = app.staticTexts["Synthetic question 37: is check 37 green?"].firstMatch
         let skipped = ["Synthetic question 40: is check 40 green?", "Synthetic question 39: is check 39 green?",
                        "Synthetic question 38: is check 38 green?", "Is the herdr fork's CI running again?"]
+        // On screen: in the chat, below the pane's floating header (#1114), which rows scroll under.
+        let header = app.descendants(matching: .any)["pane-header"].firstMatch
+        func visibleTop() -> CGFloat { header.exists ? max(chat.frame.minY, header.frame.maxY) : chat.frame.minY }
         func onScreen(_ element: XCUIElement) -> Bool {
             element.exists && !element.frame.isEmpty && chat.frame.contains(CGPoint(x: element.frame.midX, y: element.frame.minY + 1))
+                && element.frame.minY >= visibleTop() - 1
         }
-        // The newest prompt may be above the screen (a tap lands on it first), then question 37.
+        // The newest prompt may be above the screen or resting under the header (a tap lands on it
+        // first), then question 37.
         var landed = false
         for _ in 0..<2 where !landed {
             up.tap()
@@ -72,7 +77,9 @@ final class ChatViewTests: XCTestCase {
         }
         XCTAssertTrue(landed, "the up arrow should reach question 37, past the other and guest turns")
         XCTAssertGreaterThan(turns(chat), first, "question 37 is on an older page, which the tap loaded")
-        XCTAssertLessThan(target.frame.minY - chat.frame.minY, chat.frame.height / 3,
+        XCTAssertGreaterThanOrEqual(target.frame.minY, visibleTop() - 1,
+                                    "the jump puts the owner's message below the header, not under it")
+        XCTAssertLessThan(target.frame.minY - visibleTop(), chat.frame.height / 3,
                           "the jump puts the owner's message at the top of the chat")
         for text in skipped {
             let element = app.staticTexts[text].firstMatch
