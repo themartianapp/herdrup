@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Combine
 import ActivityKit
 import HerdrKit
@@ -250,5 +251,43 @@ final class LiveActivityController: ObservableObject {
     /// The state shown at connect, before the first agent list arrives.
     static var connecting: AgentActivityAttributes.ContentState {
         .init(headline: "Connecting…", status: .idle, needsYouCount: 0, workingCount: 0, totalCount: 0, workingSince: nil)
+    }
+}
+
+/// The widget gallery's REAL activity, for its Lock Screen shot: the system draws it on its own
+/// glass, which the gallery's stand-in cards only approximate. Requested directly as a LOCAL
+/// activity (no push token: a simulator test build has no push entitlement, and that request
+/// threw silently through `LiveActivityController`, leaving the shot empty). The outcome is
+/// printed on screen so the test reports why no card shows instead of an empty Lock Screen.
+/// `HERDR_WIDGET_ACTIVITY=end` clears every activity, so no later test runs under a banner.
+struct WidgetActivityProbe: View {
+    @State private var outcome = "…"
+
+    var body: some View {
+        Text("activity: \(outcome)")
+            .font(.caption2.monospaced())
+            .foregroundStyle(.secondary)
+            .padding(6)
+            .accessibilityIdentifier("widget-activity-outcome")
+            .task { outcome = await run() }
+    }
+
+    private func run() async -> String {
+        for a in Activity<AgentActivityAttributes>.activities {
+            await a.end(nil, dismissalPolicy: .immediate)
+        }
+        if ProcessInfo.processInfo.environment["HERDR_WIDGET_ACTIVITY"] == "end" { return "ended" }
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return "disabled" }
+        guard let sample = WidgetGallery.lockScreenSample else { return "no sample" }
+        do {
+            _ = try Activity.request(
+                attributes: AgentActivityAttributes(hostLabel: "tower"),
+                content: ActivityContent(state: sample, staleDate: nil),
+                pushType: nil
+            )
+            return "started"
+        } catch {
+            return "failed: \(error)"
+        }
     }
 }

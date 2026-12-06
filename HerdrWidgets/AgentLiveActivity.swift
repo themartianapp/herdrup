@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import WidgetKit
 import ActivityKit
 
@@ -10,9 +11,13 @@ struct AgentLiveActivity: Widget {
                 state: context.state
             )
             .widgetURL(context.state.deepLinkURL)
-            // Match the frosted glass surface at the system-owned edges.
-            .activityBackgroundTint(WidgetPalette.glassActivityTint)
-            .activitySystemActionForegroundColor(WidgetPalette.text)
+            // A clear tint and no surface of our own, so only the system's frosted platter shows
+            // (owner chose the system glass, 2026-12-06). Without a tint iOS 26 fills the card
+            // solid black (the simulator's real Lock Screen shot at cd62d0f0); a widget's own
+            // material cannot sample the wallpaper, so the glass has to be the system's. The
+            // card's ink follows the system appearance through `LockInk`. A tint plus an opaque
+            // fill here is what made build 1.3.36 a solid dark slab on the device.
+            .activityBackgroundTint(Color.clear)
         } dynamicIsland: { context in
             DynamicIsland {
                 // THE SPEC'S REGION MAP LOST ON DEVICE. It puts the hero leading, the
@@ -234,30 +239,6 @@ private struct LockScreenView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            ZStack {
-                if !isLuminanceReduced {
-                    Rectangle().fill(.ultraThinMaterial)
-                }
-                Rectangle().fill(
-                    WidgetPalette.glassBase.opacity(isLuminanceReduced ? 0.90 : 0.78)
-                )
-            }
-        }
-        .overlay {
-            ContainerRelativeShape()
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(isLuminanceReduced ? 0.14 : 0.28),
-                            Color.white.opacity(isLuminanceReduced ? 0.06 : 0.10),
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 0.75
-                )
-        }
     }
 
     @ViewBuilder
@@ -305,11 +286,11 @@ private struct LockScreenView: View {
     private var fallbackText: Text {
         var text = Text(state.presentationHeadline)
             .font(WidgetFont.geistSemiBold(15))
-            .foregroundStyle(isLuminanceReduced ? WidgetPalette.textDim : WidgetPalette.text)
+            .foregroundStyle(isLuminanceReduced ? LockInk.textDim : LockInk.text)
         if let question = state.question, !question.isEmpty, !isLuminanceReduced {
             text = text + Text("  \(question)")
                 .font(WidgetFont.geist(13))
-                .foregroundStyle(WidgetPalette.contextInk)
+                .foregroundStyle(LockInk.context)
         }
         return text
     }
@@ -323,7 +304,7 @@ private struct LockScreenHeader: View {
     let isLuminanceReduced: Bool
 
     private var countInk: Color {
-        isLuminanceReduced ? WidgetPalette.textDim : WidgetPalette.harnessInk
+        isLuminanceReduced ? LockInk.textDim : LockInk.harness
     }
 
     var body: some View {
@@ -337,7 +318,7 @@ private struct LockScreenHeader: View {
                 .accessibilityHidden(true)
             Text(hostLabel)
                 .font(WidgetFont.geistSemiBold(15))
-                .foregroundStyle(isLuminanceReduced ? WidgetPalette.textDim : WidgetPalette.text)
+                .foregroundStyle(isLuminanceReduced ? LockInk.textDim : LockInk.text)
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: 8)
@@ -404,11 +385,11 @@ private struct LockScreenRow: View {
     private var label: Text {
         var text = Text(row.name)
             .font(WidgetFont.geistSemiBold(15))
-            .foregroundStyle(isLuminanceReduced ? WidgetPalette.textDim : WidgetPalette.text)
+            .foregroundStyle(isLuminanceReduced ? LockInk.textDim : LockInk.text)
         if !isLuminanceReduced, let detail {
             text = text + Text("  \(detail)")
                 .font(WidgetFont.geist(13))
-                .foregroundStyle(WidgetPalette.contextInk)
+                .foregroundStyle(LockInk.context)
         }
         return text
     }
@@ -458,7 +439,7 @@ private struct LockScreenRow: View {
                 // Its own label at its full width: the name truncates first.
                 Text(statusWord)
                     .font(WidgetFont.geist(13))
-                    .foregroundStyle(WidgetPalette.contextInk)
+                    .foregroundStyle(LockInk.context)
                     .lineLimit(1)
                     .fixedSize()
             }
@@ -467,7 +448,7 @@ private struct LockScreenRow: View {
                 elapsedText(elapsed)
                     .font(WidgetFont.plex(12))
                     .monospacedDigit()
-                    .foregroundStyle(WidgetPalette.contextInk)
+                    .foregroundStyle(LockInk.context)
                     .multilineTextAlignment(.trailing)
                     .frame(width: 58, alignment: .trailing)
             }
@@ -487,7 +468,7 @@ private struct LockScreenDot: View {
     let isLuminanceReduced: Bool
 
     private var tint: Color {
-        WidgetPalette.color(status).opacity(isLuminanceReduced ? 0.7 : 1)
+        LockInk.color(status).opacity(isLuminanceReduced ? 0.7 : 1)
     }
 
     var body: some View {
@@ -586,13 +567,7 @@ private enum WidgetFont {
 
 private enum WidgetPalette {
     static let ground = Color(hex6: 0x13162A)
-    /// Frosted dark translucent glass base tuned to keep >= 4.5:1 text legibility over
-    /// both bright white and dark photo Lock Screen wallpapers.
-    static let glassBase = Color(hex6: 0x101322)
-    static let glassActivityTint = Color(hex6: 0x101322).opacity(0.68)
     static let text = Color(hex6: 0xEEF0F7)
-    static let harnessInk = Color(hex6: 0xEEF0F7).opacity(0.82)
-    static let contextInk = Color(hex6: 0xEEF0F7).opacity(0.58)
     /// Lift the small island text above the lock-screen token for contrast on black.
     static let islandTextFaint = Color(hex6: 0x767DA3)
     static let textDim = Color(hex6: 0x99A0BC)
@@ -608,6 +583,41 @@ private enum WidgetPalette {
         case .idle: return textDim
         case .stopped: return died
         }
+    }
+}
+
+/// The Lock Screen card's ink. The card sits on the system's own glass, light in Light Mode
+/// and dark in Dark Mode, so every colour has both: the light values are dark ink, and status
+/// hues deep enough to read as dots on a pale surface. The island stays on `WidgetPalette`:
+/// it is always black.
+private enum LockInk {
+    static let text = adaptive(light: 0x1B1D24, dark: 0xEEF0F7)
+    static let harness = adaptive(light: 0x1B1D24, dark: 0xEEF0F7, opacity: 0.80)
+    static let context = adaptive(light: 0x1B1D24, dark: 0xEEF0F7, opacity: 0.58)
+    static let textDim = adaptive(light: 0x4D5366, dark: 0x99A0BC)
+    static let waiting = adaptive(light: 0xC98A12, dark: 0xF0B24A)
+    static let died = adaptive(light: 0xD8483D, dark: 0xF06A60)
+    static let working = adaptive(light: 0x2F7FE0, dark: 0x7AB8FF)
+
+    static func color(_ status: AgentActivityAttributes.Status) -> Color {
+        switch status {
+        case .needsYou: return waiting
+        case .working: return working
+        case .idle: return textDim
+        case .stopped: return died
+        }
+    }
+
+    private static func adaptive(light: UInt32, dark: UInt32, opacity: CGFloat = 1) -> Color {
+        Color(uiColor: UIColor { traits in
+            let hex = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(
+                red: CGFloat((hex >> 16) & 0xFF) / 255,
+                green: CGFloat((hex >> 8) & 0xFF) / 255,
+                blue: CGFloat(hex & 0xFF) / 255,
+                alpha: opacity
+            )
+        })
     }
 }
 
@@ -739,14 +749,20 @@ struct WidgetGallery: View {
             ])),
     ]
 
-    /// Both wallpapers exercise the frosted dark glass banner to verify legibility over
-    /// bright and dark backgrounds alike.
-    private static let backdrops: [(String, LinearGradient)] = [
-        ("bright", LinearGradient(colors: [Color(white: 1.0), Color(white: 0.82)],
-                                  startPoint: .top, endPoint: .bottom)),
-        ("dark", LinearGradient(colors: [Color(white: 0.16), Color(white: 0.04)],
-                                startPoint: .top, endPoint: .bottom)),
+    /// Light Mode over a bright wallpaper and Dark Mode over a dark one, each card on a material
+    /// standing in for the system glass. The stand-in is an approximation: the real surface is
+    /// the system's, so the gallery test also captures a real Live Activity (see the test).
+    private static let backdrops: [(String, ColorScheme, LinearGradient)] = [
+        ("light mode", .light, LinearGradient(colors: [Color(white: 1.0), Color(white: 0.82)],
+                                              startPoint: .top, endPoint: .bottom)),
+        ("dark mode", .dark, LinearGradient(colors: [Color(white: 0.16), Color(white: 0.04)],
+                                            startPoint: .top, endPoint: .bottom)),
     ]
+
+    /// The state the app starts as a real Live Activity for the gallery test's Lock Screen shot.
+    static var lockScreenSample: AgentActivityState? {
+        cases.first(where: { $0.0 == "mixed · all statuses" })?.1
+    }
 
     /// Unix seconds `seconds` ago, so the row timers read as live values in the gallery.
     private static func ago(_ seconds: TimeInterval) -> Double {
@@ -787,7 +803,7 @@ struct WidgetGallery: View {
     /// Render the production card at the design's phone width over a wallpaper swatch.
     private func card(
         _ item: (String, AgentActivityState),
-        backdrop: (String, LinearGradient),
+        backdrop: (String, ColorScheme, LinearGradient),
         dimmed: Bool = false
     ) -> some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -797,10 +813,12 @@ struct WidgetGallery: View {
             LockScreenView(hostLabel: "tower", state: item.1)
                 .environment(\.isLuminanceReduced, dimmed)
                 .frame(width: 353)
+                .background(.regularMaterial)
                 .containerShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                 .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .environment(\.colorScheme, backdrop.1)
                 .padding(10)
-                .background(backdrop.1)
+                .background(backdrop.2)
                 .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
         }
     }
