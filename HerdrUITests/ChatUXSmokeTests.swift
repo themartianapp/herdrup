@@ -844,6 +844,8 @@ final class ChatUXSmokeTests: XCTestCase {
         field.tap()
         field.typeText("Merge #305")
         XCTAssertTrue(app.staticTexts["chat-search-result"].firstMatch.exists(within: 5))
+        Thread.sleep(forTimeInterval: 1.0)   // TEMPORARY DIAGNOSTIC (#1114): where find put the match
+        record(app, "diag-find-open")
         app.buttons["terminal-find"].tap()
         // TEMPORARY DIAGNOSTIC (#1114): what the page looks like after find closes, and whether
         // a finger tap on the link opens the sheet when XCUITest calls it not hittable.
