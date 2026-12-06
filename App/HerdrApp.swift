@@ -7198,13 +7198,18 @@ struct TerminalPaneContent: View {
             }
             // THE HEADER FLOATS OVER THE CONTENT, as on desktop (owner, 2026-12-06): no band,
             // the chat scrolls on up under its glass controls over a fade of the ground. A
-            // sibling layer above the content, as Gram's floating header (`GramFloatingHeader`),
-            // not an overlay of it: with the overlay, a question's "Open question" below the
-            // header was not hittable after find closed (ChatUXSmokeTests).
+            // sibling layer above the content, as Gram's floating header (`GramFloatingHeader`).
             if !topicFullScreen {
                 floatingHeader.zIndex(1)
             }
         }
+        // The page is one accessibility container, as the agent list's `agentsBody`: the
+        // header's sort priority (VoiceOver reads it first, though it is drawn last) then
+        // orders it within this page. Without the container the priority sorted it against the
+        // navigation stack's other page, the agent list kept underneath, whose rows then came
+        // after the chat and won accessibility hit tests over it: "Open question" was not
+        // hittable where a list row lay beneath it (ChatUXSmokeTests), though a finger tap worked.
+        .accessibilityElement(children: .contain)
         // Left-edge swipe → back to the agents list. Edge-only, so it never fights the
         // terminal scroll. Rendered ONLY for the front pane: EdgeSwipeBack attaches its
         // recognizer to the WINDOW, so N keep-mounted panes would otherwise stack N
