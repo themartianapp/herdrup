@@ -6804,6 +6804,9 @@ struct TerminalPaneContent: View {
     }
     /// A topic's chat is open; it brings its own composer.
     private var showingTopicChat: Bool { showingTopics && !inboxBesideTopics }
+    /// iPhone, Topics over the Inbox: the panel and its scrim reach down over the composer slot
+    /// (its proposals bar sits there), so the page's composer is not drawn under them.
+    private var topicsPanelOverInbox: Bool { inboxBesideTopics && paneSizeClass != .regular }
     /// iPad, Topics with the column open: the Inbox and its composer start right of the column.
     private var topicsColumnInset: CGFloat {
         paneSizeClass == .regular && showingTopics && !topicsModel.columnHidden ? TopicsPane.columnWidth + 1 : 0
@@ -7132,11 +7135,12 @@ struct TerminalPaneContent: View {
                 Color.clear
                     .frame(height: bottomSlotHeight)
                     .overlay(alignment: .bottom) {
-                        // Under a topic's chat the page's composer is not drawn at all (its slot
-                        // keeps its height, so the terminal keeps its size): a hidden UIKit text
-                        // view there sat right under the topic's composer, above the keyboard,
-                        // and took its touches and its accessibility hit-test.
-                        if !showingTopicChat {
+                        // Under a topic's chat, or the topics panel over the Inbox (iPhone), the
+                        // page's composer is not drawn at all (its slot keeps its height, so the
+                        // terminal keeps its size): a hidden UIKit text view there sat right under
+                        // the topic's composer or the panel's bottom bar, above the keyboard, and
+                        // took its touches and its accessibility hit-test.
+                        if !showingTopicChat && !topicsPanelOverInbox {
                         VStack(spacing: 0) {
                             VStack(spacing: 0) {
                                 // Chat hides the key row and places notices below the composer (Notice N3).
