@@ -254,6 +254,7 @@ final class LiveActivityController: ObservableObject {
     }
 }
 
+#if DEBUG
 /// The widget gallery's REAL activity, for its Lock Screen shot: the system draws it on its own
 /// glass, which the gallery's stand-in cards only approximate. Requested directly as a LOCAL
 /// activity (no push token: a simulator test build has no push entitlement, and that request
@@ -291,3 +292,4 @@ struct WidgetActivityProbe: View {
         }
     }
 }
+#endif
