@@ -149,9 +149,11 @@ final class AgentListChromeTests: XCTestCase {
             XCTAssertTrue(hide.exists(within: 10), section)
             hide.tap()
             let restore = app.buttons["Show sidebar"].firstMatch
-            XCTAssertTrue(restore.exists(within: 5), section)
+            XCTAssertTrue(restore.waitForHittable(timeout: 5), section)
             restore.tap()
-            XCTAssertTrue(hide.exists(within: 5), section)
+            // The hidden panel's controls can stay in the tree: wait for the Hide button to be on
+            // screen, not merely to exist.
+            XCTAssertTrue(hide.waitForHittable(timeout: 5), section)
         }
     }
 }

@@ -2898,8 +2898,14 @@ struct TerminalHomeView: View {
                     detailColumn
                         .environment(\.detailLeadingSidebarClearance, detailLeadingSidebarClearance(in: geometry))
                         .overlay(alignment: .topLeading) {
-                            if hSizeClass == .regular {
+                            // Created only while collapsed: kept at zero opacity it stayed in the
+                            // accessibility tree over the pane header's Back button, so a tap meant
+                            // for it closed the pane.
+                            if hSizeClass == .regular && sidebarMinimized {
                                 showSidebarButton(in: geometry)
+                                    .transition(reduceMotion || !AppMotion.allowed
+                                        ? .opacity
+                                        : .opacity.combined(with: .scale(scale: 0.7)).combined(with: .offset(x: -14)))
                             }
                         }
                         .padding(.leading, detailLeadingPadding(in: geometry))
@@ -3105,14 +3111,13 @@ struct TerminalHomeView: View {
         .accessibilityHidden(sidebarMinimized)
     }
 
-    /// Round glass "Show sidebar" button at the leading end of the detail header, revealed as
+    /// Round glass "Show sidebar" button at the leading end of the detail header, inserted as
     /// the floating panel slides out.
     private func showSidebarButton(in geometry: GeometryProxy) -> some View {
         let cornerLeading = windowCornerLeading(in: geometry)
         let leadingPad = cornerLeading > 0
             ? cornerLeading + DesignTokens.Space.stackMedium
             : DesignTokens.Space.screenInset
-        let collapsed = sidebarMinimized
 
         return Button { toggleSidebar() } label: {
             Image(systemName: "sidebar.leading")
@@ -3130,12 +3135,6 @@ struct TerminalHomeView: View {
         .padding(.leading, leadingPad)
         .padding(.top, DesignTokens.Space.stackSmall)
         .topEdgeClearance(base: DesignTokens.Space.stackSmall, rowHeight: DesignTokens.Size.topBarRow)
-        .opacity(collapsed ? 1 : 0)
-        .scaleEffect(collapsed || reduceMotion || !AppMotion.allowed ? 1 : 0.7)
-        .offset(x: collapsed || reduceMotion || !AppMotion.allowed ? 0 : -14)
-        .allowsHitTesting(collapsed)
-        .accessibilityHidden(!collapsed)
-        .animation(AppMotion.sidebar(reduceMotion: reduceMotion), value: collapsed)
     }
 
     /// The detail column's content, factored out so the rail can sit beside it.
@@ -3160,6 +3159,9 @@ struct TerminalHomeView: View {
                                     .safeAreaInset(edge: .bottom, spacing: 0) { topicsSwitchNotice }
                             }
                         }
+                        // Under a fronted pane the list (or the placeholder) is fully covered:
+                        // out of the accessibility tree, or its hit test answers for the pane.
+                        .accessibilityHidden(frontID != nil)
                         // The tab owns native presentation; the pane tree stays in this
                         // same slot across both size classes and tab switches.
                         PaneKeepAliveContainer(
