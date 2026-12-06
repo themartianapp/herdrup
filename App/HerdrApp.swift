@@ -7435,6 +7435,17 @@ struct TerminalPaneContent: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
             if abs(height - headerInset) > 0.5 { headerInset = height }
         }
+        #if DEBUG
+        // UI tests: the find steps this header issued, so a failure tells a tap that never
+        // reached Next from a step the chat did not apply.
+        .overlay(alignment: .topLeading) {
+            Color.clear.frame(width: 1, height: 1)
+                .allowsHitTesting(false)
+                .accessibilityElement()
+                .accessibilityIdentifier("find-step-probe")
+                .accessibilityLabel("\(findGeneration)")
+        }
+        #endif
         .background {
             PaneHeaderFade(ground: Palette.groundMachine)
                 .allowsHitTesting(false)

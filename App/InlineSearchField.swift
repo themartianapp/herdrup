@@ -96,9 +96,12 @@ struct InlineSearchField: View {
     private func stepButton(_ symbol: String, label: String,
                             identifier: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
+            // The glyph alone hit-tested at 14 x 8.5 pt; the target is the slot around it.
             Image(systemName: symbol)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(hasMatches ? Palette.textDim : Palette.textFaint)
+                .frame(width: 22, height: 28)
+                .contentShape(Rectangle())
         }
         .disabled(!hasMatches)
         .accessibilityIdentifier(identifier)
