@@ -703,7 +703,7 @@ struct ChatMockTransport: HerdrTransport {
         case "ping":
             // A host that keeps turn origins whenever the conversation carries them.
             let turnOrigin = ChatMockConversation.origins == nil ? "" : #","turn_origin":true"#
-            return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_transcript":true,"agent_answer":true,"agent_avatar":true\#(turnOrigin)\#(ChatMockAskForm.capability)\#(TopicsMock.capability)}}}"#
+            return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_transcript":true,"agent_answer":true,"agent_avatar":true,"agent_transcript_review":true\#(turnOrigin)\#(ChatMockAskForm.capability)\#(TopicsMock.capability)}}}"#
         case "agent.list":
             return AgentAvatarMockServer.overlay(#"{"id":"\#(id)","result":{"type":"agent_list","agents":[\#(Self.agentsJSON)]}}"#)
         case "agent.get" where params["target"] as? String == Self.paneID || params["target"] as? String == "herdr-app":

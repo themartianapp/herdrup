@@ -2112,7 +2112,9 @@ public actor HerdrClient {
     /// (or changed) since a page's `after` cursor; neither asks for the newest turns.
     /// `limit` counts turns and is clamped to the server's 1...50. `subagent` pages that
     /// subagent's own conversation (a `TranscriptSubagent.id` with `hasTranscript`); `review`
-    /// pages a gitmoot review's (a `TranscriptReview.runID` with `hasTranscript`). `topic`
+    /// pages a gitmoot review's (a `TranscriptReview.runID` with `hasTranscript`), sent only
+    /// to a server that advertises `agent_transcript_review` and refused here as `.unsupported`
+    /// otherwise, for the same reason as `topic`. `topic`
     /// pages that topic's conversation (an `AgentTopic.id`); it is sent only to a server that
     /// advertises `agent_transcript_topic`, and refused here as `.unsupported` otherwise,
     /// because a server that ignores it would answer with the agent's own conversation.
@@ -2129,9 +2131,10 @@ public actor HerdrClient {
         // page sends no `ping` of its own for them: it takes them once learned, or joins the
         // one in flight (the home screen's, at a cold start).
         let capabilities: ServerCapabilities?
-        if topic != nil {
+        if topic != nil || review != nil {
             capabilities = try? await knownCapabilities()
-            guard capabilities?.agentTranscriptTopic == true else { throw AgentTranscriptError.unsupported }
+            if topic != nil, capabilities?.agentTranscriptTopic != true { throw AgentTranscriptError.unsupported }
+            if review != nil, capabilities?.agentTranscriptReview != true { throw AgentTranscriptError.unsupported }
         } else {
             capabilities = await learnedCapabilities()
         }

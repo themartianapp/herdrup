@@ -1241,6 +1241,10 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
     /// `prompt_log.list` / `prompt_log.mark_read` and the `prompt_log.changed` event:
     /// server-side log of the owner's prompts and their reply state.
     public let promptLog: Bool
+    /// `agent.transcript` honours `review` (herdr's `agent_transcript_review`): a gitmoot review
+    /// run's own conversation. A server without it ignores the param and would answer with the
+    /// agent's own conversation, so no request sends `review` unless this is true.
+    public let agentTranscriptReview: Bool
 
     enum CodingKeys: String, CodingKey {
         case liveHandoff = "live_handoff"
@@ -1268,6 +1272,7 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         case transcriptAgy = "transcript_agy"
         case pairAddKey = "pair_add_key"
         case promptLog = "prompt_log"
+        case agentTranscriptReview = "agent_transcript_review"
     }
 
     public init(from decoder: Decoder) throws {
@@ -1300,6 +1305,7 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         transcriptAgy = try c.decodeIfPresent(Bool.self, forKey: .transcriptAgy) ?? false
         pairAddKey = try c.decodeIfPresent(Bool.self, forKey: .pairAddKey) ?? false
         promptLog = try c.decodeIfPresent(Bool.self, forKey: .promptLog) ?? false
+        agentTranscriptReview = try c.decodeIfPresent(Bool.self, forKey: .agentTranscriptReview) ?? false
     }
 }
 

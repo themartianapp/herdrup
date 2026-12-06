@@ -243,7 +243,10 @@ final class AgentTranscriptClientTests: XCTestCase {
     }
 
     func testReviewTranscriptRequestCarriesTheReviewAndItsRefusalsAreTyped() async throws {
-        let transport = RecordingTransport(reply: #"{"id":"x","result":{"type":"agent_transcript","entries":[],"before":null,"after":"a"}}"#)
+        let reviewPong =
+            #"{"id":"x","result":{"type":"pong","version":"0.9.9","protocol":22,"capabilities":{"agent_transcript":true,"agent_transcript_review":true}}}"#
+        let page = #"{"id":"x","result":{"type":"agent_transcript","entries":[],"before":null,"after":"a"}}"#
+        let transport = RecordingTransport(replies: ["ping": reviewPong], otherwise: page)
         let client = HerdrClient(transport: transport)
         _ = try await client.agentTranscript(target: "w1:p1", review: "local-review-herdr-697-1")
         XCTAssertEqual(try transport.last().1["review"] as? String, "local-review-herdr-697-1")
@@ -256,7 +259,8 @@ final class AgentTranscriptClientTests: XCTestCase {
             ("review_unavailable", .reviewUnavailable),
         ]
         for (code, expected) in cases {
-            let refusing = HerdrClient(transport: RecordingTransport.error(code: code, message: "no"))
+            let refusing = HerdrClient(transport: RecordingTransport(
+                replies: ["ping": reviewPong], otherwise: RecordingTransport.errorReply(code: code, message: "no")))
             do {
                 _ = try await refusing.agentTranscript(target: "w1:p1", review: "gone")
                 XCTFail("\(code) should throw")
@@ -264,6 +268,22 @@ final class AgentTranscriptClientTests: XCTestCase {
                 XCTAssertEqual(error as? AgentTranscriptError, expected, code)
             }
         }
+    }
+
+    /// herdr #698: a server without `agent_transcript_review` ignores `review` and would answer
+    /// with the agent's own conversation as the review's, so the request is never sent to it.
+    func testReviewTranscriptNeedsAgentTranscriptReview() async throws {
+        let olderPong =
+            #"{"id":"x","result":{"type":"pong","version":"0.9.9","protocol":22,"capabilities":{"agent_transcript":true}}}"#
+        let page = #"{"id":"x","result":{"type":"agent_transcript","entries":[],"before":null,"after":"a"}}"#
+        let older = RecordingTransport(replies: ["ping": olderPong], otherwise: page)
+        do {
+            _ = try await HerdrClient(transport: older).agentTranscript(target: "w1:p1", review: "run-1")
+            XCTFail("a server without agent_transcript_review must not be asked for a review")
+        } catch {
+            XCTAssertEqual(error as? AgentTranscriptError, .unsupported)
+        }
+        XCTAssertFalse(older.requests.contains { $0.method == "agent.transcript" })
     }
 
     func testTranscriptRefusalsAreTyped() async {
