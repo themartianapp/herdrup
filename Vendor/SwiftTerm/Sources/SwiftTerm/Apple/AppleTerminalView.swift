@@ -2017,9 +2017,7 @@ extension TerminalView {
     func queuePendingDisplay ()
     {
         if !Thread.isMainThread {
-            DispatchQueue.main.async { [weak self] in
-                self?.queuePendingDisplay()
-            }
+            scheduleBackgroundDisplayHop(immediate: false)
             return
         }
         if terminal.synchronizedOutputActive {
@@ -2307,25 +2305,38 @@ extension TerminalView {
         return lastUserInputUptimeNs
     }
 
+    /// Coalesces both ordinary and interactive background-thread feed hops onto a single
+    /// pending `DispatchQueue.main.async` closure while preserving interactive priority if
+    /// any coalesced request was interactive. All `DisplayThrottle` state stays strictly
+    /// on the main thread.
+    private func scheduleBackgroundDisplayHop(immediate: Bool) {
+        let shouldPost: Bool = {
+            userInputLock.lock()
+            defer { userInputLock.unlock() }
+            return backgroundDisplayCoalescer.enqueue(immediate: immediate)
+        }()
+        guard shouldPost else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let priority: BackgroundDisplayCoalescer.Priority? = {
+                self.userInputLock.lock()
+                defer { self.userInputLock.unlock() }
+                return self.backgroundDisplayCoalescer.take()
+            }()
+            switch priority {
+            case .immediate:
+                self.displayImmediately()
+            case .throttled:
+                self.queuePendingDisplay()
+            case nil:
+                break
+            }
+        }
+    }
+
     private func displayImmediately() {
         if !Thread.isMainThread {
-            // Coalesce background-thread bursts onto a single main-thread hop;
-            // all DisplayThrottle state lives strictly on the main thread.
-            let shouldPost: Bool = {
-                userInputLock.lock()
-                defer { userInputLock.unlock() }
-                if pendingBackgroundDisplay { return false }
-                pendingBackgroundDisplay = true
-                return true
-            }()
-            guard shouldPost else { return }
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.userInputLock.lock()
-                self.pendingBackgroundDisplay = false
-                self.userInputLock.unlock()
-                self.displayImmediately()
-            }
+            scheduleBackgroundDisplayHop(immediate: true)
             return
         }
         if terminal.synchronizedOutputActive {

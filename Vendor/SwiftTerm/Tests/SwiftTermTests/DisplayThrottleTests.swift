@@ -161,4 +161,33 @@ struct DisplayThrottleTests {
             #expect(drawTimes[i] - drawTimes[i - 1] >= frameNs)
         }
     }
+
+    @Test
+    func backgroundDisplayCoalescerSharesOneMainQueueHopAndPreservesInteractivePriority() {
+        var coalescer = BackgroundDisplayCoalescer()
+
+        // 1) Burst of ordinary background chunks posts exactly ONE main-queue hop.
+        #expect(coalescer.enqueue(immediate: false) == true)
+        #expect(coalescer.enqueue(immediate: false) == false)
+        #expect(coalescer.enqueue(immediate: false) == false)
+        #expect(coalescer.take() == .throttled)
+        #expect(coalescer.take() == nil)
+
+        // 2) Ordinary chunk followed by interactive chunk reuses the single pending hop
+        //    and upgrades its priority to `.immediate`.
+        #expect(coalescer.enqueue(immediate: false) == true)
+        #expect(coalescer.enqueue(immediate: true) == false)
+        #expect(coalescer.enqueue(immediate: false) == false)
+        #expect(coalescer.take() == .immediate)
+        #expect(coalescer.pendingPriority == nil)
+
+        // 3) Interactive chunk followed by ordinary chunks keeps `.immediate` on one hop.
+        #expect(coalescer.enqueue(immediate: true) == true)
+        #expect(coalescer.enqueue(immediate: false) == false)
+        #expect(coalescer.take() == .immediate)
+
+        // 4) Next background chunk after main thread calls `take()` posts a fresh hop.
+        #expect(coalescer.enqueue(immediate: false) == true)
+        #expect(coalescer.take() == .throttled)
+    }
 }

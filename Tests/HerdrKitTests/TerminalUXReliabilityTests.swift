@@ -200,7 +200,6 @@ private final class StallingHerdrExecHandler: ChannelInboundHandler {
 
 private struct FakeRejectedOpen: Error {}
 private struct FakeTransportDrop: Error {}
-private struct FakeStderrError: RemoteStderrError {}
 
 /// In-process NIOSSH server auth delegate for deterministic keepalive tests.
 private final class KeepaliveTestAnyPassword: NIOSSHServerUserAuthenticationDelegate, @unchecked Sendable {
@@ -213,23 +212,83 @@ private final class KeepaliveTestAnyPassword: NIOSSHServerUserAuthenticationDele
     }
 }
 
-/// Child channel handler that responds to an SSH `exec` request by writing a stderr
-/// warning AND exiting 0, causing Citadel's `executeCommand` to throw a real `TTYSTDError`.
-private final class StderrExitZeroExecHandler: ChannelInboundHandler {
+/// Coordinates an in-process NIOSSH server simulating SSH rekeying where bare `.session`
+/// channel opens go unanswered while a held sibling channel still delivers encrypted
+/// inbound SSH bytes from `sshd`.
+private final class RekeyProbeServerState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var opens = 0
+    private var holdRemaining = 0
+    private var heldPromises: [EventLoopPromise<Void>] = []
+    private var siblingChannel: Channel?
+
+    var sessionOpens: Int { lock.withLock { opens } }
+    var heldOpenCount: Int { lock.withLock { heldPromises.count } }
+
+    func setHoldNextSessionOpens(_ count: Int) {
+        lock.withLock { holdRemaining = count }
+    }
+
+    func registerSiblingChannel(_ channel: Channel) {
+        lock.withLock { siblingChannel = channel }
+    }
+
+    func recordSessionOpenAndMaybeHold(on eventLoop: EventLoop) -> EventLoopFuture<Void>? {
+        lock.withLock {
+            opens += 1
+            if holdRemaining > 0 {
+                holdRemaining -= 1
+                let promise = eventLoop.makePromise(of: Void.self)
+                heldPromises.append(promise)
+                return promise.futureResult
+            }
+            return nil
+        }
+    }
+
+    func pushSiblingLine(_ line: String) {
+        let channel: Channel? = lock.withLock { siblingChannel }
+        guard let channel else { return }
+        channel.eventLoop.execute {
+            guard channel.isActive else { return }
+            var buf = channel.allocator.buffer(capacity: line.utf8.count)
+            buf.writeString(line)
+            channel.writeAndFlush(SSHChannelData(type: .channel, data: .byteBuffer(buf)), promise: nil)
+        }
+    }
+
+    func releaseHeldPromises() {
+        let promises: [EventLoopPromise<Void>] = lock.withLock {
+            let current = heldPromises
+            heldPromises.removeAll()
+            return current
+        }
+        for promise in promises {
+            promise.fail(ChannelError.eof)
+        }
+    }
+}
+
+private final class RekeySiblingExecHandler: ChannelInboundHandler {
     typealias InboundIn = SSHChannelData
     typealias OutboundOut = SSHChannelData
+
+    private let state: RekeyProbeServerState
+    init(state: RekeyProbeServerState) { self.state = state }
 
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
         guard event is SSHChannelRequestEvent.ExecRequest else {
             context.fireUserInboundEventTriggered(event)
             return
         }
-        var stderr = context.channel.allocator.buffer(capacity: 32)
-        stderr.writeString("warning: LC_CTYPE fallback\n")
-        context.write(self.wrapOutboundOut(SSHChannelData(type: .stdErr, data: .byteBuffer(stderr))), promise: nil)
-        context.triggerUserOutboundEvent(SSHChannelRequestEvent.ExitStatus(exitStatus: 0), promise: nil)
-        context.flush()
-        context.close(promise: nil)
+        state.registerSiblingChannel(context.channel)
+        context.triggerUserOutboundEvent(ChannelSuccessEvent(), promise: nil)
+        var buf = context.channel.allocator.buffer(capacity: 16)
+        buf.writeString("ready\n")
+        context.writeAndFlush(
+            self.wrapOutboundOut(SSHChannelData(type: .channel, data: .byteBuffer(buf))),
+            promise: nil
+        )
     }
 }
 
@@ -791,25 +850,22 @@ final class TerminalUXReliabilityTests: XCTestCase {
         }
     }
 
-    func testLivenessProbeClassifiesAliveRemoteExitStderrAndTimeout() async {
+    func testLivenessProbeClassifiesSuccessTransportDropAndTimeout() async {
         let alive = await SSHConnectionCore.runLivenessProbe(timeout: .milliseconds(200)) {}
         XCTAssertTrue(alive)
 
+        // F20: exec-era errors are no longer treated as alive probe responses; only
+        // bare-channel-open confirmation or `NIOSSHError.channelSetupRejected` (tested
+        // end-to-end below) proves liveness.
         let exited = await SSHConnectionCore.runLivenessProbe(timeout: .milliseconds(200)) {
             throw ScriptedExit(remoteExitCode: 1)
         }
-        XCTAssertTrue(exited, "a remote exit code proves sshd answered")
+        XCTAssertFalse(exited, "F20: bare channel-open probe must not classify exec-era errors as alive")
 
-        // F2: stderr output on exit 0 (`TTYSTDError` / `RemoteStderrError`) proves sshd answered.
-        let stderrAlive = await SSHConnectionCore.runLivenessProbe(timeout: .milliseconds(200)) {
-            throw FakeStderrError()
-        }
-        XCTAssertTrue(stderrAlive, "F2: TTYSTDError / RemoteStderrError proves sshd answered")
-
-        let oversizedAlive = await SSHConnectionCore.runLivenessProbe(timeout: .milliseconds(200)) {
+        let oversized = await SSHConnectionCore.runLivenessProbe(timeout: .milliseconds(200)) {
             throw CitadelError.commandOutputTooLarge
         }
-        XCTAssertTrue(oversizedAlive, "commandOutputTooLarge proves sshd answered")
+        XCTAssertFalse(oversized, "F20: bare channel-open probe must not classify exec-era errors as alive")
 
         let dropped = await SSHConnectionCore.runLivenessProbe(timeout: .milliseconds(200)) {
             throw FakeTransportDrop()
@@ -848,9 +904,11 @@ final class TerminalUXReliabilityTests: XCTestCase {
                                 guard channelType == .session else {
                                     return childChannel.eventLoop.makeFailedFuture(FakeRejectedOpen())
                                 }
-                                return childChannel.pipeline.addHandler(
-                                    HangingExecHandler { cmd in execCommands.add(cmd) }
-                                )
+                                return childChannel.eventLoop.makeCompletedFuture {
+                                    try childChannel.pipeline.syncOperations.addHandler(
+                                        HangingExecHandler { cmd in execCommands.add(cmd) }
+                                    )
+                                }
                             }
                         )
                     )
@@ -868,14 +926,14 @@ final class TerminalUXReliabilityTests: XCTestCase {
             keepaliveInterval: nil,
             keepaliveTimeout: .milliseconds(300))
         do {
-            let clientBefore = try await core.connectedClient()
+            let clientBefore = try await core.connectedClientID()
             XCTAssertEqual(core.transportGeneration, 0)
 
             // Probe #1: bare SSH session open succeeds immediately without any ExecRequest.
             let droppedHealthy = await core.probeAndDropIfDead()
             XCTAssertFalse(droppedHealthy, "F3: healthy sshd must answer bare session open even if exec would hang")
-            let clientAfterHealthy = try await core.connectedClient()
-            XCTAssertTrue(clientBefore === clientAfterHealthy, "F3: healthy SSHClient must remain unchanged")
+            let clientAfterHealthy = try await core.connectedClientID()
+            XCTAssertEqual(clientBefore, clientAfterHealthy, "F3: healthy SSHClient must remain unchanged")
             XCTAssertEqual(execCommands.all, [], "F3: SSH liveness probe must NEVER invoke /bin/sh or ExecRequest")
             XCTAssertEqual(core.transportGeneration, 0)
 
@@ -889,10 +947,10 @@ final class TerminalUXReliabilityTests: XCTestCase {
             XCTAssertLessThan(elapsed, .seconds(2), "F3: blackhole probe must finish near timeout budget")
             XCTAssertEqual(core.transportGeneration, 1, "F11: drop must bump transportGeneration")
 
-            // Unfreeze blackhole -> next connectedClient() opens a fresh SSHClient.
+            // Unfreeze blackhole -> next connectedClientID() opens a fresh SSHClient.
             blackhole.setBlackholed(false)
-            let clientReconnected = try await core.connectedClient()
-            XCTAssertFalse(clientBefore === clientReconnected, "dropped client must be replaced on reconnect")
+            let clientReconnected = try await core.connectedClientID()
+            XCTAssertNotEqual(clientBefore, clientReconnected, "dropped client must be replaced on reconnect")
         } catch {
             await core.close()
             try? await server.close()
@@ -924,11 +982,11 @@ final class TerminalUXReliabilityTests: XCTestCase {
             keepaliveInterval: nil,
             keepaliveTimeout: .seconds(2))
         do {
-            let clientBefore = try await fullCore.connectedClient()
+            let clientBefore = try await fullCore.connectedClientID()
             let dropped = await fullCore.probeAndDropIfDead()
             XCTAssertFalse(dropped, "F3: channelSetupRejected (MaxSessions full) proves sshd answered at SSH layer")
-            let clientAfter = try await fullCore.connectedClient()
-            XCTAssertTrue(clientBefore === clientAfter, "MaxSessions refusal must retain the same SSHClient")
+            let clientAfter = try await fullCore.connectedClientID()
+            XCTAssertEqual(clientBefore, clientAfter, "MaxSessions refusal must retain the same SSHClient")
             XCTAssertEqual(fullCore.transportGeneration, 0)
         } catch {
             await fullCore.close()
@@ -937,6 +995,212 @@ final class TerminalUXReliabilityTests: XCTestCase {
         }
         await fullCore.close()
         try await fullServer.close()
+    }
+
+    /// F1 (round 3) end-to-end loopback regression for SSH rekeying safety:
+    /// 1) When a bare `.session` probe open goes unanswered (as when `NIOSSHHandler` drops
+    ///    `SSH_MSG_CHANNEL_OPEN` locally during `.rekeying`), inbound TCP bytes arriving from
+    ///    `sshd` AFTER `probeStartNs` prove the connection alive and retain the `SSHClient`.
+    /// 2) When `sshd` sent inbound bytes just BEFORE `probeStartNs` (e.g. `KEXINIT` putting
+    ///    NIOSSH into `.rekeying` right before the probe fired) and zero bytes arrive during
+    ///    the first probe timeout, one confirmation probe succeeds once rekey is over and
+    ///    retains the `SSHClient`.
+    /// 3) Periodic `startKeepalive` ticks skip redundant probes while inbound TCP bytes arrive
+    ///    within `keepaliveInterval`, yet still detect and drop a genuinely blackholed socket.
+    func testSSHKeepaliveSurvivesRekeyChannelOpenDropWithInboundActivityAndConfirmation() async throws {
+        let hostKey = NIOSSHPrivateKey(ed25519Key: .init())
+        let auth = KeepaliveTestAnyPassword()
+        let blackhole = BlackholeSwitch()
+        let serverState = RekeyProbeServerState()
+        let server = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandlers(
+                        BlackholeInboundHandler(state: blackhole),
+                        NIOSSHHandler(
+                            role: .server(SSHServerConfiguration(hostKeys: [hostKey], userAuthDelegate: auth)),
+                            allocator: channel.allocator,
+                            inboundChildChannelInitializer: { childChannel, channelType in
+                                guard channelType == .session else {
+                                    return childChannel.eventLoop.makeFailedFuture(FakeRejectedOpen())
+                                }
+                                if let held = serverState.recordSessionOpenAndMaybeHold(on: childChannel.eventLoop) {
+                                    return held
+                                }
+                                return childChannel.eventLoop.makeCompletedFuture {
+                                    try childChannel.pipeline.syncOperations.addHandler(
+                                        RekeySiblingExecHandler(state: serverState)
+                                    )
+                                }
+                            }
+                        )
+                    )
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let port = try XCTUnwrap(server.localAddress?.port.flatMap { UInt16(exactly: $0) })
+
+        let credentials = SSHCredentials(
+            host: "127.0.0.1", port: port, username: "u", password: "p", remoteSocketPath: "")
+        let core = SSHConnectionCore(
+            credentials: credentials,
+            hostKeyValidator: .acceptAnything(),
+            connectTimeoutNanoseconds: 10_000_000_000,
+            keepaliveInterval: nil,
+            keepaliveTimeout: .milliseconds(250))
+        let transport = CitadelTransport(credentials: credentials, connection: core, backend: .ssh(core))
+
+        let received = EventLog()
+        let streamTask = Task {
+            do {
+                for try await line in transport.stream(requestLine("sib", method: "events.subscribe")) {
+                    received.add(line)
+                }
+            } catch {}
+        }
+
+        do {
+            try await eventually("sibling SSH stream established") {
+                received.all.contains("ready")
+            }
+            let clientBefore = try await core.connectedClientID()
+            XCTAssertEqual(core.transportGeneration, 0)
+
+            // 1) Hold the probe's CHANNEL_OPEN (simulating NIOSSH `.rekeying` local rejection),
+            //    then deliver inbound SSH bytes from sshd AFTER probeStartNs.
+            serverState.setHoldNextSessionOpens(1)
+            let probe1 = Task { await core.probeAndDropIfDead(timeout: .milliseconds(220)) }
+            try await eventually("probe channel open reached server") {
+                serverState.heldOpenCount == 1
+            }
+            try await Task.sleep(for: .milliseconds(40))
+            serverState.pushSiblingLine("rekey-sibling-alive\n")
+            try await eventually("sibling inbound bytes delivered during probe") {
+                received.all.contains("rekey-sibling-alive")
+            }
+            let dropped1 = await probe1.value
+            XCTAssertFalse(dropped1, "F1: inbound TCP bytes from sshd after probeStartNs must prove connection alive")
+            let clientAfter1 = try await core.connectedClientID()
+            XCTAssertEqual(clientBefore, clientAfter1, "F1: healthy SSHClient must survive rekey channel-open drop")
+            XCTAssertEqual(core.transportGeneration, 0)
+
+            // 2) Inbound bytes arrive JUST BEFORE probeStartNs (simulating KEXINIT right before
+            //    the probe fires), first probe hangs with zero inbound bytes during its timeout,
+            //    and the single confirmation probe succeeds once rekey is over.
+            serverState.pushSiblingLine("pre-probe-kexinit\n")
+            try await eventually("pre-probe inbound byte observed") {
+                received.all.contains("pre-probe-kexinit")
+            }
+            let opensBeforeConfirm = serverState.sessionOpens
+            serverState.setHoldNextSessionOpens(1)
+            let dropped2 = await core.probeAndDropIfDead(timeout: .milliseconds(160))
+            XCTAssertFalse(dropped2, "F1: confirmation probe after recent inbound byte must keep SSHClient alive")
+            XCTAssertEqual(
+                serverState.sessionOpens,
+                opensBeforeConfirm + 2,
+                "F1: expected 1 held probe + 1 confirmation probe"
+            )
+            let clientAfter2 = try await core.connectedClientID()
+            XCTAssertEqual(clientBefore, clientAfter2)
+            XCTAssertEqual(core.transportGeneration, 0)
+
+            // 3) Blackholed TCP socket with ZERO inbound bytes STILL drops even after recent traffic.
+            blackhole.setBlackholed(true)
+            let droppedBlackhole = await core.probeAndDropIfDead(timeout: .milliseconds(150))
+            XCTAssertTrue(droppedBlackhole, "F1: blackholed socket with zero inbound bytes must still drop")
+            XCTAssertEqual(core.transportGeneration, 1)
+        } catch {
+            streamTask.cancel()
+            serverState.releaseHeldPromises()
+            await transport.close()
+            try? await server.close()
+            throw error
+        }
+        streamTask.cancel()
+        serverState.releaseHeldPromises()
+        await transport.close()
+        try await server.close()
+
+        // 4) Periodic keepalive skips redundant probes while inbound bytes arrive within interval,
+        //    and still drops once the socket is blackholed and silent.
+        let periodicBlackhole = BlackholeSwitch()
+        let periodicState = RekeyProbeServerState()
+        let periodicServer = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandlers(
+                        BlackholeInboundHandler(state: periodicBlackhole),
+                        NIOSSHHandler(
+                            role: .server(SSHServerConfiguration(hostKeys: [hostKey], userAuthDelegate: auth)),
+                            allocator: channel.allocator,
+                            inboundChildChannelInitializer: { childChannel, channelType in
+                                guard channelType == .session else {
+                                    return childChannel.eventLoop.makeFailedFuture(FakeRejectedOpen())
+                                }
+                                if let held = periodicState.recordSessionOpenAndMaybeHold(on: childChannel.eventLoop) {
+                                    return held
+                                }
+                                return childChannel.eventLoop.makeCompletedFuture {
+                                    try childChannel.pipeline.syncOperations.addHandler(
+                                        RekeySiblingExecHandler(state: periodicState)
+                                    )
+                                }
+                            }
+                        )
+                    )
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let periodicPort = try XCTUnwrap(periodicServer.localAddress?.port.flatMap { UInt16(exactly: $0) })
+        let periodicCreds = SSHCredentials(
+            host: "127.0.0.1", port: periodicPort, username: "u", password: "p", remoteSocketPath: "")
+        let periodicCore = SSHConnectionCore(
+            credentials: periodicCreds,
+            hostKeyValidator: .acceptAnything(),
+            connectTimeoutNanoseconds: 10_000_000_000,
+            keepaliveInterval: .milliseconds(150),
+            keepaliveTimeout: .milliseconds(120))
+        let periodicTransport = CitadelTransport(
+            credentials: periodicCreds, connection: periodicCore, backend: .ssh(periodicCore))
+        let periodicLines = EventLog()
+        let periodicStream = Task {
+            do {
+                for try await line in periodicTransport.stream(requestLine("p", method: "events.subscribe")) {
+                    periodicLines.add(line)
+                }
+            } catch {}
+        }
+        do {
+            try await eventually("periodic sibling stream ready") {
+                periodicLines.all.contains("ready")
+            }
+            let opensBaseline = periodicState.sessionOpens
+            for tick in 0..<8 {
+                try await Task.sleep(for: .milliseconds(45))
+                periodicState.pushSiblingLine("beat-\(tick)\n")
+            }
+            XCTAssertEqual(
+                periodicState.sessionOpens,
+                opensBaseline,
+                "F1: periodic keepalive must skip redundant probe opens while inbound bytes arrive within interval"
+            )
+            XCTAssertEqual(periodicCore.transportGeneration, 0)
+
+            periodicBlackhole.setBlackholed(true)
+            try await eventually("periodic keepalive drops blackholed socket", timeout: 3.0) {
+                periodicCore.transportGeneration == 1
+            }
+        } catch {
+            periodicStream.cancel()
+            periodicState.releaseHeldPromises()
+            await periodicTransport.close()
+            try? await periodicServer.close()
+            throw error
+        }
+        periodicStream.cancel()
+        periodicState.releaseHeldPromises()
+        await periodicTransport.close()
+        try await periodicServer.close()
     }
 
     /// F1 end-to-end loopback SSH regression:
@@ -956,7 +1220,11 @@ final class TerminalUXReliabilityTests: XCTestCase {
                             guard channelType == .session else {
                                 return childChannel.eventLoop.makeFailedFuture(FakeRejectedOpen())
                             }
-                            return childChannel.pipeline.addHandler(StallingHerdrExecHandler(shared: sharedState))
+                            return childChannel.eventLoop.makeCompletedFuture {
+                                try childChannel.pipeline.syncOperations.addHandler(
+                                    StallingHerdrExecHandler(shared: sharedState)
+                                )
+                            }
                         }
                     ))
                 }
@@ -990,7 +1258,7 @@ final class TerminalUXReliabilityTests: XCTestCase {
             await transport.requestChannelPool.settle()
             let hasOpen = await transport.requestChannelPool.hasOpenChannel(session: nil, lane: .interactive)
             XCTAssertTrue(hasOpen, "held interactive RequestChannel should be open")
-            let clientBefore = try await core.connectedClient()
+            let clientBefore = try await core.connectedClientID()
 
             // 2) Send a request onto the stalled first bridge -> expires at 80 ms, marks lane suspect.
             do {
@@ -1007,8 +1275,8 @@ final class TerminalUXReliabilityTests: XCTestCase {
             // Ensure any async SSH probe triggered by expire/probe has completed.
             let dropped = await core.probeAndDropIfDead()
             XCTAssertFalse(dropped)
-            let clientAfter = try await core.connectedClient()
-            XCTAssertTrue(clientBefore === clientAfter, "F1: bridge expire + follow-up probe timeout must retain healthy SSHClient")
+            let clientAfter = try await core.connectedClientID()
+            XCTAssertEqual(clientBefore, clientAfter, "F1: bridge expire + follow-up probe timeout must retain healthy SSHClient")
             XCTAssertEqual(core.transportGeneration, 0, "F1: healthy SSHClient must never be dropped")
         } catch {
             await transport.close()
@@ -1037,7 +1305,11 @@ final class TerminalUXReliabilityTests: XCTestCase {
                             guard channelType == .session else {
                                 return childChannel.eventLoop.makeFailedFuture(FakeRejectedOpen())
                             }
-                            return childChannel.pipeline.addHandler(StallingHerdrExecHandler(shared: sharedState))
+                            return childChannel.eventLoop.makeCompletedFuture {
+                                try childChannel.pipeline.syncOperations.addHandler(
+                                    StallingHerdrExecHandler(shared: sharedState)
+                                )
+                            }
                         }
                     ))
                 }
@@ -1056,7 +1328,7 @@ final class TerminalUXReliabilityTests: XCTestCase {
         let backend = ExecBackend.ssh(core)
 
         do {
-            let clientBefore = try await core.connectedClient()
+            let clientBefore = try await core.connectedClientID()
             let link = try await backend.openLink(CitadelTransport.inputStreamBridgeCommand(session: nil))
             let inputChannel = PaneInputChannel(
                 link: link,
@@ -1077,73 +1349,14 @@ final class TerminalUXReliabilityTests: XCTestCase {
             // a sibling exec still runs on the exact same SSHClient!
             let dropped = await core.probeAndDropIfDead()
             XCTAssertFalse(dropped)
-            let clientAfter = try await core.connectedClient()
-            XCTAssertTrue(clientBefore === clientAfter, "F2: pane ACK timeout must retain healthy SSHClient")
+            let clientAfter = try await core.connectedClientID()
+            XCTAssertEqual(clientBefore, clientAfter, "F2: pane ACK timeout must retain healthy SSHClient")
             XCTAssertEqual(core.transportGeneration, 0, "F2: healthy SSHClient must never be dropped")
 
-            let siblingStream = try await core.execute("echo sibling")
-            var siblingOutput = ""
-            for try await chunk in siblingStream {
-                if case .stdout(let buf) = chunk { siblingOutput += String(buffer: buf) }
-            }
+            let siblingOutput = try await core.executeStdoutForTesting("echo sibling")
             XCTAssertEqual(siblingOutput, "sibling-ok\n")
-            let clientAfterSibling = try await core.connectedClient()
-            XCTAssertTrue(clientBefore === clientAfterSibling, "sibling exec must run on original SSHClient")
-        } catch {
-            await core.close()
-            try? await server.close()
-            throw error
-        }
-        await core.close()
-        try await server.close()
-    }
-
-    /// F2 (round 1) end-to-end regression: runs SSHConnectionCore's default SSH protocol-level
-    /// liveness probe against an in-process NIOSSH server whose exec handler emits stderr + exit 0,
-    /// proving `probeAndDropIfDead()` keeps the exact same `SSHClient` alive.
-    func testKeepaliveWithStderrOutputOnExitZeroKeepsSSHClientAlive() async throws {
-        let hostKey = NIOSSHPrivateKey(ed25519Key: .init())
-        let auth = KeepaliveTestAnyPassword()
-        let server = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
-            .childChannelInitializer { channel in
-                channel.eventLoop.makeCompletedFuture {
-                    try channel.pipeline.syncOperations.addHandler(NIOSSHHandler(
-                        role: .server(SSHServerConfiguration(hostKeys: [hostKey], userAuthDelegate: auth)),
-                        allocator: channel.allocator,
-                        inboundChildChannelInitializer: { childChannel, channelType in
-                            guard channelType == .session else {
-                                return childChannel.eventLoop.makeFailedFuture(FakeRejectedOpen())
-                            }
-                            return childChannel.pipeline.addHandler(StderrExitZeroExecHandler())
-                        }))
-                }
-            }
-            .bind(host: "127.0.0.1", port: 0).get()
-        let port = try XCTUnwrap(server.localAddress?.port.flatMap { UInt16(exactly: $0) })
-
-        let credentials = SSHCredentials(
-            host: "127.0.0.1", port: port, username: "u", password: "p", remoteSocketPath: "")
-        let core = SSHConnectionCore(
-            credentials: credentials,
-            hostKeyValidator: .acceptAnything(),
-            connectTimeoutNanoseconds: 10_000_000_000,
-            keepaliveInterval: nil,
-            keepaliveTimeout: .seconds(5))
-        do {
-            let clientBefore = try await core.connectedClient()
-            // Verify Citadel actually throws TTYSTDError on exec against this server!
-            do {
-                _ = try await clientBefore.executeCommand("/bin/sh -c :")
-                XCTFail("expected Citadel.TTYSTDError from stderr-writing server")
-            } catch is TTYSTDError {
-                // Expected!
-            }
-            // Now run SSHConnectionCore.probeAndDropIfDead() through default SSH-level probe:
-            // it must NOT drop the healthy SSHClient and must retain the exact client!
-            let dropped = await core.probeAndDropIfDead()
-            XCTAssertFalse(dropped, "F2/F3: SSH-level keepalive must NOT drop a healthy SSHClient")
-            let clientAfter = try await core.connectedClient()
-            XCTAssertTrue(clientBefore === clientAfter, "SSHClient instance must remain unchanged")
+            let clientAfterSibling = try await core.connectedClientID()
+            XCTAssertEqual(clientBefore, clientAfterSibling, "sibling exec must run on original SSHClient")
         } catch {
             await core.close()
             try? await server.close()
@@ -1165,25 +1378,21 @@ final class TerminalUXReliabilityTests: XCTestCase {
             keepaliveInterval: nil,
             keepaliveTimeout: .seconds(5))
         do {
-            let clientBefore = try await core.connectedClient()
+            let clientBefore = try await core.connectedClientID()
             // Run multiple consecutive bare session probes to verify sshd frees each
             // immediately-closed probe slot and keeps the connection healthy.
             for _ in 0..<3 {
                 let dropped = await core.probeAndDropIfDead()
                 XCTAssertFalse(dropped, "real OpenSSH sshd must confirm bare session open")
             }
-            let clientAfter = try await core.connectedClient()
-            XCTAssertTrue(clientBefore === clientAfter, "SSHClient must remain identical across live probes")
+            let clientAfter = try await core.connectedClientID()
+            XCTAssertEqual(clientBefore, clientAfter, "SSHClient must remain identical across live probes")
             XCTAssertEqual(core.transportGeneration, 0)
             // Confirm a normal exec still succeeds on the exact same SSHClient afterwards.
-            let stream = try await core.execute("printf alive")
-            var out = ""
-            for try await chunk in stream {
-                if case .stdout(let buf) = chunk { out += String(buffer: buf) }
-            }
+            let out = try await core.executeStdoutForTesting("printf alive")
             XCTAssertEqual(out, "alive")
-            let clientAfterExec = try await core.connectedClient()
-            XCTAssertTrue(clientBefore === clientAfterExec)
+            let clientAfterExec = try await core.connectedClientID()
+            XCTAssertEqual(clientBefore, clientAfterExec)
         } catch {
             await core.close()
             throw error

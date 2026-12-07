@@ -225,9 +225,9 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
     /// Shared 60 Hz display throttle (main-thread-only) preventing interactive and
     /// delayed redraws from firing < 16.67 ms apart.
     var displayThrottle = DisplayThrottle()
-    /// Coalesces background-thread `displayImmediately` hops onto one main-thread turn;
-    /// guarded by `userInputLock`.
-    var pendingBackgroundDisplay: Bool = false
+    /// Coalesces ordinary and interactive background-thread display hops onto one
+    /// main-thread turn; guarded by `userInputLock`.
+    var backgroundDisplayCoalescer = BackgroundDisplayCoalescer()
 #if canImport(MetalKit)
     var metalView: MTKView?
     var metalRenderer: MetalTerminalRenderer?

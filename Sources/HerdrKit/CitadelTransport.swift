@@ -47,6 +47,42 @@ final class FirstPastThePost: @unchecked Sendable {
     }
 }
 
+/// Lightweight inbound TCP handler installed at `.first` on a cached SSH parent channel
+/// pipeline (ahead of `NIOSSHHandler`). Observes every raw inbound TCP `ByteBuffer`
+/// delivered by `sshd` — including KEXINIT, KEX reply, NEWKEYS, channel data, stdout,
+/// and ACKs — so liveness checks know `sshd` actively spoke even if `NIOSSHHandler`
+/// locally rejects `SSH_MSG_CHANNEL_OPEN` during SSH rekeying.
+final class SSHInboundActivityHandler: ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable {
+    typealias InboundIn = ByteBuffer
+    typealias InboundOut = ByteBuffer
+
+    private let lock = NSLock()
+    private var lastInboundNs: UInt64
+
+    init(now: UInt64 = DispatchTime.now().uptimeNanoseconds) {
+        self.lastInboundNs = now
+    }
+
+    var lastInboundUptimeNs: UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return lastInboundNs
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        let buffer = self.unwrapInboundIn(data)
+        if buffer.readableBytes > 0 {
+            let now = DispatchTime.now().uptimeNanoseconds
+            lock.lock()
+            if now > lastInboundNs {
+                lastInboundNs = now
+            }
+            lock.unlock()
+        }
+        context.fireChannelRead(data)
+    }
+}
+
 /// Thread-safe monotonic counter incremented whenever `SSHConnectionCore.drop(_:)`
 /// tears down a dead SSH connection, readable without actor hops.
 private final class TransportGenerationCounter: @unchecked Sendable {
@@ -1062,16 +1098,27 @@ actor SSHConnectionCore {
 
     /// Periodic SSH protocol-level liveness probe: opens a bare `.session` channel
     /// (`SSH_MSG_CHANNEL_OPEN`, RFC 4254 §5.1) every `keepaliveInterval` while a shared
-    /// `SSHClient` is installed and immediately closes it on `SSH_MSG_CHANNEL_OPEN_CONFIRMATION`
-    /// without sending any `exec`, `shell`, or `subsystem` request. Treats `MaxSessions`
-    /// refusal (`channelSetupRejected`) as ALIVE; drops `SSHClient` ONLY if `sshd` itself
-    /// fails to respond at the SSH protocol layer within `keepaliveTimeout`.
+    /// `SSHClient` is installed (skipping redundant probes on ticks where `sshd` already
+    /// delivered inbound TCP bytes) and immediately closes it on
+    /// `SSH_MSG_CHANNEL_OPEN_CONFIRMATION` without sending any `exec`, `shell`, or
+    /// `subsystem` request. Treats `MaxSessions` refusal (`channelSetupRejected`) and
+    /// observed inbound TCP bytes from `sshd` during/around SSH rekeying as ALIVE; drops
+    /// `SSHClient` ONLY if `sshd` itself fails to respond at the SSH/TCP layer.
     static let defaultKeepaliveInterval: Duration = .seconds(15)
     static let defaultKeepaliveTimeout: Duration = .seconds(5)
+    /// Window before a probe starts during which recent inbound TCP bytes from `sshd`
+    /// may have been a `KEXINIT` that put `NIOSSHHandler` into `.rekeying` right before
+    /// our bare `SSH_MSG_CHANNEL_OPEN` fired.
+    static let recentInboundWindowNs: UInt64 = 2_000_000_000
+
+    private struct TrackedParentChannel: Sendable {
+        let channel: Channel
+        let inboundActivity: SSHInboundActivityHandler
+    }
+
     let keepaliveInterval: Duration?
     let keepaliveTimeout: Duration
-    private let customLivenessProbe: (@Sendable (SSHClient) async throws -> Void)?
-    private var parentChannels: [ObjectIdentifier: Channel] = [:]
+    private var parentChannels: [ObjectIdentifier: TrackedParentChannel] = [:]
     private var keepaliveTask: Task<Void, Never>?
     private var probeTask: Task<Bool, Never>?
     /// Thread-safe monotonic drop generation bumped inside `drop(_:)` before `client.close()`,
@@ -1094,8 +1141,7 @@ actor SSHConnectionCore {
         credentials: SSHCredentials, hostKeyValidator: SSHHostKeyValidator, connectTimeoutNanoseconds: UInt64,
         reconnectBackoff: (initial: Duration, maximum: Duration) = SSHConnectionCore.defaultReconnectBackoff,
         keepaliveInterval: Duration? = SSHConnectionCore.defaultKeepaliveInterval,
-        keepaliveTimeout: Duration = SSHConnectionCore.defaultKeepaliveTimeout,
-        livenessProbe: (@Sendable (SSHClient) async throws -> Void)? = nil
+        keepaliveTimeout: Duration = SSHConnectionCore.defaultKeepaliveTimeout
     ) {
         self.credentials = credentials
         self.hostKeyValidator = hostKeyValidator
@@ -1103,7 +1149,6 @@ actor SSHConnectionCore {
         self.reconnectBackoff = reconnectBackoff
         self.keepaliveInterval = keepaliveInterval
         self.keepaliveTimeout = keepaliveTimeout
-        self.customLivenessProbe = livenessProbe
     }
 
     /// Sentinel error carrying the underlying TCP `Channel` captured inside
@@ -1178,11 +1223,47 @@ actor SSHConnectionCore {
         _ = try await openFuture.get()
     }
 
-    static let defaultLivenessProbe: @Sendable (SSHClient) async throws -> Void = { client in
-        guard let parentChannel = await extractParentChannel(from: client) else {
-            throw ChannelError.eof
+    /// Extracts the parent TCP channel for `client` and installs one `SSHInboundActivityHandler`
+    /// at `.first` on its pipeline (idempotent if already installed).
+    private static func attachInboundTracker(to client: SSHClient) async -> TrackedParentChannel? {
+        guard let parentChannel = await extractParentChannel(from: client),
+              parentChannel.isActive
+        else { return nil }
+        do {
+            let tracker: SSHInboundActivityHandler = try await parentChannel.eventLoop.submit {
+                if let existing = try? parentChannel.pipeline.syncOperations.handler(type: SSHInboundActivityHandler.self) {
+                    return existing
+                }
+                let handler = SSHInboundActivityHandler()
+                try parentChannel.pipeline.syncOperations.addHandler(handler, position: .first)
+                return handler
+            }.get()
+            return TrackedParentChannel(channel: parentChannel, inboundActivity: tracker)
+        } catch {
+            return nil
         }
-        try await probeSSHChannelOpen(on: parentChannel)
+    }
+
+    private func ensureTrackedParentChannel(for client: SSHClient) async -> TrackedParentChannel? {
+        let key = ObjectIdentifier(client)
+        if let cached = parentChannels[key] {
+            return cached
+        }
+        let tracked = await Self.attachInboundTracker(to: client)
+        if let tracked, self.client === client {
+            parentChannels[key] = tracked
+        }
+        return tracked
+    }
+
+    private static func durationNanoseconds(_ duration: Duration) -> UInt64 {
+        let (seconds, attoseconds) = duration.components
+        guard seconds >= 0 else { return 0 }
+        let secNs = UInt64(seconds).multipliedReportingOverflow(by: 1_000_000_000)
+        if secNs.overflow { return .max }
+        let subNs = UInt64(max(0, attoseconds) / 1_000_000_000)
+        let total = secNs.partialValue.addingReportingOverflow(subNs)
+        return total.overflow ? .max : total.partialValue
     }
 
     /// The SSH maximum packet size this client offers, which swift-nio-ssh ALSO uses
@@ -1224,6 +1305,7 @@ actor SSHConnectionCore {
         }
         do {
             let connected = try await task.value
+            let tracked = await Self.attachInboundTracker(to: connected)
             // Validate AFTER the suspension, under actor isolation. If close() ran
             // while we awaited, this session is orphaned — close() already believes
             // there is nothing to tear down, so reap it rather than installing a live
@@ -1233,7 +1315,13 @@ actor SSHConnectionCore {
                 try? await connected.close()
                 throw CancellationError()
             }
+            if let previous = self.client, previous !== connected {
+                parentChannels.removeValue(forKey: ObjectIdentifier(previous))
+            }
             client = connected
+            if let tracked {
+                parentChannels[ObjectIdentifier(connected)] = tracked
+            }
             startKeepalive(for: connected)
             if connectTask == task {
                 connectTask = nil
@@ -1531,17 +1619,44 @@ actor SSHConnectionCore {
         return dropped
     }
 
+    private func isCurrentClient(_ client: SSHClient) -> Bool {
+        self.client === client
+    }
+
+    private func hasRecentInboundActivity(
+        for client: SSHClient,
+        since tickStartNs: UInt64,
+        withinNs intervalNs: UInt64
+    ) -> Bool {
+        guard let current = self.client, current === client,
+              client.isConnected,
+              let tracked = parentChannels[ObjectIdentifier(client)],
+              tracked.channel.isActive
+        else { return false }
+        let lastInbound = tracked.inboundActivity.lastInboundUptimeNs
+        guard lastInbound > tickStartNs else { return false }
+        let now = DispatchTime.now().uptimeNanoseconds
+        return now >= lastInbound && (now - lastInbound) < intervalNs
+    }
+
     private func startKeepalive(for client: SSHClient) {
         keepaliveTask?.cancel()
         keepaliveTask = nil
         guard let interval = keepaliveInterval, interval > .zero else { return }
         let timeout = keepaliveTimeout
+        let intervalNs = Self.durationNanoseconds(interval)
         keepaliveTask = Task { [weak self] in
             while !Task.isCancelled {
+                let tickStartNs = DispatchTime.now().uptimeNanoseconds
                 do { try await Task.sleep(for: interval) } catch { return }
                 guard let self, !Task.isCancelled else { return }
-                let stillAlive = await self.probeClientIfCurrent(client, timeout: timeout)
-                if !stillAlive { return }
+                if await self.hasRecentInboundActivity(for: client, since: tickStartNs, withinNs: intervalNs) {
+                    continue
+                }
+                let dropped = await self.probeAndDropIfDead(client: client, timeout: timeout)
+                if dropped { return }
+                let stillCurrent = await self.isCurrentClient(client)
+                if !stillCurrent { return }
             }
         }
     }
@@ -1552,31 +1667,47 @@ actor SSHConnectionCore {
             await drop(client)
             return false
         }
-        let alive: Bool
-        if let customProbe = customLivenessProbe {
-            alive = await Self.runLivenessProbe(timeout: timeout) {
-                try await customProbe(client)
-            }
-        } else {
-            let key = ObjectIdentifier(client)
-            let parentChannel: Channel?
-            if let cached = parentChannels[key] {
-                parentChannel = cached
-            } else {
-                let extracted = await Self.extractParentChannel(from: client)
-                if let extracted, self.client === client {
-                    parentChannels[key] = extracted
-                }
-                parentChannel = extracted
-            }
+        guard let tracked = await ensureTrackedParentChannel(for: client) else {
             guard self.client === client else { return false }
-            guard let parentChannel else {
-                await drop(client)
-                return false
-            }
-            alive = await Self.runLivenessProbe(timeout: timeout) {
+            await drop(client)
+            return false
+        }
+        guard self.client === client else { return false }
+        let parentChannel = tracked.channel
+        let tracker = tracked.inboundActivity
+        guard parentChannel.isActive else {
+            await drop(client)
+            return false
+        }
+
+        let probeStartNs = DispatchTime.now().uptimeNanoseconds
+        let priorInboundNs = tracker.lastInboundUptimeNs
+        let recentInboundBeforeProbe = probeStartNs >= priorInboundNs
+            && (probeStartNs - priorInboundNs) < Self.recentInboundWindowNs
+
+        let firstAttemptAlive = await Self.runLivenessProbe(timeout: timeout) {
+            try await Self.probeSSHChannelOpen(on: parentChannel)
+        }
+        let alive: Bool
+        if firstAttemptAlive {
+            alive = true
+        } else if !parentChannel.isActive {
+            alive = false
+        } else if tracker.lastInboundUptimeNs > probeStartNs {
+            // Inbound TCP bytes arrived from sshd AFTER the probe started (e.g. rekey
+            // packets completed or a sibling command received data while NIOSSHHandler
+            // locally rejected SSH_MSG_CHANNEL_OPEN during `.rekeying`): proven alive.
+            alive = true
+        } else if recentInboundBeforeProbe && parentChannel.isActive && self.client === client {
+            // sshd sent bytes immediately before `probeStartNs` (e.g. KEXINIT put NIOSSH
+            // into `.rekeying` just before the probe fired, and rekey finished with no
+            // further traffic). Run one confirmation probe now that rekey should be over.
+            let confirmAlive = await Self.runLivenessProbe(timeout: timeout) {
                 try await Self.probeSSHChannelOpen(on: parentChannel)
             }
+            alive = confirmAlive || (parentChannel.isActive && tracker.lastInboundUptimeNs > probeStartNs)
+        } else {
+            alive = false
         }
         if !alive {
             await drop(client)
@@ -1585,28 +1716,15 @@ actor SSHConnectionCore {
         return self.client === client
     }
 
-    /// Errors proving sshd actively responded to our liveness probe:
-    /// - `MaxSessions` channel refusal (`channelSetupRejected`),
-    /// - any remote exit status (`RemoteExitError` / `SSHClient.CommandFailed`),
-    /// - any stderr output even on exit 0 (`TTYSTDError` / `RemoteStderrError`, e.g. login-shell startup warnings),
-    /// - `CitadelError.commandOutputTooLarge` (remote stdout exceeded buffer).
+    /// Errors proving `sshd` actively responded to our bare `SSH_MSG_CHANNEL_OPEN("session")`
+    /// liveness probe: `MaxSessions` channel refusal (`NIOSSHError.channelSetupRejected`).
     static func isAliveProbeError(_ error: Error) -> Bool {
-        if SharedFirstLink.isChannelRefused(error)
-            || error is RemoteExitError
-            || error is RemoteStderrError
-            || error is TTYSTDError {
-            return true
-        }
-        if case CitadelError.commandOutputTooLarge? = error as? CitadelError {
-            return true
-        }
-        return false
+        SharedFirstLink.isChannelRefused(error)
     }
 
     /// Runs `probe` bounded by `timeout`. Returns true when the probe succeeds OR throws
-    /// an error proving sshd answered (`MaxSessions` channel refusal, remote exit code,
-    /// `TTYSTDError` stderr output, or `commandOutputTooLarge`); returns false on timeout
-    /// or transport/channel-open failure.
+    /// `NIOSSHError.channelSetupRejected` (`MaxSessions` refusal proving `sshd` answered);
+    /// returns false on timeout or transport/channel-open failure.
     static func runLivenessProbe(
         timeout: Duration,
         probe: @escaping @Sendable () async throws -> Void
@@ -1630,6 +1748,23 @@ actor SSHConnectionCore {
                 continuation.resume(returning: false)
             }
         }
+    }
+
+    /// Identity of the currently connected shared `SSHClient` (Sendable snapshot for tests).
+    func connectedClientID() async throws -> ObjectIdentifier {
+        ObjectIdentifier(try await connectedClient())
+    }
+
+    /// Runs `command` on the shared connection and collects its UTF-8 stdout (Sendable for tests).
+    func executeStdoutForTesting(_ command: String) async throws -> String {
+        let stream = try await execute(command)
+        var output = ""
+        for try await chunk in stream {
+            if case .stdout(let bytes) = chunk {
+                output += String(buffer: bytes)
+            }
+        }
+        return output
     }
 
     /// Held channels open on the shared connection now. Test-only.
@@ -1832,10 +1967,3 @@ protocol RemoteExitError: Error {
 extension SSHClient.CommandFailed: RemoteExitError {
     var remoteExitCode: Int { exitCode }
 }
-
-/// A remote command that wrote to stderr (even on exit 0), abstracted so the liveness
-/// probe's `TTYSTDError` handling is unit-testable in addition to the live NIOSSH test.
-/// Citadel's `TTYSTDError` has an internal memberwise initialiser and conforms below.
-protocol RemoteStderrError: Error {}
-
-extension TTYSTDError: RemoteStderrError {}

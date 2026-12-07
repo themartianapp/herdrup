@@ -107,3 +107,36 @@ struct DisplayThrottle {
         return (delayNs, gen)
     }
 }
+
+/// Coalesces background-thread display requests onto a single main-queue hop while
+/// preserving interactive (immediate) priority if any coalesced chunk was interactive.
+struct BackgroundDisplayCoalescer {
+    enum Priority: Equatable {
+        case throttled
+        case immediate
+    }
+
+    private(set) var pendingPriority: Priority?
+
+    /// Records a background-thread display request.
+    /// Returns `true` when the caller must enqueue a `DispatchQueue.main.async` hop,
+    /// or `false` when a hop is already pending (upgrading its priority to `.immediate`
+    /// if an interactive chunk arrived before the main thread drained the hop).
+    mutating func enqueue(immediate: Bool) -> Bool {
+        let requested: Priority = immediate ? .immediate : .throttled
+        if let existing = pendingPriority {
+            if requested == .immediate && existing != .immediate {
+                pendingPriority = .immediate
+            }
+            return false
+        }
+        pendingPriority = requested
+        return true
+    }
+
+    /// Consumes and clears the pending priority on the main thread before routing to `DisplayThrottle`.
+    mutating func take() -> Priority? {
+        defer { pendingPriority = nil }
+        return pendingPriority
+    }
+}
