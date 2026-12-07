@@ -213,14 +213,20 @@ final class TerminalControlTests: TerminalInteractionTestCase {
         XCTAssertTrue(reply.exists(within: 5))
         reply.tap()
         reply.typeText("left-behind")
-        // The fixture keyboard up — wait for its sweep and PTY resize to settle before
-        // holding the resize gate, otherwise that in-flight resize occupies the coordinator's
-        // single drain slot at the gate and blocks the explicit 120x24 request below.
-        let openRows = probe()["rows"] as? Int ?? 0
-        command("keyboard-show", until: { ($0["keyboardSpacer"] as? Int ?? 0) > 0 })
+        // The fixture keyboard up — wait for its sweep journal and any resulting PTY
+        // resize to settle before holding the resize gate, otherwise that in-flight
+        // resize occupies the coordinator's single drain slot at the gate and blocks
+        // the explicit 120x24 request below. On compact iPhone with the reply composer
+        // focused, rows may already be at its minimum and not shrink further, so gate
+        // on the sweep closing rather than `rows < openRows`.
+        let sweepBefore = probe()["sweepSerial"] as? Int ?? 0
+        command("keyboard-show", until: {
+            ($0["keyboardSpacer"] as? Int ?? 0) > 0
+                && ($0["sweepSerial"] as? Int ?? 0) > sweepBefore
+        })
         wait {
-            ($0["covered"] as? Bool) == false
-                && ($0["rows"] as? Int ?? 0) < openRows
+            ($0["sweepOpen"] as? Bool) == false
+                && ($0["covered"] as? Bool) == false
                 && ($0["rows"] as? Int) == ($0["commitRows"] as? Int)
                 && ($0["cols"] as? Int) == ($0["commitCols"] as? Int)
         }
