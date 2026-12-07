@@ -769,44 +769,28 @@ struct TopicsPane: View {
 
     /// iPad: the topics column's width. The desktop's 320 (Apple clean's 299 widened).
     static let columnWidth: CGFloat = 320
+    /// The narrowest conversation kept beside the column, with a readable transcript and its
+    /// composer. A 13" iPad in portrait with the default Agents sidebar (about 624 pt of pane)
+    /// keeps the column (about 300 pt left); an 11" one (336 pt of pane, 15 pt left) or the
+    /// widest sidebar lays Topics out as on iPhone.
+    static let minimumConversationWidth: CGFloat = 280
 
     var body: some View {
         Group {
             if sizeClass == .regular {
-                if showsInbox {
-                    // Only the column: the Inbox beside it is the page's own chat.
+                // One column for the Inbox and every topic: choosing a row swaps only the
+                // conversation beside it, so the list keeps its search and scroll.
+                HStack(spacing: 0) {
+                    // Folded, the column is gone entirely; "Topics ⌥⌘T" in the header brings it back.
                     if !model.columnHidden {
-                        column.frame(maxHeight: .infinity, alignment: .top)
+                        column
                     }
-                } else {
-                    HStack(spacing: 0) {
-                        // Folded, the column is gone entirely; "Topics ⌥⌘T" in the header brings it back.
-                        if !model.columnHidden {
-                            column
-                        }
-                        if let topic = model.topic(model.selectedTopicID) {
-                            chat(topic, compact: false)
-                        } else {
-                            VStack(spacing: 0) {
-                                if model.columnHidden {
-                                    HStack(spacing: 12) {
-                                        TopicsColumnShowButton(action: toggleColumn)
-                                        Spacer(minLength: 0)
-                                    }
-                                    .frame(height: 48).padding(.horizontal, 16)
-                                    .overlay(alignment: .bottom) { Rectangle().fill(Palette.hairlineQuiet).frame(height: 1) }
-                                }
-                                Text(model.topics.isEmpty ? "Start a topic to give the agent a new line of work."
-                                                          : "Choose a topic.")
-                                    .font(Typography.app(14)).foregroundStyle(Palette.textDim)
-                                    .multilineTextAlignment(.center).padding(24)
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                    .accessibilityIdentifier("topics-placeholder")
-                            }
-                        }
+                    // With the Inbox open, only the column: the Inbox beside it is the page's own chat.
+                    if !showsInbox {
+                        regularConversation
                     }
-                    .background(Palette.groundMachine)
                 }
+                .frame(maxHeight: .infinity, alignment: .top)
             } else if let topic = model.topic(model.selectedTopicID) {
                 chat(topic, compact: true)
                     .background(Palette.groundMachine)
@@ -845,6 +829,33 @@ struct TopicsPane: View {
         .transition(reduceMotion || !AppMotion.allowed
             ? AppMotion.opacityTransition
             : .move(edge: .leading).combined(with: .opacity))
+    }
+
+    /// iPad: the open topic's conversation beside the column, or what to do when none is open.
+    @ViewBuilder private var regularConversation: some View {
+        Group {
+            if let topic = model.topic(model.selectedTopicID) {
+                chat(topic, compact: false)
+            } else {
+                VStack(spacing: 0) {
+                    if model.columnHidden {
+                        HStack(spacing: 12) {
+                            TopicsColumnShowButton(action: toggleColumn)
+                            Spacer(minLength: 0)
+                        }
+                        .frame(height: 48).padding(.horizontal, 16)
+                        .overlay(alignment: .bottom) { Rectangle().fill(Palette.hairlineQuiet).frame(height: 1) }
+                    }
+                    Text(model.topics.isEmpty ? "Start a topic to give the agent a new line of work."
+                                              : "Choose a topic.")
+                        .font(Typography.app(14)).foregroundStyle(Palette.textDim)
+                        .multilineTextAlignment(.center).padding(24)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityIdentifier("topics-placeholder")
+                }
+            }
+        }
+        .background(Palette.groundMachine)
     }
 
     /// iPhone, the Inbox open: the list as a panel from the leading edge over it, the Inbox
