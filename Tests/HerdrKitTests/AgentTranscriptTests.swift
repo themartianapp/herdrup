@@ -570,6 +570,34 @@ final class TranscriptStoreTests: XCTestCase {
         return (HerdrClient(transport: transport), transport)
     }
 
+    /// A capped first page can start inside a run of thoughts and steps. The older page that
+    /// completes the run must not rename its row: the chat's scroll anchor and its open Thought
+    /// and Steps disclosures are keyed on the work group's id (#1124 post-merge P1).
+    func testAnOlderPageThatCompletesAWorkGroupKeepsItsRowID() async throws {
+        func thought(_ id: String) -> String { Self.entry(id, "thinking", extra: #""text":"Thinking""#) }
+        func step(_ id: String) -> String { Self.entry(id, "step", extra: #""tool":"bash","intent":"Testing","status":"ok""#) }
+        let (client, _) = scripted { params in
+            if params["before"] != nil {
+                return Self.page([Self.entry("p1", "user", extra: #""text":"Go","author":"owner""#),
+                                  thought("work-1"), step("work-2")])
+            }
+            return Self.page([step("work-3"), thought("work-4"),
+                              Self.entry("r5", extra: #""text":"Done","final":true"#)], before: "work-3")
+        }
+        func works(_ store: TranscriptStore) -> [TranscriptWork] {
+            store.turns.flatMap(\.items).compactMap { if case .work(let work) = $0 { return work }; return nil }
+        }
+        let store = TranscriptStore(target: "agent")
+        await store.refresh(client: client)
+        XCTAssertEqual(works(store).map(\.id), ["work-3"])
+        try await store.loadOlder(client: client)
+        XCTAssertEqual(store.entries.map(\.id), ["p1", "work-1", "work-2", "work-3", "work-4", "r5"])
+        let merged = works(store)
+        XCTAssertEqual(merged.map(\.id), ["work-3"], "the completed run keeps the row id it was drawn under")
+        XCTAssertEqual(merged.first?.steps.map(\.id), ["work-2", "work-3"])
+        XCTAssertEqual(merged.first?.thoughts.count, 2)
+    }
+
     func testLiveMetadataReplacesTheSnapshotWithoutOlderPagesRollingItBack() async throws {
         func metadata(_ page: String, model: String, plan: String) -> String {
             page.replacingOccurrences(of: #""result":{"#, with:
