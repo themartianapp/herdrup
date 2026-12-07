@@ -196,6 +196,10 @@ final class ChatModel: ObservableObject {
 
     /// The poll's interval while a send waits to show up in the transcript.
     static let fastPollSeconds: UInt64 = 3
+    /// The poll's interval for an open review's sheet that is not working: herdr can serve a
+    /// finished run's last cached export while it refreshes the final one (every 5 s), so the
+    /// verdict shows within one more read rather than the 30 s backstop.
+    static let reviewPollSeconds: UInt64 = 5
     /// Until when a pending send keeps the poll fast: the minute before an unmatched send
     /// is demoted, plus the poll that demotes it.
     private var fastPollUntil = Date.distantPast
@@ -487,7 +491,7 @@ final class ChatModel: ObservableObject {
             recoveryAttempt += 1
         } else {
             recoveryAttempt = 0
-            seconds = store.isWorking ? 3 : 30
+            seconds = store.isWorking ? 3 : (store.review != nil ? Self.reviewPollSeconds : 30)
         }
         let wait = Task<Void, Never> {
             try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
