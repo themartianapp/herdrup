@@ -72,6 +72,16 @@ enum GuestShareMock {
                             agents: [agent, peerAgent], host: "studio.tail-scale.ts.net")
             .environment(\.guestMachineLabel, machineLabel)
     }
+
+    /// The home shell (sidebar, sections) on the same mock daemon, for what only the shell
+    /// draws over Settings → Shared access: the floating sidebar's Show sidebar button.
+    @MainActor
+    static func homeView() -> some View {
+        prepare()
+        return TerminalHomeView(client: HerdrClient(transport: GuestShareMockTransport()), onDisconnect: {},
+                                host: "studio.tail-scale.ts.net", onTrustHostKey: { _ in false })
+            .environment(\.guestMachineLabel, machineLabel)
+    }
 }
 
 /// The guest stores the mock daemons keep, one per machine (`""` is the connected machine):

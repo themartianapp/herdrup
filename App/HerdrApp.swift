@@ -610,6 +610,8 @@ struct RootView: View {
             GuestShareMock.paneView()
         case .sharedAccess:
             GuestShareMock.settingsView()
+        case .sharedAccessHome:
+            GuestShareMock.homeView()
         case .htmlPreview:
             HtmlPreviewHarness()
         case .widgets:
@@ -2519,6 +2521,9 @@ struct TerminalHomeView: View {
     @State private var gramSearch = ""
     /// Focus of the sidebar's Gram search, so ⌘F can put the cursor in it.
     @FocusState private var gramSearchFocused: Bool
+    /// The pending ⌘F request while a collapsed sidebar slides in: closing the sidebar again
+    /// clears it, so a late focus never lands in a hidden field.
+    @State private var gramSearchFocusRequest: UUID?
     /// First launch shows the gestures tutorial once; the "Gestures" tab reopens it.
     @AppStorage("hasSeenGesturesHelp") private var hasSeenGesturesHelp = false
 
@@ -2927,6 +2932,14 @@ struct TerminalHomeView: View {
                 // Hardware-keyboard shortcuts (iPad): ⌘K hides/shows the sidebar, ⌘/ opens the
                 // shortcut reference. Hidden zero-size buttons carry the key bindings.
                 .background { keyboardShortcuts }
+                // A collapsed sidebar stays mounted (offscreen, not hit-testable): its search
+                // fields give up the keyboard, and a pending ⌘F focus is dropped.
+                .onChange(of: sidebarMinimized) { _, minimized in
+                    guard minimized else { return }
+                    gramSearchFocusRequest = nil
+                    searchFocused = false
+                    gramSearchFocused = false
+                }
                 .sheet(isPresented: $showShortcuts) {
                     ShortcutsSheet(onClose: { showShortcuts = false })
                         .presentationDetents([.medium])
@@ -3314,14 +3327,21 @@ struct TerminalHomeView: View {
     }
 
     /// ⌘F on Gram: the cursor goes to the sidebar search. A collapsed sidebar is opened first;
-    /// the focus waits out the panel's slide-in animation.
+    /// the focus waits out the panel's slide-in animation, and only lands if the sidebar is still
+    /// open on Gram and no newer request or close replaced this one.
     private func focusGramSearch() {
         guard !sidebarVisible else {
             gramSearchFocused = true
             return
         }
+        let request = UUID()
+        gramSearchFocusRequest = request
         toggleSidebar()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { gramSearchFocused = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            guard gramSearchFocusRequest == request else { return }
+            gramSearchFocusRequest = nil
+            if sidebarVisible && selectedTab == .gram { gramSearchFocused = true }
+        }
     }
 
     /// Gram's two conversations in the sidebar, as Messages rows. "Gram" is the channel: the two
@@ -11478,8 +11498,9 @@ enum ScreenshotMock {
     case guestAccept, guest, guestPane, guestPaused, guestBlocked, guestOldHost
     // A guest's machine with several shared agents, one of them unavailable.
     case guestMachine
-    // Guest access, owner side: the pane with its share sheet, and Settings → Shared access.
-    case share, sharedAccess
+    // Guest access, owner side: the pane with its share sheet, and Settings → Shared access
+    // (alone, and inside the home shell with its sidebar).
+    case share, sharedAccess, sharedAccessHome
     // The home list's live status stream: an events_v2 daemon, and an older one.
     case liveEvents, liveEventsLegacy
     // The Agents home on a daemon that advertises `agent_forget`: archived rows offer Close (#380).
@@ -11532,6 +11553,7 @@ enum ScreenshotMock {
         case "settings": return .settings
         case "share": return .share
         case "sharedaccess": return .sharedAccess
+        case "sharedaccesshome": return .sharedAccessHome
         // `htmlpreview` renders the received-document viewer over a file whose script
         // REWRITES the page, so a receipt can read off the rendered text whether the
         // Settings switch let it run. Same view and same @AppStorage key the Gram page

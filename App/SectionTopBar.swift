@@ -172,6 +172,9 @@ struct SectionTopBar<Leading: View, Actions: View>: View {
     @Environment(\.sectionWindowControls) private var hostWindowControls
     @Environment(\.sectionBarCompactActionSlots) private var compactActionSlots
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Room for the iPad's floating "Show sidebar" button while the sidebar is collapsed
+    /// (0 otherwise), so this bar's leading capsule (Back) sits beside it, as the pane header's does.
+    @Environment(\.detailLeadingSidebarClearance) private var sidebarClearance
 
     init(title: String, count: Int = 0,
          @ViewBuilder leading: @escaping () -> Leading = { EmptyView() },
@@ -201,7 +204,10 @@ struct SectionTopBar<Leading: View, Actions: View>: View {
                 // chrome; on iPhone the safe area already keeps the bar out of the side
                 // status bar, and the display's rounded corners are cleared from above.
                 let sideways = appWindowsHaveChrome
-                content(leading: sideways ? corners.topLeading.width : 0,
+                // The Show sidebar button sits at the detail's leading edge: only a bar that
+                // starts there (not a centred form sheet, which inherits the value) makes room.
+                let clearance = geometry.frame(in: .global).minX < sidebarClearance ? sidebarClearance : 0
+                content(leading: max(sideways ? corners.topLeading.width : 0, clearance),
                         trailing: sideways ? corners.topTrailing.width : 0,
                         windowed: windowed, rowHeight: rowHeight)
                     .frame(height: rowHeight)
@@ -213,7 +219,8 @@ struct SectionTopBar<Leading: View, Actions: View>: View {
                                          rowHeight: rowHeight)
                         : (windowed ? 0 : 6))
             } else {
-                content(leading: 0, trailing: 0, windowed: false, rowHeight: DesignTokens.Size.topBarRow)
+                let clearance = geometry.frame(in: .global).minX < sidebarClearance ? sidebarClearance : 0
+                content(leading: clearance, trailing: 0, windowed: false, rowHeight: DesignTokens.Size.topBarRow)
                     .frame(height: DesignTokens.Size.topBarRow).offset(y: 6)
             }
         }
