@@ -2805,10 +2805,13 @@ private struct ChatReadOnlySheet: View {
         case subagent(TranscriptSubagent)
         case review(TranscriptReview)
 
+        /// Whether the sheet follows its conversation. A review's always does while open: herdr
+        /// can serve a finished run's last cached export while it refreshes the final one, so a
+        /// single read could leave the verdict unread (herdrup-desktop #977 post-merge review).
         var live: Bool {
             switch self {
             case .subagent(let subagent): return subagent.status.isRunning
-            case .review(let review): return !review.isFinished
+            case .review: return true
             }
         }
 
