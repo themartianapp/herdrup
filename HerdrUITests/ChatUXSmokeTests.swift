@@ -224,6 +224,24 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertTrue(toggle.exists)
     }
 
+    /// herdr can serve a finished review's last cached export while it refreshes the final
+    /// one: the sheet keeps reading while open, so the verdict that comes later shows
+    /// (herdrup-desktop #977 post-merge review; a single read left it unread).
+    func testAFinishedReviewsSheetShowsAVerdictServedLater() {
+        let app = launch(reviews: true, environment: ["HERDR_CHAT_UX_REVIEW_LATE_VERDICT": "1"])
+        let finished = app.buttons["chat-gitmoot-reviews-finished"]
+        XCTAssertTrue(finished.exists(within: 12), app.debugDescription)
+        finished.tap()
+        let rows = app.descendants(matching: .any).matching(identifier: "chat-gitmoot-review-row")
+        expectation(for: NSPredicate(format: "count == 2"), evaluatedWith: rows)
+        waitForExpectations(timeout: 5)
+        rows.element(boundBy: 1).tap()
+        XCTAssertTrue(app.staticTexts["Review #1112 fixture conversation."].exists(within: 10), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Review #1112 final verdict."].exists(within: 20),
+                      "the sheet read again and shows the final export: \(app.debugDescription)")
+        app.buttons["chat-gitmoot-review-done"].tap()
+    }
+
     func testFinishedPlanShowsOnlyItsHeader() {
         let app = launch(plan: "done")
         let toggle = app.buttons["chat-plan-toggle"]

@@ -51,6 +51,9 @@ final class ChatMockConversation: @unchecked Sendable {
     static let dismissable = ProcessInfo.processInfo.environment["HERDR_MOCK_CHAT_DISMISS"] == "1"
     /// `HERDR_MOCK_CHAT_DISMISS_ANSWER=<code>`: `agent.dismiss_ask` refuses with that code.
     static let dismissRefusal = ProcessInfo.processInfo.environment["HERDR_MOCK_CHAT_DISMISS_ANSWER"]
+    /// `HERDR_CHAT_UX_REVIEW_LATE_VERDICT=1`: herdr serves a finished review's last cached
+    /// export first and the refreshed, final one from the next read on (its verdict reply).
+    static let reviewLateVerdict = ProcessInfo.processInfo.environment["HERDR_CHAT_UX_REVIEW_LATE_VERDICT"] == "1"
 
     let audience: Audience
     private let lock = NSLock()
@@ -59,6 +62,8 @@ final class ChatMockConversation: @unchecked Sendable {
     private var formAnswers: [[String: String]]?
     /// `agent.dismiss_ask` cancelled the ask: omp's result reads cancelled.
     private var dismissed = false
+    /// Reads of each review's conversation (`HERDR_CHAT_UX_REVIEW_LATE_VERDICT`).
+    private var reviewReads: [String: Int] = [:]
     /// What came after the written conversation, oldest first, as omp appends it to the session
     /// file: turns of work (`HERDR_MOCK_CHAT_GROWTH`) and prompts sent through `agent.prompt`.
     /// Append-only, so an `after` cursor (a turn count) always names the same turns.
@@ -296,21 +301,30 @@ final class ChatMockConversation: @unchecked Sendable {
         }
         let requested = fixture["requested_ms"] as? UInt64 ?? Self.launchMs
         let pr = fixture["pull_request"] as? UInt64 ?? 0
+        let reads = lock.withLock { () -> Int in
+            reviewReads[review, default: 0] += 1
+            return reviewReads[review] ?? 1
+        }
+        var entries: [[String: Any]] = [
+            Self.entry("\(review)-prompt", requested, ["kind": "user",
+                                                       "text": "Review pull request #\(pr) at its head."]),
+            Self.entry("\(review)-step", requested + 5_000, ["kind": "step", "tool": "bash", "status": "ok",
+                                                             "intent": "Running cargo test",
+                                                             "detail": "412 passed, 0 failed"]),
+            Self.entry("\(review)-reply", requested + 9_000, ["kind": "reply", "final": true,
+                                                              "text": "Review #\(pr) fixture conversation."]),
+        ]
+        if Self.reviewLateVerdict, fixture["finished_ms"] is UInt64, reads > 1 {
+            entries.append(Self.entry("\(review)-verdict", requested + 12_000, ["kind": "reply", "final": true,
+                                                                                "text": "Review #\(pr) final verdict."]))
+        }
         let result: [String: Any] = [
             "type": "agent_transcript",
             "agent": "herdr-app",
             "pane_id": ChatMockTransport.paneID,
             // As herdr: a review's page carries its run as the session (the client checks it).
             "session_id": review,
-            "entries": [
-                Self.entry("\(review)-prompt", requested, ["kind": "user",
-                                                           "text": "Review pull request #\(pr) at its head."]),
-                Self.entry("\(review)-step", requested + 5_000, ["kind": "step", "tool": "bash", "status": "ok",
-                                                                 "intent": "Running cargo test",
-                                                                 "detail": "412 passed, 0 failed"]),
-                Self.entry("\(review)-reply", requested + 9_000, ["kind": "reply", "final": true,
-                                                                  "text": "Review #\(pr) fixture conversation."]),
-            ],
+            "entries": entries,
             "before": NSNull(),
             "after": "a1",
             "working": NSNull(),
