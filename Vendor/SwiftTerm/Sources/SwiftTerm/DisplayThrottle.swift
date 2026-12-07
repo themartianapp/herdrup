@@ -26,8 +26,6 @@ struct DisplayThrottle {
 
     private var nextGeneration: UInt64 = 0
 
-    var isScheduled: Bool { scheduledGeneration != nil }
-
     init(minIntervalNs: UInt64 = DisplayThrottle.defaultMinIntervalNs) {
         self.minIntervalNs = minIntervalNs
     }

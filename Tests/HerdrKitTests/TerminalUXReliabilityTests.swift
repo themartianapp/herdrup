@@ -4,7 +4,7 @@ import Citadel
 import Crypto
 import NIOCore
 import NIOPosix
-@preconcurrency import NIOSSH
+@preconcurrency @testable import NIOSSH
 @testable import HerdrKit
 
 /// A `RequestChannelLink` wrapper that forwards to `ScriptedBridge` and records
@@ -212,20 +212,21 @@ private final class KeepaliveTestAnyPassword: NIOSSHServerUserAuthenticationDele
     }
 }
 
-/// Coordinates an in-process NIOSSH server simulating SSH rekeying where bare `.session`
-/// channel opens go unanswered while a held sibling channel still delivers encrypted
-/// inbound SSH bytes from `sshd`.
-private final class RekeyProbeServerState: @unchecked Sendable {
+/// Coordinates an in-process NIOSSH server to test global-request liveness probe fallback
+/// paths: holding `cancel-tcpip-forward` global-request responses while a sibling channel
+/// delivers inbound SSH bytes, confirmation probing after recent inbound activity, and
+/// counting periodic keepalive global requests.
+private final class RekeyProbeServerState: GlobalRequestDelegate, @unchecked Sendable {
     private let lock = NSLock()
-    private var opens = 0
+    private var requests = 0
     private var holdRemaining = 0
-    private var heldPromises: [EventLoopPromise<Void>] = []
+    private var heldPromises: [EventLoopPromise<GlobalRequest.TCPForwardingResponse>] = []
     private var siblingChannel: Channel?
 
-    var sessionOpens: Int { lock.withLock { opens } }
-    var heldOpenCount: Int { lock.withLock { heldPromises.count } }
+    var globalRequests: Int { lock.withLock { requests } }
+    var heldRequestCount: Int { lock.withLock { heldPromises.count } }
 
-    func setHoldNextSessionOpens(_ count: Int) {
+    func setHoldNextGlobalRequests(_ count: Int) {
         lock.withLock { holdRemaining = count }
     }
 
@@ -233,17 +234,28 @@ private final class RekeyProbeServerState: @unchecked Sendable {
         lock.withLock { siblingChannel = channel }
     }
 
-    func recordSessionOpenAndMaybeHold(on eventLoop: EventLoop) -> EventLoopFuture<Void>? {
-        lock.withLock {
-            opens += 1
+    func tcpForwardingRequest(
+        _ request: GlobalRequest.TCPForwardingRequest,
+        handler: NIOSSHHandler,
+        promise: EventLoopPromise<GlobalRequest.TCPForwardingResponse>
+    ) {
+        let (shouldHold, earlierPromises): (Bool, [EventLoopPromise<GlobalRequest.TCPForwardingResponse>]) = lock.withLock {
+            requests += 1
             if holdRemaining > 0 {
                 holdRemaining -= 1
-                let promise = eventLoop.makePromise(of: Void.self)
                 heldPromises.append(promise)
-                return promise.futureResult
+                return (true, [])
             }
-            return nil
+            // RFC 4254 §4: respond in FIFO order by draining any previously held request first.
+            let earlier = heldPromises
+            heldPromises.removeAll()
+            return (false, earlier)
         }
+        guard !shouldHold else { return }
+        for earlier in earlierPromises {
+            earlier.fail(NIOSSHError.unsupportedGlobalRequest)
+        }
+        promise.fail(NIOSSHError.unsupportedGlobalRequest)
     }
 
     func pushSiblingLine(_ line: String) {
@@ -258,13 +270,13 @@ private final class RekeyProbeServerState: @unchecked Sendable {
     }
 
     func releaseHeldPromises() {
-        let promises: [EventLoopPromise<Void>] = lock.withLock {
+        let promises: [EventLoopPromise<GlobalRequest.TCPForwardingResponse>] = lock.withLock {
             let current = heldPromises
             heldPromises.removeAll()
             return current
         }
         for promise in promises {
-            promise.fail(ChannelError.eof)
+            promise.fail(NIOSSHError.unsupportedGlobalRequest)
         }
     }
 }
@@ -297,6 +309,172 @@ private final class EventLog: @unchecked Sendable {
     private var items: [String] = []
     func add(_ item: String) { lock.withLock { items.append(item) } }
     var all: [String] { lock.withLock { items } }
+}
+
+/// Snapshot of `NIOSSHHandler`'s internal channel multiplexer and global-request queues,
+/// read on the parent `Channel`'s event loop via `Mirror`.
+private struct SSHHandlerQueueCounts: Equatable, Sendable {
+    let multiplexerChannels: Int
+    let pendingChannelInitializations: Int
+    let pendingGlobalRequests: Int
+    let pendingGlobalRequestResponses: Int
+
+    static func inspect(on parentChannel: Channel) async throws -> SSHHandlerQueueCounts {
+        try await parentChannel.eventLoop.submit {
+            let sshHandler = try parentChannel.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
+            let handlerMirror = Mirror(reflecting: sshHandler)
+
+            func childValue(_ label: String, in mirror: Mirror) -> Any? {
+                mirror.children.first(where: { $0.label == label })?.value
+            }
+
+            func collectionCount(_ value: Any?) -> Int {
+                guard let value else { return -1 }
+                if let collection = value as? any Collection {
+                    return collection.count
+                }
+                return -1
+            }
+
+            let muxChannelsCount: Int
+            if let muxAny = childValue("multiplexer", in: handlerMirror),
+               let unwrappedMux = Mirror(reflecting: muxAny).children.first?.value,
+               let channels = childValue("channels", in: Mirror(reflecting: unwrappedMux)) {
+                muxChannelsCount = collectionCount(channels)
+            } else {
+                muxChannelsCount = -1
+            }
+
+            return SSHHandlerQueueCounts(
+                multiplexerChannels: muxChannelsCount,
+                pendingChannelInitializations: collectionCount(childValue("pendingChannelInitializations", in: handlerMirror)),
+                pendingGlobalRequests: collectionCount(childValue("pendingGlobalRequests", in: handlerMirror)),
+                pendingGlobalRequestResponses: collectionCount(childValue("pendingGlobalRequestResponses", in: handlerMirror))
+            )
+        }.get()
+    }
+}
+
+/// Event-loop-safe inbound packet gate placed ahead of the test server's `NIOSSHHandler` so
+/// a test can trigger a real server-initiated SSH rekey (`_rekey()`), deterministically hold
+/// the client's `KEXINIT` + `KEXDH_INIT` reply while the client is guaranteed to be in
+/// `.rekeying`, and then release the held packets to complete the real key exchange.
+private final class RekeyGateState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var holding = false
+    private var heldCount = 0
+    private var serverChannel: Channel?
+
+    var isHolding: Bool { lock.withLock { holding } }
+    var heldPacketCount: Int { lock.withLock { heldCount } }
+
+    func register(channel: Channel) {
+        lock.withLock { serverChannel = channel }
+    }
+
+    func noteHeldPacket() {
+        lock.withLock { heldCount += 1 }
+    }
+
+    func beginHold() {
+        lock.withLock {
+            holding = true
+            heldCount = 0
+        }
+    }
+
+    func triggerServerRekey() async throws {
+        guard let channel = lock.withLock({ serverChannel }) else {
+            throw ChannelError.ioOnClosedChannel
+        }
+        try await channel.eventLoop.submit {
+            let sshHandler = try channel.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
+            try sshHandler._rekey()
+        }.get()
+    }
+
+    func release() async throws {
+        lock.withLock { holding = false }
+        guard let channel = lock.withLock({ serverChannel }) else { return }
+        try await channel.eventLoop.submit {
+            let gate = try channel.pipeline.syncOperations.handler(type: RekeyGateInboundHandler.self)
+            gate.flushHeldOnEventLoop()
+        }.get()
+    }
+
+    func inspectServerSSHHandler() async throws -> SSHHandlerQueueCounts {
+        guard let channel = lock.withLock({ serverChannel }) else {
+            throw ChannelError.ioOnClosedChannel
+        }
+        return try await SSHHandlerQueueCounts.inspect(on: channel)
+    }
+}
+
+private final class RekeyGateInboundHandler: ChannelInboundHandler {
+    typealias InboundIn = ByteBuffer
+    typealias InboundOut = ByteBuffer
+
+    private let state: RekeyGateState
+    private var context: ChannelHandlerContext?
+    private var heldBuffers: [ByteBuffer] = []
+
+    init(state: RekeyGateState) { self.state = state }
+
+    func handlerAdded(context: ChannelHandlerContext) {
+        self.context = context
+        state.register(channel: context.channel)
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        if state.isHolding {
+            heldBuffers.append(self.unwrapInboundIn(data))
+            state.noteHeldPacket()
+            return
+        }
+        context.fireChannelRead(data)
+    }
+
+    func flushHeldOnEventLoop() {
+        guard let context, !heldBuffers.isEmpty else { return }
+        let buffered = heldBuffers
+        heldBuffers.removeAll()
+        for buf in buffered {
+            context.fireChannelRead(self.wrapInboundOut(buf))
+        }
+        context.fireChannelReadComplete()
+    }
+}
+
+/// Simple echo/ready exec handler for real-rekey tests:
+/// - `hold-stream`: replies `"stream-ready\n"` and stays open until client closes stdin.
+/// - any other command: replies `"ok:<command>\n"`, exits 0, and closes the channel.
+private final class RealRekeyEchoExecHandler: ChannelInboundHandler {
+    typealias InboundIn = SSHChannelData
+    typealias OutboundOut = SSHChannelData
+
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        guard let exec = event as? SSHChannelRequestEvent.ExecRequest else {
+            context.fireUserInboundEventTriggered(event)
+            return
+        }
+        context.triggerUserOutboundEvent(ChannelSuccessEvent(), promise: nil)
+        if exec.command.contains("hold-stream") {
+            var buf = context.channel.allocator.buffer(capacity: 16)
+            buf.writeString("stream-ready\n")
+            context.writeAndFlush(
+                self.wrapOutboundOut(SSHChannelData(type: .channel, data: .byteBuffer(buf))),
+                promise: nil
+            )
+            return
+        }
+        let reply = "ok:\(exec.command)\n"
+        var buf = context.channel.allocator.buffer(capacity: reply.utf8.count)
+        buf.writeString(reply)
+        context.write(self.wrapOutboundOut(SSHChannelData(type: .channel, data: .byteBuffer(buf))), promise: nil)
+        context.triggerUserOutboundEvent(SSHChannelRequestEvent.ExitStatus(exitStatus: 0), promise: nil)
+        context.flush()
+        context.close(promise: nil)
+    }
 }
 
 private struct ScriptedSimpleLink: RequestChannelLink {
@@ -997,16 +1175,13 @@ final class TerminalUXReliabilityTests: XCTestCase {
         try await fullServer.close()
     }
 
-    /// F1 (round 3) end-to-end loopback regression for SSH rekeying safety:
-    /// 1) When a bare `.session` probe open goes unanswered (as when `NIOSSHHandler` drops
-    ///    `SSH_MSG_CHANNEL_OPEN` locally during `.rekeying`), inbound TCP bytes arriving from
-    ///    `sshd` AFTER `probeStartNs` prove the connection alive and retain the `SSHClient`.
-    /// 2) When `sshd` sent inbound bytes just BEFORE `probeStartNs` (e.g. `KEXINIT` putting
-    ///    NIOSSH into `.rekeying` right before the probe fired) and zero bytes arrive during
-    ///    the first probe timeout, one confirmation probe succeeds once rekey is over and
-    ///    retains the `SSHClient`.
-    /// 3) Periodic `startKeepalive` ticks skip redundant probes while inbound TCP bytes arrive
-    ///    within `keepaliveInterval`, yet still detect and drop a genuinely blackholed socket.
+    /// F1 (round 3) end-to-end loopback regression for SSH liveness fallback & periodic ticks:
+    /// 1) When a global-request probe reply is delayed beyond the first timeout, inbound TCP bytes
+    ///    arriving from `sshd` AFTER `probeStartNs` prove the connection alive and retain `SSHClient`.
+    /// 2) When `sshd` sent inbound bytes just BEFORE `probeStartNs` and zero bytes arrive during
+    ///    the first probe timeout, one confirmation probe succeeds and retains `SSHClient`.
+    /// 3) Periodic `startKeepalive` ticks skip redundant global-request probes while inbound TCP
+    ///    bytes arrive within `keepaliveInterval`, yet still detect and drop a blackholed socket.
     func testSSHKeepaliveSurvivesRekeyChannelOpenDropWithInboundActivityAndConfirmation() async throws {
         let hostKey = NIOSSHPrivateKey(ed25519Key: .init())
         let auth = KeepaliveTestAnyPassword()
@@ -1018,14 +1193,15 @@ final class TerminalUXReliabilityTests: XCTestCase {
                     try channel.pipeline.syncOperations.addHandlers(
                         BlackholeInboundHandler(state: blackhole),
                         NIOSSHHandler(
-                            role: .server(SSHServerConfiguration(hostKeys: [hostKey], userAuthDelegate: auth)),
+                            role: .server(SSHServerConfiguration(
+                                hostKeys: [hostKey],
+                                userAuthDelegate: auth,
+                                globalRequestDelegate: serverState
+                            )),
                             allocator: channel.allocator,
                             inboundChildChannelInitializer: { childChannel, channelType in
                                 guard channelType == .session else {
                                     return childChannel.eventLoop.makeFailedFuture(FakeRejectedOpen())
-                                }
-                                if let held = serverState.recordSessionOpenAndMaybeHold(on: childChannel.eventLoop) {
-                                    return held
                                 }
                                 return childChannel.eventLoop.makeCompletedFuture {
                                     try childChannel.pipeline.syncOperations.addHandler(
@@ -1066,12 +1242,12 @@ final class TerminalUXReliabilityTests: XCTestCase {
             let clientBefore = try await core.connectedClientID()
             XCTAssertEqual(core.transportGeneration, 0)
 
-            // 1) Hold the probe's CHANNEL_OPEN (simulating NIOSSH `.rekeying` local rejection),
-            //    then deliver inbound SSH bytes from sshd AFTER probeStartNs.
-            serverState.setHoldNextSessionOpens(1)
+            // 1) Hold the probe's global-request reply, then deliver inbound SSH bytes from sshd
+            //    AFTER probeStartNs.
+            serverState.setHoldNextGlobalRequests(1)
             let probe1 = Task { await core.probeAndDropIfDead(timeout: .milliseconds(220)) }
-            try await eventually("probe channel open reached server") {
-                serverState.heldOpenCount == 1
+            try await eventually("probe global request reached server") {
+                serverState.heldRequestCount == 1
             }
             try await Task.sleep(for: .milliseconds(40))
             serverState.pushSiblingLine("rekey-sibling-alive\n")
@@ -1081,23 +1257,23 @@ final class TerminalUXReliabilityTests: XCTestCase {
             let dropped1 = await probe1.value
             XCTAssertFalse(dropped1, "F1: inbound TCP bytes from sshd after probeStartNs must prove connection alive")
             let clientAfter1 = try await core.connectedClientID()
-            XCTAssertEqual(clientBefore, clientAfter1, "F1: healthy SSHClient must survive rekey channel-open drop")
+            XCTAssertEqual(clientBefore, clientAfter1, "F1: healthy SSHClient must survive delayed probe reply")
             XCTAssertEqual(core.transportGeneration, 0)
+            serverState.releaseHeldPromises()
 
-            // 2) Inbound bytes arrive JUST BEFORE probeStartNs (simulating KEXINIT right before
-            //    the probe fires), first probe hangs with zero inbound bytes during its timeout,
-            //    and the single confirmation probe succeeds once rekey is over.
+            // 2) Inbound bytes arrive JUST BEFORE probeStartNs, first probe hangs with zero inbound
+            //    bytes during its timeout, and the single confirmation probe succeeds.
             serverState.pushSiblingLine("pre-probe-kexinit\n")
             try await eventually("pre-probe inbound byte observed") {
                 received.all.contains("pre-probe-kexinit")
             }
-            let opensBeforeConfirm = serverState.sessionOpens
-            serverState.setHoldNextSessionOpens(1)
+            let requestsBeforeConfirm = serverState.globalRequests
+            serverState.setHoldNextGlobalRequests(1)
             let dropped2 = await core.probeAndDropIfDead(timeout: .milliseconds(160))
             XCTAssertFalse(dropped2, "F1: confirmation probe after recent inbound byte must keep SSHClient alive")
             XCTAssertEqual(
-                serverState.sessionOpens,
-                opensBeforeConfirm + 2,
+                serverState.globalRequests,
+                requestsBeforeConfirm + 2,
                 "F1: expected 1 held probe + 1 confirmation probe"
             )
             let clientAfter2 = try await core.connectedClientID()
@@ -1131,14 +1307,15 @@ final class TerminalUXReliabilityTests: XCTestCase {
                     try channel.pipeline.syncOperations.addHandlers(
                         BlackholeInboundHandler(state: periodicBlackhole),
                         NIOSSHHandler(
-                            role: .server(SSHServerConfiguration(hostKeys: [hostKey], userAuthDelegate: auth)),
+                            role: .server(SSHServerConfiguration(
+                                hostKeys: [hostKey],
+                                userAuthDelegate: auth,
+                                globalRequestDelegate: periodicState
+                            )),
                             allocator: channel.allocator,
                             inboundChildChannelInitializer: { childChannel, channelType in
                                 guard channelType == .session else {
                                     return childChannel.eventLoop.makeFailedFuture(FakeRejectedOpen())
-                                }
-                                if let held = periodicState.recordSessionOpenAndMaybeHold(on: childChannel.eventLoop) {
-                                    return held
                                 }
                                 return childChannel.eventLoop.makeCompletedFuture {
                                     try childChannel.pipeline.syncOperations.addHandler(
@@ -1174,15 +1351,15 @@ final class TerminalUXReliabilityTests: XCTestCase {
             try await eventually("periodic sibling stream ready") {
                 periodicLines.all.contains("ready")
             }
-            let opensBaseline = periodicState.sessionOpens
+            let requestsBaseline = periodicState.globalRequests
             for tick in 0..<8 {
                 try await Task.sleep(for: .milliseconds(45))
                 periodicState.pushSiblingLine("beat-\(tick)\n")
             }
             XCTAssertEqual(
-                periodicState.sessionOpens,
-                opensBaseline,
-                "F1: periodic keepalive must skip redundant probe opens while inbound bytes arrive within interval"
+                periodicState.globalRequests,
+                requestsBaseline,
+                "F1: periodic keepalive must skip redundant global-request probes while inbound bytes arrive within interval"
             )
             XCTAssertEqual(periodicCore.transportGeneration, 0)
 
@@ -1398,6 +1575,239 @@ final class TerminalUXReliabilityTests: XCTestCase {
             throw error
         }
         await core.close()
+    }
+
+    /// Real NIOSSH server-initiated rekey regression covering BOTH P1 and P2:
+    /// 1) Positive control: proves `SSHHandlerQueueCounts.inspect` detects open child channels (`1` when
+    ///    a held stream is open, `0` once closed).
+    /// 2) P2 (probe during real rekey, fast & slow): keepalive probe overlapping a real server-initiated
+    ///    rekey (`serverSSHHandler._rekey()`) keeps the connection alive (`transportGeneration == 0`) AND
+    ///    leaves ZERO pending child channels or global-request waiters on the multiplexer/handler.
+    /// 3) P1 (ordinary exec, `SharedFirstLink` stream, and `CountedSharedLink` channel started during
+    ///    real rekey): when Citadel's 15 s channel-open deadline fires after the rekey recovered,
+    ///    `channelCreationFailed` is propagated to the caller WITHOUT dropping the recovered shared
+    ///    `SSHClient` (`transportGeneration` stays `0` and sibling/subsequent execs succeed on it).
+    /// 4) Negative control: a blackholed TCP socket still drops and advances `transportGeneration`.
+    func testRealServerInitiatedRekeyPreservesConnectionOnProbeAndExec() async throws {
+        let hostKey = NIOSSHPrivateKey(ed25519Key: .init())
+        let auth = KeepaliveTestAnyPassword()
+        let blackhole = BlackholeSwitch()
+        let rekeyGate = RekeyGateState()
+        let server = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandlers(
+                        BlackholeInboundHandler(state: blackhole),
+                        RekeyGateInboundHandler(state: rekeyGate),
+                        NIOSSHHandler(
+                            role: .server(SSHServerConfiguration(hostKeys: [hostKey], userAuthDelegate: auth)),
+                            allocator: channel.allocator,
+                            inboundChildChannelInitializer: { childChannel, channelType in
+                                guard channelType == .session else {
+                                    return childChannel.eventLoop.makeFailedFuture(FakeRejectedOpen())
+                                }
+                                return childChannel.eventLoop.makeCompletedFuture {
+                                    try childChannel.pipeline.syncOperations.addHandler(RealRekeyEchoExecHandler())
+                                }
+                            }
+                        )
+                    )
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let port = try XCTUnwrap(server.localAddress?.port.flatMap { UInt16(exactly: $0) })
+
+        let credentials = SSHCredentials(
+            host: "127.0.0.1", port: port, username: "u", password: "p", remoteSocketPath: "")
+        let core = SSHConnectionCore(
+            credentials: credentials,
+            hostKeyValidator: .acceptAnything(),
+            connectTimeoutNanoseconds: 10_000_000_000,
+            keepaliveInterval: nil,
+            keepaliveTimeout: .milliseconds(300))
+        let transport = CitadelTransport(credentials: credentials, connection: core, backend: .ssh(core))
+
+        do {
+            let clientBefore = try await core.connectedClientID()
+            let rawParentChannel = await core.currentParentChannelForTesting()
+            let parentChannel = try XCTUnwrap(rawParentChannel)
+            XCTAssertEqual(core.transportGeneration, 0)
+
+            // 1) Positive control: verify our Mirror inspector actually counts live child channels.
+            let warmup = try await core.executeStdoutForTesting("warmup")
+            XCTAssertEqual(warmup, "ok:warmup\n")
+            try await eventually("multiplexer idle after warmup") {
+                (try? await SSHHandlerQueueCounts.inspect(on: parentChannel))?.multiplexerChannels == 0
+            }
+
+            let heldReady = EventLog()
+            let heldStreamTask = Task {
+                let (stdin, sink) = AsyncStream<ByteBuffer>.makeStream()
+                defer { sink.finish() }
+                let link = ExecBackend.ssh(core).openStreamLink("hold-stream")
+                try? await link.run(stdin: stdin) { chunk in
+                    if case .stdout(let bytes) = chunk {
+                        heldReady.add(String(buffer: bytes))
+                    }
+                }
+            }
+            try await eventually("held stream ready") { heldReady.all.contains("stream-ready\n") }
+            let duringHeld = try await SSHHandlerQueueCounts.inspect(on: parentChannel)
+            XCTAssertEqual(duringHeld.multiplexerChannels, 1, "positive control: inspector must detect 1 active child channel")
+            heldStreamTask.cancel()
+            try await eventually("held stream closed on multiplexer") {
+                (try? await SSHHandlerQueueCounts.inspect(on: parentChannel))?.multiplexerChannels == 0
+            }
+
+            // 2a) P2: Real server-initiated rekey overlapping a keepalive probe (completes within timeout).
+            rekeyGate.beginHold()
+            try await rekeyGate.triggerServerRekey()
+            try await eventually("client KEXINIT+KEXDH_INIT held at server gate") {
+                rekeyGate.heldPacketCount > 0
+            }
+            let probe1 = Task { await core.probeAndDropIfDead(timeout: .milliseconds(600)) }
+            try await eventually("probe global request queued while client is rekeying") {
+                (try? await SSHHandlerQueueCounts.inspect(on: parentChannel))?.pendingGlobalRequests == 1
+            }
+            let midRekeyCounts = try await SSHHandlerQueueCounts.inspect(on: parentChannel)
+            XCTAssertEqual(
+                midRekeyCounts.multiplexerChannels,
+                0,
+                "P2: keepalive probe during real rekey must NOT open/leak a child channel in SSHChannelMultiplexer"
+            )
+            XCTAssertEqual(
+                midRekeyCounts.pendingGlobalRequests,
+                1,
+                "positive control: inspector must detect 1 queued global request while client is rekeying"
+            )
+            try await rekeyGate.release()
+            let dropped1 = await probe1.value
+            XCTAssertFalse(dropped1, "P2: keepalive probe overlapping real rekey must keep connection alive")
+            XCTAssertEqual(core.transportGeneration, 0)
+            let clientAfterRekey1 = try await core.connectedClientID()
+            XCTAssertEqual(clientBefore, clientAfterRekey1)
+
+            try await eventually("client and server queues drained to zero after rekey #1") {
+                guard let clientCounts = try? await SSHHandlerQueueCounts.inspect(on: parentChannel),
+                      let serverCounts = try? await rekeyGate.inspectServerSSHHandler()
+                else { return false }
+                return clientCounts == SSHHandlerQueueCounts(
+                    multiplexerChannels: 0,
+                    pendingChannelInitializations: 0,
+                    pendingGlobalRequests: 0,
+                    pendingGlobalRequestResponses: 0
+                ) && serverCounts.multiplexerChannels == 0
+            }
+
+            // 2b) P2: Slow real server-initiated rekey exceeding first probe timeout (confirmation path).
+            rekeyGate.beginHold()
+            try await rekeyGate.triggerServerRekey()
+            try await eventually("client KEXINIT+KEXDH_INIT held for slow rekey #2") {
+                rekeyGate.heldPacketCount > 0
+            }
+            let probe2 = Task { await core.probeAndDropIfDead(timeout: .milliseconds(120)) }
+            try await Task.sleep(for: .milliseconds(170))
+            try await rekeyGate.release()
+            let dropped2 = await probe2.value
+            XCTAssertFalse(dropped2, "P2: slow real rekey exceeding first probe timeout must keep connection alive")
+            XCTAssertEqual(core.transportGeneration, 0)
+            let clientAfterRekey2 = try await core.connectedClientID()
+            XCTAssertEqual(clientBefore, clientAfterRekey2)
+            try await eventually("client and server queues drained to zero after slow rekey #2") {
+                guard let clientCounts = try? await SSHHandlerQueueCounts.inspect(on: parentChannel),
+                      let serverCounts = try? await rekeyGate.inspectServerSSHHandler()
+                else { return false }
+                return clientCounts == SSHHandlerQueueCounts(
+                    multiplexerChannels: 0,
+                    pendingChannelInitializations: 0,
+                    pendingGlobalRequests: 0,
+                    pendingGlobalRequestResponses: 0
+                ) && serverCounts.multiplexerChannels == 0
+            }
+
+            // 3) P1: Ordinary exec + SharedFirstLink stream + CountedSharedLink channel started during
+            //    a REAL server-initiated rekey. NIOSSH discards their SSH_MSG_CHANNEL_OPEN locally.
+            //    After rekey finishes, a sibling exec succeeds on the original connection; when Citadel's
+            //    15-second channelCreationFailed deadline fires, the errors propagate to their callers
+            //    WITHOUT dropping the recovered SSH connection!
+            rekeyGate.beginHold()
+            try await rekeyGate.triggerServerRekey()
+            try await eventually("client KEXINIT+KEXDH_INIT held for rekey #3") {
+                rekeyGate.heldPacketCount > 0
+            }
+            let execDuringRekey = Task { () -> Error? in
+                do {
+                    _ = try await core.executeStdoutForTesting("exec-during-rekey")
+                    return nil
+                } catch {
+                    return error
+                }
+            }
+            let streamDuringRekey = Task { () -> Error? in
+                do {
+                    let (stdin, sink) = AsyncStream<ByteBuffer>.makeStream()
+                    defer { sink.finish() }
+                    let link = ExecBackend.ssh(core).openStreamLink("stream-during-rekey")
+                    try await link.run(stdin: stdin) { _ in }
+                    return nil
+                } catch {
+                    return error
+                }
+            }
+            let countedDuringRekey = Task { () -> Error? in
+                do {
+                    let (stdin, sink) = AsyncStream<ByteBuffer>.makeStream()
+                    defer { sink.finish() }
+                    let link = try await ExecBackend.ssh(core).openLink("counted-during-rekey")
+                    try await link.run(stdin: stdin) { _ in }
+                    return nil
+                } catch {
+                    return error
+                }
+            }
+            // Wait until all three channel opens have entered NIOSSH during `.rekeying`.
+            try await eventually("all 3 channel opens registered during .rekeying") {
+                ((try? await SSHHandlerQueueCounts.inspect(on: parentChannel))?.multiplexerChannels ?? 0) >= 3
+            }
+
+            // Complete the real rekey and confirm a sibling exec succeeds immediately on the original client.
+            try await rekeyGate.release()
+            let siblingAfterRekey = try await core.executeStdoutForTesting("sibling-after-rekey")
+            XCTAssertEqual(siblingAfterRekey, "ok:sibling-after-rekey\n")
+            let clientRightAfterRekey = try await core.connectedClientID()
+            XCTAssertEqual(clientBefore, clientRightAfterRekey)
+
+            // Wait for Citadel's real 15 s channel-open deadlines to fire on all 3 calls.
+            let execErr = await execDuringRekey.value
+            let streamErr = await streamDuringRekey.value
+            let countedErr = await countedDuringRekey.value
+            XCTAssertEqual(execErr as? CitadelError, .channelCreationFailed, "P1: ordinary exec must still propagate channelCreationFailed")
+            XCTAssertEqual(streamErr as? CitadelError, .channelCreationFailed, "P1: SharedFirstLink stream must still propagate channelCreationFailed")
+            XCTAssertEqual(countedErr as? CitadelError, .channelCreationFailed, "P1: CountedSharedLink must still propagate channelCreationFailed")
+
+            // The recovered shared SSH connection MUST still be intact!
+            XCTAssertEqual(core.transportGeneration, 0, "P1: channelCreationFailed after rekey recovery must NOT drop the healthy SSH connection")
+            let clientAfterDeadlines = try await core.connectedClientID()
+            XCTAssertEqual(clientBefore, clientAfterDeadlines, "P1: original SSHClient must remain installed after rekey-era channelCreationFailed")
+            let postDeadlineExec = try await core.executeStdoutForTesting("post-deadline")
+            XCTAssertEqual(postDeadlineExec, "ok:post-deadline\n")
+            let clientAfterPostExec = try await core.connectedClientID()
+            XCTAssertEqual(clientBefore, clientAfterPostExec)
+
+            // 4) Negative control: a blackholed socket STILL drops and bumps transportGeneration.
+            blackhole.setBlackholed(true)
+            let droppedBlackhole = await core.probeAndDropIfDead(timeout: .milliseconds(200))
+            XCTAssertTrue(droppedBlackhole, "blackholed socket must still drop")
+            XCTAssertEqual(core.transportGeneration, 1)
+        } catch {
+            try? await rekeyGate.release()
+            await transport.close()
+            try? await server.close()
+            throw error
+        }
+        try? await rekeyGate.release()
+        await transport.close()
+        try await server.close()
     }
 
     // MARK: - 3. LineAccumulator cursor correctness + deterministic fuzz pass
