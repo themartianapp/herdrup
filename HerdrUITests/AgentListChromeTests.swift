@@ -107,6 +107,25 @@ final class AgentListChromeTests: XCTestCase {
                           "\(section): the capsule must not reach up to the panel's top edge")
     }
 
+    /// Review 18eed7969b1da445 F1: compact width has no floating sidebar, yet ⌘K flips the stored
+    /// choice; that must not take the keyboard from the Agents search on screen.
+    func testCommandKInCompactWidthKeepsAgentSearchFocused() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("Compact width only") }
+        let app = XCUIApplication.launched(mock: "list")
+        let toggle = app.buttons["agent-search-toggle"].firstMatch
+        XCTAssertTrue(toggle.exists(within: 10), "floating top bar should offer search toggle")
+        toggle.tap()
+        let search = app.textFields["agent-search"]
+        XCTAssertTrue(search.exists(within: 5), "tapping search toggle should reveal agent-search")
+        search.tap()
+        search.typeText("jar")
+        app.typeKey("k", modifierFlags: .command)
+        search.typeText("vis")
+        XCTAssertEqual(search.value as? String, "jarvis", "⌘K must leave the search focused")
+        XCTAssertTrue(app.staticTexts["jarvis"].exists)
+        XCTAssertFalse(app.staticTexts["vetrina"].exists, "the filter still applies")
+    }
+
     func testSearchFiltersAndClears() {
         let app = XCUIApplication.launched(mock: "list")
         let toggle = app.buttons["agent-search-toggle"].firstMatch

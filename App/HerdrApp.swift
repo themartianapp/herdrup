@@ -2458,6 +2458,11 @@ struct TerminalHomeView: View {
     private var sidebarVisible: Bool {
         hSizeClass == .regular && !sidebarMinimized
     }
+    /// Whether the floating sidebar is shown collapsed: a regular-width window whose sidebar is
+    /// minimized. Compact width has no floating sidebar, whatever the stored choice says.
+    private var sidebarCollapsed: Bool {
+        hSizeClass == .regular && sidebarMinimized
+    }
     /// Whether the floating sidebar is collapsed, remembered across launches.
     /// Remember deliberate changes across launches, never system adaptation.
     @AppStorage(Self.sidebarMinimizedKey) private var sidebarMinimized = false
@@ -2933,9 +2938,11 @@ struct TerminalHomeView: View {
                 // shortcut reference. Hidden zero-size buttons carry the key bindings.
                 .background { keyboardShortcuts }
                 // A collapsed sidebar stays mounted (offscreen, not hit-testable): its search
-                // fields give up the keyboard, and a pending ⌘F focus is dropped.
-                .onChange(of: sidebarMinimized) { _, minimized in
-                    guard minimized else { return }
+                // fields give up the keyboard, and a pending ⌘F focus is dropped. Only when a
+                // floating sidebar actually collapses: in compact width ⌘K still flips the stored
+                // choice, but the search fields on screen there share these bindings.
+                .onChange(of: sidebarCollapsed) { _, collapsed in
+                    guard collapsed else { return }
                     gramSearchFocusRequest = nil
                     searchFocused = false
                     gramSearchFocused = false
