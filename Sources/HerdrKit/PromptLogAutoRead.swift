@@ -192,76 +192,66 @@ public enum PromptLogReplyMatch {
     }
 }
 
-/// Where the owner can see a chat's reply row: in the scroll view's visible span, below the
-/// page's header and above the composer. The header floats over the chat's top (its rows scroll
-/// on up under it) and the composer grows upward over the chat's bottom (its extra lines, toolbar
-/// and attachments float over the rows), neither shrinking the scroll view, so a row behind
-/// either is not seen.
+/// Where the owner can see a chat's reply row: in the scroll view's visible span, above the
+/// composer. The composer grows upward over the chat's bottom (its extra lines, toolbar and
+/// attachments float over the rows) without shrinking the scroll view, and it is opaque, so a
+/// row behind it is not seen.
 public enum PromptLogSeenViewport {
     /// Whether a row spanning `rowTop..<rowBottom` shows in a scroll view whose visible span is
-    /// `visibleTop..<visibleBottom`, the header covering its top `headerCover` points and the
-    /// composer its bottom `composerCover` points. All in one vertical coordinate space, growing
-    /// downward. Shows means a non-empty span of the row lies in the exposed span: an empty row,
-    /// or covers that leave the viewport no exposed span (the composer can overshoot past the
-    /// viewport's top while dragged), shows nothing.
+    /// `visibleTop..<visibleBottom`, the composer covering its bottom `composerCover` points.
+    /// All in one vertical coordinate space, growing downward. Shows means a non-empty span of
+    /// the row lies in the exposed span: an empty row, or a composer that leaves the viewport
+    /// no exposed span (it can overshoot past the viewport's top while dragged), shows nothing.
     public static func exposes(rowTop: Double, rowBottom: Double, visibleTop: Double,
-                               visibleBottom: Double, headerCover: Double, composerCover: Double) -> Bool {
-        let exposedTop = visibleTop + max(0, headerCover)
+                               visibleBottom: Double, composerCover: Double) -> Bool {
         let exposedBottom = visibleBottom - max(0, composerCover)
-        return max(rowTop, exposedTop) < min(rowBottom, exposedBottom)
+        return max(rowTop, visibleTop) < min(rowBottom, exposedBottom)
     }
 }
 
 /// What a reply row reported of itself while on screen: the transcript revision it was laid out
-/// from, the header and composer covers its visibility was computed under, and when it was
-/// taken. The row's position and the covers' heights reach the chat by separate geometry
-/// callbacks in no set order, so a row may be sampled under a cover about to be replaced; a
-/// sample proves the row seen only once it has held, current, for the dwell (`isSeen`).
+/// from, the composer cover its visibility was computed under, and when it was taken. The row's
+/// position and the composer's height reach the chat by separate geometry callbacks in no set
+/// order, so a row may be sampled under a cover the composer is about to replace; a sample
+/// proves the row seen only once it has held, current, for the dwell (`isSeen`).
 public struct PromptLogRowSample: Equatable, Sendable {
     /// The chat's transcript revision (bumped with every change of its turns) the row showed.
     public let revision: Int
     /// How far the composer covered the chat's bottom when the row was found exposed.
     public let cover: Double
-    /// How far the page's header covered the chat's top when the row was found exposed (0 where
-    /// nothing floats over the chat).
-    public let headerCover: Double
-    /// When the row was found exposed under `revision` and the covers, in seconds of a monotonic
+    /// When the row was found exposed under `revision` and `cover`, in seconds of a monotonic
     /// clock (the app's `ProcessInfo.systemUptime`). A row that reports the same revision and
-    /// covers again keeps its first stamp.
+    /// cover again keeps its first stamp.
     public let taken: Double
 
-    public init(revision: Int, cover: Double, headerCover: Double = 0, taken: Double) {
+    public init(revision: Int, cover: Double, taken: Double) {
         self.revision = revision
         self.cover = cover
-        self.headerCover = headerCover
         self.taken = taken
     }
 
     /// Whether the sample is laid out from the turns the chat holds now (a reply replaced in
-    /// place under its id is not seen from where its old row was) under the covers the header
-    /// and the composer have now (one that grew since may hide the row). Anything else waits for
-    /// the row to report again.
-    public func isCurrent(revision: Int, cover: Double, headerCover: Double = 0) -> Bool {
-        self.revision == revision && self.cover == cover && self.headerCover == headerCover
+    /// place under its id is not seen from where its old row was) under the cover the composer
+    /// has now (one that grew since may hide the row). Anything else waits for the row to
+    /// report again.
+    public func isCurrent(revision: Int, cover: Double) -> Bool {
+        self.revision == revision && self.cover == cover
     }
 
     /// When the sample proves its row seen, if it is current: `PromptLogAutoRead.seenDwell`
     /// after it was taken and after `since`, the last time the chat's evidence changed (it
-    /// showed, its turns or a cover changed). Nil for a stale sample. The dwell is a reading
+    /// showed, its turns or cover changed). Nil for a stale sample. The dwell is a reading
     /// threshold: a row glimpsed for less than it is not read. Internal: the app gets the
     /// eligible set and the next deadline from `PromptLogSeenChat`.
-    func seenAt(revision: Int, cover: Double, headerCover: Double = 0, since: Double = -.infinity) -> Double? {
-        guard isCurrent(revision: revision, cover: cover, headerCover: headerCover) else { return nil }
+    func seenAt(revision: Int, cover: Double, since: Double = -.infinity) -> Double? {
+        guard isCurrent(revision: revision, cover: cover) else { return nil }
         return max(taken, since) + PromptLogAutoRead.seenDwell
     }
 
     /// Whether the sample proves its row seen at `now` (tests): current, and held for the
     /// dwell since it was taken and since `since`.
-    func isSeen(revision: Int, cover: Double, headerCover: Double = 0, now: Double,
-                since: Double = -.infinity) -> Bool {
-        guard let at = seenAt(revision: revision, cover: cover, headerCover: headerCover, since: since) else {
-            return false
-        }
+    func isSeen(revision: Int, cover: Double, now: Double, since: Double = -.infinity) -> Bool {
+        guard let at = seenAt(revision: revision, cover: cover, since: since) else { return false }
         return now >= at
     }
 }
@@ -291,21 +281,19 @@ public struct PromptLogSeenChat {
 
     /// `entries`: the chat's loaded transcript (a fresh read of it), whose turns the chat drew
     /// as `revision` (bumped on every change of them), the composer covering its bottom
-    /// `cover` points and the page's header its top `headerCover` points now; `drawnReplies`:
-    /// the reply rows on screen, by entry id, each with the sample it reported; `since`: when
-    /// the chat last showed or its turns or a cover last changed; `now`: the sample clock now.
-    /// Only samples seen by `now` (`PromptLogRowSample.isSeen`) count: the transcript replaces a
-    /// reply in place under its id (progress turned final), and the covers grow over rows, so a
-    /// row laid out from other entries or under other covers proves nothing, and one sampled
-    /// just before a cover changed proves nothing until it held for the dwell.
+    /// `cover` points now; `drawnReplies`: the reply rows on screen, by entry id, each with
+    /// the sample it reported; `since`: when the chat last showed or its turns or cover last
+    /// changed; `now`: the sample clock now. Only samples seen by `now`
+    /// (`PromptLogRowSample.isSeen`) count: the transcript replaces a reply in place under its
+    /// id (progress turned final), and the composer grows over rows, so a row laid out from
+    /// other entries or under another cover proves nothing, and one sampled just before the
+    /// cover changed proves nothing until it held for the dwell.
     public init(paneID: String, entries: [TranscriptEntry], revision: Int, cover: Double,
-                headerCover: Double = 0, drawnReplies: [String: PromptLogRowSample],
-                since: Double = -.infinity, now: Double) {
+                drawnReplies: [String: PromptLogRowSample], since: Double = -.infinity, now: Double) {
         var drawn = Set<String>()
         var pending: Double?
         for (id, sample) in drawnReplies {
-            guard let at = sample.seenAt(revision: revision, cover: cover, headerCover: headerCover,
-                                         since: since) else { continue }
+            guard let at = sample.seenAt(revision: revision, cover: cover, since: since) else { continue }
             if now >= at {
                 drawn.insert(id)
             } else {

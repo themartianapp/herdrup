@@ -756,8 +756,8 @@ final class ChatUXSmokeTests: XCTestCase {
     /// (#1114): a tap above the header's foot lands on the header (the switch, Find, Refresh),
     /// not on the row beneath.
     private func visibleChatTop(_ app: XCUIApplication, _ chat: XCUIElement) -> CGFloat {
-        let header = app.descendants(matching: .any)["pane-header"].firstMatch
-        return header.exists ? max(chat.frame.minY, header.frame.maxY) : chat.frame.minY
+        let edge = app.descendants(matching: .any)["pane-header-edge"].firstMatch
+        return edge.exists ? max(chat.frame.minY, edge.frame.maxY) : chat.frame.minY
     }
 
     /// A point at window height `y`, across the middle of the chat.

@@ -61,9 +61,10 @@ final class ChatViewTests: XCTestCase {
         let target = app.staticTexts["Synthetic question 37: is check 37 green?"].firstMatch
         let skipped = ["Synthetic question 40: is check 40 green?", "Synthetic question 39: is check 39 green?",
                        "Synthetic question 38: is check 38 green?", "Is the herdr fork's CI running again?"]
-        // On screen: in the chat, below the pane's floating header (#1114), which rows scroll under.
-        let header = app.descendants(matching: .any)["pane-header"].firstMatch
-        func visibleTop() -> CGFloat { header.exists ? max(chat.frame.minY, header.frame.maxY) : chat.frame.minY }
+        // On screen: in the chat, below the foot of the pane's floating header (#1114), which rows
+        // scroll under (its fade reaches past the foot; its accessibility frame includes the fade).
+        let edge = app.descendants(matching: .any)["pane-header-edge"].firstMatch
+        func visibleTop() -> CGFloat { edge.exists ? max(chat.frame.minY, edge.frame.maxY) : chat.frame.minY }
         func onScreen(_ element: XCUIElement) -> Bool {
             element.exists && !element.frame.isEmpty && chat.frame.contains(CGPoint(x: element.frame.midX, y: element.frame.minY + 1))
                 && element.frame.minY >= visibleTop() - 1

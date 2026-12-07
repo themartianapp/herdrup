@@ -167,11 +167,11 @@ final class PromptLogAutoReadTests: XCTestCase {
 
     /// r1's chat: one prompt, its final reply "Done.", and the log entry it answers.
     private func dwellChat(_ samples: [String: PromptLogRowSample], revision: Int = 4, cover: Double,
-                           headerCover: Double = 0, since: Double = -.infinity, now: Double) -> PromptLogSeenChat {
+                           since: Double = -.infinity, now: Double) -> PromptLogSeenChat {
         let T = Self.T
         let transcript = [said("u1", T + 2_000, "fix the build"), answer("r1", T + 30_000, "Done.")]
         return PromptLogSeenChat(paneID: "w1:p1", entries: transcript, revision: revision, cover: cover,
-                                 headerCover: headerCover, drawnReplies: samples, since: since, now: now)
+                                 drawnReplies: samples, since: since, now: now)
     }
 
     private var dwellEntry: PromptLogEntry {
@@ -191,20 +191,6 @@ final class PromptLogAutoReadTests: XCTestCase {
         XCTAssertEqual(try marked(covered, [dwellEntry]), [])
         XCTAssertNil(covered.pendingUntil)
         XCTAssertFalse(early.isSeen(revision: 4, cover: 310, now: 20))
-    }
-
-    /// Review of #1114: the header floats over the chat, so a row sampled exposed under no header
-    /// (or another header height) proves nothing once the page's header covers the chat's top.
-    func testARowSampledUnderAnotherHeaderCoverProvesNothing() throws {
-        let bare = PromptLogRowSample(revision: 4, cover: 0, headerCover: 0, taken: 10)
-        let underHeader = dwellChat(["r1": bare], cover: 0, headerCover: 106, now: 20)
-        XCTAssertEqual(try marked(underHeader, [dwellEntry]), [])
-        XCTAssertNil(underHeader.pendingUntil)
-        XCTAssertFalse(bare.isSeen(revision: 4, cover: 0, headerCover: 106, now: 20))
-        // Sampled under the header it now has, it is seen after the dwell.
-        let current = PromptLogRowSample(revision: 4, cover: 0, headerCover: 106, taken: 10)
-        XCTAssertEqual(try marked(dwellChat(["r1": current], cover: 0, headerCover: 106, now: 20), [dwellEntry]),
-                       ["|b"])
     }
 
     func testACurrentSampleIsSeenOnlyAfterTheDwell() throws {
@@ -263,7 +249,7 @@ final class PromptLogAutoReadTests: XCTestCase {
         // A 600 pt scroll view; the expanded composer covers its bottom 200 pt (400..<600).
         func shows(_ top: Double, _ bottom: Double, cover: Double) -> Bool {
             PromptLogSeenViewport.exposes(rowTop: top, rowBottom: bottom, visibleTop: 0,
-                                          visibleBottom: 600, headerCover: 0, composerCover: cover)
+                                          visibleBottom: 600, composerCover: cover)
         }
         XCTAssertFalse(shows(450, 550, cover: 200), "fully behind the composer")
         XCTAssertFalse(shows(400, 600, cover: 200), "flush with the composer's top")
@@ -275,29 +261,12 @@ final class PromptLogAutoReadTests: XCTestCase {
         XCTAssertFalse(shows(300, 300, cover: 0), "an empty row")
     }
 
-    /// Review of #1114: the page's header floats over the chat's top 106 pt; a short reply
-    /// resting under it (18..<42) is not on screen, one reaching below it is.
-    func testARowShowsOnlyWhereTheHeaderDoesNotCoverIt() {
-        func shows(_ top: Double, _ bottom: Double, header: Double) -> Bool {
-            PromptLogSeenViewport.exposes(rowTop: top, rowBottom: bottom, visibleTop: 0,
-                                          visibleBottom: 600, headerCover: header, composerCover: 0)
-        }
-        XCTAssertFalse(shows(18, 42, header: 106), "fully under the header")
-        XCTAssertFalse(shows(60, 106, header: 106), "flush with the header's bottom edge")
-        XCTAssertTrue(shows(90, 140, header: 106), "partly below the header")
-        XCTAssertTrue(shows(18, 42, header: 0), "no header floats over the chat")
-        XCTAssertTrue(shows(18, 42, header: -10), "no negative cover")
-        XCTAssertFalse(PromptLogSeenViewport.exposes(rowTop: 0, rowBottom: 600, visibleTop: 0, visibleBottom: 600,
-                                                     headerCover: 300, composerCover: 300),
-                       "the covers meet: nothing is exposed")
-    }
-
     func testNothingShowsWhereTheComposerLeavesNoExposedSpan() {
         // The reviewer's case: a 300 pt viewport at 100..<400 and a row spanning 0..<500. A
         // composer covering 310 pt leaves the exposed span ending at 90, above the viewport.
         func shows(cover: Double) -> Bool {
             PromptLogSeenViewport.exposes(rowTop: 0, rowBottom: 500, visibleTop: 100,
-                                          visibleBottom: 400, headerCover: 0, composerCover: cover)
+                                          visibleBottom: 400, composerCover: cover)
         }
         XCTAssertFalse(shows(cover: 310), "the exposed span ends above the viewport")
         XCTAssertFalse(shows(cover: 300), "the cover equal to the viewport's height")

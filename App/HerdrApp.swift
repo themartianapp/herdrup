@@ -7227,15 +7227,10 @@ struct TerminalPaneContent: View {
             ctrlArmed = false
             promptLog?.chatHidden(paneID: paneID)
         }
-        .onAppear {
-            chatModel.setHeaderCover(Double(topInset))
-            syncSeenChat()
-        }
+        .onAppear { syncSeenChat() }
         .onChange(of: chatSeen) { _, _ in syncSeenChat() }
         // The slot can change under a block of the same height (its chrome).
         .onChange(of: composerCover) { _, cover in chatModel.setComposerCover(Double(cover)) }
-        // The header floats over the chat's top: rows under it are not seen (`ChatView.topInset`).
-        .onChange(of: topInset) { _, inset in chatModel.setHeaderCover(Double(inset)) }
         .onPreferenceChange(ChatCoveredKey.self) { chatCovered = $0 }
         .onChange(of: rosterAgents) { _, _ in if chatSeen { syncSeenChat() } }
         // When the app returns to the foreground, reseed the FRONT pane the same way the
@@ -7339,10 +7334,24 @@ struct TerminalPaneContent: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
             if abs(height - headerInset) > 0.5 { headerInset = height }
         }
-        // The header's own footprint (its padding and the banner too), for UI tests that check a
-        // row cleared it.
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("pane-header")
+        #if DEBUG
+        // UI tests: the find steps this header issued, so a failure tells a tap that never
+        // reached Next from a step the chat did not apply.
+        .overlay(alignment: .topLeading) {
+            Color.clear.frame(width: 1, height: 1)
+                .allowsHitTesting(false)
+                .accessibilityElement()
+                .accessibilityIdentifier("find-step-probe")
+                .accessibilityLabel("\(findGeneration)")
+        }
+        // UI tests: the header's foot, where the chat's rows start showing (`ChatView.topInset`).
+        .overlay(alignment: .bottomLeading) {
+            Color.clear.frame(width: 1, height: 1)
+                .allowsHitTesting(false)
+                .accessibilityElement()
+                .accessibilityIdentifier("pane-header-edge")
+        }
+        #endif
         .background {
             PaneHeaderFade(ground: Palette.groundMachine)
                 .allowsHitTesting(false)

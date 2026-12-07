@@ -57,26 +57,21 @@ final class ChatModel: ObservableObject {
     private(set) var turnsRevision = 0
     /// The reply rows on the reader's screen once the chat has landed (`ChatView`), each with
     /// the sample it reported: the prompt history reads a reply once its row is seen, and only
-    /// a sample taken at the current `turnsRevision`, `composerCover` and `headerCover` that has
-    /// held for the dwell proves that (`PromptLogRowSample.isSeen`). Not published: nothing here
-    /// draws it.
+    /// a sample taken at the current `turnsRevision` and `composerCover` that has held for the
+    /// dwell proves that (`PromptLogRowSample.isSeen`). Not published: nothing here draws it.
     private(set) var seenReplies: [String: PromptLogRowSample] = [:]
     /// How far the page's composer covers the chat's bottom now, as the page last measured it
     /// (`setComposerCover`). A change outdates every sample taken under the old cover until
     /// its row reports again.
     private(set) var composerCover: Double = 0
-    /// How far the page's floating header covers the chat's top now, as the page last measured
-    /// it (`setHeaderCover`); 0 where nothing floats over the chat. A change outdates every
-    /// sample taken under the old one until its row reports again.
-    private(set) var headerCover: Double = 0
-    /// When (`SeenClock`) the turns, a cover, the landed read or whether rows are reported
+    /// When (`SeenClock`) the turns, the cover, the landed read or whether rows are reported
     /// at all last changed: a reply's dwell starts no earlier (`PromptLogSeenChat`'s `since`).
     private(set) var seenSince: Double = -.infinity
     /// The store holds a fresh, error-free read of the session: a page kept from the last
     /// launch, or one a failed reload left, may not be the session as it is now, so the
     /// prompt history marks nothing from it.
     private(set) var transcriptLanded = false
-    /// Called when `seenReplies`, a cover, `transcriptLanded` or the turns change.
+    /// Called when `seenReplies`, `composerCover`, `transcriptLanded` or the turns change.
     var onSeenChange: (() -> Void)?
 
     func setSeenReplies(_ samples: [String: PromptLogRowSample]) {
@@ -89,13 +84,6 @@ final class ChatModel: ObservableObject {
     func setComposerCover(_ cover: Double) {
         guard cover != composerCover else { return }
         composerCover = cover
-        seenSince = SeenClock.now
-        onSeenChange?()
-    }
-
-    func setHeaderCover(_ cover: Double) {
-        guard cover != headerCover else { return }
-        headerCover = cover
         seenSince = SeenClock.now
         onSeenChange?()
     }
@@ -988,22 +976,21 @@ private final class ChatFormReveal {
     var pending = false
 }
 
-/// Reports whether a prompt row's top is above the part of the chat's viewport (`space`) the
-/// reader sees, below the page's floating header (`edge`, its height; 0 where none floats), when
-/// the row is a prompt the up arrow may need; any other row is left as it is. A prompt resting
-/// under the header is above: the up arrow stops at it, and a jump has arrived only once its
-/// prompt clears the header. Reports only crossings, like the top sentinel, so scrolling does not
-/// redraw the chat; a new header height reports each prompt again.
+/// Reports whether a prompt row's top is above the chat's viewport (`space`), when the row is
+/// a prompt the up arrow may need; any other row is left as it is. The space starts below the
+/// chat's top inset (the page's floating header, the find bar), where `scrollTo(anchor: .top)`
+/// puts a row, so a prompt resting under the header is above (measured in #1131: a landed
+/// prompt at 0 here sat at the header's foot on screen). Reports only crossings, like the top
+/// sentinel, so scrolling does not redraw the chat.
 private struct ChatPromptTopProbe: ViewModifier {
     let turnID: String?
     let space: String
-    let edge: CGFloat
     let report: (String, Bool) -> Void
 
     func body(content: Content) -> some View {
         if let turnID {
-            content.onGeometryChange(for: Bool.self) { [edge] proxy in
-                proxy.frame(in: .named(space)).minY < edge - 1
+            content.onGeometryChange(for: Bool.self) { proxy in
+                proxy.frame(in: .named(space)).minY < -1
             } action: { above in
                 report(turnID, above)
             }
@@ -1072,41 +1059,41 @@ enum SeenClock {
 }
 
 /// A reply row found exposed: the `ChatModel.turnsRevision` it was laid out at and the composer
-/// and header covers it was found exposed under. Stamped into a `PromptLogRowSample` when it
-/// first reports.
+/// cover it was found exposed under. Stamped into a `PromptLogRowSample` when it first reports.
 private struct ChatRowExposure: Equatable {
     let revision: Int
     let cover: Double
-    let headerCover: Double
 }
 
-/// Reports whether a reply row shows in the chat's viewport between the page's floating header
-/// and the composer, for the prompt history's read-once-seen marks (`ChatModel.seenReplies`);
-/// any other row is left as it is. The report is the row's exposure, nil off screen, so a later
-/// cover outdates it (`PromptLogRowSample.isCurrent`). Reports only changes, so scrolling does
-/// not redraw the chat; every transcript or cover change reports each row on screen again; and a
-/// row leaving the drawn window reports itself off screen.
+/// Reports whether a reply row shows in the chat's viewport between its top inset (the page's
+/// floating header, the find bar) and the composer, for the prompt history's read-once-seen marks
+/// (`ChatModel.seenReplies`); any other row is left as it is. The report is the row's exposure,
+/// nil off screen, so a later cover outdates it (`PromptLogRowSample.isCurrent`). Reports only
+/// changes, so scrolling does not redraw the chat; every transcript or cover change reports each
+/// row on screen again; and a row leaving the drawn window reports itself off screen.
 private struct ChatReplySeenProbe: ViewModifier {
     let replyID: String?
     let revision: Int
-    /// The page's floating header's height over the chat's top (`ChatView.topInset`).
-    let headerCover: CGFloat
+    let space: String
     let report: (String, ChatRowExposure?) -> Void
     @Environment(\.chatComposerCover) private var composerCover
 
     func body(content: Content) -> some View {
         if let replyID {
             content
-                .onGeometryChange(for: ChatRowExposure?.self) { [revision, composerCover, headerCover] proxy in
+                .onGeometryChange(for: ChatRowExposure?.self) { [revision, composerCover] proxy in
                     let cover = Double(composerCover)
-                    let header = Double(headerCover)
+                    // The chat's space starts below its top inset, while the scroll view's
+                    // bounds run on up under the floating header: the row shows only below
+                    // that origin. An inset that grows over the row reports it off screen.
+                    let insetTop = -Double(proxy.frame(in: .named(space)).minY)
                     guard let visible = proxy.bounds(of: .scrollView),
                           PromptLogSeenViewport.exposes(
                               rowTop: 0, rowBottom: Double(proxy.size.height),
-                              visibleTop: Double(visible.minY), visibleBottom: Double(visible.maxY),
-                              headerCover: header, composerCover: cover)
+                              visibleTop: max(Double(visible.minY), insetTop), visibleBottom: Double(visible.maxY),
+                              composerCover: cover)
                     else { return nil }
-                    return ChatRowExposure(revision: revision, cover: cover, headerCover: header)
+                    return ChatRowExposure(revision: revision, cover: cover)
                 } action: { exposure in
                     report(replyID, exposure)
                 }
@@ -1566,11 +1553,11 @@ struct ChatView: View {
                 chatRow(row, hits: hitsByRow[row.id] ?? [], actions: actions)
                     .equatable()
                     .modifier(ChatPromptTopProbe(turnID: probesPrompts ? row.promptTurnID : nil,
-                                                 space: Self.scrollSpace, edge: topInset) { id, above in
+                                                 space: Self.scrollSpace) { id, above in
                         promptTopChanged(id, above: above)
                     })
                     .modifier(ChatReplySeenProbe(replyID: seenRevision == nil ? nil : row.replyEntryID,
-                                                 revision: seenRevision ?? 0, headerCover: topInset) { id, exposure in
+                                                 revision: seenRevision ?? 0, space: Self.scrollSpace) { id, exposure in
                         replySeenChanged(id, exposure: exposure)
                     })
                     .id(row.id)
@@ -1852,12 +1839,10 @@ struct ChatView: View {
     /// over); the same one again keeps its stamp.
     private func replySeenChanged(_ replyID: String, exposure: ChatRowExposure?) {
         if let exposure {
-            if replyRows.onScreen[replyID]?.isCurrent(revision: exposure.revision, cover: exposure.cover,
-                                                      headerCover: exposure.headerCover) == true {
+            if replyRows.onScreen[replyID]?.isCurrent(revision: exposure.revision, cover: exposure.cover) == true {
                 return
             }
             replyRows.onScreen[replyID] = PromptLogRowSample(revision: exposure.revision, cover: exposure.cover,
-                                                             headerCover: exposure.headerCover,
                                                              taken: SeenClock.now)
         } else {
             replyRows.onScreen[replyID] = nil
