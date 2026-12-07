@@ -6721,6 +6721,8 @@ struct TerminalPaneContent: View {
     /// `(index, total, capped)` from the terminal or the Chat, rendered as "3/17" or "3/500+".
     @State private var findMatches: (Int, Int, Bool) = (0, 0, false)
     @FocusState private var findFocused: Bool
+    /// The pane's width: whether Topics fits as a column beside the conversation (`topicsSizeClass`).
+    @State private var paneWidth: CGFloat = 0
 
     private var findRequest: FindRequest? {
         guard findOpen else { return nil }
@@ -6804,12 +6806,21 @@ struct TerminalPaneContent: View {
     }
     /// A topic's chat is open; it brings its own composer.
     private var showingTopicChat: Bool { showingTopics && !inboxBesideTopics }
+    /// How Topics lays out: as a column beside the conversation (`.regular`) only where the pane
+    /// fits both. A regular size class says nothing about the width the Agents sidebar leaves (a
+    /// 744 pt iPad with it open leaves 336 pt). Narrower, Topics lays out as on iPhone: a panel over
+    /// the Inbox and a topic as its own screen. Unmeasured (0), the size class decides.
+    private var topicsSizeClass: UserInterfaceSizeClass {
+        guard paneSizeClass == .regular else { return .compact }
+        let fits = paneWidth == 0 || paneWidth >= TopicsPane.columnWidth + 1 + TopicsPane.minimumConversationWidth
+        return fits ? .regular : .compact
+    }
     /// iPhone, Topics over the Inbox: the panel and its scrim reach down over the composer slot
     /// (its proposals bar sits there), so the page's composer is not drawn under them.
-    private var topicsPanelOverInbox: Bool { inboxBesideTopics && paneSizeClass != .regular }
+    private var topicsPanelOverInbox: Bool { inboxBesideTopics && topicsSizeClass != .regular }
     /// iPad, Topics with the column open: the Inbox and its composer start right of the column.
     private var topicsColumnInset: CGFloat {
-        paneSizeClass == .regular && showingTopics && !topicsModel.columnHidden ? TopicsPane.columnWidth + 1 : 0
+        topicsSizeClass == .regular && showingTopics && !topicsModel.columnHidden ? TopicsPane.columnWidth + 1 : 0
     }
     /// The owner sees this pane's chat: it is shown, the pane is in front, the app is active
     /// and nothing presented covers it, so prompt history reads the replies it shows
@@ -6817,13 +6828,15 @@ struct TerminalPaneContent: View {
     private var chatSeen: Bool {
         PromptLogChatVisibility.seen(showingChat: showingChat, inFront: isForeground,
                                      appActive: scenePhase == .active,
-                                     covered: chatCovered || chatCoveredAbove)
+                                     // The iPhone topics panel is opaque over the Inbox: none of
+                                     // its replies is seen under it.
+                                     covered: chatCovered || chatCoveredAbove || topicsPanelOverInbox)
     }
     /// iPhone, a topic open: the topic is its own screen ("Topics · A, revised"), with its own
     /// "‹ Topics" header, so the page's header and switch step aside. The terminal is not
     /// mounted under Topics, so this changes no terminal size.
     private var topicFullScreen: Bool {
-        paneSizeClass == .compact && showingTopics && topicsModel.topic(topicsModel.selectedTopicID) != nil
+        topicsSizeClass == .compact && showingTopics && topicsModel.topic(topicsModel.selectedTopicID) != nil
     }
     /// Chat or Topics covers the page instead of the terminal.
     private var coversTerminal: Bool { shownMode != .terminal }
@@ -6857,9 +6870,9 @@ struct TerminalPaneContent: View {
                 return
             }
             if showingTopics {
-                if inboxBesideTopics && (paneSizeClass == .compact || !topicsModel.columnHidden) {
+                if inboxBesideTopics && (topicsSizeClass == .compact || !topicsModel.columnHidden) {
                     setMode(.chat)
-                } else if paneSizeClass == .regular {
+                } else if topicsSizeClass == .regular {
                     topicsModel.columnHidden.toggle()
                 }
                 return
@@ -6874,7 +6887,7 @@ struct TerminalPaneContent: View {
     /// beside it; otherwise the column or panel goes away and the page shows Chat.
     private func openInboxFromTopics() {
         withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
-            if paneSizeClass == .regular && !topicsModel.columnHidden && chatAvailable {
+            if topicsSizeClass == .regular && !topicsModel.columnHidden && chatAvailable {
                 topicsModel.selectedTopicID = nil
             } else {
                 setMode(.chat)
@@ -7116,6 +7129,8 @@ struct TerminalPaneContent: View {
                                    onOpenInbox: { openInboxFromTopics() },
                                    onOpenTerminal: { setMode(.terminal) },
                                    onToggleColumn: { selectMode(.topics) })
+                            // The layout the page chose (`topicsSizeClass`): a column only where it fits.
+                            .environment(\.horizontalSizeClass, topicsSizeClass)
                             .padding(.top, topInset)
                             .padding(.bottom, -(totalBottomChromeHeight + ComposerStyle.restingHeight
                                 + Self.replyBarTopPadding + Self.replyBarBottomPadding))
@@ -7194,6 +7209,13 @@ struct TerminalPaneContent: View {
             if !topicFullScreen {
                 floatingHeader.zIndex(1)
             }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
+        // Find searches the open conversation: a topic chosen from the list (which sets the
+        // selection directly, not through `setMode`) closes the Inbox's search, whose toggle the
+        // topic's header does not show.
+        .onChange(of: topicsModel.selectedTopicID) { _, selected in
+            if selected != nil, findOpen { toggleFind() }
         }
         // Left-edge swipe → back to the agents list. Edge-only, so it never fights the
         // terminal scroll. Rendered ONLY for the front pane: EdgeSwipeBack attaches its

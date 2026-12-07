@@ -152,6 +152,65 @@ final class TopicsTests: XCTestCase {
                       "the agent's own conversation, with its question")
     }
 
+    // MARK: iPad layout (post-merge review of #1126)
+
+    /// Choosing a topic from a filtered list swaps only the conversation beside the column: the
+    /// list keeps its search, so the next result is one tap away.
+    func testChoosingATopicKeepsTheColumnsSearch() throws {
+        guard isPad else { throw XCTSkip("the topics column is iPad's") }
+        let app = launch("chatview")
+        openHerdrApp(app)
+        _ = openTopics(app)
+        let search = app.textFields["topics-search-field"].firstMatch
+        XCTAssertTrue(search.waitForHittable(timeout: 8), "the column's search")
+        search.tap()
+        search.typeText("Diokan")
+        let diokan = row("t-diokan", in: app)
+        XCTAssertTrue(diokan.waitForHittable(timeout: 8), "the match is listed")
+        XCTAssertTrue(row("t-board", in: app).waitForNonExistence(timeout: 5), "the list is filtered")
+        diokan.tap()
+        XCTAssertTrue(topicChatOpen("Diokan term sheet", in: app))
+        XCTAssertEqual(search.value as? String, "Diokan", "the search stays as typed")
+        XCTAssertFalse(row("t-board", in: app).exists, "the list stays filtered")
+    }
+
+    /// Find searches the open conversation: with the Inbox's Find open, choosing a topic from the
+    /// list closes it rather than leaving its field up with no toggle to close it.
+    func testChoosingATopicClosesTheInboxFind() throws {
+        guard isPad else { throw XCTSkip("the Inbox beside the topics column is iPad's") }
+        let app = launch("chatview")
+        openHerdrApp(app)
+        _ = openTopics(app)
+        let toggle = app.buttons["terminal-find"].firstMatch
+        XCTAssertTrue(toggle.waitForHittable(timeout: 8), "the Inbox beside the column has Find")
+        toggle.tap()
+        let field = app.textFields["terminal-find-field"].firstMatch
+        XCTAssertTrue(field.exists(within: 5))
+        field.typeText("check")
+        row("t-diokan", in: app).tap()
+        XCTAssertTrue(topicChatOpen("Diokan term sheet", in: app))
+        XCTAssertTrue(field.waitForNonExistence(timeout: 5), "the Inbox's search closed with the topic open")
+        app.buttons["topics-inbox-row"].firstMatch.tap()
+        XCTAssertTrue(toggle.waitForHittable(timeout: 8), "back on the Inbox, Find is there to open again")
+        XCTAssertFalse(field.exists, "and closed")
+    }
+
+    /// A pane too narrow for the column and a readable Inbox beside it (the widest Agents
+    /// sidebar) lays Topics out as on iPhone: a panel over the Inbox, not a sliver beside it.
+    func testANarrowPaneLaysTopicsOutAsAPanel() throws {
+        guard isPad else { throw XCTSkip("the size class is regular only on iPad") }
+        let app = XCUIApplication.forUITest()
+        app.launchEnvironment.merge(["HERDR_STEADY_CARET": "1", "HERDR_MOCK_STILL": "1", "HERDR_MOCK_TOPICS": "1",
+                                     "HERDR_SCREENSHOT_MOCK": "chatview"]) { _, new in new }
+        app.launchArguments += ["-ui.sidebarWidth", "460"]
+        app.launch()
+        openHerdrApp(app)
+        _ = openTopics(app)
+        XCTAssertTrue(app.descendants(matching: .any)["topics-panel-scrim"].firstMatch.exists(within: 8),
+                      "the topics panel lies over the Inbox")
+        XCTAssertTrue(app.buttons["topics-inbox-row"].exists(within: 8), "with its list")
+    }
+
     /// New topic: a title and the first message start it, and it opens.
     func testNewTopicStartsAndOpens() {
         let app = launch("chatview")
