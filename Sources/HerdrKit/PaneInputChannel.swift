@@ -63,9 +63,9 @@ public final class PaneInputChannel: @unchecked Sendable {
     static let defaultOpenTimeout: UInt64 = 10 * 1_000_000_000
     /// Normal acks take one round trip; a frame unacked this long means a dead link (a
     /// half-open TCP connection stays silent instead of failing).
-    static let defaultAckTimeout: UInt64 = 30 * 1_000_000_000
+    static let defaultAckTimeout: UInt64 = 5 * 1_000_000_000
     /// How long `close()` waits for the frames already written to be acked.
-    static let defaultCloseTimeout: UInt64 = 5 * 1_000_000_000
+    static let defaultCloseTimeout: UInt64 = 500 * 1_000_000
 
     /// Acks and the ending, in order. `.ended` is always last.
     public let events: AsyncStream<Event>
@@ -92,6 +92,9 @@ public final class PaneInputChannel: @unchecked Sendable {
     /// The open deadline while opening, the ack deadline while frames are unacked, the
     /// close deadline while closing.
     private var timer: Task<Void, Never>?
+    /// Bumped whenever `timer` is armed or cancelled so a timer task that woke just
+    /// before cancellation cannot clear or fire against a newer deadline.
+    private var timerGeneration: UInt64 = 0
     private var lines = LineAccumulator()
     private var lastSent: UInt64 = 0
     private var lastAcked: UInt64 = 0
@@ -141,7 +144,9 @@ public final class PaneInputChannel: @unchecked Sendable {
                     }
                     self.linkEnded()
                 }
-                timer = after(openTimeout) { $0.openDeadlinePassed() }
+                timerGeneration &+= 1
+                let openGen = timerGeneration
+                timer = after(openTimeout) { $0.openDeadlinePassed(generation: openGen) }
                 return true
             }
             if !began { waiter.resume(throwing: Ending.closed) }
@@ -183,7 +188,9 @@ public final class PaneInputChannel: @unchecked Sendable {
                 if lastAcked == lastSent { return true }
                 state = .closing
                 timer?.cancel()
-                timer = after(closeTimeout) { $0.end(.closed) }
+                timerGeneration &+= 1
+                let closeGen = timerGeneration
+                timer = after(closeTimeout) { $0.closeDeadlinePassed(generation: closeGen) }
                 return false
             case .closing, .ended:
                 return false
@@ -219,6 +226,7 @@ public final class PaneInputChannel: @unchecked Sendable {
                 state = .open
                 timer?.cancel()
                 timer = nil
+                timerGeneration &+= 1
                 defer { openWaiter = nil }
                 return openWaiter
             }
@@ -229,7 +237,19 @@ public final class PaneInputChannel: @unchecked Sendable {
                 guard state == .open || state == .closing, seq > lastAcked, seq <= lastSent else { return false }
                 lastAcked = seq
                 eventSink.yield(.acked(seq))
-                return state == .closing && lastAcked == lastSent
+                if state == .closing {
+                    return lastAcked == lastSent
+                }
+                // Progress on an open channel: cancel the prior deadline. Leave no
+                // idle timer when caught up (`lastAcked >= lastSent`), and re-arm a
+                // fresh deadline from now when later frames are still in flight.
+                timer?.cancel()
+                timer = nil
+                timerGeneration &+= 1
+                if lastAcked < lastSent {
+                    armAckDeadline()
+                }
+                return false
             }
             if drained { end(.closed) }
         case .frameRejected(_, let error), .rejected(let error):
@@ -242,24 +262,31 @@ public final class PaneInputChannel: @unchecked Sendable {
     /// Call with the lock held.
     private func armAckDeadline() {
         guard timer == nil, lastSent > lastAcked else { return }
-        let target = lastSent
-        timer = after(ackTimeout) { $0.ackDeadlinePassed(target) }
+        let target = lastAcked + 1
+        timerGeneration &+= 1
+        let gen = timerGeneration
+        timer = after(ackTimeout) { $0.ackDeadlinePassed(target, generation: gen) }
     }
 
-    private func ackDeadlinePassed(_ target: UInt64) {
+    private func ackDeadlinePassed(_ target: UInt64, generation: UInt64) {
         let overdue: Bool = locked {
-            guard state == .open else { return false }
+            guard state == .open, timerGeneration == generation else { return false }
             timer = nil
             if lastAcked < target { return true }
-            armAckDeadline()   // later frames are still out: watch the newest
+            armAckDeadline()   // later frames are still out: watch the next unacked seq
             return false
         }
         if overdue { end(.timedOut) }
     }
 
-    private func openDeadlinePassed() {
-        guard locked({ state == .opening }) else { return }
+    private func openDeadlinePassed(generation: UInt64) {
+        guard locked({ state == .opening && timerGeneration == generation }) else { return }
         end(.timedOut)
+    }
+
+    private func closeDeadlinePassed(generation: UInt64) {
+        guard locked({ state == .closing && timerGeneration == generation }) else { return }
+        end(.closed)
     }
 
     private func linkEnded() {
@@ -277,6 +304,7 @@ public final class PaneInputChannel: @unchecked Sendable {
             stdin = nil
             timer?.cancel()
             timer = nil
+            timerGeneration &+= 1
             let waiter = openWaiter
             openWaiter = nil
             let runner = self.runner
@@ -288,6 +316,11 @@ public final class PaneInputChannel: @unchecked Sendable {
         }
         guard ended else { return }
         waiter?.resume(throwing: ending)
+        // A timeout (open or ack) indicates a potentially half-open SSH connection:
+        // notify the link so the transport can drop the dead SSHClient immediately.
+        if ending == .timedOut {
+            Task { [link] in await link.noteTimedOut() }
+        }
         // The link may still be up (a refusal, a timeout, a close that timed out): tear
         // it down so no frame still buffered can be written after `.ended`.
         runner?.cancel()

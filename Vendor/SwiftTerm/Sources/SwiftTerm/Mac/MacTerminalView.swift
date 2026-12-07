@@ -211,6 +211,9 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     /// read from the (possibly background) feed thread.
     let userInputLock = NSLock()
     let interactiveInputDisplayWindowNs: UInt64 = 150_000_000
+    /// Main-thread timestamp of the most recent display commit, used to cap immediate
+    /// interactive redraws to 60 Hz during bursts.
+    var lastDisplayUptimeNs: UInt64 = 0
 #if canImport(MetalKit)
     var metalView: MTKView?
     var metalRenderer: MetalTerminalRenderer?

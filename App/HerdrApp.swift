@@ -278,8 +278,20 @@ struct RootView: View {
         // calls (a suspended socket dies with the network); the next call connects afresh.
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { RelayTransport.closeReusedSessions() }
-            guard phase == .active, let transport else { return }
-            Task { await transport.markRequestChannelsSuspect() }
+            guard phase == .active else { return }
+            NotificationCenter.default.post(name: .herdrInputChannelsSuspect, object: nil)
+            guard let transport else { return }
+            Task {
+                await transport.markRequestChannelsSuspect()
+                await transport.probeConnectionIfNeeded()
+            }
+        }
+        // Network path transition (Wi-Fi ↔ cellular, Tailscale utun, or reconnect):
+        // mark held channels suspect and probe/drop any dead half-open SSH socket
+        // immediately rather than waiting 50–60 s for stream/request timeouts.
+        .onReceive(NotificationCenter.default.publisher(for: .herdrNetworkPathChanged)) { _ in
+            guard let transport else { return }
+            Task { await transport.handleNetworkPathChange() }
         }
         // The anonymous daily usage ping: on launch and on every return to the foreground,
         // connected or not; `UsagePing` sends at most one a UTC day (see `UsagePingLaunch`).
@@ -6640,6 +6652,9 @@ struct TerminalPaneContent: View {
     /// The live terminal's stream-liveness box. A `@State` reference type, so it SURVIVES
     /// a `streamGen` remount and keeps reading the same stream's evidence across one.
     @State private var terminalLiveness = StreamLiveness()
+    /// Shared handle to the mounted pane's `PaneInputSender` so control-bar keycaps
+    /// ride `pane.input.stream` in order alongside direct keyboard input.
+    @State private var terminalInput = TerminalInputBox()
     /// One-shot Ctrl shared by direct terminal input and the reply field. Native
     /// encoding owns direct chords; `handleReplyChange` owns reply-field chords.
     @State private var ctrlArmed = false
@@ -6979,6 +6994,7 @@ struct TerminalPaneContent: View {
                                          // Read on foreground to tell a suspended stream from a
                                          // still-running one; see the scenePhase handler below.
                                          liveness: terminalLiveness,
+                                         inputBox: terminalInput,
                                          controlArmed: $ctrlArmed,
                                          userInputToken: userInputToken,
                                          findRequest: findRequest,
@@ -8407,6 +8423,28 @@ struct TerminalPaneContent: View {
         // send and the raw sequences. The automatic pre-fill delivery is excluded on
         // purpose — nobody touched anything, so there is no user act to honour.
         if !autoDelivering { userInputToken += 1 }
+        // Route control-bar keycaps (`Esc`, arrows, `Tab`, `S-Tab`, `^C`, `^P`, `Space`,
+        // `Enter`) through the pane's `PaneInputSender` (`pane.input.stream`) whenever
+        // direct terminal input is active or the pane's input stream is live. This avoids
+        // strictly serialized per-key RPCs and prevents `keyFailureEpoch` from cancelling
+        // queued taps after a single transient error.
+        if isKeyAction, !showingChat, recoveryEpoch == nil, mountsTerminal, terminalInput.isAvailable {
+            let directBytes: String?
+            switch plan {
+            case .rawText(_, let text):
+                directBytes = text
+            case .keys(_, let keys) where terminalInput.isStreaming || terminalInputFocused:
+                let mapped = keys.compactMap { InputRouter.keyBytes(for: $0) }
+                directBytes = mapped.count == keys.count ? mapped.joined() : nil
+            default:
+                directBytes = nil
+            }
+            if let directBytes, !directBytes.isEmpty {
+                terminalInput.enqueue(directBytes)
+                setActionNote(nil)
+                return
+            }
+        }
         let outgoingModel = showingChat && !autoDelivering ? chatModel : nil
         // Skip staging an optimistic bubble ONLY on a confirmed initial-load failure — never
         // on a valid cached open (`showCached`), which still stages immediately and waits for

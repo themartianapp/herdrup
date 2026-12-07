@@ -2,23 +2,42 @@ import Foundation
 import HerdrKit
 import Network
 
+extension Notification.Name {
+    /// Posted on the main queue when `NWPathMonitor` observes a network path
+    /// transition after startup (Wi-Fi ↔ cellular, VPN/Tailscale interface change,
+    /// or connectivity drop/restoration) so live SSH transports probe and drop dead
+    /// half-open sockets immediately instead of waiting for 50–60 s timeouts.
+    static let herdrNetworkPathChanged = Notification.Name("herdr.networkPathChanged")
+    /// Posted on the main queue when active `PaneInputChannel`s should be treated as
+    /// suspect and eagerly reset/reopened (return to `.active` or network path change).
+    static let herdrInputChannelsSuspect = Notification.Name("herdr.inputChannelsSuspect")
+}
+
 /// The App-side context `TypingLatencyRecorder` attributes keys to: the machine the app
 /// is connected to (its saved nickname when there is one) and the network the phone is on.
 ///
 /// The network comes from one `NWPathMonitor` started on first use. A path change while a
 /// terminal is open is forwarded to the recorder so keys typed after a Wi-Fi → cellular
-/// handover are counted under cellular.
+/// handover are counted under cellular, AND notifies active SSH transports/input channels
+/// so dead half-open sockets are detected and replaced immediately.
 final class TypingLatencyContext: @unchecked Sendable {
     static let shared = TypingLatencyContext()
+
+    private struct PathSignature: Equatable {
+        let status: NWPath.Status
+        let network: String
+        let interfaces: [String]
+    }
 
     private let lock = NSLock()
     private let monitor = NWPathMonitor()
     private var _hostLabel = "unknown host"
     private var _network = "other"
+    private var lastSignature: PathSignature?
 
     private init() {
         monitor.pathUpdateHandler = { [weak self] path in
-            self?.update(network: Self.label(for: path))
+            self?.handlePathUpdate(path)
         }
         monitor.start(queue: DispatchQueue(label: "herdrup.typing-latency.path", qos: .utility))
     }
@@ -44,12 +63,31 @@ final class TypingLatencyContext: @unchecked Sendable {
         TypingLatencyRecorder.shared.setLabel(label, forHost: host)
     }
 
-    private func update(network: String) {
-        lock.lock()
-        let changed = _network != network
-        _network = network
-        lock.unlock()
-        if changed { TypingLatencyRecorder.shared.setNetwork(network) }
+    private func handlePathUpdate(_ path: NWPath) {
+        let network = Self.label(for: path)
+        let signature = PathSignature(
+            status: path.status,
+            network: network,
+            interfaces: path.availableInterfaces.map(\.name).sorted()
+        )
+        let (networkChanged, pathTransitioned): (Bool, Bool) = {
+            lock.lock()
+            defer { lock.unlock() }
+            let prevNetwork = _network
+            _network = network
+            let prevSig = lastSignature
+            lastSignature = signature
+            let netChanged = prevNetwork != network
+            let transitioned = prevSig != nil && prevSig != signature
+            return (netChanged, transitioned)
+        }()
+        if networkChanged { TypingLatencyRecorder.shared.setNetwork(network) }
+        if pathTransitioned {
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .herdrNetworkPathChanged, object: nil)
+                NotificationCenter.default.post(name: .herdrInputChannelsSuspect, object: nil)
+            }
+        }
     }
 
     private static func label(for path: NWPath) -> String {

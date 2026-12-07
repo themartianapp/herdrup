@@ -29,13 +29,16 @@ public final class PaneInputSender {
     public typealias SendText = @Sendable (_ text: String) async throws -> Void
     public typealias OpenStream = @Sendable () async -> PaneInputChannel?
 
-    /// How long a failed open or a failed stream keeps the pane on `send_text`.
-    public static let defaultReopenAfter: TimeInterval = 30
+    /// Initial cooldown after a failed open or failed stream before reopening, with
+    /// bounded exponential backoff up to `defaultMaxReopenAfter` on repeated failures.
+    public nonisolated static let defaultReopenAfter: TimeInterval = 3
+    public nonisolated static let defaultMaxReopenAfter: TimeInterval = 30
 
     private let sendText: SendText
     private let openStream: OpenStream?
     private let recorder: TypingLatencyRecorder
     private let reopenAfter: TimeInterval
+    private let maxReopenAfter: TimeInterval
     private let now: () -> TimeInterval
 
     /// Typed bytes not yet handed to either route.
@@ -53,6 +56,8 @@ public final class PaneInputSender {
     /// Number of the last `enqueue`.
     private var enqueued: UInt64 = 0
     private var nextOpenAt: TimeInterval = -.infinity
+    private var consecutiveOpenFailures = 0
+    private var reopenWhenEnded = false
     private var stopped = false
 
     /// Called when the server has answered every `enqueue` numbered up to `through`
@@ -70,12 +75,14 @@ public final class PaneInputSender {
         openStream: OpenStream?,
         recorder: TypingLatencyRecorder = .shared,
         reopenAfter: TimeInterval = PaneInputSender.defaultReopenAfter,
+        maxReopenAfter: TimeInterval = PaneInputSender.defaultMaxReopenAfter,
         now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     ) {
         self.sendText = sendText
         self.openStream = openStream
         self.recorder = recorder
         self.reopenAfter = reopenAfter
+        self.maxReopenAfter = max(reopenAfter, maxReopenAfter)
         self.now = now
     }
 
@@ -93,14 +100,59 @@ public final class PaneInputSender {
         return enqueued
     }
 
-    /// The pane left the foreground: close its stream. Keys typed until the stream has
-    /// ended wait, so they cannot overtake its last frames; frames it never acked count
-    /// as lost. The next key opens a new stream without waiting out `reopenAfter`.
+    /// Eagerly opens `pane.input.stream` in the background before the first keystroke
+    /// when no stream is open and cooldown allows.
+    public func prepareStream() {
+        guard !stopped, stream == nil else { return }
+        openIfDue()
+    }
+
+    /// Resets any suspect/stale stream (e.g. on `pane.stream` reconnect, foreground
+    /// return, or network path change), clears reopen backoff, and optionally opens a
+    /// fresh stream immediately.
+    public func resetStream(reopen: Bool = true) {
+        guard !stopped else { return }
+        generation += 1
+        opening?.cancel()
+        opening = nil
+        consecutiveOpenFailures = 0
+        nextOpenAt = -.infinity
+        if let existing = stream {
+            if unacked.isEmpty {
+                // Nothing in flight: detach at once so the replacement opens immediately
+                // rather than blocking behind the dead/closing channel.
+                stream = nil
+                reopenWhenEnded = false
+                existing.close()
+            } else {
+                reopenWhenEnded = reopen
+                existing.close()
+            }
+        } else {
+            reopenWhenEnded = false
+        }
+        if reopen && stream == nil {
+            openIfDue()
+        }
+    }
+
+    /// The pane left the foreground: close its stream. If no frames are in flight, the
+    /// channel is detached at once so a quick switch back opens a fresh stream with no
+    /// stall; if frames are unacked, keys typed until it ends wait (at most `closeTimeout`)
+    /// so they cannot overtake in-flight frames. The next key opens a new stream without
+    /// waiting out `reopenAfter`.
     public func closeStream() {
         generation += 1
         opening?.cancel()
         opening = nil
-        stream?.close()
+        reopenWhenEnded = false
+        guard let existing = stream else { return }
+        if unacked.isEmpty {
+            stream = nil
+            existing.close()
+        } else {
+            existing.close()
+        }
     }
 
     /// The pane stopped: nothing more is sent. A `send_text` in flight is cancelled and
@@ -181,11 +233,18 @@ public final class PaneInputSender {
             }
             self.opening = nil
             guard let channel else {
-                self.nextOpenAt = self.now() + self.reopenAfter
+                self.scheduleReopenBackoff()
                 return
             }
             self.adopt(channel)
         }
+    }
+
+    private func scheduleReopenBackoff() {
+        consecutiveOpenFailures += 1
+        let shift = min(consecutiveOpenFailures - 1, 10)
+        let delay = min(reopenAfter * pow(2.0, Double(shift)), maxReopenAfter)
+        nextOpenAt = now() + delay
     }
 
     private func adopt(_ channel: PaneInputChannel) {
@@ -206,6 +265,7 @@ public final class PaneInputSender {
         guard channel === stream else { return }
         switch event {
         case .acked(let seq):
+            consecutiveOpenFailures = 0
             resolveAcks(through: seq)
         case .ended(let ending):
             streamEnded(channel, failed: ending != .closed)
@@ -237,7 +297,15 @@ public final class PaneInputSender {
         }
         unacked.removeAll()
         stream = nil
-        if failed { nextOpenAt = now() + reopenAfter }
+        let shouldReopenNow = reopenWhenEnded
+        reopenWhenEnded = false
+        if shouldReopenNow {
+            nextOpenAt = -.infinity
+            consecutiveOpenFailures = 0
+            openIfDue()
+        } else if failed {
+            scheduleReopenBackoff()
+        }
         pump()
     }
 }

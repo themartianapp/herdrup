@@ -184,7 +184,7 @@ public struct InputRouter: Sendable {
     /// TUI) as raw bytes via `pane.send_text`, since `agent.send_keys` needs an
     /// agent. Enter is CR (`\r`) — the PTY line discipline turns it into a submit —
     /// and the cursor/nav keys use the standard xterm sequences.
-    static func keyBytes(for raw: String) -> String? {
+    public static func keyBytes(for raw: String) -> String? {
         guard let canonical = canonicalKey(raw) else { return nil }
         switch canonical {
         case "Enter": return "\r"

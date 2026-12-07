@@ -140,17 +140,18 @@ final class RequestChannelRoutingTests: XCTestCase {
 
     func testHerdrClientRequestsRideTheChannelUnchanged() async throws {
         let host = ScriptedHost(multi: true)
-        let transport = makeTransport(host)
-        try await warmUp(transport)
-        host.lastBridge?.setResponder { line in
+        host.setBridgeResponder { line in
             ScriptedBridge.reply(to: line, result: line.contains("ping")
                 ? #"{"type":"pong"}"#
                 : #"{"type":"agent_list","agents":[]}"#)
         }
+        let transport = makeTransport(host)
+        try await warmUp(transport)
         let client = HerdrClient(transport: transport)
         let agents = try await client.agentList()
         XCTAssertEqual(agents.count, 0)
         XCTAssertTrue(host.lastBridge?.nonPingRequests.last?.contains(#""method":"agent.list""#) ?? false)
+        await assertEqual(await transport.requestChannelPool.hasOpenChannel(session: nil, lane: .bulk), true)
     }
 
     func testDroppedChannelReopensOnTheNextRequest() async throws {

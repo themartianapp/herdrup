@@ -1876,6 +1876,7 @@ extension TerminalView {
         }
 
         terminal.clearUpdateRange ()
+        lastDisplayUptimeNs = DispatchTime.now().uptimeNanoseconds
 
         #if os(macOS)
         let baseLine = frame.height
@@ -1956,7 +1957,9 @@ extension TerminalView {
         if (notifyAccessibility) {
             accessibility.invalidate ()
             #if os(iOS)
-            UIAccessibility.post(notification: .layoutChanged, argument: nil)
+            if UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning {
+                UIAccessibility.post(notification: .layoutChanged, argument: nil)
+            }
             #endif
             #if os(macOS)
             NSAccessibility.post (element: self, notification: .valueChanged)
@@ -2285,21 +2288,33 @@ extension TerminalView {
         return lastUserInputUptimeNs
     }
 
+    private static let minInteractiveDisplayIntervalNs: UInt64 = 16_670_000
+
     private func displayImmediately() {
-        guard !Thread.isMainThread else {
-            updateDisplay()
+        if Thread.isMainThread {
+            let now = DispatchTime.now().uptimeNanoseconds
+            if lastDisplayUptimeNs == 0 || now &- lastDisplayUptimeNs >= Self.minInteractiveDisplayIntervalNs {
+                updateDisplay()
+            } else {
+                queuePendingDisplay()
+            }
             return
         }
         // Coalesce with the throttled path: if a redraw is already scheduled
         // (either here or via queuePendingDisplay), don't post another. This
-        // bypasses the 16.67ms frame-rate timer so echo feels responsive, while
-        // still collapsing a burst of feed chunks into a single main-thread
-        // redraw instead of flooding the main queue with one updateDisplay per
-        // chunk. updateDisplay() clears pendingDisplay, reopening the gate.
+        // bypasses the 16.67ms frame-rate timer on the first chunk after input
+        // so echo feels responsive, while capping sustained bursts to <= 60 Hz.
         guard !pendingDisplay else { return }
         pendingDisplay = true
         DispatchQueue.main.async { [weak self] in
-            self?.updateDisplay()
+            guard let self else { return }
+            let now = DispatchTime.now().uptimeNanoseconds
+            if self.lastDisplayUptimeNs == 0 || now &- self.lastDisplayUptimeNs >= Self.minInteractiveDisplayIntervalNs {
+                self.updateDisplay()
+            } else {
+                self.pendingDisplay = false
+                self.queuePendingDisplay()
+            }
         }
     }
 

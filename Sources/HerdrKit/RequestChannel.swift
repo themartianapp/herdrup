@@ -13,6 +13,14 @@ protocol RequestChannelLink: Sendable {
         stdin: AsyncStream<ByteBuffer>,
         onOutput: @escaping @Sendable (ExecCommandOutput) async -> Void
     ) async throws
+
+    /// Called when the channel on this link timed out (open, probe, request, or ack),
+    /// signalling that the underlying SSH connection may be dead/half-open.
+    func noteTimedOut() async
+}
+
+extension RequestChannelLink {
+    func noteTimedOut() async {}
 }
 
 /// The production link: an exec channel on the shared SSH connection, driven the
@@ -187,6 +195,8 @@ actor RequestChannel {
     private let settings: RequestChannelSettings
     private var state = State.idle
     private var stdin: AsyncStream<ByteBuffer>.Continuation?
+    private var link: RequestChannelLink?
+    private var didNotifyTimeout = false
     private var runner: Task<Void, Never>?
     private var pending: [String: Pending] = [:]
     private var lines = LineAccumulator()
@@ -230,6 +240,8 @@ actor RequestChannel {
         guard state == .idle else { throw NotSent.closed }
         let (stream, continuation) = AsyncStream<ByteBuffer>.makeStream()
         stdin = continuation
+        self.link = link
+        didNotifyTimeout = false
         state = .open
         lastActivity = settings.now()
         // Holds the channel strongly for the link's lifetime: the link ends on
@@ -245,6 +257,9 @@ actor RequestChannel {
         do {
             _ = try await ping(timeout: settings.openTimeout)
         } catch {
+            if case TransportError.requestTimedOut = error {
+                await notifyLinkTimedOut()
+            }
             close()
             throw error
         }
@@ -268,6 +283,7 @@ actor RequestChannel {
             return true
         }
         pong.cancel()
+        await notifyLinkTimedOut()
         close()
         return false
     }
@@ -324,9 +340,20 @@ actor RequestChannel {
 
     private func expire(_ id: String) {
         guard pending[id] != nil else { return }
-        // A request that got no reply casts doubt on the link: the next one pings first.
+        // A request that got no reply casts doubt on the link: the next one pings first,
+        // and the underlying transport is notified so a dead half-open SSH socket is dropped.
         suspect = true
+        if !didNotifyTimeout, let activeLink = link {
+            didNotifyTimeout = true
+            Task { await activeLink.noteTimedOut() }
+        }
         abandon(id, with: TransportError.requestTimedOut(host: host))
+    }
+
+    private func notifyLinkTimedOut() async {
+        guard !didNotifyTimeout, let activeLink = link else { return }
+        didNotifyTimeout = true
+        await activeLink.noteTimedOut()
     }
 
     /// Fails one pending request. A reply that arrives later is dropped.
@@ -416,6 +443,7 @@ actor RequestChannel {
         state = .closed
         stdin?.finish()
         stdin = nil
+        link = nil
         unusedTimer?.cancel()
         unusedTimer = nil
         let waiting = pending
@@ -478,11 +506,13 @@ actor RequestChannel {
         case bulk
     }
 
-    /// Methods whose replies can be large: transcript pages, terminal reads and
-    /// history, Gram lists and file bytes.
+    /// Methods whose replies or payloads can be large or slow: transcript pages,
+    /// terminal reads and history, agent/prompt listings, Gram lists and file bytes.
+    /// Kept off the `.interactive` lane so they never HoL-block keystrokes or control taps.
     static let bulkMethods: Set<String> = [
         "agent.transcript", "agent.read", "pane.read", "pane.history",
         "gram.list", "gram.get_file", "gram.get_file_chunk",
+        "agent.list", "prompt_log.list", "gram.upload_chunk",
     ]
 
     struct Route: Equatable {

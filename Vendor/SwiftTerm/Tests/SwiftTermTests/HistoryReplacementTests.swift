@@ -72,6 +72,7 @@ private let retainedModes: [(String, String)] = [
     ("no autowrap", "\u{1b}[?7l"),
     ("DEC line drawing", "\u{1b}(0"),
     ("the alternate screen", "\u{1b}[?1049h"),
+    ("synchronized output mode (DEC 2026)", "\u{1b}[?2026h"),
 ]
 
 @Suite("herdr history replacement")
@@ -134,5 +135,14 @@ struct HistoryReplacementTests {
         // The last screen of the backfill is erased by the visible clear and repainted by the
         // seed, exactly as on a fresh attach: 300 - 24 rows stay above it.
         #expect (kept == 300 - rows)
+    }
+
+    @Test
+    func historyReplacementClearsSynchronizedOutput () {
+        let live = makeTerminal ()
+        live.feed (text: "\u{1b}[?2026h")
+        #expect (live.synchronizedOutputActive)
+        live.feed (byteArray: Terminal.historyReplacementSequence)
+        #expect (!live.synchronizedOutputActive)
     }
 }
