@@ -610,6 +610,8 @@ struct RootView: View {
             GuestShareMock.paneView()
         case .sharedAccess:
             GuestShareMock.settingsView()
+        case .sharedAccessHome:
+            GuestShareMock.homeView()
         case .htmlPreview:
             HtmlPreviewHarness()
         case .widgets:
@@ -11433,8 +11435,9 @@ enum ScreenshotMock {
     case guestAccept, guest, guestPane, guestPaused, guestBlocked, guestOldHost
     // A guest's machine with several shared agents, one of them unavailable.
     case guestMachine
-    // Guest access, owner side: the pane with its share sheet, and Settings → Shared access.
-    case share, sharedAccess
+    // Guest access, owner side: the pane with its share sheet, and Settings → Shared access
+    // (alone, and inside the home shell with its sidebar).
+    case share, sharedAccess, sharedAccessHome
     // The home list's live status stream: an events_v2 daemon, and an older one.
     case liveEvents, liveEventsLegacy
     // The Agents home on a daemon that advertises `agent_forget`: archived rows offer Close (#380).
@@ -11487,6 +11490,7 @@ enum ScreenshotMock {
         case "settings": return .settings
         case "share": return .share
         case "sharedaccess": return .sharedAccess
+        case "sharedaccesshome": return .sharedAccessHome
         // `htmlpreview` renders the received-document viewer over a file whose script
         // REWRITES the page, so a receipt can read off the rendered text whether the
         // Settings switch let it run. Same view and same @AppStorage key the Gram page

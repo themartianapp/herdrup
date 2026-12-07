@@ -390,11 +390,18 @@ final class GuestShareTests: XCTestCase {
 
     /// iPad with the sidebar hidden: the round Show sidebar button must not cover the person
     /// page's Back (#1116 post-merge P1), whose bar is a `SectionTopBar`, not the pane header.
+    /// Through the home shell (`sharedaccesshome`): Settings alone has no sidebar to hide.
     func testHiddenSidebarLeavesThePersonPagesBackReachable() throws {
         guard UIDevice.current.userInterfaceIdiom == .pad else {
             throw XCTSkip("the floating sidebar and its Show sidebar button are iPad-only")
         }
-        openAccountPeople()
+        launch("sharedaccesshome", environment: ["HERDR_MOCK_ACCOUNT_PEOPLE": "1"])
+        let settings = app.buttons["Settings"].firstMatch
+        XCTAssertTrue(settings.waitForHittable(timeout: 20), "the sidebar offers Settings")
+        settings.tap()
+        let sharedAccess = app.staticTexts["Shared access"].firstMatch
+        XCTAssertTrue(sharedAccess.waitForHittable(timeout: Self.actionTimeout), "Settings should list Shared access")
+        sharedAccess.tap()
         openPerson("Nike")
         let hide = app.buttons["Hide sidebar"].firstMatch
         XCTAssertTrue(hide.waitForHittable(timeout: Self.actionTimeout), "the sidebar offers Hide sidebar")
