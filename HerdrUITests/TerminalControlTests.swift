@@ -213,14 +213,30 @@ final class TerminalControlTests: TerminalInteractionTestCase {
         XCTAssertTrue(reply.exists(within: 5))
         reply.tap()
         reply.typeText("left-behind")
-        // The fixture keyboard up.
-        command("keyboard-show", until: { ($0["keyboardSpacer"] as? Int ?? 0) > 0 })
+        // The fixture keyboard up — wait for its sweep journal and any resulting PTY
+        // resize to settle before holding the resize gate, otherwise that in-flight
+        // resize occupies the coordinator's single drain slot at the gate and blocks
+        // the explicit 120x24 request below. On compact iPhone with the reply composer
+        // focused, rows may already be at its minimum and not shrink further, so gate
+        // on the sweep closing rather than `rows < openRows`.
+        let sweepBefore = probe()["sweepSerial"] as? Int ?? 0
+        command("keyboard-show", until: {
+            ($0["keyboardSpacer"] as? Int ?? 0) > 0
+                && ($0["sweepSerial"] as? Int ?? 0) > sweepBefore
+        })
+        wait {
+            ($0["sweepOpen"] as? Bool) == false
+                && ($0["covered"] as? Bool) == false
+                && ($0["rows"] as? Int) == ($0["commitRows"] as? Int)
+                && ($0["cols"] as? Int) == ($0["commitCols"] as? Int)
+        }
         let dirty = terminalState()
         XCTAssertNotEqual(dirty, fresh, "the dirtying never reached the probes")
         // A resize the driver has received and holds, in flight, when the reset starts (#1061
         // review: prove the work is pending, not that the button recorded a grid).
         let token = try XCTUnwrap(XCUIApplication.reuseToken, "this class should reuse its app")
         XCUIApplication.holdResizes(true, token: token)
+        defer { XCUIApplication.holdResizes(false, token: token) }
         wait { ($0["gate"] as? String) == "held" }
         let requested = probe()["requests"] as? Int ?? 0
         command("120x24", until: { ($0["requests"] as? Int ?? 0) > requested })

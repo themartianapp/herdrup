@@ -2941,8 +2941,8 @@ struct TerminalHomeView: View {
     /// detail column on `groundMachine`, with drag-to-resize on the panel's trailing edge and
     /// smooth collapse/expand. Compact width (iPhone) keeps `detailColumn` full-screen with
     /// its system tab bar and terminal overlay unchanged.
-    private var adaptiveLayout: some View {
-        GeometryReader { geometry in
+    private var adaptiveLayout: AnyView {
+        AnyView(GeometryReader { geometry in
             agentActions(
                 ZStack(alignment: .topLeading) {
                     Palette.groundMachine.ignoresSafeArea()
@@ -2994,7 +2994,7 @@ struct TerminalHomeView: View {
             )
             // Pass the window controls' corner on for `SectionTopBar` inside the floating panel.
             .environment(\.sectionWindowControls, sectionWindowControls(geometry))
-        }
+        })
     }
 
     /// Clamps a sidebar width to the allowed `320...460` range.
@@ -3046,7 +3046,14 @@ struct TerminalHomeView: View {
 
     /// The floating sidebar panel: inset 8 pt from top, leading and bottom edges, 18 pt
     /// continuous corners, `ground` fill, 1 pt `hairline` inner border, no shadow.
-    private func floatingSidebar(in geometry: GeometryProxy) -> some View {
+    ///
+    /// Type-erased to `AnyView` (along with `floatingSidebarTabContent`, `detailColumn`,
+    /// `agentsBody`, `agentRosterScrollContent`, `agentRosterStack`, and each roster section)
+    /// so iPad's `adaptiveLayout` does not nest `detailColumn` and the entire sidebar/roster
+    /// tree into a single monolithic opaque `some View` type whose stack frame and
+    /// `libswiftCore` type-metadata demangling blow past real iPad's 1 MB main-thread stack
+    /// (observed on iPad16,8 / iPadOS 26.6.1 in v1.3.37 build 282).
+    private func floatingSidebar(in geometry: GeometryProxy) -> AnyView {
         let inset = Self.sidebarInset
         let panelWidth = effectiveSidebarWidth(in: geometry)
         let panelShape = RoundedRectangle(cornerRadius: DesignTokens.Radius.group, style: .continuous)
@@ -3054,57 +3061,67 @@ struct TerminalHomeView: View {
         let leadingSafe = max(0, geometry.safeAreaInsets.leading - inset)
         let slideOut = -(panelWidth + inset + 24)
 
-        return ZStack {
-            Palette.ground
-            VStack(spacing: 0) {
-                switch selectedTab {
-                case .agents:
-                    agentsBody
-                case .settings:
+        return AnyView(
+            ZStack {
+                Palette.ground
+                VStack(spacing: 0) {
+                    floatingSidebarTabContent
+                }
+                .animation(AppMotion.fade(reduceMotion: reduceMotion), value: loading && agents.isEmpty)
+                // #360: the sections live in the iPhone tab bar's shape at the bottom of the
+                // panel, with the Topics switch notice above them. A safe-area inset (not an
+                // overlay) so the lists end above both and can still scroll their last row
+                // into view.
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    VStack(spacing: 0) {
+                        topicsSwitchNotice
+                        sidebarTabBar
+                    }
+                }
+                .safeAreaPadding(.top, topSafe)
+                .safeAreaPadding(.leading, leadingSafe)
+            }
+            .environment(\.sectionBarCompactActionSlots, true)
+            .frame(width: panelWidth)
+            .frame(maxHeight: .infinity)
+            .clipShape(panelShape)
+            .overlay {
+                panelShape
+                    .strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline)
+                    .allowsHitTesting(false)
+            }
+            .padding(EdgeInsets(top: inset, leading: inset, bottom: inset, trailing: 0))
+            .ignoresSafeArea(.container, edges: [.top, .bottom, .leading])
+            .offset(x: sidebarMinimized && !reduceMotion ? slideOut : 0)
+            .opacity(sidebarMinimized && reduceMotion ? 0 : 1)
+            .allowsHitTesting(!sidebarMinimized)
+            .accessibilityHidden(sidebarMinimized)
+            .animation(
+                draggingSidebarWidth == nil ? AppMotion.sidebar(reduceMotion: reduceMotion) : nil,
+                value: sidebarMinimized
+            )
+        )
+    }
+
+    private var floatingSidebarTabContent: AnyView {
+        switch selectedTab {
+        case .agents:
+            return agentsBody
+        case .settings:
+            return AnyView(
+                VStack(spacing: 0) {
                     SectionTopBar(title: "Settings") {
                         hideSidebarButton
                         promptLogButton(identifier: "settings-prompt-log-button")
                     }
                     settingsIndex   // the section index; each jumps the detail pane
-                case .gram:
-                    // Gram's Inbox/Saved selector belongs in THIS panel, beside the section
-                    // picker, the same way the agents list does.
-                    gramSidebar
                 }
-            }
-            .animation(AppMotion.fade(reduceMotion: reduceMotion), value: loading && agents.isEmpty)
-            // #360: the sections live in the iPhone tab bar's shape at the bottom of the
-            // panel, with the Topics switch notice above them. A safe-area inset (not an
-            // overlay) so the lists end above both and can still scroll their last row
-            // into view.
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                VStack(spacing: 0) {
-                    topicsSwitchNotice
-                    sidebarTabBar
-                }
-            }
-            .safeAreaPadding(.top, topSafe)
-            .safeAreaPadding(.leading, leadingSafe)
+            )
+        case .gram:
+            // Gram's Inbox/Saved selector belongs in THIS panel, beside the section
+            // picker, the same way the agents list does.
+            return AnyView(gramSidebar)
         }
-        .environment(\.sectionBarCompactActionSlots, true)
-        .frame(width: panelWidth)
-        .frame(maxHeight: .infinity)
-        .clipShape(panelShape)
-        .overlay {
-            panelShape
-                .strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline)
-                .allowsHitTesting(false)
-        }
-        .padding(EdgeInsets(top: inset, leading: inset, bottom: inset, trailing: 0))
-        .ignoresSafeArea(.container, edges: [.top, .bottom, .leading])
-        .offset(x: sidebarMinimized && !reduceMotion ? slideOut : 0)
-        .opacity(sidebarMinimized && reduceMotion ? 0 : 1)
-        .allowsHitTesting(!sidebarMinimized)
-        .accessibilityHidden(sidebarMinimized)
-        .animation(
-            draggingSidebarWidth == nil ? AppMotion.sidebar(reduceMotion: reduceMotion) : nil,
-            value: sidebarMinimized
-        )
     }
 
     /// Trailing-edge drag handle for the floating sidebar: 6 pt hit strip on pointer (22 pt on
@@ -3200,8 +3217,8 @@ struct TerminalHomeView: View {
     }
 
     /// The detail column's content, factored out so the rail can sit beside it.
-    private var detailColumn: some View {
-        ZStack(alignment: .topLeading) {
+    private var detailColumn: AnyView {
+        AnyView(ZStack(alignment: .topLeading) {
                 Palette.groundMachine.ignoresSafeArea()
                 // One tab tree and one terminal container survive compact/regular changes.
                 // Only the surrounding navigation chrome and the Agents list placement vary.
@@ -3290,7 +3307,7 @@ struct TerminalHomeView: View {
                 // Regular hides it, and its content keeps the split view's brand tint
                 // (Settings actions, Gram controls), as before the tab tree was shared.
                 .tint(hSizeClass == .regular ? Palette.brand : Palette.text)
-        }
+        })
     }
 
     /// Zero-opacity buttons that exist only to register ⌘K / ⌘/ (and ⌘F on Gram) with the
@@ -4178,8 +4195,8 @@ struct TerminalHomeView: View {
     /// The Agents surface: the roster (or error / first-load skeleton) with the floating
     /// smoked-glass `SectionTopBar` layered cleanly over the top over a subtle `GramGroundFade`.
     /// Shared by `agentsTab` (iPhone) and the `adaptiveLayout` sidebar (iPad / Mac).
-    private var agentsBody: some View {
-        ZStack(alignment: .top) {
+    private var agentsBody: AnyView {
+        AnyView(ZStack(alignment: .top) {
             Group {
                 if let error {
                     VStack(spacing: 0) {
@@ -4227,7 +4244,7 @@ struct TerminalHomeView: View {
                 .accessibilitySortPriority(1)
                 .zIndex(1)
         }
-        .accessibilityElement(children: .contain)
+        .accessibilityElement(children: .contain))
     }
 
     /// The rename form for an agent or a terminal. Agent names are coerced to the server grammar
@@ -4381,10 +4398,10 @@ struct TerminalHomeView: View {
 
     /// The top of the roster's scroll content: the collapsible search field (toggled from the
     /// floating top bar) and session pills, which scroll away with the list.
-    private var rosterTitleBlock: some View {
+    private var rosterTitleBlock: AnyView {
         let showsSessions = runningSessions.count >= 2
         let showsSearch = searchFieldIsOpen
-        return VStack(alignment: .leading, spacing: 6) {
+        return AnyView(VStack(alignment: .leading, spacing: 6) {
             VStack(spacing: 0) {
                 if showsSearch {
                     searchField
@@ -4403,7 +4420,7 @@ struct TerminalHomeView: View {
             }
             .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: showsSearch)
             .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: showsSessions)
-        }
+        })
     }
 
     /// Agents that need you in each running session, for the pills: this session's count
@@ -4551,8 +4568,8 @@ struct TerminalHomeView: View {
             }
     }
 
-    private var agentRosterScrollContent: some View {
-        ScrollView {
+    private var agentRosterScrollContent: AnyView {
+        AnyView(ScrollView {
             agentRosterStack
                 .coordinateSpace(name: agentRosterContentSpace)
                 .background {
@@ -4615,7 +4632,7 @@ struct TerminalHomeView: View {
                     .transition(AppMotion.floatingPillTransition(reduceMotion: reduceMotion))
             }
         }
-        .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: showStarPrompt)
+        .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: showStarPrompt))
     }
 
     private static let starPromptBottomGap: CGFloat = 12
@@ -4676,32 +4693,33 @@ struct TerminalHomeView: View {
         fullList.rows.map { "\($0.id):\($0.group.rawValue)" }
     }
 
-    @ViewBuilder
-    private var agentRosterStack: some View {
+    private var agentRosterStack: AnyView {
         if !scenePhase.mountsChat {
             // Unmount the roster (especially the eager VStack used when folders are enabled)
             // in `.background` so iOS app-switcher snapshots and exit teardown never lay out
             // an 80-agent folder tree under the 10 s `scene-update` / 5 s `process-exit`
             // watchdogs (0x8BADF00D). All roster state lives on `TerminalHomeView`.
-            Color.clear
-        } else {
-            let reorderAnimation: Animation? = AppMotion.allowed && !reduceMotion
-                ? AppMotion.smooth(reduceMotion: false) : nil
-            if ProcessInfo.processInfo.isiOSAppOnMac || forceEagerAgentRosterStack || groups.document != nil {
+            return AnyView(Color.clear)
+        }
+        let reorderAnimation: Animation? = AppMotion.allowed && !reduceMotion
+            ? AppMotion.smooth(reduceMotion: false) : nil
+        if ProcessInfo.processInfo.isiOSAppOnMac || forceEagerAgentRosterStack || groups.document != nil {
+            return AnyView(
                 VStack(alignment: .leading, spacing: 0) {
                     rosterTitleBlock
                     agentRosterRows
                 }
                 .animation(reorderAnimation, value: rosterGroupOrder)
                 .onAppear { onEagerAgentRosterStackAppear?() }
-            } else {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    rosterTitleBlock
-                    agentRosterRows
-                }
-                .animation(reorderAnimation, value: rosterGroupOrder)
-            }
+            )
         }
+        return AnyView(
+            LazyVStack(alignment: .leading, spacing: 0) {
+                rosterTitleBlock
+                agentRosterRows
+            }
+            .animation(reorderAnimation, value: rosterGroupOrder)
+        )
     }
 
     @ViewBuilder
@@ -4855,8 +4873,8 @@ struct TerminalHomeView: View {
     /// The Terminals section: the user's opened shell panes (each reopens its live PTY). Shown
     /// below the agents and only when non-empty, so agents stay the priority. Open a new one
     /// from the header's terminal button; long-press a row to close it.
-    private var terminalsSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
+    private var terminalsSection: AnyView {
+        AnyView(VStack(alignment: .leading, spacing: 6) {
             Button {
                 withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
                     terminalsCollapsed.toggle()
@@ -4903,7 +4921,7 @@ struct TerminalHomeView: View {
                 }
                 .transition(AppMotion.opacityTransition)
             }
-        }
+        })
     }
 
     /// The agent a pending "Stop agent" confirmation is about (nil = no dialog). Stop closes the
@@ -4920,8 +4938,8 @@ struct TerminalHomeView: View {
     /// nothing from you. Structurally mirrors `terminalsSection`. Long-press a row to
     /// Unarchive (resume it into a fresh pane). Archived rows are NOT tappable to a
     /// terminal — there is no live pane to open.
-    private var archivedSection: some View {
-        VStack(alignment: .leading, spacing: 0) {
+    private var archivedSection: AnyView {
+        AnyView(VStack(alignment: .leading, spacing: 0) {
             // #352: a plain list row ("Archived  1 ›") at the end of the roster, not a header.
             disclosureRow("Archived", count: fullList.archived.count, open: !archivedCollapsed) {
                 withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
@@ -4967,7 +4985,7 @@ struct TerminalHomeView: View {
         } message: { _ in
             Text("It leaves the Archived list. Its transcript stays on the machine.")
         }
-        .coversChat(forgetCandidate != nil)
+        .coversChat(forgetCandidate != nil))
     }
 
     /// The unarchive target: an archived agent's pane id is released, so resolve it by
@@ -5067,7 +5085,7 @@ struct TerminalHomeView: View {
         }
     }
 
-    private func sectionView(_ section: AgentFolderLayout.Section, aboveOpen: String?) -> some View {
+    private func sectionView(_ section: AgentFolderLayout.Section, aboveOpen: String?) -> AnyView {
         let group = section.group
         // An active search overrides collapse — a match inside IDLE must not stay
         // hidden behind a shut section the user did not open.
@@ -5076,7 +5094,7 @@ struct TerminalHomeView: View {
         // (which SwiftUI evaluates eagerly for every row). `orderedSiblings` now filters
         // the cached roster list and performs no sorting.
         let siblings = orderedSiblings
-        return VStack(alignment: .leading, spacing: 0) {
+        return AnyView(VStack(alignment: .leading, spacing: 0) {
             // #352: no section headers. Needs you, working and stopped rows follow each
             // other in that order; a collapsible group (Idle) is one plain row at the end
             // ("Idle  4 ›") that opens its rows underneath. An active search shows the rows
@@ -5105,7 +5123,7 @@ struct TerminalHomeView: View {
                     }
                 }
             }
-        }
+        })
     }
 
     /// One agent in the list: tap opens its pane, swipe right stars it or moves it to a
@@ -5325,12 +5343,12 @@ struct TerminalHomeView: View {
 
     /// Folders none of whose agents are in the list, after the live herd, so they can still be
     /// renamed or deleted.
-    private func emptyFoldersSection(_ folders: [AgentFolderSummary], aboveOpen: String?) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+    private func emptyFoldersSection(_ folders: [AgentFolderSummary], aboveOpen: String?) -> AnyView {
+        AnyView(VStack(alignment: .leading, spacing: 0) {
             ForEach(folders, id: \.folder.id) { summary in
                 folderRow(summary, aboveOpen: aboveOpen)
             }
-        }
+        })
     }
 
     private static func folderKey(_ folderID: String) -> String { "folder:\(folderID)" }
