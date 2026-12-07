@@ -159,20 +159,44 @@ final class AgentListChromeTests: XCTestCase {
                       "closing search should clear the filter and restore the roster")
     }
 
+    /// Every section's sidebar hides and comes back, and the Hide button works again once it
+    /// does.
+    ///
+    /// IT TAPS THE TOGGLE AND CHECKS WHAT HAPPENS INSTEAD OF ASKING `isHittable`. Right after a
+    /// restore in Gram or Settings, XCTest called the on-screen Hide button not hittable for
+    /// 1-4 s, or raised "Failed to determine hittability", while the app was idle and its own
+    /// hit tests answered with that button: no main-thread stall over 150 ms in that window
+    /// (j_379d859d), UIKit and accessibility hit tests in the app returned Hide (j_0550e5f9).
+    /// That lag is in XCTest's/the simulator's accessibility routing, not the app, and a tap
+    /// sent during it is acted on late (j_b8c54c8d), so each tap gets 8 s to show its outcome.
+    /// A Hide button that stops working still fails: the panel never hides.
     func testTabletSidebarCanHideAndRestoreInEverySection() throws {
         guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("Tablet split view") }
         let app = XCUIApplication.launched(mock: "list")
+        // "Hide sidebar" (in the panel) and the floating "Show sidebar" share this identifier,
+        // and a hidden panel stays in the tree offscreen with its Hide button: the toggle that
+        // counts is the one on screen. The panel is hidden when Show is on screen and Hide is not.
+        func toggle(_ label: String) -> XCUIElement? {
+            app.buttons.matching(NSPredicate(format: "identifier == 'terminal-sidebar-toggle' AND label == %@", label))
+                .allElementsBoundByIndex.first { $0.isOnScreen }
+        }
+        func flip(_ from: String, to: String, in section: String) {
+            var button: XCUIElement?
+            XCTAssertTrue(poll(10, every: 0.2) { button = toggle(from); return button != nil },
+                          "\(section): \(from) on screen")
+            guard let centre = button?.frame else { return }
+            app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: centre.midX, dy: centre.midY)).tap()
+            XCTAssertTrue(poll(8, every: 0.2) { toggle(to) != nil && toggle(from) == nil },
+                          "\(section): tapping \(from) should leave only \(to) on screen")
+        }
         for section in ["Agents", "Gram", "Settings"] {
             if section != "Agents" { app.buttons[section].firstMatch.tap() }
-            let hide = app.buttons["Hide sidebar"].firstMatch
-            XCTAssertTrue(hide.exists(within: 10), section)
-            hide.tap()
-            let restore = app.buttons["Show sidebar"].firstMatch
-            XCTAssertTrue(restore.waitForHittable(timeout: 5), section)
-            restore.tap()
-            // The hidden panel's controls can stay in the tree: wait for the Hide button to be on
-            // screen, not merely to exist.
-            XCTAssertTrue(hide.waitForHittable(timeout: 5), section)
+            flip("Hide sidebar", to: "Show sidebar", in: section)
+            flip("Show sidebar", to: "Hide sidebar", in: section)
+            // The restored Hide button works: it hides the panel again.
+            flip("Hide sidebar", to: "Show sidebar", in: section)
+            flip("Show sidebar", to: "Hide sidebar", in: section)
         }
     }
 }

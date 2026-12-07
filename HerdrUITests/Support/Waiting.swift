@@ -132,6 +132,11 @@ extension XCUIElement {
     /// invalid" (#1053 iphone-terminal, 2026-12-03 23:55).
     var isHittableOnScreen: Bool { hasFrame(within: Self.screenBounds) && isHittable }
 
+    /// Exists with a frame on screen (the bound above), without asking `isHittable`. For an
+    /// element whose hittability XCTest misreports: the test then proves it works by tapping it
+    /// and checking the outcome (AgentListChromeTests.testTabletSidebarCanHideAndRestoreInEverySection).
+    var isOnScreen: Bool { hasFrame(within: Self.screenBounds) }
+
     /// The app's frame and SpringBoard's frame, read once per wait.
     private static var screenBounds: [CGRect] {
         [XCUIApplication().frame,
