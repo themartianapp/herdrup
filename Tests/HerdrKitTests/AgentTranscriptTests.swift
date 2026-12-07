@@ -598,6 +598,33 @@ final class TranscriptStoreTests: XCTestCase {
         XCTAssertEqual(merged.first?.thoughts.count, 2)
     }
 
+    /// #1130 post-merge P1: the kept page drew the group under `work-1`, then the live page,
+    /// capped further into the same group, replaced it with `work-3`. The older page that
+    /// completes the group must keep the row on screen (`work-3`), not revive the replaced id.
+    func testAnOlderPageKeepsTheLiveRowIDNotOneAKeptPageDrew() async throws {
+        func thought(_ id: String) -> String { Self.entry(id, "thinking", extra: #""text":"Thinking""#) }
+        func step(_ id: String) -> String { Self.entry(id, "step", extra: #""tool":"bash","intent":"Testing","status":"ok""#) }
+        let older = [Self.entry("p1", "user", extra: #""text":"Go","author":"owner""#), thought("work-1"), step("work-2")]
+        let (client, _) = scripted { params in
+            if params["before"] != nil { return Self.page(older) }
+            return Self.page([step("work-3"), thought("work-4"),
+                              Self.entry("r5", extra: #""text":"Done","final":true"#)], before: "work-3")
+        }
+        struct Envelope: Decodable { let result: AgentTranscriptPage }
+        let kept = try JSONDecoder().decode(Envelope.self, from: Data(Self.page(older).utf8)).result
+        func works(_ store: TranscriptStore) -> [String] {
+            store.turns.flatMap(\.items).compactMap { if case .work(let work) = $0 { return work.id }; return nil }
+        }
+        let store = TranscriptStore(target: "agent")
+        store.showCached(kept)
+        XCTAssertEqual(works(store), ["work-1"])
+        await store.refresh(client: client)
+        XCTAssertEqual(works(store), ["work-3"], "the live page replaced the kept one")
+        try await store.loadOlder(client: client)
+        XCTAssertEqual(store.entries.map(\.id), ["p1", "work-1", "work-2", "work-3", "work-4", "r5"])
+        XCTAssertEqual(works(store), ["work-3"], "the row on screen keeps its id; the kept page's is gone")
+    }
+
     func testLiveMetadataReplacesTheSnapshotWithoutOlderPagesRollingItBack() async throws {
         func metadata(_ page: String, model: String, plan: String) -> String {
             page.replacingOccurrences(of: #""result":{"#, with:
