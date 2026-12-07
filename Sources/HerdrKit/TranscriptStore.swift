@@ -101,9 +101,9 @@ public enum TranscriptGrouping {
     /// it, consecutive thinking and steps fold into one work group, while replies (including
     /// mid-task ones), notes, plans, questions and failures stand on their own in order.
     /// Only the newest plan of a turn is kept, where it arrived.
-    /// `keepWorkIDs` are the ids work groups were already drawn under. A group that now starts
-    /// earlier (an older page, capped mid-group, merged in front of it) keeps the first of them
-    /// it contains, so the chat's scroll anchor and open disclosures stay on the same row.
+    /// `keepWorkIDs` are the ids the work groups on screen are drawn under now. A group that now
+    /// starts earlier (an older page, capped mid-group, merged in front of it) keeps the first of
+    /// them it contains, so the chat's scroll anchor and open disclosures stay on the same row.
     public static func turns(
         _ entries: [TranscriptEntry],
         pendingAsk: TranscriptPendingAsk? = nil,
@@ -249,7 +249,9 @@ public final class TranscriptStore {
     public let topic: String?
     public private(set) var entries: [TranscriptEntry] = []
     public private(set) var turns: [TranscriptTurn] = []
-    /// Every id a work group was drawn under, for `TranscriptGrouping.turns(keepWorkIDs:)`.
+    /// The ids the work groups of `turns` are drawn under, for `TranscriptGrouping.turns(keepWorkIDs:)`.
+    /// Only the rows drawn just before a regroup: an id a newer snapshot replaced (a kept page's
+    /// `work-1` under a live page that starts at `work-69`) is no row's anymore and must not win.
     private var drawnWorkIDs: Set<String> = []
     public private(set) var pendingAsk: TranscriptPendingAsk?
     public private(set) var working: TranscriptWorking?
@@ -736,9 +738,11 @@ public final class TranscriptStore {
         let pending = pendingAsk.flatMap { localAnswers[$0.id] == nil ? $0 : nil }
         turns = TranscriptGrouping.turns(shown, pendingAsk: pending, working: working != nil,
                                          keepWorkIDs: drawnWorkIDs)
+        var drawn = Set<String>()
         for turn in turns {
-            for case .work(let work) in turn.items { drawnWorkIDs.insert(work.id) }
+            for case .work(let work) in turn.items { drawn.insert(work.id) }
         }
+        drawnWorkIDs = drawn
         onChange?()
     }
 
