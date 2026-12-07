@@ -211,6 +211,34 @@ final class TopicsTests: XCTestCase {
         XCTAssertTrue(app.buttons["topics-inbox-row"].exists(within: 8), "with its list")
     }
 
+    /// Widening the Agents sidebar past the column's fit lays an open topic out as on iPhone
+    /// without remounting its conversation: the composer keeps the keyboard and what was typed
+    /// (post-merge review of #1139; the transcript's place is the same view-local state).
+    func testResizingTheSidebarKeepsTheOpenTopicsConversation() throws {
+        guard isPad else { throw XCTSkip("the Agents sidebar and the topics column are iPad's") }
+        let app = launch("chatview")
+        openHerdrApp(app)
+        _ = openTopics(app)
+        row("t-diokan", in: app).tap()
+        XCTAssertTrue(topicChatOpen("Diokan term sheet", in: app))
+        let input = app.textViews["topic-composer-input"].firstMatch
+        XCTAssertTrue(input.waitForHittable(timeout: 8), "the topic's composer")
+        input.tap()
+        input.typeText("keep me")
+        XCTAssertTrue(poll(5, every: 0.2) { input.value(forKey: "hasKeyboardFocus") as? Bool == true },
+                      "precondition: the composer has the keyboard")
+        XCTAssertFalse(app.buttons["topic-back"].exists, "precondition: the topic sits beside the column")
+        let handle = app.descendants(matching: .any)["sidebar-resize-handle"].firstMatch
+        XCTAssertTrue(handle.exists(within: 5), "the Agents sidebar's resize handle")
+        let grip = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        grip.press(forDuration: 0.2, thenDragTo: grip.withOffset(CGVector(dx: 60, dy: 0)))
+        XCTAssertTrue(app.buttons["topic-back"].exists(within: 8),
+                      "a pane too narrow for the column shows the topic as on iPhone")
+        XCTAssertTrue(poll(5, every: 0.2) { input.value(forKey: "hasKeyboardFocus") as? Bool == true },
+                      "the same conversation: its composer still has the keyboard")
+        XCTAssertEqual(input.value as? String, "keep me", "and what was typed")
+    }
+
     /// New topic: a title and the first message start it, and it opens.
     func testNewTopicStartsAndOpens() {
         let app = launch("chatview")
