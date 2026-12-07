@@ -697,62 +697,6 @@ private struct TopicsHeaderRule: View {
     }
 }
 
-/// The Topics bar's two parts, [fold] Topics (i) and the actions: on one line, the actions at the
-/// trailing edge, while both fit; otherwise the actions on a line of their own under the heading,
-/// still at the trailing edge (herdrup-desktop's wrapping `.topics-head`). The heading part is
-/// never squeezed. Each part is one row, so the layout below always gets exactly its two subviews.
-private struct TopicsHead<Title: View, Actions: View>: View {
-    @ViewBuilder var title: Title
-    @ViewBuilder var actions: Actions
-
-    var body: some View {
-        TopicsHeadLayout {
-            HStack(spacing: 6) { title }
-            HStack(spacing: 6) { actions }
-        }
-    }
-}
-
-/// `TopicsHead`'s layout: the heading row first, the actions row second.
-private struct TopicsHeadLayout: Layout {
-    var spacing: CGFloat = 6
-    var lineSpacing: CGFloat = 4
-
-    private func sizes(_ subviews: Subviews) -> (CGSize, CGSize)? {
-        // `TopicsHead` always passes its two rows.
-        guard subviews.count == 2 else { return nil }
-        return (subviews[0].sizeThatFits(.unspecified), subviews[1].sizeThatFits(.unspecified))
-    }
-
-    private func oneLine(_ title: CGSize, _ actions: CGSize, width: CGFloat) -> Bool {
-        title.width + spacing + actions.width <= width
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard case let (title, actions)? = sizes(subviews) else { return .zero }
-        let width = proposal.width ?? title.width + spacing + actions.width
-        if oneLine(title, actions, width: width) {
-            return CGSize(width: width, height: max(title.height, actions.height))
-        }
-        return CGSize(width: width, height: title.height + lineSpacing + actions.height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        guard case let (title, actions)? = sizes(subviews) else { return }
-        if oneLine(title, actions, width: bounds.width) {
-            subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading,
-                              proposal: ProposedViewSize(title))
-            subviews[1].place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing,
-                              proposal: ProposedViewSize(actions))
-        } else {
-            subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.minY), anchor: .topLeading,
-                              proposal: ProposedViewSize(title))
-            subviews[1].place(at: CGPoint(x: bounds.maxX, y: bounds.maxY), anchor: .bottomTrailing,
-                              proposal: ProposedViewSize(actions))
-        }
-    }
-}
-
 /// iPad, column folded (owner picks 2026-11-24, item 15, Apple clean): a "Topics" compact capsule
 /// with the sidebar glyph at the left of the header brings the column back; its ⌥⌘T hint is faint
 /// text beside it.
@@ -810,66 +754,72 @@ struct TopicsPane: View {
     let live: Bool
     /// The Inbox row's second line: what the agent is doing in its own conversation.
     let inboxPreview: String?
-    /// Opens the agent's own conversation (the page's Chat view).
+    /// The Inbox is the open conversation: the host draws it (the page's own chat and composer),
+    /// so only the column (iPad) or the panel over it (iPhone) draws here (owner, 2026-12-06).
+    var showsInbox = false
+    /// Opens the agent's own conversation.
     let onOpenInbox: () -> Void
     let onOpenTerminal: () -> Void
+    /// The host's column toggle (the page's Topics switch); nil folds the column here.
+    var onToggleColumn: (() -> Void)? = nil
 
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// iPad: the topics column's width. The desktop's 320 (Apple clean's 299 widened): the fold,
-    /// the heading with About, and the two capsules fit on one line only this way.
+    /// iPad: the topics column's width. The desktop's 320 (Apple clean's 299 widened).
     static let columnWidth: CGFloat = 320
 
     var body: some View {
         Group {
             if sizeClass == .regular {
-                HStack(spacing: 0) {
-                    // Folded, the column is gone entirely; "Topics ⌥⌘T" in the header brings it back.
+                if showsInbox {
+                    // Only the column: the Inbox beside it is the page's own chat.
                     if !model.columnHidden {
-                        HStack(spacing: 0) {
-                            TopicsList(client: client, model: model, inboxPreview: inboxPreview,
-                                       highlightsSelection: true, compact: false,
-                                       onOpenInbox: onOpenInbox, onToggleColumn: toggleColumn)
-                                .frame(width: Self.columnWidth)
-                            Rectangle().fill(Palette.hairlineQuiet).frame(width: 1)
-                        }
-                        .transition(reduceMotion || !AppMotion.allowed
-                            ? AppMotion.opacityTransition
-                            : .move(edge: .leading).combined(with: .opacity))
+                        column.frame(maxHeight: .infinity, alignment: .top)
                     }
-                    if let topic = model.topic(model.selectedTopicID) {
-                        chat(topic, compact: false)
-                    } else {
-                        VStack(spacing: 0) {
-                            if model.columnHidden {
-                                HStack(spacing: 12) {
-                                    TopicsColumnShowButton(action: toggleColumn)
-                                    Spacer(minLength: 0)
+                } else {
+                    HStack(spacing: 0) {
+                        // Folded, the column is gone entirely; "Topics ⌥⌘T" in the header brings it back.
+                        if !model.columnHidden {
+                            column
+                        }
+                        if let topic = model.topic(model.selectedTopicID) {
+                            chat(topic, compact: false)
+                        } else {
+                            VStack(spacing: 0) {
+                                if model.columnHidden {
+                                    HStack(spacing: 12) {
+                                        TopicsColumnShowButton(action: toggleColumn)
+                                        Spacer(minLength: 0)
+                                    }
+                                    .frame(height: 48).padding(.horizontal, 16)
+                                    .overlay(alignment: .bottom) { Rectangle().fill(Palette.hairlineQuiet).frame(height: 1) }
                                 }
-                                .frame(height: 48).padding(.horizontal, 16)
-                                .overlay(alignment: .bottom) { Rectangle().fill(Palette.hairlineQuiet).frame(height: 1) }
+                                Text(model.topics.isEmpty ? "Start a topic to give the agent a new line of work."
+                                                          : "Choose a topic.")
+                                    .font(Typography.app(14)).foregroundStyle(Palette.textDim)
+                                    .multilineTextAlignment(.center).padding(24)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .accessibilityIdentifier("topics-placeholder")
                             }
-                            Text(model.topics.isEmpty ? "Start a topic to give the agent a new line of work."
-                                                      : "Choose a topic.")
-                                .font(Typography.app(14)).foregroundStyle(Palette.textDim)
-                                .multilineTextAlignment(.center).padding(24)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .accessibilityIdentifier("topics-placeholder")
                         }
                     }
+                    .background(Palette.groundMachine)
                 }
-                .background { columnShortcut }
             } else if let topic = model.topic(model.selectedTopicID) {
                 chat(topic, compact: true)
+                    .background(Palette.groundMachine)
+            } else if showsInbox {
+                panel
             } else {
                 TopicsList(client: client, model: model, inboxPreview: inboxPreview,
                            highlightsSelection: false, compact: true,
                            onOpenInbox: onOpenInbox, onToggleColumn: nil)
+                    .background(Palette.groundMachine)
             }
         }
-        .background(Palette.groundMachine)
+        .background { columnShortcut }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("topics-view")
         .task(id: isActive && live) {
@@ -882,7 +832,47 @@ struct TopicsPane: View {
         }
     }
 
+    /// iPad: the list and its hairline, `columnWidth` + 1 wide.
+    private var column: some View {
+        HStack(spacing: 0) {
+            TopicsList(client: client, model: model, inboxPreview: inboxPreview,
+                       highlightsSelection: true, inboxSelected: showsInbox, compact: false,
+                       onOpenInbox: onOpenInbox, onToggleColumn: toggleColumn)
+                .frame(width: Self.columnWidth)
+            Rectangle().fill(Palette.hairlineQuiet).frame(width: 1)
+        }
+        .background(Palette.groundMachine)
+        .transition(reduceMotion || !AppMotion.allowed
+            ? AppMotion.opacityTransition
+            : .move(edge: .leading).combined(with: .opacity))
+    }
+
+    /// iPhone, the Inbox open: the list as a panel from the leading edge over it, the Inbox
+    /// dimmed beside it. A tap on the Inbox puts the panel away.
+    private var panel: some View {
+        ZStack(alignment: .leading) {
+            Palette.scrim
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onOpenInbox)
+                .accessibilityElement()
+                .accessibilityLabel("Close topics")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { onOpenInbox() }
+                .accessibilityIdentifier("topics-panel-scrim")
+            TopicsList(client: client, model: model, inboxPreview: inboxPreview,
+                       highlightsSelection: true, inboxSelected: true, compact: true,
+                       onOpenInbox: onOpenInbox, onToggleColumn: nil)
+                .background(Palette.groundMachine)
+                .overlay(alignment: .trailing) { Rectangle().fill(Palette.hairlineQuiet).frame(width: 1) }
+                .containerRelativeFrame(.horizontal) { width, _ in min(width * 0.86, 360) }
+        }
+    }
+
     private func toggleColumn() {
+        if let onToggleColumn {
+            onToggleColumn()
+            return
+        }
         withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
             model.columnHidden.toggle()
         }
@@ -917,6 +907,8 @@ private struct TopicsList: View {
     let inboxPreview: String?
     /// iPad: the open topic's row is filled `surfaceRaised`, rounded, as the design draws it.
     let highlightsSelection: Bool
+    /// The Inbox is the open conversation: its row is filled like an open topic's.
+    var inboxSelected = false
     /// iPhone: the list is its own screen, with a large "Topics" heading.
     let compact: Bool
     let onOpenInbox: () -> Void
@@ -1071,53 +1063,52 @@ private struct TopicsList: View {
         }
     }
 
-    /// [fold] Topics (i) … Organise  New topic (owner picks 2026-11-24, item 11, Apple clean with
-    /// Before's buttons): the fold is the column's one icon, About sits beside the heading, and
-    /// the actions are compact capsules. When they don't fit beside the heading (a narrow column, a
-    /// large text size), they take a line of their own at the trailing edge.
+    /// Topics … [fold | Organise | New topic | About] (owner, 2026-12-06): the actions are icons in
+    /// one glass capsule, as the agents sidebar's bar draws them (`SectionBarCapsule`).
     private var head: some View {
-        TopicsHead {
-            if let onToggleColumn {
-                Button(action: onToggleColumn) {
-                    Image(systemName: "sidebar.left").font(.system(size: 16, weight: .regular))
-                        .foregroundStyle(Palette.textDim)
-                        .frame(width: 32, height: 44)
-                        .contentShape(Rectangle())
+        HStack(spacing: 8) {
+            Text("Topics").font(metrics.heading).foregroundStyle(Palette.text)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 8)
+            SectionBarCapsule {
+                if let onToggleColumn {
+                    SectionBarButton(icon: "sidebar.left", label: "Hide topics",
+                                     identifier: "topics-column-toggle", help: "Hide topics (⌥⌘T)",
+                                     action: onToggleColumn)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Hide topics")
-                .accessibilityIdentifier("topics-column-toggle")
-                .padding(.trailing, -6)
-            }
-            HStack(spacing: 4) {
-                Text("Topics").font(metrics.heading).foregroundStyle(Palette.text)
-                    .lineLimit(1)
-                    .fixedSize()
-                    .accessibilityAddTraits(.isHeader)
+                if model.suggestionsServed {
+                    organiseButton
+                }
+                SectionBarButton(icon: "plus", label: "New topic", identifier: "topics-new") { composing = true }
                 aboutButton
             }
-        } actions: {
-            if model.suggestionsServed {
-                // The agent proposes topics from its Inbox (proposal 3). While it works, the
-                // spinner takes the label's place in a slot the label sizes, so the capsule
-                // keeps its width and the bar never wraps for it.
-                Button { Task { await model.organise(client: client) } } label: {
-                    ZStack {
-                        Text("Organise").opacity(model.organising ? 0 : 1)
-                        if model.organising { Spinner(diameter: 12, lineWidth: 1.5) }
-                    }
-                }
-                .buttonStyle(.capsule(.secondary, .compact))
-                .disabled(model.organising)
-                .accessibilityLabel("Organise")
-                .accessibilityIdentifier("topics-organise")
-            }
-            Button("New topic") { composing = true }
-                .buttonStyle(.capsule(.secondary, .compact))
-                .accessibilityIdentifier("topics-new")
+            .fixedSize()
         }
         .frame(minHeight: metrics.headHeight)
-        .padding(.leading, onToggleColumn == nil ? 16 : 8).padding(.trailing, onToggleColumn == nil ? 16 : 10)
+        .padding(.horizontal, 16)
+    }
+
+    /// The agent proposes topics from its Inbox (proposal 3). While it works, a spinner takes
+    /// the glyph's place in the same slot.
+    private var organiseButton: some View {
+        Button { Task { await model.organise(client: client) } } label: {
+            ZStack {
+                Image(systemName: "wand.and.stars")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(Palette.text)
+                    .opacity(model.organising ? 0 : 1)
+                if model.organising { Spinner(diameter: 14, lineWidth: 1.5) }
+            }
+            .sectionBarSlot()
+        }
+        .buttonStyle(.barIcon)
+        .hoverEffect(.highlight)
+        .disabled(model.organising)
+        .accessibilityLabel("Organise topics")
+        .accessibilityIdentifier("topics-organise")
+        .help("Organise topics")
     }
 
     /// "Search topics" after a magnifying glass (owner picks 2026-11-24, item 11).
@@ -1162,9 +1153,10 @@ private struct TopicsList: View {
     }
 
     /// The agent's own conversation, pinned first, as a row like the topics: it opens the
-    /// page's Chat view.
+    /// agent's own chat, filled like an open topic while it is the open conversation.
     private var inboxRow: some View {
-        Button(action: onOpenInbox) {
+        let selected = highlightsSelection && inboxSelected
+        return Button(action: onOpenInbox) {
             VStack(alignment: .leading, spacing: 3) {
                 Text("Inbox").font(Typography.app(metrics.rowTitle, .semibold)).foregroundStyle(Palette.text)
                 Text(inboxPreview?.isEmpty == false ? inboxPreview! : "The agent's own conversation")
@@ -1172,9 +1164,12 @@ private struct TopicsList: View {
             }
             .padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 11)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 10).fill(selected ? Palette.surfaceRaised : Color.clear))
+            .animation(AppMotion.fade(reduceMotion: reduceMotion, duration: 0.14), value: selected)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("topics-inbox-row")
     }
 
@@ -1334,19 +1329,20 @@ private struct TopicsList: View {
 }
 
 extension TopicsList {
-    /// About topics (owner picks 2026-11-24, item 11): the faint (i) beside the heading, what
-    /// topics are. A bottom sheet on iPhone, a popover pointing at it on iPad. It takes 24 pt of
-    /// the bar; its touch area reaches 10 pt past each edge, 44 pt square.
+    /// About topics (owner picks 2026-11-24, item 11): what topics are, the last icon in the
+    /// header's capsule. A bottom sheet on iPhone, a popover pointing at it on iPad.
     private var aboutButton: some View {
         Button { showingAbout = true } label: {
-            Image(systemName: "info.circle").font(.system(size: 15, weight: .regular))
-                .foregroundStyle(Palette.textFaint)
-                .frame(width: 24, height: 24)
-                .contentShape(.interaction, TouchTarget(dx: 10, dy: 10))
+            Image(systemName: "info.circle")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(Palette.text)
+                .sectionBarSlot()
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.barIcon)
+        .hoverEffect(.highlight)
         .accessibilityLabel("About topics")
         .accessibilityIdentifier("topics.about")
+        .help("About topics")
         .popover(isPresented: $showingAbout, arrowEdge: .top) {
             AboutTopicsView()
                 // iPad: a popover about 320 wide on the raised surface; iPhone: a sheet.

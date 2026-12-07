@@ -6793,8 +6793,24 @@ struct TerminalPaneContent: View {
     private var shownMode: ChatPreference.Mode {
         ChatPreference.resolved(mode, chatAvailable: chatAvailable, topicsAvailable: topicsAvailable)
     }
-    private var showingChat: Bool { shownMode == .chat }
+    /// The page's own chat is on screen: Chat, or Topics with the Inbox selected, which stays
+    /// beside the topics column (iPad) or under the topics panel (iPhone) like any topic's chat.
+    private var showingChat: Bool { shownMode == .chat || inboxBesideTopics }
     private var showingTopics: Bool { shownMode == .topics }
+    /// Topics with no topic open, on an agent whose own conversation shows: the Inbox is the
+    /// open conversation (owner, 2026-12-06).
+    private var inboxBesideTopics: Bool {
+        shownMode == .topics && chatAvailable && topicsModel.topic(topicsModel.selectedTopicID) == nil
+    }
+    /// A topic's chat is open; it brings its own composer.
+    private var showingTopicChat: Bool { showingTopics && !inboxBesideTopics }
+    /// iPhone, Topics over the Inbox: the panel and its scrim reach down over the composer slot
+    /// (its proposals bar sits there), so the page's composer is not drawn under them.
+    private var topicsPanelOverInbox: Bool { inboxBesideTopics && paneSizeClass != .regular }
+    /// iPad, Topics with the column open: the Inbox and its composer start right of the column.
+    private var topicsColumnInset: CGFloat {
+        paneSizeClass == .regular && showingTopics && !topicsModel.columnHidden ? TopicsPane.columnWidth + 1 : 0
+    }
     /// The owner sees this pane's chat: it is shown, the pane is in front, the app is active
     /// and nothing presented covers it, so prompt history reads the replies it shows
     /// (`PromptLogStore.chatShown`).
@@ -6829,6 +6845,40 @@ struct TerminalPaneContent: View {
         }
         if value == .topics {
             replyFocused = false
+        }
+    }
+
+    /// The switch. Topics brings the topics column (iPad) or panel (iPhone) in over the open
+    /// conversation, which stays: from Chat that is the Inbox. Topics again puts it away.
+    private func selectMode(_ value: ChatPreference.Mode) {
+        withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
+            guard value == .topics else {
+                setMode(value)
+                return
+            }
+            if showingTopics {
+                if inboxBesideTopics && (paneSizeClass == .compact || !topicsModel.columnHidden) {
+                    setMode(.chat)
+                } else if paneSizeClass == .regular {
+                    topicsModel.columnHidden.toggle()
+                }
+                return
+            }
+            if showingChat { topicsModel.selectedTopicID = nil }
+            topicsModel.columnHidden = false
+            setMode(.topics)
+        }
+    }
+
+    /// "Inbox" in Topics: on iPad with the column open, the Inbox becomes the open conversation
+    /// beside it; otherwise the column or panel goes away and the page shows Chat.
+    private func openInboxFromTopics() {
+        withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
+            if paneSizeClass == .regular && !topicsModel.columnHidden && chatAvailable {
+                topicsModel.selectedTopicID = nil
+            } else {
+                setMode(.chat)
+            }
         }
     }
     /// The pane header label: the agent's NAME first (matching the list), then the model (kind) and
@@ -7028,6 +7078,7 @@ struct TerminalPaneContent: View {
                         // The rows the composer grew over are not on screen (prompt history's
                         // read once seen). Through the environment: the chat itself does not redraw.
                         .environment(\.chatComposerCover, composerCover)
+                        .padding(.leading, topicsColumnInset)
                         // An open suggestion shows in the Inbox as soon as the list (or its
                         // `agent.topics.changed`) has it, before the transcript entry lands.
                         // Every list answer reaches the chat, so the server's state for a
@@ -7051,19 +7102,27 @@ struct TerminalPaneContent: View {
                         }
                     }
                 }
-                // Topics brings its own composer (a topic's chat sends to that topic only),
-                // so it covers the page's composer slot too: drawn down over the bottom block,
-                // whose composer is not drawn under Topics (see below).
-                .overlay(alignment: .top) {
+                // A topic brings its own composer (a topic's chat sends to that topic only), so
+                // its chat covers the page's composer slot too: drawn down over the bottom block,
+                // whose composer is not drawn then (see below). With the Inbox open, only the
+                // topics column (iPad) or panel (iPhone) draws here, beside or over the page's
+                // own chat and composer.
+                .overlay(alignment: .topLeading) {
                     if showingTopics, isForeground, scenePhase.mountsChat {
                         TopicsPane(client: client, model: topicsModel, viewer: .owner, eventsPaneID: paneID,
                                    isActive: isForeground, live: true,
                                    inboxPreview: agent?.activityText,
-                                   onOpenInbox: { setMode(.chat) },
-                                   onOpenTerminal: { setMode(.terminal) })
+                                   showsInbox: inboxBesideTopics,
+                                   onOpenInbox: { openInboxFromTopics() },
+                                   onOpenTerminal: { setMode(.terminal) },
+                                   onToggleColumn: { selectMode(.topics) })
                             .padding(.top, topInset)
                             .padding(.bottom, -(totalBottomChromeHeight + ComposerStyle.restingHeight
                                 + Self.replyBarTopPadding + Self.replyBarBottomPadding))
+                            // In from the leading edge over the Inbox; a topic's own page fades.
+                            .transition(inboxBesideTopics && !reduceMotion && AppMotion.allowed
+                                ? .move(edge: .leading).combined(with: .opacity)
+                                : AppMotion.opacityTransition)
                     }
                 }
                 // THE COMPOSER FLOATS OVER THE TERMINAL. Only its resting row (plus the
@@ -7076,11 +7135,12 @@ struct TerminalPaneContent: View {
                 Color.clear
                     .frame(height: bottomSlotHeight)
                     .overlay(alignment: .bottom) {
-                        // Under Topics the page's composer is not drawn at all (its slot keeps
-                        // its height, so the terminal keeps its size): a hidden UIKit text view
-                        // there sat right under the topic's composer, above the keyboard, and
+                        // Under a topic's chat, or the topics panel over the Inbox (iPhone), the
+                        // page's composer is not drawn at all (its slot keeps its height, so the
+                        // terminal keeps its size): a hidden UIKit text view there sat right under
+                        // the topic's composer or the panel's bottom bar, above the keyboard, and
                         // took its touches and its accessibility hit-test.
-                        if !showingTopics {
+                        if !showingTopicChat && !topicsPanelOverInbox {
                         VStack(spacing: 0) {
                             VStack(spacing: 0) {
                                 // Chat hides the key row and places notices below the composer (Notice N3).
@@ -7124,6 +7184,7 @@ struct TerminalPaneContent: View {
                         // Opaque, so rows the composer grows over do not show through the
                         // gaps between the keycaps and around the card.
                         .background(Palette.groundMachine)
+                        .padding(.leading, topicsColumnInset)
                         }
                     }
             }
@@ -7340,7 +7401,7 @@ struct TerminalPaneContent: View {
             // whose own transcript is refused still gets Topics | Terminal (#760). Other
             // agents and older servers keep exactly today's page.
             if chatAvailable || topicsAvailable {
-                ChatTerminalSwitch(mode: Binding(get: { shownMode }, set: { setMode($0) }),
+                ChatTerminalSwitch(mode: Binding(get: { shownMode }, set: { selectMode($0) }),
                                    showsTopics: topicsAvailable, showsChat: chatAvailable)
                     .padding(.top, 2).padding(.bottom, 10)
                     .frame(maxWidth: .infinity)
@@ -7420,8 +7481,9 @@ struct TerminalPaneContent: View {
                 }
             }
             PaneHeaderCapsule {
-                // Find searches the terminal or the Chat; the Topics list has its own search.
-                if !showingTopics {
+                // Find searches the terminal or the Chat (the Inbox beside Topics too); a topic's
+                // chat and the Topics list have their own search.
+                if !showingTopicChat {
                     InlineSearchToggle(isOpen: findOpen, identifier: "terminal-find",
                                        target: CGSize(width: 40, height: 44)) { toggleFind() }
                 }
@@ -7594,15 +7656,19 @@ struct TerminalPaneContent: View {
     }
 
     private func refreshActivePane() {
-        if showingChat {
-            Task { await chatModel.manualRefresh(client: client) }
-        } else if showingTopics {
+        if showingTopics {
+            // The list, and the open conversation: a topic's, or the Inbox beside the list.
             Task {
                 await topicsModel.refresh(client: client)
                 if let topic = topicsModel.selectedTopicID {
                     await topicsModel.chatModel(for: topic).manualRefresh(client: client)
                 }
             }
+            if inboxBesideTopics {
+                Task { await chatModel.manualRefresh(client: client) }
+            }
+        } else if showingChat {
+            Task { await chatModel.manualRefresh(client: client) }
         } else {
             streamGen += 1
             Task { await refresh() }

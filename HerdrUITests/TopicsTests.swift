@@ -139,7 +139,15 @@ final class TopicsTests: XCTestCase {
         }
         app.buttons["topics-inbox-row"].tap()
         XCTAssertTrue(app.otherElements["chat-view"].firstMatch.exists(within: 8), "the Inbox is the agent's own Chat")
-        XCTAssertTrue(app.buttons["chat-switch-chat"].isSelected)
+        if isPad {
+            // Owner, 2026-12-06: the Inbox opens beside the topics column, like a topic.
+            XCTAssertTrue(app.buttons["chat-switch-topics"].isSelected, "the topics column stays")
+            XCTAssertTrue(poll(5, every: 0.3) { app.buttons["topics-inbox-row"].isSelected },
+                          "the Inbox is the open conversation")
+            XCTAssertTrue(diokan.exists, "beside the topics")
+        } else {
+            XCTAssertTrue(app.buttons["chat-switch-chat"].isSelected)
+        }
         XCTAssertTrue(app.descendants(matching: .any)["chat-ask"].exists(within: 8),
                       "the agent's own conversation, with its question")
     }
@@ -172,8 +180,8 @@ final class TopicsTests: XCTestCase {
         XCTAssertTrue(row("t-new-1", in: app).exists(within: 8), "the list has the new topic")
     }
 
-    /// About topics, the (i) beside the "Topics" heading (owner picks 2026-11-24, item 11), opens
-    /// "About topics" (a sheet on iPhone, a popover on iPad); Done closes it.
+    /// About topics, the last icon in the Topics bar's capsule (owner, 2026-12-06), opens "About
+    /// topics" (a sheet on iPhone, a popover on iPad); Done closes it.
     func testAboutTopicsOpensAndCloses() {
         let app = launch("chatview")
         openHerdrApp(app)
@@ -183,13 +191,12 @@ final class TopicsTests: XCTestCase {
         XCTAssertLessThan(about.frame.midY, app.textFields["topics-search-field"].frame.minY,
                           "About sits in the bar, above the search field")
         XCTAssertEqual(about.label, "About topics")
-        // 24 pt in the bar, 44 pt square to touch: a tap 2 pt inside the touch area's corner
-        // (20 pt right of and below the glyph's centre) opens it. The 0.5 pt allows for a
-        // fractional origin at 3x.
-        XCTAssertGreaterThanOrEqual(about.frame.width, 23.5, "the glyph's 24 pt box")
-        XCTAssertGreaterThanOrEqual(about.frame.height, 23.5, "the glyph's 24 pt box")
+        // A capsule slot (`sectionBarSlot`: 32 or 40 pt wide, the bar's row tall): a tap near
+        // its corner, still inside the slot, opens it. The 0.5 pt allows for a fractional origin.
+        XCTAssertGreaterThanOrEqual(about.frame.width, 31.5, "a capsule slot, not a bare glyph")
+        XCTAssertGreaterThanOrEqual(about.frame.height, 31.5, "a capsule slot, not a bare glyph")
         about.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            .withOffset(CGVector(dx: 20, dy: 20)).tap()
+            .withOffset(CGVector(dx: about.frame.width / 2 - 4, dy: about.frame.height / 2 - 4)).tap()
         let title = app.staticTexts["About topics"].firstMatch
         XCTAssertTrue(title.exists(within: 6), "About topics opens")
         XCTAssertTrue(app.descendants(matching: .any)

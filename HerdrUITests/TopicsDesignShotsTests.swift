@@ -53,9 +53,12 @@ final class TopicsDesignShotsTests: XCTestCase {
         segment.tap()
         let diokan = app.buttons["topic-row-t-diokan"].firstMatch
         XCTAssertTrue(diokan.exists(within: 8), "the topics load")
-        XCTAssertTrue(app.buttons["topics-inbox-row"].exists, "the Inbox is the first row")
-        XCTAssertTrue(app.buttons["topics-new"].exists, "New topic, a capsule")
-        XCTAssertTrue(app.buttons["topics.about"].exists, "About, beside the heading")
+        // Owner, 2026-12-06: Topics comes in over the Inbox, which stays open and selected.
+        XCTAssertTrue(card.exists, "the Inbox stays on screen with the topics")
+        XCTAssertTrue(poll(5, every: 0.3) { app.buttons["topics-inbox-row"].isSelected },
+                      "the Inbox is the open conversation")
+        XCTAssertTrue(app.buttons["topics-new"].exists, "New topic, an icon in the bar's capsule")
+        XCTAssertTrue(app.buttons["topics.about"].exists, "About, in the bar's capsule")
         XCTAssertEqual(app.buttons["topics-column-toggle"].exists, isPad, "the column toggle is iPad's")
         shot(app, "topics-a2-list")
 
@@ -79,13 +82,19 @@ final class TopicsDesignShotsTests: XCTestCase {
             show.tap()
             XCTAssertTrue(diokan.exists(within: 5), "the column is back")
             app.buttons["topic-inbox-link"].tap()
+            XCTAssertTrue(card.exists(within: 6), "‹ Inbox opens the Inbox beside the column")
+            XCTAssertTrue(diokan.exists, "the column stays")
+            shot(app, "topics-a2-inbox-beside")
+            segment.tap()
+            XCTAssertTrue(diokan.gone(within: 5), "Topics again puts the column away")
         } else {
             app.buttons["topic-back"].tap()
-            XCTAssertTrue(app.buttons["topics-inbox-row"].exists(within: 6), "back to the list")
+            XCTAssertTrue(app.buttons["topics-inbox-row"].exists(within: 6), "back to the list, over the Inbox")
             app.buttons["topics-inbox-row"].tap()
         }
         let chat = app.buttons["chat-switch-chat"]
         XCTAssertTrue(poll(8, every: 0.3) { chat.exists && chat.isSelected }, "the Inbox is the Chat view")
+        XCTAssertTrue(card.exists, "and stays on screen")
     }
 
     /// Start, then back in the Inbox: "Continued in topic" with the title as a link.

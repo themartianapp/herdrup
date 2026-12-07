@@ -273,7 +273,7 @@ struct SectionTopBar<Leading: View, Actions: View>: View {
 /// `HStack` with stable identity and draws non-interactive `gramGlass(Capsule(), interactive: false)`
 /// behind it only when its height is non-zero, so an empty slot never draws a stray pill and iOS 26
 /// `.interactive()` glass never competes with `.buttonStyle(.barIcon)` taps inside the bar.
-private struct SectionBarCapsule<Content: View>: View {
+struct SectionBarCapsule<Content: View>: View {
     @ViewBuilder var content: () -> Content
     @State private var hasContent = false
 

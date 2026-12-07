@@ -495,7 +495,7 @@ final class TopicSuggestionsTests: XCTestCase {
         XCTAssertTrue(segment.exists(within: 12))
         segment.tap()
         let organise = app.buttons["topics-organise"]
-        XCTAssertTrue(organise.exists(within: 10), "Organise is a word in the Topics bar")
+        XCTAssertTrue(organise.exists(within: 10), "Organise is an icon in the Topics bar's capsule")
         organise.tap()
 
         let servers = app.buttons["topics-proposal-sg-org-servers"]
