@@ -29,6 +29,14 @@ public final class PaneInputSender {
     public typealias SendText = @Sendable (_ text: String) async throws -> Void
     public typealias OpenStream = @Sendable () async -> PaneInputChannel?
 
+    public enum DeliveryError: Error, Equatable, Sendable {
+        /// The input sender stopped before the batch was acknowledged.
+        case stopped
+        /// The send failed or the stream ended without acknowledging this batch;
+        /// whether the bytes reached the PTY is unknown.
+        case deliveryUncertain
+    }
+
     /// Initial cooldown after a failed open or failed stream before reopening, with
     /// bounded exponential backoff up to `defaultMaxReopenAfter` on repeated failures.
     public nonisolated static let defaultReopenAfter: TimeInterval = 3
@@ -59,6 +67,7 @@ public final class PaneInputSender {
     private var consecutiveOpenFailures = 0
     private var reopenWhenEnded = false
     private var stopped = false
+    private var ackWaiters: [(through: UInt64, continuation: CheckedContinuation<Void, Error>)] = []
 
     /// Called when the server has answered every `enqueue` numbered up to `through`
     /// (the number `enqueue` returned): a `send_text` returned, or the stream acked the
@@ -98,6 +107,21 @@ public final class PaneInputSender {
         pending += text
         pump()
         return enqueued
+    }
+
+    /// Enqueues `text` onto the ordered input path and awaits server acknowledgement.
+    /// Throws `DeliveryError.deliveryUncertain` if the send fails or the stream ends
+    /// without acknowledging it, or `DeliveryError.stopped` if the sender stops first.
+    /// Used by control-bar raw keycaps so they stay inside the host's single ordering
+    /// boundary and surface unacked delivery uncertainty cleanly.
+    public func send(_ text: String) async throws {
+        guard !stopped else { throw DeliveryError.stopped }
+        guard !text.isEmpty else { return }
+        let ticket = enqueue(text)
+        guard ticket > 0 else { throw DeliveryError.stopped }
+        try await withCheckedThrowingContinuation { continuation in
+            ackWaiters.append((through: ticket, continuation: continuation))
+        }
     }
 
     /// Eagerly opens `pane.input.stream` in the background before the first keystroke
@@ -164,6 +188,11 @@ public final class PaneInputSender {
         textDrain?.cancel()
         textDrain = nil
         closeStream()
+        let waiters = ackWaiters
+        ackWaiters.removeAll()
+        for waiter in waiters {
+            waiter.continuation.resume(throwing: DeliveryError.stopped)
+        }
     }
 
     // MARK: - routing
@@ -213,7 +242,7 @@ public final class PaneInputSender {
                     failed = true
                 }
                 self.recorder.batchAcked(failed: failed, through: batch)
-                self.onAcked?(through, failed)
+                self.notifyAcked(through: through, failed: failed)
             }
             guard let self else { return }
             self.textDrain = nil
@@ -282,7 +311,7 @@ public final class PaneInputSender {
         }
         if let covered {
             recorder.batchAcked(through: covered.batch)
-            onAcked?(covered.through, false)
+            notifyAcked(through: covered.through, failed: false)
         }
     }
 
@@ -293,7 +322,7 @@ public final class PaneInputSender {
         resolveAcks(through: channel.ackedThrough)
         if let last = unacked.last {
             recorder.batchAcked(failed: true, through: last.batch)
-            onAcked?(last.through, true)
+            notifyAcked(through: last.through, failed: true)
         }
         unacked.removeAll()
         stream = nil
@@ -307,5 +336,24 @@ public final class PaneInputSender {
             scheduleReopenBackoff()
         }
         pump()
+    }
+
+    private func notifyAcked(through: UInt64, failed: Bool) {
+        onAcked?(through, failed)
+        guard !ackWaiters.isEmpty else { return }
+        var remaining: [(through: UInt64, continuation: CheckedContinuation<Void, Error>)] = []
+        remaining.reserveCapacity(ackWaiters.count)
+        for waiter in ackWaiters {
+            if waiter.through <= through {
+                if failed {
+                    waiter.continuation.resume(throwing: DeliveryError.deliveryUncertain)
+                } else {
+                    waiter.continuation.resume()
+                }
+            } else {
+                remaining.append(waiter)
+            }
+        }
+        ackWaiters = remaining
     }
 }

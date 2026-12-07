@@ -93,6 +93,10 @@ struct RootView: View {
     @State private var mockDisconnected = false
     #endif
     @State private var session = 0   // bumped to force a fresh load on reconnect
+    /// Single in-flight lifecycle recovery probe shared by foreground return and
+    /// `NWPathMonitor` transitions so duplicate probes/resets never race.
+    @State private var transportRecoveryTask: Task<Void, Never>?
+    @State private var transportRecoveryToken = 0
     /// The connected machine's sessions as last seen, so a session switch starts from them (#386).
     @State private var sessionCache = SessionSwitchCache()
     /// #377: after a machine is tapped, the machine list stays up (its row reads
@@ -279,19 +283,13 @@ struct RootView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { RelayTransport.closeReusedSessions() }
             guard phase == .active else { return }
-            NotificationCenter.default.post(name: .herdrInputChannelsSuspect, object: nil)
-            guard let transport else { return }
-            Task {
-                await transport.markRequestChannelsSuspect()
-                await transport.probeConnectionIfNeeded()
-            }
+            recoverTransportAfterLifecycleChange()
         }
         // Network path transition (Wi-Fi ↔ cellular, Tailscale utun, or reconnect):
-        // mark held channels suspect and probe/drop any dead half-open SSH socket
-        // immediately rather than waiting 50–60 s for stream/request timeouts.
+        // coalesce onto the single lifecycle recovery owner so one probe checks the
+        // SSH socket and input channels are reset only if the transport actually dropped.
         .onReceive(NotificationCenter.default.publisher(for: .herdrNetworkPathChanged)) { _ in
-            guard let transport else { return }
-            Task { await transport.handleNetworkPathChange() }
+            recoverTransportAfterLifecycleChange()
         }
         // The anonymous daily usage ping: on launch and on every return to the foreground,
         // connected or not; `UsagePing` sends at most one a UTC day (see `UsagePingLaunch`).
@@ -867,7 +865,32 @@ struct RootView: View {
         }
     }
 
+    /// Single lifecycle recovery owner for foreground return and network-path changes.
+    /// Marks request channels suspect and triggers ONE transport liveness probe; only
+    /// notifies mounted panes to reset `PaneInputChannel` when the probe actually drops
+    /// a dead/half-open SSH connection (never prematurely killing a healthy channel or
+    /// reopening against an old dead client).
+    private func recoverTransportAfterLifecycleChange() {
+        guard let activeTransport = transport, transportRecoveryTask == nil else { return }
+        transportRecoveryToken += 1
+        let token = transportRecoveryToken
+        transportRecoveryTask = Task { @MainActor in
+            defer {
+                if transportRecoveryToken == token {
+                    transportRecoveryTask = nil
+                }
+            }
+            await activeTransport.markRequestChannelsSuspect()
+            let dropped = await activeTransport.probeConnectionIfNeeded()
+            guard !Task.isCancelled, dropped, transport === activeTransport else { return }
+            NotificationCenter.default.post(name: .herdrTransportDropped, object: nil)
+        }
+    }
+
     private func disconnect() {
+        transportRecoveryToken += 1
+        transportRecoveryTask?.cancel()
+        transportRecoveryTask = nil
         // Unregister the Live Activity token, THEN close the transport — in ONE task so the
         // unregister reaches the server over the still-open connection before close tears it down.
         // Independent tasks would race, and close winning would strand the registration
@@ -900,6 +923,9 @@ struct RootView: View {
     /// to re-entering host/key. No pin change, so the existing pin still guards.
     private func reconnect() {
         guard let creds = credentials else { return }
+        transportRecoveryToken += 1
+        transportRecoveryTask?.cancel()
+        transportRecoveryTask = nil
         let closing = transport
         Task { await closing?.close() }
         // The running Gram downloads ride the closed transport: end them, so the page
@@ -8423,28 +8449,6 @@ struct TerminalPaneContent: View {
         // send and the raw sequences. The automatic pre-fill delivery is excluded on
         // purpose — nobody touched anything, so there is no user act to honour.
         if !autoDelivering { userInputToken += 1 }
-        // Route control-bar keycaps (`Esc`, arrows, `Tab`, `S-Tab`, `^C`, `^P`, `Space`,
-        // `Enter`) through the pane's `PaneInputSender` (`pane.input.stream`) whenever
-        // direct terminal input is active or the pane's input stream is live. This avoids
-        // strictly serialized per-key RPCs and prevents `keyFailureEpoch` from cancelling
-        // queued taps after a single transient error.
-        if isKeyAction, !showingChat, recoveryEpoch == nil, mountsTerminal, terminalInput.isAvailable {
-            let directBytes: String?
-            switch plan {
-            case .rawText(_, let text):
-                directBytes = text
-            case .keys(_, let keys) where terminalInput.isStreaming || terminalInputFocused:
-                let mapped = keys.compactMap { InputRouter.keyBytes(for: $0) }
-                directBytes = mapped.count == keys.count ? mapped.joined() : nil
-            default:
-                directBytes = nil
-            }
-            if let directBytes, !directBytes.isEmpty {
-                terminalInput.enqueue(directBytes)
-                setActionNote(nil)
-                return
-            }
-        }
         let outgoingModel = showingChat && !autoDelivering ? chatModel : nil
         // Skip staging an optimistic bubble ONLY on a confirmed initial-load failure — never
         // on a valid cached open (`showCached`), which still stages immediately and waits for
@@ -8535,7 +8539,17 @@ struct TerminalPaneContent: View {
                             return
                         }
                     }
-                    try await client.sendText(pane: pane, text: text)
+                    // Route raw/unmanaged/direct-byte keycaps through the pane's ordered
+                    // `PaneInputSender` (`pane.input.stream` when open, else `pane.send_text`)
+                    // INSIDE this single `keySendTask` ordering boundary so they stay strictly
+                    // ordered against `.keys` (`agent.send_keys`) and surface unacked delivery
+                    // uncertainty back to `actionNote` cleanly. Named-agent `.keys` plans stay
+                    // on validated `agent.send_keys` below.
+                    if !showingChat, recoveryEpoch == nil, mountsTerminal, terminalInput.isAvailable {
+                        try await terminalInput.send(text)
+                    } else {
+                        try await client.sendText(pane: pane, text: text)
+                    }
                     outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
                     if recoveryEpoch == nil || actionNoteEpoch == recoveryEpoch {
                         setActionNote(nil)

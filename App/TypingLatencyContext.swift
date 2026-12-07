@@ -5,12 +5,14 @@ import Network
 extension Notification.Name {
     /// Posted on the main queue when `NWPathMonitor` observes a network path
     /// transition after startup (Wi-Fi ↔ cellular, VPN/Tailscale interface change,
-    /// or connectivity drop/restoration) so live SSH transports probe and drop dead
-    /// half-open sockets immediately instead of waiting for 50–60 s timeouts.
+    /// or connectivity drop/restoration) so the root lifecycle owner runs one
+    /// transport liveness probe immediately instead of waiting for 50–60 s timeouts.
     static let herdrNetworkPathChanged = Notification.Name("herdr.networkPathChanged")
-    /// Posted on the main queue when active `PaneInputChannel`s should be treated as
-    /// suspect and eagerly reset/reopened (return to `.active` or network path change).
-    static let herdrInputChannelsSuspect = Notification.Name("herdr.inputChannelsSuspect")
+    /// Posted on the main queue by `RootView` ONLY after a transport liveness probe
+    /// actually dropped a dead/half-open SSH connection, so mounted foreground panes
+    /// reset and reopen `PaneInputChannel` on the fresh connection (never killing a
+    /// healthy channel or reopening against an old dead client).
+    static let herdrTransportDropped = Notification.Name("herdr.transportDropped")
 }
 
 /// The App-side context `TypingLatencyRecorder` attributes keys to: the machine the app
@@ -85,7 +87,6 @@ final class TypingLatencyContext: @unchecked Sendable {
         if pathTransitioned {
             DispatchQueue.main.async {
                 NotificationCenter.default.post(name: .herdrNetworkPathChanged, object: nil)
-                NotificationCenter.default.post(name: .herdrInputChannelsSuspect, object: nil)
             }
         }
     }

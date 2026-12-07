@@ -1842,7 +1842,7 @@ extension TerminalView {
     /// Update visible area
     func updateDisplay (notifyAccessibility: Bool)
     {
-        defer { pendingDisplay = false }
+        defer { pendingDisplay = displayThrottle.isScheduled }
         if terminal.synchronizedOutputActive {
             return
         }
@@ -1876,7 +1876,7 @@ extension TerminalView {
         }
 
         terminal.clearUpdateRange ()
-        lastDisplayUptimeNs = DispatchTime.now().uptimeNanoseconds
+        displayThrottle.noteDisplayCommitted(at: DispatchTime.now().uptimeNanoseconds)
 
         #if os(macOS)
         let baseLine = frame.height
@@ -2006,31 +2006,54 @@ extension TerminalView {
     {
         updateDisplay (notifyAccessibility: true)
         updateDebugDisplay()
-        pendingDisplay = false
+        pendingDisplay = displayThrottle.isScheduled
     }
     
     //
     // The code below is intended to not repaint too often, which can produce flicker, for example
     // when the user refreshes the display, and this repains the screen, as dispatch delivers data
     // in blocks of 1024 bytes, which is not enough to cover the whole screen, so this delays
-    // the update for a 1/600th of a second.
+    // the update for a 1/60th of a second.
     //
     // It is also cheap, so should be called when new data has been posted or received.
     func queuePendingDisplay ()
     {
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { [weak self] in
+                self?.queuePendingDisplay()
+            }
+            return
+        }
         if terminal.synchronizedOutputActive {
             return
         }
-        // throttle
-        if !pendingDisplay {
-            let fps60 = 16670000
-            // let fps30 = 16670000*2
-            let fpsDelay = fps60
+        // herdr: route through the shared 60 Hz DisplayThrottle boundary so delayed
+        // callbacks and immediate interactive redraws cannot fire < 16.67 ms apart.
+        let now = DispatchTime.now().uptimeNanoseconds
+        if let scheduled = displayThrottle.requestThrottledDraw(at: now) {
             pendingDisplay = true
-            DispatchQueue.main.asyncAfter(
-                deadline: DispatchTime (uptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + UInt64 (fpsDelay)),
-                execute: updateDisplay)
-        } else {
+            scheduleDisplayCallback(delayNs: scheduled.delayNs, generation: scheduled.generation)
+        }
+    }
+
+    private func scheduleDisplayCallback(delayNs: UInt64, generation: UInt64) {
+        DispatchQueue.main.asyncAfter(
+            deadline: DispatchTime(uptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + delayNs)
+        ) { [weak self] in
+            self?.handleScheduledDisplay(generation: generation)
+        }
+    }
+
+    private func handleScheduledDisplay(generation: UInt64) {
+        let now = DispatchTime.now().uptimeNanoseconds
+        switch displayThrottle.scheduledCallbackFired(generation: generation, at: now) {
+        case .ignore:
+            return
+        case .drawNow:
+            updateDisplay()
+        case .rescheduleAfter(let delayNs, let nextGeneration):
+            pendingDisplay = true
+            scheduleDisplayCallback(delayNs: delayNs, generation: nextGeneration)
         }
     }
 
@@ -2288,33 +2311,39 @@ extension TerminalView {
         return lastUserInputUptimeNs
     }
 
-    private static let minInteractiveDisplayIntervalNs: UInt64 = 16_670_000
-
     private func displayImmediately() {
-        if Thread.isMainThread {
-            let now = DispatchTime.now().uptimeNanoseconds
-            if lastDisplayUptimeNs == 0 || now &- lastDisplayUptimeNs >= Self.minInteractiveDisplayIntervalNs {
-                updateDisplay()
-            } else {
-                queuePendingDisplay()
+        if !Thread.isMainThread {
+            // Coalesce background-thread bursts onto a single main-thread hop;
+            // all DisplayThrottle state lives strictly on the main thread.
+            let shouldPost: Bool = {
+                userInputLock.lock()
+                defer { userInputLock.unlock() }
+                if pendingBackgroundDisplay { return false }
+                pendingBackgroundDisplay = true
+                return true
+            }()
+            guard shouldPost else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.userInputLock.lock()
+                self.pendingBackgroundDisplay = false
+                self.userInputLock.unlock()
+                self.displayImmediately()
             }
             return
         }
-        // Coalesce with the throttled path: if a redraw is already scheduled
-        // (either here or via queuePendingDisplay), don't post another. This
-        // bypasses the 16.67ms frame-rate timer on the first chunk after input
-        // so echo feels responsive, while capping sustained bursts to <= 60 Hz.
-        guard !pendingDisplay else { return }
-        pendingDisplay = true
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            let now = DispatchTime.now().uptimeNanoseconds
-            if self.lastDisplayUptimeNs == 0 || now &- self.lastDisplayUptimeNs >= Self.minInteractiveDisplayIntervalNs {
-                self.updateDisplay()
-            } else {
-                self.pendingDisplay = false
-                self.queuePendingDisplay()
-            }
+        if terminal.synchronizedOutputActive {
+            return
+        }
+        let now = DispatchTime.now().uptimeNanoseconds
+        switch displayThrottle.requestImmediateDraw(at: now) {
+        case .drawNow:
+            updateDisplay()
+        case .scheduleAfter(let delayNs, let generation):
+            pendingDisplay = true
+            scheduleDisplayCallback(delayNs: delayNs, generation: generation)
+        case .alreadyScheduled:
+            break
         }
     }
 

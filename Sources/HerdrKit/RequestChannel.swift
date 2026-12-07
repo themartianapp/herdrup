@@ -14,13 +14,19 @@ protocol RequestChannelLink: Sendable {
         onOutput: @escaping @Sendable (ExecCommandOutput) async -> Void
     ) async throws
 
-    /// Called when the channel on this link timed out (open, probe, request, or ack),
+    /// Called when the channel on this link timed out during open, probe, or input ACK,
     /// signalling that the underlying SSH connection may be dead/half-open.
     func noteTimedOut() async
+
+    /// Called when a single request on an otherwise open channel timed out. The bridge
+    /// handler may simply be slow while SSH is healthy, so the transport should probe
+    /// liveness and drop the SSH connection ONLY if the probe itself fails/times out.
+    func noteRequestTimedOut() async
 }
 
 extension RequestChannelLink {
     func noteTimedOut() async {}
+    func noteRequestTimedOut() async {}
 }
 
 /// The production link: an exec channel on the shared SSH connection, driven the
@@ -340,12 +346,13 @@ actor RequestChannel {
 
     private func expire(_ id: String) {
         guard pending[id] != nil else { return }
-        // A request that got no reply casts doubt on the link: the next one pings first,
-        // and the underlying transport is notified so a dead half-open SSH socket is dropped.
+        // A request that got no reply casts doubt on the link: the next one pings first.
+        // Do NOT blindly drop the shared SSH connection here — a slow daemon handler on
+        // one lane can exceed `requestTimeout` while SSH is completely healthy. Instead,
+        // ask the link to trigger an async liveness probe that drops SSH only if dead.
         suspect = true
-        if !didNotifyTimeout, let activeLink = link {
-            didNotifyTimeout = true
-            Task { await activeLink.noteTimedOut() }
+        if let activeLink = link {
+            Task { await activeLink.noteRequestTimedOut() }
         }
         abandon(id, with: TransportError.requestTimedOut(host: host))
     }

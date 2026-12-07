@@ -434,17 +434,19 @@ public actor CitadelTransport: HerdrTransport, MachineFederationTransport, Sessi
     }
 
     /// Probes the shared SSH connection (if currently connected) and drops it
-    /// immediately if dead/half-open.
-    public func probeConnectionIfNeeded() async {
+    /// immediately if dead/half-open. Returns `true` if a dead connection was dropped.
+    @discardableResult
+    public func probeConnectionIfNeeded() async -> Bool {
         await connection.probeAndDropIfDead()
     }
 
     /// The device's network path changed (Wi-Fi ↔ cellular, Tailscale interface change,
     /// or connectivity restored): mark held channels suspect and probe/drop any dead
-    /// half-open SSH socket immediately.
-    public func handleNetworkPathChange() async {
+    /// half-open SSH socket immediately. Returns `true` if a dead connection was dropped.
+    @discardableResult
+    public func handleNetworkPathChange() async -> Bool {
         await requestChannels.markSuspect()
-        await connection.probeAndDropIfDead()
+        return await connection.probeAndDropIfDead()
     }
 
     /// Opens `pane.input.stream` (`openLine` is its request) on its own exec channel of
@@ -721,6 +723,9 @@ struct SharedChannelSlot: Sendable {
     let release: @Sendable () async -> Void
     /// sshd never answered the channel open: the connection is dead.
     let openTimedOut: @Sendable () async -> Void
+    /// A single request on this channel timed out: probe the SSH connection and drop it
+    /// ONLY if the liveness probe itself fails or times out.
+    var requestTimedOut: @Sendable () async -> Void = {}
 }
 
 /// A held channel on a connection of its own; `close` closes that connection.
@@ -824,7 +829,7 @@ struct SharedFirstLink: RequestChannelLink {
     }
 }
 
-/// Thread-safe one-shot box storing the timeout callback for an active `CountedSharedLink`.
+/// Thread-safe box storing a timeout/probe callback for an active `CountedSharedLink`.
 private final class TimeoutActionBox: @unchecked Sendable {
     private let lock = NSLock()
     private var action: (@Sendable () async -> Void)?
@@ -839,6 +844,12 @@ private final class TimeoutActionBox: @unchecked Sendable {
         lock.lock()
         self.action = nil
         lock.unlock()
+    }
+
+    func get() -> (@Sendable () async -> Void)? {
+        lock.lock()
+        defer { lock.unlock() }
+        return action
     }
 
     func take() -> (@Sendable () async -> Void)? {
@@ -859,6 +870,7 @@ struct CountedSharedLink: RequestChannelLink {
     var isRefused: @Sendable (Error) -> Bool = { SharedFirstLink.isChannelRefused($0) }
     var isOpenUnanswered: @Sendable (Error) -> Bool = { SharedFirstLink.isOpenUnanswered($0) }
     private let timeoutAction = TimeoutActionBox()
+    private let requestTimeoutAction = TimeoutActionBox()
 
     func run(
         stdin: AsyncStream<ByteBuffer>,
@@ -870,9 +882,11 @@ struct CountedSharedLink: RequestChannelLink {
             throw CancellationError()
         }
         timeoutAction.set(slot.openTimedOut)
+        requestTimeoutAction.set(slot.requestTimedOut)
         do {
             try await slot.link.run(stdin: stdin, onOutput: onOutput)
             timeoutAction.clear()
+            requestTimeoutAction.clear()
             await slot.release()
             return
         } catch where isRefused(error) {
@@ -880,14 +894,17 @@ struct CountedSharedLink: RequestChannelLink {
             // slot and open on a dedicated connection so `pane.input.stream` and
             // `api-bridge --multi` never starve.
             timeoutAction.clear()
+            requestTimeoutAction.clear()
             await slot.release()
         } catch where isOpenUnanswered(error) {
             timeoutAction.clear()
+            requestTimeoutAction.clear()
             await slot.openTimedOut()
             await slot.release()
             throw error
         } catch {
             timeoutAction.clear()
+            requestTimeoutAction.clear()
             await slot.release()
             throw error
         }
@@ -912,6 +929,12 @@ struct CountedSharedLink: RequestChannelLink {
 
     func noteTimedOut() async {
         if let action = timeoutAction.take() {
+            await action()
+        }
+    }
+
+    func noteRequestTimedOut() async {
+        if let action = requestTimeoutAction.get() {
             await action()
         }
     }
@@ -1031,7 +1054,7 @@ actor SSHConnectionCore {
     let keepaliveTimeout: Duration
     private let livenessProbe: @Sendable (SSHClient) async throws -> Void
     private var keepaliveTask: Task<Void, Never>?
-    private var probeTask: Task<Void, Never>?
+    private var probeTask: Task<Bool, Never>?
 
     /// Held channels (streams, request channels, input channels) open on each client.
     private var heldChannels: [ObjectIdentifier: Int] = [:]
@@ -1343,7 +1366,8 @@ actor SSHConnectionCore {
         return SharedChannelSlot(
             link: CitadelRequestLink(client: client, command: command),
             release: { await self.releaseHeldChannel(on: client) },
-            openTimedOut: { await self.drop(client) })
+            openTimedOut: { await self.drop(client) },
+            requestTimedOut: { _ = await self.probeAndDropIfDead(client: client) })
     }
 
     /// A long-lived stream on a connection of its own, as every stream ran before.
@@ -1384,19 +1408,26 @@ actor SSHConnectionCore {
 
     /// Actively probes the currently installed shared SSH connection and drops it if
     /// dead/half-open. Concurrent callers coalesce onto one in-flight probe.
-    func probeAndDropIfDead(timeout: Duration? = nil) async {
-        if let existing = probeTask {
-            await existing.value
-            return
+    /// Returns `true` if a live connection was dropped during this probe.
+    @discardableResult
+    func probeAndDropIfDead(client target: SSHClient? = nil, timeout: Duration? = nil) async -> Bool {
+        if let target, self.client !== target {
+            return false
         }
-        guard let current = client else { return }
+        if let existing = probeTask {
+            return await existing.value
+        }
+        guard let current = client else { return false }
         let budget = timeout ?? keepaliveTimeout
-        let task = Task { [weak self] in
-            _ = await self?.probeClientIfCurrent(current, timeout: budget)
+        let task = Task<Bool, Never> { [weak self] in
+            guard let self else { return false }
+            let stillAlive = await self.probeClientIfCurrent(current, timeout: budget)
+            return !stillAlive
         }
         probeTask = task
-        await task.value
+        let dropped = await task.value
         if probeTask == task { probeTask = nil }
+        return dropped
     }
 
     private func startKeepalive(for client: SSHClient) {
@@ -1430,9 +1461,28 @@ actor SSHConnectionCore {
         return self.client === client
     }
 
+    /// Errors proving sshd actively responded to our liveness probe:
+    /// - `MaxSessions` channel refusal (`channelSetupRejected`),
+    /// - any remote exit status (`RemoteExitError` / `SSHClient.CommandFailed`),
+    /// - any stderr output even on exit 0 (`TTYSTDError` / `RemoteStderrError`, e.g. login-shell startup warnings),
+    /// - `CitadelError.commandOutputTooLarge` (remote stdout exceeded buffer).
+    static func isAliveProbeError(_ error: Error) -> Bool {
+        if SharedFirstLink.isChannelRefused(error)
+            || error is RemoteExitError
+            || error is RemoteStderrError
+            || error is TTYSTDError {
+            return true
+        }
+        if case CitadelError.commandOutputTooLarge? = error as? CitadelError {
+            return true
+        }
+        return false
+    }
+
     /// Runs `probe` bounded by `timeout`. Returns true when the probe succeeds OR throws
-    /// an error proving sshd answered (`MaxSessions` channel refusal or remote exit code);
-    /// returns false on timeout or transport/channel-open failure.
+    /// an error proving sshd answered (`MaxSessions` channel refusal, remote exit code,
+    /// `TTYSTDError` stderr output, or `commandOutputTooLarge`); returns false on timeout
+    /// or transport/channel-open failure.
     static func runLivenessProbe(
         timeout: Duration,
         probe: @escaping @Sendable () async throws -> Void
@@ -1443,7 +1493,7 @@ actor SSHConnectionCore {
                 do {
                     try await probe()
                     if settled.claim() { continuation.resume(returning: true) }
-                } catch where SharedFirstLink.isChannelRefused(error) || error is RemoteExitError {
+                } catch where Self.isAliveProbeError(error) {
                     if settled.claim() { continuation.resume(returning: true) }
                 } catch {
                     if settled.claim() { continuation.resume(returning: false) }
@@ -1657,3 +1707,10 @@ protocol RemoteExitError: Error {
 extension SSHClient.CommandFailed: RemoteExitError {
     var remoteExitCode: Int { exitCode }
 }
+
+/// A remote command that wrote to stderr (even on exit 0), abstracted so the liveness
+/// probe's `TTYSTDError` handling is unit-testable in addition to the live NIOSSH test.
+/// Citadel's `TTYSTDError` has an internal memberwise initialiser and conforms below.
+protocol RemoteStderrError: Error {}
+
+extension TTYSTDError: RemoteStderrError {}

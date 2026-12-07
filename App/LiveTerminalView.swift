@@ -22,41 +22,26 @@ private final class ResumeGate: @unchecked Sendable {
     }
 }
 
-/// Shares the mounted pane's `PaneInputSender` with the hosting screen so control-bar
-/// keycaps (`Esc`, arrows, `Tab`, `S-Tab`, `^C`, `^P`, `Space`, `Enter`) ride the same
-/// ordered `pane.input.stream` as direct typing rather than serialized per-key RPCs.
+/// Shares the mounted pane's `PaneInputSender` with the hosting screen so raw/direct-byte
+/// control-bar keycaps ride the same ordered `pane.input.stream` as direct typing while
+/// awaiting acknowledgement inside the host's single `keySendTask` ordering boundary.
 @MainActor
 final class TerminalInputBox {
-    private var enqueueHandler: ((String) -> UInt64)?
-    private var streamingCheck: (() -> Bool)?
-    private var suspectHandler: (() -> Void)?
+    private var sendHandler: ((String) async throws -> Void)?
 
-    var isAvailable: Bool { enqueueHandler != nil }
-    var isStreaming: Bool { streamingCheck?() ?? false }
+    var isAvailable: Bool { sendHandler != nil }
 
-    func attach(
-        enqueue: @escaping (String) -> UInt64,
-        isStreaming: @escaping () -> Bool,
-        markSuspect: @escaping () -> Void
-    ) {
-        enqueueHandler = enqueue
-        streamingCheck = isStreaming
-        suspectHandler = markSuspect
+    func attach(send: @escaping (String) async throws -> Void) {
+        sendHandler = send
     }
 
     func detach() {
-        enqueueHandler = nil
-        streamingCheck = nil
-        suspectHandler = nil
+        sendHandler = nil
     }
 
-    @discardableResult
-    func enqueue(_ text: String) -> UInt64 {
-        enqueueHandler?(text) ?? 0
-    }
-
-    func markSuspect() {
-        suspectHandler?()
+    func send(_ text: String) async throws {
+        guard let sendHandler else { throw PaneInputSender.DeliveryError.stopped }
+        try await sendHandler(text)
     }
 }
 
@@ -350,8 +335,7 @@ struct LiveTerminalView: UIViewRepresentable {
                 now: focusNow,
                 deliberateCollapse: deliberateCollapse,
                 isForeground: isForeground,
-                viewOnly: viewOnly,
-                hasActiveSelection: terminalView.hasActiveSelection)
+                viewOnly: viewOnly)
             if suppressResign {
                 // An in-flight SwiftUI pass (e.g., a rosterAgents tick) arrived with
                 // stale `wantsTerminalKeyFocus == false` before our recent focus request
@@ -1901,10 +1885,11 @@ struct LiveTerminalView: UIViewRepresentable {
                     self?.cancelArmedControl()
                     self?.finishPresentation()
                 })
-            // Foreground return or network path transition: reset & eagerly reopen any
-            // suspect `pane.input.stream` so the next keystroke doesn't hit a dead channel.
+            // Fired by RootView ONLY after a transport liveness probe actually dropped a
+            // dead/half-open SSH connection: reset and reopen `pane.input.stream` on the
+            // fresh connection instead of leaving a dead channel attached.
             keyboardObservers.append(
-                NotificationCenter.default.addObserver(forName: .herdrInputChannelsSuspect,
+                NotificationCenter.default.addObserver(forName: .herdrTransportDropped,
                                                        object: nil, queue: .main) { [weak self] _ in
                     self?.prepareInputStream(reset: true)
                 })
@@ -2899,7 +2884,6 @@ struct LiveTerminalView: UIViewRepresentable {
                 }
             } else if foreground {
                 reclaimGeometry()
-                if !parked { prepareInputStream(reset: true) }
             }
         }
 
@@ -4086,11 +4070,10 @@ struct LiveTerminalView: UIViewRepresentable {
             inputBox = box
             guard let box, !viewOnly, !stopped else { return }
             MainActor.assumeIsolated {
-                box.attach(
-                    enqueue: { [weak self] text in self?.enqueueControlInput(text) ?? 0 },
-                    isStreaming: { [weak self] in self?.inputSender?.isStreaming ?? false },
-                    markSuspect: { [weak self] in self?.prepareInputStream(reset: true) }
-                )
+                box.attach { [weak self] text in
+                    guard let self else { throw PaneInputSender.DeliveryError.stopped }
+                    try await self.sendControlInput(text)
+                }
             }
         }
 
@@ -4123,11 +4106,15 @@ struct LiveTerminalView: UIViewRepresentable {
         }
 
         @MainActor
-        private func enqueueControlInput(_ s: String) -> UInt64 {
-            guard !viewOnly, !stopped, !s.isEmpty else { return 0 }
+        private func sendControlInput(_ s: String) async throws {
+            guard !viewOnly, !stopped else { throw PaneInputSender.DeliveryError.stopped }
+            guard !s.isEmpty else { return }
             userTookControl()
             TypingLatencyRecorder.shared.keyPressed()
-            return ensureInputSender()?.enqueue(s) ?? 0
+            guard let sender = ensureInputSender() else {
+                throw PaneInputSender.DeliveryError.stopped
+            }
+            try await sender.send(s)
         }
 
         /// Returns the batch number `PaneInputSender.enqueue` gave `s`, 0 when not sent.

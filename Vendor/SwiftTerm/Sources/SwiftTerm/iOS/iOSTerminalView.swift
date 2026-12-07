@@ -223,9 +223,12 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
     /// read from the (possibly background) feed thread.
     let userInputLock = NSLock()
     let interactiveInputDisplayWindowNs: UInt64 = 150_000_000
-    /// Main-thread timestamp of the most recent display commit, used to cap immediate
-    /// interactive redraws to 60 Hz during bursts.
-    var lastDisplayUptimeNs: UInt64 = 0
+    /// Shared 60 Hz display throttle (main-thread-only) preventing interactive and
+    /// delayed redraws from firing < 16.67 ms apart.
+    var displayThrottle = DisplayThrottle()
+    /// Coalesces background-thread `displayImmediately` hops onto one main-thread turn;
+    /// guarded by `userInputLock`.
+    var pendingBackgroundDisplay: Bool = false
 #if canImport(MetalKit)
     var metalView: MTKView?
     var metalRenderer: MetalTerminalRenderer?

@@ -65,7 +65,10 @@ public final class PaneInputChannel: @unchecked Sendable {
     /// half-open TCP connection stays silent instead of failing).
     static let defaultAckTimeout: UInt64 = 5 * 1_000_000_000
     /// How long `close()` waits for the frames already written to be acked.
-    static let defaultCloseTimeout: UInt64 = 500 * 1_000_000
+    /// Kept at 5 s so healthy slow links (e.g. 600 ms cellular RTT) finish draining
+    /// in-flight ACKs cleanly without false "lost key" reports; idle streams detach
+    /// immediately in `PaneInputSender`, and dead links end via `linkEnded()`.
+    static let defaultCloseTimeout: UInt64 = 5 * 1_000_000_000
 
     /// Acks and the ending, in order. `.ended` is always last.
     public let events: AsyncStream<Event>
@@ -180,23 +183,23 @@ public final class PaneInputChannel: @unchecked Sendable {
     /// normally means every frame is resolved, and nothing written here can still be on
     /// its way when the owner sends what follows another way.
     public func close() {
-        let now: Bool = locked {
+        let work: EndWork? = locked {
             switch state {
             case .idle, .opening:
-                return true
+                return commitEndLocked(.closed)
             case .open:
-                if lastAcked == lastSent { return true }
+                if lastAcked == lastSent { return commitEndLocked(.closed) }
                 state = .closing
                 timer?.cancel()
                 timerGeneration &+= 1
                 let closeGen = timerGeneration
                 timer = after(closeTimeout) { $0.closeDeadlinePassed(generation: closeGen) }
-                return false
+                return nil
             case .closing, .ended:
-                return false
+                return nil
             }
         }
-        if now { end(.closed) }
+        finishEnd(work)
     }
 
     // MARK: - internals
@@ -232,13 +235,13 @@ public final class PaneInputChannel: @unchecked Sendable {
             }
             waiter?.resume()
         case .acked(let seq):
-            let drained: Bool = locked {
+            let work: EndWork? = locked {
                 // Acks come in seq order; anything else is not ours to count.
-                guard state == .open || state == .closing, seq > lastAcked, seq <= lastSent else { return false }
+                guard state == .open || state == .closing, seq > lastAcked, seq <= lastSent else { return nil }
                 lastAcked = seq
                 eventSink.yield(.acked(seq))
                 if state == .closing {
-                    return lastAcked == lastSent
+                    return lastAcked == lastSent ? commitEndLocked(.closed) : nil
                 }
                 // Progress on an open channel: cancel the prior deadline. Leave no
                 // idle timer when caught up (`lastAcked >= lastSent`), and re-arm a
@@ -249,9 +252,9 @@ public final class PaneInputChannel: @unchecked Sendable {
                 if lastAcked < lastSent {
                     armAckDeadline()
                 }
-                return false
+                return nil
             }
-            if drained { end(.closed) }
+            finishEnd(work)
         case .frameRejected(_, let error), .rejected(let error):
             end(.rejected(error))
         case nil:
@@ -268,25 +271,42 @@ public final class PaneInputChannel: @unchecked Sendable {
         timer = after(ackTimeout) { $0.ackDeadlinePassed(target, generation: gen) }
     }
 
-    private func ackDeadlinePassed(_ target: UInt64, generation: UInt64) {
-        let overdue: Bool = locked {
-            guard state == .open, timerGeneration == generation else { return false }
+    /// Internal for deterministic generation-race tests (`@testable import HerdrKit`).
+    var currentTimerGenerationForTesting: UInt64 { locked { timerGeneration } }
+
+    /// Checks `timerGeneration` AND transitions to `.ended(.timedOut)` under the SAME
+    /// lock acquisition so an ACK arriving concurrently cannot be overwritten by a stale timer.
+    func ackDeadlinePassed(_ target: UInt64, generation: UInt64) {
+        let work: EndWork? = locked {
+            guard state == .open, timerGeneration == generation else { return nil }
             timer = nil
-            if lastAcked < target { return true }
+            if lastAcked < target {
+                return commitEndLocked(.timedOut)
+            }
             armAckDeadline()   // later frames are still out: watch the next unacked seq
-            return false
+            return nil
         }
-        if overdue { end(.timedOut) }
+        finishEnd(work)
     }
 
-    private func openDeadlinePassed(generation: UInt64) {
-        guard locked({ state == .opening && timerGeneration == generation }) else { return }
-        end(.timedOut)
+    /// Checks `timerGeneration` AND transitions to `.ended(.timedOut)` under the SAME
+    /// lock acquisition so an `.opened` reply arriving concurrently cannot be clobbered.
+    func openDeadlinePassed(generation: UInt64) {
+        let work: EndWork? = locked {
+            guard state == .opening, timerGeneration == generation else { return nil }
+            return commitEndLocked(.timedOut)
+        }
+        finishEnd(work)
     }
 
-    private func closeDeadlinePassed(generation: UInt64) {
-        guard locked({ state == .closing && timerGeneration == generation }) else { return }
-        end(.closed)
+    /// Checks `timerGeneration` AND transitions to `.ended(.closed)` under the SAME
+    /// lock acquisition so a final draining ACK arriving concurrently is not raced.
+    func closeDeadlinePassed(generation: UInt64) {
+        let work: EndWork? = locked {
+            guard state == .closing, timerGeneration == generation else { return nil }
+            return commitEndLocked(.closed)
+        }
+        finishEnd(work)
     }
 
     private func linkEnded() {
@@ -296,34 +316,48 @@ public final class PaneInputChannel: @unchecked Sendable {
         end(.linkEnded)
     }
 
-    private func end(_ ending: Ending) {
-        let (ended, waiter, runner): (Bool, CheckedContinuation<Void, Error>?, Task<Void, Never>?) = locked {
-            guard state != .ended else { return (false, nil, nil) }
-            state = .ended
-            stdin?.finish()
-            stdin = nil
-            timer?.cancel()
-            timer = nil
-            timerGeneration &+= 1
-            let waiter = openWaiter
-            openWaiter = nil
-            let runner = self.runner
-            self.runner = nil
-            // Under the lock, so no ack can be yielded after the ending.
-            eventSink.yield(.ended(ending))
-            eventSink.finish()
-            return (true, waiter, runner)
-        }
-        guard ended else { return }
-        waiter?.resume(throwing: ending)
+    private struct EndWork {
+        let ending: Ending
+        let waiter: CheckedContinuation<Void, Error>?
+        let runner: Task<Void, Never>?
+    }
+
+    /// Transitions to `.ended` under the ALREADY-HELD lock. Returns post-unlock work
+    /// if this call performed the transition, or `nil` if already ended.
+    private func commitEndLocked(_ ending: Ending) -> EndWork? {
+        guard state != .ended else { return nil }
+        state = .ended
+        stdin?.finish()
+        stdin = nil
+        timer?.cancel()
+        timer = nil
+        timerGeneration &+= 1
+        let waiter = openWaiter
+        openWaiter = nil
+        let runner = self.runner
+        self.runner = nil
+        // Under the lock, so no ack can be yielded after the ending.
+        eventSink.yield(.ended(ending))
+        eventSink.finish()
+        return EndWork(ending: ending, waiter: waiter, runner: runner)
+    }
+
+    private func finishEnd(_ work: EndWork?) {
+        guard let work else { return }
+        work.waiter?.resume(throwing: work.ending)
         // A timeout (open or ack) indicates a potentially half-open SSH connection:
         // notify the link so the transport can drop the dead SSHClient immediately.
-        if ending == .timedOut {
+        if work.ending == .timedOut {
             Task { [link] in await link.noteTimedOut() }
         }
         // The link may still be up (a refusal, a timeout, a close that timed out): tear
         // it down so no frame still buffered can be written after `.ended`.
-        runner?.cancel()
+        work.runner?.cancel()
+    }
+
+    private func end(_ ending: Ending) {
+        let work = locked { commitEndLocked(ending) }
+        finishEnd(work)
     }
 }
 

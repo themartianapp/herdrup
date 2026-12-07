@@ -87,8 +87,7 @@ public struct TerminalFocusSync: Sendable {
         now: TimeInterval,
         deliberateCollapse: Bool,
         isForeground: Bool,
-        viewOnly: Bool,
-        hasActiveSelection: Bool
+        viewOnly: Bool
     ) -> Bool {
         if deliberateCollapse || !isForeground || viewOnly {
             pendingFocusRequestedAt = nil
