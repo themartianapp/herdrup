@@ -27,15 +27,19 @@ private final class ResumeGate: @unchecked Sendable {
 /// awaiting acknowledgement inside the host's single `keySendTask` ordering boundary.
 @MainActor
 final class TerminalInputBox {
+    private var ownerToken: UUID?
     private var sendHandler: ((String) async throws -> Void)?
 
     var isAvailable: Bool { sendHandler != nil }
 
-    func attach(send: @escaping (String) async throws -> Void) {
+    func attach(owner: UUID, send: @escaping (String) async throws -> Void) {
+        ownerToken = owner
         sendHandler = send
     }
 
-    func detach() {
+    func detach(owner: UUID) {
+        guard ownerToken == owner else { return }
+        ownerToken = nil
         sendHandler = nil
     }
 
@@ -1073,6 +1077,11 @@ struct LiveTerminalView: UIViewRepresentable {
         var directFocusIntended = false
         var focusSync = TerminalFocusSync()
         private var inputBox: TerminalInputBox?
+        private let inputBoxOwner = UUID()
+        /// Highest `client.transportGeneration` for which this coordinator has already
+        /// reset `PaneInputSender`, so `.herdrTransportDropped` and a replacement read
+        /// stream's `.started` never both tear down the replacement input stream.
+        private var inputResetGeneration: UInt64 = 0
         /// View-only (guest): sends no bytes and never takes focus. Sizing is separate.
         var viewOnly = false {
             didSet { view?.allowsFocus = !viewOnly }
@@ -1766,6 +1775,7 @@ struct LiveTerminalView: UIViewRepresentable {
         init(client: HerdrClient, paneID: String) {
             self.client = client
             self.paneID = paneID
+            self.inputResetGeneration = client.transportGeneration
             self.screenKeeper = TerminalScreenKeeper(cache: client.contentCache, pane: paneID)
         }
 
@@ -1887,11 +1897,11 @@ struct LiveTerminalView: UIViewRepresentable {
                 })
             // Fired by RootView ONLY after a transport liveness probe actually dropped a
             // dead/half-open SSH connection: reset and reopen `pane.input.stream` on the
-            // fresh connection instead of leaving a dead channel attached.
+            // fresh connection once per `transportGeneration` (deduped with `.started`).
             keyboardObservers.append(
                 NotificationCenter.default.addObserver(forName: .herdrTransportDropped,
                                                        object: nil, queue: .main) { [weak self] _ in
-                    self?.prepareInputStream(reset: true)
+                    self?.syncInputStreamForTransportGeneration(onlyOnNewGeneration: true)
                 })
             // THE SOFTWARE KEYBOARD IS A GEOMETRY EVENT, and UIKit says so up front: the
             // notification carries the animation's duration, so the sweep it is about to
@@ -2665,7 +2675,7 @@ struct LiveTerminalView: UIViewRepresentable {
             view?.shouldAllowBecomeFirstResponder = nil
             view?.onDidBecomeFirstResponder = nil
             view?.onDidResignFirstResponder = nil
-            if let inputBox { MainActor.assumeIsolated { inputBox.detach() } }
+            if let inputBox { MainActor.assumeIsolated { inputBox.detach(owner: inputBoxOwner) } }
             surface?.onGeometryWillChange = nil
             view?.terminalDelegate = nil    // stop further SwiftTerm callbacks (sizeChanged)
             view?.isScrollEnabled = true    // restore native scroll if we disabled it mid-drag
@@ -2826,7 +2836,7 @@ struct LiveTerminalView: UIViewRepresentable {
                 if parked {
                     unpark()
                 } else if !sceneBackgrounded {
-                    prepareInputStream(reset: false)
+                    syncInputStreamForTransportGeneration(onlyOnNewGeneration: false)
                 }
             } else {
                 finishPresentation()
@@ -2884,6 +2894,7 @@ struct LiveTerminalView: UIViewRepresentable {
                 }
             } else if foreground {
                 reclaimGeometry()
+                syncInputStreamForTransportGeneration(onlyOnNewGeneration: false)
             }
         }
 
@@ -3218,9 +3229,10 @@ struct LiveTerminalView: UIViewRepresentable {
             case .started(let started):
                 // Align the emulator to the pane's real geometry the ack carries.
                 applyStreamGeometry(cols: started.cols, rows: started.rows, in: view)
-                // Eagerly open (or reset & reopen on reconnect) `pane.input.stream` so
-                // key #1 does not wait for a lazy channel open or hit a dead channel.
-                prepareInputStream(reset: didSeedOnce)
+                // Eagerly open `pane.input.stream` (resetting at most once per dropped
+                // transport generation so `.herdrTransportDropped` and `.started` never
+                // close a healthy replacement input stream the other just opened).
+                syncInputStreamForTransportGeneration(onlyOnNewGeneration: false)
                 // A resize that raced this stream's open (a guest's needs the stream registered)
                 // gave up unconfirmed; now that the stream exists, send it again.
                 if resizeTask == nil, desiredTarget != nil, desiredTarget != confirmedTarget {
@@ -4065,12 +4077,12 @@ struct LiveTerminalView: UIViewRepresentable {
 
         func bindInputBox(_ box: TerminalInputBox?) {
             if let old = inputBox, old !== box {
-                MainActor.assumeIsolated { old.detach() }
+                MainActor.assumeIsolated { old.detach(owner: inputBoxOwner) }
             }
             inputBox = box
             guard let box, !viewOnly, !stopped else { return }
             MainActor.assumeIsolated {
-                box.attach { [weak self] text in
+                box.attach(owner: inputBoxOwner) { [weak self] text in
                     guard let self else { throw PaneInputSender.DeliveryError.stopped }
                     try await self.sendControlInput(text)
                 }
@@ -4091,6 +4103,17 @@ struct LiveTerminalView: UIViewRepresentable {
             }
             inputSender = sender
             return sender
+        }
+
+        private func syncInputStreamForTransportGeneration(onlyOnNewGeneration: Bool) {
+            guard !viewOnly, !stopped, foreground, !parked, !sceneBackgrounded else { return }
+            let currentGeneration = client.transportGeneration
+            if currentGeneration > inputResetGeneration {
+                inputResetGeneration = currentGeneration
+                prepareInputStream(reset: true)
+            } else if !onlyOnNewGeneration {
+                prepareInputStream(reset: false)
+            }
         }
 
         private func prepareInputStream(reset: Bool) {

@@ -8,20 +8,17 @@ import NIOPosix
 @testable import HerdrKit
 
 /// A `RequestChannelLink` wrapper that forwards to `ScriptedBridge` and records
-/// both `noteTimedOut()` (channel open/probe/ack timeout) and `noteRequestTimedOut()`
-/// (single request expiry) notifications.
+/// `noteTimedOut()` notifications (which trigger SSH protocol-level liveness probing).
 private final class TimeoutRecordingLink: RequestChannelLink, @unchecked Sendable {
     let bridge: ScriptedBridge
     private let lock = NSLock()
     private var timeoutCount = 0
-    private var requestTimeoutCount = 0
 
     init(bridge: ScriptedBridge) {
         self.bridge = bridge
     }
 
     var timeoutNotifications: Int { lock.withLock { timeoutCount } }
-    var requestTimeoutNotifications: Int { lock.withLock { requestTimeoutCount } }
 
     func run(
         stdin: AsyncStream<ByteBuffer>,
@@ -33,9 +30,171 @@ private final class TimeoutRecordingLink: RequestChannelLink, @unchecked Sendabl
     func noteTimedOut() async {
         lock.withLock { timeoutCount += 1 }
     }
+}
 
-    func noteRequestTimedOut() async {
-        lock.withLock { requestTimeoutCount += 1 }
+/// Inbound TCP handler placed ahead of `NIOSSHHandler` on a test server to simulate
+/// a blackholed/half-open TCP socket: when `blackholed` is true, client bytes are
+/// silently discarded without closing the TCP connection.
+private final class BlackholeSwitch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var dropped = false
+    var isBlackholed: Bool { lock.withLock { dropped } }
+    func setBlackholed(_ value: Bool) { lock.withLock { dropped = value } }
+}
+
+private final class BlackholeInboundHandler: ChannelInboundHandler {
+    typealias InboundIn = ByteBuffer
+    typealias InboundOut = ByteBuffer
+    private let state: BlackholeSwitch
+
+    init(state: BlackholeSwitch) { self.state = state }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        guard !state.isBlackholed else { return }
+        context.fireChannelRead(data)
+    }
+}
+
+/// Child channel handler that records every `ExecRequest` and hangs forever on it
+/// (simulating a stalled login shell or `ForceCommand`), proving SSH-level liveness
+/// never invokes `/bin/sh` or waits on remote command completion.
+private final class HangingExecHandler: ChannelInboundHandler {
+    typealias InboundIn = SSHChannelData
+    typealias OutboundOut = SSHChannelData
+
+    private let onExec: @Sendable (String) -> Void
+    init(onExec: @escaping @Sendable (String) -> Void) { self.onExec = onExec }
+
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        if let exec = event as? SSHChannelRequestEvent.ExecRequest {
+            onExec(exec.command)
+            // Deliberately send NO exit status and NO close — hang forever!
+            return
+        }
+        context.fireUserInboundEventTriggered(event)
+    }
+}
+
+/// Child channel handler simulating a herdr host over real SSH:
+/// - `api-bridge --multi`: channel #1 answers initial open `ping`, then stalls forever
+///   (including on follow-up `probe()` pings); channel #2+ answers all requests normally.
+/// - `remote-api-bridge`: answers `pane.input.stream` open line, then stalls all frame ACKs.
+/// - any other exec (`sibling` check): replies `"sibling-ok\n"` and exits 0.
+private final class StallingHerdrExecHandler: ChannelInboundHandler {
+    typealias InboundIn = SSHChannelData
+    typealias OutboundOut = SSHChannelData
+
+    fileprivate final class State: @unchecked Sendable {
+        private let lock = NSLock()
+        var multiChannelOpens = 0
+        var siblingExecCount = 0
+        func nextMultiChannel() -> Int {
+            lock.withLock { multiChannelOpens += 1; return multiChannelOpens }
+        }
+        func noteSiblingExec() { lock.withLock { siblingExecCount += 1 } }
+        var siblings: Int { lock.withLock { siblingExecCount } }
+    }
+
+    static func makeSharedState() -> SharedState { SharedState() }
+
+    final class SharedState: @unchecked Sendable {
+        fileprivate let inner = State()
+        var siblingExecCount: Int { inner.siblings }
+    }
+
+    private enum Mode {
+        case none
+        case stalledFirstMulti(answeredInitialPing: Bool)
+        case healthyMulti
+        case stalledPaneInput(answeredOpen: Bool)
+    }
+
+    private let shared: State
+    private var mode: Mode = .none
+    private var lines = LineAccumulator()
+
+    init(shared: SharedState) { self.shared = shared.inner }
+
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        guard let exec = event as? SSHChannelRequestEvent.ExecRequest else {
+            context.fireUserInboundEventTriggered(event)
+            return
+        }
+        if exec.command.contains("api-bridge --multi") {
+            let n = shared.nextMultiChannel()
+            mode = (n == 1) ? .stalledFirstMulti(answeredInitialPing: false) : .healthyMulti
+            context.triggerUserOutboundEvent(ChannelSuccessEvent(), promise: nil)
+            return
+        }
+        if exec.command.contains("remote-api-bridge") {
+            mode = .stalledPaneInput(answeredOpen: false)
+            context.triggerUserOutboundEvent(ChannelSuccessEvent(), promise: nil)
+            return
+        }
+        // Per-request exec or sibling command: answer immediately.
+        shared.noteSiblingExec()
+        context.triggerUserOutboundEvent(ChannelSuccessEvent(), promise: nil)
+        let reply: String
+        if exec.command.contains("api-bridge") {
+            let req = ScriptedHost.request(in: exec.command)
+            if req.contains(#""method":"ping""#) {
+                reply = ScriptedBridge.reply(
+                    to: req,
+                    result: #"{"type":"pong","version":"0.9.3","protocol":1,"capabilities":{"api_bridge_multi":true}}"#
+                ) + "\n"
+            } else {
+                reply = ScriptedBridge.reply(to: req, result: #"{"ok":true,"via":"exec"}"#) + "\n"
+            }
+        } else {
+            reply = "sibling-ok\n"
+        }
+        var buf = context.channel.allocator.buffer(capacity: reply.utf8.count)
+        buf.writeString(reply)
+        context.write(self.wrapOutboundOut(SSHChannelData(type: .channel, data: .byteBuffer(buf))), promise: nil)
+        context.triggerUserOutboundEvent(SSHChannelRequestEvent.ExitStatus(exitStatus: 0), promise: nil)
+        context.flush()
+        context.close(promise: nil)
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        let packet = self.unwrapInboundIn(data)
+        guard packet.type == .channel, case .byteBuffer(let bytes) = packet.data else { return }
+        for line in lines.append(bytes) {
+            handleLine(line, context: context)
+        }
+    }
+
+    private func handleLine(_ line: String, context: ChannelHandlerContext) {
+        switch mode {
+        case .none:
+            return
+        case .stalledFirstMulti(let answeredInitialPing):
+            // Answer ONLY the first open ping; stall every subsequent request AND probe ping!
+            if !answeredInitialPing, line.contains(#""method":"ping""#) {
+                mode = .stalledFirstMulti(answeredInitialPing: true)
+                sendStdout(ScriptedBridge.reply(to: line, result: #"{"pong":true}"#) + "\n", context: context)
+            }
+        case .healthyMulti:
+            let reply = line.contains(#""method":"ping""#)
+                ? ScriptedBridge.reply(to: line, result: #"{"pong":true}"#)
+                : ScriptedBridge.reply(to: line, result: #"{"ok":true,"via":"multi-2"}"#)
+            sendStdout(reply + "\n", context: context)
+        case .stalledPaneInput(let answeredOpen):
+            // Answer ONLY pane.input.stream open; stall every input frame ACK forever!
+            if !answeredOpen, line.contains(#""method":"pane.input.stream""#) {
+                mode = .stalledPaneInput(answeredOpen: true)
+                sendStdout(ScriptedBridge.reply(to: line, result: #"{"type":"ok"}"#) + "\n", context: context)
+            }
+        }
+    }
+
+    private func sendStdout(_ text: String, context: ChannelHandlerContext) {
+        var buf = context.channel.allocator.buffer(capacity: text.utf8.count)
+        buf.writeString(text)
+        context.writeAndFlush(
+            self.wrapOutboundOut(SSHChannelData(type: .channel, data: .byteBuffer(buf))),
+            promise: nil
+        )
     }
 }
 
@@ -494,7 +653,7 @@ final class TerminalUXReliabilityTests: XCTestCase {
     // MARK: - 2. RequestChannel timeout drops, CountedSharedLink MaxSessions & bulkMethods
 
     func testRequestChannelOpenProbeAndRequestTimeoutsNotifyLink() async throws {
-        // 1) Open timeout notifies link (dead/half-open channel open).
+        // 1) Open timeout notifies link asynchronously (triggers SSH-level probe, never blind drop).
         var openSettings = testSettings()
         openSettings.openTimeout = 40 * ms
         let openLink = TimeoutRecordingLink(bridge: ScriptedBridge { _ in nil })
@@ -503,9 +662,9 @@ final class TerminalUXReliabilityTests: XCTestCase {
             try await openChan.open(openLink)
             XCTFail("expected open timeout")
         } catch TransportError.requestTimedOut {}
-        XCTAssertEqual(openLink.timeoutNotifications, 1, "open timeout must notify link")
+        try await eventually("open timeout notified link") { openLink.timeoutNotifications == 1 }
 
-        // 2) Probe timeout notifies link (no inbound bytes for full probeTimeout).
+        // 2) Probe timeout notifies link asynchronously and closes ONLY this lane.
         var probeSettings = testSettings()
         probeSettings.probeTimeout = 40 * ms
         let probeBridge = ScriptedBridge()
@@ -516,11 +675,10 @@ final class TerminalUXReliabilityTests: XCTestCase {
         await probeChan.markSuspect()
         let alive = await probeChan.probe()
         XCTAssertFalse(alive)
-        XCTAssertEqual(probeLink.timeoutNotifications, 1, "probe timeout must notify link")
+        try await eventually("probe timeout notified link") { probeLink.timeoutNotifications == 1 }
 
-        // 3) F1: Single request expiry (`expire`) must NOT blindly call `noteTimedOut()`
-        //    (which drops shared SSH); it marks lane suspect, fails ONLY that request,
-        //    triggers `noteRequestTimedOut()` (probe-only), and leaves healthy replies intact.
+        // 3) F1: Single request expiry (`expire`) marks lane suspect, fails ONLY that request,
+        //    triggers async SSH probe via `noteTimedOut()`, and leaves healthy replies intact.
         let reqBridge = ScriptedBridge { line in
             if line.contains(#""id":"fast""#) {
                 return ScriptedBridge.reply(to: line, result: #"{"ok":true}"#)
@@ -537,8 +695,7 @@ final class TerminalUXReliabilityTests: XCTestCase {
             _ = try await reqChan.send(requestLine("hung"), id: "hung", timeout: 40 * ms)
             XCTFail("expected request timeout")
         } catch TransportError.requestTimedOut {}
-        try await eventually("request timeout requested async probe") { reqLink.requestTimeoutNotifications == 1 }
-        XCTAssertEqual(reqLink.timeoutNotifications, 0, "F1: request expire must NOT unconditionally drop SSH")
+        try await eventually("request timeout requested async probe") { reqLink.timeoutNotifications == 1 }
         // Healthy request on the same channel still succeeds!
         let fastReply = try await reqChan.send(requestLine("fast"), id: "fast", timeout: 500 * ms)
         XCTAssertTrue(fastReply.contains(#""id":"fast""#))
@@ -593,7 +750,7 @@ final class TerminalUXReliabilityTests: XCTestCase {
         } catch CitadelError.channelCreationFailed {}
         XCTAssertEqual(unansweredLog.all, ["run shared", "drop", "release"])
 
-        // 3) noteRequestTimedOut() probes without blindly dropping; noteTimedOut() drops shared connection.
+        // 3) noteTimedOut() on a shared slot ONLY probes SSH liveness (never directly calls openTimedOut/drop).
         let timeoutLog = EventLog()
         let timeoutLink = CountedSharedLink(
             shared: {
@@ -601,7 +758,7 @@ final class TerminalUXReliabilityTests: XCTestCase {
                     link: ScriptedSimpleLink(name: "shared", log: timeoutLog, holdUntilStdinEnds: true),
                     release: { timeoutLog.add("release") },
                     openTimedOut: { timeoutLog.add("drop") },
-                    requestTimedOut: { timeoutLog.add("probe") })
+                    channelTimedOut: { timeoutLog.add("probe") })
             },
             dedicated: {
                 DedicatedChannel(link: ScriptedSimpleLink(name: "own", log: timeoutLog), close: {})
@@ -609,12 +766,10 @@ final class TerminalUXReliabilityTests: XCTestCase {
         let (stdin3, sink3) = AsyncStream<ByteBuffer>.makeStream()
         let runner = Task { try await timeoutLink.run(stdin: stdin3) { _ in } }
         try await eventually("shared link started") { timeoutLog.all.contains("run shared") }
-        await timeoutLink.noteRequestTimedOut()
-        await timeoutLink.noteRequestTimedOut()
-        XCTAssertEqual(timeoutLog.all.filter { $0 == "probe" }.count, 2, "noteRequestTimedOut must trigger liveness probe repeatedly")
-        XCTAssertFalse(timeoutLog.all.contains("drop"), "F1: noteRequestTimedOut must NOT blindly drop shared SSH")
         await timeoutLink.noteTimedOut()
-        XCTAssertTrue(timeoutLog.all.contains("drop"), "noteTimedOut must invoke shared openTimedOut/drop")
+        await timeoutLink.noteTimedOut()
+        XCTAssertEqual(timeoutLog.all.filter { $0 == "probe" }.count, 2, "noteTimedOut on shared slot must trigger SSH liveness probe repeatedly")
+        XCTAssertFalse(timeoutLog.all.contains("drop"), "F1/F2: upper-layer noteTimedOut must NEVER blindly drop shared SSH")
         sink3.finish()
         try await runner.value
     }
@@ -667,10 +822,285 @@ final class TerminalUXReliabilityTests: XCTestCase {
         XCTAssertFalse(hung, "a hung probe must time out and return false")
     }
 
-    /// F2 + F9 end-to-end regression: runs Citadel's REAL `defaultLivenessProbe`
-    /// (`executeCommand("/bin/sh -c :")`) against an in-process NIOSSH server that emits
-    /// stderr + exit 0 (throwing a real `Citadel.TTYSTDError`), proving `probeAndDropIfDead()`
-    /// returns `false` (not dropped) and keeps the exact same `SSHClient` alive.
+    /// F3 end-to-end loopback regression:
+    /// 1) SSH-level liveness probe opens a bare `.session` channel (`SSH_MSG_CHANNEL_OPEN`)
+    ///    and immediately closes it upon confirmation — NEVER invoking `/bin/sh` or `ExecRequest`,
+    ///    so a hanging login shell / `ForceCommand` keeps the healthy `SSHClient` alive.
+    /// 2) `MaxSessions` channel refusal (`channelSetupRejected`) still proves `sshd` answered
+    ///    at the SSH layer and keeps the `SSHClient` alive.
+    /// 3) A blackholed/half-open TCP socket times out within the probe budget, drops `SSHClient`,
+    ///    and bumps `transportGeneration`.
+    func testSSHProtocolLivenessProbeNeverInvokesExecAndHandlesMaxSessionsAndBlackhole() async throws {
+        // 1) Stalled exec server + blackhole switch.
+        let hostKey = NIOSSHPrivateKey(ed25519Key: .init())
+        let auth = KeepaliveTestAnyPassword()
+        let blackhole = BlackholeSwitch()
+        let execCommands = EventLog()
+        let server = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandlers(
+                        BlackholeInboundHandler(state: blackhole),
+                        NIOSSHHandler(
+                            role: .server(SSHServerConfiguration(hostKeys: [hostKey], userAuthDelegate: auth)),
+                            allocator: channel.allocator,
+                            inboundChildChannelInitializer: { childChannel, channelType in
+                                guard channelType == .session else {
+                                    return childChannel.eventLoop.makeFailedFuture(FakeRejectedOpen())
+                                }
+                                return childChannel.pipeline.addHandler(
+                                    HangingExecHandler { cmd in execCommands.add(cmd) }
+                                )
+                            }
+                        )
+                    )
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let port = try XCTUnwrap(server.localAddress?.port.flatMap { UInt16(exactly: $0) })
+
+        let credentials = SSHCredentials(
+            host: "127.0.0.1", port: port, username: "u", password: "p", remoteSocketPath: "")
+        let core = SSHConnectionCore(
+            credentials: credentials,
+            hostKeyValidator: .acceptAnything(),
+            connectTimeoutNanoseconds: 10_000_000_000,
+            keepaliveInterval: nil,
+            keepaliveTimeout: .milliseconds(300))
+        do {
+            let clientBefore = try await core.connectedClient()
+            XCTAssertEqual(core.transportGeneration, 0)
+
+            // Probe #1: bare SSH session open succeeds immediately without any ExecRequest.
+            let droppedHealthy = await core.probeAndDropIfDead()
+            XCTAssertFalse(droppedHealthy, "F3: healthy sshd must answer bare session open even if exec would hang")
+            let clientAfterHealthy = try await core.connectedClient()
+            XCTAssertTrue(clientBefore === clientAfterHealthy, "F3: healthy SSHClient must remain unchanged")
+            XCTAssertEqual(execCommands.all, [], "F3: SSH liveness probe must NEVER invoke /bin/sh or ExecRequest")
+            XCTAssertEqual(core.transportGeneration, 0)
+
+            // Probe #2: blackhole TCP socket -> probe must time out within budget and drop client.
+            blackhole.setBlackholed(true)
+            let clock = ContinuousClock()
+            let started = clock.now
+            let droppedBlackhole = await core.probeAndDropIfDead(timeout: .milliseconds(250))
+            let elapsed = clock.now - started
+            XCTAssertTrue(droppedBlackhole, "F3: blackholed/half-open SSH socket must be dropped")
+            XCTAssertLessThan(elapsed, .seconds(2), "F3: blackhole probe must finish near timeout budget")
+            XCTAssertEqual(core.transportGeneration, 1, "F11: drop must bump transportGeneration")
+
+            // Unfreeze blackhole -> next connectedClient() opens a fresh SSHClient.
+            blackhole.setBlackholed(false)
+            let clientReconnected = try await core.connectedClient()
+            XCTAssertFalse(clientBefore === clientReconnected, "dropped client must be replaced on reconnect")
+        } catch {
+            await core.close()
+            try? await server.close()
+            throw error
+        }
+        await core.close()
+        try await server.close()
+
+        // 2) MaxSessions-full server: rejects all `.session` channel opens with CHANNEL_OPEN_FAILURE.
+        let fullServer = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandler(NIOSSHHandler(
+                        role: .server(SSHServerConfiguration(hostKeys: [hostKey], userAuthDelegate: auth)),
+                        allocator: channel.allocator,
+                        inboundChildChannelInitializer: { childChannel, _ in
+                            childChannel.eventLoop.makeFailedFuture(FakeRejectedOpen())
+                        }
+                    ))
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let fullPort = try XCTUnwrap(fullServer.localAddress?.port.flatMap { UInt16(exactly: $0) })
+        let fullCore = SSHConnectionCore(
+            credentials: SSHCredentials(
+                host: "127.0.0.1", port: fullPort, username: "u", password: "p", remoteSocketPath: ""),
+            hostKeyValidator: .acceptAnything(),
+            connectTimeoutNanoseconds: 10_000_000_000,
+            keepaliveInterval: nil,
+            keepaliveTimeout: .seconds(2))
+        do {
+            let clientBefore = try await fullCore.connectedClient()
+            let dropped = await fullCore.probeAndDropIfDead()
+            XCTAssertFalse(dropped, "F3: channelSetupRejected (MaxSessions full) proves sshd answered at SSH layer")
+            let clientAfter = try await fullCore.connectedClient()
+            XCTAssertTrue(clientBefore === clientAfter, "MaxSessions refusal must retain the same SSHClient")
+            XCTAssertEqual(fullCore.transportGeneration, 0)
+        } catch {
+            await fullCore.close()
+            try? await fullServer.close()
+            throw error
+        }
+        await fullCore.close()
+        try await fullServer.close()
+    }
+
+    /// F1 end-to-end loopback SSH regression:
+    /// `RequestChannel.expire` followed by a stalled bridge `probe()` on a healthy SSH server
+    /// must close/reopen ONLY that lane and retain the exact same `SSHClient` (`===`).
+    func testStalledBridgeExpireAndFollowUpProbeKeepsHealthySSHClientAlive() async throws {
+        let hostKey = NIOSSHPrivateKey(ed25519Key: .init())
+        let auth = KeepaliveTestAnyPassword()
+        let sharedState = StallingHerdrExecHandler.makeSharedState()
+        let server = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandler(NIOSSHHandler(
+                        role: .server(SSHServerConfiguration(hostKeys: [hostKey], userAuthDelegate: auth)),
+                        allocator: channel.allocator,
+                        inboundChildChannelInitializer: { childChannel, channelType in
+                            guard channelType == .session else {
+                                return childChannel.eventLoop.makeFailedFuture(FakeRejectedOpen())
+                            }
+                            return childChannel.pipeline.addHandler(StallingHerdrExecHandler(shared: sharedState))
+                        }
+                    ))
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let port = try XCTUnwrap(server.localAddress?.port.flatMap { UInt16(exactly: $0) })
+
+        let credentials = SSHCredentials(
+            host: "127.0.0.1", port: port, username: "u", password: "p", remoteSocketPath: "")
+        let core = SSHConnectionCore(
+            credentials: credentials,
+            hostKeyValidator: .acceptAnything(),
+            connectTimeoutNanoseconds: 10_000_000_000,
+            keepaliveInterval: nil,
+            keepaliveTimeout: .seconds(2))
+        var settings = testSettings()
+        settings.requestTimeout = 80 * ms
+        settings.probeTimeout = 80 * ms
+        settings.openTimeout = 2_000 * ms
+        let transport = CitadelTransport(
+            credentials: credentials,
+            connection: core,
+            backend: .ssh(core),
+            requestChannelSettings: settings)
+
+        do {
+            // 1) First request triggers background capability probe (api_bridge_multi == true)
+            //    and opens the first held `.interactive` RequestChannel (stalledFirstMulti).
+            let warmup = try await transport.roundTrip(requestLine("warmup", method: "pane.send_text"))
+            XCTAssertTrue(warmup.contains(#""ok":true"#))
+            await transport.requestChannelPool.settle()
+            let hasOpen = await transport.requestChannelPool.hasOpenChannel(session: nil, lane: .interactive)
+            XCTAssertTrue(hasOpen, "held interactive RequestChannel should be open")
+            let clientBefore = try await core.connectedClient()
+
+            // 2) Send a request onto the stalled first bridge -> expires at 80 ms, marks lane suspect.
+            do {
+                _ = try await transport.roundTrip(requestLine("stalled-1", method: "pane.send_text"))
+                XCTFail("expected stalled bridge request to time out")
+            } catch TransportError.requestTimedOut {}
+
+            // 3) Next request runs RequestChannelPool.prepare -> calls probe() on the STILL-stalled
+            //    first bridge -> probe() times out at 80 ms, closes ONLY lane #1, triggers async SSH
+            //    probe, opens lane #2 on the SAME SSHClient, and delivers the reply!
+            let recovered = try await transport.roundTrip(requestLine("after-probe", method: "pane.send_text"))
+            XCTAssertTrue(recovered.contains(#""via":"multi-2""#), "expected fresh lane #2 reply, got: \(recovered)")
+
+            // Ensure any async SSH probe triggered by expire/probe has completed.
+            let dropped = await core.probeAndDropIfDead()
+            XCTAssertFalse(dropped)
+            let clientAfter = try await core.connectedClient()
+            XCTAssertTrue(clientBefore === clientAfter, "F1: bridge expire + follow-up probe timeout must retain healthy SSHClient")
+            XCTAssertEqual(core.transportGeneration, 0, "F1: healthy SSHClient must never be dropped")
+        } catch {
+            await transport.close()
+            try? await server.close()
+            throw error
+        }
+        await transport.close()
+        try await server.close()
+    }
+
+    /// F2 end-to-end loopback SSH regression:
+    /// A `PaneInputChannel` ACK timeout on a stalled pane with a healthy SSH server must end
+    /// ONLY that `PaneInputChannel` (`.ended(.timedOut)`) and retain the exact same `SSHClient`
+    /// (`===`) so sibling streams and execs are completely unaffected.
+    func testStalledPaneInputAckTimeoutKeepsHealthySSHClientAlive() async throws {
+        let hostKey = NIOSSHPrivateKey(ed25519Key: .init())
+        let auth = KeepaliveTestAnyPassword()
+        let sharedState = StallingHerdrExecHandler.makeSharedState()
+        let server = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandler(NIOSSHHandler(
+                        role: .server(SSHServerConfiguration(hostKeys: [hostKey], userAuthDelegate: auth)),
+                        allocator: channel.allocator,
+                        inboundChildChannelInitializer: { childChannel, channelType in
+                            guard channelType == .session else {
+                                return childChannel.eventLoop.makeFailedFuture(FakeRejectedOpen())
+                            }
+                            return childChannel.pipeline.addHandler(StallingHerdrExecHandler(shared: sharedState))
+                        }
+                    ))
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let port = try XCTUnwrap(server.localAddress?.port.flatMap { UInt16(exactly: $0) })
+
+        let credentials = SSHCredentials(
+            host: "127.0.0.1", port: port, username: "u", password: "p", remoteSocketPath: "")
+        let core = SSHConnectionCore(
+            credentials: credentials,
+            hostKeyValidator: .acceptAnything(),
+            connectTimeoutNanoseconds: 10_000_000_000,
+            keepaliveInterval: nil,
+            keepaliveTimeout: .seconds(2))
+        let backend = ExecBackend.ssh(core)
+
+        do {
+            let clientBefore = try await core.connectedClient()
+            let link = try await backend.openLink(CitadelTransport.inputStreamBridgeCommand(session: nil))
+            let inputChannel = PaneInputChannel(
+                link: link,
+                openLine: inputOpenLine,
+                openTimeout: 2_000 * ms,
+                ackTimeout: 100 * ms,
+                closeTimeout: 500 * ms
+            )
+            try await inputChannel.start()
+
+            // Send a keystroke onto the stalled pane and wait for the ACK deadline to fire.
+            try inputChannel.send("x")
+            var events: [PaneInputChannel.Event] = []
+            for await event in inputChannel.events { events.append(event) }
+            XCTAssertEqual(events, [.ended(.timedOut)])
+
+            // Let the async SSH liveness probe triggered by noteTimedOut() finish, and confirm
+            // a sibling exec still runs on the exact same SSHClient!
+            let dropped = await core.probeAndDropIfDead()
+            XCTAssertFalse(dropped)
+            let clientAfter = try await core.connectedClient()
+            XCTAssertTrue(clientBefore === clientAfter, "F2: pane ACK timeout must retain healthy SSHClient")
+            XCTAssertEqual(core.transportGeneration, 0, "F2: healthy SSHClient must never be dropped")
+
+            let siblingStream = try await core.execute("echo sibling")
+            var siblingOutput = ""
+            for try await chunk in siblingStream {
+                if case .stdout(let buf) = chunk { siblingOutput += String(buffer: buf) }
+            }
+            XCTAssertEqual(siblingOutput, "sibling-ok\n")
+            let clientAfterSibling = try await core.connectedClient()
+            XCTAssertTrue(clientBefore === clientAfterSibling, "sibling exec must run on original SSHClient")
+        } catch {
+            await core.close()
+            try? await server.close()
+            throw error
+        }
+        await core.close()
+        try await server.close()
+    }
+
+    /// F2 (round 1) end-to-end regression: runs SSHConnectionCore's default SSH protocol-level
+    /// liveness probe against an in-process NIOSSH server whose exec handler emits stderr + exit 0,
+    /// proving `probeAndDropIfDead()` keeps the exact same `SSHClient` alive.
     func testKeepaliveWithStderrOutputOnExitZeroKeepsSSHClientAlive() async throws {
         let hostKey = NIOSSHPrivateKey(ed25519Key: .init())
         let auth = KeepaliveTestAnyPassword()
@@ -701,17 +1131,17 @@ final class TerminalUXReliabilityTests: XCTestCase {
             keepaliveTimeout: .seconds(5))
         do {
             let clientBefore = try await core.connectedClient()
-            // Verify Citadel actually throws TTYSTDError against this server!
+            // Verify Citadel actually throws TTYSTDError on exec against this server!
             do {
                 _ = try await clientBefore.executeCommand("/bin/sh -c :")
                 XCTFail("expected Citadel.TTYSTDError from stderr-writing server")
             } catch is TTYSTDError {
                 // Expected!
             }
-            // Now run SSHConnectionCore.probeAndDropIfDead() through defaultLivenessProbe:
-            // it must treat TTYSTDError as ALIVE (dropped == false) and keep the exact client!
+            // Now run SSHConnectionCore.probeAndDropIfDead() through default SSH-level probe:
+            // it must NOT drop the healthy SSHClient and must retain the exact client!
             let dropped = await core.probeAndDropIfDead()
-            XCTAssertFalse(dropped, "F2: TTYSTDError on keepalive must NOT drop a healthy SSHClient")
+            XCTAssertFalse(dropped, "F2/F3: SSH-level keepalive must NOT drop a healthy SSHClient")
             let clientAfter = try await core.connectedClient()
             XCTAssertTrue(clientBefore === clientAfter, "SSHClient instance must remain unchanged")
         } catch {
@@ -721,6 +1151,44 @@ final class TerminalUXReliabilityTests: XCTestCase {
         }
         await core.close()
         try await server.close()
+    }
+
+    /// F3 live OpenSSH `sshd` verification: exercises the bare `SSH_MSG_CHANNEL_OPEN("session")`
+    /// protocol liveness probe against real localhost `/usr/sbin/sshd`, confirming immediate
+    /// confirmation + clean close + retained `SSHClient` + subsequent exec on the same session.
+    func testSSHProtocolLivenessProbeAgainstRealLocalhostSSHD() async throws {
+        let credentials = try LiveEnvironment.requireLiveCredentials()
+        let core = SSHConnectionCore(
+            credentials: credentials,
+            hostKeyValidator: .acceptAnything(),
+            connectTimeoutNanoseconds: 10_000_000_000,
+            keepaliveInterval: nil,
+            keepaliveTimeout: .seconds(5))
+        do {
+            let clientBefore = try await core.connectedClient()
+            // Run multiple consecutive bare session probes to verify sshd frees each
+            // immediately-closed probe slot and keeps the connection healthy.
+            for _ in 0..<3 {
+                let dropped = await core.probeAndDropIfDead()
+                XCTAssertFalse(dropped, "real OpenSSH sshd must confirm bare session open")
+            }
+            let clientAfter = try await core.connectedClient()
+            XCTAssertTrue(clientBefore === clientAfter, "SSHClient must remain identical across live probes")
+            XCTAssertEqual(core.transportGeneration, 0)
+            // Confirm a normal exec still succeeds on the exact same SSHClient afterwards.
+            let stream = try await core.execute("printf alive")
+            var out = ""
+            for try await chunk in stream {
+                if case .stdout(let buf) = chunk { out += String(buffer: buf) }
+            }
+            XCTAssertEqual(out, "alive")
+            let clientAfterExec = try await core.connectedClient()
+            XCTAssertTrue(clientBefore === clientAfterExec)
+        } catch {
+            await core.close()
+            throw error
+        }
+        await core.close()
     }
 
     // MARK: - 3. LineAccumulator cursor correctness + deterministic fuzz pass

@@ -1,8 +1,8 @@
 import Foundation
-import Citadel
+@preconcurrency import Citadel
 import Crypto
 import NIOCore
-import NIOSSH
+@preconcurrency import NIOSSH
 
 /// The pure-Swift transport: swift-nio-ssh + Citadel, replacing libssh2.
 ///
@@ -44,6 +44,25 @@ final class FirstPastThePost: @unchecked Sendable {
         if claimed { return false }
         claimed = true
         return true
+    }
+}
+
+/// Thread-safe monotonic counter incremented whenever `SSHConnectionCore.drop(_:)`
+/// tears down a dead SSH connection, readable without actor hops.
+private final class TransportGenerationCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: UInt64 = 0
+
+    var value: UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return current
+    }
+
+    func increment() {
+        lock.lock()
+        current &+= 1
+        lock.unlock()
     }
 }
 
@@ -433,20 +452,20 @@ public actor CitadelTransport: HerdrTransport, MachineFederationTransport, Sessi
         await requestChannels.markSuspect()
     }
 
-    /// Probes the shared SSH connection (if currently connected) and drops it
-    /// immediately if dead/half-open. Returns `true` if a dead connection was dropped.
+    /// Probes the shared SSH connection at the SSH protocol layer (if currently connected)
+    /// and drops it immediately if `sshd` does not answer. Returns `true` if a dead
+    /// connection was dropped.
     @discardableResult
     public func probeConnectionIfNeeded() async -> Bool {
         await connection.probeAndDropIfDead()
     }
 
-    /// The device's network path changed (Wi-Fi ↔ cellular, Tailscale interface change,
-    /// or connectivity restored): mark held channels suspect and probe/drop any dead
-    /// half-open SSH socket immediately. Returns `true` if a dead connection was dropped.
-    @discardableResult
-    public func handleNetworkPathChange() async -> Bool {
-        await requestChannels.markSuspect()
-        return await connection.probeAndDropIfDead()
+    /// Monotonic count of dropped underlying SSH connections on this transport.
+    /// Incremented whenever `SSHConnectionCore.drop(_:)` tears down a dead client,
+    /// allowing views to deduplicate transport-drop input resets against replacement
+    /// read-stream `.started` events for the same drop.
+    public nonisolated var transportGeneration: UInt64 {
+        connection.transportGeneration
     }
 
     /// Opens `pane.input.stream` (`openLine` is its request) on its own exec channel of
@@ -721,11 +740,13 @@ struct SharedChannelSlot: Sendable {
     let link: RequestChannelLink
     /// Gives the slot back. Called exactly once, when the channel has ended.
     let release: @Sendable () async -> Void
-    /// sshd never answered the channel open: the connection is dead.
+    /// sshd never answered the SSH channel open itself (`CitadelError.channelCreationFailed`):
+    /// the SSH transport is dead.
     let openTimedOut: @Sendable () async -> Void
-    /// A single request on this channel timed out: probe the SSH connection and drop it
-    /// ONLY if the liveness probe itself fails or times out.
-    var requestTimedOut: @Sendable () async -> Void = {}
+    /// An upper-layer channel operation (bridge open/probe/request or pane input ACK) timed out:
+    /// probe the SSH connection at the SSH protocol layer and drop it ONLY if `sshd` itself
+    /// fails to respond.
+    var channelTimedOut: @Sendable () async -> Void = {}
 }
 
 /// A held channel on a connection of its own; `close` closes that connection.
@@ -863,14 +884,15 @@ private final class TimeoutActionBox: @unchecked Sendable {
 
 /// A held channel (`api-bridge --multi` or `pane.input.stream`) preferring the shared
 /// SSH connection and counted against `SSHConnectionCore.sharedHeldChannelLimit`, with
-/// `MaxSessions` overflow to a dedicated connection and half-open drop on timeout.
+/// `MaxSessions` overflow to a dedicated connection. True SSH-layer unanswered opens
+/// (`CitadelError.channelCreationFailed`) drop the shared connection directly; upper-layer
+/// channel timeouts (`noteTimedOut`) only trigger an SSH protocol-level liveness probe.
 struct CountedSharedLink: RequestChannelLink {
     let shared: @Sendable () async throws -> SharedChannelSlot
     let dedicated: @Sendable () async throws -> DedicatedChannel
     var isRefused: @Sendable (Error) -> Bool = { SharedFirstLink.isChannelRefused($0) }
     var isOpenUnanswered: @Sendable (Error) -> Bool = { SharedFirstLink.isOpenUnanswered($0) }
     private let timeoutAction = TimeoutActionBox()
-    private let requestTimeoutAction = TimeoutActionBox()
 
     func run(
         stdin: AsyncStream<ByteBuffer>,
@@ -881,12 +903,12 @@ struct CountedSharedLink: RequestChannelLink {
             await slot.release()
             throw CancellationError()
         }
-        timeoutAction.set(slot.openTimedOut)
-        requestTimeoutAction.set(slot.requestTimedOut)
+        // Upper-layer timeouts (bridge open/probe/request, pane ACK) MUST probe SSH liveness
+        // rather than blindly dropping the shared SSH connection.
+        timeoutAction.set(slot.channelTimedOut)
         do {
             try await slot.link.run(stdin: stdin, onOutput: onOutput)
             timeoutAction.clear()
-            requestTimeoutAction.clear()
             await slot.release()
             return
         } catch where isRefused(error) {
@@ -894,23 +916,22 @@ struct CountedSharedLink: RequestChannelLink {
             // slot and open on a dedicated connection so `pane.input.stream` and
             // `api-bridge --multi` never starve.
             timeoutAction.clear()
-            requestTimeoutAction.clear()
             await slot.release()
         } catch where isOpenUnanswered(error) {
+            // True SSH-layer failure: `SSH_MSG_CHANNEL_OPEN` itself went unanswered by sshd.
             timeoutAction.clear()
-            requestTimeoutAction.clear()
             await slot.openTimedOut()
             await slot.release()
             throw error
         } catch {
             timeoutAction.clear()
-            requestTimeoutAction.clear()
             await slot.release()
             throw error
         }
 
         try Task.checkCancellation()
         let own = try await dedicated()
+        // Dedicated connection belongs solely to this channel: closing it never affects siblings.
         timeoutAction.set(own.close)
         try await withTaskCancellationHandler {
             do {
@@ -928,13 +949,7 @@ struct CountedSharedLink: RequestChannelLink {
     }
 
     func noteTimedOut() async {
-        if let action = timeoutAction.take() {
-            await action()
-        }
-    }
-
-    func noteRequestTimedOut() async {
-        if let action = requestTimeoutAction.get() {
+        if let action = timeoutAction.get() {
             await action()
         }
     }
@@ -1045,16 +1060,25 @@ actor SSHConnectionCore {
     let reconnectBackoff: (initial: Duration, maximum: Duration)
     static let defaultReconnectBackoff: (initial: Duration, maximum: Duration) = (.seconds(1), .seconds(15))
 
-    /// Periodic SSH liveness probe: runs a lightweight no-op exec every `keepaliveInterval`
-    /// while a shared `SSHClient` is installed, dropping the client if it times out or fails
-    /// with a transport error (while treating `MaxSessions` channel refusal or remote exit as alive).
+    /// Periodic SSH protocol-level liveness probe: opens a bare `.session` channel
+    /// (`SSH_MSG_CHANNEL_OPEN`, RFC 4254 §5.1) every `keepaliveInterval` while a shared
+    /// `SSHClient` is installed and immediately closes it on `SSH_MSG_CHANNEL_OPEN_CONFIRMATION`
+    /// without sending any `exec`, `shell`, or `subsystem` request. Treats `MaxSessions`
+    /// refusal (`channelSetupRejected`) as ALIVE; drops `SSHClient` ONLY if `sshd` itself
+    /// fails to respond at the SSH protocol layer within `keepaliveTimeout`.
     static let defaultKeepaliveInterval: Duration = .seconds(15)
     static let defaultKeepaliveTimeout: Duration = .seconds(5)
     let keepaliveInterval: Duration?
     let keepaliveTimeout: Duration
-    private let livenessProbe: @Sendable (SSHClient) async throws -> Void
+    private let customLivenessProbe: (@Sendable (SSHClient) async throws -> Void)?
+    private var parentChannels: [ObjectIdentifier: Channel] = [:]
     private var keepaliveTask: Task<Void, Never>?
     private var probeTask: Task<Bool, Never>?
+    /// Thread-safe monotonic drop generation bumped inside `drop(_:)` before `client.close()`,
+    /// readable synchronously from views to deduplicate transport-drop input resets.
+    private let dropGeneration = TransportGenerationCounter()
+
+    nonisolated var transportGeneration: UInt64 { dropGeneration.value }
 
     /// Held channels (streams, request channels, input channels) open on each client.
     private var heldChannels: [ObjectIdentifier: Int] = [:]
@@ -1071,7 +1095,7 @@ actor SSHConnectionCore {
         reconnectBackoff: (initial: Duration, maximum: Duration) = SSHConnectionCore.defaultReconnectBackoff,
         keepaliveInterval: Duration? = SSHConnectionCore.defaultKeepaliveInterval,
         keepaliveTimeout: Duration = SSHConnectionCore.defaultKeepaliveTimeout,
-        livenessProbe: @escaping @Sendable (SSHClient) async throws -> Void = SSHConnectionCore.defaultLivenessProbe
+        livenessProbe: (@Sendable (SSHClient) async throws -> Void)? = nil
     ) {
         self.credentials = credentials
         self.hostKeyValidator = hostKeyValidator
@@ -1079,11 +1103,86 @@ actor SSHConnectionCore {
         self.reconnectBackoff = reconnectBackoff
         self.keepaliveInterval = keepaliveInterval
         self.keepaliveTimeout = keepaliveTimeout
-        self.livenessProbe = livenessProbe
+        self.customLivenessProbe = livenessProbe
+    }
+
+    /// Sentinel error carrying the underlying TCP `Channel` captured inside
+    /// `createDirectTCPIPChannel`'s local initializer BEFORE any SSH packet is sent.
+    private struct ParentChannelCaptured: Error {
+        let channel: Channel
+    }
+
+    /// Extracts the underlying TCP `Channel` holding `NIOSSHHandler` from a connected
+    /// `SSHClient` without sending any bytes on the wire.
+    ///
+    /// `createDirectTCPIPChannel` invokes its `initialize` callback on the event loop
+    /// before `SSHChildChannel.initializerComplete` emits `SSH_MSG_CHANNEL_OPEN`.
+    /// Capturing `childChannel.parent` and failing the initializer aborts locally with
+    /// zero network I/O and returns the parent TCP channel.
+    static func extractParentChannel(from client: SSHClient) async -> Channel? {
+        guard client.isConnected,
+              let originator = try? SocketAddress(ipAddress: "127.0.0.1", port: 0)
+        else { return nil }
+        do {
+            let unexpected = try await client.createDirectTCPIPChannel(
+                using: SSHChannelType.DirectTCPIP(
+                    targetHost: "127.0.0.1",
+                    targetPort: 0,
+                    originatorAddress: originator
+                )
+            ) { childChannel in
+                if let parent = childChannel.parent {
+                    return childChannel.eventLoop.makeFailedFuture(ParentChannelCaptured(channel: parent))
+                }
+                return childChannel.eventLoop.makeFailedFuture(CitadelError.channelCreationFailed)
+            }
+            try? await unexpected.close()
+            return nil
+        } catch let captured as ParentChannelCaptured {
+            return captured.channel
+        } catch {
+            return nil
+        }
+    }
+
+    /// Probes SSH protocol-level liveness on `parentChannel` by sending a bare
+    /// `SSH_MSG_CHANNEL_OPEN("session")` (RFC 4254 §5.1) and immediately closing the
+    /// channel upon `SSH_MSG_CHANNEL_OPEN_CONFIRMATION` without sending any `exec`,
+    /// `shell`, or `subsystem` request.
+    ///
+    /// - Healthy `sshd` with free session slot: confirms open -> immediately closes -> returns.
+    /// - Healthy `sshd` at `MaxSessions`: rejects open (`NIOSSHError.channelSetupRejected`) ->
+    ///   `isAliveProbeError` classifies as ALIVE.
+    /// - Slow login shell / `ForceCommand` / stalled remote command: never invoked!
+    /// - Half-open / blackholed TCP socket: hangs until caller's timeout -> DEAD.
+    /// - Closed / reset TCP socket: fails with EOF/shutdown -> DEAD.
+    static func probeSSHChannelOpen(on parentChannel: Channel) async throws {
+        guard parentChannel.isActive else { throw ChannelError.eof }
+        let openFuture: EventLoopFuture<Channel> = parentChannel.eventLoop.flatSubmit {
+            do {
+                let sshHandler = try parentChannel.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
+                let promise = parentChannel.eventLoop.makePromise(of: Channel.self)
+                sshHandler.createChannel(promise, channelType: .session) { childChannel, _ in
+                    childChannel.eventLoop.makeSucceededVoidFuture()
+                }
+                return promise.futureResult
+            } catch {
+                return parentChannel.eventLoop.makeFailedFuture(error)
+            }
+        }
+        // Always close the bare session channel immediately upon confirmation (even if the
+        // outer timeout already gave up), so a probe can never leak a remote session slot.
+        openFuture.whenSuccess { childChannel in
+            childChannel.close(promise: nil)
+        }
+        _ = try await openFuture.get()
     }
 
     static let defaultLivenessProbe: @Sendable (SSHClient) async throws -> Void = { client in
-        _ = try await client.executeCommand("/bin/sh -c :")
+        guard let parentChannel = await extractParentChannel(from: client) else {
+            throw ChannelError.eof
+        }
+        try await probeSSHChannelOpen(on: parentChannel)
     }
 
     /// The SSH maximum packet size this client offers, which swift-nio-ssh ALSO uses
@@ -1367,7 +1466,7 @@ actor SSHConnectionCore {
             link: CitadelRequestLink(client: client, command: command),
             release: { await self.releaseHeldChannel(on: client) },
             openTimedOut: { await self.drop(client) },
-            requestTimedOut: { _ = await self.probeAndDropIfDead(client: client) })
+            channelTimedOut: { _ = await self.probeAndDropIfDead(client: client) })
     }
 
     /// A long-lived stream on a connection of its own, as every stream ran before.
@@ -1392,13 +1491,15 @@ actor SSHConnectionCore {
         heldChannels[key] = remaining > 0 ? remaining : nil
     }
 
-    /// Drops `client` if it is still the shared connection: sshd did not answer a channel
-    /// open, so the TCP connection is dead (half-open) even though it still looks
+    /// Drops `client` if it is still the shared connection: sshd did not answer at the SSH
+    /// protocol layer, so the TCP connection is dead (half-open) even though it still looks
     /// connected. Its channels end, and the next caller reconnects. A connection already
     /// replaced is left alone.
     func drop(_ client: SSHClient) async {
         guard let current = self.client, current === client else { return }
         self.client = nil
+        parentChannels.removeValue(forKey: ObjectIdentifier(client))
+        dropGeneration.increment()
         keepaliveTask?.cancel()
         keepaliveTask = nil
         probeTask?.cancel()
@@ -1451,8 +1552,31 @@ actor SSHConnectionCore {
             await drop(client)
             return false
         }
-        let alive = await Self.runLivenessProbe(timeout: timeout) {
-            try await self.livenessProbe(client)
+        let alive: Bool
+        if let customProbe = customLivenessProbe {
+            alive = await Self.runLivenessProbe(timeout: timeout) {
+                try await customProbe(client)
+            }
+        } else {
+            let key = ObjectIdentifier(client)
+            let parentChannel: Channel?
+            if let cached = parentChannels[key] {
+                parentChannel = cached
+            } else {
+                let extracted = await Self.extractParentChannel(from: client)
+                if let extracted, self.client === client {
+                    parentChannels[key] = extracted
+                }
+                parentChannel = extracted
+            }
+            guard self.client === client else { return false }
+            guard let parentChannel else {
+                await drop(client)
+                return false
+            }
+            alive = await Self.runLivenessProbe(timeout: timeout) {
+                try await Self.probeSSHChannelOpen(on: parentChannel)
+            }
         }
         if !alive {
             await drop(client)
@@ -1622,6 +1746,7 @@ actor SSHConnectionCore {
         // client and never clobbers a reconnect that lands mid-close.
         let old = client
         client = nil
+        parentChannels.removeAll()
         overflowConnect?.cancel()
         overflowConnect = nil
         overflowIdleClose?.cancel()

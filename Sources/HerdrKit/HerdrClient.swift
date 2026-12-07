@@ -49,6 +49,13 @@ public actor HerdrClient {
     /// them back. Nil keeps nothing (mocks, the bench's no-cache run, one-off clients).
     public nonisolated let contentCache: ContentCacheScope?
 
+    /// Monotonic count of dropped underlying SSH connections on this client's transport
+    /// (0 for non-SSH transports). Lets views deduplicate transport-drop input resets
+    /// against a replacement read stream's `.started` event for the same drop.
+    public nonisolated var transportGeneration: UInt64 {
+        (transport as? CitadelTransport)?.transportGeneration ?? 0
+    }
+
     public init(transport: HerdrTransport, contentCache: ContentCacheScope? = nil) {
         self.transport = transport
         self.inputSource = transport.actsAsGuest ? nil : Self.appInputSource

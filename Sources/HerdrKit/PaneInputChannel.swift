@@ -1,4 +1,4 @@
-import Citadel
+@preconcurrency import Citadel
 import Foundation
 import NIOCore
 
@@ -345,8 +345,10 @@ public final class PaneInputChannel: @unchecked Sendable {
     private func finishEnd(_ work: EndWork?) {
         guard let work else { return }
         work.waiter?.resume(throwing: work.ending)
-        // A timeout (open or ack) indicates a potentially half-open SSH connection:
-        // notify the link so the transport can drop the dead SSHClient immediately.
+        // An open or ACK timeout ends ONLY this pane input channel (delivery-uncertain,
+        // never replayed) and asynchronously asks the transport to run an SSH protocol-level
+        // liveness probe — NEVER blindly dropping a healthy shared SSHClient because a
+        // remote pane or bridge stalled.
         if work.ending == .timedOut {
             Task { [link] in await link.noteTimedOut() }
         }

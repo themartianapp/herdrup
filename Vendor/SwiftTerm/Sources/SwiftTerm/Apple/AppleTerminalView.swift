@@ -1842,7 +1842,6 @@ extension TerminalView {
     /// Update visible area
     func updateDisplay (notifyAccessibility: Bool)
     {
-        defer { pendingDisplay = displayThrottle.isScheduled }
         if terminal.synchronizedOutputActive {
             return
         }
@@ -2006,7 +2005,6 @@ extension TerminalView {
     {
         updateDisplay (notifyAccessibility: true)
         updateDebugDisplay()
-        pendingDisplay = displayThrottle.isScheduled
     }
     
     //
@@ -2031,7 +2029,6 @@ extension TerminalView {
         // callbacks and immediate interactive redraws cannot fire < 16.67 ms apart.
         let now = DispatchTime.now().uptimeNanoseconds
         if let scheduled = displayThrottle.requestThrottledDraw(at: now) {
-            pendingDisplay = true
             scheduleDisplayCallback(delayNs: scheduled.delayNs, generation: scheduled.generation)
         }
     }
@@ -2052,7 +2049,6 @@ extension TerminalView {
         case .drawNow:
             updateDisplay()
         case .rescheduleAfter(let delayNs, let nextGeneration):
-            pendingDisplay = true
             scheduleDisplayCallback(delayNs: delayNs, generation: nextGeneration)
         }
     }
@@ -2340,7 +2336,6 @@ extension TerminalView {
         case .drawNow:
             updateDisplay()
         case .scheduleAfter(let delayNs, let generation):
-            pendingDisplay = true
             scheduleDisplayCallback(delayNs: delayNs, generation: generation)
         case .alreadyScheduled:
             break
