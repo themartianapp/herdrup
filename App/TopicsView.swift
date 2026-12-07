@@ -776,33 +776,17 @@ struct TopicsPane: View {
     static let minimumConversationWidth: CGFloat = 280
 
     var body: some View {
-        Group {
-            if sizeClass == .regular {
-                // One column for the Inbox and every topic: choosing a row swaps only the
-                // conversation beside it, so the list keeps its search and scroll.
-                HStack(spacing: 0) {
-                    // Folded, the column is gone entirely; "Topics ⌥⌘T" in the header brings it back.
-                    if !model.columnHidden {
-                        column
-                    }
-                    // With the Inbox open, only the column: the Inbox beside it is the page's own chat.
-                    if !showsInbox {
-                        regularConversation
-                    }
-                }
-                .frame(maxHeight: .infinity, alignment: .top)
-            } else if let topic = model.topic(model.selectedTopicID) {
-                chat(topic, compact: true)
-                    .background(Palette.groundMachine)
-            } else if showsInbox {
-                panel
-            } else {
-                TopicsList(client: client, model: model, inboxPreview: inboxPreview,
-                           highlightsSelection: false, compact: true,
-                           onOpenInbox: onOpenInbox, onToggleColumn: nil)
-                    .background(Palette.groundMachine)
+        let regular = sizeClass == .regular
+        // One column for the Inbox and every topic (iPad): choosing a row swaps only the
+        // conversation beside it, so the list keeps its search and scroll.
+        HStack(spacing: 0) {
+            // Folded, the column is gone entirely; "Topics ⌥⌘T" in the header brings it back.
+            if regular && !model.columnHidden {
+                column
             }
+            conversation(regular: regular)
         }
+        .frame(maxHeight: .infinity, alignment: .top)
         .background { columnShortcut }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("topics-view")
@@ -831,29 +815,47 @@ struct TopicsPane: View {
             : .move(edge: .leading).combined(with: .opacity))
     }
 
-    /// iPad: the open topic's conversation beside the column, or what to do when none is open.
-    @ViewBuilder private var regularConversation: some View {
-        Group {
-            if let topic = model.topic(model.selectedTopicID) {
-                chat(topic, compact: false)
-            } else {
-                VStack(spacing: 0) {
-                    if model.columnHidden {
-                        HStack(spacing: 12) {
-                            TopicsColumnShowButton(action: toggleColumn)
-                            Spacer(minLength: 0)
-                        }
-                        .frame(height: 48).padding(.horizontal, 16)
-                        .overlay(alignment: .bottom) { Rectangle().fill(Palette.hairlineQuiet).frame(height: 1) }
-                    }
-                    Text(model.topics.isEmpty ? "Start a topic to give the agent a new line of work."
-                                              : "Choose a topic.")
-                        .font(Typography.app(14)).foregroundStyle(Palette.textDim)
-                        .multilineTextAlignment(.center).padding(24)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .accessibilityIdentifier("topics-placeholder")
-                }
+    /// Beside the column (iPad) or alone (iPhone): the open topic's conversation, or what shows
+    /// without one. The open conversation is this slot's first branch in every layout, so a
+    /// layout change (the Agents sidebar resized across the column's fit, a size-class change)
+    /// swaps only the chrome around it: the chat keeps its place in the transcript, its focus
+    /// and its draft (post-merge review of #1139).
+    @ViewBuilder private func conversation(regular: Bool) -> some View {
+        // iPad with the Inbox open: only the column; the Inbox beside it is the page's own chat.
+        if let topic = model.topic(model.selectedTopicID), !(regular && showsInbox) {
+            chat(topic, compact: !regular)
+                .background(Palette.groundMachine)
+        } else if regular {
+            if !showsInbox {
+                placeholder
             }
+        } else if showsInbox {
+            panel
+        } else {
+            TopicsList(client: client, model: model, inboxPreview: inboxPreview,
+                       highlightsSelection: false, compact: true,
+                       onOpenInbox: onOpenInbox, onToggleColumn: nil)
+                .background(Palette.groundMachine)
+        }
+    }
+
+    /// iPad, no topic open: what to do, with the column's show button when it is folded.
+    private var placeholder: some View {
+        VStack(spacing: 0) {
+            if model.columnHidden {
+                HStack(spacing: 12) {
+                    TopicsColumnShowButton(action: toggleColumn)
+                    Spacer(minLength: 0)
+                }
+                .frame(height: 48).padding(.horizontal, 16)
+                .overlay(alignment: .bottom) { Rectangle().fill(Palette.hairlineQuiet).frame(height: 1) }
+            }
+            Text(model.topics.isEmpty ? "Start a topic to give the agent a new line of work."
+                                      : "Choose a topic.")
+                .font(Typography.app(14)).foregroundStyle(Palette.textDim)
+                .multilineTextAlignment(.center).padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityIdentifier("topics-placeholder")
         }
         .background(Palette.groundMachine)
     }
