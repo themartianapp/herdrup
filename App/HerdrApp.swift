@@ -7364,6 +7364,13 @@ struct TerminalPaneContent: View {
                 .accessibilityIdentifier("find-step-probe")
                 .accessibilityLabel("\(findGeneration)")
         }
+        // UI tests: the header's foot, where the chat's rows start showing (`ChatView.topInset`).
+        .overlay(alignment: .bottomLeading) {
+            Color.clear.frame(width: 1, height: 1)
+                .allowsHitTesting(false)
+                .accessibilityElement()
+                .accessibilityIdentifier("pane-header-edge")
+        }
         #endif
         .background {
             PaneHeaderFade(ground: Palette.groundMachine)
