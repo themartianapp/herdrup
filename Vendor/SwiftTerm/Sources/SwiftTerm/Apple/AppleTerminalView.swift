@@ -1842,7 +1842,6 @@ extension TerminalView {
     /// Update visible area
     func updateDisplay (notifyAccessibility: Bool)
     {
-        defer { pendingDisplay = false }
         if terminal.synchronizedOutputActive {
             return
         }
@@ -1876,6 +1875,7 @@ extension TerminalView {
         }
 
         terminal.clearUpdateRange ()
+        displayThrottle.noteDisplayCommitted(at: DispatchTime.now().uptimeNanoseconds)
 
         #if os(macOS)
         let baseLine = frame.height
@@ -1956,7 +1956,9 @@ extension TerminalView {
         if (notifyAccessibility) {
             accessibility.invalidate ()
             #if os(iOS)
-            UIAccessibility.post(notification: .layoutChanged, argument: nil)
+            if UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning {
+                UIAccessibility.post(notification: .layoutChanged, argument: nil)
+            }
             #endif
             #if os(macOS)
             NSAccessibility.post (element: self, notification: .valueChanged)
@@ -2003,31 +2005,49 @@ extension TerminalView {
     {
         updateDisplay (notifyAccessibility: true)
         updateDebugDisplay()
-        pendingDisplay = false
     }
     
     //
     // The code below is intended to not repaint too often, which can produce flicker, for example
     // when the user refreshes the display, and this repains the screen, as dispatch delivers data
     // in blocks of 1024 bytes, which is not enough to cover the whole screen, so this delays
-    // the update for a 1/600th of a second.
+    // the update for a 1/60th of a second.
     //
     // It is also cheap, so should be called when new data has been posted or received.
     func queuePendingDisplay ()
     {
+        if !Thread.isMainThread {
+            scheduleBackgroundDisplayHop(immediate: false)
+            return
+        }
         if terminal.synchronizedOutputActive {
             return
         }
-        // throttle
-        if !pendingDisplay {
-            let fps60 = 16670000
-            // let fps30 = 16670000*2
-            let fpsDelay = fps60
-            pendingDisplay = true
-            DispatchQueue.main.asyncAfter(
-                deadline: DispatchTime (uptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + UInt64 (fpsDelay)),
-                execute: updateDisplay)
-        } else {
+        // herdr: route through the shared 60 Hz DisplayThrottle boundary so delayed
+        // callbacks and immediate interactive redraws cannot fire < 16.67 ms apart.
+        let now = DispatchTime.now().uptimeNanoseconds
+        if let scheduled = displayThrottle.requestThrottledDraw(at: now) {
+            scheduleDisplayCallback(delayNs: scheduled.delayNs, generation: scheduled.generation)
+        }
+    }
+
+    private func scheduleDisplayCallback(delayNs: UInt64, generation: UInt64) {
+        DispatchQueue.main.asyncAfter(
+            deadline: DispatchTime(uptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + delayNs)
+        ) { [weak self] in
+            self?.handleScheduledDisplay(generation: generation)
+        }
+    }
+
+    private func handleScheduledDisplay(generation: UInt64) {
+        let now = DispatchTime.now().uptimeNanoseconds
+        switch displayThrottle.scheduledCallbackFired(generation: generation, at: now) {
+        case .ignore:
+            return
+        case .drawNow:
+            updateDisplay()
+        case .rescheduleAfter(let delayNs, let nextGeneration):
+            scheduleDisplayCallback(delayNs: delayNs, generation: nextGeneration)
         }
     }
 
@@ -2285,21 +2305,51 @@ extension TerminalView {
         return lastUserInputUptimeNs
     }
 
+    /// Coalesces both ordinary and interactive background-thread feed hops onto a single
+    /// pending `DispatchQueue.main.async` closure while preserving interactive priority if
+    /// any coalesced request was interactive. All `DisplayThrottle` state stays strictly
+    /// on the main thread.
+    private func scheduleBackgroundDisplayHop(immediate: Bool) {
+        let shouldPost: Bool = {
+            userInputLock.lock()
+            defer { userInputLock.unlock() }
+            return backgroundDisplayCoalescer.enqueue(immediate: immediate)
+        }()
+        guard shouldPost else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let priority: BackgroundDisplayCoalescer.Priority? = {
+                self.userInputLock.lock()
+                defer { self.userInputLock.unlock() }
+                return self.backgroundDisplayCoalescer.take()
+            }()
+            switch priority {
+            case .immediate:
+                self.displayImmediately()
+            case .throttled:
+                self.queuePendingDisplay()
+            case nil:
+                break
+            }
+        }
+    }
+
     private func displayImmediately() {
-        guard !Thread.isMainThread else {
-            updateDisplay()
+        if !Thread.isMainThread {
+            scheduleBackgroundDisplayHop(immediate: true)
             return
         }
-        // Coalesce with the throttled path: if a redraw is already scheduled
-        // (either here or via queuePendingDisplay), don't post another. This
-        // bypasses the 16.67ms frame-rate timer so echo feels responsive, while
-        // still collapsing a burst of feed chunks into a single main-thread
-        // redraw instead of flooding the main queue with one updateDisplay per
-        // chunk. updateDisplay() clears pendingDisplay, reopening the gate.
-        guard !pendingDisplay else { return }
-        pendingDisplay = true
-        DispatchQueue.main.async { [weak self] in
-            self?.updateDisplay()
+        if terminal.synchronizedOutputActive {
+            return
+        }
+        let now = DispatchTime.now().uptimeNanoseconds
+        switch displayThrottle.requestImmediateDraw(at: now) {
+        case .drawNow:
+            updateDisplay()
+        case .scheduleAfter(let delayNs, let generation):
+            scheduleDisplayCallback(delayNs: delayNs, generation: generation)
+        case .alreadyScheduled:
+            break
         }
     }
 

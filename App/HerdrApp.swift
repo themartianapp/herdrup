@@ -93,6 +93,10 @@ struct RootView: View {
     @State private var mockDisconnected = false
     #endif
     @State private var session = 0   // bumped to force a fresh load on reconnect
+    /// Single in-flight lifecycle recovery probe shared by foreground return and
+    /// `NWPathMonitor` transitions so duplicate probes/resets never race.
+    @State private var transportRecoveryTask: Task<Void, Never>?
+    @State private var transportRecoveryToken = 0
     /// The connected machine's sessions as last seen, so a session switch starts from them (#386).
     @State private var sessionCache = SessionSwitchCache()
     /// #377: after a machine is tapped, the machine list stays up (its row reads
@@ -278,8 +282,14 @@ struct RootView: View {
         // calls (a suspended socket dies with the network); the next call connects afresh.
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { RelayTransport.closeReusedSessions() }
-            guard phase == .active, let transport else { return }
-            Task { await transport.markRequestChannelsSuspect() }
+            guard phase == .active else { return }
+            recoverTransportAfterLifecycleChange()
+        }
+        // Network path transition (Wi-Fi ↔ cellular, Tailscale utun, or reconnect):
+        // coalesce onto the single lifecycle recovery owner so one probe checks the
+        // SSH socket and input channels are reset only if the transport actually dropped.
+        .onReceive(NotificationCenter.default.publisher(for: .herdrNetworkPathChanged)) { _ in
+            recoverTransportAfterLifecycleChange()
         }
         // The anonymous daily usage ping: on launch and on every return to the foreground,
         // connected or not; `UsagePing` sends at most one a UTC day (see `UsagePingLaunch`).
@@ -855,7 +865,32 @@ struct RootView: View {
         }
     }
 
+    /// Single lifecycle recovery owner for foreground return and network-path changes.
+    /// Marks request channels suspect and triggers ONE transport liveness probe; only
+    /// notifies mounted panes to reset `PaneInputChannel` when the probe actually drops
+    /// a dead/half-open SSH connection (never prematurely killing a healthy channel or
+    /// reopening against an old dead client).
+    private func recoverTransportAfterLifecycleChange() {
+        guard let activeTransport = transport, transportRecoveryTask == nil else { return }
+        transportRecoveryToken += 1
+        let token = transportRecoveryToken
+        transportRecoveryTask = Task { @MainActor in
+            defer {
+                if transportRecoveryToken == token {
+                    transportRecoveryTask = nil
+                }
+            }
+            await activeTransport.markRequestChannelsSuspect()
+            let dropped = await activeTransport.probeConnectionIfNeeded()
+            guard !Task.isCancelled, dropped, transport === activeTransport else { return }
+            NotificationCenter.default.post(name: .herdrTransportDropped, object: nil)
+        }
+    }
+
     private func disconnect() {
+        transportRecoveryToken += 1
+        transportRecoveryTask?.cancel()
+        transportRecoveryTask = nil
         // Unregister the Live Activity token, THEN close the transport — in ONE task so the
         // unregister reaches the server over the still-open connection before close tears it down.
         // Independent tasks would race, and close winning would strand the registration
@@ -888,6 +923,9 @@ struct RootView: View {
     /// to re-entering host/key. No pin change, so the existing pin still guards.
     private func reconnect() {
         guard let creds = credentials else { return }
+        transportRecoveryToken += 1
+        transportRecoveryTask?.cancel()
+        transportRecoveryTask = nil
         let closing = transport
         Task { await closing?.close() }
         // The running Gram downloads ride the closed transport: end them, so the page
@@ -6640,6 +6678,9 @@ struct TerminalPaneContent: View {
     /// The live terminal's stream-liveness box. A `@State` reference type, so it SURVIVES
     /// a `streamGen` remount and keeps reading the same stream's evidence across one.
     @State private var terminalLiveness = StreamLiveness()
+    /// Shared handle to the mounted pane's `PaneInputSender` so control-bar keycaps
+    /// ride `pane.input.stream` in order alongside direct keyboard input.
+    @State private var terminalInput = TerminalInputBox()
     /// One-shot Ctrl shared by direct terminal input and the reply field. Native
     /// encoding owns direct chords; `handleReplyChange` owns reply-field chords.
     @State private var ctrlArmed = false
@@ -6992,6 +7033,7 @@ struct TerminalPaneContent: View {
                                          // Read on foreground to tell a suspended stream from a
                                          // still-running one; see the scenePhase handler below.
                                          liveness: terminalLiveness,
+                                         inputBox: terminalInput,
                                          controlArmed: $ctrlArmed,
                                          userInputToken: userInputToken,
                                          findRequest: findRequest,
@@ -8519,7 +8561,17 @@ struct TerminalPaneContent: View {
                             return
                         }
                     }
-                    try await client.sendText(pane: pane, text: text)
+                    // Route raw/unmanaged/direct-byte keycaps through the pane's ordered
+                    // `PaneInputSender` (`pane.input.stream` when open, else `pane.send_text`)
+                    // INSIDE this single `keySendTask` ordering boundary so they stay strictly
+                    // ordered against `.keys` (`agent.send_keys`) and surface unacked delivery
+                    // uncertainty back to `actionNote` cleanly. Named-agent `.keys` plans stay
+                    // on validated `agent.send_keys` below.
+                    if !showingChat, recoveryEpoch == nil, mountsTerminal, terminalInput.isAvailable {
+                        try await terminalInput.send(text)
+                    } else {
+                        try await client.sendText(pane: pane, text: text)
+                    }
                     outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
                     if recoveryEpoch == nil || actionNoteEpoch == recoveryEpoch {
                         setActionNote(nil)

@@ -493,7 +493,7 @@ final class PaneInputSenderTests: XCTestCase {
         sender.stop()
     }
 
-    func testOpenFailureKeepsSendTextAndRetriesOnlyAfterThirtySeconds() async {
+    func testOpenFailureKeepsSendTextAndBacksOffFromThreeSeconds() async {
         let sink = TextSink()
         let opens = Counter()
         let time = FakeTime()
@@ -506,14 +506,23 @@ final class PaneInputSenderTests: XCTestCase {
         await waitUntil("a sent") { sink.sent == ["a"] }
         await waitUntil("open tried") { opens.value == 1 }
         try? await Task.sleep(nanoseconds: 10_000_000)
+        time.advance(ms: 2_500)
         sender.enqueue("b")
         await waitUntil("b sent") { sink.sent == ["a", "b"] }
-        XCTAssertEqual(opens.value, 1, "no reopen within 30 s")
+        XCTAssertEqual(opens.value, 1, "no reopen within 3 s")
 
-        time.advance(ms: 30_001)
+        time.advance(ms: 501)
         sender.enqueue("c")
         await waitUntil("c sent") { sink.sent == ["a", "b", "c"] }
-        await waitUntil("reopened after 30 s") { opens.value == 2 }
+        await waitUntil("reopened after 3 s") { opens.value == 2 }
+        // Second consecutive failure backs off to 6 s (bounded up to 30 s).
+        time.advance(ms: 5_500)
+        sender.enqueue("d")
+        await waitUntil("d sent") { sink.sent == ["a", "b", "c", "d"] }
+        XCTAssertEqual(opens.value, 2, "second failure backs off to 6 s")
+        time.advance(ms: 501)
+        sender.enqueue("e")
+        await waitUntil("reopened after 6 s") { opens.value == 3 }
         XCTAssertFalse(sender.isStreaming)
     }
 
@@ -577,11 +586,16 @@ final class PaneInputSenderTests: XCTestCase {
         sender.enqueue("d")
         await waitUntil("d sent") { sink.sent == ["a", "d"] }
         XCTAssertEqual(frames(bridge).map(\.text), ["b", "c"], "the lost frame is never resent")
-        XCTAssertEqual(opens.value, 1, "no reopen within 30 s of a failure")
+        XCTAssertEqual(opens.value, 1, "no reopen within 3 s of a failure")
 
-        time.advance(ms: 30_001)
+        time.advance(ms: 2_500)
         sender.enqueue("e")
-        await waitUntil("reopened after 30 s") { opens.value == 2 }
+        await waitUntil("e sent") { sink.sent == ["a", "d", "e"] }
+        XCTAssertEqual(opens.value, 1, "still inside 3 s cooldown")
+
+        time.advance(ms: 501)
+        sender.enqueue("f")
+        await waitUntil("reopened after 3 s") { opens.value == 2 }
         sender.stop()
     }
 

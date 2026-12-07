@@ -5603,7 +5603,8 @@ open class Terminal {
      * a full-screen app keeps no history on.
      */
     public static let historyReplacementSequence: [UInt8] = Array ((
-        "\u{1b}[?1049l"     // main screen
+        "\u{1b}[?2026l"     // DEC 2026 synchronized output off
+        + "\u{1b}[?1049l"   // main screen
         + "\u{1b}[?6l"      // DECOM off
         + "\u{1b}[?69l"     // DECLRMM off
         + "\u{1b}[r"        // DECSTBM: full height

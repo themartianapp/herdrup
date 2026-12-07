@@ -1,4 +1,4 @@
-import Citadel
+@preconcurrency import Citadel
 import Foundation
 import NIOCore
 
@@ -13,6 +13,17 @@ protocol RequestChannelLink: Sendable {
         stdin: AsyncStream<ByteBuffer>,
         onOutput: @escaping @Sendable (ExecCommandOutput) async -> Void
     ) async throws
+
+    /// Called when an upper-layer channel operation (open, probe, single request, or
+    /// pane input ACK) times out. The bridge or pane may simply be slow while SSH is
+    /// healthy, so a shared link MUST NOT blindly drop the SSH connection — it triggers
+    /// an SSH protocol-level liveness probe and drops `SSHClient` ONLY if `sshd` itself
+    /// fails to answer at the SSH layer.
+    func noteTimedOut() async
+}
+
+extension RequestChannelLink {
+    func noteTimedOut() async {}
 }
 
 /// The production link: an exec channel on the shared SSH connection, driven the
@@ -187,6 +198,7 @@ actor RequestChannel {
     private let settings: RequestChannelSettings
     private var state = State.idle
     private var stdin: AsyncStream<ByteBuffer>.Continuation?
+    private var link: RequestChannelLink?
     private var runner: Task<Void, Never>?
     private var pending: [String: Pending] = [:]
     private var lines = LineAccumulator()
@@ -230,6 +242,7 @@ actor RequestChannel {
         guard state == .idle else { throw NotSent.closed }
         let (stream, continuation) = AsyncStream<ByteBuffer>.makeStream()
         stdin = continuation
+        self.link = link
         state = .open
         lastActivity = settings.now()
         // Holds the channel strongly for the link's lifetime: the link ends on
@@ -245,6 +258,7 @@ actor RequestChannel {
         do {
             _ = try await ping(timeout: settings.openTimeout)
         } catch {
+            // `ping` timeout already ran `expire(_:)`, which called `notifyLinkTimedOutAsync()`.
             close()
             throw error
         }
@@ -256,6 +270,10 @@ actor RequestChannel {
     /// it (a 0.9 MB transcript page takes far longer than 5 s on 3G), and closing then
     /// would fail that reply and every other pending request on a link that is
     /// working. Only a link silent for the whole budget is closed. True when alive.
+    ///
+    /// Closing here stays strictly lane-local: it tears down ONLY this `RequestChannel`
+    /// lane and asynchronously triggers an SSH protocol-level liveness probe (which drops
+    /// the shared `SSHClient` only if `sshd` itself is unresponsive).
     func probe() async -> Bool {
         guard state == .open else { return false }
         let mark = inboundBytes
@@ -268,6 +286,7 @@ actor RequestChannel {
             return true
         }
         pong.cancel()
+        notifyLinkTimedOutAsync()
         close()
         return false
     }
@@ -324,9 +343,18 @@ actor RequestChannel {
 
     private func expire(_ id: String) {
         guard pending[id] != nil else { return }
-        // A request that got no reply casts doubt on the link: the next one pings first.
+        // A request that got no reply casts doubt on this lane: the next one pings first.
+        // Do NOT drop the shared SSH connection here — a slow daemon handler on one lane
+        // can exceed `requestTimeout` while SSH is completely healthy. Instead, trigger
+        // an async SSH protocol-level liveness probe that drops SSH only if `sshd` fails.
         suspect = true
+        notifyLinkTimedOutAsync()
         abandon(id, with: TransportError.requestTimedOut(host: host))
+    }
+
+    private func notifyLinkTimedOutAsync() {
+        guard let activeLink = link else { return }
+        Task { await activeLink.noteTimedOut() }
     }
 
     /// Fails one pending request. A reply that arrives later is dropped.
@@ -416,6 +444,7 @@ actor RequestChannel {
         state = .closed
         stdin?.finish()
         stdin = nil
+        link = nil
         unusedTimer?.cancel()
         unusedTimer = nil
         let waiting = pending
@@ -478,11 +507,13 @@ actor RequestChannel {
         case bulk
     }
 
-    /// Methods whose replies can be large: transcript pages, terminal reads and
-    /// history, Gram lists and file bytes.
+    /// Methods whose replies or payloads can be large or slow: transcript pages,
+    /// terminal reads and history, agent/prompt listings, Gram lists and file bytes.
+    /// Kept off the `.interactive` lane so they never HoL-block keystrokes or control taps.
     static let bulkMethods: Set<String> = [
         "agent.transcript", "agent.read", "pane.read", "pane.history",
         "gram.list", "gram.get_file", "gram.get_file_chunk",
+        "agent.list", "prompt_log.list", "gram.upload_chunk",
     ]
 
     struct Route: Equatable {

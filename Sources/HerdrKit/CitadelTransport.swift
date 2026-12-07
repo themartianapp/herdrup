@@ -1,8 +1,8 @@
 import Foundation
-import Citadel
+@preconcurrency import Citadel
 import Crypto
 import NIOCore
-import NIOSSH
+@preconcurrency import NIOSSH
 
 /// The pure-Swift transport: swift-nio-ssh + Citadel, replacing libssh2.
 ///
@@ -44,6 +44,61 @@ final class FirstPastThePost: @unchecked Sendable {
         if claimed { return false }
         claimed = true
         return true
+    }
+}
+
+/// Lightweight inbound TCP handler installed at `.first` on a cached SSH parent channel
+/// pipeline (ahead of `NIOSSHHandler`). Observes every raw inbound TCP `ByteBuffer`
+/// delivered by `sshd` — including KEXINIT, KEX reply, NEWKEYS, channel data, stdout,
+/// and ACKs — so liveness checks know `sshd` actively spoke even if `NIOSSHHandler`
+/// locally rejects `SSH_MSG_CHANNEL_OPEN` during SSH rekeying.
+final class SSHInboundActivityHandler: ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable {
+    typealias InboundIn = ByteBuffer
+    typealias InboundOut = ByteBuffer
+
+    private let lock = NSLock()
+    private var lastInboundNs: UInt64
+
+    init(now: UInt64 = DispatchTime.now().uptimeNanoseconds) {
+        self.lastInboundNs = now
+    }
+
+    var lastInboundUptimeNs: UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return lastInboundNs
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        let buffer = self.unwrapInboundIn(data)
+        if buffer.readableBytes > 0 {
+            let now = DispatchTime.now().uptimeNanoseconds
+            lock.lock()
+            if now > lastInboundNs {
+                lastInboundNs = now
+            }
+            lock.unlock()
+        }
+        context.fireChannelRead(data)
+    }
+}
+
+/// Thread-safe monotonic counter incremented whenever `SSHConnectionCore.drop(_:)`
+/// tears down a dead SSH connection, readable without actor hops.
+private final class TransportGenerationCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: UInt64 = 0
+
+    var value: UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return current
+    }
+
+    func increment() {
+        lock.lock()
+        current &+= 1
+        lock.unlock()
     }
 }
 
@@ -433,6 +488,22 @@ public actor CitadelTransport: HerdrTransport, MachineFederationTransport, Sessi
         await requestChannels.markSuspect()
     }
 
+    /// Probes the shared SSH connection at the SSH protocol layer (if currently connected)
+    /// and drops it immediately if `sshd` does not answer. Returns `true` if a dead
+    /// connection was dropped.
+    @discardableResult
+    public func probeConnectionIfNeeded() async -> Bool {
+        await connection.probeAndDropIfDead()
+    }
+
+    /// Monotonic count of dropped underlying SSH connections on this transport.
+    /// Incremented whenever `SSHConnectionCore.drop(_:)` tears down a dead client,
+    /// allowing views to deduplicate transport-drop input resets against replacement
+    /// read-stream `.started` events for the same drop.
+    public nonisolated var transportGeneration: UInt64 {
+        connection.transportGeneration
+    }
+
     /// Opens `pane.input.stream` (`openLine` is its request) on its own exec channel of
     /// the shared SSH connection, in this transport's session. nil when the channel
     /// cannot start or the daemon refuses: the caller keeps `pane.send_text`.
@@ -677,7 +748,8 @@ struct ExecBackend: Sendable {
             },
             openLink: { command in
                 CountedSharedLink(
-                    core: connection, client: try await connection.connectedClient(), command: command)
+                    shared: { try await connection.countedSharedChannel(running: command) },
+                    dedicated: { try await connection.dedicatedChannel(running: command) })
             },
             openStreamLink: { command in
                 SharedFirstLink(
@@ -704,8 +776,15 @@ struct SharedChannelSlot: Sendable {
     let link: RequestChannelLink
     /// Gives the slot back. Called exactly once, when the channel has ended.
     let release: @Sendable () async -> Void
-    /// sshd never answered the channel open: the connection is dead.
+    /// sshd did not answer the SSH channel open before Citadel's 15 s deadline
+    /// (`CitadelError.channelCreationFailed`): verify SSH liveness via the rekey-safe
+    /// global-request probe and drop the shared connection ONLY if `sshd` itself is
+    /// unresponsive (never unconditionally drop a connection that merely rekeyed).
     let openTimedOut: @Sendable () async -> Void
+    /// An upper-layer channel operation (bridge open/probe/request or pane input ACK) timed out:
+    /// probe the SSH connection at the SSH protocol layer and drop it ONLY if `sshd` itself
+    /// fails to respond.
+    var channelTimedOut: @Sendable () async -> Void = {}
 }
 
 /// A held channel on a connection of its own; `close` closes that connection.
@@ -809,25 +888,102 @@ struct SharedFirstLink: RequestChannelLink {
     }
 }
 
-/// A held channel on the shared connection, counted against
-/// `SSHConnectionCore.sharedHeldChannelLimit` for as long as it runs.
-struct CountedSharedLink: RequestChannelLink, @unchecked Sendable {
-    let core: SSHConnectionCore
-    let client: SSHClient
-    let command: String
+/// Thread-safe box storing a timeout/probe callback for an active `CountedSharedLink`.
+private final class TimeoutActionBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var action: (@Sendable () async -> Void)?
+
+    func set(_ action: @escaping @Sendable () async -> Void) {
+        lock.lock()
+        self.action = action
+        lock.unlock()
+    }
+
+    func clear() {
+        lock.lock()
+        self.action = nil
+        lock.unlock()
+    }
+
+    func get() -> (@Sendable () async -> Void)? {
+        lock.lock()
+        defer { lock.unlock() }
+        return action
+    }
+}
+
+/// A held channel (`api-bridge --multi` or `pane.input.stream`) preferring the shared
+/// SSH connection and counted against `SSHConnectionCore.sharedHeldChannelLimit`, with
+/// `MaxSessions` overflow to a dedicated connection. Both unanswered channel opens
+/// (`CitadelError.channelCreationFailed`, which can also occur if a channel open overlaps
+/// an SSH rekey) and upper-layer channel timeouts (`noteTimedOut`) verify SSH liveness via
+/// the rekey-safe global-request probe rather than blindly dropping the shared connection.
+struct CountedSharedLink: RequestChannelLink {
+    let shared: @Sendable () async throws -> SharedChannelSlot
+    let dedicated: @Sendable () async throws -> DedicatedChannel
+    var isRefused: @Sendable (Error) -> Bool = { SharedFirstLink.isChannelRefused($0) }
+    var isOpenUnanswered: @Sendable (Error) -> Bool = { SharedFirstLink.isOpenUnanswered($0) }
+    private let timeoutAction = TimeoutActionBox()
 
     func run(
         stdin: AsyncStream<ByteBuffer>,
         onOutput: @escaping @Sendable (ExecCommandOutput) async -> Void
     ) async throws {
-        await core.retainHeldChannel(on: client)
+        let slot = try await shared()
+        if Task.isCancelled {
+            await slot.release()
+            throw CancellationError()
+        }
+        // Upper-layer timeouts (bridge open/probe/request, pane ACK) MUST probe SSH liveness
+        // rather than blindly dropping the shared SSH connection.
+        timeoutAction.set(slot.channelTimedOut)
         do {
-            try await CitadelRequestLink(client: client, command: command).run(stdin: stdin, onOutput: onOutput)
+            try await slot.link.run(stdin: stdin, onOutput: onOutput)
+            timeoutAction.clear()
+            await slot.release()
+            return
+        } catch where isRefused(error) {
+            // The shared connection hit sshd's MaxSessions limit: release the shared
+            // slot and open on a dedicated connection so `pane.input.stream` and
+            // `api-bridge --multi` never starve.
+            timeoutAction.clear()
+            await slot.release()
+        } catch where isOpenUnanswered(error) {
+            // Unanswered `SSH_MSG_CHANNEL_OPEN` (dead TCP link OR local discard during SSH rekey):
+            // verify SSH liveness before dropping the shared connection, then propagate the error.
+            timeoutAction.clear()
+            await slot.openTimedOut()
+            await slot.release()
+            throw error
         } catch {
-            await core.releaseHeldChannel(on: client)
+            timeoutAction.clear()
+            await slot.release()
             throw error
         }
-        await core.releaseHeldChannel(on: client)
+
+        try Task.checkCancellation()
+        let own = try await dedicated()
+        // Dedicated connection belongs solely to this channel: closing it never affects siblings.
+        timeoutAction.set(own.close)
+        try await withTaskCancellationHandler {
+            do {
+                try await own.link.run(stdin: stdin, onOutput: onOutput)
+            } catch {
+                timeoutAction.clear()
+                await own.close()
+                throw error
+            }
+            timeoutAction.clear()
+            await own.close()
+        } onCancel: {
+            Task { await own.close() }
+        }
+    }
+
+    func noteTimedOut() async {
+        if let action = timeoutAction.get() {
+            await action()
+        }
     }
 }
 
@@ -936,6 +1092,41 @@ actor SSHConnectionCore {
     let reconnectBackoff: (initial: Duration, maximum: Duration)
     static let defaultReconnectBackoff: (initial: Duration, maximum: Duration) = (.seconds(1), .seconds(15))
 
+    /// Periodic SSH protocol-level liveness probe: sends an RFC 4254 §7.1 global request
+    /// (`SSH_MSG_GLOBAL_REQUEST("cancel-tcpip-forward", want_reply=true)` for reserved
+    /// `"keepalive.herdr.invalid":9`) every `keepaliveInterval` while a shared `SSHClient`
+    /// is installed (skipping redundant probes on ticks where `sshd` already delivered
+    /// inbound TCP bytes). Unlike opening a `.session` child channel, `NIOSSHHandler`
+    /// queues global requests cleanly while rekeying (`stateMachine.isActive == false`) and
+    /// flushes them as soon as rekey completes — NEVER creating or leaking a pending
+    /// `SSHChildChannel` in `SSHChannelMultiplexer`, NEVER consuming a `MaxSessions` slot,
+    /// and NEVER invoking `/bin/sh` or `ForceCommand`. Treats `SSH_MSG_REQUEST_FAILURE`
+    /// (`NIOSSHError.globalRequestRefused`), `SSH_MSG_REQUEST_SUCCESS`, and observed inbound
+    /// TCP bytes from `sshd` during/around SSH rekeying as ALIVE; drops `SSHClient` ONLY if
+    /// `sshd` itself fails to respond at the SSH/TCP layer.
+    static let defaultKeepaliveInterval: Duration = .seconds(15)
+    static let defaultKeepaliveTimeout: Duration = .seconds(5)
+    /// Window before a probe starts during which recent inbound TCP bytes from `sshd`
+    /// may have been a `KEXINIT` that put `NIOSSHHandler` into `.rekeying` right before
+    /// our bare `SSH_MSG_CHANNEL_OPEN` fired.
+    static let recentInboundWindowNs: UInt64 = 2_000_000_000
+
+    private struct TrackedParentChannel: Sendable {
+        let channel: Channel
+        let inboundActivity: SSHInboundActivityHandler
+    }
+
+    let keepaliveInterval: Duration?
+    let keepaliveTimeout: Duration
+    private var parentChannels: [ObjectIdentifier: TrackedParentChannel] = [:]
+    private var keepaliveTask: Task<Void, Never>?
+    private var probeTask: Task<Bool, Never>?
+    /// Thread-safe monotonic drop generation bumped inside `drop(_:)` before `client.close()`,
+    /// readable synchronously from views to deduplicate transport-drop input resets.
+    private let dropGeneration = TransportGenerationCounter()
+
+    nonisolated var transportGeneration: UInt64 { dropGeneration.value }
+
     /// Held channels (streams, request channels, input channels) open on each client.
     private var heldChannels: [ObjectIdentifier: Int] = [:]
     /// How many held channels the shared connection carries before a stream takes a
@@ -948,12 +1139,133 @@ actor SSHConnectionCore {
 
     init(
         credentials: SSHCredentials, hostKeyValidator: SSHHostKeyValidator, connectTimeoutNanoseconds: UInt64,
-        reconnectBackoff: (initial: Duration, maximum: Duration) = SSHConnectionCore.defaultReconnectBackoff
+        reconnectBackoff: (initial: Duration, maximum: Duration) = SSHConnectionCore.defaultReconnectBackoff,
+        keepaliveInterval: Duration? = SSHConnectionCore.defaultKeepaliveInterval,
+        keepaliveTimeout: Duration = SSHConnectionCore.defaultKeepaliveTimeout
     ) {
         self.credentials = credentials
         self.hostKeyValidator = hostKeyValidator
         self.connectTimeoutNanoseconds = connectTimeoutNanoseconds
         self.reconnectBackoff = reconnectBackoff
+        self.keepaliveInterval = keepaliveInterval
+        self.keepaliveTimeout = keepaliveTimeout
+    }
+
+    /// Sentinel error carrying the underlying TCP `Channel` captured inside
+    /// `createDirectTCPIPChannel`'s local initializer BEFORE any SSH packet is sent.
+    private struct ParentChannelCaptured: Error {
+        let channel: Channel
+    }
+
+    /// Extracts the underlying TCP `Channel` holding `NIOSSHHandler` from a connected
+    /// `SSHClient` without sending any bytes on the wire.
+    ///
+    /// `createDirectTCPIPChannel` invokes its `initialize` callback on the event loop
+    /// before `SSHChildChannel.initializerComplete` emits `SSH_MSG_CHANNEL_OPEN`.
+    /// Capturing `childChannel.parent` and failing the initializer aborts locally with
+    /// zero network I/O and returns the parent TCP channel.
+    static func extractParentChannel(from client: SSHClient) async -> Channel? {
+        guard client.isConnected,
+              let originator = try? SocketAddress(ipAddress: "127.0.0.1", port: 0)
+        else { return nil }
+        do {
+            let unexpected = try await client.createDirectTCPIPChannel(
+                using: SSHChannelType.DirectTCPIP(
+                    targetHost: "127.0.0.1",
+                    targetPort: 0,
+                    originatorAddress: originator
+                )
+            ) { childChannel in
+                if let parent = childChannel.parent {
+                    return childChannel.eventLoop.makeFailedFuture(ParentChannelCaptured(channel: parent))
+                }
+                return childChannel.eventLoop.makeFailedFuture(CitadelError.channelCreationFailed)
+            }
+            try? await unexpected.close()
+            return nil
+        } catch let captured as ParentChannelCaptured {
+            return captured.channel
+        } catch {
+            return nil
+        }
+    }
+
+    /// Probes SSH protocol-level liveness on `parentChannel` by sending an RFC 4254 §7.1
+    /// `SSH_MSG_GLOBAL_REQUEST("cancel-tcpip-forward", want_reply=true)` for a reserved
+    /// non-existent listener (`"keepalive.herdr.invalid":9`).
+    ///
+    /// - Healthy `sshd` (even at `MaxSessions` full, or with a hanging login shell /
+    ///   `ForceCommand`): replies `SSH_MSG_REQUEST_FAILURE` (`NIOSSHError.globalRequestRefused`,
+    ///   classified as ALIVE by `isAliveProbeError`) or `SSH_MSG_REQUEST_SUCCESS` without
+    ///   allocating any child channel or running any command.
+    /// - Active SSH key re-exchange (`.rekeying`): `NIOSSHHandler.sendGlobalRequestsIfPossible`
+    ///   gates on `stateMachine.isActive`, queueing the request safely in `pendingGlobalRequests`
+    ///   and flushing it once rekey completes — zero leaked child channels or waiters.
+    /// - Half-open / blackholed TCP socket: hangs until caller's timeout -> DEAD; `drop(_:)`
+    ///   closes `parentChannel` and `NIOSSHHandler.handlerRemoved` drains all pending promises.
+    /// - Closed / reset TCP socket: fails with EOF/shutdown -> DEAD.
+    static func probeSSHGlobalRequest(on parentChannel: Channel) async throws {
+        guard parentChannel.isActive else { throw ChannelError.eof }
+        let responseFuture: EventLoopFuture<GlobalRequest.TCPForwardingResponse?> = parentChannel.eventLoop.flatSubmit {
+            do {
+                let sshHandler = try parentChannel.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
+                let promise = parentChannel.eventLoop.makePromise(of: GlobalRequest.TCPForwardingResponse?.self)
+                sshHandler.sendTCPForwardingRequest(
+                    .cancel(host: "keepalive.herdr.invalid", port: 9),
+                    promise: promise
+                )
+                return promise.futureResult
+            } catch {
+                return parentChannel.eventLoop.makeFailedFuture(error)
+            }
+        }
+        _ = try await responseFuture.get()
+    }
+
+    /// Extracts the parent TCP channel for `client` and installs one `SSHInboundActivityHandler`
+    /// at `.first` on its pipeline (idempotent if already installed).
+    private static func attachInboundTracker(to client: SSHClient) async -> TrackedParentChannel? {
+        guard let parentChannel = await extractParentChannel(from: client),
+              parentChannel.isActive
+        else { return nil }
+        do {
+            let tracker: SSHInboundActivityHandler = try await parentChannel.eventLoop.submit {
+                if let existing = try? parentChannel.pipeline.syncOperations.handler(type: SSHInboundActivityHandler.self) {
+                    return existing
+                }
+                let handler = SSHInboundActivityHandler()
+                try parentChannel.pipeline.syncOperations.addHandler(handler, position: .first)
+                return handler
+            }.get()
+            return TrackedParentChannel(channel: parentChannel, inboundActivity: tracker)
+        } catch {
+            return nil
+        }
+    }
+
+    private func ensureTrackedParentChannel(
+        for client: SSHClient,
+        shouldCache: () -> Bool
+    ) async -> TrackedParentChannel? {
+        let key = ObjectIdentifier(client)
+        if let cached = parentChannels[key] {
+            return cached
+        }
+        let tracked = await Self.attachInboundTracker(to: client)
+        if let tracked, shouldCache() {
+            parentChannels[key] = tracked
+        }
+        return tracked
+    }
+
+    private static func durationNanoseconds(_ duration: Duration) -> UInt64 {
+        let (seconds, attoseconds) = duration.components
+        guard seconds >= 0 else { return 0 }
+        let secNs = UInt64(seconds).multipliedReportingOverflow(by: 1_000_000_000)
+        if secNs.overflow { return .max }
+        let subNs = UInt64(max(0, attoseconds) / 1_000_000_000)
+        let total = secNs.partialValue.addingReportingOverflow(subNs)
+        return total.overflow ? .max : total.partialValue
     }
 
     /// The SSH maximum packet size this client offers, which swift-nio-ssh ALSO uses
@@ -995,6 +1307,7 @@ actor SSHConnectionCore {
         }
         do {
             let connected = try await task.value
+            let tracked = await Self.attachInboundTracker(to: connected)
             // Validate AFTER the suspension, under actor isolation. If close() ran
             // while we awaited, this session is orphaned — close() already believes
             // there is nothing to tear down, so reap it rather than installing a live
@@ -1004,7 +1317,14 @@ actor SSHConnectionCore {
                 try? await connected.close()
                 throw CancellationError()
             }
+            if let previous = self.client, previous !== connected {
+                parentChannels.removeValue(forKey: ObjectIdentifier(previous))
+            }
             client = connected
+            if let tracked {
+                parentChannels[ObjectIdentifier(connected)] = tracked
+            }
+            startKeepalive(for: connected)
             if connectTask == task {
                 connectTask = nil
                 connectFailures = 0
@@ -1063,10 +1383,23 @@ actor SSHConnectionCore {
             let shared = try await connectedClient()
             do {
                 return try await trackedExecute(command, on: shared)
+            } catch where SharedFirstLink.isOpenUnanswered(error) {
+                // Citadel's 15 s channel-open deadline fires both on a dead TCP link AND when
+                // NIOSSH locally discards SSH_MSG_CHANNEL_OPEN during a server-initiated rekey.
+                // Verify SSH liveness via our rekey-safe global-request probe before dropping
+                // the shared client, and always rethrow the failed exec's error to the caller.
+                _ = await probeAndDropIfDead(client: shared)
+                throw error
             } catch where SharedFirstLink.isChannelRefused(error) {
                 if execsInFlight[ObjectIdentifier(shared), default: 0] == 0 || waited >= Self.refusedExecPatience {
                     do {
-                        return try await trackedExecute(command, on: overflowClient())
+                        let overflow = try await overflowClient()
+                        do {
+                            return try await trackedExecute(command, on: overflow)
+                        } catch where SharedFirstLink.isOpenUnanswered(error) {
+                            _ = await probeOverflowAndDropIfDead(overflow)
+                            throw error
+                        }
                     } catch where SharedFirstLink.isChannelRefused(error) && waited < Self.refusedExecPatience {}
                 }
             }
@@ -1164,6 +1497,7 @@ actor SSHConnectionCore {
             if overflowConnect == task { overflowConnect = nil }
             throw error
         }
+        let tracked = await Self.attachInboundTracker(to: connected)
         guard gen == generation else {
             try? await connected.close()
             throw CancellationError()
@@ -1171,7 +1505,13 @@ actor SSHConnectionCore {
         if overflowConnect == task {
             overflowConnect = nil
             let replaced = overflow
+            if let replaced, replaced !== connected {
+                parentChannels.removeValue(forKey: ObjectIdentifier(replaced))
+            }
             overflow = connected
+            if let tracked {
+                parentChannels[ObjectIdentifier(connected)] = tracked
+            }
             if let replaced { try? await replaced.close() }
         }
         guard let current = overflow, current === connected else { throw CancellationError() }
@@ -1181,8 +1521,34 @@ actor SSHConnectionCore {
     private func closeOverflowIfIdle(_ client: SSHClient) async {
         guard let overflow, overflow === client, execsInFlight[ObjectIdentifier(client)] == nil else { return }
         self.overflow = nil
+        parentChannels.removeValue(forKey: ObjectIdentifier(client))
+        overflowIdleClose?.cancel()
         overflowIdleClose = nil
         try? await client.close()
+    }
+
+    private func dropOverflow(_ client: SSHClient) async {
+        guard let overflow, overflow === client else { return }
+        self.overflow = nil
+        parentChannels.removeValue(forKey: ObjectIdentifier(client))
+        overflowIdleClose?.cancel()
+        overflowIdleClose = nil
+        try? await client.close()
+    }
+
+    @discardableResult
+    private func probeOverflowAndDropIfDead(_ client: SSHClient, timeout: Duration? = nil) async -> Bool {
+        guard let current = self.overflow, current === client else { return false }
+        let alive = await checkParentChannelAlive(
+            for: client,
+            timeout: timeout ?? keepaliveTimeout,
+            isStillCurrent: { self.overflow === client }
+        )
+        if !alive {
+            await dropOverflow(client)
+            return true
+        }
+        return false
     }
 
     /// Whether the overflow connection is open. Test-only.
@@ -1205,7 +1571,21 @@ actor SSHConnectionCore {
         return SharedChannelSlot(
             link: CitadelRequestLink(client: client, command: command),
             release: { await self.releaseHeldChannel(on: client) },
-            openTimedOut: { await self.drop(client) })
+            openTimedOut: { _ = await self.probeAndDropIfDead(client: client) })
+    }
+
+    /// A counted slot on the shared connection for a held channel (`api-bridge --multi`,
+    /// `pane.input.stream`). Unlike `sharedChannel`, it does not skip the shared connection
+    /// at `sharedHeldChannelLimit`; instead `CountedSharedLink` overflows to a dedicated
+    /// connection if sshd actually rejects the channel open (`MaxSessions`).
+    func countedSharedChannel(running command: String) async throws -> SharedChannelSlot {
+        let client = try await connectedClient()
+        retainHeldChannel(on: client)
+        return SharedChannelSlot(
+            link: CitadelRequestLink(client: client, command: command),
+            release: { await self.releaseHeldChannel(on: client) },
+            openTimedOut: { _ = await self.probeAndDropIfDead(client: client) },
+            channelTimedOut: { _ = await self.probeAndDropIfDead(client: client) })
     }
 
     /// A long-lived stream on a connection of its own, as every stream ran before.
@@ -1230,20 +1610,215 @@ actor SSHConnectionCore {
         heldChannels[key] = remaining > 0 ? remaining : nil
     }
 
-    /// Drops `client` if it is still the shared connection: sshd did not answer a channel
-    /// open, so the TCP connection is dead (half-open) even though it still looks
+    /// Drops `client` if it is still the shared connection: sshd did not answer at the SSH
+    /// protocol layer, so the TCP connection is dead (half-open) even though it still looks
     /// connected. Its channels end, and the next caller reconnects. A connection already
     /// replaced is left alone.
     func drop(_ client: SSHClient) async {
         guard let current = self.client, current === client else { return }
         self.client = nil
+        parentChannels.removeValue(forKey: ObjectIdentifier(client))
+        dropGeneration.increment()
+        keepaliveTask?.cancel()
+        keepaliveTask = nil
+        probeTask?.cancel()
+        probeTask = nil
         try? await client.close()
+    }
+
+    /// Actively probes the currently installed shared SSH connection and drops it if
+    /// dead/half-open. Concurrent callers coalesce onto one in-flight probe.
+    /// Returns `true` if a live connection was dropped during this probe.
+    @discardableResult
+    func probeAndDropIfDead(client target: SSHClient? = nil, timeout: Duration? = nil) async -> Bool {
+        if let target, self.client !== target {
+            return false
+        }
+        if let existing = probeTask {
+            return await existing.value
+        }
+        guard let current = client else { return false }
+        let budget = timeout ?? keepaliveTimeout
+        let task = Task<Bool, Never> { [weak self] in
+            guard let self else { return false }
+            let stillAlive = await self.probeClientIfCurrent(current, timeout: budget)
+            return !stillAlive
+        }
+        probeTask = task
+        let dropped = await task.value
+        if probeTask == task { probeTask = nil }
+        return dropped
+    }
+
+    private func isCurrentClient(_ client: SSHClient) -> Bool {
+        self.client === client
+    }
+
+    private func hasRecentInboundActivity(
+        for client: SSHClient,
+        since tickStartNs: UInt64,
+        withinNs intervalNs: UInt64
+    ) -> Bool {
+        guard let current = self.client, current === client,
+              client.isConnected,
+              let tracked = parentChannels[ObjectIdentifier(client)],
+              tracked.channel.isActive
+        else { return false }
+        let lastInbound = tracked.inboundActivity.lastInboundUptimeNs
+        guard lastInbound > tickStartNs else { return false }
+        let now = DispatchTime.now().uptimeNanoseconds
+        return now >= lastInbound && (now - lastInbound) < intervalNs
+    }
+
+    private func startKeepalive(for client: SSHClient) {
+        keepaliveTask?.cancel()
+        keepaliveTask = nil
+        guard let interval = keepaliveInterval, interval > .zero else { return }
+        let timeout = keepaliveTimeout
+        let intervalNs = Self.durationNanoseconds(interval)
+        keepaliveTask = Task { [weak self] in
+            while !Task.isCancelled {
+                let tickStartNs = DispatchTime.now().uptimeNanoseconds
+                do { try await Task.sleep(for: interval) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                if await self.hasRecentInboundActivity(for: client, since: tickStartNs, withinNs: intervalNs) {
+                    continue
+                }
+                let dropped = await self.probeAndDropIfDead(client: client, timeout: timeout)
+                if dropped { return }
+                let stillCurrent = await self.isCurrentClient(client)
+                if !stillCurrent { return }
+            }
+        }
+    }
+
+    private func checkParentChannelAlive(
+        for client: SSHClient,
+        timeout: Duration,
+        isStillCurrent: () -> Bool
+    ) async -> Bool {
+        guard isStillCurrent() else { return false }
+        if !client.isConnected {
+            return false
+        }
+        guard let tracked = await ensureTrackedParentChannel(for: client, shouldCache: isStillCurrent) else {
+            return false
+        }
+        guard isStillCurrent() else { return false }
+        let parentChannel = tracked.channel
+        let tracker = tracked.inboundActivity
+        guard parentChannel.isActive else {
+            return false
+        }
+
+        let probeStartNs = DispatchTime.now().uptimeNanoseconds
+        let priorInboundNs = tracker.lastInboundUptimeNs
+        let recentInboundBeforeProbe = probeStartNs >= priorInboundNs
+            && (probeStartNs - priorInboundNs) < Self.recentInboundWindowNs
+
+        let firstAttemptAlive = await Self.runLivenessProbe(timeout: timeout) {
+            try await Self.probeSSHGlobalRequest(on: parentChannel)
+        }
+        if firstAttemptAlive {
+            return true
+        }
+        guard parentChannel.isActive else {
+            return false
+        }
+        if tracker.lastInboundUptimeNs > probeStartNs {
+            // Inbound TCP bytes arrived from sshd AFTER the probe started (e.g. rekey
+            // packets completed or a sibling command received data while the global
+            // request waited for `.active`): proven alive.
+            return true
+        }
+        if recentInboundBeforeProbe && isStillCurrent() {
+            // sshd sent bytes immediately before `probeStartNs` (e.g. KEXINIT put NIOSSH
+            // into `.rekeying` just before the probe fired, and rekey is still finishing).
+            // Run one confirmation global-request probe within another timeout window.
+            let confirmAlive = await Self.runLivenessProbe(timeout: timeout) {
+                try await Self.probeSSHGlobalRequest(on: parentChannel)
+            }
+            return confirmAlive || (parentChannel.isActive && tracker.lastInboundUptimeNs > probeStartNs)
+        }
+        return false
+    }
+
+    private func probeClientIfCurrent(_ client: SSHClient, timeout: Duration) async -> Bool {
+        guard let current = self.client, current === client else { return false }
+        let alive = await checkParentChannelAlive(
+            for: client,
+            timeout: timeout,
+            isStillCurrent: { self.client === client }
+        )
+        if !alive {
+            await drop(client)
+            return false
+        }
+        return self.client === client
+    }
+
+    /// Errors proving `sshd` actively responded to our SSH global-request liveness probe:
+    /// `SSH_MSG_REQUEST_FAILURE` (`NIOSSHError.globalRequestRefused`) in reply to our
+    /// `cancel-tcpip-forward` request.
+    static func isAliveProbeError(_ error: Error) -> Bool {
+        (error as? NIOSSHError)?.type == .globalRequestRefused
+    }
+
+    /// Runs `probe` bounded by `timeout`. Returns true when the probe succeeds OR throws
+    /// `NIOSSHError.globalRequestRefused` (`SSH_MSG_REQUEST_FAILURE` proving `sshd` answered);
+    /// returns false on timeout or transport/channel failure.
+    static func runLivenessProbe(
+        timeout: Duration,
+        probe: @escaping @Sendable () async throws -> Void
+    ) async -> Bool {
+        let settled = FirstPastThePost()
+        return await withCheckedContinuation { continuation in
+            let work = Task {
+                do {
+                    try await probe()
+                    if settled.claim() { continuation.resume(returning: true) }
+                } catch where Self.isAliveProbeError(error) {
+                    if settled.claim() { continuation.resume(returning: true) }
+                } catch {
+                    if settled.claim() { continuation.resume(returning: false) }
+                }
+            }
+            Task {
+                try? await Task.sleep(for: timeout)
+                guard settled.claim() else { return }
+                work.cancel()
+                continuation.resume(returning: false)
+            }
+        }
+    }
+
+    /// Identity of the currently connected shared `SSHClient` (Sendable snapshot for tests).
+    func connectedClientID() async throws -> ObjectIdentifier {
+        ObjectIdentifier(try await connectedClient())
+    }
+
+    /// Runs `command` on the shared connection and collects its UTF-8 stdout (Sendable for tests).
+    func executeStdoutForTesting(_ command: String) async throws -> String {
+        let stream = try await execute(command)
+        var output = ""
+        for try await chunk in stream {
+            if case .stdout(let bytes) = chunk {
+                output += String(buffer: bytes)
+            }
+        }
+        return output
     }
 
     /// Held channels open on the shared connection now. Test-only.
     var sharedHeldChannelCount: Int {
         guard let client else { return 0 }
         return heldChannels[ObjectIdentifier(client), default: 0]
+    }
+
+    /// Underlying parent TCP `Channel` of the currently installed shared `SSHClient`. Test-only.
+    func currentParentChannelForTesting() -> Channel? {
+        guard let client else { return nil }
+        return parentChannels[ObjectIdentifier(client)]?.channel
     }
 
     func makeConnection() async throws -> SSHClient {
@@ -1342,6 +1917,10 @@ actor SSHConnectionCore {
         generation &+= 1
         connectTask?.cancel()
         connectTask = nil
+        keepaliveTask?.cancel()
+        keepaliveTask = nil
+        probeTask?.cancel()
+        probeTask = nil
         // Snapshot and CLEAR the slot BEFORE awaiting teardown. Awaiting the old
         // client's close is a suspension point, and actor reentrancy lets a NEW
         // generation connect install a fresh client during it (a legitimate
@@ -1350,6 +1929,7 @@ actor SSHConnectionCore {
         // client and never clobbers a reconnect that lands mid-close.
         let old = client
         client = nil
+        parentChannels.removeAll()
         overflowConnect?.cancel()
         overflowConnect = nil
         overflowIdleClose?.cancel()
@@ -1372,6 +1952,7 @@ actor SSHConnectionCore {
 /// newlines keeps every line intact.
 struct LineAccumulator {
     private var bytes: [UInt8] = []
+    private var readOffset = 0
 
     /// Appends a chunk and returns the lines it completed (newline stripped).
     mutating func append(_ buffer: ByteBuffer) -> [String] {
@@ -1383,22 +1964,42 @@ struct LineAccumulator {
     }
 
     private mutating func append<Chunk: Sequence>(bytes chunk: Chunk) -> [String] where Chunk.Element == UInt8 {
+        let searchStart = bytes.count
         bytes.append(contentsOf: chunk)
         var lines: [String] = []
-        while let newline = bytes.firstIndex(of: UInt8(ascii: "\n")) {
-            lines.append(String(decoding: bytes[..<newline], as: UTF8.self))
-            bytes.removeSubrange(...newline)
+        var scan = searchStart
+        while scan < bytes.count {
+            if bytes[scan] == UInt8(ascii: "\n") {
+                lines.append(String(decoding: bytes[readOffset..<scan], as: UTF8.self))
+                readOffset = scan + 1
+            }
+            scan += 1
         }
+        compactIfNeeded()
         return lines
     }
 
     /// Bytes remain after the last newline (an unterminated final line).
-    var hasRemainder: Bool { !bytes.isEmpty }
+    var hasRemainder: Bool { readOffset < bytes.count }
 
     /// Decodes and clears whatever is left after the last newline.
     mutating func flush() -> String {
-        defer { bytes.removeAll() }
-        return String(decoding: bytes, as: UTF8.self)
+        defer {
+            bytes.removeAll(keepingCapacity: false)
+            readOffset = 0
+        }
+        return String(decoding: bytes[readOffset...], as: UTF8.self)
+    }
+
+    private mutating func compactIfNeeded() {
+        if readOffset == bytes.count {
+            let keep = bytes.capacity <= 64 * 1024
+            bytes.removeAll(keepingCapacity: keep)
+            readOffset = 0
+        } else if readOffset >= 4096 && readOffset * 2 >= bytes.count {
+            bytes.removeFirst(readOffset)
+            readOffset = 0
+        }
     }
 }
 

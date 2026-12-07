@@ -22,6 +22,33 @@ private final class ResumeGate: @unchecked Sendable {
     }
 }
 
+/// Shares the mounted pane's `PaneInputSender` with the hosting screen so raw/direct-byte
+/// control-bar keycaps ride the same ordered `pane.input.stream` as direct typing while
+/// awaiting acknowledgement inside the host's single `keySendTask` ordering boundary.
+@MainActor
+final class TerminalInputBox {
+    private var ownerToken: UUID?
+    private var sendHandler: ((String) async throws -> Void)?
+
+    var isAvailable: Bool { sendHandler != nil }
+
+    func attach(owner: UUID, send: @escaping (String) async throws -> Void) {
+        ownerToken = owner
+        sendHandler = send
+    }
+
+    func detach(owner: UUID) {
+        guard ownerToken == owner else { return }
+        ownerToken = nil
+        sendHandler = nil
+    }
+
+    func send(_ text: String) async throws {
+        guard let sendHandler else { throw PaneInputSender.DeliveryError.stopped }
+        try await sendHandler(text)
+    }
+}
+
 private struct TerminalGeometryTarget: Equatable {
     let cols: Int
     let rows: Int
@@ -153,6 +180,9 @@ struct LiveTerminalView: UIViewRepresentable {
     /// Shared with the host so it can ask whether this pane's stream is alive before
     /// deciding to remount on foreground. Written by the Coordinator, read by the host.
     var liveness: StreamLiveness? = nil
+    /// Shared with the host so control-bar keycaps can write directly onto the pane's
+    /// `PaneInputSender` (`pane.input.stream`) instead of serialized RPCs.
+    var inputBox: TerminalInputBox? = nil
     /// The host's one-shot Ctrl toggle, shared so a Ctrl tap applies to whichever
     /// input path is active: the reply field (`handleReplyChange`) or, now, direct
     /// typing into the terminal, where SwiftTerm's own `controlModifier` does the
@@ -225,6 +255,7 @@ struct LiveTerminalView: UIViewRepresentable {
         // BEFORE attach, which starts the stream: the first frame must be recorded, or a
         // pane that connects while the app is backgrounding looks stale on return.
         context.coordinator.liveness = liveness
+        context.coordinator.bindInputBox(inputBox)
         // SEED both baselines from the host before the first `updateUIView`. A remount
         // (the header refresh bumps `streamGen`) builds a fresh Coordinator while the
         // host's `@State` survives, so defaulting them replays the last jump as a second
@@ -253,6 +284,7 @@ struct LiveTerminalView: UIViewRepresentable {
         // A remount builds a fresh Coordinator while the host's box survives, so re-point
         // it every pass rather than only at mount.
         context.coordinator.liveness = liveness
+        context.coordinator.bindInputBox(inputBox)
         context.coordinator.onTailStateChange = onTailStateChange
         context.coordinator.onHistoryPagingChange = onHistoryPagingChange
         // setForeground BEFORE performJumpToTail, deliberately. The jump sends bytes and is
@@ -270,7 +302,6 @@ struct LiveTerminalView: UIViewRepresentable {
         // while the scene is not active, holds its caret steady: the blink is a repeating
         // animation that keeps the window compositing (#427).
         terminalView.caretBlinkPaused = !isForeground || scenePhase != .active || Self.steadyCaret
-        context.coordinator.directFocusIntended = wantsTerminalKeyFocus && !viewOnly
         context.coordinator.performJumpToTail(ifTokenChanged: jumpToTailToken)
         context.coordinator.loadEarlierHistory(ifTokenChanged: loadEarlierHistoryToken)
         // Before the focus decision below: a host-delivered keycap is the user acting
@@ -295,57 +326,40 @@ struct LiveTerminalView: UIViewRepresentable {
         //
         // Only a FOREGROUND pane mid-selection keeps its responder, which is what stops a
         // SwiftUI body pass from hiding the Copy menu.
+        let focusNow = CACurrentMediaTime()
         if wantsTerminalKeyFocus && !viewOnly {
+            context.coordinator.focusSync.clearPendingFocus()
+            context.coordinator.focusSync.clearScrollSuppression()
+            context.coordinator.directFocusIntended = true
             if !terminalView.isFirstResponder { _ = terminalView.becomeFirstResponder() }
         } else {
             if !isForeground { terminalView.clearSelection() }
-            // THE SELECTION GUARD MUST NOT OUTRANK AN EXPLICIT COLLAPSE, and it did.
-            //
-            // `!uiView.hasActiveSelection` exists so an incidental SwiftUI body pass cannot yank
-            // the responder mid-selection and take the Copy menu with it. But the collapse chevron
-            // reaches this same else-branch by clearing both focus flags, and while a word was
-            // selected the guard refused the resign — so the keyboard stayed up, and because
-            // clearing the flags also hides the chevron, its only dismiss affordance vanished with
-            // it. The reader was left with a keyboard over 40% of the pane and no way down.
-            // Measured and reported by review; the chevron was the feature added to fix exactly
-            // this class of problem, so it failing in the PR's own headline flow is the worst place
-            // for it.
-            //
-            // `collapseToken` distinguishes the two cases: an incidental pass still respects the
-            // selection, while a deliberate collapse resigns regardless and keeps the selection
-            // intact in the model. Resigning hides the system Copy menu, which is the honest
-            // consequence of asking for the keyboard to go away — and the selection is still
-            // there, so a double tap re-presents it without re-selecting. Review endorsed that
-            // behaviour choice; what it rejected was my first MECHANISM for it.
-            //
-            // A MONOTONIC TOKEN, NOT A BOOL SET-AND-ASYNC-RESET, and this is the second defect
-            // review found in this one gate. My first fix set a `collapseRequested` flag and
-            // cleared it in `DispatchQueue.main.async`, intending "true for exactly the next body
-            // pass". That does not hold: the GCD main-queue drain runs BEFORE SwiftUI's deferred
-            // update flush, so this method would have observed the flag already false, refused the
-            // resign, and reproduced the very defect it was written to fix — an INERT fix that
-            // would have tested green as an unchanged bug.
-            //
-            // A token cannot be coalesced away. It carries no lifetime and no assumption about
-            // which pass reads it: whichever pass observes a value the Coordinator has not
-            // consumed is the collapse, and every later pass sees a consumed one. This is the
-            // pattern `performJumpToTail(ifTokenChanged:)` already uses two dozen lines up, so
-            // it is also the pattern this file had already settled on for exactly this problem.
-            //
-            // Consumed HERE rather than beside `performJumpToTail`, so a pass that re-requests
-            // focus cannot silently eat a collapse it was never going to act on.
             let deliberateCollapse = context.coordinator.consumeCollapse(ifTokenChanged: collapseToken)
-            if terminalView.isFirstResponder,
-               viewOnly || !isForeground || deliberateCollapse || !terminalView.hasActiveSelection {
-                terminalView.resignFirstResponder()
-                // Losing the keyboard is an explicit dismissal: an armed one-shot must not
-                // survive to modify whatever is typed next, in this pane or another.
-                context.coordinator.cancelArmedControl()
-                // A DEBUG-only probe so a UI test can observe WHICH branch resigned. Without
-                // this call `fr` would only ever be sampled at gesture time and the collapse would
-                // stay unobservable — which is precisely how the inert first mechanism escaped.
-                // Compiled out in Release and inert without the mock env var.
-                context.coordinator.publishSelectionProbe(deliberateCollapse ? "collapseResign" : "passResign")
+            let suppressResign = context.coordinator.focusSync.shouldSuppressResign(
+                now: focusNow,
+                deliberateCollapse: deliberateCollapse,
+                isForeground: isForeground,
+                viewOnly: viewOnly)
+            if suppressResign {
+                // An in-flight SwiftUI pass (e.g., a rosterAgents tick) arrived with
+                // stale `wantsTerminalKeyFocus == false` before our recent focus request
+                // round-tripped through SwiftUI: keep direct focus alive instead of
+                // resigning out from under an actively focused terminal.
+                context.coordinator.directFocusIntended = true
+            } else {
+                context.coordinator.directFocusIntended = false
+                if terminalView.isFirstResponder,
+                   viewOnly || !isForeground || deliberateCollapse || !terminalView.hasActiveSelection {
+                    terminalView.resignFirstResponder()
+                    // Losing the keyboard is an explicit dismissal: an armed one-shot must not
+                    // survive to modify whatever is typed next, in this pane or another.
+                    context.coordinator.cancelArmedControl()
+                    // A DEBUG-only probe so a UI test can observe WHICH branch resigned. Without
+                    // this call `fr` would only ever be sampled at gesture time and the collapse would
+                    // stay unobservable — which is precisely how the inert first mechanism escaped.
+                    // Compiled out in Release and inert without the mock env var.
+                    context.coordinator.publishSelectionProbe(deliberateCollapse ? "collapseResign" : "passResign")
+                }
             }
         }
         // Fitting the stream to the width owns the font, so `fontSize` is ignored.
@@ -702,6 +716,24 @@ struct LiveTerminalView: UIViewRepresentable {
         /// False while view-only, so no tap (ours or SwiftTerm's) can take the responder.
         var allowsFocus = true
         override var canBecomeFirstResponder: Bool { allowsFocus }
+        var shouldAllowBecomeFirstResponder: (() -> Bool)?
+        var onDidBecomeFirstResponder: (() -> Void)?
+        var onDidResignFirstResponder: (() -> Void)?
+
+        override func becomeFirstResponder() -> Bool {
+            if let check = shouldAllowBecomeFirstResponder, !check() {
+                return false
+            }
+            let ok = super.becomeFirstResponder()
+            if ok { onDidBecomeFirstResponder?() }
+            return ok
+        }
+
+        override func resignFirstResponder() -> Bool {
+            let ok = super.resignFirstResponder()
+            if ok { onDidResignFirstResponder?() }
+            return ok
+        }
 
         override init(frame: CGRect, font: UIFont?) {
             super.init(frame: frame, font: font)
@@ -1043,6 +1075,13 @@ struct LiveTerminalView: UIViewRepresentable {
         private var applyingControlModifier = false
         private var controlResetObserver: NSObjectProtocol?
         var directFocusIntended = false
+        var focusSync = TerminalFocusSync()
+        private var inputBox: TerminalInputBox?
+        private let inputBoxOwner = UUID()
+        /// Highest `client.transportGeneration` for which this coordinator has already
+        /// reset `PaneInputSender`, so `.herdrTransportDropped` and a replacement read
+        /// stream's `.started` never both tear down the replacement input stream.
+        private var inputResetGeneration: UInt64 = 0
         /// View-only (guest): sends no bytes and never takes focus. Sizing is separate.
         var viewOnly = false {
             didSet { view?.allowsFocus = !viewOnly }
@@ -1736,6 +1775,7 @@ struct LiveTerminalView: UIViewRepresentable {
         init(client: HerdrClient, paneID: String) {
             self.client = client
             self.paneID = paneID
+            self.inputResetGeneration = client.transportGeneration
             self.screenKeeper = TerminalScreenKeeper(cache: client.contentCache, pane: paneID)
         }
 
@@ -1820,6 +1860,22 @@ struct LiveTerminalView: UIViewRepresentable {
                 self?.userTookControl()
             }
             view.onUserInteraction = { [weak self] in self?.userTookControl() }
+            view.shouldAllowBecomeFirstResponder = { [weak self] in
+                guard let self, !self.stopped, !self.viewOnly, self.foreground else { return false }
+                return self.focusSync.shouldAllowBecomeFirstResponder(
+                    now: CACurrentMediaTime(),
+                    directFocusIntended: self.directFocusIntended)
+            }
+            view.onDidBecomeFirstResponder = { [weak self] in
+                guard let self, !self.stopped, !self.viewOnly, self.foreground else { return }
+                guard !self.directFocusIntended, self.view?.hasActiveSelection != true else { return }
+                self.directFocusIntended = true
+                self.focusSync.noteFocusRequested(at: CACurrentMediaTime())
+                self.onTerminalFocusRequest?()
+            }
+            view.onDidResignFirstResponder = { [weak self] in
+                self?.focusSync.clearPendingFocus()
+            }
             // SwiftTerm posts this when it CONSUMES the one-shot control modifier while
             // encoding a key. `object: view` and no queue: the clear must land on this
             // main-thread turn, before the next key is encoded.
@@ -1838,6 +1894,14 @@ struct LiveTerminalView: UIViewRepresentable {
                                                        object: nil, queue: .main) { [weak self] _ in
                     self?.cancelArmedControl()
                     self?.finishPresentation()
+                })
+            // Fired by RootView ONLY after a transport liveness probe actually dropped a
+            // dead/half-open SSH connection: reset and reopen `pane.input.stream` on the
+            // fresh connection once per `transportGeneration` (deduped with `.started`).
+            keyboardObservers.append(
+                NotificationCenter.default.addObserver(forName: .herdrTransportDropped,
+                                                       object: nil, queue: .main) { [weak self] _ in
+                    self?.syncInputStreamForTransportGeneration(onlyOnNewGeneration: true)
                 })
             // THE SOFTWARE KEYBOARD IS A GEOMETRY EVENT, and UIKit says so up front: the
             // notification carries the animation's duration, so the sweep it is about to
@@ -2288,11 +2352,18 @@ struct LiveTerminalView: UIViewRepresentable {
             // output — sees motion far in the past, so it focuses normally. The window is
             // deliberately short: long enough to cover the gap between the last offset change and
             // touch-up, short enough that a deliberate tap a moment after reading never waits.
-            let sinceMotion = CACurrentMediaTime() - lastContentMotion
+            let tapNow = CACurrentMediaTime()
+            let sinceMotion = tapNow - lastContentMotion
             if sinceMotion < Self.scrollSettleWindow {
+                // Suppress SwiftTerm's own delayed singleTap (~0.3 s behind doubleTap)
+                // from taking first responder after this scroll-arresting tap was ignored.
+                focusSync.noteScrollTapSuppressed(at: tapNow, window: Self.scrollSettleWindow)
                 publishSelectionProbe("scrollTapIgnored")
                 return
             }
+            focusSync.clearScrollSuppression()
+            directFocusIntended = true
+            focusSync.noteFocusRequested(at: tapNow)
             onTerminalFocusRequest?()
             // Publishes because this recognizer has NO failure requirement, so it fires on tap 1
             // of ANY tap that actually lands on the terminal. That makes it the discriminator for
@@ -2601,6 +2672,10 @@ struct LiveTerminalView: UIViewRepresentable {
             view?.onCancelControl = nil
             view?.onWillHandleHardwareKeys = nil
             view?.onUserInteraction = nil
+            view?.shouldAllowBecomeFirstResponder = nil
+            view?.onDidBecomeFirstResponder = nil
+            view?.onDidResignFirstResponder = nil
+            if let inputBox { MainActor.assumeIsolated { inputBox.detach(owner: inputBoxOwner) } }
             surface?.onGeometryWillChange = nil
             view?.terminalDelegate = nil    // stop further SwiftTerm callbacks (sizeChanged)
             view?.isScrollEnabled = true    // restore native scroll if we disabled it mid-drag
@@ -2758,7 +2833,11 @@ struct LiveTerminalView: UIViewRepresentable {
                 // Back inside the park grace: the stream never stopped. Past it: re-seed.
                 parkTask?.cancel()
                 parkTask = nil
-                if parked { unpark() }
+                if parked {
+                    unpark()
+                } else if !sceneBackgrounded {
+                    syncInputStreamForTransportGeneration(onlyOnNewGeneration: false)
+                }
             } else {
                 finishPresentation()
                 prediction.reset()
@@ -2815,6 +2894,7 @@ struct LiveTerminalView: UIViewRepresentable {
                 }
             } else if foreground {
                 reclaimGeometry()
+                syncInputStreamForTransportGeneration(onlyOnNewGeneration: false)
             }
         }
 
@@ -3149,6 +3229,10 @@ struct LiveTerminalView: UIViewRepresentable {
             case .started(let started):
                 // Align the emulator to the pane's real geometry the ack carries.
                 applyStreamGeometry(cols: started.cols, rows: started.rows, in: view)
+                // Eagerly open `pane.input.stream` (resetting at most once per dropped
+                // transport generation so `.herdrTransportDropped` and `.started` never
+                // close a healthy replacement input stream the other just opened).
+                syncInputStreamForTransportGeneration(onlyOnNewGeneration: false)
                 // A resize that raced this stream's open (a guest's needs the stream registered)
                 // gave up unconfirmed; now that the stream exists, send it again.
                 if resizeTask == nil, desiredTarget != nil, desiredTarget != confirmedTarget {
@@ -3836,43 +3920,32 @@ struct LiveTerminalView: UIViewRepresentable {
 
         private func evaluatePresentationReveal() {
             guard presentationActive, !stopped, let view else { return }
-            // NOT WHILE THE KEYBOARD IS STILL MOVING. The sweep deliberately leaves
-            // `desiredTarget` alone, so "settled" is still being judged against the
-            // PRE-sweep target: a late response for that target satisfies it mid-
-            // animation and the frame this burst exists for would come off while the
-            // band is still sweeping. Review caught it (f4); `endKeyboardSweep`
-            // re-evaluates.
-            // The ceiling is exempt. Holding the reveal is a courtesy to the animation;
-            // the deadline is the promise that a retained frame always comes off. In run
-            // 35351892191 the two met: the ceiling fired mid-sweep, this guard swallowed
-            // its only evaluation, and the cover sat there — a frozen terminal, which is
-            // worse than the reflow it was hiding.
-            guard !keyboardSweepActive || presentationDeadlineReached else { return }
-            guard presentationGeometrySettled || presentationDeadlineReached else { return }
             let terminal = view.getTerminal()
-            guard !terminal.synchronizedOutputActive else { return }
-            if !presentationDeadlineReached, presentationStartedOnNormalBuffer,
-               terminal.isCurrentBufferAlternate { return }
             let eligibleAt = geometryEligibleAt ?? ContinuousClock.now
             let quietStart = max(lastStreamDataAt ?? eligibleAt, eligibleAt)
-            let ready = presentationDeadlineReached || presentationSyncEnded
+            let quietReady = presentationSyncEnded
                 || ContinuousClock.now - quietStart >= Self.presentationQuietDuration
-            guard ready else { scheduleQuietReveal(); return }
-            if presentationDeadlineReached {
-                // HARD CEILING. A repaint request is not a ceiling: when the emulator's
-                // logical grid already matches, `applyTerminalSize` may produce no draw
-                // callback, so nothing finishes the presentation and the retained frame
-                // becomes a permanently frozen terminal. CI35369227802 reproduced that
-                // in both iPhone passes. At the deadline the safer failure mode is one
-                // exposed reflow, never an unbounded freeze.
+            let hasMatchingCompleteDraw = lastCompleteDraw.map { $0 == currentDrawToken() } ?? false
+            switch TerminalPresentationReveal.evaluate(
+                deadlineReached: presentationDeadlineReached,
+                keyboardSweepActive: keyboardSweepActive,
+                geometrySettled: presentationGeometrySettled,
+                synchronizedOutputActive: terminal.synchronizedOutputActive,
+                startedOnNormalBuffer: presentationStartedOnNormalBuffer,
+                currentBufferAlternate: terminal.isCurrentBufferAlternate,
+                quietReady: quietReady,
+                hasMatchingCompleteDraw: hasMatchingCompleteDraw,
+                pendingSafeRepaint: pendingSafeRepaint
+            ) {
+            case .finish:
                 finishPresentation()
-            } else if let draw = lastCompleteDraw, draw == currentDrawToken() {
-                finishPresentation()
-            } else if !pendingSafeRepaint {
-                // Reconcile and schedule through the library's synchronization gate.
-                // Never force DEC 2026 to end.
+            case .scheduleQuietReveal:
+                scheduleQuietReveal()
+            case .requestSafeRepaint:
                 pendingSafeRepaint = true
                 view.applyTerminalSize(cols: terminal.cols, rows: terminal.rows)
+            case .wait:
+                break
             }
         }
 
@@ -3941,7 +4014,9 @@ struct LiveTerminalView: UIViewRepresentable {
         private func adoptNativeInputFocus() {
             guard !stopped, !viewOnly, foreground, view?.isFirstResponder == true,
                   !directFocusIntended else { return }
+            focusSync.clearScrollSuppression()
             directFocusIntended = true
+            focusSync.noteFocusRequested(at: CACurrentMediaTime())
             onTerminalFocusRequest?()
         }
 
@@ -4000,23 +4075,77 @@ struct LiveTerminalView: UIViewRepresentable {
             prediction.setMode(mode)
         }
 
+        func bindInputBox(_ box: TerminalInputBox?) {
+            if let old = inputBox, old !== box {
+                MainActor.assumeIsolated { old.detach(owner: inputBoxOwner) }
+            }
+            inputBox = box
+            guard let box, !viewOnly, !stopped else { return }
+            MainActor.assumeIsolated {
+                box.attach(owner: inputBoxOwner) { [weak self] text in
+                    guard let self else { throw PaneInputSender.DeliveryError.stopped }
+                    try await self.sendControlInput(text)
+                }
+            }
+        }
+
+        @MainActor
+        private func ensureInputSender() -> PaneInputSender? {
+            guard !viewOnly, !stopped else { return nil }
+            if let existing = inputSender { return existing }
+            let client = self.client
+            let pane = self.paneID
+            let sender = PaneInputSender(
+                sendText: { text in try await client.sendText(pane: pane, text: text) },
+                openStream: { await client.openPaneInput(pane: pane) })
+            sender.onAcked = { [weak self] through, failed in
+                self?.prediction.batchAcked(through, failed: failed)
+            }
+            inputSender = sender
+            return sender
+        }
+
+        private func syncInputStreamForTransportGeneration(onlyOnNewGeneration: Bool) {
+            guard !viewOnly, !stopped, foreground, !parked, !sceneBackgrounded else { return }
+            let currentGeneration = client.transportGeneration
+            if currentGeneration > inputResetGeneration {
+                inputResetGeneration = currentGeneration
+                prepareInputStream(reset: true)
+            } else if !onlyOnNewGeneration {
+                prepareInputStream(reset: false)
+            }
+        }
+
+        private func prepareInputStream(reset: Bool) {
+            guard !viewOnly, !stopped, foreground, !parked, !sceneBackgrounded else { return }
+            MainActor.assumeIsolated {
+                guard let sender = ensureInputSender() else { return }
+                if reset {
+                    sender.resetStream(reopen: true)
+                } else {
+                    sender.prepareStream()
+                }
+            }
+        }
+
+        @MainActor
+        private func sendControlInput(_ s: String) async throws {
+            guard !viewOnly, !stopped else { throw PaneInputSender.DeliveryError.stopped }
+            guard !s.isEmpty else { return }
+            userTookControl()
+            TypingLatencyRecorder.shared.keyPressed()
+            guard let sender = ensureInputSender() else {
+                throw PaneInputSender.DeliveryError.stopped
+            }
+            try await sender.send(s)
+        }
+
         /// Returns the batch number `PaneInputSender.enqueue` gave `s`, 0 when not sent.
         @discardableResult
         private func enqueueInput(_ s: String) -> UInt64 {
             guard !viewOnly, !stopped, !s.isEmpty else { return 0 }
             return MainActor.assumeIsolated {
-                if inputSender == nil {
-                    let client = self.client
-                    let pane = self.paneID
-                    let sender = PaneInputSender(
-                        sendText: { text in try await client.sendText(pane: pane, text: text) },
-                        openStream: { await client.openPaneInput(pane: pane) })
-                    sender.onAcked = { [weak self] through, failed in
-                        self?.prediction.batchAcked(through, failed: failed)
-                    }
-                    inputSender = sender
-                }
-                return inputSender?.enqueue(s) ?? 0
+                ensureInputSender()?.enqueue(s) ?? 0
             }
         }
 
@@ -4352,7 +4481,7 @@ struct LiveTerminalView: UIViewRepresentable {
         /// in SwiftTerm so a drag-up actually reveals earlier output. (Alt-screen TUIs
         /// keep no scrollback of their own regardless; scrolling THOSE is handled by
         /// `handleScrollPan`, which sends wheel/arrow scroll INTO the agent.)
-        private static let clearSequence = [UInt8]("\u{1b}[2J\u{1b}[H".utf8)
+        private static let clearSequence = [UInt8]("\u{1b}[?2026l\u{1b}[2J\u{1b}[H".utf8)
         /// Clear scrollback AND screen and home, modes untouched: a keyframe replaces the
         /// history with none (`seedKeyframeHistory`). History to parse goes in after
         /// `Terminal.historyReplacementSequence` instead.

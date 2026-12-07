@@ -126,7 +126,7 @@ func eventually(
     XCTFail("timed out waiting for: \(message)", file: file, line: line)
 }
 
-func requestLine(_ id: String, method: String = "agent.list") -> String {
+func requestLine(_ id: String, method: String = "pane.send_text") -> String {
     #"{"id":"\#(id)","method":"\#(method)","params":{}}"#
 }
 
@@ -479,10 +479,11 @@ final class RequestChannelTests: XCTestCase {
 
     func testRouteSendsReplyHeavyMethodsToTheBulkLane() {
         for method in ["agent.transcript", "agent.read", "pane.read", "pane.history",
-                       "gram.list", "gram.get_file", "gram.get_file_chunk"] {
+                       "gram.list", "gram.get_file", "gram.get_file_chunk",
+                       "agent.list", "prompt_log.list", "gram.upload_chunk"] {
             XCTAssertEqual(RequestChannel.route(requestLine("b", method: method))?.lane, .bulk, method)
         }
-        for method in ["agent.list", "ping", "accounts.list", "agent.prompt", "pane.send_text", "gram.post"] {
+        for method in ["ping", "accounts.list", "agent.prompt", "pane.send_text", "agent.send_keys", "gram.post"] {
             XCTAssertEqual(RequestChannel.route(requestLine("i", method: method))?.lane, .interactive, method)
         }
     }

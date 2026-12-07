@@ -215,7 +215,6 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
     var accessibility: AccessibilityService = AccessibilityService()
     var search: SearchService!
     var debug: UIView?
-    var pendingDisplay: Bool = false
     /// Output received shortly after local input is likely echo or prompt redraw;
     /// render it without the 16.67ms frame-rate throttle so typing feels responsive.
     var lastUserInputUptimeNs: UInt64 = 0
@@ -223,6 +222,12 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
     /// read from the (possibly background) feed thread.
     let userInputLock = NSLock()
     let interactiveInputDisplayWindowNs: UInt64 = 150_000_000
+    /// Shared 60 Hz display throttle (main-thread-only) preventing interactive and
+    /// delayed redraws from firing < 16.67 ms apart.
+    var displayThrottle = DisplayThrottle()
+    /// Coalesces ordinary and interactive background-thread display hops onto one
+    /// main-thread turn; guarded by `userInputLock`.
+    var backgroundDisplayCoalescer = BackgroundDisplayCoalescer()
 #if canImport(MetalKit)
     var metalView: MTKView?
     var metalRenderer: MetalTerminalRenderer?
