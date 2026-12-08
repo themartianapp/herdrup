@@ -561,11 +561,26 @@ private struct ComposerIconPressLook: ViewModifier {
     }
 }
 
-/// Tactile press feedback for terminal quick-key caps (`ComposerQuickKeyLabel`):
-/// scales gently to 0.95 while held, respecting Reduce Motion and `UITestMotion.off`.
+/// Press feedback for terminal quick-key caps (`ComposerQuickKeyLabel`): the cap fills while
+/// held, as it does under the pointer (a grouped cap is otherwise clear, so a scale alone barely
+/// showed), and scales gently to 0.95, respecting Reduce Motion and `UITestMotion.off`.
 struct ComposerQuickKeyButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.modifier(ComposerQuickKeyPressLook(pressed: configuration.isPressed))
+        configuration.label
+            .environment(\.composerQuickKeyPressed, configuration.isPressed)
+            .modifier(ComposerQuickKeyPressLook(pressed: configuration.isPressed))
+    }
+}
+
+private struct ComposerQuickKeyPressedKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// Whether the quick-key cap's button is held (`ComposerQuickKeyButtonStyle`).
+    var composerQuickKeyPressed: Bool {
+        get { self[ComposerQuickKeyPressedKey.self] }
+        set { self[ComposerQuickKeyPressedKey.self] = newValue }
     }
 }
 
@@ -576,7 +591,6 @@ private struct ComposerQuickKeyPressLook: ViewModifier {
     func body(content: Content) -> some View {
         content
             .scaleEffect(pressed && !reduceMotion && AppMotion.allowed ? 0.95 : 1)
-            .opacity(pressed ? 0.82 : 1)
             .animation(AppMotion.press(reduceMotion: reduceMotion), value: pressed)
     }
 }
@@ -592,13 +606,17 @@ struct ComposerQuickKeyLabel: View {
     var minWidth: CGFloat = 44
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.composerQuickKeyPressed) private var pressed
     @State private var hovering = false
+
+    /// Held or under the pointer: the cap lights the way `surfaceRaised` marks a pressed state.
+    private var lit: Bool { (hovering || pressed) && isEnabled }
 
     private var fill: Color {
         if armed { return Palette.brand }
-        if primary { return hovering && isEnabled ? ComposerStyle.primaryKeyHover : Palette.text }
-        if grouped { return hovering && isEnabled ? Palette.surfaceRaised : .clear }
-        return hovering && isEnabled ? Palette.surfaceRaised : Palette.surface
+        if primary { return lit ? ComposerStyle.primaryKeyHover : Palette.text }
+        if grouped { return lit ? Palette.surfaceRaised : .clear }
+        return lit ? Palette.surfaceRaised : Palette.surface
     }
 
     var body: some View {
@@ -627,6 +645,7 @@ struct ComposerQuickKeyLabel: View {
         .opacity(isEnabled ? 1 : 0.4)
         .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: armed)
         .animation(AppMotion.press(reduceMotion: reduceMotion), value: hovering)
+        .animation(AppMotion.press(reduceMotion: reduceMotion), value: pressed)
         .onHover { hovering = $0 }
     }
 }

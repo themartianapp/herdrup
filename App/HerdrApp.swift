@@ -7698,7 +7698,31 @@ struct TerminalPaneContent: View {
     // PINNED outside the scroll view so it is always one tap away on iPhone.
     private var controlBar: some View {
         HStack(spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
+            // Where the keys fit (an iPad), no scroll view: inside one a key's press only
+            // shows after the scroll view's touch delay, so a quick tap showed none.
+            ViewThatFits(in: .horizontal) {
+                controlKeys
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    controlKeys
+                }
+                // Keys fade out just before the pinned Return instead of sliding under it.
+                .mask(
+                    HStack(spacing: 0) {
+                        Rectangle()
+                        LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: 16)
+                    }
+                )
+            }
+            // The submit affordance rawKeys needs — typing never submits, so Return is the
+            // deliberate second action. Highlighted, and pinned so it never scrolls away.
+            keyCap(image: "ComposerKeyEnter", key: "Enter", primary: true)
+                .padding(.trailing, 16)
+        }
+    }
+
+    private var controlKeys: some View {
                 HStack(spacing: 8) {
                     keyCap(label: "esc", key: "Escape")
                     keyCap(label: "space", key: "Space", minWidth: 84)
@@ -7756,20 +7780,6 @@ struct TerminalPaneContent: View {
                     }
                 }
                 .padding(.leading, 24).padding(.trailing, 12).padding(.vertical, 8)
-            }
-            // Keys fade out just before the pinned Return instead of sliding under it.
-            .mask(
-                HStack(spacing: 0) {
-                    Rectangle()
-                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                        .frame(width: 16)
-                }
-            )
-            // The submit affordance rawKeys needs — typing never submits, so Return is the
-            // deliberate second action. Highlighted, and pinned so it never scrolls away.
-            keyCap(image: "ComposerKeyEnter", key: "Enter", primary: true)
-                .padding(.trailing, 16)
-        }
     }
 
     private func keyCap(label: String? = nil, image: String? = nil, key: String, primary: Bool = false,
