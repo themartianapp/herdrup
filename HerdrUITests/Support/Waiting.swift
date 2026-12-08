@@ -132,6 +132,21 @@ extension XCUIElement {
     /// invalid" (#1053 iphone-terminal, 2026-12-03 23:55).
     var isHittableOnScreen: Bool { hasFrame(within: Self.screenBounds) && isHittable }
 
+    /// The element's frame, read ONCE, when it exists and that frame is a real rectangle on
+    /// screen (the bound above); nil otherwise. No `isHittable`. For an element whose
+    /// hittability XCTest misreports: the caller taps this exact frame and checks the outcome
+    /// (AgentListChromeTests.testTabletSidebarCanHideAndRestoreInEverySection). Each `frame`
+    /// read re-resolves the element, so a separate on-screen check followed by a second read
+    /// can hand back another state: an infinite frame once made a coordinate tap raise
+    /// "point.x != INFINITY" (j_87f75816).
+    var frameOnScreen: CGRect? {
+        guard exists else { return nil }
+        let frame = frame
+        guard !frame.isNull, !frame.isInfinite, !frame.isEmpty,
+              Self.screenBounds.contains(where: { !frame.intersection($0).isEmpty }) else { return nil }
+        return frame
+    }
+
     /// The app's frame and SpringBoard's frame, read once per wait.
     private static var screenBounds: [CGRect] {
         [XCUIApplication().frame,
