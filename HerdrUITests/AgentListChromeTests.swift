@@ -176,18 +176,19 @@ final class AgentListChromeTests: XCTestCase {
         // "Hide sidebar" (in the panel) and the floating "Show sidebar" share this identifier,
         // and a hidden panel stays in the tree offscreen with its Hide button: the toggle that
         // counts is the one on screen. The panel is hidden when Show is on screen and Hide is not.
-        func toggle(_ label: String) -> XCUIElement? {
+        // Each toggle's frame is read once (`frameOnScreen`) and that read is what gets tapped.
+        func onScreenFrame(_ label: String) -> CGRect? {
             app.buttons.matching(NSPredicate(format: "identifier == 'terminal-sidebar-toggle' AND label == %@", label))
-                .allElementsBoundByIndex.first { $0.isOnScreen }
+                .allElementsBoundByIndex.lazy.compactMap(\.frameOnScreen).first
         }
         func flip(_ from: String, to: String, in section: String) {
-            var button: XCUIElement?
-            XCTAssertTrue(poll(10, every: 0.2) { button = toggle(from); return button != nil },
+            var target: CGRect?
+            XCTAssertTrue(poll(10, every: 0.2) { target = onScreenFrame(from); return target != nil },
                           "\(section): \(from) on screen")
-            guard let centre = button?.frame else { return }
+            guard let target else { return }
             app.coordinate(withNormalizedOffset: .zero)
-                .withOffset(CGVector(dx: centre.midX, dy: centre.midY)).tap()
-            XCTAssertTrue(poll(8, every: 0.2) { toggle(to) != nil && toggle(from) == nil },
+                .withOffset(CGVector(dx: target.midX, dy: target.midY)).tap()
+            XCTAssertTrue(poll(8, every: 0.2) { onScreenFrame(to) != nil && onScreenFrame(from) == nil },
                           "\(section): tapping \(from) should leave only \(to) on screen")
         }
         for section in ["Agents", "Gram", "Settings"] {
