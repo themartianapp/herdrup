@@ -14,8 +14,11 @@ struct NewAgentView: View {
     let onStarted: (_ paneID: String, _ name: String, _ task: String) -> Void
     let onCancel: () -> Void
 
-    /// The connected machine's saved nickname, else its host (`hostLabel(for:)`).
+    /// The connected machine's saved nickname, else its host (`hostLabel(for:)`): display only.
     @Environment(\.guestMachineLabel) private var machine
+    /// The connection's stable identity (`SessionChoice.machineKey`): what remembered choices are
+    /// kept under, since two machines may share a label and account IDs are local to a daemon.
+    @Environment(\.connectionMachineKey) private var machineKey
     @State private var folder = ""
     @State private var kind = "claude"
     /// The credential account (`accounts.list` id) to start under; "" is the harness's own.
@@ -36,6 +39,10 @@ struct NewAgentView: View {
     /// The machine's credential accounts (`accounts.list`); empty until loaded, or on a daemon
     /// without accounts — then the account chip is hidden and the harness's own credentials start it.
     @State private var accounts: [CredentialAccount] = []
+    /// Whether `agent.kinds` has answered (or failed): until then the agent chip offers the
+    /// static fallback, and Start waits so it never launches a harness the machine lacks.
+    @State private var kindsSettled = false
+    @State private var accountLookup = AccountLookup.loading
     /// The folder chooser (a popover on iPad, a sheet on iPhone) and, over it, the remote
     /// folder browser (`fs.list_dir`).
     @State private var showFolderChooser = false
@@ -79,7 +86,16 @@ struct NewAgentView: View {
     private var canStart: Bool {
         !task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && folderValid && !starting
+            && kindsSettled && menuKinds.contains(kind)
+            && accountSettled
     }
+    /// The account to start under is known: the lookup answered (or the daemon has no accounts),
+    /// or the user chose one. A failed or pending lookup never starts on a guessed default.
+    private var accountSettled: Bool {
+        accountLookup == .loaded || accountLookup == .unsupported || accountPicked
+    }
+    /// The lookup failed and nothing was chosen instead: the chip and note ask for a choice.
+    private var accountUnresolved: Bool { accountLookup == .failed && !accountPicked }
     /// The agent's name when none is typed — the folder's basename, else the kind. herdr
     /// validates the name; a duplicate surfaces as a start error rather than being guessed.
     private var derivedName: String {
@@ -264,21 +280,27 @@ struct NewAgentView: View {
 
     @ViewBuilder
     private var accountChip: some View {
-        if !kindAccounts.isEmpty {
+        if !kindAccounts.isEmpty || accountLookup == .failed {
             Menu {
                 Button { pick(account: "") } label: {
-                    menuItem(Self.defaultAccount, picked: account.isEmpty)
+                    menuItem(Self.defaultAccount, picked: account.isEmpty && !accountUnresolved)
                 }
                 ForEach(kindAccounts) { item in
                     Button { pick(account: item.id) } label: {
                         menuItem(accountLabel(item.id), picked: account == item.id)
                     }
                 }
+                if accountLookup == .failed {
+                    Button { Task { await loadAccounts() } } label: {
+                        Label("Load accounts again", systemImage: "arrow.clockwise")
+                    }
+                }
             } label: {
-                chipLabel(accountLabel(account), mono: !account.isEmpty) { chipIcon("person") }
+                chipLabel(accountUnresolved ? "Choose account" : accountLabel(account),
+                          mono: !account.isEmpty && !accountUnresolved) { chipIcon("person") }
             }
             .disabled(starting)
-            .accessibilityLabel("Account: \(accountLabel(account))")
+            .accessibilityLabel(accountUnresolved ? "Account: not loaded" : "Account: \(accountLabel(account))")
         }
     }
 
@@ -339,6 +361,8 @@ struct NewAgentView: View {
             FieldErrorLine(errorMessage)
         } else if !folderValid {
             FieldErrorLine(Self.folderError)
+        } else if accountUnresolved {
+            FieldErrorLine("This machine's accounts didn't load. Load them again, or choose the default account.")
         } else {
             Text("The task waits in the composer until you send it.")
                 .font(Typography.app(13))
@@ -425,17 +449,23 @@ struct NewAgentView: View {
 
     /// The account `kind` last started under on this machine, if it still exists; else "".
     private func rememberedAccount(for kind: String) -> String {
-        guard let last = UserDefaults.standard.string(forKey: Self.accountKey(machine: machine, kind: kind)),
+        guard let last = UserDefaults.standard.string(forKey: Self.accountKey(machine: machineKey, kind: kind)),
               accounts.contains(where: { $0.kind == kind && $0.id == last }) else { return "" }
         return last
     }
 
     /// The installed harnesses (`try?` degrades to the static list on a daemon without
-    /// agent.kinds) and the accounts (none on a daemon without accounts.list); then the
-    /// last started kind and its account on this machine, unless the user picked already.
+    /// agent.kinds), then the accounts; then the last started kind and its account on this
+    /// machine, unless the user picked already. A kind picked from the fallback list that the
+    /// machine does not offer is dropped, with any account picked for it.
     private func loadChoices() async {
         let kinds = (try? await client.agentKinds())?.filter { $0.installed }.map(\.kind) ?? []
         if !kinds.isEmpty { installedKinds = kinds }
+        if kindPicked && !menuKinds.contains(kind) {
+            kindPicked = false
+            accountPicked = false
+            account = ""
+        }
         if !kindPicked {
             if let last = UserDefaults.standard.string(forKey: Self.lastKindKey), menuKinds.contains(last) {
                 kind = last
@@ -443,14 +473,34 @@ struct NewAgentView: View {
                 kind = menuKinds.first ?? kind
             }
         }
-        accounts = (try? await client.accountsList()) ?? []
-        if !accountPicked { account = rememberedAccount(for: kind) }
+        kindsSettled = true
+        await loadAccounts()
     }
 
+    /// `accounts.list`: a daemon without it has no accounts; a failed lookup keeps the
+    /// accounts already known and leaves the choice to the user.
+    private func loadAccounts() async {
+        accountLookup = .loading
+        do {
+            accounts = try await client.accountsList()
+            accountLookup = .loaded
+        } catch let error as APIError where HerdrClient.isUnknownMethod(error, "accounts.list") {
+            accounts = []
+            accountLookup = .unsupported
+        } catch {
+            accountLookup = .failed
+        }
+        if !accountPicked && accountLookup == .loaded { account = rememberedAccount(for: kind) }
+    }
+
+    /// The kind always; the account only from a lookup that answered, so a failure (or a daemon
+    /// without accounts) never overwrites the account remembered for this machine.
     private func rememberStart(kind: String, account: String) {
         let defaults = UserDefaults.standard
         defaults.set(kind, forKey: Self.lastKindKey)
-        defaults.set(account, forKey: Self.accountKey(machine: machine, kind: kind))
+        if accountLookup == .loaded {
+            defaults.set(account, forKey: Self.accountKey(machine: machineKey, kind: kind))
+        }
     }
 
     // MARK: Start
@@ -512,5 +562,23 @@ struct NewAgentView: View {
                 }
             }
         }
+    }
+}
+
+/// What the New agent sheet knows of the machine's credential accounts (`accounts.list`).
+private enum AccountLookup {
+    case loading, loaded, unsupported, failed
+}
+
+/// The connection's stable identity (`SessionChoice.machineKey`, `user@host:port`), injected by
+/// the root view beside `guestMachineLabel`; empty outside a live connection.
+private struct ConnectionMachineKey: EnvironmentKey {
+    static let defaultValue = ""
+}
+
+extension EnvironmentValues {
+    var connectionMachineKey: String {
+        get { self[ConnectionMachineKey.self] }
+        set { self[ConnectionMachineKey.self] = newValue }
     }
 }

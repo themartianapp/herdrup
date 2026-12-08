@@ -896,7 +896,7 @@ public actor HerdrClient {
     /// The answer a host gives a method it predates: it parses `method` as an enum, so an
     /// unknown one fails deserialization with `invalid_request` naming the variant
     /// (`unknown_method` on hosts that report it by name).
-    static func isUnknownMethod(_ error: APIError, _ method: String) -> Bool {
+    public static func isUnknownMethod(_ error: APIError, _ method: String) -> Bool {
         if error.code == "unknown_method" { return true }
         return error.code == "invalid_request"
             && error.message.lowercased().contains("unknown variant")

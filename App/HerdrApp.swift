@@ -332,6 +332,7 @@ struct RootView: View {
             )
             .id(session)
             .environment(\.guestMachineLabel, Self.hostLabel(for: credentials))
+            .environment(\.connectionMachineKey, SessionChoice.machineKey(credentials))
             // A device token can arrive AFTER connect (the APNs callback is async + independent of
             // SSH); register it whenever it lands while connected.
             .onChange(of: push.deviceToken) { _, _ in registerPush() }
