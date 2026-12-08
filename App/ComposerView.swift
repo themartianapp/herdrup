@@ -613,7 +613,8 @@ struct ComposerQuickKeyLabel: View {
     private var lit: Bool { (hovering || pressed) && isEnabled }
 
     private var fill: Color {
-        if armed { return Palette.brand }
+        // Armed and held: a lighter brand, so the press shows without motion (Reduce Motion).
+        if armed { return lit ? Palette.brand.opacity(0.75) : Palette.brand }
         if primary { return lit ? ComposerStyle.primaryKeyHover : Palette.text }
         if grouped { return lit ? Palette.surfaceRaised : .clear }
         return lit ? Palette.surfaceRaised : Palette.surface
