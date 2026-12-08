@@ -1656,256 +1656,6 @@ struct ConnectView: View {
     }
 }
 
-/// New agent (screen 04): pick a folder, an agent kind, and a task, then spawn a
-/// real agent. HIGH-STAKES — "Start" splits a pane, launches the agent, and sends
-/// the task (splitPane → startAgent → prompt), which begins spending tokens. The
-/// footer says so.
-struct NewAgentView: View {
-    let client: HerdrClient
-    /// Called after the agent is spawned, with the new pane id, the agent's
-    /// (normalized) name, and the trimmed task. The caller opens that pane with the
-    /// task pre-filled — the task is NOT sent here (see `start()`).
-    let onStarted: (_ paneID: String, _ name: String, _ task: String) -> Void
-    let onCancel: () -> Void
-
-    @State private var folder = ""
-    @State private var kind = "claude"
-    @State private var task = ""
-    @State private var starting = false
-    @State private var errorMessage: String?
-    /// The field being typed in: its edge turns `brand` (`herdrField`).
-    @FocusState private var focusedField: NewAgentField?
-    private enum NewAgentField: Hashable { case folder, task }
-    /// The harnesses actually installed on the connected machine (`agent.kinds`), fetched on appear.
-    /// Empty until loaded, or on a daemon too old to report them — then the static fallback is used.
-    @State private var installedKinds: [String] = []
-    /// The remote folder browser sheet (`fs.list_dir`).
-    @State private var showFolderBrowser = false
-
-    /// Static fallback kinds for a daemon that can't report installed harnesses.
-    private static let kinds = ["claude", "codex", "gemini"]
-
-    /// The kinds the picker offers: the installed harnesses, or the static list on an older daemon.
-    private var menuKinds: [String] { installedKinds.isEmpty ? Self.kinds : installedKinds }
-
-    init(client: HerdrClient,
-         onStarted: @escaping (_ paneID: String, _ name: String, _ task: String) -> Void = { _, _, _ in },
-         onCancel: @escaping () -> Void = {}) {
-        self.client = client
-        self.onStarted = onStarted
-        self.onCancel = onCancel
-    }
-
-    private var trimmedFolder: String { folder.trimmingCharacters(in: .whitespacesAndNewlines) }
-    /// A folder must be ABSOLUTE (or blank = follow the focused pane). The phone
-    /// cannot expand "~" or a relative path — the remote $HOME is unknown here —
-    /// and the server would silently drop a non-directory and spawn in $HOME. So
-    /// reject anything non-absolute at the form rather than run in the wrong place.
-    private var folderValid: Bool { trimmedFolder.isEmpty || trimmedFolder.hasPrefix("/") }
-    private var canStart: Bool {
-        !task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && folderValid && !starting
-    }
-    /// The agent's name — the folder's basename, else the kind. herdr validates
-    /// the name; a duplicate surfaces as a start error rather than being guessed.
-    private var derivedName: String {
-        let f = folder.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !f.isEmpty {
-            let base = URL(fileURLWithPath: f).lastPathComponent
-            if !base.isEmpty && base != "/" { return base }
-        }
-        return kind
-    }
-
-    var body: some View {
-        ZStack {
-            Palette.ground.ignoresSafeArea()
-            VStack(spacing: 0) {
-                header
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        sectionLabel("WHERE")
-                        folderRow
-                        sectionLabel("WHO")
-                        agentRow
-                        sectionLabel("WHAT")
-                        taskEditor
-                        if let errorMessage {
-                            FieldErrorLine(errorMessage)
-                                .padding(.horizontal, 16).padding(.top, 10)
-                        }
-                        startButton
-                        Text("Starts a real agent and begins spending tokens.")
-                            .font(Typography.app(12)).foregroundStyle(Palette.textFaint)
-                            .frame(maxWidth: .infinity).multilineTextAlignment(.center)
-                            .padding(.horizontal, 24).padding(.top, 10)
-                    }
-                    .padding(.bottom, 16)
-                }
-            }
-        }
-        // Under a .sheet a swipe-down is an unguarded exit, but a spawn keeps running
-        // off-screen and its queued pane would be stranded (pendingOpenSlot never
-        // drains, then fires on an unrelated sheet close). Block interactive dismissal
-        // mid-spawn — the same invariant the Cancel button's .disabled(starting) holds.
-        .interactiveDismissDisabled(starting)
-        // Fetch the machine's installed harnesses so the picker offers only those. `try?` degrades to
-        // the static list on an older daemon (no agent.kinds). Keep the selection valid.
-        .task {
-            let kinds = (try? await client.agentKinds())?.filter { $0.installed }.map(\.kind) ?? []
-            if !kinds.isEmpty {
-                installedKinds = kinds
-                if !kinds.contains(kind) { kind = kinds.first ?? kind }
-            }
-        }
-        // The remote folder browser (fs.list_dir). On pick, fill the folder field.
-        .sheet(isPresented: $showFolderBrowser) {
-            FolderBrowser(client: client, initialPath: trimmedFolder.isEmpty ? nil : trimmedFolder) { picked in
-                folder = picked
-            }
-        }
-    }
-
-    private var header: some View {
-        // Title centered (ZStack) with Cancel pinned left — the design centers screen
-        // titles. Cancel is a secondary affordance → dim, not the retired violet accent.
-        ZStack {
-            Text("New agent").font(Typography.app(17, .semibold)).foregroundStyle(Palette.text)
-            HStack {
-                Button("Cancel") { onCancel() }.font(Typography.app(15)).foregroundStyle(Palette.textDim)
-                    .disabled(starting)   // no dismiss mid-spawn — the op would keep running off-screen
-                Spacer()
-            }
-        }
-        .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 10)
-        .overlay(alignment: .bottom) { Rectangle().fill(Palette.hairline).frame(height: 1) }
-    }
-
-    private func sectionLabel(_ text: String) -> some View {
-        HStack(spacing: 8) {
-            Text(text).font(Typography.microLabel).tracking(1.2).foregroundStyle(Palette.textFaint)
-            Rectangle().fill(Palette.hairline).frame(height: 1)
-        }
-        .padding(.horizontal, 16).padding(.top, 18).padding(.bottom, 8)
-    }
-
-    private var folderRow: some View {
-        FormField("Folder",
-                  error: folderValid ? nil
-                      : "Use an absolute path (starts with /), or leave blank to use the current folder") {
-            HStack(spacing: 8) {
-                TextField("/root/project", text: $folder)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .font(Typography.machine(15))
-                    .focused($focusedField, equals: .folder)
-                    .herdrField(invalid: !folderValid, focused: focusedField == .folder)
-                // Browse the machine's folders instead of typing (fs.list_dir). Manual entry stays.
-                Button { showFolderBrowser = true } label: {
-                    Image(systemName: "folder")
-                }
-                .buttonStyle(.circle())
-                .accessibilityLabel("Browse folders")
-            }
-        }
-        .padding(.horizontal, 16)
-    }
-
-    private var agentRow: some View {
-        HStack {
-            Text("Agent").font(Typography.app(15)).foregroundStyle(Palette.textDim)
-            Spacer()
-            Menu {
-                ForEach(menuKinds, id: \.self) { k in Button(k) { kind = k } }
-            } label: {
-                HStack(spacing: 6) {
-                    Text(kind).font(Typography.machine(15)).foregroundStyle(Palette.text)
-                    Image(systemName: "chevron.down").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.textFaint)
-                }
-            }
-        }
-        .rowShell()
-        .padding(.horizontal, 16).padding(.top, 10)
-    }
-
-    private var taskEditor: some View {
-        TextEditor(text: $task)
-            .font(Typography.app(15))
-            .scrollContentBackground(.hidden)
-            .frame(minHeight: 90)
-            .focused($focusedField, equals: .task)
-            .padding(.vertical, DesignTokens.Space.stackSmall)
-            .herdrField(focused: focusedField == .task)
-            .overlay(alignment: .topLeading) {
-                if task.isEmpty {
-                    Text("What should it do?").font(Typography.app(15)).foregroundStyle(Palette.textFaint)
-                        .padding(.horizontal, 17).padding(.top, 14).allowsHitTesting(false)
-                }
-            }
-            .padding(.horizontal, 16).padding(.top, 10)
-    }
-
-    private var startButton: some View {
-        Button("Start") { start() }
-            .buttonStyle(.capsule(.filled, .large, fullWidth: true, busy: starting))
-            .disabled(!canStart)
-            .padding(.horizontal, 16).padding(.top, 16)
-    }
-
-    /// The spawn: split a pane in the folder, then start the agent once the new
-    /// pane's shell can take it (`startAgentWhenShellReady`, herdrup#435). It does NOT
-    /// send the task here. `agent.start` only initiates launch; `agent.prompt`
-    /// refuses (agent_not_ready) for a variable, sometimes-long window until the
-    /// agent registers as a promptable known agent with a composer, and there is no
-    /// reliable client-pollable readiness flag to wait on (interactive_ready is not
-    /// populated on this path). So rather than auto-deliver into a not-ready agent
-    /// (or spin on a poll that never flips), we hand the pane + task back to the
-    /// caller, which opens the agent's terminal with the task PRE-FILLED. The
-    /// terminal's input router sends it as a proper prompt the moment the pane
-    /// reports a composer (InputMode.intent) — one deliberate tap, no lost task.
-    ///
-    /// Failure is surfaced honestly by WHERE it failed:
-    ///   - before the agent starts (split failed) → nothing to clean up.
-    ///   - after the split but the start failed → the pane is an orphan with no
-    ///     live agent, so close it (safe) and a retry starts clean.
-    private func start() {
-        guard !starting else { return }   // re-entry invariant, not just Button.disabled
-        starting = true
-        errorMessage = nil
-        let cwd = folder.trimmingCharacters(in: .whitespacesAndNewlines)
-        let taskText = task.trimmingCharacters(in: .whitespacesAndNewlines)
-        let name = AgentName.normalize(derivedName)   // to the server grammar BEFORE splitting
-        let chosenKind = kind
-        Task {
-            defer { starting = false }
-            var createdPane: String?
-            do {
-                let paneID = try await client.splitPane(cwd: cwd.isEmpty ? nil : cwd)
-                createdPane = paneID
-                _ = try await client.startAgentWhenShellReady(name: name, kind: chosenKind,
-                                                              paneID: paneID)
-                onStarted(paneID, name, taskText)
-            } catch let startError {
-                if let pane = createdPane {
-                    // startAgent failed after the split left an orphan pane; close
-                    // it so a retry does not accumulate empty panes. Disclose if the
-                    // cleanup ALSO failed — otherwise an invisible agent-less pane
-                    // lingers server-side and the next retry looks clean when it is
-                    // not.
-                    do {
-                        try await client.closePane(paneID: pane)
-                        errorMessage = "couldn't start the agent: \(startError)"
-                    } catch {
-                        errorMessage = "couldn't start the agent (\(startError)); also failed to "
-                            + "clean up the empty pane (\(error)). It may need closing manually"
-                    }
-                } else {
-                    errorMessage = "couldn't create the pane: \(startError)"
-                }
-            }
-        }
-    }
-}
-
 /// A remote folder browser over `fs.list_dir`, for choosing an agent's working directory. Lists the
 /// current directory's SUBFOLDERS (files are hidden — a cwd is a folder), tap to descend, ".." to go
 /// up, "Use this folder" to pick the resolved path. Degrades with a clear message on a daemon that
@@ -7949,6 +7699,24 @@ struct TerminalPaneContent: View {
     private var controlBar: some View {
         HStack(spacing: 8) {
             ScrollView(.horizontal, showsIndicators: false) {
+                controlKeys
+            }
+            // Keys fade out just before the pinned Return instead of sliding under it.
+            .mask(
+                HStack(spacing: 0) {
+                    Rectangle()
+                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: 16)
+                }
+            )
+            // The submit affordance rawKeys needs — typing never submits, so Return is the
+            // deliberate second action. Highlighted, and pinned so it never scrolls away.
+            keyCap(image: "ComposerKeyEnter", key: "Enter", primary: true)
+                .padding(.trailing, 16)
+        }
+    }
+
+    private var controlKeys: some View {
                 HStack(spacing: 8) {
                     keyCap(label: "esc", key: "Escape")
                     keyCap(label: "space", key: "Space", minWidth: 84)
@@ -8006,20 +7774,6 @@ struct TerminalPaneContent: View {
                     }
                 }
                 .padding(.leading, 24).padding(.trailing, 12).padding(.vertical, 8)
-            }
-            // Keys fade out just before the pinned Return instead of sliding under it.
-            .mask(
-                HStack(spacing: 0) {
-                    Rectangle()
-                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                        .frame(width: 16)
-                }
-            )
-            // The submit affordance rawKeys needs — typing never submits, so Return is the
-            // deliberate second action. Highlighted, and pinned so it never scrolls away.
-            keyCap(image: "ComposerKeyEnter", key: "Enter", primary: true)
-                .padding(.trailing, 16)
-        }
     }
 
     private func keyCap(label: String? = nil, image: String? = nil, key: String, primary: Bool = false,

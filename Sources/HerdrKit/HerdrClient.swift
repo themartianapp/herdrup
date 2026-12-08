@@ -1354,8 +1354,11 @@ public actor HerdrClient {
         let name: String
         let kind: String
         let paneID: String
+        /// The credential account (`accounts.list` id) to start under. nil is left out of
+        /// the request: the harness's own credentials, and all a herdr without accounts takes.
+        var account: String? = nil
         enum CodingKeys: String, CodingKey {
-            case name, kind
+            case name, kind, account
             case paneID = "pane_id"
         }
     }
@@ -1372,8 +1375,9 @@ public actor HerdrClient {
     /// auto-deliver a task after start. The caller opens the new pane instead and
     /// lets the terminal's own input router send the task as a prompt once the
     /// pane reports a composer (`InputMode.intent`). See `NewAgentView.start`.
-    public func startAgent(name: String, kind: String, paneID: String) async throws -> AgentInfo {
-        let params = AgentStartParams(name: name, kind: kind, paneID: paneID)
+    public func startAgent(name: String, kind: String, paneID: String,
+                           account: String? = nil) async throws -> AgentInfo {
+        let params = AgentStartParams(name: name, kind: kind, paneID: paneID, account: account)
         return try await call("agent.start", params, as: AgentInfoResult.self).agent
     }
 
@@ -1423,13 +1427,13 @@ public actor HerdrClient {
     /// - Any other `pane.process_info` API error (or an undecodable answer) reads as
     ///   "not initializing", as the CLI's null `process_info` does; transport errors
     ///   propagate, as the CLI's `send_request(..)?` does.
-    public func startAgentWhenShellReady(name: String, kind: String,
-                                         paneID: String) async throws -> AgentInfo {
-        try await startAgentWhenShellReady(name: name, kind: kind, paneID: paneID,
+    public func startAgentWhenShellReady(name: String, kind: String, paneID: String,
+                                         account: String? = nil) async throws -> AgentInfo {
+        try await startAgentWhenShellReady(name: name, kind: kind, paneID: paneID, account: account,
                                            timing: ShellReadinessTiming())
     }
 
-    func startAgentWhenShellReady(name: String, kind: String, paneID: String,
+    func startAgentWhenShellReady(name: String, kind: String, paneID: String, account: String? = nil,
                                   timing: ShellReadinessTiming) async throws -> AgentInfo {
         var processInfoUnsupported = false
         func shellMayBeInitializing() async throws -> Bool {
@@ -1458,7 +1462,7 @@ public actor HerdrClient {
                 guard try await shellMayBeInitializing() else { throw busy }
             }
             do {
-                return try await startAgent(name: name, kind: kind, paneID: paneID)
+                return try await startAgent(name: name, kind: kind, paneID: paneID, account: account)
             } catch let busy as APIError where busy.code == "agent_pane_busy" {
                 guard try await shellMayBeInitializing() else { throw busy }
                 let end = deadline ?? timing.now() + timing.window
