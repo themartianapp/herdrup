@@ -224,4 +224,27 @@ final class AgentStartShellReadinessTests: XCTestCase {
         // No foreground group exposed (herdr on Windows) and no processes at all.
         XCTAssertFalse(try info(#"{"pane_id":"p","shell_pid":7}"#).showsShellInitialization)
     }
+
+    /// The chosen account goes on every `agent.start` attempt, the busy retries included; with
+    /// none, the request has no `account` key, so a herdr without accounts gets what it always got.
+    func testAccountRidesEveryStartAttemptAndIsLeftOutWithoutOne() async throws {
+        let transport = ScriptedTransport { method, index in
+            method == "agent.start" ? (index == 0 ? Self.busy : Self.started) : Self.initializing
+        }
+        _ = try await HerdrClient(transport: transport).startAgentWhenShellReady(
+            name: "fix-tests", kind: "codex", paneID: "w1:p9", account: "work", timing: FakeClock().timing)
+        let starts = transport.requestLines.compactMap(Self.startParams)
+        XCTAssertEqual(starts.map { $0["account"] as? String }, ["work", "work"])
+
+        let plain = ScriptedTransport { _, _ in Self.started }
+        _ = try await HerdrClient(transport: plain).startAgent(name: "fix-tests", kind: "codex", paneID: "w1:p9")
+        let params = try XCTUnwrap(plain.requestLines.compactMap(Self.startParams).first)
+        XCTAssertNil(params["account"])
+    }
+
+    private static func startParams(_ line: String) -> [String: Any]? {
+        guard let object = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
+              object["method"] as? String == "agent.start" else { return nil }
+        return object["params"] as? [String: Any]
+    }
 }
