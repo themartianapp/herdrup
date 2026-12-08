@@ -1141,6 +1141,13 @@ final class ChatUXSmokeTests: XCTestCase {
                 // inside the chat, clear of the sidebar and the window edge.
                 XCTAssertGreaterThanOrEqual(left.frame.minX, chat.frame.minX - 0.5, "the left handle stays inside the chat")
                 XCTAssertLessThanOrEqual(right.frame.maxX, chat.frame.maxX + 0.5, "the right handle stays inside the chat")
+                // The Agents sidebar's strip straddles its edge: the left band starts past it,
+                // so a drag there resizes the chat, not the sidebar (herdrup #1128).
+                let strip = app.descendants(matching: .any)["sidebar-resize-handle"].firstMatch
+                if strip.exists, strip.frame.maxX > chat.frame.minX {
+                    XCTAssertGreaterThanOrEqual(left.frame.minX, strip.frame.maxX - 0.5,
+                                                "the left band is clear of the sidebar's: \(left.frame) vs \(strip.frame)")
+                }
             }
             assertComposerMatchesColumn(app, "iPad Chat")
             record(app, "iPad chat column with its edge handles")

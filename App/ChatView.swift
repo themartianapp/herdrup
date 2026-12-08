@@ -2610,10 +2610,13 @@ private struct ChatReviewRow: View, Equatable {
                     .font(Typography.app(14 * textScale, .semibold))
                     .foregroundStyle(Palette.text)
                     .lineLimit(1)
+                // Two lines: beside the verdict a phone has room for little more than the
+                // reviewer, and the host it runs on wraps under it rather than going to "fi…"
+                // (herdrup #1119). A host is one word, so it moves to the second line whole.
                 place
                     .font(Typography.app(12.5 * textScale))
                     .foregroundStyle(Palette.textFaint)
-                    .lineLimit(1)
+                    .lineLimit(2)
             }
             Spacer(minLength: 4)
             outcome
