@@ -6,7 +6,7 @@ import UIKit
 /// UI tests that share one mock and one environment reuse the running app instead of
 /// relaunching it for every test (about 5 s a launch: XCUITest's automation session, ending
 /// the previous app, waiting for idle). Between two such tests the test posts the Darwin
-/// notification `resetNotification(token:)`, and this puts the app back where a fresh launch
+/// notification `UITestNotification.reset(token:)`, and this puts the app back where a fresh launch
 /// starts. Not a URL: XCUITest's `open(_:)` takes as long as a launch (4.5 s in #1053's
 /// first pilot run), a notification next to nothing.
 ///
@@ -16,7 +16,9 @@ import UIKit
 /// 2. After a short settle, so mock answers already in flight land before the reset rather
 ///    than after it, the terminal fixture is drained and swapped for a fresh one
 ///    (`TerminalInteractionHarness.resetForUITest`, terminal mocks only; see "Terminal
-///    holders" below). If its work does not drain in time the reset stops right there: the
+///    holders" below). While it drains, the generation probe's value reads `draining`, so a
+///    test holding that work can tell the drain has started. If its work does not drain in
+///    time the reset stops right there: the
 ///    tree stays down, the generation does not move, and the probe reads
 ///    `<token>:<generation>:dirty <what was still running>`, so the waiting test fails
 ///    rather than run on a dirty app (fail closed). Then every process-lifetime holder
@@ -47,7 +49,7 @@ import UIKit
 /// | A dismantled pane's geometry release (`lock:false`), from its start | YES, drained | Counted by `LiveTerminalView.Coordinator.geometryReleasesRunning` until sent or skipped; a late one would make the next mount wait for it. |
 /// | `TerminalInteractionHarness.shared` fits, natural panes, committed fits, stability, sweep journal and its timer, drop-target count, registered panes | YES | Per-run fixture state the probe reports; registered panes must already be gone (each unregisters in `stop()`). |
 /// | Fixture tasks (`reply-dictation`, `bounce`, `keyboard-show-live`) | YES, cancelled and drained | Dictation would post into the next test's reply field. Each removes itself when it ends. |
-/// | `TerminalInteractionDriver.gate` (a test's hold on resize replies) | NO | Released by the test that held it; a reset with a held resize cannot drain and fails closed, and a fresh launch starts released. |
+/// | `TerminalInteractionDriver.gate` (a test's hold on resize replies) | NO | Released by the test that held it, and again in its teardown so a test that stops early cannot leave it held; a reset with a held resize cannot drain and fails closed, and a fresh launch starts released. |
 /// | `KeyboardSpacerBox.height` (the fixture keyboard) | YES | `keyboard-show` leaves 220 pt that would squeeze the next pane. |
 /// | `TypingLatencyRecorder.shared` | YES | Process-wide samples and keys in flight from typed input. |
 /// | `MockTransport` recorders, `GramPostFailureCounter` | YES (`holders`) | Already reset for GramTests. |
@@ -70,18 +72,8 @@ final class UITestReset: ObservableObject {
         return token.isEmpty ? nil : token
     }()
 
-    /// The Darwin notification that resets the app launched with `token`. HerdrUITests posts
-    /// the same name (Support/Launch.swift); change both together.
-    nonisolated static func resetNotification(token: String) -> String {
-        "com.jerryfane.herdr.uitest-reset.\(token)"
-    }
-
-    /// The Darwin notifications that hold and release the terminal fixture's resize gate
-    /// (`TerminalInteractionDriver.gate`) in the app launched with `token`. HerdrUITests posts
-    /// the same names (Support/Launch.swift); change both together.
-    nonisolated static func gateNotification(_ action: String, token: String) -> String {
-        "com.jerryfane.herdr.uitest-gate-\(action).\(token)"
-    }
+    // The notifications' names: `UITestNotification` (App/UITestNotifications.swift), compiled
+    // into HerdrUITests too.
 
     /// Whether the tree is down for a reset.
     @Published private(set) var resetting = false
@@ -89,6 +81,10 @@ final class UITestReset: ObservableObject {
     @Published private(set) var rootID = UUID()
     /// Resets finished since launch; the probe's value.
     @Published private(set) var generation = 0
+    /// True while the terminal fixture's work is being drained (`TerminalInteractionHarness
+    /// .resetForUITest`). The probe's value, so a test holding that work in flight acts only
+    /// once the drain has really started.
+    @Published private(set) var draining = false
     /// Why the last reset stopped before rebuilding the tree (the terminal fixture still had
     /// work running), or nil. Shown on the probe so the test launches fresh at once.
     @Published private(set) var failure: String?
@@ -105,15 +101,15 @@ final class UITestReset: ObservableObject {
         CFNotificationCenterAddObserver(
             center, Unmanaged.passUnretained(shared).toOpaque(),
             { _, _, _, _, _ in Task { @MainActor in await UITestReset.shared.reset() } },
-            resetNotification(token: token) as CFString, nil, .deliverImmediately)
+            UITestNotification.reset(token: token) as CFString, nil, .deliverImmediately)
         CFNotificationCenterAddObserver(
             center, Unmanaged.passUnretained(shared).toOpaque(),
             { _, _, _, _, _ in TerminalInteractionDriver.gate.hold() },
-            gateNotification("hold", token: token) as CFString, nil, .deliverImmediately)
+            UITestNotification.gate(.hold, token: token) as CFString, nil, .deliverImmediately)
         CFNotificationCenterAddObserver(
             center, Unmanaged.passUnretained(shared).toOpaque(),
             { _, _, _, _, _ in TerminalInteractionDriver.gate.release() },
-            gateNotification("release", token: token) as CFString, nil, .deliverImmediately)
+            UITestNotification.gate(.release, token: token) as CFString, nil, .deliverImmediately)
     }
 
     /// What a mock launch resets before the first view exists (HerdrApp.init) and every
@@ -176,7 +172,10 @@ final class UITestReset: ObservableObject {
         // The terminal fixture's streams, round trips and delayed resizes, counted rather
         // than slept out. Still running at the deadline: stop with the tree down and the
         // generation unchanged (see the type's doc).
-        if let busy = await TerminalInteractionHarness.resetForUITest() {
+        draining = true
+        let busy = await TerminalInteractionHarness.resetForUITest()
+        draining = false
+        if let busy {
             failure = busy
             return
         }
@@ -215,6 +214,7 @@ struct UITestResetHost<Content: View>: View {
                     .accessibilityElement()
                     .accessibilityIdentifier("uitest-generation")
                     .accessibilityLabel(probeLabel(token: token))
+                    .accessibilityValue(reset.draining ? "draining" : "")
                     .allowsHitTesting(false)
             }
         } else {

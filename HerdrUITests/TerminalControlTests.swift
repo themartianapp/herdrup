@@ -235,19 +235,27 @@ final class TerminalControlTests: TerminalInteractionTestCase {
         // A resize the driver has received and holds, in flight, when the reset starts (#1061
         // review: prove the work is pending, not that the button recorded a grid).
         let token = try XCTUnwrap(XCUIApplication.reuseToken, "this class should reuse its app")
-        XCUIApplication.holdResizes(true, token: token)
-        defer { XCUIApplication.holdResizes(false, token: token) }
+        // Released at teardown too, registered before the hold: a failure that stops this test
+        // before the reset releases it would otherwise leave the gate held in the running app,
+        // and the next test's reuse reset could not drain. Releasing an open gate is a no-op.
+        addTeardownBlock { XCUIApplication.holdResizes(.release, token: token) }
+        XCUIApplication.holdResizes(.hold, token: token)
         wait { ($0["gate"] as? String) == "held" }
         let requested = probe()["requests"] as? Int ?? 0
         command("120x24", until: { ($0["requests"] as? Int ?? 0) > requested })
 
+        var drainStarted = false
         var withheld = true
         launch("control", duringReset: { generation, current in
-            // The drain must wait for the held resize: the generation stays, neither the next
-            // nor `:dirty`, for 1.5 s (the drain's bound is 5 s), then the gate opens.
+            // The reset first dismisses presented UI (up to 2 s) and tears the tree down
+            // (300 ms), so wait for its drain-start receipt (the probe's value) before timing.
+            // Then the drain must wait for the held resize: the generation stays, neither the
+            // next nor `:dirty`, for 1.5 s (the drain's bound is 5 s), then the gate opens.
+            drainStarted = poll(5, every: 0.1) { generation.exists && (generation.value as? String) == "draining" }
             withheld = poll(1.5, every: 0.1) { !generation.exists || generation.label != current } == false
-            XCUIApplication.holdResizes(false, token: token)
+            XCUIApplication.holdResizes(.release, token: token)
         })
+        XCTAssertTrue(drainStarted, "the reset never started draining the terminal fixture")
         XCTAssertTrue(withheld, "the reset finished while a resize was still held in flight")
         XCTAssertTrue(app === launchedApp,
                       "the reset failed closed or never ran: this app was launched fresh, not reset")

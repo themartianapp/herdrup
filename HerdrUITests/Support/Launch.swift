@@ -60,11 +60,10 @@ extension XCUIApplication {
                 .firstMatch
             if probe.exists, probe.label == "\(last.token):\(last.generation)" {
                 ReusedApp.last = nil
-                // UITestReset.resetNotification(token:); the simulator's apps and this runner
-                // share one Darwin notification center.
+                // The simulator's apps and this runner share one Darwin notification center.
                 CFNotificationCenterPostNotification(
                     CFNotificationCenterGetDarwinNotifyCenter(),
-                    CFNotificationName("com.jerryfane.herdr.uitest-reset.\(last.token)" as CFString),
+                    CFNotificationName(UITestNotification.reset(token: last.token) as CFString),
                     nil, nil, true)
                 duringReset?(probe, "\(last.token):\(last.generation)")
                 let next = "\(last.token):\(last.generation + 1)"
@@ -99,12 +98,11 @@ extension XCUIApplication {
     }
 
     /// Holds or releases the resize gate of the app `reused` launched last, or of the one it is
-    /// resetting (App/TerminalInteractionHarness.swift `TerminalInteractionDriver.gate`;
-    /// `UITestReset.gateNotification`, change both together). `hold` is false to release.
-    static func holdResizes(_ hold: Bool, token: String) {
+    /// resetting (App/TerminalInteractionHarness.swift `TerminalInteractionDriver.gate`).
+    static func holdResizes(_ action: UITestNotification.GateAction, token: String) {
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
-            CFNotificationName("com.jerryfane.herdr.uitest-gate-\(hold ? "hold" : "release").\(token)" as CFString),
+            CFNotificationName(UITestNotification.gate(action, token: token) as CFString),
             nil, nil, true)
     }
 

@@ -100,7 +100,8 @@ final class SettingsTests: XCTestCase {
     /// no version wrote: the menu picker must read its fallback, Auto (the default the runtime
     /// uses too, `PredictiveEchoSetting`), and the open menu with Auto checked is attached as
     /// the receipt for that checkmark (#1052 review). The argument domain only overrides the
-    /// read for this launch, so nothing is left behind.
+    /// read for this launch, and the menu is closed without choosing (choosing Auto would run
+    /// the real setter and could overwrite a stored preference), so nothing is left behind.
     func testJavaScriptPreviewSwitchFlipsAndExplainsItself() {
         let app = XCUIApplication.forUITest()
         app.launchEnvironment["HERDR_SCREENSHOT_MOCK"] = "settings"
@@ -125,9 +126,15 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(auto.waitForHittable(timeout: 5), "the menu should offer Auto")
         auto.waitForSettledFrame()
         attach(app, "settings-instant-typing-unknown-value-menu")
-        auto.tap()
-        XCTAssertTrue(auto.waitForNotHittable(timeout: 5), "choosing Auto should close the menu")
-        XCTAssertEqual(typing.value as? String, "Auto")
+        // Close it without choosing: tap the backdrop on the far side of the row from the menu
+        // (a tap there reaches the dismissing backdrop, not the control under it).
+        let screen = app.frame, picker = typing.frame
+        let y = auto.frame.midY > picker.midY
+            ? (screen.minY + picker.minY) / 2       // the menu is below the row: tap above it
+            : (picker.maxY + screen.maxY) / 2       // the menu is above the row: tap below it
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: screen.midX, dy: y)).tap()
+        XCTAssertTrue(auto.waitForNotHittable(timeout: 5), "tapping outside should close the menu")
+        XCTAssertEqual(typing.value as? String, "Auto", "closing the menu must not change the choice")
 
         let row = app.staticTexts["Run JavaScript in previews"]
         XCTAssertTrue(row.exists(within: 10))

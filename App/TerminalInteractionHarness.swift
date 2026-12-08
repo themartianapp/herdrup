@@ -17,7 +17,7 @@ final class TerminalInteractionDriver: @unchecked Sendable {
     /// A UI test's hold on every new `set_pty_size` reply, every pane's and every driver's:
     /// while held, a resize reaches the driver (it is counted in `requests`) and then waits,
     /// in flight, until the test releases it. HerdrUITests holds and releases it with Darwin
-    /// notifications (`UITestReset.gateNotification`), which still arrive while a reset has
+    /// notifications (`UITestNotification.gate`), which still arrive while a reset has
     /// the tree down and no fixture button exists; TerminalControlTests'
     /// testResetLeavesNoTerminalState proves with it that the reset waits for such work. A
     /// fresh process starts released.
