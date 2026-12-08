@@ -62,6 +62,11 @@ public actor HerdrClient {
         self.contentCache = contentCache
     }
 
+    /// A person asked to retry: the next connect skips the reconnect backoff.
+    public func retryNow() async {
+        await transport.retryNow()
+    }
+
     private func nextID(_ method: String) -> String {
         sequence &+= 1
         return "herdrkit:\(method):\(sequence)"

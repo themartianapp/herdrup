@@ -2111,6 +2111,12 @@ struct TerminalHomeView: View {
     private var accounts: [CredentialAccount] { displayedRoster.accounts }
     @State private var error: String?
     @State private var loading = true
+    /// A tapped retry is in flight. Its button says so, because the error stays on screen
+    /// until the attempt ends, up to a connect timeout later.
+    @State private var retrying = false
+    /// When the last tapped retry failed, so a failure that repeats the same words still
+    /// reads as a new attempt.
+    @State private var retryFailedAt: Date?
     /// The roster on screen is the one `AppContentCache` kept from the last launch, and no
     /// `agent.list` has answered yet. Shows the "Updating" mark until the first load lands
     /// or fails; `rosterValidated` is what says whether anything has connected.
@@ -5395,8 +5401,7 @@ struct TerminalHomeView: View {
                         .font(Typography.app(13)).foregroundStyle(Palette.textDim)
                         .multilineTextAlignment(.center)
                     CopyableCommand(command: HerdrSetup.startCommand)
-                    Button("retry") { Task { await load() } }
-                        .buttonStyle(.capsule(.secondary))
+                    retryButton
                 }
             } else {
                 FieldErrorLine(error)
@@ -5420,13 +5425,36 @@ struct TerminalHomeView: View {
                 // next appears (bypassing the fingerprint the user must verify), so
                 // the only routes then are "trust this key" above or disconnect.
                 if rejectedFingerprint == nil {
-                    Button("retry") { Task { await load() } }
-                        .buttonStyle(.capsule(.secondary))
+                    retryButton
                 }
             }
         }
         .padding(24)
         Spacer()
+    }
+
+    /// The connect-error screens' retry. A tap dials now rather than after the backoff
+    /// earlier failures earned (`HerdrClient.retryNow`), reads "connecting…" while it
+    /// tries, and when it fails again says when: before, a tap changed nothing on screen
+    /// for up to 30 s and then showed the same words, so it looked like it did nothing.
+    @ViewBuilder private var retryButton: some View {
+        Button(retrying ? "connecting…" : "retry") { Task { await retryConnect() } }
+            .buttonStyle(.capsule(.secondary))
+            .disabled(retrying)
+        if let retryFailedAt, !retrying {
+            Text("tried again at \(retryFailedAt.formatted(date: .omitted, time: .standard))")
+                .font(Typography.app(12)).foregroundStyle(Palette.textDim)
+        }
+    }
+
+    @MainActor
+    private func retryConnect() async {
+        guard !retrying else { return }
+        retrying = true
+        await client.retryNow()
+        await load()
+        retrying = false
+        retryFailedAt = error == nil ? nil : Date()
     }
 
     /// The install one-liner, kept where BOTH screens that show it can reach it.
@@ -5477,8 +5505,7 @@ struct TerminalHomeView: View {
         .padding(.top, 4)
         // Full instructions (every install variant) + retry once it's installed.
         InstallInstructionsLink(label: "Full install instructions")
-        Button("retry") { Task { await load() } }
-            .buttonStyle(.capsule(.secondary))
+        retryButton
             .padding(.top, 2)
     }
 

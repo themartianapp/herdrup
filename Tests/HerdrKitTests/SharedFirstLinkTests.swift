@@ -271,4 +271,24 @@ final class SSHConnectionCoreBackoffTests: XCTestCase {
         do { _ = try await core.connectedClient() } catch {}
         XCTAssertLessThan(clock.now - started, .milliseconds(250))
     }
+
+    /// A person's retry dials at once, whatever backoff the failures before it earned
+    /// (herdrup #1162: a tapped retry waited it out with nothing on screen).
+    func testARetryNowSkipsTheBackoff() async throws {
+        let credentials = SSHCredentials(host: "127.0.0.1", port: 1, username: "u", password: "p", remoteSocketPath: "")
+        let core = SSHConnectionCore(
+            credentials: credentials, hostKeyValidator: .acceptAnything(),
+            connectTimeoutNanoseconds: 2_000_000_000,
+            reconnectBackoff: (initial: .seconds(2), maximum: .seconds(5)))
+        let clock = ContinuousClock()
+        let first = clock.now
+        do { _ = try await core.connectedClient(); XCTFail("nothing listens on port 1") } catch {}
+        let firstTook = clock.now - first
+        try XCTSkipIf(firstTook > .milliseconds(300), "a refused loopback connect took \(firstTook); cannot time a backoff")
+
+        await core.retryNow()
+        let started = clock.now
+        do { _ = try await core.connectedClient(); XCTFail("nothing listens on port 1") } catch {}
+        XCTAssertLessThan(clock.now - started, .milliseconds(1_000), "the retry waited out the backoff")
+    }
 }
