@@ -51,6 +51,8 @@ final class ChatModel: ObservableObject {
     @Published private(set) var subagents: [TranscriptSubagent] = []
     /// The gitmoot reviews the agent requested: pending, and finished since the newest prompt.
     @Published private(set) var reviews: [TranscriptReview] = []
+    /// CI / check summaries for PRs and workflow runs referenced by the agent (owner only).
+    @Published private(set) var ciChecks: [TranscriptCiCheck] = []
     @Published private(set) var recap: TranscriptRecap?
     /// Bumped with every change of `turns`, in the same update: the rows drawn from them carry
     /// it (`ChatReplySeenProbe`), so a row's visibility is known to show the content it holds.
@@ -200,6 +202,9 @@ final class ChatModel: ObservableObject {
     /// finished run's last cached export while it refreshes the final one (every 5 s), so the
     /// verdict shows within one more read rather than the 30 s backstop.
     static let reviewPollSeconds: UInt64 = 5
+    /// The poll's interval while an idle agent still has queued or running CI checks, so the
+    /// CI card and an open detail sheet stay current without waiting for the 30 s backstop.
+    static let activeCiPollSeconds: UInt64 = 10
     /// Until when a pending send keeps the poll fast: the minute before an unmatched send
     /// is demoted, plus the poll that demotes it.
     private var fastPollUntil = Date.distantPast
@@ -491,7 +496,15 @@ final class ChatModel: ObservableObject {
             recoveryAttempt += 1
         } else {
             recoveryAttempt = 0
-            seconds = store.isWorking ? 3 : (store.review != nil ? Self.reviewPollSeconds : 30)
+            if store.isWorking {
+                seconds = 3
+            } else if store.review != nil {
+                seconds = Self.reviewPollSeconds
+            } else if ciChecks.contains(where: \.isActive) {
+                seconds = Self.activeCiPollSeconds
+            } else {
+                seconds = 30
+            }
         }
         let wait = Task<Void, Never> {
             try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
@@ -618,6 +631,7 @@ final class ChatModel: ObservableObject {
         assign(\.currentPlan, store.currentPlan)
         assign(\.subagents, store.subagents)
         assign(\.reviews, store.reviews)
+        assign(\.ciChecks, store.ciChecks)
         assign(\.recap, store.recap)
         assign(\.hasOlder, store.hasOlder)
         assign(\.loadingOlder, store.loadingOlder)
@@ -702,6 +716,7 @@ final class ChatPresentation: ObservableObject {
         case selectText(ChatSelectableText)
         case subagent(TranscriptSubagent)
         case review(TranscriptReview)
+        case ciCheck(id: String, initial: TranscriptCiCheck)
 
         var id: String {
             switch self {
@@ -710,6 +725,7 @@ final class ChatPresentation: ObservableObject {
             case .selectText(let text): "text:\(text.id)"
             case .subagent(let subagent): "subagent:\(subagent.id)"
             case .review(let review): "review:\(review.runID)"
+            case .ciCheck(let id, _): "ci:\(id)"
             }
         }
     }
@@ -1645,6 +1661,7 @@ struct ChatView: View {
         if !model.currentPlan.isEmpty { planCard(model.currentPlan) }
         if !model.subagents.isEmpty { subagentsCard(model.subagents) }
         if !model.reviews.isEmpty { reviewsCard(model.reviews) }
+        if !model.ciChecks.isEmpty { ciChecksCard(model.ciChecks) }
         if live, model.failure == nil,
            agentStatus == "working" || model.working != nil {
             ChatWorkingDots(intent: model.working?.intent)
@@ -2413,6 +2430,66 @@ struct ChatView: View {
         .equatable()
     }
 
+    /// CI / check summaries for PRs and GitHub Actions workflow runs referenced by the agent:
+    /// active (queued/running) targets first with ticking elapsed time, finished targets folded
+    /// below into a disclosure row. An owner's row opens a live-updating detail sheet; a guest's
+    /// rows never open details or external links.
+    private func ciChecksCard(_ checks: [TranscriptCiCheck]) -> some View {
+        let card = TranscriptCiCardModel(checks)
+        let open = !expanded.contains("ci-checks-closed")
+        let showsFinished = expanded.contains("ci-checks-finished")
+        return VStack(alignment: .leading, spacing: 8) {
+            Button { toggleCard("ci-checks-closed") } label: {
+                HStack(spacing: 6) {
+                    ChatRowView.chevron(open: open, color: Palette.textFaint)
+                    Text(card.headerTitle)
+                        .font(Typography.machine(10.5 * textScale, .semibold)).tracking(1.2).foregroundStyle(Palette.textFaint)
+                    Spacer(minLength: 8)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(card.accessibilityHeaderLabel)
+            .accessibilityHint(open ? "Hides the CI checks" : "Shows the CI checks")
+            .accessibilityIdentifier("chat-ci-checks-toggle")
+            if open {
+                ForEach(card.active) { ciCheckRow($0) }
+                if !card.finished.isEmpty {
+                    Button { toggleCard("ci-checks-finished") } label: {
+                        HStack(spacing: 6) {
+                            ChatRowView.chevron(open: showsFinished, color: Palette.textFaint)
+                            Text(card.counts.finishedDisclosureLabel)
+                                .font(Typography.app(12 * textScale, .semibold)).foregroundStyle(Palette.textFaint)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(card.counts.finishedDisclosureLabel.replacingOccurrences(of: " · ", with: ", "))
+                    .accessibilityHint(showsFinished ? "Hides the finished CI checks" : "Shows the finished CI checks")
+                    .accessibilityIdentifier("chat-ci-checks-finished")
+                    if showsFinished {
+                        ForEach(card.finished) { ciCheckRow($0) }
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).fill(Palette.surface))
+        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).strokeBorder(Palette.hairline, lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat-ci-checks")
+    }
+
+    private func ciCheckRow(_ check: TranscriptCiCheck) -> some View {
+        ChatCiCheckRow(check: check, opens: TranscriptCiAccessPolicy.canOpenDetail(isGuest: viewer.isGuest)) {
+            model.presentation.sheet = .ciCheck(id: check.id, initial: check)
+        }
+        .equatable()
+    }
+
     private func toggleCard(_ key: String) {
         withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) { toggle(key) }
     }
@@ -2708,6 +2785,337 @@ private struct ChatReviewRow: View, Equatable {
     }
 }
 
+private extension TranscriptCiTone {
+    var statusDot: StatusDot.Status {
+        switch self {
+        case .idle: return .idle
+        case .working: return .working
+        case .waiting: return .waiting
+        case .done: return .done
+        case .died: return .died
+        }
+    }
+}
+
+/// One PR or workflow run in the chat's CI Checks card: its target, subtitle/counts, and
+/// ticking elapsed time (for queued/running targets) or finished outcome. Equatable on what
+/// it draws, like `ChatReviewRow`.
+private struct ChatCiCheckRow: View, Equatable {
+    let check: TranscriptCiCheck
+    /// Tapping opens its detail sheet (owner only).
+    let opens: Bool
+    let onOpen: () -> Void
+
+    @Environment(\.chatTextScale) private var textScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    nonisolated static func == (lhs: ChatCiCheckRow, rhs: ChatCiCheckRow) -> Bool {
+        lhs.check == rhs.check && lhs.opens == rhs.opens
+    }
+
+    var body: some View {
+        if opens {
+            Button(action: onOpen) { content }
+                .buttonStyle(.plain)
+                .accessibilityLabel(TranscriptCiCheckPresentation.rowSpokenLabel(for: check))
+                .accessibilityHint("Opens the check runs")
+                .accessibilityIdentifier("chat-ci-check-row")
+        } else {
+            content
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(TranscriptCiCheckPresentation.rowSpokenLabel(for: check))
+                .accessibilityIdentifier("chat-ci-check-row")
+        }
+    }
+
+    private var content: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            StatusDot(check.status.tone.statusDot)
+                .alignmentGuide(.firstTextBaseline) { $0[.bottom] }
+                .frame(width: 12)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(TranscriptCiCheckPresentation.rowTitle(for: check))
+                    .font(Typography.app(14 * textScale, .semibold))
+                    .foregroundStyle(Palette.text)
+                    .lineLimit(1)
+                if let subtitle = TranscriptCiCheckPresentation.rowSubtitle(for: check) {
+                    Text(subtitle)
+                        .font(Typography.app(12.5 * textScale))
+                        .foregroundStyle(Palette.textFaint)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 4)
+            outcome
+                .font(Typography.app(12.5 * textScale))
+                .foregroundStyle(Palette.textFaint)
+                .lineLimit(1)
+            if opens {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(Palette.textFaint)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private var outcome: some View {
+        if check.isActive {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                let nowMs = UInt64(max(context.date.timeIntervalSince1970 * 1000, 0))
+                let elapsed = TranscriptCiCheckPresentation.activeElapsedText(for: check, nowMs: nowMs)
+                Text(elapsed)
+                    .monospacedDigit()
+                    .contentTransition(AppMotion.numericText(reduceMotion: reduceMotion))
+                    .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: elapsed)
+                    .fixedSize()
+            }
+        } else {
+            Text(TranscriptCiCheckPresentation.finishedOutcome(for: check))
+                .monospacedDigit()
+                .fixedSize()
+        }
+    }
+}
+
+/// Live-updating detail sheet for a single CI check target (PR or workflow run).
+/// Observes `ChatModel` by canonical `checkID` so transcript refreshes update rows in place
+/// without dismissing the sheet or resetting its scroll position.
+private struct ChatCiCheckSheet: View {
+    @ObservedObject var model: ChatModel
+    let viewer: ChatViewer
+    let checkID: String
+    @State private var lastKnown: TranscriptCiCheck
+
+    @Environment(\.chatTextScale) private var textScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+
+    init(model: ChatModel, viewer: ChatViewer, checkID: String, initialCheck: TranscriptCiCheck) {
+        self.model = model
+        self.viewer = viewer
+        self.checkID = checkID
+        _lastKnown = State(initialValue: initialCheck)
+    }
+
+    var body: some View {
+        let liveMatch = model.ciChecks.first { $0.id == checkID }
+        let resolved = TranscriptCiCheckPresentation.resolveLiveCheck(id: checkID, in: model.ciChecks,
+                                                                      lastKnown: lastKnown)
+        let check = resolved.check
+        let rows = TranscriptCiJobRow.rows(for: check.jobs)
+        let checkURL = TranscriptCiAccessPolicy.externalURL(for: check.url, isGuest: viewer.isGuest)
+
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    summaryCard(check: check, isLive: resolved.isLive, checkURL: checkURL)
+                    jobsCard(rows: rows)
+                }
+                .padding(16)
+                .frame(maxWidth: ChatStyle.columnWidth, alignment: .leading)
+                .frame(maxWidth: .infinity)
+            }
+            .background(Palette.ground.ignoresSafeArea())
+            .navigationTitle(TranscriptCiCheckPresentation.sheetTitle(for: check))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                        .accessibilityIdentifier("chat-ci-check-done")
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .accessibilityIdentifier("chat-ci-check-sheet")
+        .onChange(of: liveMatch) { _, updated in
+            if let updated { lastKnown = updated }
+        }
+    }
+
+    private func summaryCard(check: TranscriptCiCheck, isLive: Bool, checkURL: URL?) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let title = check.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+                Text(title)
+                    .font(Typography.app(15 * textScale, .semibold))
+                    .foregroundStyle(Palette.text)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let metadata = TranscriptCiCheckPresentation.sheetMetadataLine(for: check) {
+                Text(metadata)
+                    .font(Typography.machine(12 * textScale))
+                    .foregroundStyle(Palette.textDim)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                StatusDot(check.status.tone.statusDot)
+                    .alignmentGuide(.firstTextBaseline) { $0[.bottom] }
+                Text(statusSummaryLine(for: check))
+                    .font(Typography.app(13 * textScale))
+                    .foregroundStyle(Palette.textDim)
+                    .monospacedDigit()
+                Spacer(minLength: 8)
+                if check.isActive {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        let nowMs = UInt64(max(context.date.timeIntervalSince1970 * 1000, 0))
+                        let elapsed = TranscriptCiCheckPresentation.activeElapsedText(for: check, nowMs: nowMs)
+                        Text(elapsed)
+                            .font(Typography.app(12.5 * textScale))
+                            .foregroundStyle(Palette.textFaint)
+                            .monospacedDigit()
+                            .contentTransition(AppMotion.numericText(reduceMotion: reduceMotion))
+                            .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: elapsed)
+                    }
+                }
+            }
+            if check.rateLimited {
+                Text("GitHub polling is paused due to rate limits.")
+                    .font(Typography.app(12 * textScale))
+                    .foregroundStyle(Palette.textFaint)
+            }
+            if !isLive {
+                Text("No longer in recent checks.")
+                    .font(Typography.app(12 * textScale))
+                    .foregroundStyle(Palette.textFaint)
+            }
+            if let checkURL {
+                Button { openURL(checkURL) } label: {
+                    HStack(spacing: 6) {
+                        Text("Open on GitHub")
+                            .font(Typography.app(13 * textScale, .semibold))
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundStyle(Palette.brand)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("chat-ci-check-open-github")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12).padding(.vertical, 12)
+        .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).fill(Palette.surface))
+        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).strokeBorder(Palette.hairline, lineWidth: 1))
+    }
+
+    private func jobsCard(rows: [TranscriptCiJobRow]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("CHECKS · \(rows.count)")
+                .font(Typography.machine(10.5 * textScale, .semibold)).tracking(1.2)
+                .foregroundStyle(Palette.textFaint)
+            if rows.isEmpty {
+                Text("No individual checks reported yet.")
+                    .font(Typography.app(13 * textScale))
+                    .foregroundStyle(Palette.textFaint)
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                        if index > 0 {
+                            Rectangle()
+                                .fill(Palette.hairlineQuiet)
+                                .frame(height: 1)
+                                .padding(.vertical, 8)
+                        }
+                        ChatCiJobRowView(row: row, isGuest: viewer.isGuest) { url in
+                            openURL(url)
+                        }
+                        .equatable()
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12).padding(.vertical, 12)
+        .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).fill(Palette.surface))
+        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).strokeBorder(Palette.hairline, lineWidth: 1))
+    }
+
+    private func statusSummaryLine(for check: TranscriptCiCheck) -> String {
+        let base = check.status.label.prefix(1).uppercased() + check.status.label.dropFirst()
+        guard let counts = TranscriptCiCheckPresentation.countsSummary(for: check) else { return base }
+        return "\(base) · \(counts)"
+    }
+}
+
+private struct ChatCiJobRowView: View, Equatable {
+    let row: TranscriptCiJobRow
+    let isGuest: Bool
+    let onOpenURL: (URL) -> Void
+
+    @Environment(\.chatTextScale) private var textScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    nonisolated static func == (lhs: ChatCiJobRowView, rhs: ChatCiJobRowView) -> Bool {
+        lhs.row == rhs.row && lhs.isGuest == rhs.isGuest
+    }
+
+    var body: some View {
+        let link = row.externalURL(isGuest: isGuest)
+        if let link {
+            Button { onOpenURL(link) } label: { content(hasLink: true) }
+                .buttonStyle(.plain)
+                .accessibilityLabel(row.spokenLabel(isGuest: isGuest))
+                .accessibilityHint("Opens check on GitHub")
+                .accessibilityIdentifier("chat-ci-job-row")
+        } else {
+            content(hasLink: false)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(row.spokenLabel(isGuest: isGuest))
+                .accessibilityIdentifier("chat-ci-job-row")
+        }
+    }
+
+    private func content(hasLink: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            StatusDot(row.tone.statusDot)
+                .alignmentGuide(.firstTextBaseline) { $0[.bottom] }
+                .frame(width: 12)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.job.name)
+                    .font(Typography.app(14 * textScale, .semibold))
+                    .foregroundStyle(Palette.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                statusLine
+                    .font(Typography.app(12.5 * textScale))
+                    .foregroundStyle(Palette.textFaint)
+                if let detail = row.detail {
+                    Text(detail)
+                        .font(Typography.machine(11.5 * textScale))
+                        .foregroundStyle(Palette.textDim)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 8)
+            if hasLink {
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Palette.brand)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private var statusLine: some View {
+        if row.job.status.isActive, (row.job.startedMs ?? 0) > 0 {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                let nowMs = UInt64(max(context.date.timeIntervalSince1970 * 1000, 0))
+                let text = row.subtitle(nowMs: nowMs)
+                Text(text)
+                    .monospacedDigit()
+                    .contentTransition(AppMotion.numericText(reduceMotion: reduceMotion))
+                    .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: text)
+            }
+        } else {
+            Text(row.subtitle())
+                .monospacedDigit()
+        }
+    }
+}
+
 extension View {
     /// The chat's sheets (`ChatPresentation`), attached by the page that mounts the chat rather
     /// than by ChatView, so they stay presented while the chat is unmounted in the background.
@@ -2757,6 +3165,8 @@ private struct ChatSheets: ViewModifier {
             ChatReadOnlySheet(client: client, target: model.target, source: .subagent(subagent))
         case .review(let review):
             ChatReadOnlySheet(client: client, target: model.target, source: .review(review))
+        case .ciCheck(let id, let initial):
+            ChatCiCheckSheet(model: model, viewer: viewer, checkID: id, initialCheck: initial)
         }
     }
 }
