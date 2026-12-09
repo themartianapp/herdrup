@@ -263,6 +263,9 @@ public final class TranscriptStore {
     public private(set) var subagents: [TranscriptSubagent] = []
     /// The gitmoot reviews the agent requested: live metadata like `subagents`.
     public private(set) var reviews: [TranscriptReview] = []
+    /// CI / check summaries for PRs and workflow runs referenced by the agent (owner only):
+    /// live metadata like `subagents` and `reviews`.
+    public private(set) var ciChecks: [TranscriptCiCheck] = []
 
     /// A subagent's or a gitmoot review's conversation: read-only, never the agent's own.
     public var pagesSideConversation: Bool { subagent != nil || review != nil }
@@ -487,6 +490,7 @@ public final class TranscriptStore {
         plan = page.plan
         subagents = page.subagents ?? []
         reviews = page.reviews ?? []
+        ciChecks = page.ciChecks ?? []
         recap = page.recap
         pendingAsk = page.pendingAsk
         working = page.working
@@ -612,6 +616,7 @@ public final class TranscriptStore {
             && newest == entries && (page.before != nil) == hasOlder
             && page.model == model && page.plan == plan && page.recap == recap
             && (page.subagents ?? []) == subagents && (page.reviews ?? []) == reviews
+            && (page.ciChecks ?? []) == ciChecks
             && page.pendingAsk == pendingAsk && page.working == working
             && page.sessionID == sessionID && outbox == outboxBefore
         hasSnapshot = true
@@ -621,6 +626,7 @@ public final class TranscriptStore {
         plan = page.plan
         subagents = page.subagents ?? []
         reviews = page.reviews ?? []
+        ciChecks = page.ciChecks ?? []
         recap = page.recap
         entries = newest
         beforeCursor = page.before
@@ -708,11 +714,13 @@ public final class TranscriptStore {
         let notifies = regroups || page.working != working
             || page.model != model || page.plan != plan || page.recap != recap
             || (page.subagents ?? []) != subagents || (page.reviews ?? []) != reviews
+            || (page.ciChecks ?? []) != ciChecks
             || outbox != outboxBefore || lastError != nil || !loaded
         model = page.model
         plan = page.plan
         subagents = page.subagents ?? []
         reviews = page.reviews ?? []
+        ciChecks = page.ciChecks ?? []
         recap = page.recap
         pendingAsk = page.pendingAsk
         working = page.working

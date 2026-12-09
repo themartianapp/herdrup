@@ -108,6 +108,10 @@ public protocol HerdrTransport: Sendable {
     /// to herdr's turn origin (owner decision 2026-11-06).
     var actsAsGuest: Bool { get }
 
+    /// A person asked to retry: the next connect dials at once instead of waiting out
+    /// the backoff earlier failures earned. Transports without one ignore it.
+    func retryNow() async
+
     /// Drops any pooled/reused session kept open between calls so the next request
     /// establishes a fresh session and handshake. No-op for transports without session reuse.
     func dropReusedSession()
@@ -116,6 +120,7 @@ public protocol HerdrTransport: Sendable {
 extension HerdrTransport {
     public var gramUploadChunkBytes: Int { HerdrClient.gramUploadChunkBytes }
     public var actsAsGuest: Bool { false }
+    public func retryNow() async {}
     public func dropReusedSession() {}
 }
 

@@ -45,6 +45,17 @@ final class TopicsTests: XCTestCase {
         app.buttons["topic-row-\(id)"].firstMatch
     }
 
+    /// Topics drew its column beside the conversation: only on iPad, and only where the pane
+    /// fits both (`topicsSizeClass`: the 320 pt column and 280 pt of conversation). Narrower
+    /// (a smaller iPad, a wide Agents sidebar) it lays out as on iPhone, a panel over the Inbox
+    /// (post-merge review of #1139). Ask with the topics list showing and no topic open.
+    private func topicsColumnShown(_ app: XCUIApplication) -> Bool {
+        isPad && !app.descendants(matching: .any)["topics-panel-scrim"].firstMatch.exists
+    }
+
+    /// The narrowest pane that fits the topics column beside a conversation (`topicsSizeClass`).
+    private static let columnFitWidth: CGFloat = 320 + 1 + 280
+
     // MARK: Gating
 
     /// No `agent_topics` in the pong: the page is today's `Chat | Terminal`, with no Topics
@@ -78,6 +89,7 @@ final class TopicsTests: XCTestCase {
         XCTAssertTrue(app.buttons["topics-inbox-row"].exists(within: 8), "the Inbox is pinned first")
         let diokan = row("t-diokan", in: app)
         XCTAssertTrue(diokan.exists(within: 8), "the topics should load")
+        let column = topicsColumnShown(app)
         XCTAssertTrue(row("t-board", in: app).exists)
         XCTAssertTrue(row("t-nippon", in: app).exists, "a closed topic is still listed")
         XCTAssertEqual(diokan.label, "Diokan term sheet", "the row is named by its title")
@@ -94,11 +106,11 @@ final class TopicsTests: XCTestCase {
         XCTAssertTrue(topicChatOpen("Diokan term sheet", in: app), "a topic opens its chat")
         XCTAssertTrue(app.staticTexts["Draft the term sheet comparison for Diokan."]
             .firstMatch.exists(within: 10), "the topic's own conversation (agent.transcript with topic)")
-        // The Inbox row's preview still names the Inbox's question on iPad (the list stays);
-        // the Inbox's own chat would draw it as a question card.
+        // The Inbox row's preview still names the Inbox's question beside the column (the list
+        // stays); the Inbox's own chat would draw it as a question card.
         XCTAssertFalse(app.descendants(matching: .any)["chat-ask"].exists, "not the Inbox's conversation")
-        if isPad {
-            XCTAssertTrue(diokan.exists, "on iPad the topics column stays beside the chat")
+        if column {
+            XCTAssertTrue(diokan.exists, "beside the column the topics list stays")
         }
         attach(app, "topics-chat")
 
@@ -133,13 +145,13 @@ final class TopicsTests: XCTestCase {
         let sent = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Add the second lender"))
         XCTAssertTrue(sent.firstMatch.exists(within: 10), "the topic's chat shows the message sent to it")
 
-        if !isPad {
+        if !column {
             app.buttons["topic-back"].tap()
             XCTAssertTrue(app.buttons["topics-inbox-row"].exists(within: 6), "back to the list")
         }
         app.buttons["topics-inbox-row"].tap()
         XCTAssertTrue(app.otherElements["chat-view"].firstMatch.exists(within: 8), "the Inbox is the agent's own Chat")
-        if isPad {
+        if column {
             // Owner, 2026-12-06: the Inbox opens beside the topics column, like a topic.
             XCTAssertTrue(app.buttons["chat-switch-topics"].isSelected, "the topics column stays")
             XCTAssertTrue(poll(5, every: 0.3) { app.buttons["topics-inbox-row"].isSelected },
@@ -161,6 +173,7 @@ final class TopicsTests: XCTestCase {
         let app = launch("chatview")
         openHerdrApp(app)
         _ = openTopics(app)
+        guard topicsColumnShown(app) else { throw XCTSkip("this iPad's pane is too narrow for the topics column") }
         let search = app.textFields["topics-search-field"].firstMatch
         XCTAssertTrue(search.waitForHittable(timeout: 8), "the column's search")
         search.tap()
@@ -181,6 +194,7 @@ final class TopicsTests: XCTestCase {
         let app = launch("chatview")
         openHerdrApp(app)
         _ = openTopics(app)
+        guard topicsColumnShown(app) else { throw XCTSkip("this iPad's pane is too narrow for the topics column") }
         let toggle = app.buttons["terminal-find"].firstMatch
         XCTAssertTrue(toggle.waitForHittable(timeout: 8), "the Inbox beside the column has Find")
         toggle.tap()
@@ -206,6 +220,12 @@ final class TopicsTests: XCTestCase {
         app.launch()
         openHerdrApp(app)
         _ = openTopics(app)
+        let handle = app.descendants(matching: .any)["sidebar-resize-handle"].firstMatch
+        XCTAssertTrue(handle.exists(within: 8), "the Agents sidebar's resize handle")
+        let pane = app.windows.firstMatch.frame.maxX - handle.frame.midX
+        guard pane < Self.columnFitWidth - 1 else {
+            throw XCTSkip("the widest sidebar still leaves this window's pane (\(Int(pane)) pt) room for the column")
+        }
         XCTAssertTrue(app.descendants(matching: .any)["topics-panel-scrim"].firstMatch.exists(within: 8),
                       "the topics panel lies over the Inbox")
         XCTAssertTrue(app.buttons["topics-inbox-row"].exists(within: 8), "with its list")
@@ -236,12 +256,22 @@ final class TopicsTests: XCTestCase {
         input.typeText("keep me")
         XCTAssertTrue(poll(5, every: 0.2) { input.value(forKey: "hasKeyboardFocus") as? Bool == true },
                       "precondition: the composer has the keyboard")
-        XCTAssertFalse(app.buttons["topic-back"].exists, "precondition: the topic sits beside the column")
+        guard !app.buttons["topic-back"].exists else {
+            throw XCTSkip("this iPad's pane is too narrow for the topics column even at the default sidebar")
+        }
         XCTAssertTrue(handle.exists, "the Agents sidebar's resize handle")
+        // Widen the sidebar as far as it goes: whether that crosses the column's fit depends on
+        // the window (post-merge review of #1143), so the pane it leaves decides what to expect.
+        let startX = handle.frame.midX
         let grip = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        grip.press(forDuration: 0.2, thenDragTo: grip.withOffset(CGVector(dx: 60, dy: 0)))
+        grip.press(forDuration: 0.2, thenDragTo: grip.withOffset(CGVector(dx: 200, dy: 0)))
+        _ = poll(3, every: 0.2) { handle.frame.midX > startX + 1 }
+        let pane = app.windows.firstMatch.frame.maxX - handle.frame.midX
+        guard pane < Self.columnFitWidth - 1 else {
+            throw XCTSkip("the widest sidebar still leaves this window's pane (\(Int(pane)) pt) room for the column")
+        }
         XCTAssertTrue(app.buttons["topic-back"].exists(within: 8),
-                      "a pane too narrow for the column shows the topic as on iPhone")
+                      "a pane too narrow for the column (\(Int(pane)) pt) shows the topic as on iPhone")
         XCTAssertTrue(poll(5, every: 0.2) { input.value(forKey: "hasKeyboardFocus") as? Bool == true },
                       "the same conversation: its composer still has the keyboard")
         XCTAssertEqual(input.value as? String, "keep me", "and what was typed")

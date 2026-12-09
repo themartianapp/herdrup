@@ -1069,6 +1069,9 @@ public struct AgentTranscriptPage: Decodable, Sendable, Equatable {
     public let subagents: [TranscriptSubagent]?
     /// The gitmoot reviews the agent requested (pending, and finished this turn); nil when none.
     public let reviews: [TranscriptReview]?
+    /// CI / check summaries for PRs and GitHub Actions workflow runs referenced by the agent's
+    /// tool calls (owner only; newest first, at most 5); nil when none.
+    public let ciChecks: [TranscriptCiCheck]?
     /// On an `after` page, the ids of the entries herdr re-sent from before the cursor (origin
     /// marks, steps whose status changed) rather than appended since; every other entry is
     /// new. nil from a herdr that does not say (see `TranscriptStore.mergeAfter`).
@@ -1083,7 +1086,8 @@ public struct AgentTranscriptPage: Decodable, Sendable, Equatable {
                 pendingAsk: TranscriptPendingAsk? = nil, working: TranscriptWorking? = nil,
                 model: TranscriptModel? = nil, plan: [TranscriptPlanItem]? = nil,
                 recap: TranscriptRecap? = nil, subagents: [TranscriptSubagent]? = nil,
-                reviews: [TranscriptReview]? = nil, resent: [String]? = nil) {
+                reviews: [TranscriptReview]? = nil, ciChecks: [TranscriptCiCheck]? = nil,
+                resent: [String]? = nil) {
         self.agent = agent
         self.paneID = paneID
         self.sessionID = sessionID
@@ -1097,6 +1101,7 @@ public struct AgentTranscriptPage: Decodable, Sendable, Equatable {
         self.recap = recap
         self.subagents = subagents
         self.reviews = reviews
+        self.ciChecks = ciChecks
         self.resent = resent
     }
 
@@ -1105,6 +1110,7 @@ public struct AgentTranscriptPage: Decodable, Sendable, Equatable {
         case paneID = "pane_id"
         case sessionID = "session_id"
         case pendingAsk = "pending_ask"
+        case ciChecks = "ci_checks"
     }
 }
 

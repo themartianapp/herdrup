@@ -180,6 +180,11 @@ public actor CitadelTransport: HerdrTransport, MachineFederationTransport, Sessi
     /// The herdr session this transport addresses; nil is the default session.
     public nonisolated var session: String? { credentials.session }
 
+    /// A person asked to retry: the shared connection's next connect dials now.
+    public func retryNow() async {
+        await connection.retryNow()
+    }
+
     /// Pins the host key on first contact and hard-stops on change (TOFU),
     /// wrapping the policy in the nio-ssh delegate internally so a caller needs
     /// no Citadel/nio-ssh types and cannot accidentally get a trust-everything
@@ -1356,6 +1361,13 @@ actor SSHConnectionCore {
         }
         let elapsed = ContinuousClock.now - lastConnectFailure
         return max(.zero, min(delay, reconnectBackoff.maximum) - elapsed)
+    }
+
+    /// A person asked to retry: forgets the failures, so the next connect dials now
+    /// (`reconnectWait` is zero). A connect already in flight is joined as before.
+    func retryNow() {
+        connectFailures = 0
+        lastConnectFailure = nil
     }
 
     /// Runs `command` on its own exec channel: on the shared connection, or, when sshd

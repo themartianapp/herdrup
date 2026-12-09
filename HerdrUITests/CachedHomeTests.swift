@@ -51,7 +51,8 @@ final class CachedHomeTests: XCTestCase {
 
     /// The kept rows stay unconfirmed until a list succeeds, so a Retry that fails another way
     /// shows that failure's guidance, not the first one's: the daemon was down, the owner
-    /// started it, and it turns out too old.
+    /// started it, and it turns out too old. While the Retry runs, its button says so, and its
+    /// failure says when it was tried (herdrup #1162: the error used to stay as it was).
     func testARetryThatFailsDifferentlyReplacesTheFirstFailuresGuidance() {
         let app = XCUIApplication.launched(mock: "cachedhome", environment: [
             "HERDR_MOCK_LIST_DELAY": "2", "HERDR_MOCK_LIST_FAIL": "daemonUnavailable,incompatible"])
@@ -61,9 +62,13 @@ final class CachedHomeTests: XCTestCase {
         XCTAssertTrue(notRunning.exists(within: 10), "the first failure's guidance did not show")
 
         app.buttons["retry"].tap()
+        XCTAssertTrue(app.buttons["connecting…"].exists(within: 2),
+                      "a tapped Retry showed nothing while it tried")
         XCTAssertTrue(app.staticTexts["herdr here is too old"].exists(within: 10),
                       "the Retry's failure kept the first failure's guidance")
         XCTAssertFalse(notRunning.exists)
+        let triedAgain = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'tried again at'"))
+        XCTAssertTrue(triedAgain.firstMatch.exists(within: 3), "the Retry's failure did not say when it tried")
     }
 
     /// The terminal's kept screen must be SEEN, not merely present: Desktop's equivalent

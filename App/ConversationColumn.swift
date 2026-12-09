@@ -16,6 +16,20 @@ enum ConversationColumnLayout {
     }
 }
 
+private struct SidebarResizeEdgeKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 0
+}
+
+extension EnvironmentValues {
+    /// Where, in window coordinates, the Agents sidebar's resize strip stops taking touches
+    /// (it straddles the panel's edge); 0 with no strip. The conversation's leading resize band
+    /// starts past it, so the two handles never share a band (herdrup #1128).
+    var sidebarResizeEdge: CGFloat {
+        get { self[SidebarResizeEdgeKey.self] }
+        set { self[SidebarResizeEdgeKey.self] = newValue }
+    }
+}
+
 /// Where a column resizer sits: names its handles for VoiceOver and the UI tests
 /// (`chat-width-handle-left`, `gram-width-readout`).
 enum ConversationSurface: String {
@@ -100,8 +114,9 @@ private struct ConversationColumnResizing: ViewModifier {
     let surface: ConversationSurface
     let readoutTop: CGFloat
     @Environment(\.horizontalSizeClass) private var sizeClass
-    /// The wrapped view's width: the most the column can take.
-    @State private var available: CGFloat = 0
+    @Environment(\.sidebarResizeEdge) private var sidebarResizeEdge
+    /// The wrapped view's frame in the window: its width is the most the column can take.
+    @State private var area: CGRect = .zero
 
     func body(content: Content) -> some View {
         content
@@ -110,11 +125,12 @@ private struct ConversationColumnResizing: ViewModifier {
             .overlay {
                 // No handles where the column has no room to narrow (iPhone Duo's inner
                 // display held tall beside the sidebar): there a drag could not move it.
-                if sizeClass == .regular, ConversationColumnWidth.isResizable(available: Double(available)) {
-                    ConversationColumnResizer(surface: surface, available: available, readoutTop: readoutTop)
+                if sizeClass == .regular, ConversationColumnWidth.isResizable(available: Double(area.width)) {
+                    ConversationColumnResizer(surface: surface, available: area.width, readoutTop: readoutTop,
+                                              leadingClearance: max(0, sidebarResizeEdge - area.minX))
                 }
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { available = $0 }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { area = $0 }
     }
 }
 
@@ -134,6 +150,9 @@ private struct ConversationColumnResizer: View {
     /// The conversation's whole width.
     let available: CGFloat
     let readoutTop: CGFloat
+    /// How far the Agents sidebar's resize strip reaches into this view from its leading edge:
+    /// the leading band starts past it.
+    let leadingClearance: CGFloat
 
     @AppStorage(ConversationColumnWidth.storageKey) private var stored = ConversationColumnWidth.defaultWidth
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -165,8 +184,10 @@ private struct ConversationColumnResizer: View {
         // On the column's edges, but never past the conversation's own: at Full the bands sit
         // just inside, so they never cover the sidebar or the window edge.
         let reach = max(0, min(CGFloat(width), available - Self.hitWidth) / 2)
+        // At Full the leading band also stays clear of the sidebar's strip (herdrup #1128).
+        let leadingReach = max(0, min(reach, (available - Self.hitWidth) / 2 - leadingClearance))
         ZStack {
-            handle(.leading).offset(x: -reach)
+            handle(.leading).offset(x: -leadingReach)
             handle(.trailing).offset(x: reach)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
