@@ -146,7 +146,10 @@ struct GuestHomeView: View {
                              // The machine home's probes cover the inline pane; a full-screen cover
                              // (embedded) hides them, so the pane draws its own there.
                              callProbes: embedded, onClose: close)
-            .id(current.agentTarget)
+            // Keyed to the share id (not `agentTarget`) so a live target rebind resets only
+            // target-bound terminal/chat/topics state inside `GuestPaneView` without wiping
+            // the guest's unsent composer draft, staged attachments, or active uploader.
+            .id(current.id)
     }
 
     var body: some View {
@@ -484,25 +487,28 @@ struct GuestHomeView: View {
     private func load() async {
         guard let connection else { return }
         let client = connection.client
+        let bindingModel = connection.agentBinding
         let baseAccess = access
         let shareID = access.id
         do {
             let outcome = try await GuestAccess.fetchSharedAgentListing(
                 client: client,
-                bindingState: connection.agentBinding.state,
+                bindingState: bindingModel.state,
                 currentAccess: { @MainActor in SharedMachinesStore.shared.access(id: shareID) ?? baseAccess },
-                onBindingObserved: { @MainActor binding in
-                    _ = SharedMachinesStore.shared.rebind(id: shareID, to: binding)
+                onBindingObserved: { @MainActor binding, revision in
+                    bindingModel.commit(binding, at: revision, forID: shareID)
                 })
             switch outcome {
             case .superseded:
                 return
             case .resolved(let current, let agents, let shared, let bindingRevision):
+                guard connection.agentBinding.revision == bindingRevision else { return }
                 status = .live(shared.map { AgentRow(info: $0) })
                 // The owner renamed the agent: the share follows it, saved for every screen.
                 if let renamed = current.renamed(listing: agents) {
                     SharedMachinesStore.shared.update(renamed)
                     client.contentCache?.updateSharedAgent(target: renamed.agentTarget, name: renamed.agentName)
+                    client.noteListedAgentRename(target: renamed.agentTarget, name: renamed.agentName)
                     connection.agentBinding.noteListedRename(
                         target: renamed.agentTarget, name: renamed.agentName, at: bindingRevision)
                 }

@@ -1,3 +1,4 @@
+import Combine
 import HerdrKit
 import SwiftUI
 
@@ -31,8 +32,7 @@ struct GuestPaneView: View {
         self.access = initial
         self.features = features
         self.agentBinding = agentBinding
-        _chatModel = StateObject(wrappedValue: ChatModel(target: initial.agentTarget))
-        _topicsModel = StateObject(wrappedValue: TopicsModel(target: initial.agentTarget))
+        _targetModels = StateObject(wrappedValue: GuestTargetModels(target: initial.agentTarget))
         _tab = tab
         self.gramUnread = gramUnread
         self.onOpenGram = onOpenGram
@@ -54,8 +54,12 @@ struct GuestPaneView: View {
 
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var scenePhase
-    /// The shared agent's conversation for the Chat tab (#482).
-    @StateObject private var chatModel: ChatModel
+    /// The shared agent's target-bound Chat and Topics models, replaced in place when the
+    /// grant rebinds to a new `agentTarget` so unsent composer drafts, staged attachments,
+    /// and active uploads stay alive across rebinds.
+    @StateObject private var targetModels: GuestTargetModels
+    private var chatModel: ChatModel { targetModels.chat }
+    private var topicsModel: TopicsModel { targetModels.topics }
     /// The host serves `agent.transcript` to guests (its pong's `agent_transcript`).
     @State private var transcriptCapable = false
     /// The host serves `agy` transcripts to guests (its pong's `transcript_agy`).
@@ -63,9 +67,6 @@ struct GuestPaneView: View {
     /// The Chat tab's first appearance in this mount has set the tab from Settings' "omp
     /// agents open in"; after that the guest's own pick stands.
     @State private var chatDefaulted = false
-    /// The shared agent's Topics, as the owner sees them (owner decision 2026-11-19): only the
-    /// host's `agent_topics` gates them. A guest has no event stream; the list polls.
-    @StateObject private var topicsModel: TopicsModel
     /// The host serves omp agents' topics (its pong's `agent_topics`).
     @State private var topicsCapable = false
     /// The Topics tab's first appearance in this mount has applied Settings' Topics default.
@@ -260,6 +261,7 @@ struct GuestPaneView: View {
                         guard topicsModel.suggestionsServed, availability == .running else { return }
                         await topicsModel.follow(client: client, eventsPaneID: nil)
                     }
+                    .id(displayAccess.agentTarget)
                 }
                 // Topics brings its own composer (a topic's chat sends to that topic only), so
                 // it covers the page's composer too: drawn down over the bottom block, which
@@ -271,6 +273,7 @@ struct GuestPaneView: View {
                                inboxPreview: matchedAgent?.activityText,
                                onOpenInbox: { tab = showsChat ? .chat : .terminal },
                                onOpenTerminal: { tab = .terminal })
+                        .id(displayAccess.agentTarget)
                         .padding(.bottom, -(bottomChromeHeight + ComposerStyle.restingHeight + 8))
                 }
                 if guestPush.asking == displayAccess.id, let current = features.current {
@@ -319,7 +322,8 @@ struct GuestPaneView: View {
         // A guest has no event stream: the task restarts, so the schedule starts over, when the
         // share comes back running after a pause, a reconnect or the host going offline, and
         // when the agent's status changes. The Topics tab then polls the list every 15 s.
-        .task(id: [topicsCapable ? "topics" : "", ChatPreference.isOmp(matchedAgent?.agent) ? "omp" : "",
+        .task(id: [displayAccess.agentTarget, topicsCapable ? "topics" : "",
+                   ChatPreference.isOmp(matchedAgent?.agent) ? "omp" : "",
                    availability == .running ? "running" : "", matchedAgent?.agentStatus ?? "",
                    (matchedAgent?.topicSessions ?? []).map(\.topicID).joined(separator: ",")]) {
             guard topicsCapable, ChatPreference.isOmp(matchedAgent?.agent), availability == .running,
@@ -331,15 +335,21 @@ struct GuestPaneView: View {
         .onChange(of: matchedAgent?.topicSessions ?? [], initial: true) { _, sessions in
             topicsModel.seed(sessions: sessions)
         }
+        // When the shared agent rebinds to a new terminal target, reset only target-bound
+        // Chat/Topics/terminal state and refresh, leaving unsent drafts and attachments intact.
+        .onChange(of: displayAccess.agentTarget) { _, nextTarget in
+            rebindTargetModels(to: nextTarget)
+        }
         // Clear any cached `AgentInfo` from a previous terminal immediately when a returning
         // handshake rebinds or renames the grant, and refresh against the new binding.
-        .onChange(of: agentBinding.current) { _, binding in
+        .onChange(of: agentBinding.current) { old, binding in
             guard let binding else { return }
             let current = currentAccess
             if let existing = agent, !current.isSharedAgent(existing) {
                 agent = nil
             }
-            if binding.target != access.agentTarget || agent == nil {
+            if !rebindTargetModels(to: current.agentTarget),
+               old?.target == binding.target, agent == nil {
                 Task { await refresh() }
             }
         }
@@ -347,7 +357,8 @@ struct GuestPaneView: View {
         // ask again at pane scope: soon after it starts, then less often, and immediately when
         // the share returns to running, returns to the foreground, or the agent's status changes
         // (#881). A success clears `chatModel.unsupported`, which re-shows Chat and ends the loop.
-        .task(id: [chatRecoveryNeeded ? "retry" : "", availability == .running ? "running" : "",
+        .task(id: [displayAccess.agentTarget, chatRecoveryNeeded ? "retry" : "",
+                   availability == .running ? "running" : "",
                    scenePhase.mountsChat ? "active" : "", matchedAgent?.agentStatus ?? ""]) {
             guard chatRecoveryNeeded, availability == .running, scenePhase.mountsChat else { return }
             await chatModel.refresh(client: client)
@@ -1005,16 +1016,34 @@ struct GuestPaneView: View {
         }
     }
 
+    /// Resets only target-bound Chat, Topics, and terminal paging/find state when the shared
+    /// agent moves to a new `agentTarget`, keeping `reply`, `attachments`, and `uploader` live.
+    @discardableResult
+    private func rebindTargetModels(to nextTarget: String) -> Bool {
+        guard targetModels.rebind(to: nextTarget) else { return false }
+        if let existing = agent, !currentAccess.isSharedAgent(existing) {
+            agent = nil
+        }
+        chatDefaulted = false
+        topicsDefaulted = false
+        if findOpen { toggleFind() }
+        terminalAtTail = true
+        terminalHistoryPaging = .hidden
+        Task { await refresh() }
+        return true
+    }
+
     private func refresh() async {
         let baseAccess = access
         let shareID = access.id
+        let bindingModel = agentBinding
         do {
             let outcome = try await GuestAccess.fetchSharedAgentListing(
                 client: client,
-                bindingState: agentBinding.state,
+                bindingState: bindingModel.state,
                 currentAccess: { @MainActor in SharedMachinesStore.shared.access(id: shareID) ?? baseAccess },
-                onBindingObserved: { @MainActor binding in
-                    _ = SharedMachinesStore.shared.rebind(id: shareID, to: binding)
+                onBindingObserved: { @MainActor binding, revision in
+                    bindingModel.commit(binding, at: revision, forID: shareID)
                 })
             switch outcome {
             case .superseded(let current, _):
@@ -1023,6 +1052,12 @@ struct GuestPaneView: View {
                 }
                 return
             case .resolved(let current, let agents, let shared, let bindingRevision):
+                guard agentBinding.revision == bindingRevision else {
+                    if let existing = agent, !currentAccess.isSharedAgent(existing) {
+                        agent = nil
+                    }
+                    return
+                }
                 if let shared {
                     agent = shared
                     agentBindingRevision = bindingRevision
@@ -1032,6 +1067,7 @@ struct GuestPaneView: View {
                 if let renamed = current.renamed(listing: agents) {
                     SharedMachinesStore.shared.update(renamed)
                     client.contentCache?.updateSharedAgent(target: renamed.agentTarget, name: renamed.agentName)
+                    client.noteListedAgentRename(target: renamed.agentTarget, name: renamed.agentName)
                     agentBinding.noteListedRename(
                         target: renamed.agentTarget, name: renamed.agentName, at: bindingRevision)
                 }
@@ -1122,10 +1158,11 @@ struct GuestPaneView: View {
         sending = true
         note = nil
         let batch = attachments
+        let sendChatModel = chatModel
         // In Chat the bubble enters (and the chat follows it) on the send motion, and a
         // multi-line composer shrinks with it; both are staged now.
         let outgoingID = showingChat ? withAnimation(ChatSendMotion.bubble(reduceMotion: reduceMotion)) {
-            chatModel.stageOutgoing(text: text, author: .guest(name: access.guestName), files: batch)
+            sendChatModel.stageOutgoing(text: text, author: .guest(name: access.guestName), files: batch)
         } : nil
         if outgoingID != nil, ChatSendMotion.acceptSend(reduceMotion: reduceMotion) { sendPresses += 1 }
         let clearedReply = reply
@@ -1137,7 +1174,7 @@ struct GuestPaneView: View {
             defer { sending = false; sendingAttachmentID = nil; background.end() }
             failedAttachmentID = nil
             var promptAttempted = false
-            if let outgoingID, !(await chatModel.prepareOutgoing(outgoingID, client: client)) {
+            if let outgoingID, !(await sendChatModel.prepareOutgoing(outgoingID, client: client)) {
                 if reply.isEmpty { reply = clearedReply }
                 return
             }
@@ -1147,13 +1184,13 @@ struct GuestPaneView: View {
                     let delivered = try await deliver(batch)
                     prompt = GramAttachmentPrompt.text(text, delivered: delivered)
                 }
-                chatModel.updateOutgoing(outgoingID, state: .sending, wireText: prompt)
+                sendChatModel.updateOutgoing(outgoingID, state: .sending, wireText: prompt)
                 promptAttempted = true
                 let current = currentAccess
                 let receipt = try await client.prompt(
                     pane: current.agentTarget, text: prompt,
                     waitUntil: HerdrClient.anyAgentStatus, timeoutMs: 6000)
-                chatModel.updateOutgoing(outgoingID, state: receipt == .submitted ? .submitted : .unconfirmed)
+                sendChatModel.updateOutgoing(outgoingID, state: receipt == .submitted ? .submitted : .unconfirmed)
                 // Each file's staged bytes went when its gram posted (the sender), and each
                 // post consumed its upload: nothing left on the host to discard.
                 let sentIDs = Set(batch.map(\.id))
@@ -1172,7 +1209,7 @@ struct GuestPaneView: View {
                 } else {
                     state = .unconfirmed
                 }
-                chatModel.updateOutgoing(outgoingID, state: state)
+                sendChatModel.updateOutgoing(outgoingID, state: state)
                 if case .notDelivered = state {
                     if reply.isEmpty { reply = clearedReply }
                 } else {
@@ -1185,7 +1222,8 @@ struct GuestPaneView: View {
             // The request returned: look for the prompt in the transcript now rather than
             // at the next poll (guests have no event stream).
             if outgoingID != nil, promptAttempted {
-                Task { await chatModel.refresh(client: client) }
+                let liveChatModel = chatModel
+                Task { await liveChatModel.refresh(client: client) }
             }
         }
     }
@@ -1299,6 +1337,44 @@ struct GuestPaneView: View {
         }
     }
     #endif
+}
+
+/// Owns the target-bound `ChatModel` and `TopicsModel` for `GuestPaneView`, replacing them
+/// when the shared agent moves to a new `agentTarget` while keeping the pane's unsent draft,
+/// staged attachments, and uploader alive.
+@MainActor
+private final class GuestTargetModels: ObservableObject {
+    private(set) var target: String
+    private(set) var chat: ChatModel
+    private(set) var topics: TopicsModel
+    private var chatCancellable: AnyCancellable?
+    private var topicsCancellable: AnyCancellable?
+
+    init(target: String) {
+        self.target = target
+        self.chat = ChatModel(target: target)
+        self.topics = TopicsModel(target: target)
+        observeChildren()
+    }
+
+    func rebind(to nextTarget: String) -> Bool {
+        guard nextTarget != target else { return false }
+        objectWillChange.send()
+        target = nextTarget
+        chat = ChatModel(target: nextTarget)
+        topics = TopicsModel(target: nextTarget)
+        observeChildren()
+        return true
+    }
+
+    private func observeChildren() {
+        chatCancellable = chat.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        topicsCancellable = topics.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+    }
 }
 
 extension AgentInfo {

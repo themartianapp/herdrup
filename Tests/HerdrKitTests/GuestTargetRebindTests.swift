@@ -24,6 +24,12 @@ final class GuestTargetRebindTests: XCTestCase {
         func remove(id: GuestAccess.ID) {
             lock.withLock { _shares.removeAll { $0.id == id } }
         }
+        func update(_ access: GuestAccess) {
+            lock.withLock {
+                guard let index = _shares.firstIndex(where: { $0.id == access.id }) else { return }
+                _shares[index] = access
+            }
+        }
     }
 
     /// End-to-end returning guest handshake: host rebinds the grant to a new `terminal_id`
@@ -572,7 +578,10 @@ final class GuestTargetRebindTests: XCTestCase {
                 client: client,
                 bindingState: bindingState,
                 currentAccess: { store.shares.first ?? initial },
-                onBindingObserved: { store.rebind(id: shareID, to: $0) })
+                onBindingObserved: { binding, rev in
+                guard bindingState.revision == rev else { return }
+                store.rebind(id: shareID, to: binding)
+            })
         }
         let deadline = Date().addingTimeInterval(2)
         while !host.requests.contains(where: { $0.contains("\"agent.list\"") }), Date() < deadline {
@@ -638,7 +647,10 @@ final class GuestTargetRebindTests: XCTestCase {
             client: client,
             bindingState: bindingState,
             currentAccess: { store.shares.first ?? initial },
-            onBindingObserved: { store.rebind(id: shareID, to: $0) })
+            onBindingObserved: { binding, rev in
+                guard bindingState.revision == rev else { return }
+                store.rebind(id: shareID, to: binding)
+            })
 
         guard case .resolved(let current, let agents, let shared, let rev) = outcome else {
             return XCTFail("expected resolved listing for genuinely paused target, got \(outcome)")
@@ -701,7 +713,10 @@ final class GuestTargetRebindTests: XCTestCase {
                 client: client,
                 bindingState: bindingState,
                 currentAccess: { store.shares.first ?? initial },
-                onBindingObserved: { store.rebind(id: shareID, to: $0) })
+                onBindingObserved: { binding, rev in
+                guard bindingState.revision == rev else { return }
+                store.rebind(id: shareID, to: binding)
+            })
         }
         let deadline = Date().addingTimeInterval(2)
         while !host.requests.contains(where: { $0.contains("\"agent.list\"") }), Date() < deadline {
@@ -844,7 +859,10 @@ final class GuestTargetRebindTests: XCTestCase {
                 client: client,
                 bindingState: bindingState,
                 currentAccess: { store.shares.first ?? initial },
-                onBindingObserved: { store.rebind(id: shareID, to: $0) })
+                onBindingObserved: { binding, rev in
+                guard bindingState.revision == rev else { return }
+                store.rebind(id: shareID, to: binding)
+            })
         }
 
         func waitForListCount(_ expected: Int) async throws {
@@ -941,7 +959,10 @@ final class GuestTargetRebindTests: XCTestCase {
             client: client,
             bindingState: bindingState,
             currentAccess: { store.shares.first ?? initial },
-            onBindingObserved: { store.rebind(id: shareID, to: $0) })
+            onBindingObserved: { binding, rev in
+                guard bindingState.revision == rev else { return }
+                store.rebind(id: shareID, to: binding)
+            })
         guard case .resolved(let firstAccess, _, let firstShared, let firstRev) = firstOutcome else {
             return XCTFail("expected resolved listing on initial fetch, got \(firstOutcome)")
         }
@@ -970,7 +991,10 @@ final class GuestTargetRebindTests: XCTestCase {
             client: client,
             bindingState: bindingState,
             currentAccess: { store.shares.first ?? initial },
-            onBindingObserved: { store.rebind(id: shareID, to: $0) })
+            onBindingObserved: { binding, rev in
+                guard bindingState.revision == rev else { return }
+                store.rebind(id: shareID, to: binding)
+            })
         guard case .resolved(let secondAccess, _, let secondShared, let secondRev) = secondOutcome else {
             return XCTFail("expected resolved listing after live rebind, got \(secondOutcome)")
         }
@@ -993,7 +1017,10 @@ final class GuestTargetRebindTests: XCTestCase {
             client: client,
             bindingState: bindingState,
             currentAccess: { store.shares.first ?? initial },
-            onBindingObserved: { store.rebind(id: shareID, to: $0) })
+            onBindingObserved: { binding, rev in
+                guard bindingState.revision == rev else { return }
+                store.rebind(id: shareID, to: binding)
+            })
         guard case .resolved(_, _, let thirdShared, _) = thirdOutcome else {
             return XCTFail("expected resolved listing on steady-state poll, got \(thirdOutcome)")
         }
@@ -1049,7 +1076,10 @@ final class GuestTargetRebindTests: XCTestCase {
             client: client,
             bindingState: bindingState,
             currentAccess: { store.shares.first ?? initial },
-            onBindingObserved: { store.rebind(id: shareID, to: $0) })
+            onBindingObserved: { binding, rev in
+                guard bindingState.revision == rev else { return }
+                store.rebind(id: shareID, to: binding)
+            })
         guard case .resolved(_, _, let warmShared, _) = warm else {
             return XCTFail("expected warm listing, got \(warm)")
         }
@@ -1062,7 +1092,10 @@ final class GuestTargetRebindTests: XCTestCase {
             client: client,
             bindingState: bindingState,
             currentAccess: { store.shares.first ?? initial },
-            onBindingObserved: { store.rebind(id: shareID, to: $0) })
+            onBindingObserved: { binding, rev in
+                guard bindingState.revision == rev else { return }
+                store.rebind(id: shareID, to: binding)
+            })
         guard case .resolved(let current, let agents, let shared, let rev) = paused else {
             return XCTFail("expected resolved paused listing, got \(paused)")
         }
@@ -1122,7 +1155,10 @@ final class GuestTargetRebindTests: XCTestCase {
             client: client,
             bindingState: bindingState,
             currentAccess: { store.shares.first ?? initial },
-            onBindingObserved: { store.rebind(id: shareID, to: $0) })
+            onBindingObserved: { binding, rev in
+                guard bindingState.revision == rev else { return }
+                store.rebind(id: shareID, to: binding)
+            })
         XCTAssertEqual(host.hellos.count, 1)
 
         // List contradicts hello even after a fresh handshake.
@@ -1131,7 +1167,10 @@ final class GuestTargetRebindTests: XCTestCase {
             client: client,
             bindingState: bindingState,
             currentAccess: { store.shares.first ?? initial },
-            onBindingObserved: { store.rebind(id: shareID, to: $0) })
+            onBindingObserved: { binding, rev in
+                guard bindingState.revision == rev else { return }
+                store.rebind(id: shareID, to: binding)
+            })
         guard case .resolved(let current, let agents, let shared, let rev) = outcome else {
             return XCTFail("expected resolved listing after bounded retry, got \(outcome)")
         }
@@ -1208,7 +1247,10 @@ final class GuestTargetRebindTests: XCTestCase {
             client: client,
             bindingState: bindingState,
             currentAccess: { store.shares.first ?? initial },
-            onBindingObserved: { store.rebind(id: shareID, to: $0) })
+            onBindingObserved: { binding, rev in
+                guard bindingState.revision == rev else { return }
+                store.rebind(id: shareID, to: binding)
+            })
         guard case .resolved(let access, _, let shared, let rev) = outcome else {
             return XCTFail("expected resolved listing, got \(outcome)")
         }
@@ -1409,6 +1451,314 @@ final class GuestTargetRebindTests: XCTestCase {
         let received = try await streamTask.value
         XCTAssertEqual(received, [#"{"event":"after-limit"}"#])
     }
+
+    // MARK: - Post-merge #1168 P1 regressions (F2, F3, F4)
+
+    /// F2 (`late-commit`): holding `onBindingObserved` persistence while a newer stream hello
+    /// saves `term_new`, then releasing the delayed callback, must NOT revert the store back
+    /// to `term_old` and must NOT return `.resolved` for the overtaken `term_old` snapshot.
+    func testLateOnBindingObservedNeverRevertsNewerRebindOrResolvesStaleSnapshot() async throws {
+        let host = FakeHost()
+        host.closeAfterServe = nil
+        host.reply = [
+            "ok": true,
+            "guest_id": "g_late_commit",
+            "features": ["multi_request": true],
+            "agent": ["name": "old-agent", "target": "term_old"],
+        ]
+        let stateLock = NSLock()
+        var currentTarget = "term_old"
+        var currentName = "old-agent"
+        host.serve = { line in
+            let id = ((try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any])?["id"] as? String ?? "1"
+            if line.contains("\"agent.list\"") {
+                let (t, n) = stateLock.withLock { (currentTarget, currentName) }
+                let body = #"{"id":"\#(id)","result":{"agents":[{"terminal_id":"\#(t)","pane_id":"w1:p1","name":"\#(n)","agent":"omp","agent_status":"idle","guest_running":true}]}}"#
+                return [Data((body + "\n").utf8)]
+            }
+            return [Data(#"{"id":"\#(id)","result":{}}"#.utf8 + [0x0a])]
+        }
+
+        let initial = GuestAccess(
+            guestID: "g_late_commit", guestName: "guest", machineLabel: "Host",
+            ownerName: "Owner", agentName: "old-agent", agentTarget: "term_old",
+            endpoint: host.endpoint, acceptedAt: Date(timeIntervalSince1970: 1))
+        let store = LockedShares([initial])
+        let bindingState = GuestAgentBindingState()
+        let shareID = initial.id
+
+        let transport = initial.transport(
+            identity: identity, connector: host.connector(),
+            onAgentBinding: { binding in
+                bindingState.record(binding)
+                store.rebind(id: shareID, to: binding)
+            })
+        let client = HerdrClient(transport: transport)
+
+        // 1. Warm the pooled session on term_old (rev 1).
+        _ = try await transport.roundTrip(#"{"id":"warm","method":"ping"}"#)
+        XCTAssertEqual(bindingState.revision, 1)
+
+        // 2. Start fetchSharedAgentListing; pause its first `onBindingObserved` callback
+        // right after snapshot(term_old, rev 1) is taken.
+        let gate = AsyncPauseGate()
+        let fetchTask = Task {
+            try await GuestAccess.fetchSharedAgentListing(
+                client: client,
+                bindingState: bindingState,
+                currentAccess: { store.shares.first ?? initial },
+                onBindingObserved: { binding, rev in
+                    await gate.pauseOnce()
+                    guard bindingState.revision == rev else { return }
+                    store.rebind(id: shareID, to: binding)
+                })
+        }
+        await gate.waitUntilPaused()
+
+        // 3. While old `onBindingObserved(term_old)` is suspended, host rebinds to term_new
+        // and a concurrent stream hello observes and commits term_new (rev 2).
+        stateLock.withLock {
+            currentTarget = "term_new"
+            currentName = "new-agent"
+        }
+        host.reply = [
+            "ok": true,
+            "guest_id": "g_late_commit",
+            "features": ["multi_request": true],
+            "agent": ["name": "new-agent", "target": "term_new"],
+        ]
+        for try await _ in transport.stream(#"{"id":"s","method":"pane.stream"}"#) { break }
+        XCTAssertEqual(store.shares.first?.agentTarget, "term_new")
+        XCTAssertEqual(bindingState.revision, 2)
+
+        // 4. Release the delayed old `onBindingObserved` callback.
+        gate.release()
+        let outcome = try await fetchTask.value
+
+        XCTAssertEqual(store.shares.first?.agentTarget, "term_new",
+                       "delayed onBindingObserved must not revert store from term_new back to term_old")
+        XCTAssertEqual(store.shares.first?.agentName, "new-agent")
+        switch outcome {
+        case .resolved(let current, _, let shared, let rev):
+            XCTAssertEqual(current.agentTarget, "term_new",
+                           "must not return .resolved for overtaken term_old snapshot")
+            XCTAssertEqual(shared?.terminalID, "term_new")
+            XCTAssertEqual(rev, 2)
+        case .superseded(let current, let rev):
+            XCTAssertEqual(current.agentTarget, "term_new")
+            XCTAssertEqual(rev, 2)
+        }
+    }
+
+    /// F3 (`pooled-rename`): after `agent.list` learns a rename (`alpha` -> `beta`) on a
+    /// reused `multi_request` session, a second transport claiming the parked socket must not
+    /// replay `alpha` from `reused.reply` and revert the saved name.
+    func testPooledSessionNeverReplaysOldHelloNameAfterListedRename() async throws {
+        let host = FakeHost()
+        host.closeAfterServe = nil
+        host.reply = [
+            "ok": true,
+            "guest_id": "g_pooled_rename",
+            "features": ["multi_request": true],
+            "agent": ["name": "alpha", "target": "term_1"],
+        ]
+        let nameLock = NSLock()
+        var listedName = "alpha"
+        host.serve = { line in
+            let id = ((try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any])?["id"] as? String ?? "1"
+            if line.contains("\"agent.list\"") {
+                let name = nameLock.withLock { listedName }
+                let body = #"{"id":"\#(id)","result":{"agents":[{"terminal_id":"term_1","pane_id":"w1:p1","name":"\#(name)","agent":"omp","agent_status":"idle","guest_running":true}]}}"#
+                return [Data((body + "\n").utf8)]
+            }
+            return [Data(#"{"id":"\#(id)","result":{}}"#.utf8 + [0x0a])]
+        }
+
+        let connector = host.connector(sessionAgeLimit: .seconds(120))
+        let initial = GuestAccess(
+            guestID: "g_pooled_rename", guestName: "guest", machineLabel: "Host",
+            ownerName: "Owner", agentName: "alpha", agentTarget: "term_1",
+            endpoint: host.endpoint, acceptedAt: Date(timeIntervalSince1970: 1))
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rebind-pooled-rename-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cache = ContentCache(root: dir)
+        let scope = cache.scope(share: initial.id, sharedTarget: initial.agentTarget, sharedName: initial.agentName)
+        let store = LockedShares([initial])
+        let bindingState1 = GuestAgentBindingState()
+        let shareID = initial.id
+
+        let transport1 = initial.transport(
+            identity: identity, connector: connector,
+            onAgentBinding: { binding in
+                bindingState1.record(binding)
+                scope.updateSharedAgent(target: binding.target, name: binding.name)
+                store.rebind(id: shareID, to: binding)
+            })
+        let client1 = HerdrClient(transport: transport1, contentCache: scope)
+
+        // 1. Open and park multi_request session with hello name "alpha".
+        let firstOutcome = try await GuestAccess.fetchSharedAgentListing(
+            client: client1,
+            bindingState: bindingState1,
+            currentAccess: { store.shares.first ?? initial },
+            onBindingObserved: { binding, rev in
+                guard bindingState1.revision == rev else { return }
+                store.rebind(id: shareID, to: binding)
+            })
+        guard case .resolved = firstOutcome else { return XCTFail("expected resolved") }
+        XCTAssertEqual(host.hellos.count, 1)
+        XCTAssertEqual(store.shares.first?.agentName, "alpha")
+
+        // 2. Owner renames the agent to "beta" on the same terminal; agent.list learns "beta"
+        // over the reused socket without a new handshake.
+        nameLock.withLock { listedName = "beta" }
+        let secondOutcome = try await GuestAccess.fetchSharedAgentListing(
+            client: client1,
+            bindingState: bindingState1,
+            currentAccess: { store.shares.first ?? initial },
+            onBindingObserved: { binding, rev in
+                guard bindingState1.revision == rev else { return }
+                store.rebind(id: shareID, to: binding)
+            })
+        guard case .resolved(let current, let agents, _, let rev) = secondOutcome else {
+            return XCTFail("expected resolved")
+        }
+        let renamed = try XCTUnwrap(current.renamed(listing: agents))
+        XCTAssertEqual(renamed.agentName, "beta")
+        store.update(renamed)
+        scope.updateSharedAgent(target: renamed.agentTarget, name: renamed.agentName)
+        client1.noteListedAgentRename(target: renamed.agentTarget, name: renamed.agentName)
+        bindingState1.noteListedRename(target: renamed.agentTarget, name: renamed.agentName, at: rev)
+        XCTAssertEqual(host.hellos.count, 1, "still using parked session without a second handshake")
+
+        // 3. Reopening the share creates a second RelayTransport that inherits the parked socket.
+        let heard2 = RecordedBindings()
+        let transport2 = renamed.transport(
+            identity: identity, connector: connector,
+            onAgentBinding: { binding in
+                heard2.append(binding)
+                scope.updateSharedAgent(target: binding.target, name: binding.name)
+                store.rebind(id: shareID, to: binding)
+            })
+        _ = try await transport2.roundTrip(#"{"id":"reopen","method":"ping"}"#)
+
+        XCTAssertEqual(host.hellos.count, 1, "second transport reused parked socket")
+        XCTAssertEqual(store.shares.first?.agentName, "beta",
+                       "inheriting parked session must not replay old hello name alpha and revert beta")
+        XCTAssertEqual(scope.sharedName, "beta")
+        XCTAssertEqual(heard2.values.last?.name, "beta")
+
+        // 4. A subsequent FRESH handshake carrying a newer host name ("gamma") still updates.
+        host.reply = [
+            "ok": true,
+            "guest_id": "g_pooled_rename",
+            "features": ["multi_request": true],
+            "agent": ["name": "gamma", "target": "term_1"],
+        ]
+        transport2.dropReusedSession()
+        _ = try await transport2.roundTrip(#"{"id":"fresh","method":"ping"}"#)
+        XCTAssertEqual(host.hellos.count, 2, "fresh handshake after dropping reused session")
+        XCTAssertEqual(store.shares.first?.agentName, "gamma")
+        XCTAssertEqual(scope.sharedName, "gamma")
+        XCTAssertEqual(heard2.values.last?.name, "gamma")
+    }
+
+    /// F4 (`equal-budget admission`): with equal 500 ms `roundTripLimit` on both a stalled
+    /// stream and a healthy 200 ms `roundTrip`, the healthy call must not spend its own
+    /// budget waiting on the stalled stream and time out without dialing.
+    func testEqualBudgetHealthyRoundTripSucceedsBehindStalledStream() async throws {
+        let host = FakeHost()
+        host.reply = [
+            "ok": true,
+            "guest_id": "g_equal_budget",
+            "agent": ["name": "alpha", "target": "term_1"],
+        ]
+        host.serve = { line in
+            let id = ((try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any])?["id"] as? String ?? "1"
+            let body = #"{"id":"\#(id)","result":{"agents":[{"terminal_id":"term_1","pane_id":"w1:p1","name":"alpha","agent":"omp","agent_status":"idle","guest_running":true}]}}"#
+            return [Data((body + "\n").utf8)]
+        }
+
+        let budget: Duration = .milliseconds(500)
+        let baseHealthy = host.connector()
+        let streamConnector = StallingFirstHandshakeConnector(base: baseHealthy, roundTripLimit: budget)
+        let healthyConnector = DelayedHandshakeConnector(
+            base: baseHealthy, handshakeDelay: .milliseconds(200), roundTripLimit: budget)
+
+        let streamTransport = RelayTransport(
+            guestID: "g_equal_budget", endpoint: host.endpoint, identity: identity, connector: streamConnector)
+        let roundTripTransport = RelayTransport(
+            guestID: "g_equal_budget", endpoint: host.endpoint, identity: identity, connector: healthyConnector)
+        let client = HerdrClient(transport: roundTripTransport)
+
+        let streamTask = Task { () -> Result<Void, Error> in
+            do {
+                for try await _ in streamTransport.stream(#"{"id":"s","method":"pane.stream"}"#) { break }
+                return .success(())
+            } catch {
+                return .failure(error)
+            }
+        }
+        defer { streamTask.cancel() }
+        await streamConnector.waitUntilFirstHandshakeStalled()
+
+        try await Task.sleep(nanoseconds: 15_000_000)
+        let agents = try await client.agentList()
+        XCTAssertEqual(agents.map(\.terminalID), ["term_1"])
+        XCTAssertEqual(baseHealthy.sockets.count, 1, "healthy roundTrip must dial and succeed")
+
+        let streamResult = await streamTask.value
+        switch streamResult {
+        case .failure(TransportError.requestTimedOut):
+            break
+        default:
+            XCTFail("expected stalled stream to fail with requestTimedOut, got \(streamResult)")
+        }
+        XCTAssertTrue(streamConnector.firstSocketClosed)
+    }
+
+    /// F6: single shared-agent matching selector matches `terminal_id` or `pane_id` first
+    /// and falls back to `name` ONLY when `terminal_id` is absent or empty, identically in
+    /// `GuestAccess.selectSharedAgent` and `ContentCacheScope.keepingOnlyAgent`.
+    func testSharedAgentSelectorPrecedenceMatchesBetweenListingAndContentCache() throws {
+        let access = GuestAccess(
+            guestID: "g_sel", guestName: "guest", machineLabel: "Host",
+            ownerName: "Owner", agentName: "alpha", agentTarget: "term_new",
+            endpoint: FakeHost().endpoint, acceptedAt: Date(timeIntervalSince1970: 1))
+
+        // 1. Same name on a different non-empty terminal_id must NOT match by name.
+        let wrongTerminalLine = #"{"id":"1","result":{"agents":[{"terminal_id":"term_old","pane_id":"w1:p1","name":"alpha"}]}}"#
+        let wrongAgents = try JSONDecoder().decode(
+            [AgentInfo].self,
+            from: Data(#"[{"terminal_id":"term_old","pane_id":"w1:p1","name":"alpha"}]"#.utf8))
+        XCTAssertNil(access.selectSharedAgent(in: wrongAgents))
+        let filteredWrong = try XCTUnwrap(ContentCacheScope.keepingOnlyAgent("term_new", named: "alpha", in: wrongTerminalLine))
+        let wrongJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: filteredWrong) as? [String: Any])
+        XCTAssertEqual(((wrongJSON["result"] as? [String: Any])?["agents"] as? [[String: Any]])?.count, 0)
+
+        // 2. Absent or empty terminal_id falls back to name.
+        let omittedTIDLine = #"{"id":"1","result":{"agents":[{"pane_id":"w1:p1","name":"alpha"}]}}"#
+        let omittedAgents = try JSONDecoder().decode(
+            [AgentInfo].self,
+            from: Data(#"[{"pane_id":"w1:p1","name":"alpha"}]"#.utf8))
+        XCTAssertEqual(access.selectSharedAgent(in: omittedAgents)?.name, "alpha")
+        let filteredOmitted = try XCTUnwrap(ContentCacheScope.keepingOnlyAgent("term_new", named: "alpha", in: omittedTIDLine))
+        let omittedJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: filteredOmitted) as? [String: Any])
+        XCTAssertEqual(((omittedJSON["result"] as? [String: Any])?["agents"] as? [[String: Any]])?.count, 1)
+
+        // 3. Exact terminal_id match wins over an earlier name-only row.
+        let bothLine = #"{"id":"1","result":{"agents":[{"pane_id":"w1:p1","name":"alpha"},{"terminal_id":"term_new","pane_id":"w1:p2","name":"beta"}]}}"#
+        let bothAgents = try JSONDecoder().decode(
+            [AgentInfo].self,
+            from: Data(#"[{"pane_id":"w1:p1","name":"alpha"},{"terminal_id":"term_new","pane_id":"w1:p2","name":"beta"}]"#.utf8))
+        XCTAssertEqual(access.selectSharedAgent(in: bothAgents)?.terminalID, "term_new")
+        let filteredBoth = try XCTUnwrap(ContentCacheScope.keepingOnlyAgent("term_new", named: "alpha", in: bothLine))
+        let bothJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: filteredBoth) as? [String: Any])
+        let keptBoth = (bothJSON["result"] as? [String: Any])?["agents"] as? [[String: Any]]
+        XCTAssertEqual(keptBoth?.count, 1)
+        XCTAssertEqual(keptBoth?.first?["terminal_id"] as? String, "term_new")
+    }
 }
 
 /// Connector whose first `connect(to:)` returns a `FakeRelaySocket` that accepts message-1
@@ -1600,6 +1950,114 @@ private struct StaticStatementSource: GuestStatementSource {
     let host: String
     func statement(for host: String) async throws -> StatementCache.Statement {
         StatementCache.Statement(host: host, jws: "hdr.payload.sig", expires: Date().addingTimeInterval(600))
+    }
+}
+
+private final class AsyncPauseGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var claimedOnce = false
+    private var paused = false
+    private var released = false
+    private var pauseWaiter: CheckedContinuation<Void, Never>?
+    private var releaseWaiter: CheckedContinuation<Void, Never>?
+
+    func pauseOnce() async {
+        let shouldPause = lock.withLock { () -> Bool in
+            guard !claimedOnce else { return false }
+            claimedOnce = true
+            return true
+        }
+        if shouldPause {
+            await pause()
+        }
+    }
+
+    func pause() async {
+        let notify = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            paused = true
+            defer { pauseWaiter = nil }
+            return pauseWaiter
+        }
+        notify?.resume()
+        await withCheckedContinuation { continuation in
+            let done = lock.withLock { () -> Bool in
+                if released { return true }
+                releaseWaiter = continuation
+                return false
+            }
+            if done { continuation.resume() }
+        }
+    }
+
+    func waitUntilPaused() async {
+        await withCheckedContinuation { continuation in
+            let already = lock.withLock { () -> Bool in
+                if paused { return true }
+                pauseWaiter = continuation
+                return false
+            }
+            if already { continuation.resume() }
+        }
+    }
+
+    func release() {
+        let waiter = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            released = true
+            defer { releaseWaiter = nil }
+            return releaseWaiter
+        }
+        waiter?.resume()
+    }
+}
+
+private final class DelayedHandshakeConnector: RelaySocketConnector, @unchecked Sendable {
+    private let base: RelaySocketConnector
+    private let handshakeDelay: Duration
+    let roundTripLimit: Duration
+
+    init(base: RelaySocketConnector, handshakeDelay: Duration, roundTripLimit: Duration) {
+        self.base = base
+        self.handshakeDelay = handshakeDelay
+        self.roundTripLimit = roundTripLimit
+    }
+
+    var sessionIdleLimit: Duration { base.sessionIdleLimit }
+    var sessionAgeLimit: Duration { base.sessionAgeLimit }
+
+    func connect(to url: URL) -> RelaySocket {
+        DelayedFirstReceiveSocket(base: base.connect(to: url), delay: handshakeDelay)
+    }
+}
+
+private final class DelayedFirstReceiveSocket: RelaySocket, @unchecked Sendable {
+    private let base: RelaySocket
+    private let delay: Duration
+    private let lock = NSLock()
+    private var first = true
+
+    init(base: RelaySocket, delay: Duration) {
+        self.base = base
+        self.delay = delay
+    }
+
+    func send(_ message: Data) async throws {
+        try await base.send(message)
+    }
+
+    func receive() async throws -> RelaySocketEvent {
+        let shouldDelay = lock.withLock { () -> Bool in
+            guard first else { return false }
+            first = false
+            return true
+        }
+        if shouldDelay {
+            try await Task.sleep(for: delay)
+        }
+        return try await base.receive()
+    }
+
+    func close() {
+        base.close()
     }
 }
 

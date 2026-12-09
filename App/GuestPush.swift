@@ -68,6 +68,15 @@ final class GuestAgentBindingModel: ObservableObject, @unchecked Sendable {
     }
 
     @MainActor
+    func commit(
+        _ binding: GuestAgentBinding, at expectedRevision: UInt64,
+        forID id: GuestAccess.ID, in store: SharedMachinesStore? = nil
+    ) {
+        guard state.revision == expectedRevision else { return }
+        _ = (store ?? SharedMachinesStore.shared).rebind(id: id, to: binding)
+    }
+
+    @MainActor
     func noteListedRename(target: String, name: String, at expectedRevision: UInt64) {
         state.noteListedRename(target: target, name: name, at: expectedRevision)
         if let latest = state.latest, state.revision == expectedRevision, current != latest {

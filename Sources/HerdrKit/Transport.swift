@@ -115,6 +115,16 @@ public protocol HerdrTransport: Sendable {
     /// Drops any pooled/reused session kept open between calls so the next request
     /// establishes a fresh session and handshake. No-op for transports without session reuse.
     func dropReusedSession()
+
+    /// The transport's current pooled agent-binding revision (0 when session reuse does not
+    /// track bindings), used to guard listed-rename propagation against concurrent handshakes.
+    var currentAgentBindingRevision: UInt64 { get }
+
+    /// Records a rename learned from `agent.list` for `target` so a parked pooled session
+    /// delivers the current name to new consumers instead of replaying an older hello name.
+    /// When `expectedPoolRevision` is non-nil, the update applies only if the pool's binding
+    /// revision has not advanced since `agent.list` started.
+    func noteListedAgentRename(target: String, name: String, atPoolRevision expectedPoolRevision: UInt64?)
 }
 
 extension HerdrTransport {
@@ -122,6 +132,8 @@ extension HerdrTransport {
     public var actsAsGuest: Bool { false }
     public func retryNow() async {}
     public func dropReusedSession() {}
+    public var currentAgentBindingRevision: UInt64 { 0 }
+    public func noteListedAgentRename(target: String, name: String, atPoolRevision expectedPoolRevision: UInt64?) {}
 }
 
 /// Optional host capability for changing saved-machine federation through Herdr's CLI.

@@ -460,23 +460,19 @@ public struct ContentCacheScope: Sendable {
         cache.remove(gramPath, owner: owner, lease: lease)
     }
 
-    /// The reply with every agent but the shared one removed. Matched as the guest home
-    /// matches it: by terminal or pane id (`GuestAccess.isSharedAgent`), else the first
-    /// row with its name.
+    /// The reply with every agent but the shared one removed. Uses the single shared-agent
+    /// matching selector (`GuestAccess.selectSharedAgent`): terminal or pane id first, name
+    /// fallback only when `terminal_id` is absent or empty.
     static func keepingOnlyAgent(_ target: String, named name: String?, in responseLine: String) -> Data? {
         guard var envelope = (try? JSONSerialization.jsonObject(with: Data(responseLine.utf8))) as? [String: Any],
               var result = envelope["result"] as? [String: Any],
               let agents = result["agents"] as? [[String: Any]] else { return nil }
-        let byID = agents.first {
-            ($0["terminal_id"] as? String) == target || ($0["pane_id"] as? String) == target
-        }
-        let byName = name.flatMap { name in
-            agents.first {
-                let tid = $0["terminal_id"] as? String
-                return (tid == nil || tid!.isEmpty) && ($0["name"] as? String) == name
-            }
-        }
-        result["agents"] = (byID ?? byName).map { [$0] } ?? []
+        let matched = GuestAccess.selectSharedAgent(
+            target: target, named: name, in: agents,
+            terminalID: { $0["terminal_id"] as? String },
+            paneID: { $0["pane_id"] as? String },
+            name: { $0["name"] as? String })
+        result["agents"] = matched.map { [$0] } ?? []
         envelope["result"] = result
         return try? JSONSerialization.data(withJSONObject: envelope)
     }

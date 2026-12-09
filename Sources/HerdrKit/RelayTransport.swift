@@ -27,9 +27,12 @@ public protocol RelaySocketConnector: Sendable {
     /// socket, or taking the session the call before it left open) to the reply line.
     /// Past it the socket is closed — even while it still waits for the upgrade or the
     /// host's handshake reply — and the call fails with `TransportError.requestTimedOut`.
-    /// A `stream` applies this limit to its handshake/admission only; once admitted, the
-    /// live stream has no limit.
     var roundTripLimit: Duration { get }
+    /// The longest a `RelayTransport.stream` admission handshake may take before closing its
+    /// opening socket and releasing the per-grant handshake gate. Shorter than
+    /// `roundTripLimit` so a stalled stream socket cannot starve `roundTrip` calls behind it.
+    /// Once admitted, the live stream has no limit.
+    var streamAdmissionLimit: Duration { get }
     /// How long a session kept open for the next call may sit unused before this client
     /// closes it.
     var sessionIdleLimit: Duration { get }
@@ -42,6 +45,9 @@ extension RelaySocketConnector {
     /// Every guest call is one short request, and the largest is one upload chunk
     /// (`RelayTransport.gramUploadChunkBytes`), so a minute only ends a call that is stuck.
     public var roundTripLimit: Duration { .seconds(60) }
+    /// Half of `roundTripLimit`, capped at 10 s: generous for a 1-RTT Noise handshake while
+    /// preventing a stalled stream socket from consuming another call's admission budget.
+    public var streamAdmissionLimit: Duration { min(roundTripLimit / 2, .seconds(10)) }
     /// herdr ends a guest session after 60 s without a request; closing it first means a
     /// call never writes into a session the host is ending.
     public var sessionIdleLimit: Duration { .seconds(50) }
@@ -382,12 +388,18 @@ public struct RelayTransport: HerdrTransport {
             ReusableSession.Key(endpoint: endpoint, guestID: guestID, device: identity.publicKey))
     }
 
+    private struct PreparedHello: Sendable {
+        let hello: Data
+        let statement: StatementCache.Statement?
+        let source: GuestStatementSource?
+    }
+
     private func deliverAgentBinding(_ binding: GuestAgentBinding, revision: UInt64) {
         guard let onAgentBinding, deliveredBindingRevision.shouldDeliver(revision) else { return }
         onAgentBinding(binding)
     }
 
-    private func open(through connector: RelaySocketConnector) async throws -> RelaySession {
+    private func prepareHello() async throws -> PreparedHello {
         var statement: StatementCache.Statement?
         var source: GuestStatementSource?
         if case .bound(let statements) = account {
@@ -395,18 +407,19 @@ public struct RelayTransport: HerdrTransport {
             statement = try await GuestStatements.fetch(for: endpoint.hostID, from: statements)
             source = statements
         }
-        // Serialize returning Noise handshakes per `(endpoint, guestID, device)` key so
-        // overlapping `open()` calls (stream + roundTrip, or concurrent calls before
-        // `multi_request` is learned) cannot complete out of order and roll back a newer
-        // `agent` rebind.
-        try await reusable.beginHandshake()
-        defer { reusable.endHandshake() }
         try Task.checkCancellation()
         // `{"v":1,"guest_id":…}`, plus `account` (the statement) for an account-bound grant.
         // Strings and optional strings have no failing Encodable implementation.
         let hello = try! JSONEncoder().encode(GuestSession.Hello.returning(guestID, account: statement?.jws))
+        return PreparedHello(hello: hello, statement: statement, source: source)
+    }
+
+    private func openHoldingGate(
+        _ prepared: PreparedHello, through connector: RelaySocketConnector
+    ) async throws -> RelaySession {
+        try Task.checkCancellation()
         let session = try await RelaySession.open(
-            endpoint: endpoint, identity: identity, hello: hello, connector: connector)
+            endpoint: endpoint, identity: identity, hello: prepared.hello, connector: connector)
         guard session.reply["guest_id"] as? String == guestID else {
             session.close()
             throw GuestError.revoked
@@ -415,7 +428,7 @@ public struct RelayTransport: HerdrTransport {
             session.close()
             throw CancellationError()
         }
-        if let statement, let source {
+        if let statement = prepared.statement, let source = prepared.source {
             session.keepStatementFresh(statement, host: endpoint.hostID, source: source)
         }
         reusable.learn(multiRequest: session.multiRequest)
@@ -440,9 +453,7 @@ public struct RelayTransport: HerdrTransport {
             // Its own socket and handshake, as on a host without session reuse. A host that
             // turns out to serve many requests per session keeps the session for the next call.
             let generation = reusable.generation
-            let reply = try await withDeadline(onDiscard: { $0.session?.close() }) {
-                try await exchange(requestLine, reusing: nil, through: $0)
-            }
+            let reply = try await openAndExchange(requestLine)
             if let session = reply.session {
                 reusable.offer(session, from: generation, limits: connector)
             }
@@ -454,9 +465,14 @@ public struct RelayTransport: HerdrTransport {
         defer { reusable.finish(turn, keeping: kept, limits: connector) }
         try Task.checkCancellation()
         kept = nil
-        let reply = try await withDeadline(onDiscard: { $0.session?.close() }) {
-            try await exchange(requestLine, reusing: turn.session, through: $0)
+        if let reused = turn.session,
+           let reply = try await withDeadline(onDiscard: { $0?.session?.close() }, {
+               try await tryReused(requestLine, on: reused, through: $0)
+           }) {
+            kept = reply.session
+            return reply.line
         }
+        let reply = try await openAndExchange(requestLine)
         kept = reply.session
         return reply.line
     }
@@ -466,6 +482,14 @@ public struct RelayTransport: HerdrTransport {
     /// Noise handshake instead of reusing a stale `multi_request` session.
     public func dropReusedSession() {
         reusable.close()
+    }
+
+    public var currentAgentBindingRevision: UInt64 {
+        reusable.currentBindingRevision
+    }
+
+    public func noteListedAgentRename(target: String, name: String, atPoolRevision expectedPoolRevision: UInt64?) {
+        reusable.noteListedRename(target: target, name: name, atRevision: expectedPoolRevision)
     }
 
     /// Closes every guest session kept open between calls, and each in-flight one when its
@@ -482,6 +506,7 @@ public struct RelayTransport: HerdrTransport {
     }
 
     private func withDeadline<T: Sendable>(
+        limit: Duration? = nil,
         through sockets: ClosableConnector? = nil,
         onDiscard: (@Sendable (T) -> Void)? = nil,
         _ work: @escaping @Sendable (ClosableConnector) async throws -> T
@@ -505,8 +530,9 @@ public struct RelayTransport: HerdrTransport {
             }
         }
         let expired = TransportError.requestTimedOut(host: endpoint.relay.host ?? endpoint.relay.absoluteString)
-        let timer = Task { [limit = connector.roundTripLimit] in
-            guard (try? await Task.sleep(for: limit)) != nil else { return }
+        let effectiveLimit = limit ?? connector.roundTripLimit
+        let timer = Task {
+            guard (try? await Task.sleep(for: effectiveLimit)) != nil else { return }
             end(expired)
         }
         defer { timer.cancel() }
@@ -517,49 +543,74 @@ public struct RelayTransport: HerdrTransport {
         }
     }
 
-    /// Sends `requestLine` on `reused`, or on a session of its own. A reused session known
-    /// to have ended before the request (herdr closed it while it idled) is closed and the
-    /// request goes out on a fresh session: nothing of it was sent. One that fails once the
-    /// request was handed to it costs one more connect only for a read: a failed send does
-    /// not prove the host received nothing, so a prompt, an answer, keys, a Gram post or an
-    /// upload chunk reports the failure instead of running twice.
-    private func exchange(
-        _ requestLine: String, reusing reused: RelaySession?, through sockets: ClosableConnector
-    ) async throws -> Reply {
-        if let reused {
-            sockets.adopt(reused.socket)
-            if reused.claim() {
-                // Only reuse the session if no newer handshake has rebound the grant since
-                // this session opened; otherwise close it and handshake afresh so stale
-                // `reused.reply` never rolls back live state or runs against an old binding.
-                let bindingCurrent = reusable.deliverReusedBinding(for: reused) { binding, revision in
-                    deliverAgentBinding(binding, revision: revision)
-                }
-                if bindingCurrent {
-                    // This transport did not run the session's handshake; its consumer hears
-                    // the features that handshake authenticated, as on a session of its own.
-                    onFeatures?(GuestFeatures(helloReply: reused.reply))
-                    do {
-                        try await reused.sendLine(requestLine)
-                        return try await reply(on: reused)
-                    } catch {
-                        reused.close()
-                        guard !Task.isCancelled, Self.endedSession(error), Self.onlyReads(requestLine) else { throw error }
-                    }
-                } else {
-                    reused.close()
-                }
-            } else {
-                reused.close()
+    /// Sends `requestLine` on `reused`, returning nil when the session ended before the
+    /// request, carried a stale binding, or failed mid-read on a read-only call (so the
+    /// caller should open a fresh session). A failed write reports the error without retrying.
+    private func tryReused(
+        _ requestLine: String, on reused: RelaySession, through sockets: ClosableConnector
+    ) async throws -> Reply? {
+        sockets.adopt(reused.socket)
+        guard reused.claim() else {
+            reused.close()
+            return nil
+        }
+        // Only reuse the session if no newer handshake has rebound the grant since
+        // this session opened; otherwise close it and handshake afresh so stale
+        // `reused.reply` never rolls back live state or runs against an old binding.
+        let bindingCurrent = reusable.deliverReusedBinding(for: reused) { binding, revision in
+            deliverAgentBinding(binding, revision: revision)
+        }
+        guard bindingCurrent else {
+            reused.close()
+            return nil
+        }
+        // This transport did not run the session's handshake; its consumer hears
+        // the features that handshake authenticated, as on a session of its own.
+        onFeatures?(GuestFeatures(helloReply: reused.reply))
+        do {
+            try await reused.sendLine(requestLine)
+            return try await reply(on: reused)
+        } catch {
+            reused.close()
+            guard !Task.isCancelled, Self.endedSession(error), Self.onlyReads(requestLine) else { throw error }
+            return nil
+        }
+    }
+
+    /// Acquires the per-grant handshake gate (waiting under a bounded wait only when
+    /// contended), then opens a fresh session and runs `requestLine` under this call's own
+    /// full `roundTripLimit` so waiting behind another stalled handshake does not consume
+    /// this call's own dial/RPC budget.
+    private func openAndExchange(_ requestLine: String) async throws -> Reply {
+        let prepared = try await prepareHello()
+        // Serialize returning Noise handshakes per `(endpoint, guestID, device)` key so
+        // overlapping `open()` calls cannot complete out of order and roll back a newer
+        // `agent` rebind. Uncontended handshakes take the gate synchronously without an
+        // extra deadline wrapper.
+        let lease: HandshakeGateLease
+        if reusable.tryBeginHandshake() {
+            lease = HandshakeGateLease(reusable)
+        } else {
+            lease = try await withDeadline(onDiscard: { $0.release() }) { _ in
+                try await reusable.beginHandshake()
+                return HandshakeGateLease(reusable)
             }
         }
-        let session = try await open(through: sockets)
-        do {
-            try await session.sendLine(requestLine)
-            return try await reply(on: session)
-        } catch {
-            session.close()
-            throw error
+        defer { lease.release() }
+        try Task.checkCancellation()
+        return try await withDeadline(onDiscard: { $0.session?.close() }) { sockets in
+            let session: RelaySession
+            do {
+                defer { lease.release() }
+                session = try await openHoldingGate(prepared, through: sockets)
+            }
+            do {
+                try await session.sendLine(requestLine)
+                return try await reply(on: session)
+            } catch {
+                session.close()
+                throw error
+            }
         }
     }
 
@@ -639,11 +690,33 @@ public struct RelayTransport: HerdrTransport {
             let task = Task {
                 do {
                     // Bound only the admission handshake (gate wait + dial + Noise hello +
-                    // binding observation) so a stalled stream handshake cannot hold the
-                    // per-grant handshake gate indefinitely and block healthy roundTrips.
-                    // Once admitted, the live stream itself has no deadline.
-                    let session = try await withDeadline(through: sockets, onDiscard: { $0.close() }) {
-                        try await open(through: $0)
+                    // binding observation) to `streamAdmissionLimit` so a stalled stream
+                    // handshake cannot hold the per-grant handshake gate long enough to
+                    // consume a healthy `roundTrip`'s budget. Once admitted, the live stream
+                    // itself has no deadline.
+                    let prepared = try await prepareHello()
+                    let lease: HandshakeGateLease
+                    if reusable.tryBeginHandshake() {
+                        lease = HandshakeGateLease(reusable)
+                    } else {
+                        lease = try await withDeadline(
+                            limit: connector.streamAdmissionLimit, through: sockets,
+                            onDiscard: { $0.release() }
+                        ) { _ in
+                            try await reusable.beginHandshake()
+                            return HandshakeGateLease(reusable)
+                        }
+                    }
+                    let session: RelaySession
+                    do {
+                        defer { lease.release() }
+                        try Task.checkCancellation()
+                        session = try await withDeadline(
+                            limit: connector.streamAdmissionLimit, through: sockets,
+                            onDiscard: { $0.close() }
+                        ) {
+                            try await openHoldingGate(prepared, through: $0)
+                        }
                     }
                     guard holder.adopt(session) else { continuation.finish(); return }
                     try await session.sendLine(requestLine)
@@ -804,6 +877,16 @@ final class ReusableSession: @unchecked Sendable {
 
     var generation: Int { lock.withLock { currentGeneration } }
 
+    /// Attempts to acquire the per-key returning handshake gate synchronously without
+    /// waiting. Returns `true` when acquired; caller must pair with `endHandshake()`.
+    func tryBeginHandshake() -> Bool {
+        lock.withLock {
+            guard !handshakeBusy else { return false }
+            handshakeBusy = true
+            return true
+        }
+    }
+
     /// Acquires the per-key returning handshake gate. Supports cooperative cancellation so
     /// deadlines and cancelled streams unwind immediately without deadlocking later calls.
     func beginHandshake() async throws {
@@ -872,6 +955,23 @@ final class ReusableSession: @unchecked Sendable {
         }
     }
 
+    var currentBindingRevision: UInt64 { lock.withLock { bindingRevision } }
+
+    /// Updates `latestBinding`'s name in place when `agent.list` learns a rename for the
+    /// current target, so a new `RelayTransport` claiming the parked session receives the
+    /// current name instead of replaying an older hello name from `session.reply`.
+    func noteListedRename(target: String, name: String, atRevision expectedRevision: UInt64? = nil) {
+        guard let validName = GuestAgentBinding.validName(name) else { return }
+        deliveryLock.withLock {
+            lock.withLock {
+                if let expectedRevision, bindingRevision != expectedRevision { return }
+                guard let current = latestBinding, current.target == target,
+                      current.name != validName else { return }
+                latestBinding = GuestAgentBinding(target: current.target, name: validName)
+            }
+        }
+    }
+
     /// Delivers `session`'s binding if it is still current with the newest observed binding
     /// revision, returning `true`. Returns `false` when a newer handshake observed a rebind,
     /// telling the caller to discard the stale pooled session without replaying its reply.
@@ -879,7 +979,8 @@ final class ReusableSession: @unchecked Sendable {
         deliveryLock.withLock {
             let result = lock.withLock { () -> (current: Bool, binding: (GuestAgentBinding, UInt64)?) in
                 guard session.bindingRevision == bindingRevision else { return (false, nil) }
-                let binding = GuestAgentBinding(helloReply: session.reply).map { ($0, bindingRevision) }
+                let binding = (latestBinding ?? GuestAgentBinding(helloReply: session.reply))
+                    .map { ($0, bindingRevision) }
                 return (true, binding)
             }
             guard result.current else { return false }
@@ -1012,6 +1113,29 @@ final class ReusableSession: @unchecked Sendable {
     }
 }
 
+/// One-shot release token for `ReusableSession`'s per-grant handshake gate. Ensures
+/// `endHandshake()` runs at most once even across timeout/discard races or cancellation.
+private final class HandshakeGateLease: @unchecked Sendable {
+    private let lock = NSLock()
+    private var reusable: ReusableSession?
+
+    init(_ reusable: ReusableSession) {
+        self.reusable = reusable
+    }
+
+    func release() {
+        let target = lock.withLock { () -> ReusableSession? in
+            defer { reusable = nil }
+            return reusable
+        }
+        target?.endHandshake()
+    }
+
+    deinit {
+        release()
+    }
+}
+
 /// Tracks the newest `ReusableSession` binding revision already delivered to one
 /// `RelayTransport`'s `onAgentBinding` consumer.
 private final class DeliveredBindingRevision: @unchecked Sendable {
@@ -1041,6 +1165,7 @@ private final class ClosableConnector: RelaySocketConnector, @unchecked Sendable
     }
 
     var roundTripLimit: Duration { base.roundTripLimit }
+    var streamAdmissionLimit: Duration { base.streamAdmissionLimit }
     var sessionIdleLimit: Duration { base.sessionIdleLimit }
     var sessionAgeLimit: Duration { base.sessionAgeLimit }
 
