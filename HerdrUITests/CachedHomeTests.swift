@@ -10,6 +10,14 @@ final class CachedHomeTests: XCTestCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@", id)).firstMatch
     }
 
+    /// Kept in the result bundle so reviewers can see each Retry state (herdrup #1162).
+    private func record(_ app: XCUIApplication, _ name: String) {
+        let image = XCTAttachment(screenshot: app.screenshot())
+        image.name = name
+        image.lifetime = .keepAlways
+        add(image)
+    }
+
     func testKeptAgentsShowBeforeTheNetworkAnswersThenTheFreshOnesReplaceThem() {
         let app = XCUIApplication.launched(mock: "cachedhome", environment: ["HERDR_MOCK_LIST_DELAY": "8"])
 
@@ -60,15 +68,18 @@ final class CachedHomeTests: XCTestCase {
         XCTAssertTrue(element(app, "agent-row-w1:p1").exists(within: 4), "the kept roster did not paint")
         let notRunning = app.staticTexts["herdr isn't running on cachedhome"]
         XCTAssertTrue(notRunning.exists(within: 10), "the first failure's guidance did not show")
+        record(app, "retry-1-first-failure")
 
         app.buttons["retry"].tap()
         XCTAssertTrue(app.buttons["connecting…"].exists(within: 2),
                       "a tapped Retry showed nothing while it tried")
+        record(app, "retry-2-connecting")
         XCTAssertTrue(app.staticTexts["herdr here is too old"].exists(within: 10),
                       "the Retry's failure kept the first failure's guidance")
         XCTAssertFalse(notRunning.exists)
         let triedAgain = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'tried again at'"))
         XCTAssertTrue(triedAgain.firstMatch.exists(within: 3), "the Retry's failure did not say when it tried")
+        record(app, "retry-3-tried-again")
     }
 
     /// The terminal's kept screen must be SEEN, not merely present: Desktop's equivalent
