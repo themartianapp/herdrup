@@ -250,6 +250,78 @@ final class GuestGramFeedTests: XCTestCase {
         XCTAssertTrue(feed.hasMore)
     }
 
+    /// A failed `gram.mark_read` rolls the row back to unread, suppresses retries during the
+    /// backoff window, retries once the backoff elapses (or after a refresh recovers from a
+    /// connection error), and succeeds without double-sending.
+    func testFailedMarkReadRetriesAfterBackoffAndAfterRefreshRecovery() async {
+        let failure = #"{"id":"$ID","error":{"code":"internal","message":"transient"}}"#
+        let ok = #"{"id":"$ID","result":{"type":"ok"}}"#
+        let host = ScriptedHost([
+            Self.page(["m1"]),   // 1. initial refresh
+            failure,             // 2. first mark_read fails
+            ok,                  // 3. retry after backoff succeeds
+            Self.page(["m2"]),   // 4. new unread message arrives
+            failure,             // 5. mark_read for m2 fails
+            failure,             // 6. refresh fails (sets lastError)
+            Self.page(["m2"]),   // 7. refresh recovers from failure (clears backoff)
+            ok,                  // 8. immediate retry succeeds without waiting out backoff
+        ])
+        let client = HerdrClient(transport: host)
+        let feed = GuestGramFeed()
+        let t0 = Date(timeIntervalSince1970: 1_000)
+
+        await feed.refresh(client: client)
+        XCTAssertEqual(feed.unreadCount, 1)
+
+        await feed.markRead(["m1"], client: client, now: t0)
+        XCTAssertEqual(feed.unreadCount, 1, "failed mark_read rolls back to unread")
+
+        // Still inside cooldown: must not send another mark_read.
+        await feed.markRead(["m1"], client: client, now: t0 + GuestGramReadMarks.initialBackoff - 1)
+        XCTAssertEqual(feed.unreadCount, 1)
+
+        // Past cooldown: retries and succeeds.
+        await feed.markRead(["m1"], client: client, now: t0 + GuestGramReadMarks.initialBackoff)
+        XCTAssertEqual(feed.unreadCount, 0, "retry after cooldown marks m1 read")
+
+        // Second message fails mark_read, then connection drops and recovers via refresh.
+        await feed.refresh(client: client)
+        XCTAssertEqual(feed.unreadCount, 1)
+        await feed.markRead(["m2"], client: client, now: t0 + 100)
+        XCTAssertEqual(feed.unreadCount, 1)
+
+        await feed.refresh(client: client)
+        XCTAssertNotNil(feed.lastError)
+        await feed.refresh(client: client)
+        XCTAssertNil(feed.lastError)
+
+        // Immediately after recovery (within original backoff), retry must succeed.
+        await feed.markRead(["m2"], client: client, now: t0 + 101)
+        XCTAssertEqual(feed.unreadCount, 0, "refresh recovery clears read-mark backoff for immediate retry")
+    }
+
+    func testResetReadBackoffAllowsImmediateRetryAfterFailedMarkRead() async {
+        let failure = #"{"id":"$ID","error":{"code":"internal","message":"transient"}}"#
+        let ok = #"{"id":"$ID","result":{"type":"ok"}}"#
+        let host = ScriptedHost([Self.page(["m1"]), failure, ok])
+        let client = HerdrClient(transport: host)
+        let feed = GuestGramFeed()
+        let t0 = Date(timeIntervalSince1970: 5_000)
+
+        await feed.refresh(client: client)
+        await feed.markRead(["m1"], client: client, now: t0)
+        XCTAssertEqual(feed.unreadCount, 1)
+
+        // Still inside backoff without reset.
+        await feed.markRead(["m1"], client: client, now: t0 + 1)
+        XCTAssertEqual(feed.unreadCount, 1)
+
+        // Explicit reset (e.g. tab return / foreground / pull-to-refresh) retries immediately.
+        feed.resetReadBackoff()
+        await feed.markRead(["m1"], client: client, now: t0 + 1)
+        XCTAssertEqual(feed.unreadCount, 0)
+    }
+
     /// Answers each call with the next scripted line.
     private final class ScriptedHost: HerdrTransport, @unchecked Sendable {
         private var lines: [String]

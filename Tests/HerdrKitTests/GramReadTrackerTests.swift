@@ -1,0 +1,207 @@
+import Foundation
+import XCTest
+@testable import HerdrKit
+
+final class GramReadTrackerTests: XCTestCase {
+    private func message(
+        _ id: String,
+        direction: GramDirection = .agentToOwner,
+        unread: Bool = true,
+        createdUnixMs: UInt64 = 1_750_000_000_000
+    ) -> GramMessage {
+        GramMessage(
+            id: id,
+            direction: direction,
+            from: direction == .agentToOwner ? "vetrina" : "owner",
+            text: id,
+            createdUnixMs: createdUnixMs,
+            readByOwner: !unread
+        )
+    }
+
+    func testFailedMarkReadWaitsOutCooldownThenRetriesAndSucceeds() {
+        var tracker = GramReadTracker(retryCooldown: 3)
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        let messages = [message("g1", unread: true)]
+        let visible: Set<String> = ["g1"]
+
+        XCTAssertEqual(tracker.dueForMarkRead(visibleIDs: visible, messages: messages, now: t0).map(\.id), ["g1"])
+        XCTAssertTrue(tracker.begin("g1", now: t0))
+        XCTAssertTrue(tracker.isInFlight("g1"))
+        XCTAssertEqual(tracker.dueForMarkRead(visibleIDs: visible, messages: messages, now: t0).map(\.id), [],
+                       "in-flight id must not be surfaced again")
+
+        tracker.failed("g1", now: t0)
+        XCTAssertFalse(tracker.isInFlight("g1"))
+
+        // Inside cooldown: suppressed on rapid polls / geometry ticks.
+        XCTAssertFalse(tracker.canAttempt("g1", now: t0))
+        XCTAssertFalse(tracker.begin("g1", now: t0 + 2.9))
+        XCTAssertEqual(tracker.dueForMarkRead(visibleIDs: visible, messages: messages, now: t0 + 2.9).map(\.id), [])
+
+        // At and past cooldown: eligible again on the next poll / bottom-reached sweep.
+        let tRetry = t0 + 3.0
+        XCTAssertTrue(tracker.canAttempt("g1", now: tRetry))
+        XCTAssertEqual(tracker.dueForMarkRead(visibleIDs: visible, messages: messages, now: tRetry).map(\.id), ["g1"])
+        XCTAssertTrue(tracker.begin("g1", now: tRetry))
+
+        tracker.succeeded("g1")
+        XCTAssertFalse(tracker.isInFlight("g1"))
+        XCTAssertTrue(tracker.canAttempt("g1", now: tRetry), "success clears failure cooldown")
+    }
+
+    func testAlreadyReadOwnerSentAndInFlightIDsAreNeverDoubleSent() {
+        var tracker = GramReadTracker(retryCooldown: 3)
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        let messages = [
+            message("unread-1", direction: .agentToOwner, unread: true),
+            message("read-1", direction: .agentToOwner, unread: false),
+            message("owner-1", direction: .ownerToAgent, unread: true), // owner_to_agent is never unread
+            message("unread-2", direction: .agentToOwner, unread: true),
+        ]
+        let visible: Set<String> = ["unread-1", "read-1", "owner-1", "unread-2"]
+
+        XCTAssertEqual(
+            tracker.dueForMarkRead(visibleIDs: visible, messages: messages, now: t0).map(\.id),
+            ["unread-1", "unread-2"]
+        )
+
+        XCTAssertTrue(tracker.begin("unread-1", now: t0))
+        XCTAssertFalse(tracker.begin("unread-1", now: t0), "in-flight id cannot begin twice")
+        XCTAssertFalse(tracker.beginForced("unread-1"), "forced begin also refuses an already in-flight id")
+        XCTAssertEqual(
+            tracker.dueForMarkRead(visibleIDs: visible, messages: messages, now: t0).map(\.id),
+            ["unread-2"]
+        )
+
+        // Forced begin ignores failure cooldown (used by manual "Read all"), but still deduplicates in-flight.
+        tracker.failed("unread-1", now: t0)
+        XCTAssertFalse(tracker.begin("unread-1", now: t0 + 1))
+        XCTAssertTrue(tracker.beginForced("unread-1"))
+        XCTAssertTrue(tracker.isInFlight("unread-1"))
+        XCTAssertFalse(tracker.beginForced("unread-1"))
+        tracker.succeeded("unread-1")
+        XCTAssertFalse(tracker.isInFlight("unread-1"))
+    }
+
+    func testResetBackoffAllowsImmediateRetryWhileKeepingInFlightProtected() {
+        var tracker = GramReadTracker(retryCooldown: 3)
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        let messages = [
+            message("g1", unread: true),
+            message("g2", unread: true),
+        ]
+        let visible: Set<String> = ["g1", "g2"]
+
+        XCTAssertTrue(tracker.begin("g1", now: t0))
+        tracker.failed("g1", now: t0)
+        XCTAssertTrue(tracker.begin("g2", now: t0)) // stays in flight
+
+        XCTAssertEqual(tracker.dueForMarkRead(visibleIDs: visible, messages: messages, now: t0 + 0.5).map(\.id), [])
+
+        tracker.resetBackoff()
+        XCTAssertEqual(
+            tracker.dueForMarkRead(visibleIDs: visible, messages: messages, now: t0 + 0.5).map(\.id),
+            ["g1"],
+            "resetBackoff unlocks failed g1 immediately while keeping in-flight g2 protected"
+        )
+        XCTAssertTrue(tracker.isInFlight("g2"))
+        XCTAssertTrue(tracker.begin("g1", now: t0 + 0.5))
+    }
+
+    func testDueForMarkReadExcludesOffScreenAndDeduplicatesMessages() {
+        let tracker = GramReadTracker(retryCooldown: 3)
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        let messages = [
+            message("offscreen-top", unread: true),
+            message("visible-1", unread: true),
+            message("visible-read", unread: false),
+            message("visible-1", unread: true), // duplicate id defensive check
+            message("visible-2", unread: true),
+            message("offscreen-bottom", unread: true),
+        ]
+        let visible: Set<String> = ["visible-1", "visible-read", "visible-2", "stale-deleted-id"]
+
+        XCTAssertEqual(
+            tracker.dueForMarkRead(visibleIDs: visible, messages: messages, now: t0).map(\.id),
+            ["visible-1", "visible-2"]
+        )
+        XCTAssertEqual(
+            tracker.dueForMarkRead(visibleIDs: [], messages: messages, now: t0).map(\.id),
+            []
+        )
+    }
+
+    /// Seeded state-machine fuzz test over 300 randomized steps asserting core invariants:
+    /// `dueForMarkRead` never returns read, owner-sent, off-screen, in-flight, cooled-down,
+    /// or duplicate IDs, and always includes every eligible visible unread ID.
+    func testRandomizedStateMachineInvariants() {
+        struct SeededRNG: RandomNumberGenerator {
+            var state: UInt64 = 0x5EED_6A11_C0DE_0001
+            mutating func next() -> UInt64 {
+                state &+= 0x9E37_79B9_7F4A_7C15
+                var z = state
+                z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+                z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+                return z ^ (z >> 31)
+            }
+        }
+
+        var rng = SeededRNG()
+        let cooldown: TimeInterval = 3
+        var tracker = GramReadTracker(retryCooldown: cooldown)
+        let ids = (0..<8).map { "m\($0)" }
+        var modelUnread: [String: Bool] = Dictionary(uniqueKeysWithValues: ids.map { ($0, true) })
+        var modelInFlight: Set<String> = []
+        var modelFailedAt: [String: Date] = [:]
+        var now = Date(timeIntervalSince1970: 10_000)
+
+        for _ in 0..<300 {
+            now = now.addingTimeInterval(Double(rng.next() % 5))
+            let op = rng.next() % 6
+            let id = ids[Int(rng.next() % UInt64(ids.count))]
+
+            switch op {
+            case 0:
+                let expected = !modelInFlight.contains(id)
+                    && (modelFailedAt[id].map { now.timeIntervalSince($0) >= cooldown } ?? true)
+                let actual = tracker.begin(id, now: now)
+                XCTAssertEqual(actual, expected)
+                if actual { modelInFlight.insert(id) }
+            case 1:
+                let expected = !modelInFlight.contains(id)
+                let actual = tracker.beginForced(id)
+                XCTAssertEqual(actual, expected)
+                if actual { modelInFlight.insert(id) }
+            case 2:
+                tracker.succeeded(id)
+                modelInFlight.remove(id)
+                modelFailedAt.removeValue(forKey: id)
+                modelUnread[id] = false
+            case 3:
+                tracker.failed(id, now: now)
+                modelInFlight.remove(id)
+                modelFailedAt[id] = now
+            case 4:
+                tracker.resetBackoff()
+                modelFailedAt.removeAll()
+            default:
+                modelUnread[id]?.toggle()
+            }
+
+            let visible = Set(ids.filter { _ in rng.next() % 2 == 0 })
+            let messages = ids.map { id in
+                message(id, unread: modelUnread[id] ?? false)
+            }
+            let due = tracker.dueForMarkRead(visibleIDs: visible, messages: messages, now: now).map(\.id)
+            let expectedDue = ids.filter { id in
+                (modelUnread[id] ?? false)
+                    && visible.contains(id)
+                    && !modelInFlight.contains(id)
+                    && (modelFailedAt[id].map { now.timeIntervalSince($0) >= cooldown } ?? true)
+            }
+            XCTAssertEqual(due, expectedDue)
+            XCTAssertEqual(due.count, Set(due).count, "never duplicates IDs")
+        }
+    }
+}
