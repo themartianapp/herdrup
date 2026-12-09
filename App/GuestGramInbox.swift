@@ -246,10 +246,16 @@ final class GuestGramInbox: ObservableObject {
         for id in ids(selection) { grants[id]?.feed.resetReadBackoff() }
     }
 
-    /// The reader saw the feed: each share's shown unread Grams are read concurrently, for
-    /// this guest only, so a slow or unreachable share never stalls another share's receipts.
-    func markShown(_ selection: Selection) async {
-        await GuestGramReadReconciler.markShown(sources(selection))
+    /// Shown unread work and retry eligibility for `selection`, derived from an already-computed
+    /// `merge` so views observe unread work changes instead of every unrelated inbox revision.
+    func readWork(_ selection: Selection, merge: GuestGramMerge) -> GuestGramReadWork {
+        let shownByGrant = merge.shownUnreadByGrant
+        guard !shownByGrant.isEmpty else { return GuestGramReadWork() }
+        let grants = ids(selection).compactMap { id -> GuestGramReadWork.GrantWork? in
+            guard let shown = shownByGrant[id], let feed = self.grants[id]?.feed else { return nil }
+            return feed.readWork(for: shown, grant: id)
+        }
+        return GuestGramReadWork(grants: grants)
     }
 
     /// Posts `text` to the share's agent under the name its host lists now (the guest posting
