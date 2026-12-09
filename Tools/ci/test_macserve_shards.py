@@ -25,6 +25,9 @@ import json
 import os
 import pathlib
 import re
+import subprocess
+import tempfile
+import textwrap
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -121,14 +124,52 @@ class MacserveShardTests(unittest.TestCase):
         for step in ("testCompactSettingsSurviveResizeAndResume", "swiftterm_api iPad", "swiftterm_api iPhone"):
             self.assertIn(step, case.group(1), "settings-stack no longer runs %s" % step)
         self.assertIn("CFBundleShortVersionString", case.group(1), "the built-version check is gone")
-        # One source for the bundle: the check reads the app the Settings regression installs,
-        # and that is the Distribution app settings-stack builds, not the template's Debug prebuild.
-        self.assertIn('"$SETTINGS_APP_UNDER_TEST/Info.plist"', case.group(1),
-                      "the built-version check must read the app settings-stack installs")
-        app = re.search(r"(?m)^SETTINGS_APP_UNDER_TEST=(\S+)$", self.ui_shard)
-        self.assertIsNotNone(app, "ui-shard.sh no longer sets SETTINGS_APP_UNDER_TEST")
-        self.assertTrue(app.group(1).endswith("/Distribution-iphonesimulator/Herdr.app"),
-                        "settings-stack must install and check the Distribution app: %s" % app.group(1))
+
+    def test_settings_stack_checks_the_version_of_the_bundle_it_installs(self):
+        # One source for the bundle (#1123 review): runs ui-shard.sh's settings-stack case with
+        # the simulator, build and plist steps stubbed, the Debug and Distribution bundles at
+        # distinct versions, and requires the built-version check to read the very bundle the
+        # Settings regression installs, whatever the variables are called.
+        case = re.search(r"(?ms)^  settings-stack\)$(.*?)^    ;;$", self.ui_shard)
+        self.assertIsNotNone(case, "ui-shard.sh has no settings-stack case")
+        apps = re.findall(r"(?m)^(?:SETTINGS_)?APP_UNDER_TEST=\S+$", self.ui_shard)
+        self.assertEqual(len(apps), 2, "ui-shard.sh should set the Debug and the Settings app under test")
+        version = re.search(r'(?m)^ +MARKETING_VERSION: "([^"]+)"$', self.project).group(1)
+        prelude = textwrap.dedent("""\
+            log="$1"
+            TIMEOUT_BIN=true
+            beautify() { cat >/dev/null; }
+            bounded() { return 0; }
+            bundle_short_version() {
+              echo "READ $1" >>"$log"
+              case "$1" in *Debug-iphonesimulator*) echo 0.0.1-debug ;; *) echo "%s" ;; esac
+            }
+            prepare_round() { echo "INSTALL $3" >>"$log"; return 1; }
+            watched_test_run() { return 0; }
+            accessibility_stopped() { return 1; }
+            swiftterm_api() { return 0; }
+            failed=0 IPAD_UDID=ipad IPHONE_UDID=iphone ready_devices=" ipad iphone "
+            """) % version
+        with tempfile.TemporaryDirectory() as work:
+            work = pathlib.Path(work)
+            (work / "TestReceipts").mkdir()
+            products = work / ".build-dd-settings-stack/Build/Products"
+            products.mkdir(parents=True)
+            (products / "Herdr_iphonesimulator.xctestrun").write_text("")
+            (work / "project.yml").write_text(self.project)
+            script = work / "case.sh"
+            script.write_text(prelude + "\n".join(apps) + "\n" + case.group(1))
+            log = work / "log"
+            run = subprocess.run(["bash", str(script), str(log)], cwd=work, capture_output=True,
+                                 text=True, timeout=30)
+            lines = log.read_text().splitlines() if log.exists() else []
+        reads = [line[len("READ "):] for line in lines if line.startswith("READ ")]
+        installs = [line[len("INSTALL "):] for line in lines if line.startswith("INSTALL ")]
+        self.assertEqual(len(installs), 1, "settings-stack should install one app: %s\n%s" % (lines, run.stderr))
+        self.assertEqual(reads, installs, "the built-version check must read the app settings-stack installs")
+        self.assertTrue(installs[0].endswith("/Distribution-iphonesimulator/Herdr.app"),
+                        "settings-stack must install and check the Distribution app: %s" % installs[0])
+        self.assertNotIn("::error::built version", run.stdout, run.stdout)
 
     def test_the_herdr_scheme_tests_only_hosted_bundles(self):
         # Review of #750: SwiftTerm's package test target in the Herdr scheme's test action

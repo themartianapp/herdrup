@@ -317,6 +317,11 @@ bundle_identifier() {
   /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$1/Info.plist"
 }
 
+# bundle_short_version APP: prints APP's CFBundleShortVersionString.
+bundle_short_version() {
+  /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$1/Info.plist"
+}
+
 # THE ONE INFRASTRUCTURE RECOVERY OF A ROUND. A round whose simulator could not be prepared
 # (runtime, boot, readiness or install failed) or whose test runner died before any test case
 # ran has no test result. It gets one recovery and one more attempt; a second infrastructure
@@ -1045,7 +1050,7 @@ case "$shard" in
     # prebuilt products in another workspace, where the build's checkout may be gone (#750).
     # The app this shard installs for the Settings regression ($SETTINGS_APP_UNDER_TEST), so
     # the check and the install can never read two different bundles.
-    BUILT=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$SETTINGS_APP_UNDER_TEST/Info.plist" 2>/dev/null)
+    BUILT=$(bundle_short_version "$SETTINGS_APP_UNDER_TEST" 2>/dev/null)
     EXPECTED=$(grep -m1 'MARKETING_VERSION:' project.yml | sed 's/.*MARKETING_VERSION:[[:space:]]*//' | tr -d '" ')
     echo "built CFBundleShortVersionString=${BUILT:-<none>}  project.yml MARKETING_VERSION=$EXPECTED"
     if [ -z "$BUILT" ] || [ "$BUILT" != "$EXPECTED" ]; then

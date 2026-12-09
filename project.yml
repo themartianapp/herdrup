@@ -347,6 +347,9 @@ targets:
     platform: iOS
     sources:
       - path: HerdrUITests
+      # The reuse reset's and resize gate's notification names, shared with the app so
+      # the two sides cannot drift (DEBUG-only; UI tests build Debug).
+      - path: App/UITestNotifications.swift
     dependencies:
       - target: Herdr
     settings:
