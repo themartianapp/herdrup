@@ -8,6 +8,16 @@ final class TranscriptCiCheckTests: XCTestCase {
         try JSONDecoder().decode(AgentTranscriptPage.self, from: Data(json.utf8))
     }
 
+    private func live(_ check: TranscriptCiCheck) -> TranscriptCiLiveResolution {
+        TranscriptCiLiveResolution(liveMatch: check, lastKnown: check)
+    }
+
+    private func liveJobs(_ jobs: [TranscriptCiJob], status: TranscriptCiCheckStatus = .running) -> TranscriptCiLiveResolution {
+        let check = TranscriptCiCheck(id: "pr:o/r#999", kind: .pullRequest, repo: "o/r",
+                                      pullRequest: 999, status: status, jobs: jobs)
+        return live(check)
+    }
+
     // MARK: - Wire decoding (`herdr#748`)
 
     func testDecodesCiChecksMatchingHerdr748SchemaWithMissingOptionalsAndUnknownEnums() throws {
@@ -368,11 +378,11 @@ final class TranscriptCiCheckTests: XCTestCase {
                             startedMs: 1_000, completedMs: 16_000,
                             url: "https://github.com/o/r/actions/runs/1/job/3"),
         ]
-        let rows = TranscriptCiJobRow.rows(for: jobs)
+        let rows = TranscriptCiJobRow.rows(for: liveJobs(jobs))
         XCTAssertEqual(rows.map(\.id), [
-            "url:0:https://github.com/o/r/actions/runs/1/job/1",
-            "url:0:javascript:alert(1)",
-            "url:0:https://github.com/o/r/actions/runs/1/job/3",
+            "url:43:https://github.com/o/r/actions/runs/1/job/1:4:test:0",
+            "url:19:javascript:alert(1):4:test:0",
+            "url:43:https://github.com/o/r/actions/runs/1/job/3:4:lint:0",
         ])
         XCTAssertEqual(rows[0].statusLabel, "timed out")
         XCTAssertEqual(rows[0].subtitle(), "timed out · 2 min")
@@ -421,7 +431,7 @@ final class TranscriptCiCheckTests: XCTestCase {
             "combined wire running count (executing + queued) must use 'pending' wording"
         )
         XCTAssertEqual(
-            TranscriptCiCheckPresentation.sheetStatusSummary(for: failingInProgress),
+            TranscriptCiCheckPresentation.sheetStatusSummary(for: live(failingInProgress)),
             "Failing · 1 failed · 2 pending · 1/4 passed"
         )
         XCTAssertEqual(
@@ -477,7 +487,7 @@ final class TranscriptCiCheckTests: XCTestCase {
         XCTAssertTrue(queued.isActive)
         XCTAssertFalse(queued.isFinished)
         XCTAssertEqual(TranscriptCiCheckPresentation.countsSummary(for: queued), "2 queued")
-        XCTAssertEqual(TranscriptCiCheckPresentation.sheetStatusSummary(for: queued), "Queued · 2 queued")
+        XCTAssertEqual(TranscriptCiCheckPresentation.sheetStatusSummary(for: live(queued)), "Queued · 2 queued")
         XCTAssertEqual(TranscriptCiCheckPresentation.rowSubtitle(for: queued), "Queued PR · 2 queued")
 
         let running = TranscriptCiCheck(
@@ -520,13 +530,17 @@ final class TranscriptCiCheckTests: XCTestCase {
             TranscriptCiCheckPresentation.rowSubtitle(for: stale),
             "Rate-limited PR · last known: 1 failed · 2 pending · 1/4 passed · rate limited"
         )
+        let resolvedStale = live(stale)
+        XCTAssertTrue(resolvedStale.isUnconfirmed)
+        XCTAssertFalse(resolvedStale.ticksLiveElapsed)
+        XCTAssertEqual(resolvedStale.tone, .idle)
         XCTAssertEqual(
-            TranscriptCiCheckPresentation.sheetStatusSummary(for: stale),
+            TranscriptCiCheckPresentation.sheetStatusSummary(for: resolvedStale),
             "Status unknown · last known: 1 failed · 2 pending · 1/4 passed"
         )
-        XCTAssertEqual(TranscriptCiCheckPresentation.sheetJobsHeader(for: stale, rowCount: 2), "LAST-KNOWN CHECKS · 2")
+        XCTAssertEqual(TranscriptCiCheckPresentation.sheetJobsHeader(for: resolvedStale, rowCount: 2), "LAST-KNOWN CHECKS · 2")
 
-        let rows = TranscriptCiJobRow.rows(for: stale)
+        let rows = TranscriptCiJobRow.rows(for: resolvedStale)
         XCTAssertEqual(rows.count, 2)
         XCTAssertTrue(rows[0].isStale)
         XCTAssertFalse(rows[0].ticksLiveElapsed, "retained running job under unknown rollup must stop ticking live timer")
@@ -550,33 +564,46 @@ final class TranscriptCiCheckTests: XCTestCase {
             TranscriptCiJob(name: "url:0:https://github.com/o/r/actions/runs/1/job/10", status: .passed),
             TranscriptCiJob(name: "real-url", status: .passed, url: "https://github.com/o/r/actions/runs/1/job/10"),
         ]
-        let nameRows = TranscriptCiJobRow.rows(for: collidingNames)
+        let nameRows = TranscriptCiJobRow.rows(for: liveJobs(collidingNames))
         XCTAssertEqual(Set(nameRows.map(\.id)).count, collidingNames.count,
                        "structured row IDs must never collide across [test, test, test#2] or prefixed names")
-        XCTAssertEqual(nameRows[0].id, "name:0:test")
-        XCTAssertEqual(nameRows[1].id, "name:1:test")
-        XCTAssertEqual(nameRows[2].id, "name:0:test#2")
+        XCTAssertEqual(nameRows[0].id, "name:4:test:0")
+        XCTAssertEqual(nameRows[1].id, "name:4:test:1")
+        XCTAssertEqual(nameRows[2].id, "name:6:test#2:0")
+
+        // Length-prefixed encoding must remain injective across adversarial colon/digit splits and UTF-8.
+        let adversarialRows = TranscriptCiJobRow.rows(for: liveJobs([
+            TranscriptCiJob(name: "c", status: .running, url: "a:1:b"),
+            TranscriptCiJob(name: "1:b:c", status: .running, url: "a"),
+            TranscriptCiJob(name: "🚀", status: .running, url: "https://github.com/o/r/runs/1"),
+            TranscriptCiJob(name: "url:1:a:1:b:0", status: .passed),
+            TranscriptCiJob(name: "test:0", status: .passed),
+            TranscriptCiJob(name: "test", status: .passed),
+        ]))
+        XCTAssertEqual(Set(adversarialRows.map(\.id)).count, 6,
+                       "length-prefixed row IDs must be strictly injective across colons, digits, prefixes, and UTF-8")
 
         // Duplicate URLs plus a URL with `#2` fragment must also never collide.
         let baseURL = "https://github.com/o/r/actions/runs/1/job/10"
-        let duplicateURLRows = TranscriptCiJobRow.rows(for: [
+        let duplicateURLRows = TranscriptCiJobRow.rows(for: liveJobs([
             TranscriptCiJob(name: "a", status: .failed, url: baseURL),
             TranscriptCiJob(name: "b", status: .running, url: baseURL),
             TranscriptCiJob(name: "c", status: .passed, url: "\(baseURL)#2"),
-        ])
-        XCTAssertEqual(Set(duplicateURLRows.map(\.id)).count, 3,
-                       "structured URL row IDs must never collide even with #2 URL fragments")
+            TranscriptCiJob(name: "a", status: .passed, url: baseURL),
+        ]))
+        XCTAssertEqual(Set(duplicateURLRows.map(\.id)).count, 4,
+                       "structured URL+name row IDs must never collide even with duplicate (url, name) or #2 fragments")
 
         let urlA = "https://github.com/o/r/actions/runs/1/job/10"
         let urlB = "https://github.com/o/r/actions/runs/1/job/20"
-        let beforeReorder = TranscriptCiJobRow.rows(for: [
+        let beforeReorder = TranscriptCiJobRow.rows(for: liveJobs([
             TranscriptCiJob(name: "test", status: .failed, url: urlA),
             TranscriptCiJob(name: "test", status: .running, url: urlB),
-        ])
-        let afterReorder = TranscriptCiJobRow.rows(for: [
+        ]))
+        let afterReorder = TranscriptCiJobRow.rows(for: liveJobs([
             TranscriptCiJob(name: "test", status: .failed, url: urlB),
             TranscriptCiJob(name: "test", status: .passed, url: urlA),
-        ])
+        ]))
         let idForA_before = beforeReorder.first { $0.job.url == urlA }?.id
         let idForA_after = afterReorder.first { $0.job.url == urlA }?.id
         let idForB_before = beforeReorder.first { $0.job.url == urlB }?.id
@@ -586,6 +613,120 @@ final class TranscriptCiCheckTests: XCTestCase {
         XCTAssertNotEqual(idForA_before, idForB_before)
         XCTAssertEqual(idForA_before, idForA_after, "job row ID must survive status reordering when URL is present")
         XCTAssertEqual(idForB_before, idForB_after, "job row ID must survive status reordering when URL is present")
+    }
+
+    func testOmittedRunningCheckStopsCheckAndJobTimersAndResumesWhenLiveReturns() {
+        let runningCheck = TranscriptCiCheck(
+            id: "pr:o/r#301", kind: .pullRequest, repo: "o/r", pullRequest: 301,
+            title: "Displaced PR", status: .running,
+            passed: 1, failed: 0, running: 1, total: 2, updatedMs: 1_000,
+            jobs: [
+                TranscriptCiJob(name: "cargo test", status: .running, startedMs: 1_000,
+                                url: "https://github.com/o/r/actions/runs/1/job/1"),
+                TranscriptCiJob(name: "clippy", status: .passed, conclusion: "success",
+                                startedMs: 1_000, completedMs: 16_000,
+                                url: "https://github.com/o/r/actions/runs/1/job/2"),
+            ]
+        )
+
+        // While live: both check and unfinished job tick live elapsed time.
+        let initialLive = TranscriptCiCheckPresentation.resolveLiveCheck(id: "pr:o/r#301",
+                                                                         in: [runningCheck],
+                                                                         lastKnown: runningCheck)
+        XCTAssertTrue(initialLive.isLive)
+        XCTAssertFalse(initialLive.isUnconfirmed)
+        XCTAssertFalse(initialLive.isStale)
+        XCTAssertTrue(initialLive.ticksLiveElapsed)
+        XCTAssertEqual(initialLive.tone, .working)
+        XCTAssertEqual(initialLive.summaryText, "Running · 1 pending · 1/2 passed")
+        XCTAssertEqual(initialLive.jobsHeader, "CHECKS · 2")
+        XCTAssertTrue(initialLive.jobRows[0].ticksLiveElapsed)
+        XCTAssertEqual(initialLive.jobRows[0].tone, .working)
+        XCTAssertEqual(initialLive.jobRows[0].statusLabel, "running")
+        XCTAssertEqual(initialLive.jobRows[0].durationText(nowMs: 60_000), "59 s")
+
+        // When displaced from the daemon's recent list: freeze check & job timers and show last-known state.
+        let dropped = TranscriptCiCheckPresentation.resolveLiveCheck(id: "pr:o/r#301",
+                                                                     in: [],
+                                                                     lastKnown: runningCheck)
+        XCTAssertFalse(dropped.isLive)
+        XCTAssertTrue(dropped.isUnconfirmed)
+        XCTAssertTrue(dropped.isStale)
+        XCTAssertFalse(dropped.ticksLiveElapsed, "displaced running check must stop check-level live elapsed timer")
+        XCTAssertEqual(dropped.tone, .idle, "displaced running check must downgrade dot tone to neutral")
+        XCTAssertEqual(dropped.summaryText, "Last known: running · 1 pending · 1/2 passed")
+        XCTAssertEqual(dropped.jobsHeader, "LAST-KNOWN CHECKS · 2")
+
+        let droppedRows = dropped.jobRows
+        XCTAssertEqual(droppedRows.count, 2)
+        XCTAssertTrue(droppedRows[0].isStale)
+        XCTAssertFalse(droppedRows[0].ticksLiveElapsed, "displaced running job must stop live job timer")
+        XCTAssertEqual(droppedRows[0].tone, .idle)
+        XCTAssertEqual(droppedRows[0].statusLabel, "last known: running")
+        XCTAssertNil(droppedRows[0].durationText(nowMs: 60_000), "displaced unfinished job must not advance duration")
+        XCTAssertEqual(droppedRows[0].subtitle(nowMs: 60_000), "last known: running")
+        XCTAssertTrue(droppedRows[1].isStale)
+        XCTAssertFalse(droppedRows[1].ticksLiveElapsed)
+        XCTAssertEqual(droppedRows[1].durationText(nowMs: 60_000), "15 s", "completed job keeps historical duration")
+        XCTAssertEqual(droppedRows[1].subtitle(nowMs: 60_000), "passed · 15 s")
+
+        // Displaced failing-in-progress and finished checks also downgrade summary & tone to last-known.
+        let failingInProgress = TranscriptCiCheck(
+            id: "pr:o/r#302", kind: .pullRequest, repo: "o/r", pullRequest: 302,
+            status: .failed, passed: 1, failed: 1, running: 1, total: 3, updatedMs: 1_000
+        )
+        let droppedFailing = TranscriptCiCheckPresentation.resolveLiveCheck(id: "pr:o/r#302", in: [], lastKnown: failingInProgress)
+        XCTAssertFalse(droppedFailing.ticksLiveElapsed)
+        XCTAssertEqual(droppedFailing.tone, .idle)
+        XCTAssertEqual(droppedFailing.summaryText, "Last known: failing · 1 failed · 1 pending · 1/3 passed")
+
+        let passedCheck = TranscriptCiCheck(
+            id: "pr:o/r#303", kind: .pullRequest, repo: "o/r", pullRequest: 303,
+            status: .passed, passed: 2, total: 2, updatedMs: 1_000
+        )
+        let droppedPassed = TranscriptCiCheckPresentation.resolveLiveCheck(id: "pr:o/r#303", in: [], lastKnown: passedCheck)
+        XCTAssertTrue(droppedPassed.isUnconfirmed)
+        XCTAssertFalse(droppedPassed.ticksLiveElapsed)
+        XCTAssertEqual(droppedPassed.tone, .idle)
+        XCTAssertEqual(droppedPassed.summaryText, "Last known: passed · 2/2 passed")
+
+        // When a confirmed live match returns: resume live timers, wording, and tones immediately.
+        let resumed = TranscriptCiCheckPresentation.resolveLiveCheck(id: "pr:o/r#301",
+                                                                     in: [runningCheck],
+                                                                     lastKnown: runningCheck)
+        XCTAssertTrue(resumed.isLive)
+        XCTAssertFalse(resumed.isUnconfirmed)
+        XCTAssertTrue(resumed.ticksLiveElapsed)
+        XCTAssertEqual(resumed.tone, .working)
+        XCTAssertEqual(resumed.summaryText, "Running · 1 pending · 1/2 passed")
+        XCTAssertEqual(resumed.jobsHeader, "CHECKS · 2")
+        XCTAssertTrue(resumed.jobRows[0].ticksLiveElapsed)
+        XCTAssertEqual(resumed.jobRows[0].tone, .working)
+        XCTAssertEqual(resumed.jobRows[0].statusLabel, "running")
+        XCTAssertEqual(resumed.jobRows[0].durationText(nowMs: 60_000), "59 s")
+    }
+
+    func testSharedURLJobsKeepRowIDsAcrossReorder() {
+        let sharedURL = "https://github.com/o/r/actions/runs/99"
+        let before = TranscriptCiJobRow.rows(for: liveJobs([
+            TranscriptCiJob(name: "Build", status: .running, url: sharedURL),
+            TranscriptCiJob(name: "Integration", status: .failed, url: sharedURL),
+        ]))
+        let after = TranscriptCiJobRow.rows(for: liveJobs([
+            TranscriptCiJob(name: "Integration", status: .failed, url: sharedURL),
+            TranscriptCiJob(name: "Build", status: .passed, url: sharedURL),
+        ]))
+        let buildBefore = before.first { $0.job.name == "Build" }?.id
+        let buildAfter = after.first { $0.job.name == "Build" }?.id
+        let integrationBefore = before.first { $0.job.name == "Integration" }?.id
+        let integrationAfter = after.first { $0.job.name == "Integration" }?.id
+        XCTAssertNotNil(buildBefore)
+        XCTAssertNotNil(integrationBefore)
+        XCTAssertNotEqual(buildBefore, integrationBefore)
+        XCTAssertEqual(buildBefore, buildAfter,
+                       "Build must keep its row ID after reordering when sharing a run URL")
+        XCTAssertEqual(integrationBefore, integrationAfter,
+                       "Integration must keep its row ID after reordering when sharing a run URL")
     }
 
     // MARK: - Deterministic seeded property / fuzz test (320 randomized iterations)
@@ -698,11 +839,20 @@ final class TranscriptCiCheckTests: XCTestCase {
 
             let nowMs: UInt64 = 1_750_000_000_000
             for check in checks {
+                let liveRes = live(check)
+                let droppedRes = TranscriptCiLiveResolution(liveMatch: nil, lastKnown: check)
+
                 XCTAssertFalse(TranscriptCiCheckPresentation.rowTitle(for: check).isEmpty)
                 XCTAssertFalse(TranscriptCiCheckPresentation.finishedOutcome(for: check).isEmpty)
                 XCTAssertFalse(TranscriptCiCheckPresentation.activeElapsedText(for: check, nowMs: nowMs).isEmpty)
                 XCTAssertFalse(TranscriptCiCheckPresentation.rowActiveTrailingText(for: check, nowMs: nowMs).isEmpty)
-                XCTAssertFalse(TranscriptCiCheckPresentation.sheetStatusSummary(for: check).isEmpty)
+                XCTAssertFalse(liveRes.summaryText.isEmpty)
+                XCTAssertFalse(droppedRes.summaryText.isEmpty)
+                XCTAssertTrue(droppedRes.isUnconfirmed)
+                XCTAssertTrue(droppedRes.isStale)
+                XCTAssertFalse(droppedRes.ticksLiveElapsed, "displaced check must never tick live elapsed timer")
+                XCTAssertEqual(droppedRes.tone, .idle, "displaced check must always use neutral tone")
+                XCTAssertTrue(droppedRes.jobsHeader.hasPrefix("LAST-KNOWN CHECKS · "))
                 if let summary = TranscriptCiCheckPresentation.countsSummary(for: check) {
                     XCTAssertFalse(summary.contains("running"), "aggregate countsSummary must never use 'running'")
                     if check.running > 0 {
@@ -733,7 +883,7 @@ final class TranscriptCiCheckTests: XCTestCase {
                     XCTAssertTrue(ownerURL.absoluteString.lowercased().hasPrefix("https://github.com/"))
                 }
 
-                let rows = TranscriptCiJobRow.rows(for: check)
+                let rows = liveRes.jobRows
                 XCTAssertEqual(rows.count, check.jobs.count)
                 XCTAssertEqual(Set(rows.map(\.id)).count, rows.count, "job row IDs must always be unique")
                 if check.isUnconfirmed {
@@ -741,17 +891,36 @@ final class TranscriptCiCheckTests: XCTestCase {
                                   "stale/unconfirmed checks must never tick live job timers")
                 }
 
-                // Reversing jobs must preserve IDs for every job whose trimmed URL is unique.
-                let trimmedURLs = check.jobs.compactMap { $0.url?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-                var urlFreq: [String: Int] = [:]
-                for u in trimmedURLs { urlFreq[u, default: 0] += 1 }
-                let uniqueURLs = Set(urlFreq.filter { $0.value == 1 }.keys)
-                if !uniqueURLs.isEmpty {
-                    let reversedRows = TranscriptCiJobRow.rows(for: Array(check.jobs.reversed()))
-                    for u in uniqueURLs {
-                        let beforeID = rows.first { $0.job.url?.trimmingCharacters(in: .whitespacesAndNewlines) == u }?.id
-                        let afterID = reversedRows.first { $0.job.url?.trimmingCharacters(in: .whitespacesAndNewlines) == u }?.id
-                        XCTAssertEqual(beforeID, afterID, "unique URL job ID must be stable across reordering")
+                let droppedRows = droppedRes.jobRows
+                XCTAssertEqual(droppedRows.count, check.jobs.count)
+                XCTAssertTrue(droppedRows.allSatisfy { $0.isStale && !$0.ticksLiveElapsed },
+                              "displaced checks must mark all job rows stale and stop all live job timers")
+                for dRow in droppedRows where dRow.job.status.isActive && dRow.job.completedMs == nil {
+                    XCTAssertNil(dRow.durationText(nowMs: nowMs),
+                                 "displaced unfinished job must never compute live elapsed duration")
+                    XCTAssertEqual(dRow.tone, .idle)
+                    XCTAssertTrue(dRow.statusLabel.hasPrefix("last known: "))
+                }
+
+                // Reversing jobs must preserve IDs for every job whose (trimmedURL, name) key is unique
+                // (including distinct jobs that share the exact same run URL).
+                struct Key: Hashable { let url: String; let name: String }
+                let keys: [Key] = check.jobs.map {
+                    Key(url: $0.url?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "", name: $0.name)
+                }
+                var keyFreq: [Key: Int] = [:]
+                for k in keys { keyFreq[k, default: 0] += 1 }
+                let uniqueKeys = Set(keyFreq.filter { $0.value == 1 }.keys)
+                if !uniqueKeys.isEmpty {
+                    let reversedRows = TranscriptCiJobRow.rows(for: liveJobs(Array(check.jobs.reversed()), status: check.status))
+                    for k in uniqueKeys {
+                        let beforeID = rows.first {
+                            ($0.job.url?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") == k.url && $0.job.name == k.name
+                        }?.id
+                        let afterID = reversedRows.first {
+                            ($0.job.url?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") == k.url && $0.job.name == k.name
+                        }?.id
+                        XCTAssertEqual(beforeID, afterID, "unique (url, name) job ID must be stable across reordering")
                     }
                 }
 
