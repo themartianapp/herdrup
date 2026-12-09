@@ -194,6 +194,10 @@ struct GuestGramConversation: View {
     @State private var sendError: String?
     @FocusState private var composerFocused: Bool
     @AppStorage("ui.fontScale") private var uiFontScale: Double = 1.0
+    @Environment(\.scenePhase) private var scenePhase
+
+    /// True only when the Gram tab is selected and the scene is mounted in the foreground.
+    private var isVisible: Bool { active && scenePhase.mountsChat }
 
     private static let bottomID = "guest-gram-bottom"
 
@@ -236,7 +240,7 @@ struct GuestGramConversation: View {
                 floorPager(merge)
             } else if rows.isEmpty {
                 ScrollView { empty.frame(maxWidth: .infinity) }
-                    .refreshable { await inbox.refresh(selection) }
+                    .refreshable { await manualRefresh() }
                     .frame(maxHeight: .infinity)
             } else {
                 feed(rows, merge: merge)
@@ -249,22 +253,26 @@ struct GuestGramConversation: View {
         // away: the failure clears, and the floor pager's key with it, so paging asks again.
         // A failure recorded while it shows stays, with Retry, until the reader taps it.
         .onAppear { inbox.retryPaging(selection) }
-        // Keyed on visibility: leaving the tab cancels a refresh still out, so it can't mark
-        // a hidden feed read when it lands; coming back refreshes and marks what shows.
-        .task(id: active) {
+        // Keyed on visibility (active tab AND foreground): leaving or backgrounding clears
+        // read-mark backoff and cancels any in-flight refresh so a hidden feed never marks
+        // arrivals read; returning clears backoff, refreshes, and marks what shows.
+        .task(id: isVisible) {
+            inbox.resetReadBackoff(selection)
+            guard isVisible else { return }
             await inbox.refresh(selection)
-            guard active, !Task.isCancelled else { return }
+            guard isVisible, !Task.isCancelled else { return }
             await inbox.markShown(selection)
         }
         // Viewed is read: whatever lands in the feed while it shows is marked read, and what
-        // landed while it was hidden once it shows again. Never while another tab is up.
+        // landed while it was hidden once it shows again. Never while another tab is up or
+        // while backgrounded.
         // A pick whose Gram was turned off is dropped, not kept for when it comes back
         // (herdrup#731): the composer follows the default until the reader picks again.
         .onChange(of: inbox.shares.map(\.id)) { _, shared in
             if let target, !shared.contains(target) { self.target = nil }
         }
         .onChange(of: merge.items.map(\.id)) { _, _ in
-            guard active else { return }
+            guard isVisible else { return }
             Task { await inbox.markShown(selection) }
         }
         .onDisappear { openTask?.cancel() }
@@ -304,8 +312,17 @@ struct GuestGramConversation: View {
                 appearance: $appearance,
                 landed: $landed,
                 anchorID: $anchorID,
-                onLanded: { Task { @MainActor in if visibility.sentinelOnScreen { loadOlder(top: rows.first?.id) } } },
+                onLanded: {
+                    Task { @MainActor in
+                        if isVisible { await inbox.markShown(selection) }
+                        if visibility.sentinelOnScreen { loadOlder(top: rows.first?.id) }
+                    }
+                },
                 onSentinelArrival: { loadOlder(top: rows.first?.id) },
+                onBottomReached: {
+                    guard landed, isVisible else { return }
+                    Task { @MainActor in await inbox.markShown(selection) }
+                },
                 isMounted: active,
                 sentinel: {
                     Button {
@@ -343,8 +360,9 @@ struct GuestGramConversation: View {
             .onChange(of: rows.last?.id) { _, _ in
                 guard landed, visibility.atBottom else { return }
                 proxy.scrollTo(Self.bottomID, anchor: .bottom)
+                if isVisible { Task { @MainActor in await inbox.markShown(selection) } }
             }
-            .refreshable { await inbox.refresh(selection) }
+            .refreshable { await manualRefresh() }
         }
         .overlay(alignment: .top) {
             GramGroundFade().frame(height: 16)
@@ -416,6 +434,13 @@ struct GuestGramConversation: View {
         }
     }
 
+    private func manualRefresh() async {
+        inbox.resetReadBackoff(selection)
+        await inbox.refresh(selection)
+        guard isVisible, !Task.isCancelled else { return }
+        await inbox.markShown(selection)
+    }
+
     /// One "Earlier" for the merge's grants at the floor. A failure stays in the feed that
     /// failed (`GuestGramFeed.pageError`), which `pageError` reads.
     private func pageEarlier() async {
@@ -451,7 +476,7 @@ struct GuestGramConversation: View {
             .accessibilityIdentifier("guest-gram-loading-older")
             .padding(.top, 60)
         }
-        .refreshable { await inbox.refresh(selection) }
+        .refreshable { await manualRefresh() }
         .frame(maxHeight: .infinity)
         .task(id: "\(merge.floorUnixMs ?? 0)/\(merge.hiddenCount)/\(failure != nil)") {
             // Until something shows or a page fails. Only an answer that was swallowed (no

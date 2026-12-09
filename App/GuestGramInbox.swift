@@ -226,11 +226,18 @@ final class GuestGramInbox: ObservableObject {
         try await GuestGramEarlier.load(sources)
     }
 
+    /// Clears read-mark failure backoffs for the selection's shares (e.g. on tab return,
+    /// foreground, or pull-to-refresh) so failed marks retry immediately.
+    func resetReadBackoff(_ selection: Selection) {
+        for id in ids(selection) { grants[id]?.feed.resetReadBackoff() }
+    }
+
     /// The reader saw the feed: each share's shown unread Grams are read, for this guest only.
     func markShown(_ selection: Selection) async {
         for (id, shown) in merge(selection).shownUnreadByGrant {
             // The reader left (the caller's task was cancelled): mark nothing more.
-            guard !Task.isCancelled, let grant = grants[id] else { return }
+            guard !Task.isCancelled else { return }
+            guard let grant = grants[id] else { continue }
             await grant.feed.markRead(shown, client: grant.connection.client)
         }
     }

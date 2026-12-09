@@ -175,9 +175,10 @@ struct GramView: View {
     @Environment(\.scenePhase) private var scenePhase
     /// Counts accepted sends so `ChatSendPress` plays on Gram's trailing composer slot.
     @State private var sendPresses = 0
-    /// Messages with a mark-read in flight, so a re-`onAppear` (scroll) does not fire
-    /// a duplicate `gram.mark_read`.
-    @State private var markingRead: Set<String> = []
+    /// Tracks in-flight and recently-failed `gram.mark_read` calls so scrolling does not
+    /// double-send while transient failures (e.g. waking from background while SSH reconnects)
+    /// are retried on subsequent polls, bottom-reached, or landing sweeps.
+    @State private var readTracker = GramReadTracker()
     /// Free-text filter when the host does not supply shared search state.
     @State private var localSearch = ""
     /// Shared across sidebar and compact header when the host supplies `searchText`.
@@ -431,14 +432,19 @@ struct GramView: View {
             debugTouchRedraws &+= 1
         }
         #endif
-        // Poll while the page is open so new agent messages appear without a manual
-        // refresh (the gram store has no event stream); the loop ends when the view
-        // goes away (task cancellation).
-        .task { await pollLoop() }
+        // Poll only while Gram is the active tab and mounted in the foreground (the host's
+        // ambient poller tracks the badge while another tab is showing). Keying on both
+        // cancels background sleeps (including 30 s failure backoffs) and refreshes at once
+        // on tab return or foreground wake.
+        .task(id: isTabActive && scenePhase.mountsChat) {
+            guard isTabActive && scenePhase.mountsChat else { return }
+            await pollLoop()
+        }
         // A new visit's rule: unread went from none to some (a poll brought one in after
-        // everything was read), so the old capture says nothing about it.
+        // everything was read), so the old capture says nothing about it. Guarded on active
+        // foreground visibility so a hidden tab never pre-captures a stale rule.
         .onChange(of: unreadCount) { old, new in
-            if old == 0, new > 0 { captureUnreadRule() }
+            if old == 0, new > 0, isTabActive, scenePhase.mountsChat { captureUnreadRule() }
         }
         // The sidebar's refresh button bumps `refreshToken`; consume the change here so a
         // sibling column can drive this view's async reload without owning its state. Guarded on
@@ -458,7 +464,10 @@ struct GramView: View {
         // A filter typed in Inbox has no meaning in Saved, and leaving it set would greet the
         // just-selected section with "No matches", which reads as a bug. Only the page's OWN
         // field: a host's sidebar search (`searchText`) is the reader's and outlives the switch.
-        .onChange(of: showingSaved) { _, _ in localSearch = "" }
+        .onChange(of: showingSaved) { _, saved in
+            localSearch = ""
+            if !saved { readTracker.resetBackoff() }
+        }
         // An inherited sidebar query opens the compact editor. Keep that editing intent
         // after the final backspace; only the explicit close action dismisses the field.
         .onChange(of: offersOwnSearch && !search.isEmpty, initial: true) { _, inheritedQuery in
@@ -478,13 +487,22 @@ struct GramView: View {
             // history: a short result list shows the sentinel at once, which asks nothing.
             feedVisibility.pageArmed = new.isEmpty
         }
-        // Reset an expanded render window when going to `.background` or leaving the tab so
-        // returning never remounts hundreds of eager rows at once.
+        // Reset the expanded render window, unread-rule capture, and read-retry backoff when
+        // going to `.background` or leaving the tab so returning never remounts hundreds of
+        // eager rows, never reuses a stale unread rule, and retries failed mark-reads at once.
         .onChange(of: scenePhase) { _, phase in
-            if !phase.mountsChat { trimWindowForOffscreen() }
+            if !phase.mountsChat {
+                trimWindowForOffscreen()
+                unreadRuleCaptured = false
+            }
+            readTracker.resetBackoff()
         }
         .onChange(of: isTabActive) { _, active in
-            if !active { trimWindowForOffscreen() }
+            if !active {
+                trimWindowForOffscreen()
+                unreadRuleCaptured = false
+            }
+            readTracker.resetBackoff()
         }
         // The "Gram ›" pill: Read all, the agents seen in Gram, and the shared queue.
         .sheet(isPresented: $showingAgentsSheet) { agentsSheet }
@@ -530,6 +548,7 @@ struct GramView: View {
             // Gram went off screen: the next time it shows, the "N unread" rule is captured
             // afresh instead of staying on a message read during this visit.
             unreadRuleCaptured = false
+            readTracker.resetBackoff()
             // Stop WAITING on the reader's download, never the download (#574: this used to
             // cancel it, so a switch to Agents lost it). It keeps running in the store and
             // lands in the cache; a wait left running would present the viewer or the export
@@ -1218,6 +1237,7 @@ struct GramView: View {
                 onBottomReached: {
                     showingNewMessages = false
                     trimWindowIfAtBottom(feed: feed)
+                    markVisibleUnreadIfNeeded()
                 },
                 onLeave: { showingNewMessages = false },
                 // Only while the composer is one row (see `composerAtRest`).
@@ -1242,6 +1262,7 @@ struct GramView: View {
                 if feedVisibility.atBottom || pendingPosts.contains(where: { $0.id == new.id }) {
                     trimWindowIfAtBottom()
                     feed.scrollTo(Self.feedBottomID, anchor: .bottom)
+                    Task { @MainActor in markVisibleUnreadIfNeeded() }
                 } else {
                     showingNewMessages = true
                 }
@@ -1964,6 +1985,7 @@ struct GramView: View {
     /// and on an unchanged store it returns without altering a pixel, so a successful
     /// refresh was indistinguishable from a broken button.
     private func manualRefresh() async {
+        readTracker.resetBackoff()
         if isLoading {
             // Run it after the in-flight load rather than discarding it, and say so now,
             // because the whole point is that a tap is never silently swallowed.
@@ -2107,15 +2129,20 @@ struct GramView: View {
             let changed = inboxStore.inbox.apply(answer, readStamp: readStamp)
             // A saved copy whose file the store has since expired stops offering it.
             savedGrams.expireFiles(in: answer.messages ?? [])
+            let recoveredFromFailure = loadFailures > 0
             phase = .loaded
             refreshNote = nil
             // A manual refresh's failure is over once a load succeeds, as `refreshNote` is.
             if manualRefreshState.failure != nil { manualRefreshState = .idle }
             showingCached = false
             loadFailures = 0
-            // Nothing moved: the reconciliation below would compute the same result
-            // from the same list, so skip it (the common case on a 6s poll).
-            guard changed || !answer.isUnchanged else { return .unchanged }
+            if recoveredFromFailure { readTracker.resetBackoff() }
+            // Nothing moved: skip list reconciliation, but still sweep visible unread rows
+            // so any earlier transient `gram.mark_read` failure retries now that SSH is up.
+            guard changed || !answer.isUnchanged else {
+                markVisibleUnreadIfNeeded()
+                return .unchanged
+            }
             // Keep the tab badge in step with what we just loaded.
             unread?.count = inboxStore.inbox.unreadCount
             // Drop optimistic posts the server now reflects; unconfirmed ones stay
@@ -2126,7 +2153,10 @@ struct GramView: View {
             // Retire delete-tombstones the server has confirmed gone; keep only those
             // it still returns (a poll that raced the delete), which stay suppressed.
             deletedIDs.formIntersection(serverIDs)
+            markVisibleUnreadIfNeeded()
             return .updated
+        } catch is CancellationError {
+            return .unchanged
         } catch let error as APIError where error.code == "gram_unavailable" {
             loadFailures += 1
             showingCached = false   // the banner below says what is shown now
@@ -2138,6 +2168,7 @@ struct GramView: View {
             }
             return .failed(note)
         } catch {
+            if Task.isCancelled { return .unchanged }
             // A daemon predating the gram build answers an unknown-method error, NOT
             // `gram_unavailable`, so a first-load failure gets one honest message
             // covering both "not deployed yet" and "couldn't reach it", plus a Retry.
@@ -2763,11 +2794,19 @@ struct GramView: View {
     /// the first layout built.
     private func feedLanded() {
         Task { @MainActor in
-            for message in messages where feedVisibility.rows.contains(message.id) {
-                markReadIfNeeded(message)
-            }
+            markVisibleUnreadIfNeeded()
             // A feed that fits shows the top too.
             if feedVisibility.sentinelOnScreen { requestOlderPage() }
+        }
+    }
+
+    /// Sweeps currently on-screen unread rows through `readTracker`, retrying any whose
+    /// earlier `gram.mark_read` failed transiently once their cooldown has elapsed (or after
+    /// `resetBackoff()`). Only runs once the feed has landed and the inbox is actively shown.
+    private func markVisibleUnreadIfNeeded() {
+        guard didInitialScroll, isTabActive, scenePhase.mountsChat, !showingSaved else { return }
+        for message in readTracker.dueForMarkRead(visibleIDs: feedVisibility.rows, messages: messages) {
+            markReadIfNeeded(message)
         }
     }
 
@@ -2864,22 +2903,24 @@ struct GramView: View {
     }
 
     private func markReadIfNeeded(_ message: GramMessage) {
+        guard isTabActive, scenePhase.mountsChat, !showingSaved else { return }
         if !unreadRuleCaptured { captureUnreadRule() }
-        // Skip if already read or a mark-read is already in flight for it (onAppear
-        // re-fires on scroll).
-        guard message.isUnread, !markingRead.contains(message.id) else { return }
-        markingRead.insert(message.id)
+        // Skip if already read, currently in flight, or inside its transient-failure cooldown.
+        guard message.isUnread, readTracker.begin(message.id) else { return }
+        let id = message.id
         Task {
-            defer { markingRead.remove(message.id) }
             do {
-                try await client.gramMarkRead(id: message.id)
+                try await client.gramMarkRead(id: id)
+                readTracker.succeeded(id)
                 // Flip the local copy only after the server confirms — an unread
                 // agent->owner message always lives in the server snapshot.
-                inboxStore.inbox.markRead(id: message.id)
+                inboxStore.inbox.markRead(id: id)
                 // Reading a message clears it from the badge immediately.
                 unread?.count = inboxStore.inbox.unreadCount
             } catch {
-                // Leave it unread; the next poll re-surfaces it.
+                // Record failure cooldown so subsequent polls, bottom-reached, or landing
+                // sweeps retry once healthy without hammering a failing daemon.
+                readTracker.failed(id)
             }
         }
     }
@@ -2923,23 +2964,24 @@ struct GramView: View {
             var stillInFlight: [String] = []
             for id in pending {
                 // Reusing the existing in-flight set is what stops a duplicate `gram.mark_read`.
-                guard !markingRead.contains(id) else { stillInFlight.append(id); continue }
+                guard !readTracker.isInFlight(id) else { stillInFlight.append(id); continue }
                 // Someone else's pass already read it; nothing left to do for this id.
                 // An id absent from the window is NOT skipped: it came from the
                 // unread-only fetch, so it is unread and simply older than the page.
                 if let loaded = serverMessages.first(where: { $0.id == id }), !loaded.isUnread {
                     continue
                 }
-                markingRead.insert(id)
+                guard readTracker.beginForced(id) else { stillInFlight.append(id); continue }
                 attempted += 1
                 do {
                     try await client.gramMarkRead(id: id)
+                    readTracker.succeeded(id)
                     marked.insert(id)
                     inboxStore.inbox.markRead(id: id)
                 } catch {
+                    readTracker.failed(id)
                     failed += 1
                 }
-                markingRead.remove(id)
             }
             pending = stillInFlight
             if pending.isEmpty { break }

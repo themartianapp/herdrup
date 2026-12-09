@@ -227,6 +227,28 @@ final class GuestGramTests: XCTestCase {
         XCTAssertEqual(marks.begin(unread: ["m1"], now: now), ["m1"], "success forgets the backoff")
     }
 
+    func testResetBackoffClearsGuestReadMarkCooldownWithoutDroppingInFlight() {
+        var marks = GuestGramReadMarks()
+        let t0 = Date(timeIntervalSince1970: 2_000)
+
+        XCTAssertEqual(marks.begin(unread: ["m1", "m2"], now: t0), ["m1", "m2"])
+        marks.failed(["m1"], now: t0)
+        // m2 stays in flight, m1 is in backoff.
+        XCTAssertEqual(marks.begin(unread: ["m1", "m2"], now: t0 + 1), [])
+
+        marks.resetBackoff()
+        XCTAssertTrue(marks.isMarking("m2"), "resetBackoff preserves in-flight marks")
+        XCTAssertEqual(
+            marks.begin(unread: ["m1", "m2"], now: t0 + 1),
+            ["m1"],
+            "resetBackoff allows failed m1 to retry immediately"
+        )
+        // And exponential backoff also reset back to initialBackoff.
+        marks.failed(["m1"], now: t0 + 1)
+        XCTAssertEqual(marks.begin(unread: ["m1"], now: t0 + 1 + GuestGramReadMarks.initialBackoff - 0.1), [])
+        XCTAssertEqual(marks.begin(unread: ["m1"], now: t0 + 1 + GuestGramReadMarks.initialBackoff), ["m1"])
+    }
+
     func testForbiddenGramSurfacesAsTheGuestError() async throws {
         let transport = RecordingTransport { _, _ in
             #"{"id":"x","error":{"code":"guest_forbidden","message":"gram is not shared with you"}}"#

@@ -273,8 +273,11 @@ where Item.ID == String {
                 for _ in 0..<8 {
                     feed.scrollTo(bottomID, anchor: .bottom)
                     try? await Task.sleep(nanoseconds: 60_000_000)
+                    guard !Task.isCancelled else { return }
                     if visibility.atBottom { break }
                 }
+                guard !Task.isCancelled else { return }
+                if visibility.atBottom { onBottomReached() }
             }
         }
         // Before the `.task` below, so the scroll loop already sees fresh reports.
@@ -303,23 +306,29 @@ where Item.ID == String {
                 for _ in 0..<10 {
                     feed.scrollTo(scrollTarget, anchor: .top)
                     try? await Task.sleep(nanoseconds: 60_000_000)
+                    guard !Task.isCancelled else { return }
                     if visibility.rowsAtVisibleTop.contains(target)
                         || (visibility.rows.contains(target) && visibility.atBottom) { break }
                     if visibility.rowsAtTop.contains(target) { scrollTarget = Self.openMarkerID }
                 }
+                guard !Task.isCancelled else { return }
                 finishInitialScroll()
                 return
             }
             // The first jump can land short of the bottom while rows (images, folded
             // text) still settle their heights (on iPhone it opened mid-history). Jump again after each
             // layout pass until the bottom marker is really on screen; bounded so a feed
-            // that cannot reach it never spins.
+            // that cannot reach it never spins. Once the bounded loop settles, finish the
+            // initial scroll unconditionally (just like the `openAt` branch above) so a slow
+            // layout or slight scroll offset can never leave `landed` stuck false indefinitely.
             for _ in 0..<8 {
                 feed.scrollTo(bottomID, anchor: .bottom)
                 try? await Task.sleep(nanoseconds: 60_000_000)
+                guard !Task.isCancelled else { return }
                 if visibility.atBottom { break }
             }
-            if visibility.atBottom { finishInitialScroll() }
+            guard !Task.isCancelled else { return }
+            finishInitialScroll()
         }
         // A change of the search text is a deliberate change of view: once the filtered rows
         // are laid out, show the newest match at the bottom (clearing the search returns to

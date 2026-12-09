@@ -192,6 +192,13 @@ public struct GuestGramReadMarks: Sendable {
         }
     }
 
+    /// Clears recorded failure backoffs (e.g. on tab return, foreground, pull-to-refresh,
+    /// or reconnect recovery) while preserving currently in-flight marks.
+    public mutating func resetBackoff() {
+        retryAt.removeAll()
+        backoff.removeAll()
+    }
+
     /// A mark is on its way to the host: a list fetched meanwhile still shows it read.
     public func isMarking(_ id: String) -> Bool { inFlight.contains(id) }
 }
@@ -340,7 +347,9 @@ public final class GuestGramFeed {
             let end = messages.last?.id
             messages = head + older
             if older.isEmpty { hasMore = page.hasMore }
+            let recovered = lastError != nil
             lastError = nil
+            if recovered { marks.resetBackoff() }
             // A failed older page stands (with Retry) while the list still ends where it was
             // asked; only a list whose end was replaced makes it moot.
             if messages.last?.id != end { pageError = nil }
@@ -393,24 +402,31 @@ public final class GuestGramFeed {
         onChange?()
     }
 
+    /// Clears read-mark failure backoffs so shown unread Grams retry immediately on return,
+    /// foreground, or manual refresh, while leaving any in-flight marks untouched.
+    public func resetReadBackoff() {
+        marks.resetBackoff()
+    }
+
     /// The guest is looking at the list: every unread Gram in it is now read, for this guest
     /// only. Flipped at once; restored if the host refuses, and then not re-sent until its
     /// backoff (`GuestGramReadMarks`) has passed.
-    public func markAllRead(client: HerdrClient, now: Date = Date()) async {
+    public func markAllRead(client: HerdrClient, now: Date? = nil) async {
         await markRead(messages.filter(\.isUnread).map(\.id), client: client, now: now)
     }
 
     /// Marks only `shown` read: what the combined inbox (#697) drew of this grant.
-    public func markRead(_ shown: [String], client: HerdrClient, now: Date = Date()) async {
+    public func markRead(_ shown: [String], client: HerdrClient, now: Date? = nil) async {
+        let start = now ?? Date()
         let unread = Set(messages.filter(\.isUnread).map(\.id))
-        let ids = marks.begin(unread: shown.filter(unread.contains), now: now)
+        let ids = marks.begin(unread: shown.filter(unread.contains), now: start)
         guard !ids.isEmpty else { return }
         setRead(ids, true)
         do {
             try await client.guestGramMarkRead(ids: ids)
             marks.succeeded(ids)
         } catch {
-            marks.failed(ids, now: Date())
+            marks.failed(ids, now: now ?? Date())
             setRead(ids, false)
         }
     }
