@@ -202,8 +202,9 @@ final class ChatModel: ObservableObject {
     /// finished run's last cached export while it refreshes the final one (every 5 s), so the
     /// verdict shows within one more read rather than the 30 s backstop.
     static let reviewPollSeconds: UInt64 = 5
-    /// The poll's interval while an idle agent still has queued or running CI checks, so the
-    /// CI card and an open detail sheet stay current without waiting for the 30 s backstop.
+    /// The poll's interval while an idle agent still has in-progress (including failing with
+    /// pending jobs) or unconfirmed CI checks, so the CI card and an open detail sheet stay
+    /// current without waiting for the 30 s backstop.
     static let activeCiPollSeconds: UInt64 = 10
     /// Until when a pending send keeps the poll fast: the minute before an unmatched send
     /// is demoted, plus the poll that demotes it.
@@ -2431,20 +2432,23 @@ struct ChatView: View {
     }
 
     /// CI / check summaries for PRs and GitHub Actions workflow runs referenced by the agent:
-    /// active (queued/running) targets first with ticking elapsed time, finished targets folded
-    /// below into a disclosure row. An owner's row opens a live-updating detail sheet; a guest's
-    /// rows never open details or external links.
+    /// in-progress (including failing checks with pending jobs) and unconfirmed targets first,
+    /// confirmed finished targets folded below into a disclosure row. An owner's row opens a
+    /// live-updating detail sheet; a guest's rows never open details or external links.
     private func ciChecksCard(_ checks: [TranscriptCiCheck]) -> some View {
         let card = TranscriptCiCardModel(checks)
         let open = !expanded.contains("ci-checks-closed")
         let showsFinished = expanded.contains("ci-checks-finished")
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: DesignTokens.Space.stackMedium) {
             Button { toggleCard("ci-checks-closed") } label: {
-                HStack(spacing: 6) {
+                HStack(spacing: DesignTokens.Space.stackSmall) {
                     ChatRowView.chevron(open: open, color: Palette.textFaint)
                     Text(card.headerTitle)
-                        .font(Typography.machine(10.5 * textScale, .semibold)).tracking(1.2).foregroundStyle(Palette.textFaint)
-                    Spacer(minLength: 8)
+                        .font(Typography.machine(DesignTokens.Text.MicroLabel.size * textScale,
+                                                 DesignTokens.Text.MicroLabel.weight))
+                        .tracking(DesignTokens.Text.MicroLabel.tracking)
+                        .foregroundStyle(Palette.textFaint)
+                    Spacer(minLength: DesignTokens.Space.stackMedium)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
@@ -2457,10 +2461,12 @@ struct ChatView: View {
                 ForEach(card.active) { ciCheckRow($0) }
                 if !card.finished.isEmpty {
                     Button { toggleCard("ci-checks-finished") } label: {
-                        HStack(spacing: 6) {
+                        HStack(spacing: DesignTokens.Space.stackSmall) {
                             ChatRowView.chevron(open: showsFinished, color: Palette.textFaint)
                             Text(card.counts.finishedDisclosureLabel)
-                                .font(Typography.app(12 * textScale, .semibold)).foregroundStyle(Palette.textFaint)
+                                .font(Typography.app(DesignTokens.Text.CardSubtitle.size * textScale,
+                                                     DesignTokens.Text.PillName.weight))
+                                .foregroundStyle(Palette.textFaint)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
@@ -2476,9 +2482,10 @@ struct ChatView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 12).padding(.vertical, 10)
+        .padding(DesignTokens.Space.stackLarge)
         .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).fill(Palette.surface))
-        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).strokeBorder(Palette.hairline, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card)
+            .strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-ci-checks")
     }
@@ -2832,30 +2839,31 @@ private struct ChatCiCheckRow: View, Equatable {
     }
 
     private var content: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            StatusDot(check.status.tone.statusDot)
+        HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.stackMedium) {
+            StatusDot(check.tone.statusDot)
                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] }
-                .frame(width: 12)
-            VStack(alignment: .leading, spacing: 2) {
+                .frame(width: DesignTokens.Space.stackLarge)
+            VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
                 Text(TranscriptCiCheckPresentation.rowTitle(for: check))
-                    .font(Typography.app(14 * textScale, .semibold))
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size * textScale,
+                                         DesignTokens.Text.PillName.weight))
                     .foregroundStyle(Palette.text)
                     .lineLimit(1)
                 if let subtitle = TranscriptCiCheckPresentation.rowSubtitle(for: check) {
                     Text(subtitle)
-                        .font(Typography.app(12.5 * textScale))
+                        .font(Typography.app(DesignTokens.Text.CardSubtitle.size * textScale))
                         .foregroundStyle(Palette.textFaint)
                         .lineLimit(1)
                 }
             }
-            Spacer(minLength: 4)
+            Spacer(minLength: DesignTokens.Space.stackSmall)
             outcome
-                .font(Typography.app(12.5 * textScale))
+                .font(Typography.app(DesignTokens.Text.CardSubtitle.size * textScale))
                 .foregroundStyle(Palette.textFaint)
                 .lineLimit(1)
             if opens {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .bold))
+                    .font(.system(size: DesignTokens.Text.TabLabel.size, weight: .bold))
                     .foregroundStyle(Palette.textFaint)
             }
         }
@@ -2864,10 +2872,10 @@ private struct ChatCiCheckRow: View, Equatable {
     }
 
     @ViewBuilder private var outcome: some View {
-        if check.isActive {
+        if check.isInProgress {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 let nowMs = UInt64(max(context.date.timeIntervalSince1970 * 1000, 0))
-                let elapsed = TranscriptCiCheckPresentation.activeElapsedText(for: check, nowMs: nowMs)
+                let elapsed = TranscriptCiCheckPresentation.rowActiveTrailingText(for: check, nowMs: nowMs)
                 Text(elapsed)
                     .monospacedDigit()
                     .contentTransition(AppMotion.numericText(reduceMotion: reduceMotion))
@@ -2904,25 +2912,24 @@ private struct ChatCiCheckSheet: View {
     }
 
     var body: some View {
-        let liveMatch = model.ciChecks.first { $0.id == checkID }
         let resolved = TranscriptCiCheckPresentation.resolveLiveCheck(id: checkID, in: model.ciChecks,
                                                                       lastKnown: lastKnown)
         let check = resolved.check
-        let rows = TranscriptCiJobRow.rows(for: check.jobs)
+        let rows = TranscriptCiJobRow.rows(for: check)
         let checkURL = TranscriptCiAccessPolicy.externalURL(for: check.url, isGuest: viewer.isGuest)
 
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: DesignTokens.Space.stackLarge) {
                     summaryCard(check: check, isLive: resolved.isLive, checkURL: checkURL)
-                    jobsCard(rows: rows)
+                    jobsCard(check: check, rows: rows)
                 }
-                .padding(16)
+                .padding(DesignTokens.Space.screenInset)
                 .frame(maxWidth: ChatStyle.columnWidth, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
             .background(Palette.ground.ignoresSafeArea())
-            .navigationTitle(TranscriptCiCheckPresentation.sheetTitle(for: check))
+            .navigationTitle(TranscriptCiCheckPresentation.rowTitle(for: check))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -2934,39 +2941,42 @@ private struct ChatCiCheckSheet: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .accessibilityIdentifier("chat-ci-check-sheet")
-        .onChange(of: liveMatch) { _, updated in
+        .onChange(of: resolved.liveMatch) { _, updated in
             if let updated { lastKnown = updated }
         }
     }
 
     private func summaryCard(check: TranscriptCiCheck, isLive: Bool, checkURL: URL?) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.stackMedium) {
             if let title = check.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
                 Text(title)
-                    .font(Typography.app(15 * textScale, .semibold))
+                    .font(Typography.app(DesignTokens.Text.PillName.size * textScale,
+                                         DesignTokens.Text.PillName.weight))
                     .foregroundStyle(Palette.text)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let metadata = TranscriptCiCheckPresentation.sheetMetadataLine(for: check) {
                 Text(metadata)
-                    .font(Typography.machine(12 * textScale))
+                    .font(Typography.machine(DesignTokens.Text.CardSubtitle.size * textScale,
+                                             DesignTokens.Text.CardSubtitle.weight))
                     .foregroundStyle(Palette.textDim)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                StatusDot(check.status.tone.statusDot)
+            HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.stackMedium) {
+                StatusDot(check.tone.statusDot)
                     .alignmentGuide(.firstTextBaseline) { $0[.bottom] }
-                Text(statusSummaryLine(for: check))
-                    .font(Typography.app(13 * textScale))
+                Text(TranscriptCiCheckPresentation.sheetStatusSummary(for: check))
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size * textScale,
+                                         DesignTokens.Text.PillDetail.weight))
                     .foregroundStyle(Palette.textDim)
                     .monospacedDigit()
-                Spacer(minLength: 8)
-                if check.isActive {
+                Spacer(minLength: DesignTokens.Space.stackMedium)
+                if check.isInProgress {
                     TimelineView(.periodic(from: .now, by: 1)) { context in
                         let nowMs = UInt64(max(context.date.timeIntervalSince1970 * 1000, 0))
                         let elapsed = TranscriptCiCheckPresentation.activeElapsedText(for: check, nowMs: nowMs)
                         Text(elapsed)
-                            .font(Typography.app(12.5 * textScale))
+                            .font(Typography.app(DesignTokens.Text.CardSubtitle.size * textScale))
                             .foregroundStyle(Palette.textFaint)
                             .monospacedDigit()
                             .contentTransition(AppMotion.numericText(reduceMotion: reduceMotion))
@@ -2974,23 +2984,30 @@ private struct ChatCiCheckSheet: View {
                     }
                 }
             }
+            if check.isUnconfirmed && (check.total > 0 || check.running > 0 || check.failed > 0 || !check.jobs.isEmpty) {
+                Text("Showing last-known results; status is unconfirmed.")
+                    .font(Typography.app(DesignTokens.Text.CardSubtitle.size * textScale))
+                    .foregroundStyle(Palette.textFaint)
+            }
             if check.rateLimited {
                 Text("GitHub polling is paused due to rate limits.")
-                    .font(Typography.app(12 * textScale))
+                    .font(Typography.app(DesignTokens.Text.CardSubtitle.size * textScale))
                     .foregroundStyle(Palette.textFaint)
             }
             if !isLive {
                 Text("No longer in recent checks.")
-                    .font(Typography.app(12 * textScale))
+                    .font(Typography.app(DesignTokens.Text.CardSubtitle.size * textScale))
                     .foregroundStyle(Palette.textFaint)
             }
             if let checkURL {
                 Button { openURL(checkURL) } label: {
-                    HStack(spacing: 6) {
+                    HStack(spacing: DesignTokens.Space.stackSmall) {
                         Text("Open on GitHub")
-                            .font(Typography.app(13 * textScale, .semibold))
+                            .font(Typography.app(DesignTokens.Text.PillDetail.size * textScale,
+                                                 DesignTokens.Text.PillName.weight))
                         Image(systemName: "arrow.up.right")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.system(size: DesignTokens.Text.MarkerPill.size,
+                                          weight: DesignTokens.Text.MarkerPill.weight))
                     }
                     .foregroundStyle(Palette.brand)
                 }
@@ -2999,19 +3016,23 @@ private struct ChatCiCheckSheet: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 12).padding(.vertical, 12)
+        .padding(DesignTokens.Space.stackLarge)
         .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).fill(Palette.surface))
-        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).strokeBorder(Palette.hairline, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card)
+            .strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
     }
 
-    private func jobsCard(rows: [TranscriptCiJobRow]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("CHECKS · \(rows.count)")
-                .font(Typography.machine(10.5 * textScale, .semibold)).tracking(1.2)
+    private func jobsCard(check: TranscriptCiCheck, rows: [TranscriptCiJobRow]) -> some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.stackMedium) {
+            Text(TranscriptCiCheckPresentation.sheetJobsHeader(for: check, rowCount: rows.count))
+                .font(Typography.machine(DesignTokens.Text.MicroLabel.size * textScale,
+                                         DesignTokens.Text.MicroLabel.weight))
+                .tracking(DesignTokens.Text.MicroLabel.tracking)
                 .foregroundStyle(Palette.textFaint)
             if rows.isEmpty {
                 Text("No individual checks reported yet.")
-                    .font(Typography.app(13 * textScale))
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size * textScale,
+                                         DesignTokens.Text.PillDetail.weight))
                     .foregroundStyle(Palette.textFaint)
             } else {
                 VStack(alignment: .leading, spacing: 0) {
@@ -3019,8 +3040,8 @@ private struct ChatCiCheckSheet: View {
                         if index > 0 {
                             Rectangle()
                                 .fill(Palette.hairlineQuiet)
-                                .frame(height: 1)
-                                .padding(.vertical, 8)
+                                .frame(height: DesignTokens.Size.hairline)
+                                .padding(.vertical, DesignTokens.Space.stackMedium)
                         }
                         ChatCiJobRowView(row: row, isGuest: viewer.isGuest) { url in
                             openURL(url)
@@ -3031,15 +3052,10 @@ private struct ChatCiCheckSheet: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 12).padding(.vertical, 12)
+        .padding(DesignTokens.Space.stackLarge)
         .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).fill(Palette.surface))
-        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).strokeBorder(Palette.hairline, lineWidth: 1))
-    }
-
-    private func statusSummaryLine(for check: TranscriptCiCheck) -> String {
-        let base = check.status.label.prefix(1).uppercased() + check.status.label.dropFirst()
-        guard let counts = TranscriptCiCheckPresentation.countsSummary(for: check) else { return base }
-        return "\(base) · \(counts)"
+        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card)
+            .strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
     }
 }
 
@@ -3072,29 +3088,32 @@ private struct ChatCiJobRowView: View, Equatable {
     }
 
     private func content(hasLink: Bool) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.stackMedium) {
             StatusDot(row.tone.statusDot)
                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] }
-                .frame(width: 12)
-            VStack(alignment: .leading, spacing: 2) {
+                .frame(width: DesignTokens.Space.stackLarge)
+            VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
                 Text(row.job.name)
-                    .font(Typography.app(14 * textScale, .semibold))
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size * textScale,
+                                         DesignTokens.Text.PillName.weight))
                     .foregroundStyle(Palette.text)
                     .fixedSize(horizontal: false, vertical: true)
                 statusLine
-                    .font(Typography.app(12.5 * textScale))
+                    .font(Typography.app(DesignTokens.Text.CardSubtitle.size * textScale))
                     .foregroundStyle(Palette.textFaint)
                 if let detail = row.detail {
                     Text(detail)
-                        .font(Typography.machine(11.5 * textScale))
+                        .font(Typography.machine(DesignTokens.Text.AccountLabel.size * textScale,
+                                                 DesignTokens.Text.AccountLabel.weight))
                         .foregroundStyle(Palette.textDim)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Spacer(minLength: 8)
+            Spacer(minLength: DesignTokens.Space.stackMedium)
             if hasLink {
                 Image(systemName: "arrow.up.right")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: DesignTokens.Text.MarkerPill.size,
+                                  weight: DesignTokens.Text.MarkerPill.weight))
                     .foregroundStyle(Palette.brand)
             }
         }
@@ -3103,7 +3122,7 @@ private struct ChatCiJobRowView: View, Equatable {
     }
 
     @ViewBuilder private var statusLine: some View {
-        if row.job.status.isActive, (row.job.startedMs ?? 0) > 0 {
+        if row.ticksLiveElapsed {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 let nowMs = UInt64(max(context.date.timeIntervalSince1970 * 1000, 0))
                 let text = row.subtitle(nowMs: nowMs)
@@ -4229,13 +4248,7 @@ enum ChatDay {
     }
 
     static func duration(ms: UInt64) -> String {
-        let seconds = Int(ms / 1000)
-        if seconds < 60 { return "\(max(seconds, 1)) s" }
-        let minutes = seconds / 60
-        if minutes < 60 { return "\(minutes) min" }
-        let hours = minutes / 60
-        let rest = minutes % 60
-        return rest == 0 ? "\(hours) h" : "\(hours) h \(rest) min"
+        TranscriptDuration.format(ms: ms)
     }
 
     /// The collapsed thought line: its first sentence (the line truncates the rest).

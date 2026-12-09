@@ -1033,6 +1033,20 @@ public struct TranscriptReview: Decodable, Sendable, Equatable, Identifiable {
     }
 }
 
+/// Shared human-readable elapsed/completed duration formatter for chat work blocks, subagent
+/// rows, gitmoot reviews, and CI checks so wording and rounding never drift across surfaces.
+public enum TranscriptDuration {
+    public static func format(ms: UInt64) -> String {
+        let seconds = ms / 1000
+        if seconds < 60 { return "\(max(seconds, 1)) s" }
+        let minutes = seconds / 60
+        if minutes < 60 { return "\(minutes) min" }
+        let hours = minutes / 60
+        let rest = minutes % 60
+        return rest == 0 ? "\(hours) h" : "\(hours) h \(rest) min"
+    }
+}
+
 /// The reviews card's header counts. `unknown` with no finish time is a run gitmoot has not
 /// answered for yet: it may already be running, so it is counted as pending, never as queued.
 public struct TranscriptReviewCounts: Equatable, Sendable {
