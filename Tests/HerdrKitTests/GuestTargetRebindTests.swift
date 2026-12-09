@@ -364,6 +364,641 @@ final class GuestTargetRebindTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - Hardening: stale reused.reply, late-hello, held-list, mixed-gram
+
+    /// Stale pooled `reused.reply` must never roll back a newer binding observed by a stream
+    /// (or another fresh handshake) and must drop the stale pooled session.
+    func testReusedSessionNeverRollsBackNewerBindingObservedByStream() async throws {
+        let host = FakeHost()
+        host.closeAfterServe = nil
+        host.reply = [
+            "ok": true,
+            "guest_id": "g_pool_rollback",
+            "features": ["multi_request": true],
+            "agent": ["name": "old-agent", "target": "term_old"],
+        ]
+        host.serve = { _ in [Data("{\"id\":\"1\",\"result\":{}}\n".utf8)] }
+        let connector = host.connector(sessionAgeLimit: .seconds(120))
+
+        let initial = GuestAccess(
+            guestID: "g_pool_rollback", guestName: "guest", machineLabel: "Host",
+            ownerName: "Owner", agentName: "old-agent", agentTarget: "term_old",
+            endpoint: host.endpoint, acceptedAt: Date(timeIntervalSince1970: 1))
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rebind-pool-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cache = ContentCache(root: dir)
+        let scope = cache.scope(share: initial.id, sharedTarget: initial.agentTarget, sharedName: initial.agentName)
+        let store = LockedShares([initial])
+        let heard = RecordedBindings()
+        let shareID = initial.id
+
+        let transport = initial.transport(
+            identity: identity, connector: connector,
+            onAgentBinding: { binding in
+                heard.append(binding)
+                scope.updateSharedAgent(target: binding.target, name: binding.name)
+                store.rebind(id: shareID, to: binding)
+            })
+
+        // 1. Warm the multi_request pooled session on term_old.
+        _ = try await transport.roundTrip(#"{"id":"1","method":"ping"}"#)
+        XCTAssertEqual(store.shares.first?.agentTarget, "term_old")
+        XCTAssertEqual(host.hellos.count, 1)
+
+        // 2. Host rebinds to term_new; a concurrent stream opens its own fresh handshake.
+        host.reply = [
+            "ok": true,
+            "guest_id": "g_pool_rollback",
+            "features": ["multi_request": true],
+            "agent": ["name": "new-agent", "target": "term_new"],
+        ]
+        for try await _ in transport.stream(#"{"id":"s","method":"pane.stream"}"#) { break }
+        XCTAssertEqual(store.shares.first?.agentTarget, "term_new")
+        XCTAssertEqual(store.shares.first?.agentName, "new-agent")
+        XCTAssertEqual(scope.sharedTarget, "term_new")
+
+        // 3. Subsequent roundTrip MUST NOT replay stale reused.reply (term_old) or keep using S1.
+        _ = try await transport.roundTrip(#"{"id":"2","method":"ping"}"#)
+        XCTAssertEqual(store.shares.first?.agentTarget, "term_new",
+                       "pooled reused.reply must not revert store back to term_old")
+        XCTAssertEqual(store.shares.first?.agentName, "new-agent")
+        XCTAssertEqual(scope.sharedTarget, "term_new",
+                       "pooled reused.reply must not revert ContentCacheScope back to term_old")
+        XCTAssertEqual(scope.sharedName, "new-agent")
+        XCTAssertEqual(heard.values.last, GuestAgentBinding(target: "term_new", name: "new-agent"))
+        XCTAssertTrue(connector.sockets[0].closed, "stale pooled session must be closed after rebind")
+    }
+
+    /// Overlapping returning Noise handshakes for the same grant must not complete out of
+    /// order (`late-hello`) and roll back a newer `term_new` binding to `term_old`.
+    func testConcurrentHandshakesNeverRollBackNewerRebindOutOfOrder() async throws {
+        let host = FakeHost()
+        host.serve = { _ in [Data("{\"id\":\"1\",\"result\":{}}\n".utf8)] }
+        let baseConnector = host.connector()
+        let gate = HandshakeGateConnector(base: baseConnector, holdHandshakeIndex: 1)
+
+        let initial = GuestAccess(
+            guestID: "g_late_hello", guestName: "guest", machineLabel: "Host",
+            ownerName: "Owner", agentName: "old-agent", agentTarget: "term_old",
+            endpoint: host.endpoint, acceptedAt: Date(timeIntervalSince1970: 1))
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rebind-late-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cache = ContentCache(root: dir)
+        let scope = cache.scope(share: initial.id, sharedTarget: initial.agentTarget, sharedName: initial.agentName)
+        let store = LockedShares([initial])
+        let heard = RecordedBindings()
+        let shareID = initial.id
+
+        let transport = initial.transport(
+            identity: identity, connector: gate,
+            onAgentBinding: { binding in
+                heard.append(binding)
+                scope.updateSharedAgent(target: binding.target, name: binding.name)
+                store.rebind(id: shareID, to: binding)
+            })
+
+        // 1. Handshake #1 starts while host is on term_old; its message-2 is held in flight.
+        host.reply = [
+            "ok": true,
+            "guest_id": "g_late_hello",
+            "agent": ["name": "old-agent", "target": "term_old"],
+        ]
+        let firstCall = Task { try await transport.roundTrip(#"{"id":"1","method":"ping"}"#) }
+        try await gate.waitUntilHeld()
+
+        // 2. Host rebinds to term_new while handshake #1 is still in flight; handshake #2 starts.
+        host.reply = [
+            "ok": true,
+            "guest_id": "g_late_hello",
+            "agent": ["name": "new-agent", "target": "term_new"],
+        ]
+        let secondCall = Task {
+            for try await _ in transport.stream(#"{"id":"s","method":"pane.stream"}"#) { break }
+        }
+        // Give an unserialized transport plenty of time to race handshake #2 ahead of #1.
+        try await Task.sleep(nanoseconds: 150_000_000)
+
+        // 3. Release handshake #1's delayed message-2 and await both calls.
+        gate.releaseHeld()
+        _ = try await firstCall.value
+        try await secondCall.value
+
+        XCTAssertEqual(store.shares.first?.agentTarget, "term_new",
+                       "delayed older hello must not roll back term_new to term_old")
+        XCTAssertEqual(store.shares.first?.agentName, "new-agent")
+        XCTAssertEqual(scope.sharedTarget, "term_new")
+        XCTAssertEqual(heard.values.last, GuestAgentBinding(target: "term_new", name: "new-agent"))
+        if let newIndex = heard.values.firstIndex(where: { $0.target == "term_new" }) {
+            XCTAssertFalse(
+                heard.values[newIndex...].contains(where: { $0.target == "term_old" }),
+                "term_old must never be emitted after term_new: \(heard.values)")
+        } else {
+            XCTFail("expected term_new binding to be observed")
+        }
+    }
+
+    /// Mixed-gram guard: a stale `AgentInfo` from `term_old` must never supply its old name
+    /// when `GuestAccess` has rebound to `term_new`.
+    func testLiveAgentNameIgnoresStaleListedAgentFromPreviousTarget() throws {
+        let rebound = GuestAccess(
+            guestID: "g_mix", guestName: "guest", machineLabel: "Host",
+            ownerName: "Owner", agentName: "new-agent", agentTarget: "term_new",
+            endpoint: FakeHost().endpoint, acceptedAt: Date(timeIntervalSince1970: 1))
+        let staleListed = try JSONDecoder().decode(
+            AgentInfo.self,
+            from: Data(#"{"terminal_id":"term_old","pane_id":"w1:p1","name":"old-agent"}"#.utf8))
+        XCTAssertEqual(rebound.liveAgentName(listed: staleListed), "new-agent",
+                       "stale listed agent for term_old must not override rebound agentName")
+    }
+
+    /// Case B (`held-list`): an in-flight `agent.list` on `term_old` overtaken by a
+    /// concurrent rebind to `term_new` retries once on the new binding instead of matching
+    /// `shared == nil` and falsely reporting `.paused` / "Agent unavailable".
+    func testInFlightAgentListOvertakenByConcurrentRebindDoesNotReportPaused() async throws {
+        let host = FakeHost()
+        host.closeAfterServe = nil
+        host.reply = [
+            "ok": true,
+            "guest_id": "g_held_list",
+            "features": ["multi_request": true],
+            "agent": ["name": "old-agent", "target": "term_old"],
+        ]
+        let listLock = NSLock()
+        var listCalls = 0
+        host.serve = { line in
+            let id = ((try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any])?["id"] as? String ?? "1"
+            if line.contains("\"agent.list\"") {
+                let call = listLock.withLock { () -> Int in listCalls += 1; return listCalls }
+                let body = call == 1
+                    ? #"{"id":"\#(id)","result":{"agents":[{"terminal_id":"term_old","pane_id":"w1:p1","name":"old-agent","agent":"omp","agent_status":"idle","guest_running":true}]}}"#
+                    : #"{"id":"\#(id)","result":{"agents":[{"terminal_id":"term_new","pane_id":"w1:p2","name":"new-agent","agent":"omp","agent_status":"idle","guest_running":true}]}}"#
+                return [Data((body + "\n").utf8)]
+            }
+            return [Data(#"{"id":"\#(id)","result":{}}"#.utf8 + [0x0a])]
+        }
+        let connector = host.connector()
+        let initial = GuestAccess(
+            guestID: "g_held_list", guestName: "guest", machineLabel: "Host",
+            ownerName: "Owner", agentName: "old-agent", agentTarget: "term_old",
+            endpoint: host.endpoint, acceptedAt: Date(timeIntervalSince1970: 1))
+        let store = LockedShares([initial])
+        let bindingState = GuestAgentBindingState()
+        let shareID = initial.id
+
+        let transport = initial.transport(
+            identity: identity, connector: connector,
+            onAgentBinding: { binding in
+                bindingState.record(binding)
+                store.rebind(id: shareID, to: binding)
+            })
+        let client = HerdrClient(transport: transport)
+
+        // 1. Warm the pooled session on term_old.
+        _ = try await transport.roundTrip(#"{"id":"warm","method":"ping"}"#)
+        XCTAssertEqual(bindingState.revision, 1)
+
+        // 2. Hold the first agent.list response (which will answer with term_old).
+        var heldOnce = false
+        host.holdReply = { line in
+            guard line.contains("\"agent.list\""), !heldOnce else { return false }
+            heldOnce = true
+            return true
+        }
+        let resolveTask = Task {
+            try await GuestAccess.fetchSharedAgentListing(
+                client: client,
+                bindingState: bindingState,
+                currentAccess: { store.shares.first ?? initial },
+                onBindingObserved: { store.rebind(id: shareID, to: $0) })
+        }
+        let deadline = Date().addingTimeInterval(2)
+        while !host.requests.contains(where: { $0.contains("\"agent.list\"") }), Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        // 3. While agent.list is in flight on term_old, host rebinds to term_new and a stream learns it.
+        host.reply = [
+            "ok": true,
+            "guest_id": "g_held_list",
+            "features": ["multi_request": true],
+            "agent": ["name": "new-agent", "target": "term_new"],
+        ]
+        for try await _ in transport.stream(#"{"id":"s","method":"pane.stream"}"#) { break }
+        XCTAssertEqual(store.shares.first?.agentTarget, "term_new")
+        XCTAssertEqual(bindingState.revision, 2)
+
+        // 4. Release the overtaken agent.list (carrying term_old); fetchSharedAgentListing
+        // detects the revision change, retries once on the fresh binding, and resolves term_new.
+        try host.release()
+        let outcome = try await resolveTask.value
+        guard case .resolved(let current, _, let shared, let rev) = outcome else {
+            return XCTFail("expected resolved listing, got \(outcome)")
+        }
+        XCTAssertEqual(current.agentTarget, "term_new")
+        XCTAssertEqual(current.agentName, "new-agent")
+        XCTAssertEqual(shared?.terminalID, "term_new",
+                       "overtaken agent.list must retry and resolve term_new instead of reporting paused")
+        XCTAssertEqual(rev, 2)
+        XCTAssertEqual(listLock.withLock { listCalls }, 2, "retried once on the rebound target")
+    }
+
+    /// Case A: when `agent.list` itself triggers a rebind to `term_new` AND `term_new` is
+    /// genuinely paused (absent from the host's list), the single retry confirms stable
+    /// revision and returns `.resolved(..., shared: nil)`.
+    func testSelfRebindToGenuinelyPausedTargetStillReportsPaused() async throws {
+        let host = FakeHost()
+        host.reply = [
+            "ok": true,
+            "guest_id": "g_case_a",
+            "agent": ["name": "recreated", "target": "term_new"],
+        ]
+        host.serve = { line in
+            let id = ((try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any])?["id"] as? String ?? "1"
+            return [Data(#"{"id":"\#(id)","result":{"agents":[]}}"#.utf8 + [0x0a])]
+        }
+        let initial = GuestAccess(
+            guestID: "g_case_a", guestName: "guest", machineLabel: "Host",
+            ownerName: "Owner", agentName: "old", agentTarget: "term_old",
+            endpoint: host.endpoint, acceptedAt: Date(timeIntervalSince1970: 1))
+        let store = LockedShares([initial])
+        let bindingState = GuestAgentBindingState()
+        let shareID = initial.id
+        let transport = initial.transport(
+            identity: identity, connector: host.connector(),
+            onAgentBinding: { binding in
+                bindingState.record(binding)
+                store.rebind(id: shareID, to: binding)
+            })
+        let client = HerdrClient(transport: transport)
+
+        let outcome = try await GuestAccess.fetchSharedAgentListing(
+            client: client,
+            bindingState: bindingState,
+            currentAccess: { store.shares.first ?? initial },
+            onBindingObserved: { store.rebind(id: shareID, to: $0) })
+
+        guard case .resolved(let current, let agents, let shared, let rev) = outcome else {
+            return XCTFail("expected resolved listing for genuinely paused target, got \(outcome)")
+        }
+        XCTAssertEqual(current.agentTarget, "term_new")
+        XCTAssertTrue(agents.isEmpty)
+        XCTAssertNil(shared, "genuinely paused rebound target must still resolve shared == nil")
+        XCTAssertEqual(rev, 1)
+    }
+
+    /// Case B2: even when the rebound target keeps the SAME agent name (`alpha`), an overtaken
+    /// `term_old` row with `guest_running: false` must never falsely match `term_new` by name.
+    func testSameNameRebindNeverMatchesStaleOldTerminalByName() async throws {
+        let host = FakeHost()
+        host.closeAfterServe = nil
+        host.reply = [
+            "ok": true,
+            "guest_id": "g_same_name",
+            "features": ["multi_request": true],
+            "agent": ["name": "alpha", "target": "term_old"],
+        ]
+        let listLock = NSLock()
+        var listCalls = 0
+        host.serve = { line in
+            let id = ((try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any])?["id"] as? String ?? "1"
+            if line.contains("\"agent.list\"") {
+                let call = listLock.withLock { () -> Int in listCalls += 1; return listCalls }
+                let body = call == 1
+                    ? #"{"id":"\#(id)","result":{"agents":[{"terminal_id":"term_old","pane_id":"w1:p1","name":"alpha","agent":"omp","agent_status":"idle","guest_running":false}]}}"#
+                    : #"{"id":"\#(id)","result":{"agents":[{"terminal_id":"term_new","pane_id":"w1:p2","name":"alpha","agent":"omp","agent_status":"idle","guest_running":true}]}}"#
+                return [Data((body + "\n").utf8)]
+            }
+            return [Data(#"{"id":"\#(id)","result":{}}"#.utf8 + [0x0a])]
+        }
+        let initial = GuestAccess(
+            guestID: "g_same_name", guestName: "guest", machineLabel: "Host",
+            ownerName: "Owner", agentName: "alpha", agentTarget: "term_old",
+            endpoint: host.endpoint, acceptedAt: Date(timeIntervalSince1970: 1))
+        let store = LockedShares([initial])
+        let bindingState = GuestAgentBindingState()
+        let shareID = initial.id
+        let transport = initial.transport(
+            identity: identity, connector: host.connector(),
+            onAgentBinding: { binding in
+                bindingState.record(binding)
+                store.rebind(id: shareID, to: binding)
+            })
+        let client = HerdrClient(transport: transport)
+
+        _ = try await transport.roundTrip(#"{"id":"warm","method":"ping"}"#)
+
+        var heldOnce = false
+        host.holdReply = { line in
+            guard line.contains("\"agent.list\""), !heldOnce else { return false }
+            heldOnce = true
+            return true
+        }
+        let resolveTask = Task {
+            try await GuestAccess.fetchSharedAgentListing(
+                client: client,
+                bindingState: bindingState,
+                currentAccess: { store.shares.first ?? initial },
+                onBindingObserved: { store.rebind(id: shareID, to: $0) })
+        }
+        let deadline = Date().addingTimeInterval(2)
+        while !host.requests.contains(where: { $0.contains("\"agent.list\"") }), Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        host.reply = [
+            "ok": true,
+            "guest_id": "g_same_name",
+            "features": ["multi_request": true],
+            "agent": ["name": "alpha", "target": "term_new"],
+        ]
+        for try await _ in transport.stream(#"{"id":"s","method":"pane.stream"}"#) { break }
+        try host.release()
+
+        let outcome = try await resolveTask.value
+        guard case .resolved(_, _, let shared, _) = outcome else {
+            return XCTFail("expected resolved listing, got \(outcome)")
+        }
+        XCTAssertEqual(shared?.terminalID, "term_new")
+        XCTAssertEqual(shared?.guestRunning, true)
+    }
+
+    /// Handshake serialization must still honour `withDeadline` / cancellation cleanly without
+    /// deadlocking subsequent handshakes for the same grant.
+    func testHandshakeGateSupportsDeadlineCancellationWithoutDeadlock() async throws {
+        let host = FakeHost()
+        host.reply = [
+            "ok": true,
+            "guest_id": "g_cancel_gate",
+            "agent": ["name": "alpha", "target": "term_1"],
+        ]
+        host.serve = { _ in [Data("{\"id\":\"1\",\"result\":{}}\n".utf8)] }
+        let baseConnector = host.connector()
+        let gate = HandshakeGateConnector(base: baseConnector, holdHandshakeIndex: 1, roundTripLimit: .milliseconds(250))
+
+        let transport = RelayTransport(
+            guestID: "g_cancel_gate", endpoint: host.endpoint, identity: identity, connector: gate)
+
+        // 1. Stream holds the handshake gate while waiting for message-2.
+        let streamTask = Task {
+            for try await _ in transport.stream(#"{"id":"s","method":"pane.stream"}"#) { break }
+        }
+        try await gate.waitUntilHeld()
+
+        // 2. A roundTrip waiting behind the held handshake times out cleanly via `withDeadline`.
+        do {
+            _ = try await transport.roundTrip(#"{"id":"timed","method":"ping"}"#)
+            XCTFail("expected requestTimedOut while waiting on held handshake gate")
+        } catch TransportError.requestTimedOut {
+        }
+
+        // 3. Cancelling the stalled stream closes its opening socket and releases the gate so
+        // a later call succeeds immediately without deadlock.
+        streamTask.cancel()
+        gate.releaseHeld()
+        _ = try? await streamTask.value
+
+        let reply = try await transport.roundTrip(#"{"id":"after","method":"ping"}"#)
+        XCTAssertEqual(reply, #"{"id":"1","result":{}}"#)
+    }
+
+    /// `GuestAgentBindingState.noteListedRename` updates the tracked name at the matching
+    /// revision without bumping revision, and refuses to clobber a newer rebind revision.
+    func testBindingStateNoteListedRenameRespectsRevision() {
+        let state = GuestAgentBindingState()
+        let first = state.record(GuestAgentBinding(target: "term_1", name: "alpha"))
+        XCTAssertTrue(first.changed)
+        XCTAssertEqual(first.snapshot.revision, 1)
+
+        // Duplicate record does not bump revision.
+        let dup = state.record(GuestAgentBinding(target: "term_1", name: "alpha"))
+        XCTAssertFalse(dup.changed)
+        XCTAssertEqual(dup.snapshot.revision, 1)
+
+        // Listed rename at matching revision updates name without bumping revision.
+        state.noteListedRename(target: "term_1", name: "beta", at: 1)
+        XCTAssertEqual(state.latest, GuestAgentBinding(target: "term_1", name: "beta"))
+        XCTAssertEqual(state.revision, 1)
+
+        // Newer rebind bumps revision to 2; stale revision-1 listed rename is ignored.
+        let second = state.record(GuestAgentBinding(target: "term_2", name: "gamma"))
+        XCTAssertTrue(second.changed)
+        XCTAssertEqual(second.snapshot.revision, 2)
+
+        state.noteListedRename(target: "term_2", name: "stale-name", at: 1)
+        XCTAssertEqual(state.latest, GuestAgentBinding(target: "term_2", name: "gamma"))
+    }
+
+    /// If concurrent handshakes rebind the grant during BOTH the initial `agent.list` and its
+    /// immediate retry, `fetchSharedAgentListing` returns `.superseded` instead of falsely
+    /// resolving `shared == nil` (`.paused`).
+    func testDoubleRebindDuringRetryReturnsSuperseded() async throws {
+        let host = FakeHost()
+        host.closeAfterServe = nil
+        host.reply = [
+            "ok": true,
+            "guest_id": "g_double_rebind",
+            "features": ["multi_request": true],
+            "agent": ["name": "agent-1", "target": "term_1"],
+        ]
+        let listLock = NSLock()
+        var listCalls = 0
+        host.serve = { line in
+            let id = ((try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any])?["id"] as? String ?? "1"
+            if line.contains("\"agent.list\"") {
+                let call = listLock.withLock { () -> Int in listCalls += 1; return listCalls }
+                let body = call == 1
+                    ? #"{"id":"\#(id)","result":{"agents":[{"terminal_id":"term_1","pane_id":"w1:p1","name":"agent-1","guest_running":true}]}}"#
+                    : #"{"id":"\#(id)","result":{"agents":[{"terminal_id":"term_2","pane_id":"w1:p2","name":"agent-2","guest_running":true}]}}"#
+                return [Data((body + "\n").utf8)]
+            }
+            return [Data(#"{"id":"\#(id)","result":{}}"#.utf8 + [0x0a])]
+        }
+        let initial = GuestAccess(
+            guestID: "g_double_rebind", guestName: "guest", machineLabel: "Host",
+            ownerName: "Owner", agentName: "agent-1", agentTarget: "term_1",
+            endpoint: host.endpoint, acceptedAt: Date(timeIntervalSince1970: 1))
+        let store = LockedShares([initial])
+        let bindingState = GuestAgentBindingState()
+        let shareID = initial.id
+        let transport = initial.transport(
+            identity: identity, connector: host.connector(),
+            onAgentBinding: { binding in
+                bindingState.record(binding)
+                store.rebind(id: shareID, to: binding)
+            })
+        let client = HerdrClient(transport: transport)
+
+        _ = try await transport.roundTrip(#"{"id":"warm","method":"ping"}"#)
+
+        // Hold EVERY agent.list call so we can rebind concurrently during both attempt 0 and 1.
+        host.holdReply = { $0.contains("\"agent.list\"") }
+        let resolveTask = Task {
+            try await GuestAccess.fetchSharedAgentListing(
+                client: client,
+                bindingState: bindingState,
+                currentAccess: { store.shares.first ?? initial },
+                onBindingObserved: { store.rebind(id: shareID, to: $0) })
+        }
+
+        func waitForListCount(_ expected: Int) async throws {
+            let deadline = Date().addingTimeInterval(2)
+            while host.requests.filter({ $0.contains("\"agent.list\"") }).count < expected,
+                  Date() < deadline {
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+        }
+
+        // Attempt 0 in flight on term_1 -> concurrent rebind to term_2.
+        try await waitForListCount(1)
+        host.reply = [
+            "ok": true,
+            "guest_id": "g_double_rebind",
+            "features": ["multi_request": true],
+            "agent": ["name": "agent-2", "target": "term_2"],
+        ]
+        for try await _ in transport.stream(#"{"id":"s1","method":"pane.stream"}"#) { break }
+        try host.release()
+
+        // Attempt 1 (retry) in flight on term_2 -> concurrent rebind to term_3.
+        try await waitForListCount(2)
+        host.reply = [
+            "ok": true,
+            "guest_id": "g_double_rebind",
+            "features": ["multi_request": true],
+            "agent": ["name": "agent-3", "target": "term_3"],
+        ]
+        for try await _ in transport.stream(#"{"id":"s2","method":"pane.stream"}"#) { break }
+        try host.release()
+
+        let outcome = try await resolveTask.value
+        guard case .superseded(let current, let rev) = outcome else {
+            return XCTFail("expected .superseded when retry is also overtaken, got \(outcome)")
+        }
+        XCTAssertEqual(current.agentTarget, "term_3")
+        XCTAssertEqual(current.agentName, "agent-3")
+        XCTAssertEqual(rev, 3)
+    }
+}
+
+/// Wraps a `FakeConnector` and holds delivering message-2 on the `holdHandshakeIndex`-th
+/// socket (1-based) until `releaseHeld()` is called, simulating a delayed older hello.
+private final class HandshakeGateConnector: RelaySocketConnector, @unchecked Sendable {
+    private let base: FakeConnector
+    private let holdHandshakeIndex: Int
+    private let customRoundTripLimit: Duration?
+    private let lock = NSLock()
+    private var count = 0
+    private var heldSocket: DelayedMessage2Socket?
+    private var heldReady: CheckedContinuation<Void, Never>?
+    private var isHeld = false
+
+    init(base: FakeConnector, holdHandshakeIndex: Int, roundTripLimit: Duration? = nil) {
+        self.base = base
+        self.holdHandshakeIndex = holdHandshakeIndex
+        self.customRoundTripLimit = roundTripLimit
+    }
+
+    var roundTripLimit: Duration { customRoundTripLimit ?? base.roundTripLimit }
+    var sessionIdleLimit: Duration { base.sessionIdleLimit }
+    var sessionAgeLimit: Duration { base.sessionAgeLimit }
+
+    func connect(to url: URL) -> RelaySocket {
+        let raw = base.connect(to: url)
+        let index = lock.withLock { () -> Int in count += 1; return count }
+        guard index == holdHandshakeIndex else { return raw }
+        let wrapped = DelayedMessage2Socket(base: raw) { [weak self] in
+            self?.markHeld()
+        }
+        lock.withLock { heldSocket = wrapped }
+        return wrapped
+    }
+
+    private func markHeld() {
+        let waiter = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            isHeld = true
+            defer { heldReady = nil }
+            return heldReady
+        }
+        waiter?.resume()
+    }
+
+    func waitUntilHeld() async throws {
+        await withCheckedContinuation { continuation in
+            let already = lock.withLock { () -> Bool in
+                if isHeld { return true }
+                heldReady = continuation
+                return false
+            }
+            if already { continuation.resume() }
+        }
+    }
+
+    func releaseHeld() {
+        let socket = lock.withLock { heldSocket }
+        socket?.releaseMessage2()
+    }
+}
+
+private final class DelayedMessage2Socket: RelaySocket, @unchecked Sendable {
+    private let base: RelaySocket
+    private let onHeld: @Sendable () -> Void
+    private let lock = NSLock()
+    private var firstReceive = true
+    private var released = false
+    private var closed = false
+    private var waiter: CheckedContinuation<Void, Never>?
+
+    init(base: RelaySocket, onHeld: @escaping @Sendable () -> Void) {
+        self.base = base
+        self.onHeld = onHeld
+    }
+
+    func send(_ message: Data) async throws {
+        try await base.send(message)
+    }
+
+    func receive() async throws -> RelaySocketEvent {
+        let event = try await base.receive()
+        let shouldHold = lock.withLock { () -> Bool in
+            guard firstReceive else { return false }
+            firstReceive = false
+            return !released && !closed
+        }
+        if shouldHold {
+            onHeld()
+            await withCheckedContinuation { continuation in
+                let done = lock.withLock { () -> Bool in
+                    if released || closed { return true }
+                    waiter = continuation
+                    return false
+                }
+                if done { continuation.resume() }
+            }
+        }
+        return event
+    }
+
+    func releaseMessage2() {
+        let pending = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            released = true
+            defer { waiter = nil }
+            return waiter
+        }
+        pending?.resume()
+    }
+
+    func close() {
+        let pending = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            closed = true
+            defer { waiter = nil }
+            return waiter
+        }
+        pending?.resume()
+        base.close()
+    }
 }
 
 private struct StaticStatementSource: GuestStatementSource {

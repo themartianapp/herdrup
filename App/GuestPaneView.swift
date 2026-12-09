@@ -90,6 +90,9 @@ struct GuestPaneView: View {
     private static let pollNanoseconds: UInt64 = 5_000_000_000
 
     @State private var agent: AgentInfo?
+    /// `agentBinding.revision` when `agent` was last listed, so a rebind/rename immediately
+    /// invalidates stale cached agent metadata or name.
+    @State private var agentBindingRevision: UInt64 = 0
     @State private var availability: Availability = .connecting
     @State private var streamGen = 0
     @State private var reply = ""
@@ -147,13 +150,35 @@ struct GuestPaneView: View {
     @State private var delayedDropCompletion: ((Data?, Error?) -> Void)?
     #endif
 
+    /// The last listed `AgentInfo`, only while it still belongs to the current binding's
+    /// target (never a stale row from a pre-rebind terminal).
+    private var matchedAgent: AgentInfo? {
+        guard let agent else { return nil }
+        let current = displayAccess
+        if current.isSharedAgent(agent) { return agent }
+        if (agent.terminalID == nil || agent.terminalID?.isEmpty == true),
+           agentBindingRevision == agentBinding.revision {
+            return agent
+        }
+        return nil
+    }
+
+    /// The shared agent's current name: prefers the listed name only when fetched at the
+    /// current binding revision for the current target, else the rebound share's `agentName`
+    /// so a rebind/rename never pairs an old listed name with a new target.
+    private var liveAgentName: String {
+        let current = displayAccess
+        guard agentBindingRevision == agentBinding.revision else { return current.agentName }
+        return current.liveAgentName(listed: matchedAgent)
+    }
+
     /// The owner shares this agent's Gram with the guest (the host's hello says so), and a
     /// Gram inbox is there to open.
     private var showsGram: Bool { features.current?.gram == true && onOpenGram != nil }
     /// The Chat tab: a shared omp agent on a host with `agent_transcript`, or a shared agy agent
     /// on a host that also advertises `transcript_agy`, until the host says it cannot.
     private var showsChat: Bool {
-        ChatPreference.supportsChat(agent?.agent, transcriptCapable: transcriptCapable,
+        ChatPreference.supportsChat(matchedAgent?.agent, transcriptCapable: transcriptCapable,
                                     agyCapable: transcriptAgyCapable) && !chatModel.unsupported
     }
     /// A chat-capable shared agent whose transcript was refused (`transcript_unsupported`). A
@@ -161,7 +186,7 @@ struct GuestPaneView: View {
     /// because hiding the Chat tab unmounts `ChatView`, recovery polling lives at pane scope so
     /// Chat reappears without closing and reopening the share.
     private var chatRecoveryNeeded: Bool {
-        ChatPreference.needsRecovery(agent?.agent, transcriptCapable: transcriptCapable,
+        ChatPreference.needsRecovery(matchedAgent?.agent, transcriptCapable: transcriptCapable,
                                      agyCapable: transcriptAgyCapable,
                                      unsupported: chatModel.unsupportedRecoverable)
     }
@@ -169,8 +194,8 @@ struct GuestPaneView: View {
     /// The Topics tab: a shared omp agent on a host with `agent_topics` that answered its
     /// topic list this session, or whose session file already holds topics.
     private var showsTopics: Bool {
-        topicsCapable && ChatPreference.isOmp(agent?.agent)
-            && (topicsModel.offered || agent?.topicSessions?.contains { !$0.topicID.isEmpty } == true)
+        topicsCapable && ChatPreference.isOmp(matchedAgent?.agent)
+            && (topicsModel.offered || matchedAgent?.topicSessions?.contains { !$0.topicID.isEmpty } == true)
     }
     private var showingTopics: Bool { showsTopics && tab == .topics }
     /// iPhone, a topic open: the topic is its own screen, with its own "‹ Topics" and
@@ -204,7 +229,7 @@ struct GuestPaneView: View {
                     ChatView(client: client, model: chatModel,
                              viewer: .guest(name: access.guestName, ownerName: access.ownerName),
                              eventsPaneID: nil, isActive: true, live: availability == .running,
-                             agentStatus: agent?.agentStatus, agentKind: agent?.agent, ground: Palette.groundMachine,
+                             agentStatus: matchedAgent?.agentStatus, agentKind: matchedAgent?.agent, ground: Palette.groundMachine,
                              onOpenTerminal: { tab = .terminal },
                              findRequest: findRequest,
                              onFindResult: { index, total, capped in findMatches = (index, total, capped) },
@@ -243,7 +268,7 @@ struct GuestPaneView: View {
                     TopicsPane(client: client, model: topicsModel,
                                viewer: .guest(name: access.guestName, ownerName: access.ownerName),
                                eventsPaneID: nil, isActive: true, live: availability == .running,
-                               inboxPreview: agent?.activityText,
+                               inboxPreview: matchedAgent?.activityText,
                                onOpenInbox: { tab = showsChat ? .chat : .terminal },
                                onOpenTerminal: { tab = .terminal })
                         .padding(.bottom, -(bottomChromeHeight + ComposerStyle.restingHeight + 8))
@@ -294,24 +319,36 @@ struct GuestPaneView: View {
         // A guest has no event stream: the task restarts, so the schedule starts over, when the
         // share comes back running after a pause, a reconnect or the host going offline, and
         // when the agent's status changes. The Topics tab then polls the list every 15 s.
-        .task(id: [topicsCapable ? "topics" : "", ChatPreference.isOmp(agent?.agent) ? "omp" : "",
-                   availability == .running ? "running" : "", agent?.agentStatus ?? "",
-                   (agent?.topicSessions ?? []).map(\.topicID).joined(separator: ",")]) {
-            guard topicsCapable, ChatPreference.isOmp(agent?.agent), availability == .running,
+        .task(id: [topicsCapable ? "topics" : "", ChatPreference.isOmp(matchedAgent?.agent) ? "omp" : "",
+                   availability == .running ? "running" : "", matchedAgent?.agentStatus ?? "",
+                   (matchedAgent?.topicSessions ?? []).map(\.topicID).joined(separator: ",")]) {
+            guard topicsCapable, ChatPreference.isOmp(matchedAgent?.agent), availability == .running,
                   !topicsModel.offered else { return }
             await topicsModel.discover(client: client)
         }
         // The session file's topics fill the list until the agent's first list answers, so a
         // busy or slow agent never leaves Topics with only the Inbox.
-        .onChange(of: agent?.topicSessions ?? [], initial: true) { _, sessions in
+        .onChange(of: matchedAgent?.topicSessions ?? [], initial: true) { _, sessions in
             topicsModel.seed(sessions: sessions)
+        }
+        // Clear any cached `AgentInfo` from a previous terminal immediately when a returning
+        // handshake rebinds or renames the grant, and refresh against the new binding.
+        .onChange(of: agentBinding.current) { _, binding in
+            guard let binding else { return }
+            let current = currentAccess
+            if let existing = agent, !current.isSharedAgent(existing) {
+                agent = nil
+            }
+            if binding.target != access.agentTarget || agent == nil {
+                Task { await refresh() }
+            }
         }
         // While the host refuses this chat-capable agent a transcript (`transcript_unsupported`),
         // ask again at pane scope: soon after it starts, then less often, and immediately when
         // the share returns to running, returns to the foreground, or the agent's status changes
         // (#881). A success clears `chatModel.unsupported`, which re-shows Chat and ends the loop.
         .task(id: [chatRecoveryNeeded ? "retry" : "", availability == .running ? "running" : "",
-                   scenePhase.mountsChat ? "active" : "", agent?.agentStatus ?? ""]) {
+                   scenePhase.mountsChat ? "active" : "", matchedAgent?.agentStatus ?? ""]) {
             guard chatRecoveryNeeded, availability == .running, scenePhase.mountsChat else { return }
             await chatModel.refresh(client: client)
             var attempt = 0
@@ -442,9 +479,9 @@ struct GuestPaneView: View {
     // MARK: - Header
 
     private var heading: String {
-        var parts = [agent?.name ?? displayAccess.agentName]
-        if let kind = agent?.agent, !kind.isEmpty, !parts.contains(kind) { parts.append(kind) }
-        if let folder = agent?.guestFolder { parts.append(folder) }
+        var parts = [liveAgentName]
+        if let kind = matchedAgent?.agent, !kind.isEmpty, !parts.contains(kind) { parts.append(kind) }
+        if let folder = matchedAgent?.guestFolder { parts.append(folder) }
         return parts.joined(separator: " · ")
     }
 
@@ -583,7 +620,7 @@ struct GuestPaneView: View {
                 GuestStatusPill(label: "NEEDS \(access.ownerName.uppercased())", color: Palette.waiting,
                                 dot: .waiting, fill: Palette.waiting.opacity(0.14), working: false)
             } else {
-                let group = agent.map { AgentRow(info: $0).group } ?? .working
+                let group = matchedAgent.map { AgentRow(info: $0).group } ?? .working
                 GuestStatusPill(label: group.sectionTitle, color: group.color, dot: GuestStatusPill.dot(for: group),
                                 fill: group.color.opacity(0.13), working: group == .working)
             }
@@ -593,7 +630,7 @@ struct GuestPaneView: View {
     /// The agent waits on a menu or question: the state in which the host lets a guest
     /// press the menu keys (`agent_status` blocked or `input_pending`).
     private var isBlocked: Bool {
-        availability == .running && agent?.isAwaitingMenuInput == true
+        availability == .running && matchedAgent?.isAwaitingMenuInput == true
     }
 
     /// Blocked, and this guest's host keeps answers for the owner (an older host refused one).
@@ -846,7 +883,7 @@ struct GuestPaneView: View {
                 MicButton(
                     text: $reply,
                     recording: $dictating,
-                    context: VoiceContext(activeAgent: agent?.name ?? displayAccess.agentName)
+                    context: VoiceContext(activeAgent: liveAgentName)
                 )
                     .fixedSize()
                     .disabled(!canCompose || sending)
@@ -969,26 +1006,42 @@ struct GuestPaneView: View {
     }
 
     private func refresh() async {
+        let baseAccess = access
+        let shareID = access.id
         do {
-            let agents = try await client.agentList()
-            if let binding = agentBinding.latest {
-                SharedMachinesStore.shared.rebind(id: access.id, to: binding)
-            }
-            let current = currentAccess
-            // The grant's terminal or pane id first; name may be null in a guest's projection.
-            let shared = agents.first(where: current.isSharedAgent)
-                ?? agents.first { $0.name == current.agentName }
-            agent = shared ?? agent
-            if let renamed = current.renamed(listing: agents) {
-                SharedMachinesStore.shared.update(renamed)
-                client.contentCache?.updateSharedAgent(target: renamed.agentTarget, name: renamed.agentName)
-            }
-            connectionNote = nil
-            // No agent, or one the host says isn't in the foreground: paused.
-            if let shared, shared.guestRunning != false {
-                setAvailability(.running)
-            } else {
-                setAvailability(.paused)
+            let outcome = try await GuestAccess.fetchSharedAgentListing(
+                client: client,
+                bindingState: agentBinding.state,
+                currentAccess: { @MainActor in SharedMachinesStore.shared.access(id: shareID) ?? baseAccess },
+                onBindingObserved: { @MainActor binding in
+                    _ = SharedMachinesStore.shared.rebind(id: shareID, to: binding)
+                })
+            switch outcome {
+            case .superseded(let current, _):
+                if let existing = agent, !current.isSharedAgent(existing) {
+                    agent = nil
+                }
+                return
+            case .resolved(let current, let agents, let shared, let bindingRevision):
+                if let shared {
+                    agent = shared
+                    agentBindingRevision = bindingRevision
+                } else if let existing = agent, !current.isSharedAgent(existing) {
+                    agent = nil
+                }
+                if let renamed = current.renamed(listing: agents) {
+                    SharedMachinesStore.shared.update(renamed)
+                    client.contentCache?.updateSharedAgent(target: renamed.agentTarget, name: renamed.agentName)
+                    agentBinding.noteListedRename(
+                        target: renamed.agentTarget, name: renamed.agentName, at: bindingRevision)
+                }
+                connectionNote = nil
+                // No agent, or one the host says isn't in the foreground: paused.
+                if let shared, shared.guestRunning != false {
+                    setAvailability(.running)
+                } else {
+                    setAvailability(.paused)
+                }
             }
         } catch {
             let current = currentAccess
@@ -1038,7 +1091,7 @@ struct GuestPaneView: View {
     /// waits says the key was not taken; only the chat's explicit signals
     /// (`ChatModel.answersRefused`) hand the question to the owner.
     private func sendMenuKey(_ key: String) {
-        guard GuestMenuKeyBar.keys.contains(key), let pane = agent?.paneID else { return }
+        guard GuestMenuKeyBar.keys.contains(key), let pane = matchedAgent?.paneID else { return }
         let previous = menuKeyTask
         menuKeyTask = Task {
             await previous?.value
@@ -1143,10 +1196,11 @@ struct GuestPaneView: View {
     /// once, the rest are awaited, and only one whose upload failed or the host lost
     /// uploads here.
     private func deliver(_ batch: [ComposerAttachment]) async throws -> [GramAttachmentPrompt.Delivered] {
-        let current = currentAccess
-        let target = current.liveAgentName(listed: agent)
         let sender = uploader.sender(client: client, into: $attachments, post: { _, attachment in
-            try await client.guestGramPost(
+            let current = currentAccess
+            let listed = agentBindingRevision == agentBinding.revision ? matchedAgent : nil
+            let target = current.liveAgentName(listed: listed)
+            return try await client.guestGramPost(
                 text: "Attachment from \(current.guestName).", to: target,
                 attachment: attachment
             ).id

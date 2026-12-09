@@ -28,6 +28,7 @@ final class GuestGramInbox: ObservableObject {
         let feed = GuestGramFeed()
         var gram = false
         var watch: AnyCancellable?
+        var bindingWatch: AnyCancellable?
 
         init(access: GuestAccess, connection: GuestConnection) {
             self.access = access
@@ -86,6 +87,15 @@ final class GuestGramInbox: ObservableObject {
                 grant.gram = gram
                 self.publishShares()
                 if gram { Task { await grant.feed.refresh(client: grant.connection.client) } }
+            }
+        }
+        grant.bindingWatch = connection.agentBinding.$current.sink { [weak self, weak grant] binding in
+            MainActor.assumeIsolated {
+                guard let self, let grant, let binding else { return }
+                let rebound = grant.access.effective(with: binding)
+                guard rebound != grant.access else { return }
+                grant.access = rebound
+                self.publishShares()
             }
         }
         // Any call's hello says what the host shares; a ping asks for nothing else.
@@ -241,24 +251,39 @@ final class GuestGramInbox: ObservableObject {
     func send(_ text: String, to id: GuestAccess.ID) async throws {
         guard let grant = grants[id] else { return }
         let client = grant.connection.client
-        let agents = try await client.agentList()
+        let fallbackAccess = grant.access
+        let outcome = try await GuestAccess.fetchSharedAgentListing(
+            client: client,
+            bindingState: grant.connection.agentBinding.state,
+            currentAccess: { @MainActor in SharedMachinesStore.shared.access(id: id) ?? fallbackAccess },
+            onBindingObserved: { @MainActor binding in
+                _ = SharedMachinesStore.shared.rebind(id: id, to: binding)
+            })
         guard grants[id] === grant else { return }
-        if let binding = grant.connection.agentBinding.latest {
-            let rebound = SharedMachinesStore.shared.rebind(id: id, to: binding)
-                ?? grant.access.rebound(to: binding)
-            if let rebound, rebound != grant.access {
-                grant.access = rebound
+        let recipient: String
+        switch outcome {
+        case .superseded(let current, _):
+            if current != grant.access {
+                grant.access = current
                 publishShares()
             }
+            recipient = grant.access.agentName
+        case .resolved(let current, let agents, let shared, let bindingRevision):
+            if current != grant.access {
+                grant.access = current
+                publishShares()
+            }
+            if let renamed = grant.access.renamed(listing: agents) {
+                grant.access = renamed
+                SharedMachinesStore.shared.update(renamed)
+                client.contentCache?.updateSharedAgent(target: renamed.agentTarget, name: renamed.agentName)
+                grant.connection.agentBinding.noteListedRename(
+                    target: renamed.agentTarget, name: renamed.agentName, at: bindingRevision)
+                publishShares()
+            }
+            recipient = grant.access.liveAgentName(listed: shared)
         }
-        let listed = agents.first(where: grant.access.isSharedAgent)
-        if let renamed = grant.access.renamed(listing: agents) {
-            grant.access = renamed
-            SharedMachinesStore.shared.update(renamed)
-            client.contentCache?.updateSharedAgent(target: renamed.agentTarget, name: renamed.agentName)
-            publishShares()
-        }
-        try await client.guestGramPost(text: text, to: grant.access.liveAgentName(listed: listed))
+        try await client.guestGramPost(text: text, to: recipient)
         await grant.feed.refresh(client: client)
     }
 

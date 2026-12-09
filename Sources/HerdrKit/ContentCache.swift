@@ -470,7 +470,12 @@ public struct ContentCacheScope: Sendable {
         let byID = agents.first {
             ($0["terminal_id"] as? String) == target || ($0["pane_id"] as? String) == target
         }
-        let byName = name.flatMap { name in agents.first { ($0["name"] as? String) == name } }
+        let byName = name.flatMap { name in
+            agents.first {
+                let tid = $0["terminal_id"] as? String
+                return (tid == nil || tid!.isEmpty) && ($0["name"] as? String) == name
+            }
+        }
         result["agents"] = (byID ?? byName).map { [$0] } ?? []
         envelope["result"] = result
         return try? JSONSerialization.data(withJSONObject: envelope)

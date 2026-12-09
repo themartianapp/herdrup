@@ -484,28 +484,32 @@ struct GuestHomeView: View {
     private func load() async {
         guard let connection else { return }
         let client = connection.client
+        let baseAccess = access
+        let shareID = access.id
         do {
-            let agents = try await client.agentList()
-            if let binding = connection.agentBinding.latest {
-                SharedMachinesStore.shared.rebind(id: access.id, to: binding)
+            let outcome = try await GuestAccess.fetchSharedAgentListing(
+                client: client,
+                bindingState: connection.agentBinding.state,
+                currentAccess: { @MainActor in SharedMachinesStore.shared.access(id: shareID) ?? baseAccess },
+                onBindingObserved: { @MainActor binding in
+                    _ = SharedMachinesStore.shared.rebind(id: shareID, to: binding)
+                })
+            switch outcome {
+            case .superseded:
+                return
+            case .resolved(let current, let agents, let shared, let bindingRevision):
+                status = .live(shared.map { AgentRow(info: $0) })
+                // The owner renamed the agent: the share follows it, saved for every screen.
+                if let renamed = current.renamed(listing: agents) {
+                    SharedMachinesStore.shared.update(renamed)
+                    client.contentCache?.updateSharedAgent(target: renamed.agentTarget, name: renamed.agentName)
+                    connection.agentBinding.noteListedRename(
+                        target: renamed.agentTarget, name: renamed.agentName, at: bindingRevision)
+                }
+                // The owner's picture for the shared agent (herdrup#538); guests never edit it.
+                avatars.client = client
+                avatars.update(agents: shared.map { [$0] } ?? [])
             }
-            let current = (SharedMachinesStore.shared.access(id: access.id) ?? access)
-                .effective(with: connection.agentBinding.latest)
-            // The host already lists only the shared agent; the app still shows nothing
-            // else, so a host bug cannot reveal the owner's other agents.
-            // Matched by the grant's terminal or pane id, else by name (the projection may
-            // omit terminal_id).
-            let shared = agents.first(where: current.isSharedAgent)
-                ?? agents.first { $0.name == current.agentName }
-            status = .live(shared.map { AgentRow(info: $0) })
-            // The owner renamed the agent: the share follows it, saved for every screen.
-            if let renamed = current.renamed(listing: agents) {
-                SharedMachinesStore.shared.update(renamed)
-                client.contentCache?.updateSharedAgent(target: renamed.agentTarget, name: renamed.agentName)
-            }
-            // The owner's picture for the shared agent (herdrup#538); guests never edit it.
-            avatars.client = client
-            avatars.update(agents: shared.map { [$0] } ?? [])
         } catch is CancellationError {
             return
         } catch {

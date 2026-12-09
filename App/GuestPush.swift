@@ -25,33 +25,36 @@ final class GuestFeaturesModel: ObservableObject, @unchecked Sendable {
 }
 
 /// The shared agent binding (`agent.target`, optional `agent.name`) from the host's most
-/// recent returning hello reply. `latest` updates synchronously on the handshake thread so a
-/// caller resuming right after `agent.list` sees a rebound target immediately, while
-/// `current` publishes on the main thread for SwiftUI views.
+/// recent returning hello reply. `state` (`latest` + monotonic `revision`) updates
+/// synchronously on the handshake thread so callers resuming right after `agent.list` see
+/// a rebound target and revision change immediately, while `current` publishes on the main
+/// thread for SwiftUI views.
 final class GuestAgentBindingModel: ObservableObject, @unchecked Sendable {
     @Published private(set) var current: GuestAgentBinding?
-    private let lock = NSLock()
-    private var _latest: GuestAgentBinding?
+    let state: GuestAgentBindingState
 
     init(_ initial: GuestAgentBinding? = nil) {
         current = initial
-        _latest = initial
+        state = GuestAgentBindingState(initial)
     }
 
-    var latest: GuestAgentBinding? { lock.withLock { _latest } }
+    var latest: GuestAgentBinding? { state.latest }
+    var revision: UInt64 { state.revision }
 
-    /// Hands the transport a sink that records `latest` synchronously and publishes on the
-    /// main thread, invoking `onMain` once on the main actor.
+    /// Hands the transport a sink that records `latest` and bumps `revision` synchronously,
+    /// then publishes on the main thread and invokes `onMain` once unless a newer revision
+    /// has already superseded it.
     func sink(
         onMain: (@MainActor @Sendable (GuestAgentBinding) -> Void)? = nil
     ) -> @Sendable (GuestAgentBinding) -> Void {
         { [weak self] binding in
-            if let self {
-                self.lock.withLock { self._latest = binding }
-            }
+            guard let self else { return }
+            let (snapshot, changed) = self.state.record(binding)
+            guard changed else { return }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    self?.update(binding)
+                    guard self.state.revision == snapshot.revision else { return }
+                    if self.current != binding { self.current = binding }
                     onMain?(binding)
                 }
             }
@@ -60,8 +63,16 @@ final class GuestAgentBindingModel: ObservableObject, @unchecked Sendable {
 
     @MainActor
     func update(_ binding: GuestAgentBinding) {
-        lock.withLock { _latest = binding }
-        if current != binding { current = binding }
+        let (_, changed) = state.record(binding)
+        if changed, current != binding { current = binding }
+    }
+
+    @MainActor
+    func noteListedRename(target: String, name: String, at expectedRevision: UInt64) {
+        state.noteListedRename(target: target, name: name, at: expectedRevision)
+        if let latest = state.latest, state.revision == expectedRevision, current != latest {
+            current = latest
+        }
     }
 }
 
