@@ -192,6 +192,9 @@ final class ChatMockConversation: @unchecked Sendable {
         if let reviews = reviews {
             result["reviews"] = reviews
         }
+        if let ciChecks = ciChecks {
+            result["ci_checks"] = ciChecks
+        }
         return Self.encode(id: id, result: result)
     }
 
@@ -332,6 +335,89 @@ final class ChatMockConversation: @unchecked Sendable {
             "model": ["provider": "fixture", "id": "fixture-review-model", "thinking_level": "medium"],
         ]
         return Self.encode(id: id, result: result)
+    }
+
+    // MARK: CI checks
+
+    /// `HERDR_CHAT_UX_CI_CHECKS=1`: owner-only CI summaries matching `herdr#748`, ordered
+    /// active first then finished: one running PR check with live jobs, one finished failed PR.
+    private var ciChecks: [[String: Any]]? {
+        guard audience == .owner,
+              ProcessInfo.processInfo.environment["HERDR_CHAT_UX_CI_CHECKS"] == "1" else { return nil }
+        let now = Self.launchMs
+        func job(_ name: String, status: String, conclusion: String? = nil,
+                 startedAgo: UInt64? = nil, completedAgo: UInt64? = nil,
+                 url: String? = nil, detail: String? = nil) -> [String: Any] {
+            var dict: [String: Any] = ["name": name, "status": status]
+            if let conclusion { dict["conclusion"] = conclusion }
+            if let startedAgo { dict["started_ms"] = now - startedAgo }
+            if let completedAgo { dict["completed_ms"] = now - completedAgo }
+            if let url { dict["url"] = url }
+            if let detail { dict["detail"] = detail }
+            return dict
+        }
+        return [
+            [
+                "id": "pr:fixture/herdr#748",
+                "kind": "pull_request",
+                "repo": "fixture/herdr",
+                "pull_request": UInt64(748),
+                "title": "Add agent transcript CI check summaries",
+                "branch": "feat/ci-panel",
+                "head_sha": "a1b2c3d4e5f6",
+                "pr_state": "open",
+                "url": "https://github.com/fixture/herdr/pull/748",
+                "status": "running",
+                "passed": 2,
+                "failed": 0,
+                "running": 1,
+                "skipped": 0,
+                "total": 3,
+                "updated_ms": now - 65_000,
+                "fetched_ms": now - 5_000,
+                "rate_limited": false,
+                "jobs": [
+                    job("cargo test (linux)", status: "running", startedAgo: 65_000,
+                        url: "https://github.com/fixture/herdr/actions/runs/1001/job/2001",
+                        detail: "Running api::transcript::ci tests"),
+                    job("clippy", status: "passed", conclusion: "success",
+                        startedAgo: 90_000, completedAgo: 55_000,
+                        url: "https://github.com/fixture/herdr/actions/runs/1001/job/2002"),
+                    job("schema-check", status: "passed", conclusion: "success",
+                        startedAgo: 90_000, completedAgo: 70_000,
+                        url: "https://github.com/fixture/herdr/actions/runs/1001/job/2003"),
+                ],
+            ],
+            [
+                "id": "pr:fixture/herdrup#1160",
+                "kind": "pull_request",
+                "repo": "fixture/herdrup",
+                "pull_request": UInt64(1160),
+                "title": "ChatView CI checks panel",
+                "branch": "feat/chat-ci-checks",
+                "head_sha": "d0b95a2e1111",
+                "pr_state": "open",
+                "url": "https://github.com/fixture/herdrup/pull/1160",
+                "status": "failed",
+                "passed": 1,
+                "failed": 1,
+                "running": 0,
+                "skipped": 0,
+                "total": 2,
+                "updated_ms": now - 300_000,
+                "fetched_ms": now - 250_000,
+                "rate_limited": false,
+                "jobs": [
+                    job("HerdrKit (Linux)", status: "failed", conclusion: "failure",
+                        startedAgo: 360_000, completedAgo: 300_000,
+                        url: "https://github.com/fixture/herdrup/actions/runs/1002/job/2004",
+                        detail: "1 test failed in TranscriptCiCheckTests"),
+                    job("Design tokens", status: "passed", conclusion: "success",
+                        startedAgo: 360_000, completedAgo: 340_000,
+                        url: "https://github.com/fixture/herdrup/actions/runs/1002/job/2005"),
+                ],
+            ],
+        ]
     }
 
     /// `agent.answer`: records the choice; the next page shows it answered.
@@ -718,7 +804,7 @@ struct ChatMockTransport: HerdrTransport {
         case "ping":
             // A host that keeps turn origins whenever the conversation carries them.
             let turnOrigin = ChatMockConversation.origins == nil ? "" : #","turn_origin":true"#
-            return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_transcript":true,"agent_answer":true,"agent_avatar":true,"agent_transcript_review":true\#(turnOrigin)\#(ChatMockAskForm.capability)\#(TopicsMock.capability)}}}"#
+            return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_transcript":true,"agent_answer":true,"agent_avatar":true,"agent_transcript_review":true,"agent_transcript_ci":true\#(turnOrigin)\#(ChatMockAskForm.capability)\#(TopicsMock.capability)}}}"#
         case "agent.list":
             return AgentAvatarMockServer.overlay(#"{"id":"\#(id)","result":{"type":"agent_list","agents":[\#(Self.agentsJSON)]}}"#)
         case "agent.get" where params["target"] as? String == Self.paneID || params["target"] as? String == "herdr-app":
