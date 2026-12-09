@@ -107,11 +107,16 @@ public protocol HerdrTransport: Sendable {
     /// writes never claim `input_source: "app"`: only the owner's requests are "mine"
     /// to herdr's turn origin (owner decision 2026-11-06).
     var actsAsGuest: Bool { get }
+
+    /// A person asked to retry: the next connect dials at once instead of waiting out
+    /// the backoff earlier failures earned. Transports without one ignore it.
+    func retryNow() async
 }
 
 extension HerdrTransport {
     public var gramUploadChunkBytes: Int { HerdrClient.gramUploadChunkBytes }
     public var actsAsGuest: Bool { false }
+    public func retryNow() async {}
 }
 
 /// Optional host capability for changing saved-machine federation through Herdr's CLI.

@@ -2111,6 +2111,12 @@ struct TerminalHomeView: View {
     private var accounts: [CredentialAccount] { displayedRoster.accounts }
     @State private var error: String?
     @State private var loading = true
+    /// A tapped retry is in flight. Its button says so, because the error stays on screen
+    /// until the attempt ends, up to a connect timeout later.
+    @State private var retrying = false
+    /// When the last tapped retry failed, so a failure that repeats the same words still
+    /// reads as a new attempt.
+    @State private var retryFailedAt: Date?
     /// The roster on screen is the one `AppContentCache` kept from the last launch, and no
     /// `agent.list` has answered yet. Shows the "Updating" mark until the first load lands
     /// or fails; `rosterValidated` is what says whether anything has connected.
@@ -2257,10 +2263,11 @@ struct TerminalHomeView: View {
     @AppStorage(Self.sidebarMinimizedKey) private var sidebarMinimized = false
     /// The floating sidebar's width, remembered across launches (default 400, range 320...460).
     @AppStorage(Self.sidebarWidthKey) private var sidebarWidth = Double(DesignTokens.Size.sidebarDefault)
-    /// Live width while the user is dragging the sidebar's trailing edge; nil at rest.
-    @State private var draggingSidebarWidth: CGFloat?
-    /// Width at the start of the active edge drag.
-    @State private var sidebarDragStartWidth: CGFloat?
+    /// Live width while the user is dragging the sidebar's trailing edge; nil at rest. Gesture
+    /// state: SwiftUI clears it when the drag ends, is cancelled, or loses its handle (a compact
+    /// transition), so an interrupted drag leaves no preview behind. Only a completed drag
+    /// writes `sidebarWidth` (herdrup #1127).
+    @GestureState private var draggingSidebarWidth: CGFloat?
     /// Pointer hover state on the sidebar's trailing resize strip.
     @State private var sidebarResizerHovered = false
     /// Clamp bounds for the floating sidebar (320...460 pt).
@@ -2712,6 +2719,9 @@ struct TerminalHomeView: View {
                             }
                         }
                         .padding(.leading, detailLeadingPadding(in: geometry))
+                        // The conversation's leading resize band starts past the sidebar strip's
+                        // half over this pane, so each handle keeps its own band (herdrup #1128).
+                        .environment(\.sidebarResizeEdge, sidebarResizeEdge(in: geometry))
                         .animation(
                             draggingSidebarWidth == nil ? AppMotion.sidebar(reduceMotion: reduceMotion) : nil,
                             value: sidebarMinimized
@@ -2768,6 +2778,26 @@ struct TerminalHomeView: View {
         let raw = draggingSidebarWidth ?? CGFloat(sidebarWidth)
         let clamped = clampedSidebarWidth(raw)
         return min(clamped, maxSidebarWidth(in: geometry))
+    }
+
+    /// The width a drag of `translation` proposes: from the committed width, never a preview,
+    /// clamped to `320...460` and the window's room.
+    private func draggedSidebarWidth(_ translation: CGFloat, in geometry: GeometryProxy) -> CGFloat {
+        let start = min(clampedSidebarWidth(CGFloat(sidebarWidth)), maxSidebarWidth(in: geometry))
+        return min(clampedSidebarWidth(start + translation), maxSidebarWidth(in: geometry))
+    }
+
+    /// The sidebar resize strip's touch width: 6 pt with a pointer (the Mac), 22 pt on touch.
+    private static var sidebarHandleHitWidth: CGFloat {
+        ProcessInfo.processInfo.isiOSAppOnMac ? DesignTokens.Space.stackSmall : 22
+    }
+
+    /// Where, in window coordinates, the sidebar's resize strip stops taking touches: it
+    /// straddles the panel's edge, so its outer half lies over the pane beside it. 0 when no
+    /// strip is drawn or hit-tests.
+    private func sidebarResizeEdge(in geometry: GeometryProxy) -> CGFloat {
+        guard hSizeClass == .regular, !sidebarMinimized else { return 0 }
+        return Self.sidebarInset + effectiveSidebarWidth(in: geometry) + Self.sidebarHandleHitWidth / 2
     }
 
     /// Leading padding applied to `detailColumn` on regular width so it sits beside the floating
@@ -2882,7 +2912,7 @@ struct TerminalHomeView: View {
         let panelWidth = effectiveSidebarWidth(in: geometry)
         let cornerInset = inset + DesignTokens.Radius.group
         let onMac = ProcessInfo.processInfo.isiOSAppOnMac
-        let hitWidth: CGFloat = onMac ? DesignTokens.Space.stackSmall : 22
+        let hitWidth = Self.sidebarHandleHitWidth
         let active = sidebarResizerHovered || draggingSidebarWidth != nil
 
         return ZStack {
@@ -2900,19 +2930,13 @@ struct TerminalHomeView: View {
         .onHover { sidebarResizerHovered = $0 }
         .gesture(
             DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                .onChanged { value in
-                    let start = sidebarDragStartWidth ?? effectiveSidebarWidth(in: geometry)
-                    if sidebarDragStartWidth == nil { sidebarDragStartWidth = start }
-                    guard abs(value.translation.width) >= 1 || draggingSidebarWidth != nil else { return }
-                    let proposed = clampedSidebarWidth(start + value.translation.width)
-                    draggingSidebarWidth = min(proposed, maxSidebarWidth(in: geometry))
+                .updating($draggingSidebarWidth) { value, live, _ in
+                    guard abs(value.translation.width) >= 1 || live != nil else { return }
+                    live = draggedSidebarWidth(value.translation.width, in: geometry)
                 }
-                .onEnded { _ in
-                    if let finalWidth = draggingSidebarWidth {
-                        sidebarWidth = Double(clampedSidebarWidth(finalWidth))
-                    }
-                    draggingSidebarWidth = nil
-                    sidebarDragStartWidth = nil
+                .onEnded { value in
+                    guard abs(value.translation.width) >= 1 else { return }
+                    sidebarWidth = Double(draggedSidebarWidth(value.translation.width, in: geometry))
                 }
         )
         .simultaneousGesture(TapGesture(count: 2).onEnded { resetSidebarWidth() })
@@ -5395,8 +5419,7 @@ struct TerminalHomeView: View {
                         .font(Typography.app(13)).foregroundStyle(Palette.textDim)
                         .multilineTextAlignment(.center)
                     CopyableCommand(command: HerdrSetup.startCommand)
-                    Button("retry") { Task { await load() } }
-                        .buttonStyle(.capsule(.secondary))
+                    retryButton
                 }
             } else {
                 FieldErrorLine(error)
@@ -5420,13 +5443,36 @@ struct TerminalHomeView: View {
                 // next appears (bypassing the fingerprint the user must verify), so
                 // the only routes then are "trust this key" above or disconnect.
                 if rejectedFingerprint == nil {
-                    Button("retry") { Task { await load() } }
-                        .buttonStyle(.capsule(.secondary))
+                    retryButton
                 }
             }
         }
         .padding(24)
         Spacer()
+    }
+
+    /// The connect-error screens' retry. A tap dials now rather than after the backoff
+    /// earlier failures earned (`HerdrClient.retryNow`), reads "connecting…" while it
+    /// tries, and when it fails again says when: before, a tap changed nothing on screen
+    /// for up to 30 s and then showed the same words, so it looked like it did nothing.
+    @ViewBuilder private var retryButton: some View {
+        Button(retrying ? "connecting…" : "retry") { Task { await retryConnect() } }
+            .buttonStyle(.capsule(.secondary))
+            .disabled(retrying)
+        if let retryFailedAt, !retrying {
+            Text("tried again at \(retryFailedAt.formatted(date: .omitted, time: .standard))")
+                .font(Typography.app(12)).foregroundStyle(Palette.textDim)
+        }
+    }
+
+    @MainActor
+    private func retryConnect() async {
+        guard !retrying else { return }
+        retrying = true
+        await client.retryNow()
+        await load()
+        retrying = false
+        retryFailedAt = error == nil ? nil : Date()
     }
 
     /// The install one-liner, kept where BOTH screens that show it can reach it.
@@ -5477,8 +5523,7 @@ struct TerminalHomeView: View {
         .padding(.top, 4)
         // Full instructions (every install variant) + retry once it's installed.
         InstallInstructionsLink(label: "Full install instructions")
-        Button("retry") { Task { await load() } }
-            .buttonStyle(.capsule(.secondary))
+        retryButton
             .padding(.top, 2)
     }
 
