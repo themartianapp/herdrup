@@ -2115,7 +2115,8 @@ struct TerminalHomeView: View {
     /// until the attempt ends, up to a connect timeout later.
     @State private var retrying = false
     /// When the last tapped retry failed, so a failure that repeats the same words still
-    /// reads as a new attempt.
+    /// reads as a new attempt. Set only with the failure that retry's own load published
+    /// (`load(retry:)`); cleared when the connection recovers or a poll shows another error.
     @State private var retryFailedAt: Date?
     /// The roster on screen is the one `AppContentCache` kept from the last launch, and no
     /// `agent.list` has answered yet. Shows the "Updating" mark until the first load lands
@@ -4611,6 +4612,7 @@ struct TerminalHomeView: View {
     @MainActor
     private func clearSuccessfulLoadState() {
         if error != nil { error = nil }
+        if retryFailedAt != nil { retryFailedAt = nil }
         if rejectedFingerprint != nil { rejectedFingerprint = nil }
         if trustFailed { trustFailed = false }
         if herdrMissing { herdrMissing = false }
@@ -5470,9 +5472,8 @@ struct TerminalHomeView: View {
         guard !retrying else { return }
         retrying = true
         await client.retryNow()
-        await load()
+        await load(retry: true)
         retrying = false
-        retryFailedAt = error == nil ? nil : Date()
     }
 
     /// The install one-liner, kept where BOTH screens that show it can reach it.
@@ -5527,8 +5528,10 @@ struct TerminalHomeView: View {
             .padding(.top, 2)
     }
 
+    /// `retry`: a person's tap started this load, so its failure, if it is the one shown,
+    /// is stamped with when it happened (`retryFailedAt`).
     @MainActor
-    private func load() async {
+    private func load(retry: Bool = false) async {
         // Main-actor isolation prevents simultaneous mutation, not out-of-order
         // completion across awaits. Only the most recently STARTED load may publish.
         let loadToken = rosterLoadGate.begin()
@@ -5700,7 +5703,13 @@ struct TerminalHomeView: View {
             // session's), so this is the connect failing (auth, no herdr, daemon down), not a
             // refresh, and its guidance must show, the newest failure's on every Retry.
             if agents.isEmpty || rejected != nil || !rosterValidated {
-                self.error = "\(error)"
+                let message = "\(error)"
+                if retry {
+                    retryFailedAt = Date()
+                } else if message != self.error {
+                    retryFailedAt = nil   // another failure: the retry's time is not its
+                }
+                self.error = message
                 rejectedFingerprint = rejected
                 // Only when this is the surfaced error do we drive the install-guidance
                 // branch; a no-herdr connect always has an empty list, so it surfaces here.

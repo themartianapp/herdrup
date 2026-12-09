@@ -1078,6 +1078,10 @@ actor SSHConnectionCore {
     /// A connect in flight, so concurrent first-use awaits one attempt (see
     /// `connectedClient`) rather than each opening — and leaking — its own session.
     private var connectTask: Task<SSHClient, Error>?
+    /// The backoff `connectTask` waits out before it dials, if any. Its own task so a
+    /// person's retry (`retryNow`) can end the wait without cancelling the connect the
+    /// background callers have joined: they all dial at once instead.
+    private var connectBackoff: Task<Void, Error>?
     /// Bumped by `close()`. A connect that resolves after its starting generation is
     /// STALE: close() has already torn down and believes there is no live session, so
     /// the resolved client must be reaped, never installed. This closes the residual
@@ -1303,10 +1307,15 @@ actor SSHConnectionCore {
             task = connectTask                      // join the in-flight attempt
         } else {
             let wait = reconnectWait()
+            let backoff: Task<Void, Error>? = wait > .zero ? Task { try await Task.sleep(for: wait) } : nil
             let created = Task<SSHClient, Error> {
-                if wait > .zero { try await Task.sleep(for: wait) }
+                // Ended early by retryNow (dial now) or by close(), which also cancels
+                // this task, so the check stops a closed connection from dialling.
+                if let backoff { _ = await backoff.result }
+                try Task.checkCancellation()
                 return try await self.makeConnection()
             }
+            connectBackoff = backoff
             connectTask = created
             task = created
         }
@@ -1332,6 +1341,7 @@ actor SSHConnectionCore {
             startKeepalive(for: connected)
             if connectTask == task {
                 connectTask = nil
+                connectBackoff = nil
                 connectFailures = 0
                 lastConnectFailure = nil
             }
@@ -1341,6 +1351,7 @@ actor SSHConnectionCore {
             // connect started after a close() bumped the generation.
             if connectTask == task {
                 connectTask = nil
+                connectBackoff = nil
                 if gen == generation {
                     connectFailures += 1
                     lastConnectFailure = .now
@@ -1364,10 +1375,14 @@ actor SSHConnectionCore {
     }
 
     /// A person asked to retry: forgets the failures, so the next connect dials now
-    /// (`reconnectWait` is zero). A connect already in flight is joined as before.
+    /// (`reconnectWait` is zero), and a connect still waiting out its backoff stops
+    /// waiting and dials (herdrup #1163 review: the Agents poll keeps one scheduled, so
+    /// a tap used to join it and wait). A connect already dialling is joined as before.
     func retryNow() {
         connectFailures = 0
         lastConnectFailure = nil
+        connectBackoff?.cancel()
+        connectBackoff = nil
     }
 
     /// Runs `command` on its own exec channel: on the shared connection, or, when sshd
@@ -1929,6 +1944,8 @@ actor SSHConnectionCore {
         generation &+= 1
         connectTask?.cancel()
         connectTask = nil
+        connectBackoff?.cancel()
+        connectBackoff = nil
         keepaliveTask?.cancel()
         keepaliveTask = nil
         probeTask?.cancel()
