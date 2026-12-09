@@ -492,6 +492,35 @@ final class GramTests: XCTestCase {
         XCTAssertEqual(messages.value as? String, "36 messages", "exactly one older page should load")
     }
 
+    /// An older page that lands while the feed still glides or bounces from the reader's flick to
+    /// the top puts the previously-top message back at the top once the feed stops. The restore's
+    /// jumps made during that motion were carried away by it, and it gave up "unsettled" with the
+    /// reader on the new page (about three flicks in four on a simulator). Three fresh flicks,
+    /// each in its own launch since a launch loads that older page once: all must settle.
+    func testOlderPageLandingMidGlideKeepsTheReadersPlace() {
+        var receipts: [String] = []
+        for _ in 0..<3 {
+            let app = launchGram(environment: ["HERDR_MOCK_GRAM_PAGED": "1", "HERDR_MOCK_GRAM_READ": "1"])
+            let feed = app.scrollViews["gram-feed"]
+            XCTAssertTrue(feed.exists(within: 10), "the Gram feed should load")
+            let messages = app.otherElements["gram-feed-messages"]
+            XCTAssertTrue(waitForCount(messages, 12, timeout: 5), "the first page only; feed says \(messages.value ?? "nil")")
+            // Drags toward the top that let go at speed, so the feed glides on after each.
+            var paged = false
+            for _ in 0..<8 where !paged {
+                let start = feed.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+                let end = feed.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+                start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0)
+                paged = waitForCount(messages, 36, timeout: 2)
+            }
+            XCTAssertTrue(paged, "reaching the top should load the older page; feed says \(messages.value ?? "nil")")
+            receipts.append(pollLabel(app, "gram-feed-anchor", "the feed should finish restoring the reader's place",
+                                      timeout: 15) { $0.hasSuffix(" g9") && !$0.hasPrefix("restoring") })
+        }
+        XCTAssertEqual(receipts, Array(repeating: "settled g9", count: 3),
+                       "every flick's place restore should land on the previously-top message")
+    }
+
     /// Tapping the selected Gram tab again goes to the NEWEST message, at the bottom of this
     /// oldest-first feed, as the feed's own "follow newest" does; not to the OLDEST at the top
     /// (the system's scroll-to-top on a tab re-tap did that on iPhone), and not to the first

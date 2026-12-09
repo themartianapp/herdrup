@@ -261,6 +261,7 @@ where Item.ID == String {
             .background { if newestRequest != nil { ScrollsToTopOff() } }
         }
         .accessibilityIdentifier(feedID)
+        .reportsScrollMotion(to: visibility)
         #if DEBUG
         .overlay(alignment: .topLeading) {
             FeedAnchorProbe(visibility: visibility, id: "\(feedID)-anchor")
@@ -387,12 +388,21 @@ where Item.ID == String {
                 // sentinel in view). Jump FIRST, then check after the layout pass, and
                 // jump again until the row has really landed at the top: checking before
                 // the first jump read the row's placement from BEFORE the insert, which
-                // could end the restore without moving the feed. Bounded so a feed that
-                // cannot get there (it fits on screen) never spins.
-                for _ in 0..<10 {
+                // could end the restore without moving the feed. A page that lands while
+                // the feed still glides or bounces from the reader's flick has its jumps
+                // carried away by that motion, so tries spent while it moves do not count
+                // (up to 3 s of it) and the row has landed only once the feed is still.
+                // Bounded so a feed that cannot get there (it fits on screen) never spins.
+                var tries = 0, waits = 0
+                while tries < 10 {
                     feed.scrollTo(id, anchor: .top)
                     try? await Task.sleep(nanoseconds: 60_000_000)
+                    if visibility.scrollMoving, waits < 50 {
+                        waits += 1
+                        continue
+                    }
                     if visibility.rowsAtTop.contains(id) { break }
+                    tries += 1
                 }
                 try? await Task.sleep(nanoseconds: 100_000_000)
                 visibility.anchoring = false
@@ -467,6 +477,9 @@ final class FeedVisibility {
     /// Restoring the reader's place after an older page landed: the sentinel's visibility
     /// flickers while the anchor scroll converges and must not arm or fetch meanwhile.
     var anchoring = false
+    /// The feed glides or bounces on its own after the reader's flick, or scrolls with an
+    /// animation (iOS 18+; always false before): a jump made meanwhile is carried away.
+    var scrollMoving = false
     /// The initial scroll to the bottom has been asked for on this appearance.
     var initialScrollIssued = false
     /// The feed has landed on the newest message, for an owner whose drawing does not depend on
@@ -650,6 +663,19 @@ private extension View {
         switch column {
         case .conversation(let probe): conversationColumn(probe: probe)
         case .capped(let cap): readableColumn(cap)
+        }
+    }
+}
+
+private extension View {
+    /// Keeps `visibility.scrollMoving` current from the scroll view's phase (iOS 18+).
+    @ViewBuilder func reportsScrollMotion(to visibility: FeedVisibility) -> some View {
+        if #available(iOS 18.0, *) {
+            onScrollPhaseChange { _, phase in
+                visibility.scrollMoving = phase == .decelerating || phase == .animating
+            }
+        } else {
+            self
         }
     }
 }
