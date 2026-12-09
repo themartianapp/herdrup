@@ -183,6 +183,7 @@ struct GuestGramConversation: View {
     @State private var preview: GramPreview?
     @State private var fileError: String?
     @State private var visibility = FeedVisibility()
+    @State private var readReconciler = GuestGramReadReconciler()
     @State private var appearance = 0
     @State private var landed = false
     @State private var anchorID: String?
@@ -240,7 +241,7 @@ struct GuestGramConversation: View {
                 floorPager(merge)
             } else if rows.isEmpty {
                 ScrollView { empty.frame(maxWidth: .infinity) }
-                    .refreshable { await manualRefresh() }
+                    .refreshable { await refreshAndReconcile() }
                     .frame(maxHeight: .infinity)
             } else {
                 feed(rows, merge: merge)
@@ -254,14 +255,10 @@ struct GuestGramConversation: View {
         // A failure recorded while it shows stays, with Retry, until the reader taps it.
         .onAppear { inbox.retryPaging(selection) }
         // Keyed on visibility (active tab AND foreground): leaving or backgrounding clears
-        // read-mark backoff and cancels any in-flight refresh so a hidden feed never marks
-        // arrivals read; returning clears backoff, refreshes, and marks what shows.
+        // read-mark backoff and cancels any in-flight refresh/reconciliation so a hidden feed
+        // never marks arrivals read; returning clears backoff, refreshes, and reconciles.
         .task(id: isVisible) {
-            inbox.resetReadBackoff(selection)
-            guard isVisible else { return }
-            await inbox.refresh(selection)
-            guard isVisible, !Task.isCancelled else { return }
-            await inbox.markShown(selection)
+            await refreshAndReconcile()
         }
         // Viewed is read: whatever lands in the feed while it shows is marked read, and what
         // landed while it was hidden once it shows again. Never while another tab is up or
@@ -271,11 +268,16 @@ struct GuestGramConversation: View {
         .onChange(of: inbox.shares.map(\.id)) { _, shared in
             if let target, !shared.contains(target) { self.target = nil }
         }
-        .onChange(of: merge.items.map(\.id)) { _, _ in
-            guard isVisible else { return }
-            Task { await inbox.markShown(selection) }
+        // Observe `inbox.revision` rather than row IDs alone so a successful refresh returning
+        // the exact same row IDs after a failed mark (or a failed mark's rollback) immediately
+        // re-evaluates eligible unread work and schedules or fires backoff retries.
+        .onChange(of: inbox.revision) { _, _ in
+            reconcileRead()
         }
-        .onDisappear { openTask?.cancel() }
+        .onDisappear {
+            openTask?.cancel()
+            readReconciler.stop()
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("guest-gram-list")
     }
@@ -314,14 +316,18 @@ struct GuestGramConversation: View {
                 anchorID: $anchorID,
                 onLanded: {
                     Task { @MainActor in
-                        if isVisible { await inbox.markShown(selection) }
-                        if visibility.sentinelOnScreen { loadOlder(top: rows.first?.id) }
+                        readReconciler.onLanded(
+                            isVisible: isVisible,
+                            sentinelOnScreen: visibility.sentinelOnScreen,
+                            sources: { inbox.sources(selection) },
+                            loadOlder: { loadOlder(top: rows.first?.id) }
+                        )
                     }
                 },
                 onSentinelArrival: { loadOlder(top: rows.first?.id) },
                 onBottomReached: {
                     guard landed, isVisible else { return }
-                    Task { @MainActor in await inbox.markShown(selection) }
+                    reconcileRead()
                 },
                 isMounted: active,
                 sentinel: {
@@ -360,9 +366,9 @@ struct GuestGramConversation: View {
             .onChange(of: rows.last?.id) { _, _ in
                 guard landed, visibility.atBottom else { return }
                 proxy.scrollTo(Self.bottomID, anchor: .bottom)
-                if isVisible { Task { @MainActor in await inbox.markShown(selection) } }
+                if isVisible { reconcileRead() }
             }
-            .refreshable { await manualRefresh() }
+            .refreshable { await refreshAndReconcile() }
         }
         .overlay(alignment: .top) {
             GramGroundFade().frame(height: 16)
@@ -434,11 +440,22 @@ struct GuestGramConversation: View {
         }
     }
 
-    private func manualRefresh() async {
+    /// Shared recovery sequence for visibility transitions (tab return / foreground) and
+    /// pull-to-refresh: clear failure backoff, refresh the selection, then reconcile shown
+    /// unread messages if still visible and not cancelled.
+    private func refreshAndReconcile() async {
         inbox.resetReadBackoff(selection)
+        guard isVisible else {
+            readReconciler.stop()
+            return
+        }
         await inbox.refresh(selection)
         guard isVisible, !Task.isCancelled else { return }
-        await inbox.markShown(selection)
+        reconcileRead()
+    }
+
+    private func reconcileRead() {
+        readReconciler.reconcile(isVisible: isVisible) { inbox.sources(selection) }
     }
 
     /// One "Earlier" for the merge's grants at the floor. A failure stays in the feed that
@@ -476,7 +493,7 @@ struct GuestGramConversation: View {
             .accessibilityIdentifier("guest-gram-loading-older")
             .padding(.top, 60)
         }
-        .refreshable { await manualRefresh() }
+        .refreshable { await refreshAndReconcile() }
         .frame(maxHeight: .infinity)
         .task(id: "\(merge.floorUnixMs ?? 0)/\(merge.hiddenCount)/\(failure != nil)") {
             // Until something shows or a page fails. Only an answer that was swallowed (no

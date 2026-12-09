@@ -151,6 +151,35 @@ public struct GuestGramPage: Decodable, Sendable, Equatable {
     public var unreadCount: Int { messages.filter(\.isUnread).count }
 }
 
+/// Whether a grant (or set of grants) has shown unread Grams ready to mark read now,
+/// waiting out a failure backoff, or nothing awaiting a mark-read.
+public enum GuestGramReadSchedule: Equatable, Sendable {
+    /// All shown Grams are already read or currently have a mark-read in flight.
+    case idle
+    /// At least one shown unread Gram is eligible to send right now.
+    case readyNow
+    /// All non-in-flight shown unread Grams are waiting out failure backoff until `Date`.
+    case retryAt(Date)
+
+    /// Combines per-grant schedules: any `.readyNow` wins, else the earliest `.retryAt`,
+    /// else `.idle`.
+    public static func combine<S: Sequence>(_ schedules: S) -> GuestGramReadSchedule
+    where S.Element == GuestGramReadSchedule {
+        var earliestRetry: Date?
+        for schedule in schedules {
+            switch schedule {
+            case .idle:
+                continue
+            case .readyNow:
+                return .readyNow
+            case .retryAt(let date):
+                earliestRetry = earliestRetry.map { min($0, date) } ?? date
+            }
+        }
+        return earliestRetry.map(GuestGramReadSchedule.retryAt) ?? .idle
+    }
+}
+
 /// Which of the guest's unread Grams to send in `gram.mark_read`, so marking read can't loop.
 /// The list flips a mark optimistically and flips it back when the host refuses; a view that
 /// marks on every list change would then re-send at once, forever. An id already in flight is
@@ -192,11 +221,38 @@ public struct GuestGramReadMarks: Sendable {
         }
     }
 
+    /// Releases `ids` from in-flight after cooperative task cancellation without starting or
+    /// escalating failure backoff.
+    public mutating func cancel(_ ids: [String]) {
+        for id in ids {
+            inFlight.remove(id)
+        }
+    }
+
     /// Clears recorded failure backoffs (e.g. on tab return, foreground, pull-to-refresh,
     /// or reconnect recovery) while preserving currently in-flight marks.
-    public mutating func resetBackoff() {
+    /// Returns `true` if any backoff state was cleared.
+    @discardableResult
+    public mutating func resetBackoff() -> Bool {
+        let hadBackoff = !retryAt.isEmpty || !backoff.isEmpty
         retryAt.removeAll()
         backoff.removeAll()
+        return hadBackoff
+    }
+
+    /// Scheduling status for `unread` at `now`: `.readyNow` if any non-in-flight ID can be
+    /// sent immediately, `.retryAt(earliest)` if all non-in-flight IDs are in backoff, or
+    /// `.idle` if none remain.
+    public func schedule(unread: [String], now: Date = Date()) -> GuestGramReadSchedule {
+        var earliestRetry: Date?
+        for id in unread where !inFlight.contains(id) {
+            if let due = retryAt[id], due > now {
+                earliestRetry = earliestRetry.map { min($0, due) } ?? due
+            } else {
+                return .readyNow
+            }
+        }
+        return earliestRetry.map(GuestGramReadSchedule.retryAt) ?? .idle
     }
 
     /// A mark is on its way to the host: a list fetched meanwhile still shows it read.
@@ -347,9 +403,11 @@ public final class GuestGramFeed {
             let end = messages.last?.id
             messages = head + older
             if older.isEmpty { hasMore = page.hasMore }
-            let recovered = lastError != nil
             lastError = nil
-            if recovered { marks.resetBackoff() }
+            // A successful list fetch proves the host is reachable, so clear any prior
+            // mark-read failure backoff (preserving in-flight marks) so visible unread rows
+            // retry immediately even when the refreshed list returns the exact same row IDs.
+            marks.resetBackoff()
             // A failed older page stands (with Retry) while the list still ends where it was
             // asked; only a list whose end was replaced makes it moot.
             if messages.last?.id != end { pageError = nil }
@@ -405,7 +463,15 @@ public final class GuestGramFeed {
     /// Clears read-mark failure backoffs so shown unread Grams retry immediately on return,
     /// foreground, or manual refresh, while leaving any in-flight marks untouched.
     public func resetReadBackoff() {
-        marks.resetBackoff()
+        if marks.resetBackoff() {
+            onChange?()
+        }
+    }
+
+    /// Scheduling status for the given shown message IDs on this feed at `now`.
+    public func readSchedule(for shown: [String], now: Date = Date()) -> GuestGramReadSchedule {
+        let unread = Set(messages.filter(\.isUnread).map(\.id))
+        return marks.schedule(unread: shown.filter(unread.contains), now: now)
     }
 
     /// The guest is looking at the list: every unread Gram in it is now read, for this guest
@@ -417,16 +483,25 @@ public final class GuestGramFeed {
 
     /// Marks only `shown` read: what the combined inbox (#697) drew of this grant.
     public func markRead(_ shown: [String], client: HerdrClient, now: Date? = nil) async {
-        let start = now ?? Date()
+        let clock: @Sendable () -> Date = if let fixed = now { { fixed } } else { { Date() } }
+        await markRead(shown, client: client, clock: clock)
+    }
+
+    /// Marks `shown` read using an injectable clock for both claim and failure-backoff timestamps.
+    public func markRead(_ shown: [String], client: HerdrClient, clock: @Sendable () -> Date) async {
         let unread = Set(messages.filter(\.isUnread).map(\.id))
-        let ids = marks.begin(unread: shown.filter(unread.contains), now: start)
+        let ids = marks.begin(unread: shown.filter(unread.contains), now: clock())
         guard !ids.isEmpty else { return }
         setRead(ids, true)
         do {
             try await client.guestGramMarkRead(ids: ids)
             marks.succeeded(ids)
         } catch {
-            marks.failed(ids, now: now ?? Date())
+            if error is CancellationError || Task.isCancelled {
+                marks.cancel(ids)
+            } else {
+                marks.failed(ids, now: clock())
+            }
             setRead(ids, false)
         }
     }

@@ -267,18 +267,17 @@ where Item.ID == String {
         }
         #endif
         // A re-tap of the selected tab: to the newest message, as opening does (the same
-        // bounded jump, since rows above may still be settling their heights).
-        .onChange(of: newestRequest) { _, _ in
-            Task { @MainActor in
-                for _ in 0..<8 {
-                    feed.scrollTo(bottomID, anchor: .bottom)
-                    try? await Task.sleep(nanoseconds: 60_000_000)
-                    guard !Task.isCancelled else { return }
-                    if visibility.atBottom { break }
-                }
-                guard !Task.isCancelled else { return }
-                if visibility.atBottom { onBottomReached() }
+        // bounded jump, since rows above may still be settling their heights). Owned by
+        // `.task(id:)` so a new re-tap or view disappearance cancels any in-flight settle loop.
+        .task(id: newestRequest) {
+            guard let newestRequest else { return }
+            guard let shown = visibility.shownNewestRequest else {
+                visibility.shownNewestRequest = newestRequest
+                return
             }
+            guard shown != newestRequest else { return }
+            visibility.shownNewestRequest = newestRequest
+            if await settleBottomScroll() { onBottomReached() }
         }
         // Before the `.task` below, so the scroll loop already sees fresh reports.
         .onAppear { appearance += 1 }
@@ -321,12 +320,7 @@ where Item.ID == String {
             // that cannot reach it never spins. Once the bounded loop settles, finish the
             // initial scroll unconditionally (just like the `openAt` branch above) so a slow
             // layout or slight scroll offset can never leave `landed` stuck false indefinitely.
-            for _ in 0..<8 {
-                feed.scrollTo(bottomID, anchor: .bottom)
-                try? await Task.sleep(nanoseconds: 60_000_000)
-                guard !Task.isCancelled else { return }
-                if visibility.atBottom { break }
-            }
+            _ = await settleBottomScroll()
             guard !Task.isCancelled else { return }
             finishInitialScroll()
         }
@@ -372,6 +366,7 @@ where Item.ID == String {
             visibility.pageArmed = armedOnReturn()
             visibility.anchoring = false
             visibility.shownSearch = nil
+            visibility.shownNewestRequest = nil
             onLeave()
             visibility.shrinkJump?.cancel()
         }
@@ -420,6 +415,19 @@ where Item.ID == String {
                 // scrolls the sentinel away and back.
             }
         }
+    }
+
+    /// Scrolls to `bottomID` in a bounded loop while rows settle their heights, shared by
+    /// initial bottom landing and tab-bar re-tap. Returns `true` when the bottom marker is on
+    /// screen and the task was not cancelled.
+    private func settleBottomScroll() async -> Bool {
+        for _ in 0..<8 {
+            feed.scrollTo(bottomID, anchor: .bottom)
+            try? await Task.sleep(nanoseconds: 60_000_000)
+            guard !Task.isCancelled else { return false }
+            if visibility.atBottom { return true }
+        }
+        return !Task.isCancelled && visibility.atBottom
     }
 
     /// The feed has landed where it opens (its bottom marker came on screen after the scroll
@@ -475,6 +483,9 @@ final class FeedVisibility {
     /// The search text the feed last showed, so a CHANGE of it (not the feed's first
     /// appearance) scrolls to the newest match. nil until the feed has appeared.
     var shownSearch: String?
+    /// The `newestRequest` token the feed last saw, so a CHANGE of it (not initial appearance)
+    /// triggers the bounded bottom-scroll settle task. nil until the feed has appeared.
+    var shownNewestRequest: Int?
     /// The inbox's running older-messages fetch (the sentinel's, or the no-matches button's),
     /// so a new or cleared search cancels it.
     var olderFetch: Task<Void, Never>?

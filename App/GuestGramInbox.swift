@@ -217,13 +217,17 @@ final class GuestGramInbox: ObservableObject {
         ids(selection).contains { grants[$0]?.feed.pageError != nil }
     }
 
+    /// The active feed+client sources for `selection`, shared by paging and read reconciliation.
+    func sources(_ selection: Selection) -> [GuestGramEarlier.Source] {
+        ids(selection).compactMap { id in
+            grants[id].map { GuestGramEarlier.Source(grant: id, feed: $0.feed, client: $0.connection.client) }
+        }
+    }
+
     /// "Earlier": pages the shares at the merge's safe floor until the shown range grows,
     /// history runs out, or a page fails (`GuestGramEarlier`, herdrup#730).
     func loadEarlier(_ selection: Selection) async throws {
-        let sources = ids(selection).compactMap { id in
-            grants[id].map { GuestGramEarlier.Source(grant: id, feed: $0.feed, client: $0.connection.client) }
-        }
-        try await GuestGramEarlier.load(sources)
+        try await GuestGramEarlier.load(sources(selection))
     }
 
     /// Clears read-mark failure backoffs for the selection's shares (e.g. on tab return,
@@ -232,14 +236,10 @@ final class GuestGramInbox: ObservableObject {
         for id in ids(selection) { grants[id]?.feed.resetReadBackoff() }
     }
 
-    /// The reader saw the feed: each share's shown unread Grams are read, for this guest only.
+    /// The reader saw the feed: each share's shown unread Grams are read concurrently, for
+    /// this guest only, so a slow or unreachable share never stalls another share's receipts.
     func markShown(_ selection: Selection) async {
-        for (id, shown) in merge(selection).shownUnreadByGrant {
-            // The reader left (the caller's task was cancelled): mark nothing more.
-            guard !Task.isCancelled else { return }
-            guard let grant = grants[id] else { continue }
-            await grant.feed.markRead(shown, client: grant.connection.client)
-        }
+        await GuestGramReadReconciler.markShown(sources(selection))
     }
 
     /// Posts `text` to the share's agent under the name its host lists now (the guest posting

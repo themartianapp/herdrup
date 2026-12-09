@@ -164,7 +164,7 @@ public struct GuestGramMerge: Sendable, Equatable {
 /// concurrent refresh made moot: the caller may ask again).
 @MainActor
 public enum GuestGramEarlier {
-    public struct Source {
+    public struct Source: Sendable {
         public let grant: String
         public let feed: GuestGramFeed
         public let client: HerdrClient
