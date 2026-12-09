@@ -120,23 +120,25 @@ final class GuestShellTests: XCTestCase {
         for _ in 0..<6 where !picker.exists || !picker.isHittable { app.swipeDown() }
         XCTAssertTrue(picker.isHittable, "the omp picker should be on screen")
         XCTAssertEqual(picker.value as? String, "Chat", "Chat should be the default")
-        // The menu's items are the Chat and Terminal buttons that appear when it opens. The
-        // app's other Chat and Terminal buttons (a guest page's tabs, an agent's Chat | Terminal
-        // switch or a topic's Terminal button beside Settings on the iPad) carry these
-        // identifiers, and the menu's UIActions carry none of them, so a moved page control can
-        // never pass for an item, whatever its frame.
-        let pageSwitches = ["guest-tab-chat", "guest-tab-terminal", "chat-switch-chat", "chat-switch-terminal",
-                            "topic-terminal"]
+        // The open menu is a collection view holding its Chat and Terminal items (iOS 27, iPhone
+        // and iPad). None is on screen before the tap, so the app's other Chat and Terminal
+        // buttons (a guest page's tabs, an agent's Chat | Terminal switch, a topic's Terminal
+        // beside Settings on the iPad) can never pass for an item, whatever their identifier.
+        let button = NSNumber(value: XCUIElement.ElementType.button.rawValue)
+        let menus = app.collectionViews
+            .containing(NSPredicate(format: "elementType == %@ AND label == 'Chat'", button))
+            .containing(NSPredicate(format: "elementType == %@ AND label == 'Terminal'", button))
         let menuItem = { (label: String) in
-            app.buttons.matching(NSPredicate(format: "label == %@ AND NOT (identifier IN %@)", label, pageSwitches))
+            menus.buttons.matching(NSPredicate(format: "label == %@", label))
                 .allElementsBoundByIndex.first { $0.isHittableOnScreen }
         }
+        XCTAssertEqual(menus.count, 0, "nothing should offer Chat and Terminal before the menu opens")
         picker.tap()
-        XCTAssertTrue(poll(5, every: 0.2) { menuItem("Terminal") != nil && menuItem("Chat") != nil },
+        XCTAssertTrue(poll(5, every: 0.2) { menus.count == 1 && menuItem("Terminal") != nil && menuItem("Chat") != nil },
                       "the menu should offer Chat and Terminal")
         attach(app, "guest-settings-omp-menu-open-index")
         menuItem("Chat")?.tap()
-        XCTAssertTrue(poll(5, every: 0.2) { menuItem("Terminal") == nil }, "choosing Chat should close the menu")
+        XCTAssertTrue(poll(5, every: 0.2) { menus.count == 0 }, "choosing Chat should close the menu")
         XCTAssertEqual(picker.value as? String, "Chat", "choosing the checked item changes nothing")
     }
 
