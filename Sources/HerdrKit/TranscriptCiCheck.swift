@@ -29,7 +29,7 @@ public enum TranscriptCiCheckStatus: String, Decodable, Sendable, Equatable {
         self = TranscriptCiCheckStatus(rawValue: raw) ?? .unknown
     }
 
-    /// Queued or running targets appear in the active section with a ticking elapsed timer.
+    /// Queued or running status indicates work is still in flight.
     public var isActive: Bool {
         switch self {
         case .queued, .running: return true
@@ -37,8 +37,14 @@ public enum TranscriptCiCheckStatus: String, Decodable, Sendable, Equatable {
         }
     }
 
-    /// Passed, failed, cancelled, or unknown targets fold below into the finished disclosure row.
-    public var isFinished: Bool { !isActive }
+    /// Confirmed terminal outcomes only (`passed`, `failed`, `cancelled`).
+    /// Queued, running, and unconfirmed (`unknown`) statuses are never finished.
+    public var isFinished: Bool {
+        switch self {
+        case .passed, .failed, .cancelled: return true
+        case .queued, .running, .unknown: return false
+        }
+    }
 
     public var label: String {
         switch self {
@@ -95,8 +101,7 @@ public struct TranscriptCiJob: Decodable, Sendable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(
             name: try c.decode(String.self, forKey: .name),
-            status: try c.decodeIfPresent(String.self, forKey: .status)
-                .flatMap(TranscriptCiCheckStatus.init(rawValue:)) ?? .unknown,
+            status: try c.decodeIfPresent(TranscriptCiCheckStatus.self, forKey: .status) ?? .unknown,
             conclusion: try c.decodeIfPresent(String.self, forKey: .conclusion),
             startedMs: try c.decodeIfPresent(UInt64.self, forKey: .startedMs),
             completedMs: try c.decodeIfPresent(UInt64.self, forKey: .completedMs),
@@ -138,8 +143,49 @@ public struct TranscriptCiCheck: Decodable, Sendable, Equatable, Identifiable {
     /// skipped, capped at 40 entries on the server.
     public let jobs: [TranscriptCiJob]
 
-    public var isActive: Bool { status.isActive }
-    public var isFinished: Bool { status.isFinished }
+    /// True when the server has not confirmed this snapshot (before the first GitHub poll, or when
+    /// an unfinished snapshot became stale / rate-limited while retaining last-known counters/jobs).
+    public var isUnconfirmed: Bool {
+        status == .unknown
+    }
+
+    /// True while any job is confirmed executing or queued, independent of whether another job has
+    /// already failed (`herdr` sets rollup to `.failed` on the first failure even while `running > 0`).
+    /// Always `false` when `status == .unknown` so retained last-known counters never drive live
+    /// ticking timers or claim jobs are actively running right now.
+    public var isInProgress: Bool {
+        !isUnconfirmed && (status.isActive || running > 0)
+    }
+
+    /// True only for confirmed terminal outcomes (`passed`, `failed`, `cancelled`) with zero
+    /// outstanding jobs. Unconfirmed (`unknown`) snapshots and targets with `running > 0` are
+    /// never finished.
+    public var isFinished: Bool {
+        status.isFinished && running == 0
+    }
+
+    /// True while this target remains visible in the open section and keeps active polling
+    /// (either jobs are still in flight or its status has not yet been confirmed by GitHub).
+    public var isActive: Bool {
+        !isFinished
+    }
+
+    /// True when the confirmed rollup or any reported job has failed (even while other jobs are
+    /// still executing or queued). False when `status == .unknown` because retained counts are
+    /// last-known rather than confirmed current state.
+    public var hasFailure: Bool {
+        !isUnconfirmed && (status == .failed || failed > 0)
+    }
+
+    /// Semantic dot tone preserving the failure indicator while other jobs are still in flight,
+    /// and staying neutral (`.idle`) while status is unconfirmed (`unknown`).
+    public var tone: TranscriptCiTone {
+        if isUnconfirmed { return .idle }
+        if hasFailure { return .died }
+        if status == .queued { return .idle }
+        if isInProgress { return .working }
+        return status.tone
+    }
 
     /// Stable timestamp anchor for ticking elapsed time on an active target: the earliest
     /// non-zero job start time when present, otherwise `updatedMs` when non-zero.
@@ -211,8 +257,7 @@ public struct TranscriptCiCheck: Decodable, Sendable, Equatable, Identifiable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(
             id: try c.decode(String.self, forKey: .id),
-            kind: try c.decodeIfPresent(String.self, forKey: .kind)
-                .flatMap(TranscriptCiCheckKind.init(rawValue:)) ?? .unknown,
+            kind: try c.decodeIfPresent(TranscriptCiCheckKind.self, forKey: .kind) ?? .unknown,
             repo: try c.decode(String.self, forKey: .repo),
             pullRequest: try c.decodeIfPresent(UInt64.self, forKey: .pullRequest),
             runID: try c.decodeIfPresent(UInt64.self, forKey: .runID),
@@ -221,8 +266,7 @@ public struct TranscriptCiCheck: Decodable, Sendable, Equatable, Identifiable {
             headSHA: try c.decodeIfPresent(String.self, forKey: .headSHA),
             prState: try c.decodeIfPresent(String.self, forKey: .prState),
             url: try c.decodeIfPresent(String.self, forKey: .url),
-            status: try c.decodeIfPresent(String.self, forKey: .status)
-                .flatMap(TranscriptCiCheckStatus.init(rawValue:)) ?? .unknown,
+            status: try c.decodeIfPresent(TranscriptCiCheckStatus.self, forKey: .status) ?? .unknown,
             passed: try c.decodeIfPresent(UInt32.self, forKey: .passed) ?? 0,
             failed: try c.decodeIfPresent(UInt32.self, forKey: .failed) ?? 0,
             running: try c.decodeIfPresent(UInt32.self, forKey: .running) ?? 0,
@@ -283,63 +327,76 @@ public enum TranscriptCiAccessPolicy {
 
 // MARK: - Presentation & formatting
 
-/// Duration formatter matching `ChatDay.duration(ms:)` so CI check timers match subagent and
-/// gitmoot review rows identically.
-public enum TranscriptCiDuration {
-    public static func format(ms: UInt64) -> String {
-        let seconds = ms / 1000
-        if seconds < 60 { return "\(max(seconds, 1)) s" }
-        let minutes = seconds / 60
-        if minutes < 60 { return "\(minutes) min" }
-        let hours = minutes / 60
-        let rest = minutes % 60
-        return rest == 0 ? "\(hours) h" : "\(hours) h \(rest) min"
-    }
-}
-
 /// Counts for the CI Checks card header and finished-targets disclosure row.
 public struct TranscriptCiCheckCounts: Equatable, Sendable {
+    /// Targets currently running without any failures yet.
     public let running: Int
+    /// Targets queued without any failures yet.
     public let queued: Int
-    public let passed: Int
-    public let failed: Int
-    public let cancelled: Int
+    /// Targets still in progress (`isInProgress`) that already have a failure (`status == .failed`
+    /// or `failed > 0`).
+    public let failing: Int
+    /// Targets whose status is not yet confirmed from GitHub (`status == .unknown`, `running == 0`).
     public let unknown: Int
+    /// Confirmed finished targets with `.passed` status and zero outstanding jobs.
+    public let passed: Int
+    /// Confirmed finished targets with `.failed` status and zero outstanding jobs.
+    public let failed: Int
+    /// Confirmed finished targets with `.cancelled` status and zero outstanding jobs.
+    public let cancelled: Int
 
-    public var active: Int { running + queued }
-    public var finished: Int { passed + failed + cancelled + unknown }
+    /// Targets with jobs still executing or queued.
+    public var inProgress: Int { running + queued + failing }
+    /// Targets shown in the open/active section (in-progress plus unconfirmed).
+    public var active: Int { inProgress + unknown }
+    /// Confirmed terminal targets folded into the finished disclosure row.
+    public var finished: Int { passed + failed + cancelled }
 
     public init(_ checks: [TranscriptCiCheck]) {
         var running = 0
         var queued = 0
+        var failing = 0
+        var unknown = 0
         var passed = 0
         var failed = 0
         var cancelled = 0
-        var unknown = 0
         for check in checks {
-            switch check.status {
-            case .running: running += 1
-            case .queued: queued += 1
-            case .passed: passed += 1
-            case .failed: failed += 1
-            case .cancelled: cancelled += 1
-            case .unknown: unknown += 1
+            if check.isFinished {
+                switch check.status {
+                case .passed: passed += 1
+                case .failed: failed += 1
+                case .cancelled: cancelled += 1
+                case .queued, .running, .unknown: break
+                }
+            } else if check.isInProgress {
+                if check.hasFailure {
+                    failing += 1
+                } else if check.status == .queued {
+                    queued += 1
+                } else {
+                    running += 1
+                }
+            } else {
+                unknown += 1
             }
         }
         self.running = running
         self.queued = queued
+        self.failing = failing
+        self.unknown = unknown
         self.passed = passed
         self.failed = failed
         self.cancelled = cancelled
-        self.unknown = unknown
     }
 
     /// Summary shown after `CI CHECKS · ` in the card header.
     public var headerSummary: String {
         if active > 0 {
             let parts = [
+                failing > 0 ? "\(failing) failing" : nil,
                 running > 0 ? "\(running) running" : nil,
                 queued > 0 ? "\(queued) queued" : nil,
+                unknown > 0 ? "\(unknown) unknown" : nil,
             ].compactMap { $0 }
             return parts.joined(separator: " · ")
         }
@@ -347,12 +404,11 @@ public struct TranscriptCiCheckCounts: Equatable, Sendable {
             failed > 0 ? "\(failed) failed" : nil,
             passed > 0 ? "\(passed) passed" : nil,
             cancelled > 0 ? "\(cancelled) cancelled" : nil,
-            unknown > 0 ? "\(unknown) unknown" : nil,
         ].compactMap { $0 }
         return parts.isEmpty ? "0 checks" : parts.joined(separator: " · ")
     }
 
-    /// Disclosure row label for finished targets folded below active ones.
+    /// Disclosure row label for confirmed finished targets folded below active ones.
     public var finishedDisclosureLabel: String {
         if failed > 0 {
             return "\(finished) finished · \(failed) failed"
@@ -390,34 +446,70 @@ public struct TranscriptCiJobRow: Equatable, Sendable, Identifiable {
     public let tone: TranscriptCiTone
     public let statusLabel: String
     public let detail: String?
+    /// True when the parent check's rollup is `.unknown` (stale / unconfirmed), so retained job
+    /// entries reflect last-known state rather than live progress and must not tick elapsed timers.
+    public let isStale: Bool
 
-    /// Builds rows with deterministic, collision-free IDs that remain stable across status
-    /// reorders when job names are unique and disambiguate duplicate names cleanly.
-    public static func rows(for jobs: [TranscriptCiJob]) -> [TranscriptCiJobRow] {
-        var seen: [String: Int] = [:]
+    /// True only when this row represents a fresh, actively queued/running job with a non-zero
+    /// start timestamp. Always `false` when `isStale` is true so live timers stop while freshness
+    /// is unconfirmed.
+    public var ticksLiveElapsed: Bool {
+        !isStale && job.status.isActive && (job.startedMs ?? 0) > 0
+    }
+
+    /// Builds rows for a check, automatically propagating whether the parent snapshot is stale /
+    /// unconfirmed (`check.isUnconfirmed`).
+    public static func rows(for check: TranscriptCiCheck) -> [TranscriptCiJobRow] {
+        rows(for: check.jobs, isUnconfirmed: check.isUnconfirmed)
+    }
+
+    /// Builds rows with structured, collision-free IDs that never collide with arbitrary job names
+    /// or URL fragments and remain stable across status reorders when jobs carry distinct URLs:
+    /// - Non-empty `url` -> `"url:\(occurrence):\(url)"`
+    /// - Missing/empty `url` -> `"name:\(occurrence):\(name)"`
+    /// Placing the kind prefix and base-10 occurrence index before the payload guarantees
+    /// injectivity for all strings (including names like `"test#2"`, `"url:0:..."`, or URLs with
+    /// `#2` fragments).
+    public static func rows(for jobs: [TranscriptCiJob], isUnconfirmed: Bool = false) -> [TranscriptCiJobRow] {
+        var seenURL: [String: Int] = [:]
+        var seenName: [String: Int] = [:]
         return jobs.map { job in
-            let count = (seen[job.name] ?? 0) + 1
-            seen[job.name] = count
-            let rowID = count == 1 ? job.name : "\(job.name)#\(count)"
+            let rowID: String
+            if let rawURL = job.url?.trimmingCharacters(in: .whitespacesAndNewlines), !rawURL.isEmpty {
+                let index = seenURL[rawURL, default: 0]
+                seenURL[rawURL] = index + 1
+                rowID = "url:\(index):\(rawURL)"
+            } else {
+                let index = seenName[job.name, default: 0]
+                seenName[job.name] = index + 1
+                rowID = "name:\(index):\(job.name)"
+            }
             let trimmedDetail = job.detail?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let baseStatusLabel = Self.humanStatusLabel(status: job.status, conclusion: job.conclusion)
+            let statusLabel = (isUnconfirmed && job.status.isActive)
+                ? "last known: \(baseStatusLabel)"
+                : baseStatusLabel
+            let tone: TranscriptCiTone = (isUnconfirmed && job.status.isActive) ? .idle : job.status.tone
             return TranscriptCiJobRow(
                 id: rowID,
                 job: job,
-                tone: job.status.tone,
-                statusLabel: Self.humanStatusLabel(status: job.status, conclusion: job.conclusion),
-                detail: (trimmedDetail?.isEmpty == false) ? trimmedDetail : nil
+                tone: tone,
+                statusLabel: statusLabel,
+                detail: (trimmedDetail?.isEmpty == false) ? trimmedDetail : nil,
+                isStale: isUnconfirmed
             )
         }
     }
 
-    /// Elapsed or completed duration for this check run.
+    /// Elapsed or completed duration for this check run. Never computes a live `nowMs - started`
+    /// duration when `isStale` is true (parent status is unconfirmed).
     public func durationText(nowMs: UInt64? = nil) -> String? {
         guard let started = job.startedMs, started > 0 else { return nil }
         if let completed = job.completedMs, completed >= started {
-            return TranscriptCiDuration.format(ms: completed - started)
+            return TranscriptDuration.format(ms: completed - started)
         }
-        if job.status.isActive, let nowMs, nowMs > started {
-            return TranscriptCiDuration.format(ms: nowMs - started)
+        if !isStale, job.status.isActive, let nowMs, nowMs > started {
+            return TranscriptDuration.format(ms: nowMs - started)
         }
         return nil
     }
@@ -465,9 +557,18 @@ public struct TranscriptCiJobRow: Equatable, Sendable, Identifiable {
 
 /// Resolution result for an open CI check detail sheet across live transcript refreshes.
 public struct TranscriptCiLiveResolution: Equatable, Sendable {
+    /// Fresh live match in the latest transcript snapshot, or `nil` when the target rolled off
+    /// the server's capped list while the sheet was open.
+    public let liveMatch: TranscriptCiCheck?
+    /// The check snapshot to render (`liveMatch` when present, otherwise `lastKnown`).
     public let check: TranscriptCiCheck
     /// True when the check is still present in the latest transcript snapshot.
-    public let isLive: Bool
+    public var isLive: Bool { liveMatch != nil }
+
+    public init(liveMatch: TranscriptCiCheck?, lastKnown: TranscriptCiCheck) {
+        self.liveMatch = liveMatch
+        self.check = liveMatch ?? lastKnown
+    }
 }
 
 /// Pure presentation helpers for CI check rows and the live-updating detail sheet.
@@ -502,13 +603,19 @@ public enum TranscriptCiCheckPresentation {
         }
     }
 
-    /// Compact check-count summary (e.g. `"2/3 passed · 1 running"`, `"1 failed · 1/2 passed"`).
+    /// Compact check-count summary (e.g. `"2 queued"`, `"1 pending · 2/3 passed"`,
+    /// `"1 failed · 2 pending · 1/4 passed"`).
+    /// When the rollup is `.queued`, the wire `running` count represents queued jobs (`queued`);
+    /// otherwise it combines executing and queued jobs (`pending`).
     public static func countsSummary(for check: TranscriptCiCheck) -> String? {
-        guard check.total > 0 else { return nil }
+        guard check.total > 0 || check.failed > 0 || check.running > 0 else { return nil }
         var parts: [String] = []
         if check.failed > 0 { parts.append("\(check.failed) failed") }
-        if check.running > 0 { parts.append("\(check.running) running") }
-        if check.passed > 0 || (check.failed == 0 && check.running == 0) {
+        if check.running > 0 {
+            let inFlightWord = check.status == .queued ? "queued" : "pending"
+            parts.append("\(check.running) \(inFlightWord)")
+        }
+        if check.total > 0 && (check.passed > 0 || (check.failed == 0 && check.running == 0)) {
             parts.append("\(check.passed)/\(check.total) passed")
         }
         if check.skipped > 0 && check.failed == 0 && check.running == 0 && check.passed < check.total {
@@ -517,7 +624,8 @@ public enum TranscriptCiCheckPresentation {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    /// Secondary row line: context (PR title or branch) plus active counts or rate-limit note.
+    /// Secondary row line: context (PR title or branch) plus active counts (marked `last known`
+    /// when `status == .unknown`) or rate-limit note.
     public static func rowSubtitle(for check: TranscriptCiCheck) -> String? {
         var parts: [String] = []
         switch check.kind {
@@ -537,7 +645,7 @@ public enum TranscriptCiCheckPresentation {
             }
         }
         if check.isActive, let counts = countsSummary(for: check) {
-            parts.append(counts)
+            parts.append(check.isUnconfirmed ? "last known: \(counts)" : counts)
         }
         if check.rateLimited {
             parts.append("rate limited")
@@ -561,12 +669,50 @@ public enum TranscriptCiCheckPresentation {
         }
     }
 
-    /// Trailing ticking text for an active (queued/running) target.
+    /// Trailing ticking elapsed text for an in-progress target.
     public static func activeElapsedText(for check: TranscriptCiCheck, nowMs: UInt64) -> String {
         if let anchor = check.elapsedAnchorMs, nowMs > anchor {
-            return TranscriptCiDuration.format(ms: nowMs - anchor)
+            return TranscriptDuration.format(ms: nowMs - anchor)
         }
         return check.status.label
+    }
+
+    /// Trailing text for an in-progress row in the CI Checks card, keeping the failure indicator
+    /// visible when a check already has failures while other jobs are still pending.
+    public static func rowActiveTrailingText(for check: TranscriptCiCheck, nowMs: UInt64) -> String {
+        if check.hasFailure {
+            if let anchor = check.elapsedAnchorMs, nowMs > anchor {
+                return "failing · \(TranscriptDuration.format(ms: nowMs - anchor))"
+            }
+            if check.running > 0 {
+                return "failing · \(check.running) pending"
+            }
+            return "failing"
+        }
+        return activeElapsedText(for: check, nowMs: nowMs)
+    }
+
+    /// Headline status summary line inside the detail sheet (e.g. `"Running · 1 pending · 2/3 passed"`,
+    /// `"Queued · 2 queued"`, `"Failing · 1 failed · 2 pending · 1/4 passed"`,
+    /// `"Status unknown · last known: 1 failed · 2 pending · 1/4 passed"`).
+    public static func sheetStatusSummary(for check: TranscriptCiCheck) -> String {
+        if check.isUnconfirmed {
+            guard let counts = countsSummary(for: check) else { return "Status unknown" }
+            return "Status unknown · last known: \(counts)"
+        }
+        let base: String
+        if check.isInProgress && check.hasFailure {
+            base = "Failing"
+        } else {
+            base = check.status.label.prefix(1).uppercased() + check.status.label.dropFirst()
+        }
+        guard let counts = countsSummary(for: check) else { return base }
+        return "\(base) · \(counts)"
+    }
+
+    /// Section heading for the detail sheet's jobs card (`LAST-KNOWN CHECKS · N` when stale/unconfirmed).
+    public static func sheetJobsHeader(for check: TranscriptCiCheck, rowCount: Int) -> String {
+        check.isUnconfirmed ? "LAST-KNOWN CHECKS · \(rowCount)" : "CHECKS · \(rowCount)"
     }
 
     public static func rowSpokenLabel(for check: TranscriptCiCheck) -> String {
@@ -576,14 +722,12 @@ public enum TranscriptCiCheckPresentation {
         }
         if check.isFinished {
             parts.append(finishedOutcome(for: check).replacingOccurrences(of: " · ", with: ", "))
+        } else if check.isInProgress && check.hasFailure {
+            parts.append("failing, in progress")
         } else {
             parts.append(check.status.label)
         }
         return parts.joined(separator: ", ")
-    }
-
-    public static func sheetTitle(for check: TranscriptCiCheck) -> String {
-        rowTitle(for: check)
     }
 
     /// Machine-voice metadata line inside the detail sheet (`owner/repo · branch · sha · open`).
@@ -598,15 +742,12 @@ public enum TranscriptCiCheckPresentation {
     }
 
     /// Resolves the live check snapshot for an open sheet by canonical `id`. When the check is
-    /// still in `checks`, returns the fresh copy (`isLive: true`); if it rolled off the server's
-    /// capped list while the sheet was open, retains `lastKnown` (`isLive: false`) without
-    /// dismissing the sheet.
+    /// still in `checks`, returns the fresh copy (`isLive: true`, `liveMatch != nil`); if it
+    /// rolled off the server's capped list while the sheet was open, retains `lastKnown`
+    /// (`isLive: false`, `liveMatch == nil`) without dismissing the sheet.
     public static func resolveLiveCheck(id: String, in checks: [TranscriptCiCheck],
                                         lastKnown: TranscriptCiCheck) -> TranscriptCiLiveResolution {
-        if let live = checks.first(where: { $0.id == id }) {
-            return TranscriptCiLiveResolution(check: live, isLive: true)
-        }
-        return TranscriptCiLiveResolution(check: lastKnown, isLive: false)
+        TranscriptCiLiveResolution(liveMatch: checks.first { $0.id == id }, lastKnown: lastKnown)
     }
 
     private static func nonEmpty(_ value: String?) -> String? {
