@@ -159,6 +159,11 @@ final class SharedMachinesStore: ObservableObject {
         return opened
     }
 
+    /// The live share with `id`, or nil if this phone no longer holds it.
+    func access(id: GuestAccess.ID) -> GuestAccess? {
+        machines.first { $0.id == id }
+    }
+
     /// Saves what the host reports about a grant now (the owner renamed its agent). A grant
     /// this phone already left stays gone.
     func update(_ access: GuestAccess) {
@@ -166,6 +171,15 @@ final class SharedMachinesStore: ObservableObject {
               machines[index] != access else { return }
         machines[index] = access
         persist()
+    }
+
+    /// Updates a live share's bound agent target (and name, if reported) from a returning
+    /// guest handshake. A grant this phone already left stays gone (never resurrected).
+    @discardableResult
+    func rebind(id: GuestAccess.ID, to binding: GuestAgentBinding) -> GuestAccess? {
+        guard let updated = GuestAccess.applyRebind(binding, forID: id, in: &machines) else { return nil }
+        persist()
+        return updated
     }
 
     /// Removes a grant; its host stops pushing to this phone for it, and nothing it showed

@@ -111,12 +111,17 @@ public protocol HerdrTransport: Sendable {
     /// A person asked to retry: the next connect dials at once instead of waiting out
     /// the backoff earlier failures earned. Transports without one ignore it.
     func retryNow() async
+
+    /// Drops any pooled/reused session kept open between calls so the next request
+    /// establishes a fresh session and handshake. No-op for transports without session reuse.
+    func dropReusedSession()
 }
 
 extension HerdrTransport {
     public var gramUploadChunkBytes: Int { HerdrClient.gramUploadChunkBytes }
     public var actsAsGuest: Bool { false }
     public func retryNow() async {}
+    public func dropReusedSession() {}
 }
 
 /// Optional host capability for changing saved-machine federation through Herdr's CLI.

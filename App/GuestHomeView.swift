@@ -8,11 +8,14 @@ struct GuestConnection {
     let client: HerdrClient
     let fingerprint: String
     let features: GuestFeaturesModel
+    let agentBinding: GuestAgentBindingModel
 
-    init(client: HerdrClient, fingerprint: String, features: GuestFeaturesModel = GuestFeaturesModel()) {
+    init(client: HerdrClient, fingerprint: String, features: GuestFeaturesModel = GuestFeaturesModel(),
+         agentBinding: GuestAgentBindingModel = GuestAgentBindingModel()) {
         self.client = client
         self.fingerprint = fingerprint
         self.features = features
+        self.agentBinding = agentBinding
     }
 
     /// Connects over the relay with this install's device key. Constructing the
@@ -21,11 +24,23 @@ struct GuestConnection {
     static func open(_ access: GuestAccess) throws -> GuestConnection {
         let identity = try GuestDevice.identity()
         let features = GuestFeaturesModel()
-        let transport = access.transport(identity: identity, statements: AccountGuestStatements(),
-                                         onFeatures: features.sink())
+        let agentBinding = GuestAgentBindingModel()
+        let contentCache = AppContentCache.scope(for: access)
+        let shareID = access.id
+        let notifyBinding = agentBinding.sink { binding in
+            _ = SharedMachinesStore.shared.rebind(id: shareID, to: binding)
+        }
+        let transport = access.transport(
+            identity: identity, statements: AccountGuestStatements(),
+            onFeatures: features.sink(),
+            onAgentBinding: { binding in
+                contentCache.updateSharedAgent(target: binding.target, name: binding.name)
+                notifyBinding(binding)
+            })
         // The share's own cache scope: its one agent's chat and last screen, nothing else.
-        return GuestConnection(client: HerdrClient(transport: transport, contentCache: AppContentCache.scope(for: access)),
-                               fingerprint: identity.fingerprint, features: features)
+        return GuestConnection(client: HerdrClient(transport: transport, contentCache: contentCache),
+                               fingerprint: identity.fingerprint, features: features,
+                               agentBinding: agentBinding)
     }
 }
 
@@ -123,12 +138,15 @@ struct GuestHomeView: View {
     }
 
     private func pane(_ connection: GuestConnection, close: @escaping () -> Void) -> some View {
-        GuestPaneView(client: connection.client, access: access, features: connection.features,
-                      tab: $paneTab, gramUnread: inbox.unread(access.id),
-                      onOpenGram: hasGram ? { openGram() } : nil,
-                      // The machine home's probes cover the inline pane; a full-screen cover
-                      // (embedded) hides them, so the pane draws its own there.
-                      callProbes: embedded, onClose: close)
+        let current = access.effective(with: connection.agentBinding.current ?? connection.agentBinding.latest)
+        return GuestPaneView(client: connection.client, access: current, features: connection.features,
+                             agentBinding: connection.agentBinding,
+                             tab: $paneTab, gramUnread: inbox.unread(current.id),
+                             onOpenGram: hasGram ? { openGram() } : nil,
+                             // The machine home's probes cover the inline pane; a full-screen cover
+                             // (embedded) hides them, so the pane draws its own there.
+                             callProbes: embedded, onClose: close)
+            .id(current.agentTarget)
     }
 
     var body: some View {
@@ -464,36 +482,49 @@ struct GuestHomeView: View {
     }
 
     private func load() async {
-        guard let client = connection?.client else { return }
+        guard let connection else { return }
+        let client = connection.client
+        let baseAccess = access
+        let shareID = access.id
         do {
-            let agents = try await client.agentList()
-            // The host already lists only the shared agent; the app still shows nothing
-            // else, so a host bug cannot reveal the owner's other agents.
-            // Matched by the grant's terminal or pane id, else by name (the projection may
-            // omit terminal_id).
-            let shared = agents.first(where: access.isSharedAgent)
-                ?? agents.first { $0.name == access.agentName }
-            status = .live(shared.map { AgentRow(info: $0) })
-            // The owner renamed the agent: the share follows it, saved for every screen.
-            if let renamed = access.renamed(listing: agents) {
-                SharedMachinesStore.shared.update(renamed)
+            let outcome = try await GuestAccess.fetchSharedAgentListing(
+                client: client,
+                bindingState: connection.agentBinding.state,
+                currentAccess: { @MainActor in SharedMachinesStore.shared.access(id: shareID) ?? baseAccess },
+                onBindingObserved: { @MainActor binding in
+                    _ = SharedMachinesStore.shared.rebind(id: shareID, to: binding)
+                })
+            switch outcome {
+            case .superseded:
+                return
+            case .resolved(let current, let agents, let shared, let bindingRevision):
+                status = .live(shared.map { AgentRow(info: $0) })
+                // The owner renamed the agent: the share follows it, saved for every screen.
+                if let renamed = current.renamed(listing: agents) {
+                    SharedMachinesStore.shared.update(renamed)
+                    client.contentCache?.updateSharedAgent(target: renamed.agentTarget, name: renamed.agentName)
+                    connection.agentBinding.noteListedRename(
+                        target: renamed.agentTarget, name: renamed.agentName, at: bindingRevision)
+                }
+                // The owner's picture for the shared agent (herdrup#538); guests never edit it.
+                avatars.client = client
+                avatars.update(agents: shared.map { [$0] } ?? [])
             }
-            // The owner's picture for the shared agent (herdrup#538); guests never edit it.
-            avatars.client = client
-            avatars.update(agents: shared.map { [$0] } ?? [])
         } catch is CancellationError {
             return
         } catch {
+            let current = (SharedMachinesStore.shared.access(id: access.id) ?? access)
+                .effective(with: connection.agentBinding.latest)
             guard let guest = GuestError.classify(error) else {
-                status = .failed(GuestDevice.describe(error, machine: access.machineLabel))
+                status = .failed(GuestDevice.describe(error, machine: current.machineLabel))
                 return
             }
             if guest.isAccessLost {
-                status = .lost("\(access.ownerName) no longer shares \(access.agentName) with you.")
+                status = .lost("\(current.ownerName) no longer shares \(current.agentName) with you.")
             } else if guest == .hostOffline {
                 status = .offline
             } else {
-                status = .failed(GuestDevice.describe(guest, machine: access.machineLabel))
+                status = .failed(GuestDevice.describe(guest, machine: current.machineLabel))
             }
         }
     }

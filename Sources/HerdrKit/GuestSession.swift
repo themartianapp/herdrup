@@ -74,26 +74,61 @@ public struct GuestAccess: Codable, Equatable, Hashable, Sendable, Identifiable 
                            endpoint: endpoint, acceptedAt: acceptedAt, accountBound: accountBound)
     }
 
+    /// This share updated with the host's hello `agent` binding (a recreated terminal's new
+    /// `target`, and its current `name` if valid), or nil when neither changed or the target
+    /// is invalid. Preserves every other field of the grant.
+    public func rebound(to binding: GuestAgentBinding) -> GuestAccess? {
+        guard let nextTarget = GuestAgentBinding.validTarget(binding.target) else { return nil }
+        let nextName = binding.name.flatMap(GuestAgentBinding.validName) ?? agentName
+        guard nextTarget != agentTarget || nextName != agentName else { return nil }
+        return GuestAccess(guestID: guestID, guestName: guestName, machineLabel: machineLabel,
+                           ownerName: ownerName, agentName: nextName, agentTarget: nextTarget,
+                           endpoint: endpoint, acceptedAt: acceptedAt, accountBound: accountBound)
+    }
+
+    /// This share with `binding` applied when valid and changed, else `self`.
+    public func effective(with binding: GuestAgentBinding?) -> GuestAccess {
+        binding.flatMap(rebound(to:)) ?? self
+    }
+
+    /// Applies `binding` to the share matching `id` in `shares`, returning the updated share
+    /// when it exists and changed. Never inserts or resurrects a removed share.
+    @discardableResult
+    public static func applyRebind(
+        _ binding: GuestAgentBinding, forID id: GuestAccess.ID, in shares: inout [GuestAccess]
+    ) -> GuestAccess? {
+        guard let index = shares.firstIndex(where: { $0.id == id }),
+              let updated = shares[index].rebound(to: binding) else { return nil }
+        shares[index] = updated
+        return updated
+    }
+
     /// The name to address the shared agent by (a guest's `gram.post` `to`): the one the
-    /// host lists it under now, since the saved name is stale between the owner renaming
-    /// the agent and the next home poll; else the saved one.
+    /// host lists it under now (only when the listed agent matches this share's current
+    /// target, never a stale row from a pre-rebind terminal), since the saved name can lag
+    /// a rename between home polls; else the saved/rebound one.
     public func liveAgentName(listed agent: AgentInfo?) -> String {
-        guard let name = agent?.name, !name.isEmpty else { return self.agentName }
+        guard let agent, isSharedAgent(agent), let name = agent.name, !name.isEmpty else { return self.agentName }
         return name
     }
 
     /// `onFeatures` hears what the host advertises in every session's hello reply, so a
     /// share whose owner turned Gram on (or a host that learned guest push) shows it on
-    /// the next call without a new accept. `statements` gives an account-bound share its
-    /// statement for each hello; without one its calls fail with `.accountStatement(.signedOut)`.
+    /// the next call without a new accept. `onAgentBinding` hears the host's current
+    /// `agent.target` (and optional `agent.name`) on every returning hello reply, so a
+    /// grant whose terminal was recreated rebinds automatically. `statements` gives an
+    /// account-bound share its statement for each hello; without one its calls fail with
+    /// `.accountStatement(.signedOut)`.
     public func transport(
         identity: GuestIdentity, statements: GuestStatementSource? = nil,
         connector: RelaySocketConnector = URLSessionRelayConnector(),
-        onFeatures: (@Sendable (GuestFeatures) -> Void)? = nil
+        onFeatures: (@Sendable (GuestFeatures) -> Void)? = nil,
+        onAgentBinding: (@Sendable (GuestAgentBinding) -> Void)? = nil
     ) -> RelayTransport {
         RelayTransport(guestID: guestID, endpoint: endpoint, identity: identity,
                        account: accountBound ? .bound(statements) : .plain,
-                       connector: connector, onFeatures: onFeatures)
+                       connector: connector, onFeatures: onFeatures,
+                       onAgentBinding: onAgentBinding)
     }
 }
 
@@ -122,6 +157,207 @@ public struct GuestFeatures: Equatable, Hashable, Sendable {
     /// Read by the transport only: it is not a feature the app shows, compares or saves.
     static func multiRequest(helloReply: [String: Any]) -> Bool {
         (helloReply["features"] as? [String: Any])?["multi_request"] as? Bool ?? false
+    }
+}
+
+/// The shared agent as the host's hello reply identifies it (`agent.target`, and optional
+/// `agent.name`). When an owner recreates the shared agent in a new terminal, herdr rebinds
+/// the grant to the new `terminal_id` and sends it in every returning guest handshake reply.
+public struct GuestAgentBinding: Equatable, Hashable, Sendable {
+    public static let maxTargetLength = 256
+
+    /// The host-local terminal or pane id of the shared agent.
+    public let target: String
+    /// The shared agent's current name, if the host included a valid non-empty one.
+    public let name: String?
+
+    public init(target: String, name: String? = nil) {
+        self.target = target
+        self.name = name
+    }
+
+    /// Reads `agent` from a decoded hello reply. Returns nil when `agent` is absent or
+    /// `agent.target` is missing, empty, or invalid, so an older host or malformed reply
+    /// never clobbers a saved target.
+    public init?(helloReply: [String: Any]) {
+        guard let agent = helloReply["agent"] as? [String: Any],
+              let target = Self.validTarget(agent["target"]) else { return nil }
+        self.init(target: target, name: Self.validName(agent["name"]))
+    }
+
+    static func validTarget(_ value: Any?) -> String? {
+        guard let string = value as? String, !string.isEmpty,
+              string.count <= maxTargetLength,
+              !string.unicodeScalars.contains(where: {
+                  CharacterSet.controlCharacters.contains($0) || CharacterSet.whitespacesAndNewlines.contains($0)
+              })
+        else { return nil }
+        return string
+    }
+
+    static func validName(_ value: Any?) -> String? {
+        guard let string = value as? String else { return nil }
+        let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, string.count <= GuestInvite.maxLabelLength,
+              !string.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+        else { return nil }
+        return trimmed
+    }
+}
+
+/// Thread-safe, monotonically revisioned tracker for a guest grant's latest observed
+/// `GuestAgentBinding`. Bumps `revision` atomically whenever the binding changes so
+/// in-flight RPCs (`agent.list`, `gram.post`, terminal/chat actions) can detect whether
+/// a concurrent handshake rebound or renamed the grant while they were running.
+public final class GuestAgentBindingState: @unchecked Sendable {
+    public struct Snapshot: Equatable, Sendable {
+        public let binding: GuestAgentBinding?
+        public let revision: UInt64
+
+        public init(binding: GuestAgentBinding?, revision: UInt64) {
+            self.binding = binding
+            self.revision = revision
+        }
+    }
+
+    private let lock = NSLock()
+    private var _binding: GuestAgentBinding?
+    private var _revision: UInt64
+
+    public init(_ initial: GuestAgentBinding? = nil) {
+        _binding = initial
+        _revision = initial == nil ? 0 : 1
+    }
+
+    public var latest: GuestAgentBinding? { lock.withLock { _binding } }
+    public var revision: UInt64 { lock.withLock { _revision } }
+    public var snapshot: Snapshot { lock.withLock { Snapshot(binding: _binding, revision: _revision) } }
+
+    /// Records a binding observed from a returning handshake. Bumps `revision` atomically
+    /// when the binding changes and returns `(snapshot, changed)`.
+    @discardableResult
+    public func record(_ binding: GuestAgentBinding) -> (snapshot: Snapshot, changed: Bool) {
+        lock.withLock {
+            if _binding == binding {
+                return (Snapshot(binding: _binding, revision: _revision), false)
+            }
+            _binding = binding
+            _revision &+= 1
+            return (Snapshot(binding: _binding, revision: _revision), true)
+        }
+    }
+
+    /// Updates the tracked name when `agent.list` learns a rename for the same target at
+    /// `expectedRevision`, so later reads of `latest` do not revert a newer listed name back
+    /// to an older hello's name. Does not bump `revision` (the target did not rebind).
+    public func noteListedRename(target: String, name: String, at expectedRevision: UInt64) {
+        guard let validName = GuestAgentBinding.validName(name) else { return }
+        lock.withLock {
+            guard _revision == expectedRevision, let current = _binding, current.target == target,
+                  current.name != validName else { return }
+            _binding = GuestAgentBinding(target: current.target, name: validName)
+        }
+    }
+}
+
+/// The outcome of resolving a guest share's `agent.list` against live rebind state.
+public enum GuestSharedAgentListing: Equatable, Sendable {
+    /// A listing consistent with `access` at `bindingRevision`. `shared` is nil only when
+    /// the host genuinely did not list the shared agent at that stable binding.
+    case resolved(access: GuestAccess, agents: [AgentInfo], shared: AgentInfo?, bindingRevision: UInt64)
+    /// Concurrent handshakes rebound the grant while both the initial `agent.list` and its
+    /// immediate retry were in flight; callers should leave availability/status unchanged
+    /// until the next poll rather than publishing `.paused` or rolling back a rename.
+    case superseded(access: GuestAccess, bindingRevision: UInt64)
+}
+
+extension GuestAccess {
+    /// Fetches `agent.list` for a guest share and reconciles it with `bindingState`.
+    ///
+    /// If a concurrent handshake rebinds or renames the grant while `agent.list` is in
+    /// flight, the returned list may belong to the previous terminal or name. Similarly, on
+    /// a reused `multi_request` session, herdr reloads the grant before every request without
+    /// a new returning Noise handshake — so a live rebind can return a non-empty list for the
+    /// new terminal while `bindingState.revision` has not yet advanced. Rather than falsely
+    /// reporting `.paused` / "Agent unavailable" or reverting a rename:
+    /// - If `bindingState.revision` changed during `agent.list` and the returned list does
+    ///   not already match the new binding's target (and hello name, if listed), retries
+    ///   `agent.list` once immediately on the current binding (dropping any reused session
+    ///   first when the list is non-empty and misses the target).
+    /// - If `bindingState.revision` did not change, `shared` is nil, and the returned list
+    ///   is non-empty (contradicting the cached target), drops any reused session and runs
+    ///   one bounded confirmation `agent.list` over a fresh returning Noise handshake so a
+    ///   live rebind updates `agent.target` cleanly.
+    /// - If the retry finishes with a stable revision (or matches the newly observed
+    ///   binding), returns `.resolved` (correctly reporting `shared == nil` when the target
+    ///   is genuinely paused or still unmatched after confirmation).
+    /// - If another rebind overtakes the retry too, returns `.superseded`.
+    public static func fetchSharedAgentListing(
+        client: HerdrClient,
+        bindingState: GuestAgentBindingState,
+        currentAccess: @Sendable () async -> GuestAccess,
+        onBindingObserved: @Sendable (GuestAgentBinding) async -> Void = { _ in }
+    ) async throws -> GuestSharedAgentListing {
+        var droppedReusedForMismatch = false
+        for attempt in 0..<2 {
+            let revBefore = bindingState.revision
+            let agents = try await client.agentList()
+            let after = bindingState.snapshot
+            if let binding = after.binding {
+                await onBindingObserved(binding)
+            }
+            let current = await currentAccess().effective(with: after.binding)
+            let byID = agents.first(where: current.isSharedAgent)
+
+            if after.revision != revBefore {
+                let consistentWithNewBinding: Bool
+                if let byID {
+                    if let helloName = after.binding?.name, let listedName = byID.name,
+                       !listedName.isEmpty, listedName != helloName {
+                        consistentWithNewBinding = false
+                    } else {
+                        consistentWithNewBinding = true
+                    }
+                } else {
+                    consistentWithNewBinding = false
+                }
+
+                if !consistentWithNewBinding {
+                    if attempt == 0 {
+                        if byID == nil && !agents.isEmpty {
+                            droppedReusedForMismatch = true
+                            client.dropReusedSession()
+                        }
+                        client.noteAgentListChanged()
+                        continue
+                    }
+                    return .superseded(access: current, bindingRevision: after.revision)
+                }
+            }
+
+            // Matched by the grant's terminal or pane id, else by name only when the host's
+            // projection omitted `terminal_id` (so a same-name row for a previous terminal
+            // id never matches a rebound target).
+            let shared = byID ?? agents.first { agent in
+                (agent.terminalID == nil || agent.terminalID?.isEmpty == true)
+                    && agent.name == current.agentName
+            }
+
+            // On a reused multi_request session, herdr reloads the grant per request without
+            // a new returning Noise handshake. A non-empty listing that misses our cached
+            // target contradicts the cached binding; drop the reused session and confirm once
+            // over a fresh handshake so a live rebind updates `agent.target` cleanly.
+            if shared == nil && !agents.isEmpty && !droppedReusedForMismatch && attempt == 0 {
+                droppedReusedForMismatch = true
+                client.dropReusedSession()
+                client.noteAgentListChanged()
+                continue
+            }
+
+            return .resolved(access: current, agents: agents, shared: shared, bindingRevision: after.revision)
+        }
+        let snap = bindingState.snapshot
+        return .superseded(access: await currentAccess().effective(with: snap.binding), bindingRevision: snap.revision)
     }
 }
 
@@ -218,7 +454,8 @@ public enum GuestSession {
             return string
         }
         let agent = reply["agent"] as? [String: Any]
-        guard let guestID = text(reply["guest_id"]), let target = text(agent?["target"]),
+        guard let guestID = text(reply["guest_id"]),
+              let target = GuestAgentBinding.validTarget(agent?["target"]),
               let guestName = text(reply["name"]) ?? expected.guestName else {
             throw GuestError.secureChannelFailed("the host's answer is incomplete")
         }
@@ -228,7 +465,7 @@ public enum GuestSession {
             guestName: guestName,
             machineLabel: text(reply["machine_label"]) ?? expected.machineLabel,
             ownerName: text(reply["owner_name"]) ?? expected.ownerName,
-            agentName: text(agent?["name"]) ?? expected.agentName,
+            agentName: GuestAgentBinding.validName(agent?["name"]) ?? expected.agentName,
             agentTarget: target,
             endpoint: endpoint,
             acceptedAt: now,

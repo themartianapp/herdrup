@@ -24,6 +24,58 @@ final class GuestFeaturesModel: ObservableObject, @unchecked Sendable {
     }
 }
 
+/// The shared agent binding (`agent.target`, optional `agent.name`) from the host's most
+/// recent returning hello reply. `state` (`latest` + monotonic `revision`) updates
+/// synchronously on the handshake thread so callers resuming right after `agent.list` see
+/// a rebound target and revision change immediately, while `current` publishes on the main
+/// thread for SwiftUI views.
+final class GuestAgentBindingModel: ObservableObject, @unchecked Sendable {
+    @Published private(set) var current: GuestAgentBinding?
+    let state: GuestAgentBindingState
+
+    init(_ initial: GuestAgentBinding? = nil) {
+        current = initial
+        state = GuestAgentBindingState(initial)
+    }
+
+    var latest: GuestAgentBinding? { state.latest }
+    var revision: UInt64 { state.revision }
+
+    /// Hands the transport a sink that records `latest` and bumps `revision` synchronously,
+    /// then publishes on the main thread and invokes `onMain` once unless a newer revision
+    /// has already superseded it.
+    func sink(
+        onMain: (@MainActor @Sendable (GuestAgentBinding) -> Void)? = nil
+    ) -> @Sendable (GuestAgentBinding) -> Void {
+        { [weak self] binding in
+            guard let self else { return }
+            let (snapshot, changed) = self.state.record(binding)
+            guard changed else { return }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard self.state.revision == snapshot.revision else { return }
+                    if self.current != binding { self.current = binding }
+                    onMain?(binding)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func update(_ binding: GuestAgentBinding) {
+        let (_, changed) = state.record(binding)
+        if changed, current != binding { current = binding }
+    }
+
+    @MainActor
+    func noteListedRename(target: String, name: String, at expectedRevision: UInt64) {
+        state.noteListedRename(target: target, name: name, at: expectedRevision)
+        if let latest = state.latest, state.revision == expectedRevision, current != latest {
+            current = latest
+        }
+    }
+}
+
 /// The app's side of guest push (herdrup#338, #343): `GuestPushCoordinator` (HerdrKit)
 /// decides and registers; this publishes its state to the guest's screens on the main
 /// thread and supplies the live iOS system, or a scripted one under the screenshot mocks

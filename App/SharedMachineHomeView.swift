@@ -78,9 +78,9 @@ struct SharedMachineHomeView: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 0) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(access.machineLabel).font(Typography.app(20, .bold))
+                                Text(peers.first?.machineLabel ?? access.machineLabel).font(Typography.app(20, .bold))
                                     .accessibilityIdentifier("guest-home-title")
-                                Text("Shared by \(access.ownerName) · \(peers.count) agents")
+                                Text("Shared by \(peers.first?.ownerName ?? access.ownerName) · \(peers.count) agents")
                                     .font(Typography.app(14)).foregroundStyle(Palette.textDim)
                             }
                             .padding(.horizontal, 20).padding(.vertical, 10)
