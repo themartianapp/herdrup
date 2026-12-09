@@ -63,6 +63,34 @@ public struct GuestAccess: Codable, Equatable, Hashable, Sendable, Identifiable 
         agent.terminalID == agentTarget || agent.paneID == agentTarget
     }
 
+    /// Single shared-agent matching selector: match by `terminalID` or `paneID` first; fall
+    /// back to `name` ONLY when `terminalID` is absent or empty (so a same-name row from a
+    /// previous terminal id never matches a rebound target).
+    static func selectSharedAgent<Element>(
+        target: String,
+        named name: String?,
+        in candidates: [Element],
+        terminalID: (Element) -> String?,
+        paneID: (Element) -> String?,
+        name candidateName: (Element) -> String?
+    ) -> Element? {
+        if let byID = candidates.first(where: { terminalID($0) == target || paneID($0) == target }) {
+            return byID
+        }
+        guard let name, !name.isEmpty else { return nil }
+        return candidates.first { candidate in
+            let tid = terminalID(candidate)
+            return (tid == nil || tid?.isEmpty == true) && candidateName(candidate) == name
+        }
+    }
+
+    /// Selects this share's agent row from `agents` using the shared precedence rule.
+    public func selectSharedAgent(in agents: [AgentInfo]) -> AgentInfo? {
+        Self.selectSharedAgent(
+            target: agentTarget, named: agentName, in: agents,
+            terminalID: \.terminalID, paneID: \.paneID, name: \.name)
+    }
+
     /// This share under the name the host lists its agent by now, or nil when the name is
     /// unchanged or the host does not list the shared agent (`isSharedAgent`). The grant is
     /// the agent in that terminal, so it survives the owner renaming the agent.
@@ -296,23 +324,28 @@ extension GuestAccess {
         client: HerdrClient,
         bindingState: GuestAgentBindingState,
         currentAccess: @Sendable () async -> GuestAccess,
-        onBindingObserved: @Sendable (GuestAgentBinding) async -> Void = { _ in }
+        onBindingObserved: @Sendable (GuestAgentBinding, UInt64) async -> Void = { _, _ in }
     ) async throws -> GuestSharedAgentListing {
-        var droppedReusedForMismatch = false
         for attempt in 0..<2 {
             let revBefore = bindingState.revision
             let agents = try await client.agentList()
+            let poolRevAfter = client.currentAgentBindingRevision
             let after = bindingState.snapshot
-            if let binding = after.binding {
-                await onBindingObserved(binding)
+            if let binding = after.binding, bindingState.revision == after.revision {
+                await onBindingObserved(binding, after.revision)
             }
-            let current = await currentAccess().effective(with: after.binding)
+            let base = await currentAccess()
+            let settled = bindingState.snapshot
+            let current = base.effective(with: settled.binding)
             let byID = agents.first(where: current.isSharedAgent)
 
-            if after.revision != revBefore {
+            // If a newer binding landed either during `agent.list` OR while suspended in
+            // `onBindingObserved` / `currentAccess`, verify the listing against `settled`
+            // and never commit or return `.resolved` for an overtaken snapshot.
+            if settled.revision != revBefore || settled.revision != after.revision {
                 let consistentWithNewBinding: Bool
                 if let byID {
-                    if let helloName = after.binding?.name, let listedName = byID.name,
+                    if let helloName = settled.binding?.name, let listedName = byID.name,
                        !listedName.isEmpty, listedName != helloName {
                         consistentWithNewBinding = false
                     } else {
@@ -325,36 +358,55 @@ extension GuestAccess {
                 if !consistentWithNewBinding {
                     if attempt == 0 {
                         if byID == nil && !agents.isEmpty {
-                            droppedReusedForMismatch = true
                             client.dropReusedSession()
                         }
                         client.noteAgentListChanged()
                         continue
                     }
-                    return .superseded(access: current, bindingRevision: after.revision)
+                    let latest = bindingState.snapshot
+                    return .superseded(access: base.effective(with: latest.binding), bindingRevision: latest.revision)
+                }
+
+                if settled.revision != after.revision,
+                   let binding = settled.binding, bindingState.revision == settled.revision {
+                    await onBindingObserved(binding, settled.revision)
                 }
             }
 
-            // Matched by the grant's terminal or pane id, else by name only when the host's
-            // projection omitted `terminal_id` (so a same-name row for a previous terminal
-            // id never matches a rebound target).
-            let shared = byID ?? agents.first { agent in
-                (agent.terminalID == nil || agent.terminalID?.isEmpty == true)
-                    && agent.name == current.agentName
-            }
+            let shared = current.selectSharedAgent(in: agents)
 
             // On a reused multi_request session, herdr reloads the grant per request without
             // a new returning Noise handshake. A non-empty listing that misses our cached
             // target contradicts the cached binding; drop the reused session and confirm once
             // over a fresh handshake so a live rebind updates `agent.target` cleanly.
-            if shared == nil && !agents.isEmpty && !droppedReusedForMismatch && attempt == 0 {
-                droppedReusedForMismatch = true
+            if shared == nil && !agents.isEmpty && attempt == 0 {
                 client.dropReusedSession()
                 client.noteAgentListChanged()
                 continue
             }
 
-            return .resolved(access: current, agents: agents, shared: shared, bindingRevision: after.revision)
+            // Final gate right before returning `.resolved`: if a newer binding landed across
+            // any suspension or check above, retry once (attempt 0) or return `.superseded`.
+            let finalSnap = bindingState.snapshot
+            if finalSnap.revision != settled.revision {
+                let updated = base.effective(with: finalSnap.binding)
+                if attempt == 0 {
+                    if !agents.contains(where: updated.isSharedAgent) && !agents.isEmpty {
+                        client.dropReusedSession()
+                    }
+                    client.noteAgentListChanged()
+                    continue
+                }
+                return .superseded(access: updated, bindingRevision: finalSnap.revision)
+            }
+
+            if let renamed = current.renamed(listing: agents) {
+                client.noteListedAgentRename(
+                    target: renamed.agentTarget, name: renamed.agentName,
+                    atPoolRevision: poolRevAfter)
+            }
+
+            return .resolved(access: current, agents: agents, shared: shared, bindingRevision: settled.revision)
         }
         let snap = bindingState.snapshot
         return .superseded(access: await currentAccess().effective(with: snap.binding), bindingRevision: snap.revision)

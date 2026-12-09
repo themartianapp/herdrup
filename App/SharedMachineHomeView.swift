@@ -55,11 +55,13 @@ struct SharedMachineHomeView: View {
 
     @ViewBuilder
     private var shell: some View {
+        let peers = self.peers
         if peers.count == 1, let only = peers.first {
             GuestHomeView(access: only, connect: { try inbox.connection(for: only) }, inbox: inbox,
                           onBack: onBack, onConnectOwnMachine: onConnectOwnMachine, onLeave: leftShare)
                 .id(only.id)
         } else {
+            let lead = peers.first ?? access
             TabView(selection: $tab) {
                 VStack(spacing: 0) {
                     SectionTopBar(title: "Agents", leading: {
@@ -78,9 +80,9 @@ struct SharedMachineHomeView: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 0) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(peers.first?.machineLabel ?? access.machineLabel).font(Typography.app(20, .bold))
+                                Text(lead.machineLabel).font(Typography.app(20, .bold))
                                     .accessibilityIdentifier("guest-home-title")
-                                Text("Shared by \(peers.first?.ownerName ?? access.ownerName) · \(peers.count) agents")
+                                Text("Shared by \(lead.ownerName) · \(peers.count) agents")
                                     .font(Typography.app(14)).foregroundStyle(Palette.textDim)
                             }
                             .padding(.horizontal, 20).padding(.vertical, 10)
