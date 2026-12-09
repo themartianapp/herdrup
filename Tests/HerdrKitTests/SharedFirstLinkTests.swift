@@ -291,4 +291,31 @@ final class SSHConnectionCoreBackoffTests: XCTestCase {
         do { _ = try await core.connectedClient(); XCTFail("nothing listens on port 1") } catch {}
         XCTAssertLessThan(clock.now - started, .milliseconds(1_000), "the retry waited out the backoff")
     }
+
+    /// A retry also ends a backoff a background connect is already waiting out: the Agents
+    /// poll keeps one scheduled while the error shows, and a tapped retry used to join it
+    /// and wait (herdrup #1163 post-merge review).
+    func testARetryNowEndsABackoffAlreadyBeingWaitedOut() async throws {
+        let credentials = SSHCredentials(host: "127.0.0.1", port: 1, username: "u", password: "p", remoteSocketPath: "")
+        let core = SSHConnectionCore(
+            credentials: credentials, hostKeyValidator: .acceptAnything(),
+            connectTimeoutNanoseconds: 2_000_000_000,
+            reconnectBackoff: (initial: .seconds(5), maximum: .seconds(5)))
+        let clock = ContinuousClock()
+        let first = clock.now
+        do { _ = try await core.connectedClient(); XCTFail("nothing listens on port 1") } catch {}
+        let firstTook = clock.now - first
+        try XCTSkipIf(firstTook > .milliseconds(300), "a refused loopback connect took \(firstTook); cannot time a backoff")
+
+        // The poll's connect: it schedules, then sleeps through, the 5 s backoff.
+        let poll = Task { do { _ = try await core.connectedClient() } catch {} }
+        try await Task.sleep(for: .milliseconds(200))
+
+        let started = clock.now
+        await core.retryNow()
+        do { _ = try await core.connectedClient(); XCTFail("nothing listens on port 1") } catch {}
+        XCTAssertLessThan(clock.now - started, .milliseconds(1_500), "the retry waited out the poll's backoff")
+        await poll.value
+        XCTAssertLessThan(clock.now - started, .milliseconds(1_500), "the poll's connect kept waiting after the retry")
+    }
 }
