@@ -452,6 +452,13 @@ public struct RelayTransport: HerdrTransport {
         return reply.line
     }
 
+    /// Closes the idle reused session for this guest grant (and marks any in-flight turn's
+    /// session not to be reused when it ends), so the next call performs a fresh returning
+    /// Noise handshake instead of reusing a stale `multi_request` session.
+    public func dropReusedSession() {
+        reusable.close()
+    }
+
     /// Closes every guest session kept open between calls, and each in-flight one when its
     /// call ends. The app calls it on going to the background, where a suspended socket
     /// dies with the network; the next call connects afresh.

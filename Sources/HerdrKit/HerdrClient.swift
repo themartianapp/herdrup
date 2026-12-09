@@ -157,6 +157,12 @@ public actor HerdrClient {
         listChange.advance(to: instant)
     }
 
+    /// Drops any pooled/reused session on the underlying transport so the next request opens
+    /// a fresh session and handshake (for example, to confirm a live guest grant rebind).
+    public nonisolated func dropReusedSession() {
+        transport.dropReusedSession()
+    }
+
     /// The one request behind every `agentListing` caller; its reply is what a cold start
     /// paints from next time (`contentCache`), under the rules `agentListing` serves by: a
     /// list sent before the last `noteAgentListChanged()` is older than what is on screen,

@@ -107,11 +107,16 @@ public protocol HerdrTransport: Sendable {
     /// writes never claim `input_source: "app"`: only the owner's requests are "mine"
     /// to herdr's turn origin (owner decision 2026-11-06).
     var actsAsGuest: Bool { get }
+
+    /// Drops any pooled/reused session kept open between calls so the next request
+    /// establishes a fresh session and handshake. No-op for transports without session reuse.
+    func dropReusedSession()
 }
 
 extension HerdrTransport {
     public var gramUploadChunkBytes: Int { HerdrClient.gramUploadChunkBytes }
     public var actsAsGuest: Bool { false }
+    public func dropReusedSession() {}
 }
 
 /// Optional host capability for changing saved-machine federation through Herdr's CLI.

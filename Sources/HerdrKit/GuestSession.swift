@@ -275,13 +275,22 @@ extension GuestAccess {
     /// Fetches `agent.list` for a guest share and reconciles it with `bindingState`.
     ///
     /// If a concurrent handshake rebinds or renames the grant while `agent.list` is in
-    /// flight, the returned list may belong to the previous terminal or name. Rather than
-    /// falsely reporting `.paused` / "Agent unavailable" or reverting a rename:
+    /// flight, the returned list may belong to the previous terminal or name. Similarly, on
+    /// a reused `multi_request` session, herdr reloads the grant before every request without
+    /// a new returning Noise handshake — so a live rebind can return a non-empty list for the
+    /// new terminal while `bindingState.revision` has not yet advanced. Rather than falsely
+    /// reporting `.paused` / "Agent unavailable" or reverting a rename:
     /// - If `bindingState.revision` changed during `agent.list` and the returned list does
     ///   not already match the new binding's target (and hello name, if listed), retries
-    ///   `agent.list` once immediately on the current binding.
-    /// - If the retry finishes with a stable revision, returns `.resolved` (correctly
-    ///   reporting `shared == nil` when the newly bound target is genuinely paused).
+    ///   `agent.list` once immediately on the current binding (dropping any reused session
+    ///   first when the list is non-empty and misses the target).
+    /// - If `bindingState.revision` did not change, `shared` is nil, and the returned list
+    ///   is non-empty (contradicting the cached target), drops any reused session and runs
+    ///   one bounded confirmation `agent.list` over a fresh returning Noise handshake so a
+    ///   live rebind updates `agent.target` cleanly.
+    /// - If the retry finishes with a stable revision (or matches the newly observed
+    ///   binding), returns `.resolved` (correctly reporting `shared == nil` when the target
+    ///   is genuinely paused or still unmatched after confirmation).
     /// - If another rebind overtakes the retry too, returns `.superseded`.
     public static func fetchSharedAgentListing(
         client: HerdrClient,
@@ -289,6 +298,7 @@ extension GuestAccess {
         currentAccess: @Sendable () async -> GuestAccess,
         onBindingObserved: @Sendable (GuestAgentBinding) async -> Void = { _ in }
     ) async throws -> GuestSharedAgentListing {
+        var droppedReusedForMismatch = false
         for attempt in 0..<2 {
             let revBefore = bindingState.revision
             let agents = try await client.agentList()
@@ -314,6 +324,10 @@ extension GuestAccess {
 
                 if !consistentWithNewBinding {
                     if attempt == 0 {
+                        if byID == nil && !agents.isEmpty {
+                            droppedReusedForMismatch = true
+                            client.dropReusedSession()
+                        }
                         client.noteAgentListChanged()
                         continue
                     }
@@ -328,6 +342,18 @@ extension GuestAccess {
                 (agent.terminalID == nil || agent.terminalID?.isEmpty == true)
                     && agent.name == current.agentName
             }
+
+            // On a reused multi_request session, herdr reloads the grant per request without
+            // a new returning Noise handshake. A non-empty listing that misses our cached
+            // target contradicts the cached binding; drop the reused session and confirm once
+            // over a fresh handshake so a live rebind updates `agent.target` cleanly.
+            if shared == nil && !agents.isEmpty && !droppedReusedForMismatch && attempt == 0 {
+                droppedReusedForMismatch = true
+                client.dropReusedSession()
+                client.noteAgentListChanged()
+                continue
+            }
+
             return .resolved(access: current, agents: agents, shared: shared, bindingRevision: after.revision)
         }
         let snap = bindingState.snapshot
