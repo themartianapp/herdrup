@@ -27,7 +27,8 @@ public protocol RelaySocketConnector: Sendable {
     /// socket, or taking the session the call before it left open) to the reply line.
     /// Past it the socket is closed — even while it still waits for the upgrade or the
     /// host's handshake reply — and the call fails with `TransportError.requestTimedOut`.
-    /// A `stream` has no limit.
+    /// A `stream` applies this limit to its handshake/admission only; once admitted, the
+    /// live stream has no limit.
     var roundTripLimit: Duration { get }
     /// How long a session kept open for the next call may sit unused before this client
     /// closes it.
@@ -410,6 +411,10 @@ public struct RelayTransport: HerdrTransport {
             session.close()
             throw GuestError.revoked
         }
+        if Task.isCancelled {
+            session.close()
+            throw CancellationError()
+        }
         if let statement, let source {
             session.keepStatementFresh(statement, host: endpoint.hostID, source: source)
         }
@@ -435,7 +440,9 @@ public struct RelayTransport: HerdrTransport {
             // Its own socket and handshake, as on a host without session reuse. A host that
             // turns out to serve many requests per session keeps the session for the next call.
             let generation = reusable.generation
-            let reply = try await withDeadline { try await exchange(requestLine, reusing: nil, through: $0) }
+            let reply = try await withDeadline(onDiscard: { $0.session?.close() }) {
+                try await exchange(requestLine, reusing: nil, through: $0)
+            }
             if let session = reply.session {
                 reusable.offer(session, from: generation, limits: connector)
             }
@@ -447,7 +454,9 @@ public struct RelayTransport: HerdrTransport {
         defer { reusable.finish(turn, keeping: kept, limits: connector) }
         try Task.checkCancellation()
         kept = nil
-        let reply = try await withDeadline { try await exchange(requestLine, reusing: turn.session, through: $0) }
+        let reply = try await withDeadline(onDiscard: { $0.session?.close() }) {
+            try await exchange(requestLine, reusing: turn.session, through: $0)
+        }
         kept = reply.session
         return reply.line
     }
@@ -472,19 +481,24 @@ public struct RelayTransport: HerdrTransport {
         let session: RelaySession?
     }
 
-    private func withDeadline(
-        _ work: @escaping @Sendable (ClosableConnector) async throws -> Reply
-    ) async throws -> Reply {
-        let sockets = ClosableConnector(connector)
-        let outcome = FirstOutcome<Reply>()
+    private func withDeadline<T: Sendable>(
+        through sockets: ClosableConnector? = nil,
+        onDiscard: (@Sendable (T) -> Void)? = nil,
+        _ work: @escaping @Sendable (ClosableConnector) async throws -> T
+    ) async throws -> T {
+        let sockets = sockets ?? ClosableConnector(connector)
+        let outcome = FirstOutcome<T>()
         let task = Task {
             do {
-                outcome.offer(.success(try await work(sockets)))
+                let value = try await work(sockets)
+                if !outcome.offer(.success(value)) {
+                    onDiscard?(value)
+                }
             } catch {
                 outcome.offer(.failure(error))
             }
         }
-        let end = { @Sendable (error: Error) in
+        let end: @Sendable (Error) -> Void = { error in
             outcome.offer(.failure(error)) {
                 sockets.close()
                 task.cancel()
@@ -624,7 +638,13 @@ public struct RelayTransport: HerdrTransport {
             let sockets = ClosableConnector(connector)
             let task = Task {
                 do {
-                    let session = try await open(through: sockets)
+                    // Bound only the admission handshake (gate wait + dial + Noise hello +
+                    // binding observation) so a stalled stream handshake cannot hold the
+                    // per-grant handshake gate indefinitely and block healthy roundTrips.
+                    // Once admitted, the live stream itself has no deadline.
+                    let session = try await withDeadline(through: sockets, onDiscard: { $0.close() }) {
+                        try await open(through: $0)
+                    }
                     guard holder.adopt(session) else { continuation.finish(); return }
                     try await session.sendLine(requestLine)
                     var lines = LineAccumulator()
@@ -1058,14 +1078,15 @@ private final class FirstOutcome<Value: Sendable>: @unchecked Sendable {
     private var waiter: CheckedContinuation<Value, Error>?
 
     /// Cleanup runs only for the winning offer, outside the lock: closing a socket
-    /// can let the worker finish and offer its own result.
-    func offer(_ result: Result<Value, Error>, beforePublishing cleanup: () -> Void = {}) {
+    /// can let the worker finish and offer its own result. Returns `true` when this offer won.
+    @discardableResult
+    func offer(_ result: Result<Value, Error>, beforePublishing cleanup: () -> Void = {}) -> Bool {
         let first = lock.withLock {
             guard !claimed else { return false }
             claimed = true
             return true
         }
-        guard first else { return }
+        guard first else { return false }
         cleanup()
         let waiter = lock.withLock {
             self.result = result
@@ -1073,6 +1094,7 @@ private final class FirstOutcome<Value: Sendable>: @unchecked Sendable {
             return self.waiter
         }
         waiter?.resume(with: result)
+        return true
     }
 
     func value() async throws -> Value {

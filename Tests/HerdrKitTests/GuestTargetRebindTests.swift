@@ -736,20 +736,24 @@ final class GuestTargetRebindTests: XCTestCase {
         ]
         host.serve = { _ in [Data("{\"id\":\"1\",\"result\":{}}\n".utf8)] }
         let baseConnector = host.connector()
-        let gate = HandshakeGateConnector(base: baseConnector, holdHandshakeIndex: 1, roundTripLimit: .milliseconds(250))
+        let holderGate = HandshakeGateConnector(base: baseConnector, holdHandshakeIndex: 1, roundTripLimit: .seconds(5))
+        let waiterConnector = CustomLimitConnector(base: baseConnector, roundTripLimit: .milliseconds(250))
 
-        let transport = RelayTransport(
-            guestID: "g_cancel_gate", endpoint: host.endpoint, identity: identity, connector: gate)
+        let holderTransport = RelayTransport(
+            guestID: "g_cancel_gate", endpoint: host.endpoint, identity: identity, connector: holderGate)
+        let waiterTransport = RelayTransport(
+            guestID: "g_cancel_gate", endpoint: host.endpoint, identity: identity, connector: waiterConnector)
 
-        // 1. Stream holds the handshake gate while waiting for message-2.
+        // 1. Stream holds the handshake gate while waiting for message-2 (with a longer limit
+        // than the waiting roundTrip so the waiter's own deadline fires first).
         let streamTask = Task {
-            for try await _ in transport.stream(#"{"id":"s","method":"pane.stream"}"#) { break }
+            for try await _ in holderTransport.stream(#"{"id":"s","method":"pane.stream"}"#) { break }
         }
-        try await gate.waitUntilHeld()
+        try await holderGate.waitUntilHeld()
 
         // 2. A roundTrip waiting behind the held handshake times out cleanly via `withDeadline`.
         do {
-            _ = try await transport.roundTrip(#"{"id":"timed","method":"ping"}"#)
+            _ = try await waiterTransport.roundTrip(#"{"id":"timed","method":"ping"}"#)
             XCTFail("expected requestTimedOut while waiting on held handshake gate")
         } catch TransportError.requestTimedOut {
         }
@@ -757,10 +761,10 @@ final class GuestTargetRebindTests: XCTestCase {
         // 3. Cancelling the stalled stream closes its opening socket and releases the gate so
         // a later call succeeds immediately without deadlock.
         streamTask.cancel()
-        gate.releaseHeld()
+        holderGate.releaseHeld()
         _ = try? await streamTask.value
 
-        let reply = try await transport.roundTrip(#"{"id":"after","method":"ping"}"#)
+        let reply = try await waiterTransport.roundTrip(#"{"id":"after","method":"ping"}"#)
         XCTAssertEqual(reply, #"{"id":"1","result":{}}"#)
     }
 
@@ -1284,6 +1288,191 @@ final class GuestTargetRebindTests: XCTestCase {
         XCTAssertEqual(bindingState.revision, 2)
         XCTAssertEqual(host.hellos.count, 2)
     }
+
+    /// A stalled stream handshake (socket stops delivering frames during the Noise handshake)
+    /// must time out at `connector.roundTripLimit`, close its opening socket, release the
+    /// per-grant `ReusableSession` handshake gate, and unblock waiting healthy `roundTrip`
+    /// requests (`agent.list`) so they dial and succeed.
+    func testStalledStreamHandshakeTimesOutAtRoundTripLimitAndUnblocksHealthyRoundTrip() async throws {
+        let host = FakeHost()
+        host.reply = [
+            "ok": true,
+            "guest_id": "g_stalled_stream_gate",
+            "agent": ["name": "alpha", "target": "term_1"],
+        ]
+        let listLine = #"{"id":"1","result":{"agents":[{"terminal_id":"term_1","pane_id":"w1:p1","name":"alpha","agent":"omp","agent_status":"idle","guest_running":true}]}}"#
+        host.serve = { line in
+            let id = ((try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any])?["id"] as? String ?? "1"
+            if line.contains("\"agent.list\"") {
+                let body = listLine.replacingOccurrences(of: "\"id\":\"1\"", with: "\"id\":\"\(id)\"")
+                return [Data((body + "\n").utf8)]
+            }
+            return [Data(#"{"id":"\#(id)","result":{}}"#.utf8 + [0x0a])]
+        }
+
+        let healthyConnector = host.connector()
+        let streamConnector = StallingFirstHandshakeConnector(
+            base: healthyConnector,
+            roundTripLimit: .milliseconds(150))
+        let roundTripConnector = CustomLimitConnector(
+            base: healthyConnector,
+            roundTripLimit: .milliseconds(600))
+
+        let streamTransport = RelayTransport(
+            guestID: "g_stalled_stream_gate", endpoint: host.endpoint, identity: identity,
+            connector: streamConnector)
+        let roundTripTransport = RelayTransport(
+            guestID: "g_stalled_stream_gate", endpoint: host.endpoint, identity: identity,
+            connector: roundTripConnector)
+        let client = HerdrClient(transport: roundTripTransport)
+
+        // 1. Start a stream whose Noise handshake stalls after sending message-1.
+        let streamTask = Task { () -> Result<Void, Error> in
+            do {
+                for try await _ in streamTransport.stream(#"{"id":"s","method":"pane.stream"}"#) {
+                    break
+                }
+                return .success(())
+            } catch {
+                return .failure(error)
+            }
+        }
+        defer { streamTask.cancel() }
+        await streamConnector.waitUntilFirstHandshakeStalled()
+
+        // 2. After a brief delay, fire a healthy concurrent roundTrip (`agent.list`) on the
+        // same grant. Once the stalled stream's 150ms admission deadline expires, it must close
+        // its stalled socket and release the handshake gate so `agent.list` dials and succeeds.
+        try await Task.sleep(nanoseconds: 30_000_000)
+        let agents = try await client.agentList()
+        XCTAssertEqual(agents.map(\.terminalID), ["term_1"])
+        XCTAssertEqual(agents.map(\.name), ["alpha"])
+
+        // 3. Verify the stalled stream ended with `TransportError.requestTimedOut`, closed its
+        // stalled opening socket, and the healthy roundTrip dialed a fresh socket.
+        let streamResult = await streamTask.value
+        switch streamResult {
+        case .failure(TransportError.requestTimedOut(let relayHost)):
+            XCTAssertEqual(relayHost, "relay.test")
+        default:
+            XCTFail("expected stalled stream to fail with requestTimedOut, got \(streamResult)")
+        }
+        XCTAssertTrue(streamConnector.firstSocketClosed, "stalled opening socket must be closed on admission timeout")
+        XCTAssertEqual(healthyConnector.sockets.count, 1, "healthy roundTrip must dial after stalled stream releases the gate")
+
+        // 4. A subsequent roundTrip on the short-limit transport also succeeds immediately.
+        let reply = try await streamTransport.roundTrip(#"{"id":"2","method":"ping"}"#)
+        XCTAssertEqual(reply, #"{"id":"2","result":{}}"#)
+    }
+
+    /// A healthy stream whose Noise handshake completes within `connector.roundTripLimit` must
+    /// stay alive well past `roundTripLimit` (the deadline bounds admission only, never the
+    /// live stream).
+    func testAdmittedStreamStaysAlivePastRoundTripLimit() async throws {
+        let host = FakeHost()
+        host.reply = [
+            "ok": true,
+            "guest_id": "g_long_lived_stream",
+            "agent": ["name": "alpha", "target": "term_1"],
+        ]
+        host.holdReply = { _ in true }
+        host.serve = { _ in [Data("{\"event\":\"after-limit\"}\n".utf8)] }
+
+        let baseConnector = host.connector()
+        let connector = CustomLimitConnector(base: baseConnector, roundTripLimit: .milliseconds(150))
+        let transport = RelayTransport(
+            guestID: "g_long_lived_stream", endpoint: host.endpoint, identity: identity,
+            connector: connector)
+
+        let streamTask = Task { () -> [String] in
+            var lines: [String] = []
+            for try await line in transport.stream(#"{"id":"s","method":"pane.stream"}"#) {
+                lines.append(line)
+            }
+            return lines
+        }
+        defer { streamTask.cancel() }
+
+        // Wait until admission completes and the stream request reaches the host.
+        let waitDeadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while host.requests.isEmpty && ContinuousClock.now < waitDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(host.requests.count, 1, "stream should complete admission and send its request")
+
+        // Stay idle well past roundTripLimit (150ms); admission deadline must not kill it.
+        try await Task.sleep(nanoseconds: 350_000_000)
+        XCTAssertFalse(baseConnector.sockets.first?.closed ?? true, "admitted stream socket must stay open past roundTripLimit")
+
+        // Deliver a frame well after roundTripLimit and verify the stream receives it cleanly.
+        try host.release()
+        let received = try await streamTask.value
+        XCTAssertEqual(received, [#"{"event":"after-limit"}"#])
+    }
+}
+
+/// Connector whose first `connect(to:)` returns a `FakeRelaySocket` that accepts message-1
+/// and never replies (stalling the Noise handshake until `close()` is called); every later
+/// `connect(to:)` delegates to `base`.
+private final class StallingFirstHandshakeConnector: RelaySocketConnector, @unchecked Sendable {
+    private let base: RelaySocketConnector
+    let roundTripLimit: Duration
+    private let lock = NSLock()
+    private var connects = 0
+    private var stalledSocket: FakeRelaySocket?
+    private var message1Seen = false
+    private var stalledWaiter: CheckedContinuation<Void, Never>?
+
+    init(base: RelaySocketConnector, roundTripLimit: Duration) {
+        self.base = base
+        self.roundTripLimit = roundTripLimit
+    }
+
+    var sessionIdleLimit: Duration { base.sessionIdleLimit }
+    var sessionAgeLimit: Duration { base.sessionAgeLimit }
+
+    var firstSocketClosed: Bool {
+        lock.withLock { stalledSocket?.closed ?? false }
+    }
+
+    func connect(to url: URL) -> RelaySocket {
+        let isFirst = lock.withLock { () -> Bool in
+            connects += 1
+            return connects == 1
+        }
+        guard isFirst else { return base.connect(to: url) }
+        let socket = FakeRelaySocket()
+        socket.onSend = { [weak self] _, _ in
+            guard let self else { return }
+            let waiter = self.lock.withLock { () -> CheckedContinuation<Void, Never>? in
+                self.message1Seen = true
+                defer { self.stalledWaiter = nil }
+                return self.stalledWaiter
+            }
+            waiter?.resume()
+        }
+        lock.withLock { stalledSocket = socket }
+        return socket
+    }
+
+    func waitUntilFirstHandshakeStalled() async {
+        await withCheckedContinuation { continuation in
+            let already = lock.withLock { () -> Bool in
+                if message1Seen { return true }
+                stalledWaiter = continuation
+                return false
+            }
+            if already { continuation.resume() }
+        }
+    }
+}
+
+private struct CustomLimitConnector: RelaySocketConnector, @unchecked Sendable {
+    let base: RelaySocketConnector
+    let roundTripLimit: Duration
+    var sessionIdleLimit: Duration { base.sessionIdleLimit }
+    var sessionAgeLimit: Duration { base.sessionAgeLimit }
+    func connect(to url: URL) -> RelaySocket { base.connect(to: url) }
 }
 
 /// Wraps a `FakeConnector` and holds delivering message-2 on the `holdHandshakeIndex`-th
@@ -1379,6 +1568,9 @@ private final class DelayedMessage2Socket: RelaySocket, @unchecked Sendable {
                     return false
                 }
                 if done { continuation.resume() }
+            }
+            if lock.withLock({ closed }) {
+                return .closed(code: 1000, reason: nil)
             }
         }
         return event
