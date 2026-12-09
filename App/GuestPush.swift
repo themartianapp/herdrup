@@ -24,6 +24,47 @@ final class GuestFeaturesModel: ObservableObject, @unchecked Sendable {
     }
 }
 
+/// The shared agent binding (`agent.target`, optional `agent.name`) from the host's most
+/// recent returning hello reply. `latest` updates synchronously on the handshake thread so a
+/// caller resuming right after `agent.list` sees a rebound target immediately, while
+/// `current` publishes on the main thread for SwiftUI views.
+final class GuestAgentBindingModel: ObservableObject, @unchecked Sendable {
+    @Published private(set) var current: GuestAgentBinding?
+    private let lock = NSLock()
+    private var _latest: GuestAgentBinding?
+
+    init(_ initial: GuestAgentBinding? = nil) {
+        current = initial
+        _latest = initial
+    }
+
+    var latest: GuestAgentBinding? { lock.withLock { _latest } }
+
+    /// Hands the transport a sink that records `latest` synchronously and publishes on the
+    /// main thread, invoking `onMain` once on the main actor.
+    func sink(
+        onMain: (@MainActor @Sendable (GuestAgentBinding) -> Void)? = nil
+    ) -> @Sendable (GuestAgentBinding) -> Void {
+        { [weak self] binding in
+            if let self {
+                self.lock.withLock { self._latest = binding }
+            }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self?.update(binding)
+                    onMain?(binding)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func update(_ binding: GuestAgentBinding) {
+        lock.withLock { _latest = binding }
+        if current != binding { current = binding }
+    }
+}
+
 /// The app's side of guest push (herdrup#338, #343): `GuestPushCoordinator` (HerdrKit)
 /// decides and registers; this publishes its state to the guest's screens on the main
 /// thread and supplies the live iOS system, or a scripted one under the screenshot mocks

@@ -318,6 +318,9 @@ public struct RelayTransport: HerdrTransport {
     let connector: RelaySocketConnector
     /// Hears each session's hello `features`, before the session's request is answered.
     let onFeatures: (@Sendable (GuestFeatures) -> Void)?
+    /// Hears each session's hello `agent` binding (`target` and optional `name`), before the
+    /// session's request is answered.
+    let onAgentBinding: (@Sendable (GuestAgentBinding) -> Void)?
 
     /// Whether every hello carries the account's statement, and where it comes from.
     public enum Account: Sendable {
@@ -357,13 +360,15 @@ public struct RelayTransport: HerdrTransport {
 
     public init(guestID: String, endpoint: RelayEndpoint, identity: GuestIdentity, account: Account = .plain,
                 connector: RelaySocketConnector = URLSessionRelayConnector(),
-                onFeatures: (@Sendable (GuestFeatures) -> Void)? = nil) {
+                onFeatures: (@Sendable (GuestFeatures) -> Void)? = nil,
+                onAgentBinding: (@Sendable (GuestAgentBinding) -> Void)? = nil) {
         self.endpoint = endpoint
         self.identity = identity
         self.guestID = guestID
         self.account = account
         self.connector = connector
         self.onFeatures = onFeatures
+        self.onAgentBinding = onAgentBinding
         self.reusable = ReusableSession.shared(
             ReusableSession.Key(endpoint: endpoint, guestID: guestID, device: identity.publicKey))
     }
@@ -390,6 +395,9 @@ public struct RelayTransport: HerdrTransport {
         }
         reusable.learn(multiRequest: session.multiRequest)
         onFeatures?(GuestFeatures(helloReply: session.reply))
+        if let binding = GuestAgentBinding(helloReply: session.reply) {
+            onAgentBinding?(binding)
+        }
         return session
     }
 
@@ -481,8 +489,11 @@ public struct RelayTransport: HerdrTransport {
             sockets.adopt(reused.socket)
             if reused.claim() {
                 // This transport did not run the session's handshake; its consumer hears the
-                // features that handshake authenticated, as on a session of its own.
+                // features and agent binding that handshake authenticated, as on a session of its own.
                 onFeatures?(GuestFeatures(helloReply: reused.reply))
+                if let binding = GuestAgentBinding(helloReply: reused.reply) {
+                    onAgentBinding?(binding)
+                }
                 do {
                     try await reused.sendLine(requestLine)
                     return try await reply(on: reused)

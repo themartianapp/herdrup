@@ -10,6 +10,7 @@ struct GuestPaneView: View {
     let client: HerdrClient
     let access: GuestAccess
     @ObservedObject var features: GuestFeaturesModel
+    @ObservedObject var agentBinding: GuestAgentBindingModel
     @Binding var tab: GuestPaneTab
     /// This agent's unread Grams, for the Gram button's count.
     let gramUnread: Int
@@ -22,18 +23,33 @@ struct GuestPaneView: View {
     let onClose: () -> Void
 
     init(client: HerdrClient, access: GuestAccess, features: GuestFeaturesModel,
+         agentBinding: GuestAgentBindingModel = GuestAgentBindingModel(),
          tab: Binding<GuestPaneTab>, gramUnread: Int = 0, onOpenGram: (() -> Void)? = nil,
          callProbes: Bool = true, onClose: @escaping () -> Void) {
+        let initial = access.effective(with: agentBinding.latest)
         self.client = client
-        self.access = access
+        self.access = initial
         self.features = features
-        _chatModel = StateObject(wrappedValue: ChatModel(target: access.agentTarget))
-        _topicsModel = StateObject(wrappedValue: TopicsModel(target: access.agentTarget))
+        self.agentBinding = agentBinding
+        _chatModel = StateObject(wrappedValue: ChatModel(target: initial.agentTarget))
+        _topicsModel = StateObject(wrappedValue: TopicsModel(target: initial.agentTarget))
         _tab = tab
         self.gramUnread = gramUnread
         self.onOpenGram = onOpenGram
         self.callProbes = callProbes
         self.onClose = onClose
+    }
+
+    /// Live share for SwiftUI body rendering (tracks both parent updates and live rebinds).
+    private var displayAccess: GuestAccess {
+        access.effective(with: agentBinding.current ?? agentBinding.latest)
+    }
+
+    /// Live share for long-running tasks (`pollLoop` / `refresh` / `send`) whose captured
+    /// `self.access` predates a rebind or rename.
+    private var currentAccess: GuestAccess {
+        (SharedMachinesStore.shared.access(id: access.id) ?? access)
+            .effective(with: agentBinding.latest)
     }
 
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -232,13 +248,13 @@ struct GuestPaneView: View {
                                onOpenTerminal: { tab = .terminal })
                         .padding(.bottom, -(bottomChromeHeight + ComposerStyle.restingHeight + 8))
                 }
-                if guestPush.asking == access.id, let current = features.current {
+                if guestPush.asking == displayAccess.id, let current = features.current {
                     GuestPushPrompt(
-                        agentName: access.agentName, ownerName: access.ownerName, gram: current.gram,
+                        agentName: displayAccess.agentName, ownerName: displayAccess.ownerName, gram: current.gram,
                         onEnable: {
-                            Task { await guestPush.turnOn(access, client: client) }
+                            Task { await guestPush.turnOn(displayAccess, client: client) }
                         },
-                        onDecline: { guestPush.decline(access) })
+                        onDecline: { guestPush.decline(displayAccess) })
                     .padding(.horizontal, 12).padding(.bottom, 10)
                     .transition(.opacity)
                 }
@@ -426,7 +442,7 @@ struct GuestPaneView: View {
     // MARK: - Header
 
     private var heading: String {
-        var parts = [agent?.name ?? access.agentName]
+        var parts = [agent?.name ?? displayAccess.agentName]
         if let kind = agent?.agent, !kind.isEmpty, !parts.contains(kind) { parts.append(kind) }
         if let folder = agent?.guestFolder { parts.append(folder) }
         return parts.joined(separator: " · ")
@@ -494,7 +510,7 @@ struct GuestPaneView: View {
     private var actionsMenu: some View {
         Menu {
             if showingTerminal {
-                TerminalCopyMenuSection(client: client, paneID: access.agentTarget)
+                TerminalCopyMenuSection(client: client, paneID: displayAccess.agentTarget)
             }
             // Chat size remains available even when the host cannot resize the terminal.
             if showingChat || (showingTerminal && !resizeRefused &&
@@ -599,7 +615,7 @@ struct GuestPaneView: View {
             // Unmounted while the host refuses the stream, and remounted fresh on recovery.
             if availability == .connecting || availability == .running {
                 LiveTerminalView(
-                    client: client, paneID: access.agentTarget, viewOnly: true,
+                    client: client, paneID: displayAccess.agentTarget, viewOnly: true,
                     fitsStreamWidth: resizeRefused,
                     onResizeRefused: { resizeRefused = true },
                     onStreamEnded: streamEnded,
@@ -619,7 +635,7 @@ struct GuestPaneView: View {
                     fileDrop: showingTerminal && canAttach ? TerminalFileDrop(
                         onTargetChange: { terminalDropTargeted = $0 },
                         onDrop: { acceptDroppedFiles($0) }) : nil)
-                    .id(streamGen)
+                    .id("\(displayAccess.agentTarget)#\(streamGen)")
                     .accessibilityIdentifier("guest-terminal")
                     // The owner's terminal inset.
                     .padding(.horizontal, 8)
@@ -668,14 +684,14 @@ struct GuestPaneView: View {
     private var centerMessage: (icon: String, title: String, detail: String)? {
         switch availability {
         case .paused:
-            return ("pause.fill", "\(access.agentName) isn't running",
+            return ("pause.fill", "\(displayAccess.agentName) isn't running",
                     "The shared agent isn't available in this terminal. Your messages and files so far are still in the transcript.")
         case .offline:
-            return ("wifi.slash", "\(access.machineLabel) is offline",
-                    "HerdrUp will reconnect when \(access.ownerName)'s machine is back online.")
+            return ("wifi.slash", "\(displayAccess.machineLabel) is offline",
+                    "HerdrUp will reconnect when \(displayAccess.ownerName)'s machine is back online.")
         case .lost:
-            return ("lock.fill", "Your access to \(access.agentName) has ended",
-                    "\(access.ownerName) removed your access. Ask \(access.ownerName) for a new invite to talk to \(access.agentName) again.")
+            return ("lock.fill", "Your access to \(displayAccess.agentName) has ended",
+                    "\(displayAccess.ownerName) removed your access. Ask \(displayAccess.ownerName) for a new invite to talk to \(displayAccess.agentName) again.")
         case .connecting, .running:
             return nil
         }
@@ -735,12 +751,12 @@ struct GuestPaneView: View {
                     .accessibilityIdentifier("guest-note")
             } else if waitingForOwner {
                 Image(systemName: "clock").font(.system(size: 12, weight: .semibold))
-                Text("\(access.agentName) is asking a question only \(access.ownerName) can answer")
+                Text("\(displayAccess.agentName) is asking a question only \(displayAccess.ownerName) can answer")
                     .accessibilityIdentifier("guest-blocked-banner")
             } else if isBlocked {
                 Image(systemName: "questionmark.circle").font(.system(size: 12, weight: .semibold))
-                Text(showingTerminal ? "\(access.agentName) is asking a question · answer with the keys below"
-                                     : "\(access.agentName) is asking a question")
+                Text(showingTerminal ? "\(displayAccess.agentName) is asking a question · answer with the keys below"
+                                     : "\(displayAccess.agentName) is asking a question")
                     .accessibilityIdentifier("guest-question-banner")
             } else if availability == .running || availability == .connecting {
                 Image(systemName: "eye").font(.system(size: 12, weight: .semibold))
@@ -766,10 +782,10 @@ struct GuestPaneView: View {
         case .lost: return Text("Access removed")
         case .running: break
         }
-        let full = access.composerPlaceholder
-        guard full.hasSuffix(access.guestName) else { return Text(full) }
-        let lead = String(full.dropLast(access.guestName.count))
-        return Text(lead) + Text(access.guestName).font(Typography.app(16, .medium)).foregroundColor(Palette.textDim)
+        let full = displayAccess.composerPlaceholder
+        guard full.hasSuffix(displayAccess.guestName) else { return Text(full) }
+        let lead = String(full.dropLast(displayAccess.guestName.count))
+        return Text(lead) + Text(displayAccess.guestName).font(Typography.app(16, .medium)).foregroundColor(Palette.textDim)
     }
 
     private var composer: some View {
@@ -830,7 +846,7 @@ struct GuestPaneView: View {
                 MicButton(
                     text: $reply,
                     recording: $dictating,
-                    context: VoiceContext(activeAgent: agent?.name ?? access.agentName)
+                    context: VoiceContext(activeAgent: agent?.name ?? displayAccess.agentName)
                 )
                     .fixedSize()
                     .disabled(!canCompose || sending)
@@ -955,10 +971,18 @@ struct GuestPaneView: View {
     private func refresh() async {
         do {
             let agents = try await client.agentList()
+            if let binding = agentBinding.latest {
+                SharedMachinesStore.shared.rebind(id: access.id, to: binding)
+            }
+            let current = currentAccess
             // The grant's terminal or pane id first; name may be null in a guest's projection.
-            let shared = agents.first(where: access.isSharedAgent)
-                ?? agents.first { $0.name == access.agentName }
+            let shared = agents.first(where: current.isSharedAgent)
+                ?? agents.first { $0.name == current.agentName }
             agent = shared ?? agent
+            if let renamed = current.renamed(listing: agents) {
+                SharedMachinesStore.shared.update(renamed)
+                client.contentCache?.updateSharedAgent(target: renamed.agentTarget, name: renamed.agentName)
+            }
             connectionNote = nil
             // No agent, or one the host says isn't in the foreground: paused.
             if let shared, shared.guestRunning != false {
@@ -967,10 +991,11 @@ struct GuestPaneView: View {
                 setAvailability(.paused)
             }
         } catch {
+            let current = currentAccess
             // Anything but a change of availability (host busy, a dropped or refused
             // connection) is worth retrying: say so and keep polling.
             connectionNote = apply(error) ? nil
-                : "Can't reach \(access.machineLabel) (\(GuestError.classify(error)?.description ?? error.localizedDescription)). Trying again…"
+                : "Can't reach \(current.machineLabel) (\(GuestError.classify(error)?.description ?? error.localizedDescription)). Trying again…"
         }
     }
 
@@ -1071,8 +1096,9 @@ struct GuestPaneView: View {
                 }
                 chatModel.updateOutgoing(outgoingID, state: .sending, wireText: prompt)
                 promptAttempted = true
+                let current = currentAccess
                 let receipt = try await client.prompt(
-                    pane: access.agentTarget, text: prompt,
+                    pane: current.agentTarget, text: prompt,
                     waitUntil: HerdrClient.anyAgentStatus, timeoutMs: 6000)
                 chatModel.updateOutgoing(outgoingID, state: receipt == .submitted ? .submitted : .unconfirmed)
                 // Each file's staged bytes went when its gram posted (the sender), and each
@@ -1117,10 +1143,11 @@ struct GuestPaneView: View {
     /// once, the rest are awaited, and only one whose upload failed or the host lost
     /// uploads here.
     private func deliver(_ batch: [ComposerAttachment]) async throws -> [GramAttachmentPrompt.Delivered] {
-        let target = access.liveAgentName(listed: agent)
+        let current = currentAccess
+        let target = current.liveAgentName(listed: agent)
         let sender = uploader.sender(client: client, into: $attachments, post: { _, attachment in
             try await client.guestGramPost(
-                text: "Attachment from \(access.guestName).", to: target,
+                text: "Attachment from \(current.guestName).", to: target,
                 attachment: attachment
             ).id
         })
@@ -1138,17 +1165,18 @@ struct GuestPaneView: View {
     }
 
     private func failureNote(_ error: Error) -> String {
+        let current = currentAccess
         if let guest = GuestError.classify(error) {
             apply(error)
             switch guest {
-            case .paused: return "\(access.agentName) isn't running, so it wasn't sent."
-            case .revoked: return "\(access.ownerName) revoked your access."
-            case .forbidden: return "\(access.ownerName)'s machine doesn't allow that."
+            case .paused: return "\(current.agentName) isn't running, so it wasn't sent."
+            case .revoked: return "\(current.ownerName) revoked your access."
+            case .forbidden: return "\(current.ownerName)'s machine doesn't allow that."
             default: return guest.description
             }
         }
         if let api = error as? APIError, api.code == "invalid_params" {
-            return "\(access.ownerName)'s machine refused the message: \(api.message)"
+            return "\(current.ownerName)'s machine refused the message: \(api.message)"
         }
         return "Couldn't send: \(error.localizedDescription)"
     }

@@ -74,6 +74,35 @@ public struct GuestAccess: Codable, Equatable, Hashable, Sendable, Identifiable 
                            endpoint: endpoint, acceptedAt: acceptedAt, accountBound: accountBound)
     }
 
+    /// This share updated with the host's hello `agent` binding (a recreated terminal's new
+    /// `target`, and its current `name` if valid), or nil when neither changed or the target
+    /// is invalid. Preserves every other field of the grant.
+    public func rebound(to binding: GuestAgentBinding) -> GuestAccess? {
+        guard let nextTarget = GuestAgentBinding.validTarget(binding.target) else { return nil }
+        let nextName = binding.name.flatMap(GuestAgentBinding.validName) ?? agentName
+        guard nextTarget != agentTarget || nextName != agentName else { return nil }
+        return GuestAccess(guestID: guestID, guestName: guestName, machineLabel: machineLabel,
+                           ownerName: ownerName, agentName: nextName, agentTarget: nextTarget,
+                           endpoint: endpoint, acceptedAt: acceptedAt, accountBound: accountBound)
+    }
+
+    /// This share with `binding` applied when valid and changed, else `self`.
+    public func effective(with binding: GuestAgentBinding?) -> GuestAccess {
+        binding.flatMap(rebound(to:)) ?? self
+    }
+
+    /// Applies `binding` to the share matching `id` in `shares`, returning the updated share
+    /// when it exists and changed. Never inserts or resurrects a removed share.
+    @discardableResult
+    public static func applyRebind(
+        _ binding: GuestAgentBinding, forID id: GuestAccess.ID, in shares: inout [GuestAccess]
+    ) -> GuestAccess? {
+        guard let index = shares.firstIndex(where: { $0.id == id }),
+              let updated = shares[index].rebound(to: binding) else { return nil }
+        shares[index] = updated
+        return updated
+    }
+
     /// The name to address the shared agent by (a guest's `gram.post` `to`): the one the
     /// host lists it under now, since the saved name is stale between the owner renaming
     /// the agent and the next home poll; else the saved one.
@@ -84,16 +113,21 @@ public struct GuestAccess: Codable, Equatable, Hashable, Sendable, Identifiable 
 
     /// `onFeatures` hears what the host advertises in every session's hello reply, so a
     /// share whose owner turned Gram on (or a host that learned guest push) shows it on
-    /// the next call without a new accept. `statements` gives an account-bound share its
-    /// statement for each hello; without one its calls fail with `.accountStatement(.signedOut)`.
+    /// the next call without a new accept. `onAgentBinding` hears the host's current
+    /// `agent.target` (and optional `agent.name`) on every returning hello reply, so a
+    /// grant whose terminal was recreated rebinds automatically. `statements` gives an
+    /// account-bound share its statement for each hello; without one its calls fail with
+    /// `.accountStatement(.signedOut)`.
     public func transport(
         identity: GuestIdentity, statements: GuestStatementSource? = nil,
         connector: RelaySocketConnector = URLSessionRelayConnector(),
-        onFeatures: (@Sendable (GuestFeatures) -> Void)? = nil
+        onFeatures: (@Sendable (GuestFeatures) -> Void)? = nil,
+        onAgentBinding: (@Sendable (GuestAgentBinding) -> Void)? = nil
     ) -> RelayTransport {
         RelayTransport(guestID: guestID, endpoint: endpoint, identity: identity,
                        account: accountBound ? .bound(statements) : .plain,
-                       connector: connector, onFeatures: onFeatures)
+                       connector: connector, onFeatures: onFeatures,
+                       onAgentBinding: onAgentBinding)
     }
 }
 
@@ -122,6 +156,51 @@ public struct GuestFeatures: Equatable, Hashable, Sendable {
     /// Read by the transport only: it is not a feature the app shows, compares or saves.
     static func multiRequest(helloReply: [String: Any]) -> Bool {
         (helloReply["features"] as? [String: Any])?["multi_request"] as? Bool ?? false
+    }
+}
+
+/// The shared agent as the host's hello reply identifies it (`agent.target`, and optional
+/// `agent.name`). When an owner recreates the shared agent in a new terminal, herdr rebinds
+/// the grant to the new `terminal_id` and sends it in every returning guest handshake reply.
+public struct GuestAgentBinding: Equatable, Hashable, Sendable {
+    public static let maxTargetLength = 256
+
+    /// The host-local terminal or pane id of the shared agent.
+    public let target: String
+    /// The shared agent's current name, if the host included a valid non-empty one.
+    public let name: String?
+
+    public init(target: String, name: String? = nil) {
+        self.target = target
+        self.name = name
+    }
+
+    /// Reads `agent` from a decoded hello reply. Returns nil when `agent` is absent or
+    /// `agent.target` is missing, empty, or invalid, so an older host or malformed reply
+    /// never clobbers a saved target.
+    public init?(helloReply: [String: Any]) {
+        guard let agent = helloReply["agent"] as? [String: Any],
+              let target = Self.validTarget(agent["target"]) else { return nil }
+        self.init(target: target, name: Self.validName(agent["name"]))
+    }
+
+    static func validTarget(_ value: Any?) -> String? {
+        guard let string = value as? String, !string.isEmpty,
+              string.count <= maxTargetLength,
+              !string.unicodeScalars.contains(where: {
+                  CharacterSet.controlCharacters.contains($0) || CharacterSet.whitespacesAndNewlines.contains($0)
+              })
+        else { return nil }
+        return string
+    }
+
+    static func validName(_ value: Any?) -> String? {
+        guard let string = value as? String else { return nil }
+        let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, string.count <= GuestInvite.maxLabelLength,
+              !string.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+        else { return nil }
+        return trimmed
     }
 }
 
@@ -218,7 +297,8 @@ public enum GuestSession {
             return string
         }
         let agent = reply["agent"] as? [String: Any]
-        guard let guestID = text(reply["guest_id"]), let target = text(agent?["target"]),
+        guard let guestID = text(reply["guest_id"]),
+              let target = GuestAgentBinding.validTarget(agent?["target"]),
               let guestName = text(reply["name"]) ?? expected.guestName else {
             throw GuestError.secureChannelFailed("the host's answer is incomplete")
         }
@@ -228,7 +308,7 @@ public enum GuestSession {
             guestName: guestName,
             machineLabel: text(reply["machine_label"]) ?? expected.machineLabel,
             ownerName: text(reply["owner_name"]) ?? expected.ownerName,
-            agentName: text(agent?["name"]) ?? expected.agentName,
+            agentName: GuestAgentBinding.validName(agent?["name"]) ?? expected.agentName,
             agentTarget: target,
             endpoint: endpoint,
             acceptedAt: now,

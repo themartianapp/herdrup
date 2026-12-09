@@ -86,14 +86,15 @@ public final class ContentCache: @unchecked Sendable {
     /// agent it shows (as `GuestAccess.agentTarget` and `agentName`).
     public func scope(machine: String, session: String?) -> ContentCacheScope {
         let owner = Owner.machine(machine)
-        return ContentCacheScope(cache: self, owner: owner, session: session, sharedTarget: nil, sharedName: nil,
+        return ContentCacheScope(cache: self, owner: owner, session: session, sharedAgent: nil,
                                  lease: lease(for: owner))
     }
 
     public func scope(share id: String, sharedTarget: String, sharedName: String? = nil) -> ContentCacheScope {
         let owner = Owner.share(id)
-        return ContentCacheScope(cache: self, owner: owner, session: nil, sharedTarget: sharedTarget,
-                                 sharedName: sharedName, lease: lease(for: owner))
+        return ContentCacheScope(cache: self, owner: owner, session: nil,
+                                 sharedAgent: ContentCacheScope.SharedAgentFilter(target: sharedTarget, name: sharedName),
+                                 lease: lease(for: owner))
     }
 
     private func lease(for owner: Owner) -> Lease {
@@ -280,18 +281,51 @@ public final class ContentCache: @unchecked Sendable {
 /// `HerdrClient`, which records the replies a cold start paints from; the views read the
 /// same values back through `client.contentCache`.
 public struct ContentCacheScope: Sendable {
+    final class SharedAgentFilter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var target: String
+        private var name: String?
+
+        init(target: String, name: String?) {
+            self.target = target
+            self.name = name
+        }
+
+        func snapshot() -> (target: String, name: String?) {
+            lock.withLock { (target, name) }
+        }
+
+        func update(target: String, name: String?) {
+            lock.withLock {
+                self.target = target
+                if let name { self.name = name }
+            }
+        }
+    }
+
     public let cache: ContentCache
     public let owner: ContentCache.Owner
     /// The herdr session; nil is the default session. Always nil for a share.
     public let session: String?
     /// For a guest share: the one agent the share shows. Nothing about any other agent is
-    /// kept, even when the host's reply carries it.
-    public let sharedTarget: String?
-    /// The shared agent's name, for a host whose list omits its ids (as the guest home
-    /// matches it).
-    public let sharedName: String?
+    /// kept, even when the host's reply carries it. Shared across copies so a live target
+    /// rebind updates the scope already held by `HerdrClient`.
+    let sharedAgent: SharedAgentFilter?
     /// Taken when the scope was made; a wipe of `owner` after that ends this scope's writes.
     let lease: ContentCache.Lease
+
+    /// For a guest share: the one agent target the share shows.
+    public var sharedTarget: String? { sharedAgent?.snapshot().target }
+    /// The shared agent's name, for a host whose list omits its ids (as the guest home
+    /// matches it).
+    public var sharedName: String? { sharedAgent?.snapshot().name }
+
+    /// Updates the agent target (and optional name) this share scope filters and caches for
+    /// after a host rebind or rename. No-op on a machine scope or when `target` is invalid.
+    public func updateSharedAgent(target: String, name: String? = nil) {
+        guard let sharedAgent, let validTarget = GuestAgentBinding.validTarget(target) else { return }
+        sharedAgent.update(target: validTarget, name: name.flatMap(GuestAgentBinding.validName))
+    }
 
     private func put(_ data: Data, at path: String, sentAt: ContinuousClock.Instant? = nil) {
         cache.write(data, to: path, owner: owner, lease: lease, sentAt: sentAt)
@@ -325,7 +359,7 @@ public struct ContentCacheScope: Sendable {
         directory + "/term-" + ContentCache.fileSafe(pane) + ".txt"
     }
 
-    private func shows(_ target: String) -> Bool { sharedTarget.map { $0 == target } ?? true }
+    private func shows(_ target: String) -> Bool { sharedAgent.map { $0.snapshot().target == target } ?? true }
 
     // MARK: Reads (the cold-start paint)
 
@@ -360,7 +394,7 @@ public struct ContentCacheScope: Sendable {
 
     /// The Gram inbox's last first page. Never for a guest: a share has no owner inbox.
     public func gramHead() -> GramListAnswer? {
-        guard sharedTarget == nil, let data = cache.read(gramPath),
+        guard sharedAgent == nil, let data = cache.read(gramPath),
               let result = try? JSONDecoder().decode(ResultEnvelope<GramListResult>.self, from: data).result,
               result.messages != nil
         else { return nil }
@@ -403,11 +437,11 @@ public struct ContentCacheScope: Sendable {
     /// Kept unless a reply to a newer request already was, from any client of this machine
     /// and session. For a guest, only the shared agent's row is kept.
     func recordAgentList(_ responseLine: String, sentAt: ContinuousClock.Instant) {
-        guard let sharedTarget else {
+        guard let filter = sharedAgent?.snapshot() else {
             put(Data(responseLine.utf8), at: agentsPath, sentAt: sentAt)
             return
         }
-        guard let filtered = Self.keepingOnlyAgent(sharedTarget, named: sharedName, in: responseLine) else { return }
+        guard let filtered = Self.keepingOnlyAgent(filter.target, named: filter.name, in: responseLine) else { return }
         put(filtered, at: agentsPath, sentAt: sentAt)
     }
 
@@ -417,7 +451,7 @@ public struct ContentCacheScope: Sendable {
     }
 
     func recordGramHead(_ responseLine: String) {
-        guard sharedTarget == nil else { return }
+        guard sharedAgent == nil else { return }
         put(Data(responseLine.utf8), at: gramPath)
     }
 

@@ -242,10 +242,20 @@ final class GuestGramInbox: ObservableObject {
         guard let grant = grants[id] else { return }
         let client = grant.connection.client
         let agents = try await client.agentList()
+        guard grants[id] === grant else { return }
+        if let binding = grant.connection.agentBinding.latest {
+            let rebound = SharedMachinesStore.shared.rebind(id: id, to: binding)
+                ?? grant.access.rebound(to: binding)
+            if let rebound, rebound != grant.access {
+                grant.access = rebound
+                publishShares()
+            }
+        }
         let listed = agents.first(where: grant.access.isSharedAgent)
         if let renamed = grant.access.renamed(listing: agents) {
             grant.access = renamed
             SharedMachinesStore.shared.update(renamed)
+            client.contentCache?.updateSharedAgent(target: renamed.agentTarget, name: renamed.agentName)
             publishShares()
         }
         try await client.guestGramPost(text: text, to: grant.access.liveAgentName(listed: listed))
