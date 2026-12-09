@@ -322,6 +322,37 @@ final class GuestGramFeedTests: XCTestCase {
         XCTAssertEqual(feed.unreadCount, 0)
     }
 
+    /// F2a: a failed `gram.mark_read` followed by a successful `refresh` returning the exact
+    /// same row IDs (even without an intervening failed refresh) clears read-mark backoff so
+    /// an immediate retry succeeds.
+    func testFailedMarkReadThenSameIDSuccessfulRefreshClearsBackoffForImmediateRetry() async {
+        let failure = #"{"id":"$ID","error":{"code":"internal","message":"transient"}}"#
+        let ok = #"{"id":"$ID","result":{"type":"ok"}}"#
+        let host = ScriptedHost([
+            Self.page(["m1"]), // 1. initial refresh
+            failure,           // 2. mark_read fails transiently (lastError remains nil)
+            Self.page(["m1"]), // 3. subsequent refresh succeeds with the exact same row IDs
+            ok,                // 4. immediate retry succeeds without waiting out backoff
+        ])
+        let client = HerdrClient(transport: host)
+        let feed = GuestGramFeed()
+        let t0 = Date(timeIntervalSince1970: 6_000)
+
+        await feed.refresh(client: client)
+        XCTAssertEqual(feed.unreadCount, 1)
+
+        await feed.markRead(["m1"], client: client, now: t0)
+        XCTAssertEqual(feed.unreadCount, 1, "failed mark_read restores unread state")
+        XCTAssertNil(feed.lastError, "no refresh failed")
+
+        await feed.refresh(client: client)
+        XCTAssertEqual(feed.messages.map(\.id), ["m1"], "same row IDs returned")
+        XCTAssertNil(feed.lastError)
+
+        await feed.markRead(["m1"], client: client, now: t0 + 1)
+        XCTAssertEqual(feed.unreadCount, 0, "successful same-ID refresh clears backoff for immediate retry")
+    }
+
     /// Answers each call with the next scripted line.
     private final class ScriptedHost: HerdrTransport, @unchecked Sendable {
         private var lines: [String]

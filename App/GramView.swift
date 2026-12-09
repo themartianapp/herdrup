@@ -2963,14 +2963,14 @@ struct GramView: View {
         for _ in 0..<2 {
             var stillInFlight: [String] = []
             for id in pending {
-                // Reusing the existing in-flight set is what stops a duplicate `gram.mark_read`.
-                guard !readTracker.isInFlight(id) else { stillInFlight.append(id); continue }
                 // Someone else's pass already read it; nothing left to do for this id.
                 // An id absent from the window is NOT skipped: it came from the
                 // unread-only fetch, so it is unread and simply older than the page.
                 if let loaded = serverMessages.first(where: { $0.id == id }), !loaded.isUnread {
                     continue
                 }
+                // Reusing the existing in-flight set via `beginForced` is the sole claim
+                // operation and stops a duplicate `gram.mark_read`.
                 guard readTracker.beginForced(id) else { stillInFlight.append(id); continue }
                 attempted += 1
                 do {
