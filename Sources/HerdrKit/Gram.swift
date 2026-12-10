@@ -220,11 +220,6 @@ public struct GramNotificationStatus: Codable, Hashable, Sendable {
     /// Whether delivery is still in flight on the daemon.
     public var isPending: Bool { status == .pending }
 
-    /// Whether the daemon delivered the notification to the agent.
-    public var isDelivered: Bool {
-        status == .deliveredInbox || status == .deliveredPrompt
-    }
-
     /// Status line split into a semibold lead word and its trailing detail, matching
     /// `GramRow`'s existing `"Delivered to …"` / `"Grabbed by …"` formatting.
     public var displayParts: (lead: String, rest: String) {
@@ -251,12 +246,6 @@ public struct GramNotificationStatus: Codable, Hashable, Sendable {
         case .unknown:
             return ("Saved", "")
         }
-    }
-
-    /// Full human-readable notification status line for owner-sent messages.
-    public var displayText: String {
-        let parts = displayParts
-        return parts.rest.isEmpty ? parts.lead : "\(parts.lead) \(parts.rest)"
     }
 }
 
@@ -368,6 +357,48 @@ public struct GramMessage: Decodable, Identifiable, Sendable, Equatable {
         return GramReplyPreview.from(message: parent)
     }
 
+    /// O(1) dictionary variant of `resolvedReplyPreview(in:)` for feed render passes that
+    /// snapshot the loaded message lookup table once.
+    public func resolvedReplyPreview(in messagesByID: [String: GramMessage]) -> GramReplyPreview? {
+        if let replyPreview { return replyPreview }
+        guard let replyTo, let parent = messagesByID[replyTo] else {
+            return nil
+        }
+        return GramReplyPreview.from(message: parent)
+    }
+
+    /// Header label for the composer's reply banner when replying to this message.
+    ///
+    /// Consults any explicit `@recipient` active in the draft (or preserved for an attachment
+    /// retry) first, then the server's `replyTarget` hint so replying to your own direct Gram
+    /// or a renamed agent shows the actual target (e.g. `"Replying to You → alpha"` or
+    /// `"Replying to scout → @builder"`). Never claims an agent is offline.
+    public func replyBannerTitle(explicitRecipient: String? = nil) -> String {
+        let senderLabel = isFromAgent ? senderAgentName : "You"
+        if let explicitRecipient, !explicitRecipient.isEmpty {
+            let explicitName = Self.agentName(from: explicitRecipient)
+            if !isFromAgent || explicitName.caseInsensitiveCompare(senderLabel) != .orderedSame {
+                return "Replying to \(senderLabel) → @\(explicitName)"
+            }
+            return "Replying to \(senderLabel)"
+        }
+        if let replyTarget, !replyTarget.isEmpty {
+            let targetName = Self.agentName(from: replyTarget)
+            if !isFromAgent || targetName.caseInsensitiveCompare(senderLabel) != .orderedSame {
+                return "Replying to \(senderLabel) → \(targetName)"
+            }
+        }
+        return "Replying to \(senderLabel)"
+    }
+
+    /// Short recipient label for the composer placeholder while replying to this message.
+    public var replyPlaceholderTarget: String {
+        if let replyTarget, !replyTarget.isEmpty {
+            return Self.agentName(from: replyTarget)
+        }
+        return isFromAgent ? senderAgentName : "You"
+    }
+
     /// The attachment as a one-line preview names it: the file's name, "<name> (expired)"
     /// for one the store expired, nil for none.
     public var attachmentPreview: String? {
@@ -415,6 +446,154 @@ public struct GramMessage: Decodable, Identifiable, Sendable, Equatable {
     public var isUnread: Bool { isFromAgent && !readByOwner }
 
     public var createdAt: Date { Date(timeIntervalSince1970: Double(createdUnixMs) / 1000.0) }
+}
+
+/// Preserves destination routing and notification deduplication across a multi-attachment
+/// Gram send (including retries after a partial failure cleared `draft`).
+public struct PendingAttachmentRoute: Equatable, Sendable {
+    public let to: String?
+    public let replyTo: String?
+    /// True once at least one attachment in this batch has already been posted for `(to, replyTo)`,
+    /// so subsequent files in the batch (or retries to the same destination) pass `notify: false`.
+    public var alreadyNotified: Bool
+
+    public init(to: String?, replyTo: String?, alreadyNotified: Bool = false) {
+        self.to = to
+        self.replyTo = replyTo
+        self.alreadyNotified = alreadyNotified
+    }
+
+    /// Resolves the active route for an attachment send attempt.
+    ///
+    /// Preserves `existing.to` when `explicitDraftTo` is `nil` (for example after the first
+    /// attachment posted and cleared `draft`), while allowing a new explicit `@recipient` in
+    /// `draft` to override the preserved route. Keeps `alreadyNotified` only when the
+    /// resolved destination `(to, replyTo)` matches `existing`.
+    public static func resolve(
+        existing: PendingAttachmentRoute?,
+        explicitDraftTo: String?,
+        replyTo: String?
+    ) -> PendingAttachmentRoute {
+        let effectiveTo = explicitDraftTo ?? existing?.to
+        let effectiveReplyTo = replyTo ?? existing?.replyTo
+        let sameDestination = existing.map {
+            $0.to == effectiveTo && $0.replyTo == effectiveReplyTo
+        } ?? false
+        return PendingAttachmentRoute(
+            to: effectiveTo,
+            replyTo: effectiveReplyTo,
+            alreadyNotified: sameDestination ? (existing?.alreadyNotified ?? false) : false
+        )
+    }
+
+    /// The `notify` wire parameter for the next `gram.post` call in this batch.
+    ///
+    /// Returns `false` once an earlier attachment already notified the same target on a daemon
+    /// supporting `gram_reply`; returns `nil` (omitted from wire JSON) otherwise.
+    public func notifyParameter(supportsGramReply: Bool) -> Bool? {
+        guard supportsGramReply, alreadyNotified, to != nil || replyTo != nil else {
+            return nil
+        }
+        return false
+    }
+
+    /// Marks that a post for this route succeeded, suppressing duplicate notifications on
+    /// subsequent attachments to the same destination.
+    public mutating func markPosted() {
+        alreadyNotified = true
+    }
+}
+
+/// Pure navigation-intent state for jumping from a quoted reply preview to its original
+/// message, coordinating search clearing, `renderLimit` widening, and suppressing the
+/// search-clear handler's default window reset and scroll-to-newest actions.
+public struct GramReplyJumpState: Equatable, Sendable {
+    public struct Plan: Equatable, Sendable {
+        public let targetID: String
+        public let renderLimit: Int
+        public let clearsSearch: Bool
+
+        public init(targetID: String, renderLimit: Int, clearsSearch: Bool) {
+            self.targetID = targetID
+            self.renderLimit = renderLimit
+            self.clearsSearch = clearsSearch
+        }
+    }
+
+    public private(set) var pendingTargetID: String?
+    public private(set) var jumpToken: Int = 0
+    /// Suppresses `onChange(of: search)` resetting `renderLimit` when search was cleared
+    /// specifically to reveal a quoted reply parent.
+    public private(set) var suppressNextSearchClearReset: Bool = false
+    /// Suppresses `WindowedBottomFeed`'s `.task(id: search)` scrolling back to the newest
+    /// message when search was cleared specifically for a quote jump.
+    public private(set) var suppressNextSearchClearScroll: Bool = false
+
+    public init() {}
+
+    /// Plans a jump to `targetID`. Returns `nil` when `targetID` is not in either list
+    /// (caller should fetch older pages before retrying).
+    public mutating func planJump(
+        to targetID: String,
+        visibleMessageIDs: [String],
+        allMessageIDs: [String],
+        currentRenderLimit: Int,
+        activeSearch: String
+    ) -> Plan? {
+        if let index = visibleMessageIDs.firstIndex(of: targetID) {
+            let nextLimit = max(currentRenderLimit, index + 1)
+            pendingTargetID = targetID
+            jumpToken += 1
+            return Plan(targetID: targetID, renderLimit: nextLimit, clearsSearch: false)
+        }
+        guard let index = allMessageIDs.firstIndex(of: targetID) else { return nil }
+        let clearsSearch = !activeSearch.isEmpty
+        if clearsSearch {
+            suppressNextSearchClearReset = true
+            suppressNextSearchClearScroll = true
+        }
+        let nextLimit = max(currentRenderLimit, index + 1)
+        pendingTargetID = targetID
+        jumpToken += 1
+        return Plan(targetID: targetID, renderLimit: nextLimit, clearsSearch: clearsSearch)
+    }
+
+    /// Consumes and returns `pendingTargetID` once the scroll task starts so remounting
+    /// the feed (e.g. returning from Saved) never replays an already-executed jump.
+    public mutating func consumePendingTarget() -> String? {
+        defer { pendingTargetID = nil }
+        return pendingTargetID
+    }
+
+    /// Returns whether `onChange(of: search)` should reset `renderLimit` back to the default
+    /// window. Returns `false` once when `newSearch` became empty as part of a quote jump.
+    public mutating func shouldResetRenderLimitOnSearchChange(newSearch: String) -> Bool {
+        if newSearch.isEmpty && suppressNextSearchClearReset {
+            suppressNextSearchClearReset = false
+            return false
+        }
+        suppressNextSearchClearReset = false
+        return true
+    }
+
+    /// Returns whether the feed's search-change scroll task should scroll to the newest row.
+    /// Returns `false` once when `newSearch` became empty as part of a quote jump.
+    public mutating func shouldScrollToNewestOnSearchChange(newSearch: String) -> Bool {
+        if newSearch.isEmpty && suppressNextSearchClearScroll {
+            suppressNextSearchClearScroll = false
+            return false
+        }
+        suppressNextSearchClearScroll = false
+        return true
+    }
+
+    /// Clears any unconsumed jump target and search-clear suppression (e.g. switching to
+    /// Saved, backgrounding, or switching connections).
+    public mutating func clearPending() {
+        pendingTargetID = nil
+        suppressNextSearchClearReset = false
+        suppressNextSearchClearScroll = false
+    }
 }
 
 /// `gram.list` result. `messages` is OPTIONAL because a conditional fetch that still
