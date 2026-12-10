@@ -209,10 +209,14 @@ public struct AgentFolderSummary: Equatable, Sendable {
     public var waitingCount: Int { members.filter { $0.group == .needsYou }.count }
     public var stoppedCount: Int { members.filter { $0.group == .stopped }.count }
 
-    /// Summed running background work across all non-archived members of this folder, or `nil`
-    /// when the folder is empty or no member has running background work.
+    /// Summed running background work across all non-working, non-archived members of this folder
+    /// (matching the per-row `BackgroundWorkMark` rule), or `nil` when none have running background work.
     public var backgroundWork: AgentBackgroundWork? {
-        AgentBackgroundWork.sum(members.lazy.filter { !$0.info.isArchived }.map(\.info.backgroundWork))
+        AgentBackgroundWork.sum(
+            members.lazy
+                .filter { !$0.info.isArchived && $0.group != .working }
+                .map(\.info.backgroundWork)
+        )
     }
 
     /// Total running background work items across this folder's members (`0` when none).

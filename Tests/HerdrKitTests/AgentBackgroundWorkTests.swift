@@ -110,15 +110,15 @@ final class AgentBackgroundWorkTests: XCTestCase {
 
     func testFolderSummarySumsBackgroundWorkAcrossMembersInCollapsedAndExpandedStates() throws {
         let memberA = try decodeAgent(
-            #"{"pane_id":"w2:p1","name":"enyo","agent":"omp","agent_status":"working","background_work":{"subagents":2,"reviews":1,"ci_checks":0}}"#)
+            #"{"pane_id":"w1:p1","name":"enyo-review","agent":"omp","agent_status":"blocked","background_work":{"subagents":2,"reviews":1,"ci_checks":0}}"#)
         let memberB = try decodeAgent(
             #"{"pane_id":"w3:p1","name":"enyo-scout","agent":"agy","agent_status":"idle","background_work":{"subagents":1,"reviews":0,"ci_checks":2}}"#)
         let memberC = try decodeAgent(
-            #"{"pane_id":"w1:p1","name":"enyo-review","agent":"claude","agent_status":"blocked"}"#)
+            #"{"pane_id":"w2:p1","name":"enyo-working","agent":"omp","agent_status":"working","background_work":{"subagents":4,"reviews":2,"ci_checks":1}}"#)
         let agents = [memberA, memberB, memberC]
         let list = AgentList(agents: agents, livePaneIDs: Set(agents.map(\.paneID)))
         let folder = AgentFolder(id: "f-enyo", name: "Enyo", order: 0,
-                                 members: ["enyo", "enyo-scout", "enyo-review"])
+                                 members: ["enyo-review", "enyo-scout", "enyo-working"])
         let doc = AgentGroupsDocument(folders: [folder])
 
         for openFolders in [Set<String>(), Set(["f-enyo"])] {
@@ -127,6 +127,8 @@ final class AgentBackgroundWorkTests: XCTestCase {
                 return XCTFail("expected folder summary item")
             }
             XCTAssertEqual(summary.isOpen, openFolders.contains("f-enyo"))
+            // Sums non-working members (blocked + idle = 6) and excludes the working member (7),
+            // matching individual row BackgroundWorkMark visibility and Desktop #1093.
             XCTAssertEqual(summary.backgroundWork, AgentBackgroundWork(subagents: 3, reviews: 1, ciChecks: 2))
             XCTAssertEqual(summary.backgroundWorkTotal, 6)
             XCTAssertEqual(summary.backgroundWork?.accessibilityLabel,
