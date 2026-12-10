@@ -126,10 +126,12 @@ struct GramView: View {
     @State private var replyJumpInFlight = false
     /// Bounded older-page fetch when jumping to a quoted parent that isn't loaded yet.
     @State private var jumpFetchTask: Task<Void, Never>?
-    /// Preserved route for a partially-failed multi-attachment send so retrying remaining
-    /// files after file 1 cleared `draft` still routes to the selected agent and deduplicates
-    /// notifications (`notify: false`).
-    @State private var pendingAttachmentRoute: PendingAttachmentRoute?
+    /// Generation-guarded route state preserving an explicit `@recipient` across a
+    /// partially-failed multi-attachment send after the captioned file cleared `draft`.
+    @State private var attachmentRoute = GramAttachmentRouteState()
+    /// Suppresses `.onChange(of: draft)` from treating `send()`'s post-caption `draft = ""`
+    /// clear as an explicit user route edit.
+    @State private var suppressDraftRouteInvalidation = false
     /// Wake signal interrupting `pollLoop`'s long sleep when a newly posted message enters
     /// `notification.status == .pending`.
     @State private var pollWake = PollWake()
@@ -468,7 +470,7 @@ struct GramView: View {
         // Probe `capabilities.gram_reply` per connection and clear any stale reply state on switch.
         .task(id: ObjectIdentifier(client)) {
             replyingTo = nil
-            pendingAttachmentRoute = nil
+            attachmentRoute.invalidate()
             replyJump.clearPending()
             highlightedReplyID = nil
             supportsGramReply = false
@@ -479,7 +481,7 @@ struct GramView: View {
         .onChange(of: inboxStore.inbox.storeID) { old, new in
             if old != new {
                 replyingTo = nil
-                pendingAttachmentRoute = nil
+                attachmentRoute.invalidate()
                 replyJump.clearPending()
                 highlightedReplyID = nil
                 jumpFetchTask?.cancel()
@@ -1605,7 +1607,8 @@ struct GramView: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { replyBannerHeight = $0 }
                     .onDisappear { replyBannerHeight = 0 }
                     .transition(AppMotion.opacityTransition)
-            } else if !attachedFiles.isEmpty, case .queue = address.route, let preservedTo = pendingAttachmentRoute?.to {
+            } else if !attachedFiles.isEmpty, case .queue = address.route,
+                      let preservedTo = attachmentRoute.preservedRecipient(forReplyTo: nil) {
                 preservedRecipientBanner(to: preservedTo)
                     .padding(.horizontal, 12)
                     .padding(.top, 6)
@@ -1729,7 +1732,7 @@ struct GramView: View {
             .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: mentionOpen)
         }
         // A pick holds only while the draft's addressing mention still names that agent.
-        .onChange(of: draft) { _, text in
+        .onChange(of: draft) { old, text in
             mentionHighlight.reset(to: mentionMatches)
             // The pick's own text keeps the list closed; the next edit is typing again.
             if text == mentionCompletion?.text {
@@ -1738,9 +1741,29 @@ struct GramView: View {
                 mentionCompletion = nil
                 mentionListClosed = false
             }
+            let names = mentionNames
+            let newRecipient = GramMention.resolve(text, knownNames: names).recipient
+            let wasSendClear = suppressDraftRouteInvalidation && text.isEmpty
+            suppressDraftRouteInvalidation = false
+            if !wasSendClear {
+                let oldRecipient = GramMention.resolve(old, knownNames: names).recipient
+                let oldLeading = GramMention.leadingToken(in: old)
+                let newLeading = GramMention.leadingToken(in: text)
+                let recipientChanged: Bool
+                switch (oldRecipient, newRecipient) {
+                case (nil, nil):
+                    recipientChanged = oldLeading != newLeading
+                case let (lhs?, rhs?):
+                    recipientChanged = lhs.caseInsensitiveCompare(rhs) != .orderedSame || oldLeading != newLeading
+                default:
+                    recipientChanged = true
+                }
+                if recipientChanged {
+                    attachmentRoute.invalidate()
+                }
+            }
             guard let picked = pickedAgent else { return }
-            let named = GramMention.resolve(text, knownNames: mentionNames).recipient
-            if named?.caseInsensitiveCompare(picked.name) != .orderedSame { pickedAgent = nil }
+            if newRecipient?.caseInsensitiveCompare(picked.name) != .orderedSame { pickedAgent = nil }
         }
         // Typing keeps the caret's distance from the end, so a change of it is the caret moving
         // on its own: the list follows typing, and coming back to a mention already written
@@ -1918,6 +1941,7 @@ struct GramView: View {
         mentionListClosed = true
         draft = completed.text
         pickedAgent = agent
+        attachmentRoute.invalidate()
     }
 
     /// Where the draft goes.
@@ -1985,7 +2009,10 @@ struct GramView: View {
     private func effectiveExplicitRecipient(for route: DraftRoute) -> String? {
         switch route {
         case .agent(let agent): return agent.from
-        case .queue: return attachedFiles.isEmpty ? nil : pendingAttachmentRoute?.to
+        case .queue:
+            guard !attachedFiles.isEmpty else { return nil }
+            let replyToID = supportsGramReply ? replyingTo?.id : nil
+            return attachmentRoute.preservedRecipient(forReplyTo: replyToID)
         case .ambiguous, .unknown: return nil
         }
     }
@@ -1994,7 +2021,9 @@ struct GramView: View {
     private func isAddressed(_ agent: GramRecipient?) -> Bool {
         switch draftAddress.route {
         case .queue:
-            if !attachedFiles.isEmpty, let preservedTo = pendingAttachmentRoute?.to {
+            let replyToID = supportsGramReply ? replyingTo?.id : nil
+            if !attachedFiles.isEmpty,
+               let preservedTo = attachmentRoute.preservedRecipient(forReplyTo: replyToID) {
                 return preservedTo == agent?.from
             }
             return agent == nil
@@ -2008,6 +2037,7 @@ struct GramView: View {
     private func address(_ agent: GramRecipient) {
         draft = GramMention.addressing(draft, to: agent.name, knownNames: mentionNames)
         pickedAgent = agent
+        attachmentRoute.invalidate()
     }
 
     /// The pill sheet's "Shared queue": takes off every mention that would address the
@@ -2015,7 +2045,7 @@ struct GramView: View {
     private func addressQueue() {
         draft = GramMention.unaddressed(draft, knownNames: mentionNames)
         pickedAgent = nil
-        pendingAttachmentRoute = nil
+        attachmentRoute.invalidate()
     }
 
     /// Something typed or attached: send takes the saved-prompts place.
@@ -2104,7 +2134,7 @@ struct GramView: View {
     private func removeAttachment(_ id: UUID) {
         guard let current = attachedFiles.first(where: { $0.id == id }) else { return }
         attachedFiles.removeAll { $0.id == id }
-        if attachedFiles.isEmpty { pendingAttachmentRoute = nil }
+        if attachedFiles.isEmpty { attachmentRoute.invalidate() }
         // Cancels a running upload, deletes the staged bytes, and discards a finished upload.
         uploader.remove(current)
     }
@@ -2113,12 +2143,18 @@ struct GramView: View {
 
     private func startReply(to message: GramMessage) {
         if replyingTo?.id != message.id {
-            pendingAttachmentRoute = nil
+            attachmentRoute.invalidate()
         }
         withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) {
             replyingTo = message
         }
         composerFocused = true
+    }
+
+    private func clearDraftAfterCaptionPost() {
+        guard !draft.isEmpty else { return }
+        suppressDraftRouteInvalidation = true
+        draft = ""
     }
 
     private func applyJumpPlan(_ plan: GramReplyJumpState.Plan) {
@@ -2218,7 +2254,7 @@ struct GramView: View {
             Button {
                 withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) {
                     replyingTo = nil
-                    pendingAttachmentRoute = nil
+                    attachmentRoute.invalidate()
                 }
             } label: {
                 Image(systemName: "xmark")
@@ -2258,7 +2294,7 @@ struct GramView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button {
                 withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) {
-                    pendingAttachmentRoute = nil
+                    attachmentRoute.invalidate()
                 }
             } label: {
                 Image(systemName: "xmark")
@@ -2319,14 +2355,6 @@ struct GramView: View {
             woken = true
             sleepTask.cancel()
         }
-    }
-
-    /// Main-actor reference box holding the active `PendingAttachmentRoute` across a single
-    /// `GramAttachmentSender.send` pass so each file updates `alreadyNotified` cleanly.
-    @MainActor
-    private final class AttachmentBatchRoute {
-        var value: PendingAttachmentRoute
-        init(_ value: PendingAttachmentRoute) { self.value = value }
     }
 
     // MARK: - Actions
@@ -2732,11 +2760,14 @@ struct GramView: View {
 
         // Text-only: the unchanged single-message path.
         guard !files.isEmpty else {
+            let sendGeneration = attachmentRoute.generation
             do {
                 let posted = try await client.gramPost(text: text, to: to, replyTo: replyToID)
-                draft = ""
-                pendingAttachmentRoute = nil
-                if replyingTo?.id == replyToID { replyingTo = nil }
+                clearDraftAfterCaptionPost()
+                if attachmentRoute.generation == sendGeneration {
+                    attachmentRoute.invalidate()
+                    if replyingTo?.id == replyToID { replyingTo = nil }
+                }
                 pendingPosts.removeAll { $0.id == posted.id }
                 pendingPosts.insert(posted, at: 0)
                 if posted.notification?.isPending == true {
@@ -2755,33 +2786,30 @@ struct GramView: View {
         // (`uploader`): the ones that landed post at once, the rest are awaited. The text
         // rides as the FIRST file's caption; the rest post with no text. `draft` is
         // cleared the instant that first message posts, so a retry of the remaining files
-        // never re-sends the caption onto a different file, while `PendingAttachmentRoute`
-        // preserves the selected `@recipient` and suppresses duplicate notifications
-        // (`notify: false`) across subsequent files and retries for the same destination.
-        let resolvedRoute = PendingAttachmentRoute.resolve(
-            existing: pendingAttachmentRoute,
+        // never re-sends the caption onto a different file, while `GramAttachmentRouteState`
+        // preserves the selected `@recipient` across retries unless the owner cancels or
+        // mutates the route while the send is in flight. Every attachment uses default server
+        // notifications (`notify: nil`) so out-of-order uploads never drop the caption or
+        // file references from the agent's prompt.
+        let batch = attachmentRoute.beginSend(
             explicitDraftTo: to,
             replyTo: replyToID
         )
-        let batchRoute = AttachmentBatchRoute(resolvedRoute)
         let captionID = files.first?.id
         let sender = uploader.sender(client: client, into: $attachedFiles, post: { file, attachment in
             let isCaption = file.id == captionID
-            let notify = batchRoute.value.notifyParameter(supportsGramReply: supportsGramReply)
             let posted = try await client.gramPost(
                 text: isCaption ? text : "",
-                to: batchRoute.value.to,
+                to: batch.route.to,
                 attachment: attachment,
-                replyTo: batchRoute.value.replyTo,
-                notify: notify
+                replyTo: batch.route.replyTo
             )
-            batchRoute.value.markPosted()
             // Optimistic: kept in `pendingPosts`, so a concurrent poll's snapshot
             // cannot drop it; de-duped by id, reconciled once the server reflects it.
             pendingPosts.removeAll { $0.id == posted.id }
             pendingPosts.insert(posted, at: 0)
             if isCaption {
-                draft = ""
+                clearDraftAfterCaptionPost()
             }
             if posted.notification?.isPending == true {
                 wakePollForPendingNotification()
@@ -2797,18 +2825,24 @@ struct GramView: View {
         // the bytes already uploaded); a full success clears the strip. Already-sent
         // messages are live and are not rolled back.
         let posted = Set(attachedFiles.filter { $0.messageID != nil }.map(\.id))
+        let captionPosted = captionID.map { posted.contains($0) } ?? false
         attachedFiles.removeAll { posted.contains($0.id) }
         // Each post consumed its upload: nothing left on the host to discard.
         uploader.forget(posted)
+        let succeeded: Bool
         if case .success = result {
-            pendingAttachmentRoute = nil
-            if replyingTo?.id == resolvedRoute.replyTo {
-                replyingTo = nil
-            }
-        } else if attachedFiles.isEmpty {
-            pendingAttachmentRoute = nil
+            succeeded = true
         } else {
-            pendingAttachmentRoute = batchRoute.value.alreadyNotified ? batchRoute.value : nil
+            succeeded = false
+        }
+        attachmentRoute.finishSend(
+            batch: batch,
+            succeeded: succeeded,
+            hasRemainingAttachments: !attachedFiles.isEmpty,
+            clearedDraft: captionPosted
+        )
+        if succeeded, attachmentRoute.generation == batch.generation, replyingTo?.id == batch.route.replyTo {
+            replyingTo = nil
         }
         if case .failure(let failure) = result {
             failedAttachmentID = failure.attachment.id
@@ -2821,7 +2855,7 @@ struct GramView: View {
                 // meaningless to the owner.
                 reason = error.code == "upload_in_progress"
                     ? "Still finishing the last upload. Tap Send again."
-                    : Self.postErrorText(error.message, to: resolvedRoute.to)
+                    : Self.postErrorText(error.message, to: batch.route.to)
             } else {
                 reason = "Couldn't send. Try again."
             }
@@ -3167,7 +3201,7 @@ struct GramView: View {
                 pendingPosts.removeAll { $0.id == message.id }
                 if replyingTo?.id == message.id {
                     replyingTo = nil
-                    pendingAttachmentRoute = nil
+                    attachmentRoute.invalidate()
                 }
                 // The downloaded copy must not outlive the message it came from: a
                 // deleted gram's attachment stays readable on disk otherwise.

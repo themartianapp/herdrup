@@ -157,18 +157,13 @@ final class GramReplyTests: XCTestCase {
             id: "g-reply", direction: .ownerToAgent, from: "owner", text: "thanks",
             createdUnixMs: 1750000001000, readByOwner: true, replyTo: "g-parent"
         )
-        XCTAssertEqual(replyWithoutServerPreview.resolvedReplyPreview(in: [parent]), synthesized)
-        XCTAssertNil(replyWithoutServerPreview.resolvedReplyPreview(in: []))
-
         let serverPreview = GramReplyPreview(id: "g-parent", from: "scout", textExcerpt: "server snapshot", hasFile: false)
         let replyWithServerPreview = GramMessage(
             id: "g-reply-2", direction: .ownerToAgent, from: "owner", text: "thanks",
             createdUnixMs: 1750000001000, readByOwner: true, replyTo: "g-parent",
             replyPreview: serverPreview
         )
-        XCTAssertEqual(replyWithServerPreview.resolvedReplyPreview(in: [parent]), serverPreview)
 
-        // Dictionary lookup overload (used by feed render snapshot) matches array lookup.
         let byID = [parent.id: parent]
         XCTAssertEqual(replyWithoutServerPreview.resolvedReplyPreview(in: byID), synthesized)
         XCTAssertNil(replyWithoutServerPreview.resolvedReplyPreview(in: [:]))
@@ -208,17 +203,17 @@ final class GramReplyTests: XCTestCase {
             id: "g-own", direction: .ownerToAgent, from: "owner", to: "hetzner/alpha",
             text: "status?", createdUnixMs: 1, readByOwner: true, replyTarget: "hetzner/alpha"
         )
-        XCTAssertEqual(ownDirect.replyBannerTitle(), "Replying to You → alpha")
-        XCTAssertEqual(ownDirect.replyBannerTitle(explicitRecipient: "hetzner/builder"), "Replying to You → @builder")
+        XCTAssertEqual(ownDirect.replyBannerTitle(), "Replying to your message → alpha")
+        XCTAssertEqual(ownDirect.replyBannerTitle(explicitRecipient: "hetzner/builder"), "Replying to your message → @builder")
         XCTAssertEqual(ownDirect.replyPlaceholderTarget, "alpha")
 
         let ownQueue = GramMessage(
             id: "g-own-q", direction: .ownerToAgent, from: "owner",
             text: "anybody?", createdUnixMs: 2, readByOwner: true
         )
-        XCTAssertEqual(ownQueue.replyBannerTitle(), "Replying to You")
-        XCTAssertEqual(ownQueue.replyBannerTitle(explicitRecipient: "builder"), "Replying to You → @builder")
-        XCTAssertEqual(ownQueue.replyPlaceholderTarget, "You")
+        XCTAssertEqual(ownQueue.replyBannerTitle(), "Replying to your message")
+        XCTAssertEqual(ownQueue.replyBannerTitle(explicitRecipient: "builder"), "Replying to your message → @builder")
+        XCTAssertEqual(ownQueue.replyPlaceholderTarget, "your message")
 
         let agentMsg = GramMessage(
             id: "g-agent", direction: .agentToOwner, from: "hetzner/scout",
@@ -243,6 +238,48 @@ final class GramReplyTests: XCTestCase {
         )
         XCTAssertEqual(offlineOrScript.replyBannerTitle(), "Replying to cron-bot")
         XCTAssertEqual(offlineOrScript.replyPlaceholderTarget, "cron-bot")
+    }
+
+    func testReplyBannerTitleDistinguishesQualifiedSameNameOverrideAndNeutralOwnCopy() {
+        let londonScout = GramMessage(
+            id: "g-london", direction: .agentToOwner, from: "london/scout",
+            text: "status ok", createdUnixMs: 10, readByOwner: true, replyTarget: "london/scout"
+        )
+        XCTAssertEqual(
+            londonScout.replyBannerTitle(explicitRecipient: "paris/scout"),
+            "Replying to london/scout → @paris/scout",
+            "overriding london/scout to paris/scout must show the qualified destination"
+        )
+        XCTAssertEqual(
+            londonScout.replyBannerTitle(explicitRecipient: "london/scout"),
+            "Replying to scout",
+            "explicitly addressing the same qualified sender collapses to bare name"
+        )
+
+        let movedSameName = GramMessage(
+            id: "g-moved", direction: .agentToOwner, from: "london/scout",
+            text: "status ok", createdUnixMs: 11, readByOwner: true, replyTarget: "paris/scout"
+        )
+        XCTAssertEqual(
+            movedSameName.replyBannerTitle(),
+            "Replying to london/scout → paris/scout"
+        )
+
+        let ownDirectSameName = GramMessage(
+            id: "g-own-london", direction: .ownerToAgent, from: "owner", to: "london/scout",
+            text: "check", createdUnixMs: 12, readByOwner: true, replyTarget: "london/scout"
+        )
+        XCTAssertEqual(
+            ownDirectSameName.replyBannerTitle(explicitRecipient: "paris/scout"),
+            "Replying to your message → @paris/scout"
+        )
+
+        let ownQueue = GramMessage(
+            id: "g-own-queue", direction: .ownerToAgent, from: "owner",
+            text: "open task", createdUnixMs: 13, readByOwner: true, replyTarget: nil
+        )
+        XCTAssertEqual(ownQueue.replyBannerTitle(), "Replying to your message")
+        XCTAssertEqual(ownQueue.replyPlaceholderTarget, "your message")
     }
 
     // MARK: - GramPostParams encoding & HerdrClient.gramPost
@@ -300,54 +337,209 @@ final class GramReplyTests: XCTestCase {
         XCTAssertEqual(third.params["notify"] as? Bool, false)
     }
 
-    // MARK: - PendingAttachmentRoute (multi-attachment retry preservation & notify deduplication)
+    // MARK: - PendingAttachmentRoute & GramAttachmentRouteState
 
-    func testPendingAttachmentRoutePreservesExplicitRecipientAcrossRetryAndDeduplicatesNotify() {
-        // Initial multi-attachment reply to scout with explicit @builder.
-        var route = PendingAttachmentRoute.resolve(
-            existing: nil, explicitDraftTo: "hetzner/builder", replyTo: "gram-scout-1"
-        )
-        XCTAssertEqual(route.to, "hetzner/builder")
-        XCTAssertEqual(route.replyTo, "gram-scout-1")
-        XCTAssertFalse(route.alreadyNotified)
-        XCTAssertNil(route.notifyParameter(supportsGramReply: true), "first attachment notifies normally")
+    func testPendingAttachmentRouteNeverResurrectsCancelledReplyTo() {
+        let existing = PendingAttachmentRoute(to: "hetzner/builder", replyTo: "gram-scout-1")
 
-        // File 1 succeeds and clears draft (removing @builder). File 2 fails transiently.
-        route.markPosted()
-        XCTAssertEqual(route.notifyParameter(supportsGramReply: true), false)
-        XCTAssertNil(route.notifyParameter(supportsGramReply: false), "legacy daemons must not receive notify")
-
-        // User retries with empty draft (explicitDraftTo == nil): must still route to builder, NOT scout!
-        let retryRoute = PendingAttachmentRoute.resolve(
-            existing: route, explicitDraftTo: nil, replyTo: "gram-scout-1"
-        )
-        XCTAssertEqual(retryRoute.to, "hetzner/builder")
-        XCTAssertEqual(retryRoute.replyTo, "gram-scout-1")
-        XCTAssertTrue(retryRoute.alreadyNotified)
-        XCTAssertEqual(retryRoute.notifyParameter(supportsGramReply: true), false)
-
-        // If the user explicitly types a DIFFERENT @recipient before retrying, override and re-enable notify.
-        let overrideRoute = PendingAttachmentRoute.resolve(
-            existing: route, explicitDraftTo: "hetzner/other", replyTo: "gram-scout-1"
-        )
-        XCTAssertEqual(overrideRoute.to, "hetzner/other")
-        XCTAssertEqual(overrideRoute.replyTo, "gram-scout-1")
-        XCTAssertFalse(overrideRoute.alreadyNotified)
-        XCTAssertNil(overrideRoute.notifyParameter(supportsGramReply: true))
-
-        // Cancelling reply / clearing pendingAttachmentRoute resets route cleanly.
+        // When current replyTo is nil (owner cancelled the reply), resolve MUST NOT resurrect
+        // the old replyTo or leak the reply's preserved recipient onto an unaddressed post.
         let afterCancel = PendingAttachmentRoute.resolve(
-            existing: nil, explicitDraftTo: nil, replyTo: nil
+            existing: existing, explicitDraftTo: nil, replyTo: nil
         )
-        XCTAssertNil(afterCancel.to)
-        XCTAssertNil(afterCancel.replyTo)
-        XCTAssertFalse(afterCancel.alreadyNotified)
-        XCTAssertNil(afterCancel.notifyParameter(supportsGramReply: true))
+        XCTAssertNil(afterCancel.replyTo, "current replyTo == nil must stay nil")
+        XCTAssertNil(afterCancel.to, "cancelled reply must not leak its preserved recipient")
 
-        // Shared-queue multi-attachment batch never sends notify: false (nothing to notify).
-        var queueRoute = PendingAttachmentRoute.resolve(existing: nil, explicitDraftTo: nil, replyTo: nil)
-        queueRoute.markPosted()
-        XCTAssertNil(queueRoute.notifyParameter(supportsGramReply: true))
+        // Switching to a different reply parent also must not inherit the old reply's recipient.
+        let switchedParent = PendingAttachmentRoute.resolve(
+            existing: existing, explicitDraftTo: nil, replyTo: "gram-other-2"
+        )
+        XCTAssertEqual(switchedParent.replyTo, "gram-other-2")
+        XCTAssertNil(switchedParent.to)
+
+        // Same reply parent preserves the explicit recipient when draft was cleared.
+        let sameParentRetry = PendingAttachmentRoute.resolve(
+            existing: existing, explicitDraftTo: nil, replyTo: "gram-scout-1"
+        )
+        XCTAssertEqual(sameParentRetry.replyTo, "gram-scout-1")
+        XCTAssertEqual(sameParentRetry.to, "hetzner/builder")
+
+        // Typing a new explicit @recipient overrides the preserved recipient.
+        let overrideRetry = PendingAttachmentRoute.resolve(
+            existing: existing, explicitDraftTo: "hetzner/other", replyTo: "gram-scout-1"
+        )
+        XCTAssertEqual(overrideRetry.replyTo, "gram-scout-1")
+        XCTAssertEqual(overrideRetry.to, "hetzner/other")
+    }
+
+    func testAttachmentRouteStateCancelWhileInFlightNeverResurrectsOnFailureOrRetry() {
+        var state = GramAttachmentRouteState()
+
+        // 1. Reply to scout's Gram, address @builder, send 2 files.
+        let batch1 = state.beginSend(explicitDraftTo: "hetzner/builder", replyTo: "gram-scout-1")
+        XCTAssertEqual(batch1.route, PendingAttachmentRoute(to: "hetzner/builder", replyTo: "gram-scout-1"))
+
+        // 2. File 1 posts and clears draft. While file 2 is in flight, owner taps Cancel reply.
+        state.invalidate()
+        XCTAssertNil(state.pending)
+        XCTAssertGreaterThan(state.generation, batch1.generation)
+
+        // 3. File 2 fails transiently: stale batch must NOT be written back!
+        state.finishSend(
+            batch: batch1,
+            succeeded: false,
+            hasRemainingAttachments: true,
+            clearedDraft: true
+        )
+        XCTAssertNil(state.pending, "failed in-flight batch must not resurrect cancelled route")
+        XCTAssertNil(state.preservedRecipient(forReplyTo: nil))
+        XCTAssertNil(state.preservedRecipient(forReplyTo: "gram-scout-1"))
+
+        // 4. Owner taps Send again with empty draft and no active reply: goes to shared queue.
+        let retryAfterCancel = state.beginSend(explicitDraftTo: nil, replyTo: nil)
+        XCTAssertNil(retryAfterCancel.route.replyTo)
+        XCTAssertNil(retryAfterCancel.route.to)
+    }
+
+    func testAttachmentRouteStatePreservesRecipientAcrossRetriesWithoutCancel() {
+        var state = GramAttachmentRouteState()
+
+        // Normal partial failure after caption file clears draft preserves @builder on same reply.
+        let batch1 = state.beginSend(explicitDraftTo: "hetzner/builder", replyTo: "gram-scout-1")
+        state.finishSend(
+            batch: batch1,
+            succeeded: false,
+            hasRemainingAttachments: true,
+            clearedDraft: true
+        )
+        XCTAssertEqual(state.pending, PendingAttachmentRoute(to: "hetzner/builder", replyTo: "gram-scout-1"))
+        XCTAssertEqual(state.preservedRecipient(forReplyTo: "gram-scout-1"), "hetzner/builder")
+        XCTAssertNil(state.preservedRecipient(forReplyTo: nil))
+
+        // Retry 1 fails again (draft already empty, clearedDraft == false): still preserved.
+        let batch2 = state.beginSend(explicitDraftTo: nil, replyTo: "gram-scout-1")
+        XCTAssertEqual(batch2.route, PendingAttachmentRoute(to: "hetzner/builder", replyTo: "gram-scout-1"))
+        state.finishSend(
+            batch: batch2,
+            succeeded: false,
+            hasRemainingAttachments: true,
+            clearedDraft: false
+        )
+        XCTAssertEqual(state.pending, PendingAttachmentRoute(to: "hetzner/builder", replyTo: "gram-scout-1"))
+
+        // Retry 2 succeeds: clears pending cleanly.
+        let batch3 = state.beginSend(explicitDraftTo: nil, replyTo: "gram-scout-1")
+        state.finishSend(
+            batch: batch3,
+            succeeded: true,
+            hasRemainingAttachments: false,
+            clearedDraft: false
+        )
+        XCTAssertNil(state.pending)
+
+        // Out-of-order partial failure where file 2 posted and captioned file 1 failed
+        // (draft still contains @builder, clearedDraft == false) does NOT store phantom route.
+        let batch4 = state.beginSend(explicitDraftTo: "hetzner/builder", replyTo: "gram-scout-1")
+        state.finishSend(
+            batch: batch4,
+            succeeded: false,
+            hasRemainingAttachments: true,
+            clearedDraft: false
+        )
+        XCTAssertNil(state.pending)
+
+        // Non-reply direct batch preserves @builder after draft clear, and explicit clear drops it.
+        let directBatch = state.beginSend(explicitDraftTo: "hetzner/builder", replyTo: nil)
+        state.finishSend(
+            batch: directBatch,
+            succeeded: false,
+            hasRemainingAttachments: true,
+            clearedDraft: true
+        )
+        XCTAssertEqual(state.preservedRecipient(forReplyTo: nil), "hetzner/builder")
+        state.invalidate()
+        XCTAssertNil(state.preservedRecipient(forReplyTo: nil))
+    }
+
+    @MainActor
+    func testMultiAttachmentOutOfOrderSendNeverSuppressesNotifyAndDeliversCaption() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("GramReplyNotifyTests-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+
+        func stage(_ name: String, uploadID: String? = nil) throws -> ComposerAttachment {
+            let dir = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let url = dir.appendingPathComponent(name)
+            try Data("bytes of \(name)".utf8).write(to: url)
+            return ComposerAttachment(
+                name: name, mime: "text/plain", isImage: false,
+                staged: StagedAttachment(url: url, dir: dir, size: 16),
+                uploadID: uploadID
+            )
+        }
+
+        // File 1 (`report.txt`) carries the caption and is still uploading (uploadID == nil).
+        // File 2 (`trace.txt`) already finished pre-uploading, so GramAttachmentSender posts it first.
+        var staged = try [
+            stage("report.txt", uploadID: nil),
+            stage("trace.txt", uploadID: "pre-trace"),
+        ]
+        var postCounter = 0
+        let transport = RecordingTransport { _, params in
+            postCounter += 1
+            let text = params["text"] as? String ?? ""
+            return """
+            {"id":"\(postCounter)","result":{"type":"gram_sent","message":{"id":"gram-posted-\(postCounter)","direction":"owner_to_agent","from":"owner","to":"hetzner/builder","text":"\(text)","created_unix_ms":1750000000000,"read_by_owner":true,"reply_to":"gram-scout-1"}}}
+            """
+        }
+        let client = HerdrClient(transport: transport)
+        let routeState = GramAttachmentRouteState()
+        let batch = routeState.beginSend(explicitDraftTo: "hetzner/builder", replyTo: "gram-scout-1")
+        let captionID = staged.first?.id
+
+        let sender = GramAttachmentSender(
+            upload: { _ in "up-report" },
+            preUploaded: { file in file.name == "report.txt" ? "pre-report" : nil },
+            post: { file, attachment in
+                let isCaption = file.id == captionID
+                let posted = try await client.gramPost(
+                    text: isCaption ? "Compare both files" : "",
+                    to: batch.route.to,
+                    attachment: attachment,
+                    replyTo: batch.route.replyTo
+                )
+                return posted.id
+            },
+            retryDelayNanoseconds: 0
+        )
+
+        let delivered = try await sender.send(staged) { updated in
+            if let idx = staged.firstIndex(where: { $0.id == updated.id }) {
+                staged[idx] = updated
+            }
+        }.get()
+
+        XCTAssertEqual(delivered.map(\.name), ["report.txt", "trace.txt"])
+        let requests = transport.requests
+        XCTAssertEqual(requests.count, 2)
+
+        // trace.txt posted first (empty caption) with default notification (notify omitted / nil).
+        XCTAssertEqual(requests[0].method, "gram.post")
+        XCTAssertEqual(requests[0].params["text"] as? String, "")
+        XCTAssertEqual(requests[0].params["to"] as? String, "hetzner/builder")
+        XCTAssertEqual(requests[0].params["reply_to"] as? String, "gram-scout-1")
+        XCTAssertNil(requests[0].params["notify"], "first posted file must use default notification")
+
+        // report.txt posted second WITH caption AND default notification (NEVER notify: false!).
+        XCTAssertEqual(requests[1].method, "gram.post")
+        XCTAssertEqual(requests[1].params["text"] as? String, "Compare both files")
+        XCTAssertEqual(requests[1].params["to"] as? String, "hetzner/builder")
+        XCTAssertEqual(requests[1].params["reply_to"] as? String, "gram-scout-1")
+        XCTAssertNil(
+            requests[1].params["notify"],
+            "later captioned file must NEVER pass notify: false or the caption is dropped from the agent prompt"
+        )
     }
 
     // MARK: - GramReplyJumpState (unified search-clear + jump intent + one-shot consumption)
