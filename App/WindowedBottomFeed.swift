@@ -278,6 +278,16 @@ where Item.ID == String {
             }
             guard shown != newestRequest else { return }
             visibility.shownNewestRequest = newestRequest
+            // The reader asked for the newest: a place restore still waiting out a glide must
+            // not jump back to the old top after this (it outlived the bottom jumps, #1189).
+            if let restore = visibility.placeRestore {
+                restore.cancel()
+                visibility.placeRestore = nil
+                visibility.anchoring = false
+                #if DEBUG
+                visibility.anchorReceipt = "superseded"
+                #endif
+            }
             if await settleBottomScroll() { onBottomReached() }
         }
         // Before the `.task` below, so the scroll loop already sees fresh reports.
@@ -370,6 +380,8 @@ where Item.ID == String {
             visibility.shownNewestRequest = nil
             onLeave()
             visibility.shrinkJump?.cancel()
+            visibility.placeRestore?.cancel()
+            visibility.placeRestore = nil
         }
         // Older rows landed above: put the previously-top message back at the top, so the
         // insert does not move what the reader is looking at. If the sentinel is still on
@@ -382,7 +394,8 @@ where Item.ID == String {
             #if DEBUG
             visibility.anchorReceipt = "restoring \(id)"
             #endif
-            Task { @MainActor in
+            visibility.placeRestore?.cancel()
+            visibility.placeRestore = Task { @MainActor in
                 // The inserted rows may still be settling their heights, so one
                 // jump can land short (on iPhone the feed stayed at the top of the new page,
                 // sentinel in view). Jump FIRST, then check after the layout pass, and
@@ -397,6 +410,9 @@ where Item.ID == String {
                 while tries < 10 {
                     feed.scrollTo(id, anchor: .top)
                     try? await Task.sleep(nanoseconds: 60_000_000)
+                    // Superseded (the reader asked for the newest, or the feed left): that
+                    // owner already reset `anchoring` and the arming; no more jumps.
+                    guard !Task.isCancelled else { return }
                     if visibility.scrollMoving, waits < 50 {
                         waits += 1
                         continue
@@ -405,6 +421,8 @@ where Item.ID == String {
                     tries += 1
                 }
                 try? await Task.sleep(nanoseconds: 100_000_000)
+                guard !Task.isCancelled else { return }
+                visibility.placeRestore = nil
                 visibility.anchoring = false
                 // Landed: at the top, or on screen with the bottom marker too (the whole
                 // feed fits, so the row cannot be scrolled up to the top).
@@ -428,14 +446,19 @@ where Item.ID == String {
     }
 
     /// Scrolls to `bottomID` in a bounded loop while rows settle their heights, shared by
-    /// initial bottom landing and tab-bar re-tap. Returns `true` when the bottom marker is on
-    /// screen and the task was not cancelled.
+    /// initial bottom landing and tab-bar re-tap. The bottom counts as reached once the marker
+    /// stays on screen over two layout passes in a row: rows still growing (a re-tap just after
+    /// an older page landed) pushed it off again after a single pass, and the feed stopped short
+    /// of the newest message. Returns `true` when the bottom marker is on screen and the task
+    /// was not cancelled.
     private func settleBottomScroll() async -> Bool {
-        for _ in 0..<8 {
+        var held = 0
+        for _ in 0..<12 {
             feed.scrollTo(bottomID, anchor: .bottom)
             try? await Task.sleep(nanoseconds: 60_000_000)
             guard !Task.isCancelled else { return false }
-            if visibility.atBottom { return true }
+            held = visibility.atBottom ? held + 1 : 0
+            if held == 2 { return true }
         }
         return !Task.isCancelled && visibility.atBottom
     }
@@ -493,6 +516,9 @@ final class FeedVisibility {
     /// of the resize and run once it settles: a `scrollTo` on every animation frame of a
     /// growing editor locked the lazy feed's layout (main thread busy, UI test hung).
     var shrinkJump: Task<Void, Never>?
+    /// The running place restore after an older page landed (`onChange(of: anchorID)`), so a
+    /// newer page's restore, a re-tap to the newest message, or the feed leaving stops it.
+    var placeRestore: Task<Void, Never>?
     /// The search text the feed last showed, so a CHANGE of it (not the feed's first
     /// appearance) scrolls to the newest match. nil until the feed has appeared.
     var shownSearch: String?
