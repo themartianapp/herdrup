@@ -38,10 +38,9 @@ final class AgentBackgroundWorkTests: XCTestCase {
         XCTAssertTrue(idleDisclosure.exists(within: 5), "the collapsed Idle disclosure should appear")
         XCTAssertEqual(idleDisclosure.value as? String, "collapsed")
 
-        let idleBadge = element(app, "idle-background-work")
-        XCTAssertTrue(idleBadge.exists(within: 4),
-                      "the collapsed Idle disclosure should show the background-work count")
-        XCTAssertEqual(idleBadge.label, "2 with background work")
+        // The disclosure is one button: its label carries the background-work count.
+        XCTAssertEqual(idleDisclosure.label, "Idle, 2 with background work, 4",
+                       "the collapsed Idle disclosure should show the background-work count")
         attach(app, "bgwork-idle-closed")
 
         // Open Idle and verify the two active idle rows, the plain/zero idle rows, and the open header.
@@ -50,8 +49,8 @@ final class AgentBackgroundWorkTests: XCTestCase {
         scrollTo(firstIdleRow, in: app)
         XCTAssertTrue(firstIdleRow.exists(within: 5), "tapping Idle should reveal its agents")
         XCTAssertEqual(idleDisclosure.value as? String, "expanded")
-        XCTAssertTrue(idleBadge.exists, "the open Idle disclosure keeps its background-work count")
-        XCTAssertEqual(idleBadge.label, "2 with background work")
+        XCTAssertEqual(idleDisclosure.label, "Idle, 2 with background work, 4",
+                       "the open Idle disclosure keeps its background-work count")
 
         let threeMarker = element(app, "agent-row-background-w3:p2")
         XCTAssertTrue(threeMarker.exists(within: 4), "w3:p2 should show its background-work count")

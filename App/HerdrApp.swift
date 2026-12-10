@@ -5208,12 +5208,15 @@ struct TerminalHomeView: View {
     /// A plain roster row that opens or closes a group (#352): label, count and a chevron that
     /// turns down while open, on the ground with an inset divider like the agent rows; held, the
     /// list row's raised pill.
-    @ViewBuilder
     private func disclosureRow(_ title: String, count: Int, backgroundWorkAgents: Int = 0,
                                open: Bool, separator: Bool = true,
                                _ action: @escaping () -> Void) -> some View {
         let sidebar = hSizeClass == .regular
-        let button = Button(action: action) {
+        // The button reads as one element, so the background-work count is part of its label.
+        let label = backgroundWorkAgents > 0
+            ? "\(title), \(backgroundWorkAgents) with background work, \(count)"
+            : "\(title), \(count)"
+        return Button(action: action) {
             HStack(spacing: DesignTokens.Space.stackMedium) {
                 Text(title)
                     .font(Typography.app(DesignTokens.Text.DisclosureTitle.size, DesignTokens.Text.DisclosureTitle.weight))
@@ -5252,14 +5255,10 @@ struct TerminalHomeView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.listRow)
+        .accessibilityLabel(label)
         .accessibilityValue(open ? "expanded" : "collapsed")
         .accessibilityAddTraits(.isButton)
         .accessibilityHint(open ? "Hides the \(title.lowercased()) agents" : "Shows the \(title.lowercased()) agents")
-        if backgroundWorkAgents == 0 {
-            button.accessibilityLabel("\(title), \(count)")
-        } else {
-            button
-        }
     }
 
     /// #352: a Messages-style row. Full width on the ground (no card), a 52 pt round avatar
