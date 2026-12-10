@@ -153,6 +153,7 @@ final class ChatModel: ObservableObject {
         store = TranscriptStore(target: target, subagent: subagent, review: review, topic: topic)
         presentation = ChatPresentation()
         store.onChange = { [weak self] in self?.sync() }
+        store.onLiveRefresh = { [weak self] in self?.handleLiveRefresh() }
         #if DEBUG
         SnapshotStress.track(self)
         #endif
@@ -485,7 +486,7 @@ final class ChatModel: ObservableObject {
 
     private enum PollWaitOutcome {
         case woken
-        case ready(coldCiPolledIDs: Set<String>)
+        case ready
     }
 
     private func poll(client: HerdrClient) async {
@@ -495,17 +496,10 @@ final class ChatModel: ObservableObject {
             switch outcome {
             case .woken:
                 // A send or newly cold CI check woke the sleep: start over at the faster interval
-                // without burning a cold-poll attempt on the cancelled sleep.
+                // without running a refresh or consuming a cold-poll attempt on the cancelled sleep.
                 continue
-            case .ready(let coldCiPolledIDs):
-                let sessionBeforeRefresh = ciColdPollSessionID
+            case .ready:
                 await store.refresh(client: client)
-                guard !Task.isCancelled else { return }
-                if !coldCiPolledIDs.isEmpty,
-                   sessionBeforeRefresh == nil || ciColdPollSessionID == sessionBeforeRefresh {
-                    ciColdPoll.recordFiredAttempt(for: coldCiPolledIDs, checks: ciChecks)
-                    assign(\.activeColdCiCheckIDs, ciColdPoll.checkingIDs(for: ciChecks))
-                }
             }
         }
     }
@@ -520,7 +514,6 @@ final class ChatModel: ObservableObject {
     /// cold CI check cut the sleep short, or `.ready` when the sleep finished cleanly.
     private func waitForPoll() async -> PollWaitOutcome {
         let delayMs: UInt64
-        let coldCiPolledIDs: Set<String>
         let isFastColdWait: Bool
         if unsupported {
             if hasPendingSend && Date() < fastPollUntil {
@@ -530,34 +523,27 @@ final class ChatModel: ObservableObject {
                 delayMs = delays[min(recoveryAttempt, delays.count - 1)] * 1_000
                 recoveryAttempt += 1
             }
-            coldCiPolledIDs = []
             isFastColdWait = false
         } else {
             recoveryAttempt = 0
             let ciDecision = ciColdPoll.nextPoll(for: ciChecks)
-            if case .fastCold(let fastDelayMs, let coldIDs) = ciDecision {
+            if case .fastCold(let fastDelayMs, _) = ciDecision {
                 delayMs = fastDelayMs
-                coldCiPolledIDs = coldIDs
                 isFastColdWait = true
             } else if hasPendingSend && Date() < fastPollUntil {
                 delayMs = Self.fastPollSeconds * 1_000
-                coldCiPolledIDs = []
                 isFastColdWait = false
             } else if store.isWorking {
                 delayMs = 3_000
-                coldCiPolledIDs = []
                 isFastColdWait = false
             } else if store.review != nil {
                 delayMs = Self.reviewPollSeconds * 1_000
-                coldCiPolledIDs = []
                 isFastColdWait = false
             } else if case .normalActive(let activeDelayMs) = ciDecision {
                 delayMs = activeDelayMs
-                coldCiPolledIDs = []
                 isFastColdWait = false
             } else {
                 delayMs = 30_000
-                coldCiPolledIDs = []
                 isFastColdWait = false
             }
         }
@@ -578,10 +564,7 @@ final class ChatModel: ObservableObject {
             pollWaitDelayMs = 0
             pollWaitIsFastCold = false
         }
-        if wait.isCancelled {
-            return .woken
-        }
-        return .ready(coldCiPolledIDs: coldCiPolledIDs)
+        return wait.isCancelled ? .woken : .ready
     }
 
     private func followEvents(client: HerdrClient, paneID: String) async {
@@ -696,19 +679,6 @@ final class ChatModel: ObservableObject {
         assign(\.subagents, store.subagents)
         assign(\.reviews, store.reviews)
         assign(\.ciChecks, store.ciChecks)
-        if let nextSession = store.sessionID {
-            if let prevSession = ciColdPollSessionID, prevSession != nextSession {
-                ciColdPoll.reset()
-            }
-            ciColdPollSessionID = nextSession
-        }
-        let hasNewColdCi = ciColdPoll.sync(checks: store.ciChecks)
-        assign(\.activeColdCiCheckIDs, ciColdPoll.checkingIDs(for: store.ciChecks))
-        if hasNewColdCi,
-           !pollWaitIsFastCold,
-           pollWaitDelayMs > Self.fastPollSeconds * 1_000 {
-            pollWait?.cancel()
-        }
         assign(\.recap, store.recap)
         assign(\.hasOlder, store.hasOlder)
         assign(\.loadingOlder, store.loadingOlder)
@@ -773,6 +743,26 @@ final class ChatModel: ObservableObject {
             if landed != transcriptLanded { seenSince = SeenClock.now }
             transcriptLanded = landed
             onSeenChange?()
+        }
+    }
+
+    /// Reconciles cold CI check tracking on every completed live server refresh (`.fastCold`,
+    /// working-agent polling, SSE events, or manual refresh) so settled 404s transition from
+    /// `"Checking…"` to `"Status unknown"` even while the agent is working, without consuming
+    /// attempts on cancelled sleeps, failed refreshes, or disk-cached snapshots.
+    private func handleLiveRefresh() {
+        if let nextSession = store.sessionID {
+            if let prevSession = ciColdPollSessionID, prevSession != nextSession {
+                ciColdPoll.reset()
+            }
+            ciColdPollSessionID = nextSession
+        }
+        let hasNewColdCi = ciColdPoll.recordLiveRefresh(checks: store.ciChecks)
+        assign(\.activeColdCiCheckIDs, ciColdPoll.checkingIDs(for: store.ciChecks))
+        if hasNewColdCi,
+           !pollWaitIsFastCold,
+           pollWaitDelayMs > Self.fastPollSeconds * 1_000 {
+            pollWait?.cancel()
         }
     }
 

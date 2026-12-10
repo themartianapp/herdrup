@@ -854,12 +854,16 @@ final class TranscriptCiCheckTests: XCTestCase {
             title: "Private PR", status: .unknown, updatedMs: 1_000, fetchedMs: nil, rateLimited: false
         )
 
+        // Before any live refresh observes it, an untracked cold check is never actively checking.
+        XCTAssertFalse(schedule.isActivelyChecking(settled404))
+        XCTAssertTrue(schedule.checkingIDs(for: [settled404]).isEmpty)
+
         // Initial arrival: newly cold -> actively checking ("Checking…") and fast-polled.
-        XCTAssertTrue(schedule.sync(checks: [settled404]))
+        XCTAssertTrue(schedule.recordLiveRefresh(checks: [settled404]))
         XCTAssertTrue(schedule.isActivelyChecking(settled404))
         XCTAssertEqual(schedule.checkingIDs(for: [settled404]), [settled404.id])
 
-        // Walk through all 3 fast-poll attempts where herdr keeps returning the exact same 404 payload.
+        // Walk through all 3 follow-up live refreshes where herdr keeps returning the exact same 404 payload.
         for attempt in 0..<TranscriptCiColdPollSchedule.maxFastAttempts {
             let activeIDs = schedule.checkingIDs(for: [settled404])
             XCTAssertEqual(activeIDs, [settled404.id], "attempt \(attempt) should still be actively checking")
@@ -874,10 +878,10 @@ final class TranscriptCiCheckTests: XCTestCase {
 
             let decision = schedule.nextPoll(for: [settled404])
             XCTAssertEqual(decision, .fastCold(delayMs: TranscriptCiColdPollSchedule.fastIntervalMs, coldIDs: [settled404.id]))
-            schedule.recordFiredAttempt(for: [settled404.id], checks: [settled404])
+            XCTAssertFalse(schedule.recordLiveRefresh(checks: [settled404]))
         }
 
-        // After the 3rd attempt completes with the exact same payload, immediately transitions to Status unknown!
+        // After the 3rd follow-up refresh completes with the exact same payload, immediately transitions to Status unknown!
         XCTAssertFalse(schedule.isActivelyChecking(settled404))
         let exhaustedIDs = schedule.checkingIDs(for: [settled404])
         XCTAssertTrue(exhaustedIDs.isEmpty)
@@ -899,6 +903,155 @@ final class TranscriptCiCheckTests: XCTestCase {
         XCTAssertEqual(liveAfter.emptyJobsMessage, "No individual checks reported yet.")
     }
 
+    func testWorkingChatNonFastColdLiveRefreshesSettle404FromCheckingToStatusUnknown() {
+        var schedule = TranscriptCiColdPollSchedule()
+        let settled404 = TranscriptCiCheck(
+            id: "pr:o/r#404", kind: .pullRequest, repo: "o/r", pullRequest: 404,
+            title: "Private PR", status: .unknown, updatedMs: 1_000, fetchedMs: nil, rateLimited: false
+        )
+
+        // Initial observation while agent is working -> actively checking ("Checking…", 1 CHECKING).
+        XCTAssertTrue(schedule.recordLiveRefresh(checks: [settled404]))
+        XCTAssertEqual(schedule.attempts(for: settled404.id), 0)
+        XCTAssertTrue(schedule.isActivelyChecking(settled404))
+        let initialCard = TranscriptCiCardModel([settled404], activeColdIDs: schedule.checkingIDs(for: [settled404]))
+        XCTAssertEqual(initialCard.headerTitle, "CI CHECKS · 1 CHECKING")
+        XCTAssertEqual(initialCard.accessibilityHeaderLabel, "CI checks, 1 checking")
+
+        // 3 subsequent live refreshes driven by working/SSE cadence (no .fastCold decision needed).
+        for expected in 1...TranscriptCiColdPollSchedule.maxFastAttempts {
+            XCTAssertFalse(schedule.recordLiveRefresh(checks: [settled404]))
+            XCTAssertEqual(schedule.attempts(for: settled404.id), expected)
+        }
+
+        let activeIDs = schedule.checkingIDs(for: [settled404])
+        XCTAssertFalse(schedule.isActivelyChecking(settled404),
+                       "settled 404 must exit Checking… after 3 live refreshes even during working/SSE polling")
+        XCTAssertTrue(activeIDs.isEmpty)
+        XCTAssertEqual(settled404.displayState(activeColdIDs: activeIDs).rowLabel, "status unknown")
+        XCTAssertEqual(settled404.displayState(activeColdIDs: activeIDs).sheetHeadline, "Status unknown")
+        let card = TranscriptCiCardModel([settled404], activeColdIDs: activeIDs)
+        XCTAssertEqual(card.headerTitle, "CI CHECKS · 1 UNKNOWN")
+        XCTAssertEqual(card.accessibilityHeaderLabel, "CI checks, 1 unknown")
+        XCTAssertEqual(card.counts.checking, 0)
+        XCTAssertEqual(card.counts.unknown, 1)
+    }
+
+    @MainActor
+    func testTranscriptStoreWorkingChatLiveRefreshesExhaustSettled404WithoutRedraws() async {
+        let cold404JSON = #"{"id":"pr:o/r#404","kind":"pull_request","repo":"o/r","pull_request":404,"title":"Private PR","status":"unknown","passed":0,"failed":0,"running":0,"skipped":0,"total":0,"updated_ms":1000}"#
+        let workingJSON = #"{"detail":"running tests"}"#
+        let entry1 = #"{"id":"r1","ts_ms":1,"kind":"reply","text":"working","final":false}"#
+
+        func pageJSON(sessionID: String, entries: String = "", after: String = "a1") -> String {
+            #"{"id":"x","result":{"type":"agent_transcript","session_id":"\#(sessionID)","entries":[\#(entries)],"before":null,"after":"\#(after)","working":\#(workingJSON),"ci_checks":[\#(cold404JSON)]}}"#
+        }
+
+        var round = 0
+        let transport = ScriptedCiTransport { _ in
+            defer { round += 1 }
+            switch round {
+            case 0: return pageJSON(sessionID: "sess-1", entries: entry1)
+            case 1: throw URLError(.networkConnectionLost)
+            case 2, 3, 4, 5: return pageJSON(sessionID: "sess-1")
+            default: return pageJSON(sessionID: "sess-2", entries: entry1, after: "a2")
+            }
+        }
+        let client = HerdrClient(transport: transport)
+        let store = TranscriptStore(target: "agent")
+
+        var schedule = TranscriptCiColdPollSchedule()
+        var trackedSessionID: String?
+        var activeColdIDs: Set<String> = []
+        var liveRefreshCount = 0
+        var onChangeCount = 0
+
+        store.onChange = { onChangeCount += 1 }
+        store.onLiveRefresh = {
+            liveRefreshCount += 1
+            if let next = store.sessionID {
+                if let prev = trackedSessionID, prev != next {
+                    schedule.reset()
+                }
+                trackedSessionID = next
+            }
+            schedule.recordLiveRefresh(checks: store.ciChecks)
+            activeColdIDs = schedule.checkingIDs(for: store.ciChecks)
+        }
+
+        // Disk cache paint must NOT trigger onLiveRefresh or consume an attempt.
+        let cachedCheck = TranscriptCiCheck(
+            id: "pr:o/r#404", kind: .pullRequest, repo: "o/r", pullRequest: 404,
+            title: "Private PR", status: .unknown, updatedMs: 1_000, fetchedMs: nil
+        )
+        store.showCached(AgentTranscriptPage(sessionID: "sess-1", entries: [], after: "a0", ciChecks: [cachedCheck]))
+        XCTAssertEqual(liveRefreshCount, 0, "showCached must not fire onLiveRefresh")
+        XCTAssertTrue(activeColdIDs.isEmpty, "cached disk snapshot must not falsely enter active Checking…")
+
+        // Round 0: initial live refresh while working -> enters Checking… at 0 follow-up attempts.
+        await store.refresh(client: client)
+        XCTAssertTrue(store.isWorking)
+        XCTAssertEqual(liveRefreshCount, 1)
+        XCTAssertEqual(schedule.attempts(for: "pr:o/r#404"), 0)
+        XCTAssertEqual(activeColdIDs, ["pr:o/r#404"])
+        XCTAssertEqual(TranscriptCiCardModel(store.ciChecks, activeColdIDs: activeColdIDs).headerTitle,
+                       "CI CHECKS · 1 CHECKING")
+
+        // Round 1: transient network failure -> must NOT fire onLiveRefresh or consume an attempt.
+        await store.refresh(client: client)
+        XCTAssertNotNil(store.lastError)
+        XCTAssertEqual(liveRefreshCount, 1, "failed refresh must not fire onLiveRefresh")
+        XCTAssertEqual(schedule.attempts(for: "pr:o/r#404"), 0)
+        XCTAssertEqual(activeColdIDs, ["pr:o/r#404"])
+
+        // Round 2: recovery live after-poll (clears lastError -> 1 onChange, attempt 0 -> 1).
+        await store.refresh(client: client)
+        XCTAssertNil(store.lastError)
+        XCTAssertEqual(liveRefreshCount, 2)
+        XCTAssertEqual(schedule.attempts(for: "pr:o/r#404"), 1)
+        XCTAssertEqual(activeColdIDs, ["pr:o/r#404"])
+
+        // Rounds 3 & 4: identical unchanged live after-polls while working -> onChange is suppressed
+        // (zero redundant chat redraws), yet onLiveRefresh still fires and settles 404 to Status unknown.
+        onChangeCount = 0
+        await store.refresh(client: client)
+        XCTAssertEqual(onChangeCount, 0, "unchanged live after-poll must not trigger redundant store onChange")
+        XCTAssertEqual(schedule.attempts(for: "pr:o/r#404"), 2)
+        XCTAssertEqual(activeColdIDs, ["pr:o/r#404"])
+
+        await store.refresh(client: client)
+        XCTAssertEqual(onChangeCount, 0, "unchanged live after-poll must not trigger redundant store onChange")
+        XCTAssertTrue(store.isWorking, "agent is still working when settled 404 exits Checking…")
+        XCTAssertEqual(schedule.attempts(for: "pr:o/r#404"), TranscriptCiColdPollSchedule.maxFastAttempts)
+        XCTAssertTrue(activeColdIDs.isEmpty)
+
+        let settledCard = TranscriptCiCardModel(store.ciChecks, activeColdIDs: activeColdIDs)
+        XCTAssertEqual(settledCard.headerTitle, "CI CHECKS · 1 UNKNOWN")
+        XCTAssertEqual(settledCard.accessibilityHeaderLabel, "CI checks, 1 unknown")
+        XCTAssertEqual(settledCard.counts.checking, 0)
+        XCTAssertEqual(settledCard.counts.unknown, 1)
+        XCTAssertEqual(settledCard.displayState(for: store.ciChecks[0]).rowLabel, "status unknown")
+        let settledSheet = TranscriptCiCheckPresentation.resolveLiveCheck(
+            id: "pr:o/r#404", in: store.ciChecks, lastKnown: store.ciChecks[0], activeColdIDs: activeColdIDs
+        )
+        XCTAssertEqual(settledSheet.summaryText, "Status unknown")
+        XCTAssertEqual(settledSheet.jobsHeader, "LAST-KNOWN CHECKS · 0")
+        XCTAssertEqual(settledSheet.emptyJobsMessage, "No individual checks reported yet.")
+
+        // Round 5: same-session manual/poll refresh preserves exhaustion (never flips back to Checking…).
+        await store.refresh(client: client)
+        XCTAssertEqual(schedule.attempts(for: "pr:o/r#404"), TranscriptCiColdPollSchedule.maxFastAttempts)
+        XCTAssertTrue(activeColdIDs.isEmpty)
+
+        // Round 6: server session rolls over to sess-2 -> resets schedule and gets fresh Checking… attempts.
+        await store.refresh(client: client)
+        XCTAssertEqual(store.sessionID, "sess-2")
+        XCTAssertEqual(schedule.attempts(for: "pr:o/r#404"), 0)
+        XCTAssertEqual(activeColdIDs, ["pr:o/r#404"])
+        XCTAssertEqual(TranscriptCiCardModel(store.ciChecks, activeColdIDs: activeColdIDs).headerTitle,
+                       "CI CHECKS · 1 CHECKING")
+    }
+
     func testNewColdCheckGetsCheckingWhileEarlierSettled404StaysUnknown() {
         var schedule = TranscriptCiColdPollSchedule()
         let settled404 = TranscriptCiCheck(
@@ -910,15 +1063,15 @@ final class TranscriptCiCheckTests: XCTestCase {
             title: "New Public PR", status: .unknown, updatedMs: 2_000, fetchedMs: nil
         )
 
-        // Exhaust settled404 first.
-        XCTAssertTrue(schedule.sync(checks: [settled404]))
+        // Exhaust settled404 first (initial live observation + 3 follow-up live refreshes).
+        XCTAssertTrue(schedule.recordLiveRefresh(checks: [settled404]))
         for _ in 0..<TranscriptCiColdPollSchedule.maxFastAttempts {
-            schedule.recordFiredAttempt(for: [settled404.id], checks: [settled404])
+            XCTAssertFalse(schedule.recordLiveRefresh(checks: [settled404]))
         }
         XCTAssertTrue(schedule.checkingIDs(for: [settled404]).isEmpty)
 
         // Now freshCold arrives alongside settled404.
-        XCTAssertTrue(schedule.sync(checks: [settled404, freshCold]),
+        XCTAssertTrue(schedule.recordLiveRefresh(checks: [settled404, freshCold]),
                       "a genuinely new cold check ID must wake a slower sleeping poll")
         let activeIDs = schedule.checkingIDs(for: [settled404, freshCold])
         XCTAssertEqual(activeIDs, [freshCold.id], "only the new cold check should be actively checking")
@@ -972,9 +1125,9 @@ final class TranscriptCiCheckTests: XCTestCase {
         )
 
         // Initial cold open wakes once.
-        XCTAssertTrue(schedule.sync(checks: [coldA]))
+        XCTAssertTrue(schedule.recordLiveRefresh(checks: [coldA]))
 
-        // Canceled / superseded sleeps call nextPoll(for:) without calling recordFiredAttempt -> 0 attempts burned.
+        // Canceled / superseded sleeps call nextPoll(for:) without running a refresh -> 0 attempts burned.
         for _ in 0..<5 {
             XCTAssertEqual(schedule.nextPoll(for: [coldA]),
                            .fastCold(delayMs: TranscriptCiColdPollSchedule.fastIntervalMs, coldIDs: [coldA.id]))
@@ -982,17 +1135,17 @@ final class TranscriptCiCheckTests: XCTestCase {
             XCTAssertTrue(schedule.isActivelyChecking(coldA))
         }
 
-        // Exhaust all 3 fired attempts.
+        // Exhaust all 3 follow-up live refreshes.
         for expected in 1...TranscriptCiColdPollSchedule.maxFastAttempts {
-            schedule.recordFiredAttempt(for: [coldA.id], checks: [coldA])
+            XCTAssertFalse(schedule.recordLiveRefresh(checks: [coldA]))
             XCTAssertEqual(schedule.attempts(for: coldA.id), expected)
         }
         XCTAssertFalse(schedule.isActivelyChecking(coldA))
         XCTAssertEqual(schedule.nextPoll(for: [coldA]),
                        .normalActive(delayMs: TranscriptCiColdPollSchedule.normalActiveIntervalMs))
 
-        // Same-session reload / sync does NOT replenish exhausted IDs.
-        XCTAssertFalse(schedule.sync(checks: [coldA]), "same-session refresh must not re-wake exhausted cold ID")
+        // Same-session reload / manual refresh does NOT replenish exhausted IDs.
+        XCTAssertFalse(schedule.recordLiveRefresh(checks: [coldA]), "same-session refresh must not re-wake exhausted cold ID")
         XCTAssertEqual(schedule.attempts(for: coldA.id), TranscriptCiColdPollSchedule.maxFastAttempts)
         XCTAssertFalse(schedule.isActivelyChecking(coldA))
         XCTAssertTrue(schedule.checkingIDs(for: [coldA]).isEmpty)
@@ -1000,27 +1153,29 @@ final class TranscriptCiCheckTests: XCTestCase {
         // Switching to a new agent/session calls reset() -> replenishes fresh fast attempts.
         schedule.reset()
         XCTAssertEqual(schedule.attempts(for: coldA.id), 0)
-        XCTAssertTrue(schedule.sync(checks: [coldA]))
+        XCTAssertFalse(schedule.isActivelyChecking(coldA), "must remain untracked until a live refresh observes it")
+        XCTAssertTrue(schedule.recordLiveRefresh(checks: [coldA]))
         XCTAssertTrue(schedule.isActivelyChecking(coldA))
         XCTAssertEqual(schedule.nextPoll(for: [coldA]),
                        .fastCold(delayMs: TranscriptCiColdPollSchedule.fastIntervalMs, coldIDs: [coldA.id]))
 
         // Once fetchedMs != nil (running or fetched unknown), immediately returns to normal 10s cadence.
-        XCTAssertFalse(schedule.sync(checks: [runningA]))
+        XCTAssertFalse(schedule.recordLiveRefresh(checks: [runningA]))
         XCTAssertEqual(schedule.nextPoll(for: [runningA]),
                        .normalActive(delayMs: TranscriptCiColdPollSchedule.normalActiveIntervalMs))
 
-        XCTAssertFalse(schedule.sync(checks: [fetchedUnknownA]))
+        XCTAssertFalse(schedule.recordLiveRefresh(checks: [fetchedUnknownA]))
         XCTAssertEqual(schedule.nextPoll(for: [fetchedUnknownA]),
                        .normalActive(delayMs: TranscriptCiColdPollSchedule.normalActiveIntervalMs))
 
         // Once finished, returns idle (nil delay -> ChatModel uses 30s idle backstop).
-        XCTAssertFalse(schedule.sync(checks: [passedA]))
-        XCTAssertEqual(schedule.nextPoll(for: [passedA]), .idle)
-        XCTAssertNil(schedule.pollIntervalMs(for: [passedA]))
+        XCTAssertFalse(schedule.recordLiveRefresh(checks: [passedA]))
+        let idleDecision = schedule.nextPoll(for: [passedA])
+        XCTAssertEqual(idleDecision, .idle)
+        XCTAssertNil(idleDecision.delayMs)
 
         // Rate-limited cold check does not fast-poll and is never actively checking.
-        XCTAssertFalse(schedule.sync(checks: [rateLimitedCold]))
+        XCTAssertFalse(schedule.recordLiveRefresh(checks: [rateLimitedCold]))
         XCTAssertFalse(schedule.isActivelyChecking(rateLimitedCold))
         XCTAssertEqual(schedule.nextPoll(for: [rateLimitedCold]),
                        .normalActive(delayMs: TranscriptCiColdPollSchedule.normalActiveIntervalMs))
@@ -1274,16 +1429,16 @@ private struct SplitMix64 {
 
 private final class ScriptedCiTransport: HerdrTransport, @unchecked Sendable {
     private let lock = NSLock()
-    private let responder: ([String: Any]) -> String
+    private let responder: ([String: Any]) throws -> String
 
-    init(_ responder: @escaping ([String: Any]) -> String) {
+    init(_ responder: @escaping ([String: Any]) throws -> String) {
         self.responder = responder
     }
 
     func roundTrip(_ requestLine: String) async throws -> String {
         let obj = (try? JSONSerialization.jsonObject(with: Data(requestLine.utf8))) as? [String: Any] ?? [:]
         let params = obj["params"] as? [String: Any] ?? [:]
-        return lock.withLock { responder(params) }
+        return try lock.withLock { try responder(params) }
     }
 
     func stream(_ requestLine: String) -> AsyncThrowingStream<String, Error> {

@@ -441,7 +441,7 @@ public struct TranscriptCiCheckDisplayState: Equatable, Sendable {
     }
 }
 
-/// Pure cadence controller for cold-cache CI check polling.
+/// Pure cadence and provisional-checking controller for cold-cache CI checks.
 ///
 /// When `herdr` first surfaces a PR/workflow check before GitHub has replied (`isColdUnknown`:
 /// `status == .unknown`, `fetchedMs == nil`, not rate-limited), waiting the full 10 s active CI
@@ -449,18 +449,24 @@ public struct TranscriptCiCheckDisplayState: Equatable, Sendable {
 /// However, `herdr` also leaves `fetchedMs == nil` permanently after a terminal GitHub 404
 /// (e.g. a private repo the token cannot see).
 ///
-/// This schedule tracks completed fast-poll attempts per cold check ID (`maxFastAttempts = 3`):
-/// - Each newly observed cold ID gets up to 3 fast 2.5 s follow-up refreshes while displaying
-///   `"Checking…"`.
+/// This schedule tracks completed live follow-up observations per cold check ID
+/// (`maxFastAttempts = 3`), decoupled from which trigger initiated the live refresh:
+/// - On the first live refresh where a cold check ID appears, it starts at `0` completed
+///   follow-ups (`isActivelyChecking == true`, displaying `"Checking…"` and requesting fast
+///   2.5 s polling via `.fastCold`).
+/// - Each subsequent completed live refresh that still observes the same cold ID — whether
+///   triggered by `.fastCold`, working-agent active polling, pending-send polling, SSE events,
+///   or manual refresh — advances its count by 1 up to `maxFastAttempts`.
 /// - Once an ID reaches `maxFastAttempts` without receiving `fetchedMs != nil`, it transitions out
-///   of `checkingIDs(for:)` so the UI immediately shows `"Status unknown"` and stops fast-polling
-///   it, even if the server returns the exact same settled-404 payload forever.
-/// - A genuinely new cold check ID appearing later gets its own 3 fast attempts and `"Checking…"`
-///   state without replenishing already-exhausted IDs.
-/// - Attempts are consumed only via `recordFiredAttempt(for:checks:)` when a scheduled fast sleep
-///   actually finishes and refreshes (never when cancelled early).
-/// - `reset()` is called only on switching to a different agent/session, never on same-session
-///   refresh.
+///   of `checkingIDs(for:)` so the UI immediately shows `"Status unknown"` (and `UNKNOWN` in the
+///   card heading) and stops fast-polling it, even while the agent is still working and even if
+///   the server returns the exact same settled-404 payload forever.
+/// - A genuinely new cold check ID appearing later gets its own `maxFastAttempts` follow-ups and
+///   `"Checking…"` state without replenishing already-exhausted IDs.
+/// - Canceled sleeps and failed refreshes never call `recordLiveRefresh(checks:)`, so they never
+///   consume attempts.
+/// - `reset()` is called only on switching to a different agent or server session (`sessionID`
+///   change), never on a same-session refresh.
 public struct TranscriptCiColdPollSchedule: Equatable, Sendable {
     public static let fastIntervalMs: UInt64 = 2_500
     public static let normalActiveIntervalMs: UInt64 = 10_000
@@ -483,25 +489,22 @@ public struct TranscriptCiColdPollSchedule: Equatable, Sendable {
                 return nil
             }
         }
-
-        public var isFastCold: Bool {
-            if case .fastCold = self { return true }
-            return false
-        }
     }
 
     private var attemptsByID: [String: Int] = [:]
 
     public init() {}
 
-    /// Completed fast-poll attempts recorded for `checkID` while it has remained cold.
+    /// Completed live follow-up refreshes recorded for `checkID` while it has remained cold.
     public func attempts(for checkID: String) -> Int {
         attemptsByID[checkID, default: 0]
     }
 
-    /// True only when `check` is a cold unknown check and has not exhausted its fast-poll attempts.
+    /// True only when `check` is a cold unknown check that has been observed in a live refresh
+    /// and has not exhausted its `maxFastAttempts` follow-up checks.
     public func isActivelyChecking(_ check: TranscriptCiCheck) -> Bool {
-        check.isColdUnknown && attemptsByID[check.id, default: 0] < Self.maxFastAttempts
+        guard check.isColdUnknown, let count = attemptsByID[check.id] else { return false }
+        return count < Self.maxFastAttempts
     }
 
     /// Set of check IDs in `checks` that are currently actively checking (cold and unexhausted).
@@ -509,17 +512,27 @@ public struct TranscriptCiColdPollSchedule: Equatable, Sendable {
         Set(checks.lazy.filter { isActivelyChecking($0) }.map(\.id))
     }
 
-    /// Reconciles tracked per-ID cold-poll state with the latest snapshot without resetting
-    /// exhausted IDs that remain cold on the same session. Returns `true` when at least one
-    /// genuinely new cold check ID appeared so a slower sleeping poll can wake immediately.
+    /// Reconciles tracked per-ID cold state against a completed live transcript refresh
+    /// (independent of whether `.fastCold`, working-agent polling, SSE events, or manual refresh
+    /// triggered it).
+    ///
+    /// - Returns `true` when at least one genuinely new cold check ID appeared in `checks`
+    ///   (initialized at `0` completed follow-ups) so a slower sleeping poll can wake immediately.
+    /// - Advances any previously observed cold check ID that remains cold by `1` (clamped to
+    ///   `maxFastAttempts`), preserving exhausted IDs across same-session refreshes until `reset()`.
+    /// - Prunes IDs that are no longer cold (`fetchedMs != nil`, `rateLimited`, finished, or absent).
     @discardableResult
-    public mutating func sync(checks: [TranscriptCiCheck]) -> Bool {
+    public mutating func recordLiveRefresh(checks: [TranscriptCiCheck]) -> Bool {
         let currentCold = Set(checks.lazy.filter(\.isColdUnknown).map(\.id))
         attemptsByID = attemptsByID.filter { currentCold.contains($0.key) }
         var hasNewCold = false
-        for id in currentCold where attemptsByID[id] == nil {
-            attemptsByID[id] = 0
-            hasNewCold = true
+        for id in currentCold {
+            if let prior = attemptsByID[id] {
+                attemptsByID[id] = min(prior + 1, Self.maxFastAttempts)
+            } else {
+                attemptsByID[id] = 0
+                hasNewCold = true
+            }
         }
         return hasNewCold
     }
@@ -534,21 +547,6 @@ public struct TranscriptCiColdPollSchedule: Equatable, Sendable {
             return .normalActive(delayMs: Self.normalActiveIntervalMs)
         }
         return .idle
-    }
-
-    /// Convenience returning the recommended CI poll delay in milliseconds, or `nil` when idle.
-    public func pollIntervalMs(for checks: [TranscriptCiCheck]) -> UInt64? {
-        nextPoll(for: checks).delayMs
-    }
-
-    /// Records that a scheduled `.fastCold` sleep completed (not cancelled) and its follow-up
-    /// refresh ran, advancing attempt counts only for `polledIDs` that are still cold in `checks`.
-    public mutating func recordFiredAttempt(for polledIDs: Set<String>, checks: [TranscriptCiCheck]) {
-        let currentCold = Set(checks.lazy.filter(\.isColdUnknown).map(\.id))
-        for id in polledIDs where currentCold.contains(id) {
-            attemptsByID[id] = min(attemptsByID[id, default: 0] + 1, Self.maxFastAttempts)
-        }
-        attemptsByID = attemptsByID.filter { currentCold.contains($0.key) }
     }
 
     /// Clears all tracked cold-poll attempts. Call only when switching to a different agent or
