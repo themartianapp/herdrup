@@ -792,7 +792,7 @@ struct StatusDot: View {
         let base = Circle().fill(status.color)
             .frame(width: DesignTokens.Size.statusDot, height: DesignTokens.Size.statusDot)
         let dot = Group {
-            if pulsing, Skeleton.pulses(statusMotion: statusMotion, reduceMotion: reduceMotion, testsHoldStill: UITestMotion.off) {
+            if pulsing, Pulsing.shouldPulse(statusMotion: statusMotion, reduceMotion: reduceMotion, testsHoldStill: UITestMotion.off) {
                 base.modifier(Pulsing(low: 0.35))
             } else {
                 base
@@ -907,7 +907,7 @@ struct Skeleton<Content: View>: View {
     }
 
     nonisolated static func pulses(statusMotion: Bool, reduceMotion: Bool, testsHoldStill: Bool) -> Bool {
-        statusMotion && !reduceMotion && !testsHoldStill
+        Pulsing.shouldPulse(statusMotion: statusMotion, reduceMotion: reduceMotion, testsHoldStill: testsHoldStill)
     }
 
     var body: some View {
@@ -932,6 +932,10 @@ private struct Pulsing: ViewModifier {
 
     init(low: Double = Self.defaultLow) {
         self.low = low
+    }
+
+    nonisolated static func shouldPulse(statusMotion: Bool, reduceMotion: Bool, testsHoldStill: Bool) -> Bool {
+        statusMotion && !reduceMotion && !testsHoldStill
     }
 
     func body(content: Content) -> some View {
