@@ -1249,6 +1249,10 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
     /// page keeps only its newest entries whose JSON fits, and its `before` cursor pages the
     /// rest. An older server may refuse the unknown param, so it is sent only when this is true.
     public let transcriptMaxBytes: Bool
+    /// `gram.post` honours `reply_to` and `GramMessageInfo` carries `reply_to`,
+    /// `reply_preview`, `notification`, and `reply_target` (herdr#808). False on older
+    /// daemons, where clients hide Reply controls and omit `reply_to`.
+    public let gramReply: Bool
 
     enum CodingKeys: String, CodingKey {
         case liveHandoff = "live_handoff"
@@ -1278,6 +1282,7 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         case promptLog = "prompt_log"
         case agentTranscriptReview = "agent_transcript_review"
         case transcriptMaxBytes = "transcript_max_bytes"
+        case gramReply = "gram_reply"
     }
 
     public init(from decoder: Decoder) throws {
@@ -1312,6 +1317,7 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         promptLog = try c.decodeIfPresent(Bool.self, forKey: .promptLog) ?? false
         agentTranscriptReview = try c.decodeIfPresent(Bool.self, forKey: .agentTranscriptReview) ?? false
         transcriptMaxBytes = try c.decodeIfPresent(Bool.self, forKey: .transcriptMaxBytes) ?? false
+        gramReply = try c.decodeIfPresent(Bool.self, forKey: .gramReply) ?? false
     }
 }
 

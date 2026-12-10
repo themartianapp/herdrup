@@ -332,6 +332,80 @@ extension View {
     }
 }
 
+/// A compact quoted-reply header rendered inside a Gram bubble (or directly above an
+/// image-only reply). Uses neutral hairline + surface tokens with no coloured side stripe.
+struct GramReplyQuoteView: View {
+    let preview: GramReplyPreview
+    let mine: Bool
+    var fillsWidth: Bool = false
+    var onTap: (() -> Void)? = nil
+
+    private static let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous)
+
+    var body: some View {
+        if let onTap {
+            Button(action: onTap) { content }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .accessibilityLabel(accessibilityText)
+                .accessibilityHint("Jumps to original message")
+                .accessibilityIdentifier("gram-reply-preview-\(preview.id)")
+        } else {
+            content
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(accessibilityText)
+                .accessibilityIdentifier("gram-reply-preview-\(preview.id)")
+        }
+    }
+
+    private var accessibilityText: String {
+        let excerpt = preview.displayExcerpt
+        if excerpt.isEmpty {
+            return "Replied to \(preview.senderDisplayName)"
+        }
+        return "Replied to \(preview.senderDisplayName): \(excerpt)"
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
+            HStack(spacing: 4) {
+                Image(systemName: "arrowshape.turn.up.left.fill")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(mine ? Palette.onAccentDim : Palette.textDim)
+                Text(verbatim: preview.senderDisplayName)
+                    .font(Typography.app(11.5, .semibold))
+                    .foregroundStyle(mine ? Palette.onAccent : Palette.text)
+                    .lineLimit(1)
+            }
+            if !preview.displayExcerpt.isEmpty {
+                HStack(spacing: 4) {
+                    if preview.hasFile {
+                        Image(systemName: "paperclip")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(mine ? Palette.onAccentDim : Palette.textFaint)
+                    }
+                    Text(verbatim: preview.displayExcerpt)
+                        .font(Typography.app(12.5))
+                        .foregroundStyle(mine ? Palette.onAccentDim : Palette.textDim)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+        }
+        .frame(maxWidth: fillsWidth ? .infinity : nil, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(mine ? Palette.onAccent.opacity(0.14) : Palette.surface, in: Self.shape)
+        .overlay(
+            Self.shape.strokeBorder(
+                mine ? Palette.onAccent.opacity(0.28) : Palette.hairline,
+                lineWidth: DesignTokens.Size.hairline
+            )
+        )
+        .contentShape(Self.shape)
+    }
+}
+
 /// A message's text and its card file (a document, or a file the store expired), as every
 /// Gram page draws them: a plain bubble for prose alone, a card (the whole width the caller's
 /// `gramBubbleWidth` cap offers) once there is code or a file, and the bare file card for a
@@ -341,6 +415,8 @@ struct GramTextPart<Card: View>: View {
     let segments: [GramTextSegment]
     let mine: Bool
     let hasCard: Bool
+    var replyPreview: GramReplyPreview? = nil
+    var onTapReplyPreview: (() -> Void)? = nil
     let isExpanded: (Int) -> Binding<Bool>
     @ViewBuilder let card: (_ embedded: Bool) -> Card
 
@@ -352,9 +428,37 @@ struct GramTextPart<Card: View>: View {
     var body: some View {
         let hasCode = segments.contains { if case .code = $0 { return true } else { return false } }
         if segments.isEmpty, hasCard {
-            card(false)
+            if let replyPreview {
+                VStack(alignment: .leading, spacing: 0) {
+                    GramReplyQuoteView(
+                        preview: replyPreview,
+                        mine: mine,
+                        fillsWidth: true,
+                        onTap: onTapReplyPreview
+                    )
+                    .padding(.horizontal, 8)
+                    .padding(.top, 7)
+                    card(true)
+                        .padding(.top, 7)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(fill)
+                .clipShape(bubbleShape)
+            } else {
+                card(false)
+            }
         } else if hasCode || hasCard {
             VStack(alignment: .leading, spacing: 0) {
+                if let replyPreview {
+                    GramReplyQuoteView(
+                        preview: replyPreview,
+                        mine: mine,
+                        fillsWidth: true,
+                        onTap: onTapReplyPreview
+                    )
+                    .padding(.horizontal, 8)
+                    .padding(.top, 7)
+                }
                 ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
                     switch segment {
                     case .text(let text):
@@ -385,6 +489,14 @@ struct GramTextPart<Card: View>: View {
             }
             let hasTable = parsed.contains { GramText.hasTable($0.blocks) }
             VStack(alignment: .leading, spacing: 8) {
+                if let replyPreview {
+                    GramReplyQuoteView(
+                        preview: replyPreview,
+                        mine: mine,
+                        fillsWidth: hasTable,
+                        onTap: onTapReplyPreview
+                    )
+                }
                 ForEach(parsed, id: \.index) { item in
                     prose(item.blocks, index: item.index)
                 }
