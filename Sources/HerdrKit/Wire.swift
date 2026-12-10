@@ -291,8 +291,37 @@ public enum FederatedName {
     }
 }
 
+/// Counts of background work still running for an omp or agy agent
+/// (`AgentInfo.background_work`, servers advertising `agent_background_work`).
+/// Absent when unsupported or unknown; all zeros when nothing is running.
+public struct AgentBackgroundWork: Decodable, Equatable, Sendable {
+    public let subagents: Int
+    public let reviews: Int
+    public let ciChecks: Int
+
+    public var total: Int { subagents + reviews + ciChecks }
+
+    public init(subagents: Int = 0, reviews: Int = 0, ciChecks: Int = 0) {
+        self.subagents = subagents
+        self.reviews = reviews
+        self.ciChecks = ciChecks
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case subagents, reviews
+        case ciChecks = "ci_checks"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        subagents = try c.decodeIfPresent(Int.self, forKey: .subagents) ?? 0
+        reviews = try c.decodeIfPresent(Int.self, forKey: .reviews) ?? 0
+        ciChecks = try c.decodeIfPresent(Int.self, forKey: .ciChecks) ?? 0
+    }
+}
+
 /// The fields a live status event rewrites (`agentStatus`, `inputPending`,
-/// `inputPromptKind`, `statusSinceUnixMs` and the turn counters) are settable inside
+/// `inputPromptKind`, `statusSinceUnixMs`, `backgroundWork` and the turn counters) are settable inside
 /// HerdrKit only, so `AgentInfo.applying(_:)` can patch a listed row between
 /// `agent.list` reloads. Everything else stays exactly what the daemon sent.
 public struct AgentInfo: Decodable, Equatable, Sendable, Identifiable {
@@ -386,9 +415,16 @@ public struct AgentInfo: Decodable, Equatable, Sendable, Identifiable {
     /// (`agent.topics.set_enabled` with `when_idle`): herdr applies it when the agent next goes
     /// idle. Absent on older servers; read it through `isTopicsSwitchPending`.
     public let topicsSwitchPending: Bool?
+    /// Counts of background work (subagents, gitmoot reviews, CI checks) still running for
+    /// this agent (servers advertising `agent_background_work`). Absent when unsupported or
+    /// unknown; all zeros when nothing is running.
+    public internal(set) var backgroundWork: AgentBackgroundWork?
 
     /// A scheduled Topics switch waits for the agent to finish (false when absent).
     public var isTopicsSwitchPending: Bool { topicsSwitchPending == true }
+
+    /// Total running background work items (`0` when absent or all zeros).
+    public var backgroundWorkTotal: Int { backgroundWork?.total ?? 0 }
 
     /// Stable list identity. A LIVE agent is keyed on its pane id, which is unique
     /// and stable while it runs. An ARCHIVED agent has NO pane — the server empties
@@ -488,6 +524,7 @@ public struct AgentInfo: Decodable, Equatable, Sendable, Identifiable {
         case topicSessions = "topic_sessions"
         case topicsEnabled = "topics_enabled"
         case topicsSwitchPending = "topics_switch_pending"
+        case backgroundWork = "background_work"
     }
 }
 
@@ -747,6 +784,9 @@ public enum SubscriptionType: String, Codable, Sendable {
     case agentTopicsChanged = "agent.topics.changed"
     /// The server's prompt log changed (servers advertising `prompt_log`); no `pane_id`.
     case promptLogChanged = "prompt_log.changed"
+    /// An agent's running background work counts changed (servers advertising
+    /// `agent_background_work`); no `pane_id`.
+    case agentBackgroundWorkChanged = "agent.background_work_changed"
 }
 
 /// A single subscription entry. Pane-scoped kinds require `paneID`; the server
@@ -1253,6 +1293,9 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
     /// `reply_preview`, `notification`, and `reply_target` (herdr#808). False on older
     /// daemons, where clients hide Reply controls and omit `reply_to`.
     public let gramReply: Bool
+    /// `AgentInfo.background_work` and the `agent.background_work_changed` event: counts of
+    /// running subagents, gitmoot reviews, and CI checks for omp and agy agents.
+    public let agentBackgroundWork: Bool
 
     enum CodingKeys: String, CodingKey {
         case liveHandoff = "live_handoff"
@@ -1283,6 +1326,7 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         case agentTranscriptReview = "agent_transcript_review"
         case transcriptMaxBytes = "transcript_max_bytes"
         case gramReply = "gram_reply"
+        case agentBackgroundWork = "agent_background_work"
     }
 
     public init(from decoder: Decoder) throws {
@@ -1318,6 +1362,7 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         agentTranscriptReview = try c.decodeIfPresent(Bool.self, forKey: .agentTranscriptReview) ?? false
         transcriptMaxBytes = try c.decodeIfPresent(Bool.self, forKey: .transcriptMaxBytes) ?? false
         gramReply = try c.decodeIfPresent(Bool.self, forKey: .gramReply) ?? false
+        agentBackgroundWork = try c.decodeIfPresent(Bool.self, forKey: .agentBackgroundWork) ?? false
     }
 }
 

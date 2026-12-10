@@ -253,6 +253,8 @@ public struct AgentFolderLayout: Equatable, Sendable {
         public let items: [AgentListItem]
         /// The agents in this section, those inside its folders included.
         public let agentCount: Int
+        /// Agents in this section with `backgroundWorkTotal > 0`, folder members included.
+        public let backgroundWorkAgentCount: Int
     }
 
     public let sections: [Section]
@@ -306,6 +308,7 @@ public struct AgentFolderLayout: Equatable, Sendable {
             var items: [AgentListItem] = loose.filter(starred)
                 .map { .agent($0, starred: true, folderID: nil) }
             var count = loose.count
+            var bgCount = loose.filter { $0.info.backgroundWorkTotal > 0 }.count
             // Both lists are newest first (`loose` from `AgentList`; folders stably sorted
             // here), so one merge interleaves them.
             let folders = (summaries[section.group] ?? []).enumerated()
@@ -319,12 +322,16 @@ public struct AgentFolderLayout: Equatable, Sendable {
                 }
                 items.append(.folder(summary))
                 count += summary.members.count
+                bgCount += summary.members.filter { $0.info.backgroundWorkTotal > 0 }.count
                 if summary.isOpen {
                     items += summary.members.map { .agent($0, starred: starred($0), folderID: summary.folder.id) }
                 }
             }
             items += others.map { .agent($0, starred: false, folderID: nil) }
-            if !items.isEmpty { built.append(Section(group: section.group, items: items, agentCount: count)) }
+            if !items.isEmpty {
+                built.append(Section(group: section.group, items: items, agentCount: count,
+                                     backgroundWorkAgentCount: bgCount))
+            }
         }
         // A folder whose most urgent agent's state has no section of its own here cannot
         // happen: that agent came from one of `sections`.

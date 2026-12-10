@@ -1989,6 +1989,13 @@ public actor HerdrClient {
         Subscription(.paneAgentDetected),
     ]
 
+    /// Status-stream subscriptions, adding `agent.background_work_changed` only when the
+    /// daemon advertises `agent_background_work`.
+    public static func agentStatusSubscriptions(includeBackgroundWork: Bool) -> [Subscription] {
+        guard includeBackgroundWork else { return agentStatusSubscriptions }
+        return agentStatusSubscriptions + [Subscription(.agentBackgroundWorkChanged)]
+    }
+
     /// One long-lived `events.subscribe` with `events_v2: true` that reports status
     /// changes for every pane the daemon knows, including alias-qualified remote
     /// panes a federation coordinator relays. Call it only when the daemon
@@ -2002,13 +2009,16 @@ public actor HerdrClient {
     /// daemon writes every 15 s) arrives within `silenceTimeout`, so a half-open
     /// connection is noticed rather than waited on forever.
     public nonisolated func subscribeAgentStatus(
-        silenceTimeout: Duration = .seconds(45)
+        silenceTimeout: Duration = .seconds(45),
+        includeBackgroundWork: Bool = false
     ) -> AsyncThrowingStream<AgentStatusStreamLine, Error> {
         let activity = StreamActivity()
         return openLineStream(
             id: "herdrkit:events.subscribe:agent-status",
             method: "events.subscribe",
-            params: SubscribeParams(subscriptions: Self.agentStatusSubscriptions, eventsV2: true),
+            params: SubscribeParams(
+                subscriptions: Self.agentStatusSubscriptions(includeBackgroundWork: includeBackgroundWork),
+                eventsV2: true),
             alongside: { continuation in
                 Task {
                     while !Task.isCancelled {
