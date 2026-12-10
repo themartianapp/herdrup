@@ -149,16 +149,31 @@ public struct TranscriptCiCheck: Decodable, Sendable, Equatable, Identifiable {
         status == .unknown
     }
 
-    /// True when this target is awaiting its first GitHub fetch (`status == .unknown`,
-    /// `fetchedMs == nil`, and not paused by rate limits). Distinct from a fetched/stale or
-    /// rate-limited unknown snapshot, which displays `"Status unknown"`.
-    public var isChecking: Bool {
+    /// True when the wire payload looks like a cold initial fetch (`status == .unknown`,
+    /// `fetchedMs == nil`, and not paused by rate limits). Because `herdr` also leaves `fetchedMs`
+    /// unset after a terminal GitHub 404 (e.g. an inaccessible private repo), callers must pair
+    /// this with `TranscriptCiColdPollSchedule` so settled 404s transition to `"Status unknown"`
+    /// once fast polls exhaust instead of displaying `"Checking…"` forever.
+    public var isColdUnknown: Bool {
         status == .unknown && fetchedMs == nil && !rateLimited
     }
 
+    /// True only when this check is a cold unknown snapshot whose ID is still actively fast-polling
+    /// in `activeColdIDs`.
+    public func isActivelyChecking(in activeColdIDs: Set<String>) -> Bool {
+        isColdUnknown && activeColdIDs.contains(id)
+    }
+
     /// Pure display state (kind, dot tone, row label, sheet headline) for this check.
-    public var displayState: TranscriptCiCheckDisplayState {
-        TranscriptCiCheckDisplayState(for: self)
+    /// Defaults to `isActivelyChecking: false` so an exhausted or unscheduled cold 404 never
+    /// renders `"Checking…"` unless the poll schedule confirms fast polling is still active.
+    public func displayState(isActivelyChecking: Bool = false) -> TranscriptCiCheckDisplayState {
+        TranscriptCiCheckDisplayState(for: self, isActivelyChecking: isActivelyChecking)
+    }
+
+    /// Pure display state derived from the poll schedule's currently active cold check IDs.
+    public func displayState(activeColdIDs: Set<String>) -> TranscriptCiCheckDisplayState {
+        TranscriptCiCheckDisplayState(for: self, isActivelyChecking: isActivelyChecking(in: activeColdIDs))
     }
 
     /// True while any job is confirmed executing or queued, independent of whether another job has
@@ -340,9 +355,10 @@ public enum TranscriptCiAccessPolicy {
 // MARK: - Display state & cold-open poll schedule
 
 /// Pure display state for a CI check's status dot, card row trailing label, and detail-sheet
-/// headline. Distinguishes a cold-cache initial fetch (`status == .unknown`, `fetchedMs == nil`,
-/// not rate-limited -> `"Checking…"` with a neutral `.idle` dot) from a fetched or rate-limited
-/// unknown status (`"Status unknown"`).
+/// headline. Distinguishes an actively checking cold-cache initial fetch (`isColdUnknown` while
+/// `TranscriptCiColdPollSchedule` still has fast-poll attempts remaining -> `"Checking…"` with a
+/// neutral `.idle` dot) from a settled/exhausted, fetched, or rate-limited unknown status
+/// (`"Status unknown"`).
 public struct TranscriptCiCheckDisplayState: Equatable, Sendable {
     public enum Kind: String, Equatable, Sendable {
         case checking
@@ -362,8 +378,10 @@ public struct TranscriptCiCheckDisplayState: Equatable, Sendable {
     /// Headline status prefix for the detail sheet (`"Checking…"`, `"Status unknown"`, `"Running"`, etc.).
     public let sheetHeadline: String
 
-    public init(for check: TranscriptCiCheck) {
-        if check.isChecking {
+    public var isChecking: Bool { kind == .checking }
+
+    public init(for check: TranscriptCiCheck, isActivelyChecking: Bool = false) {
+        if check.isColdUnknown && isActivelyChecking {
             self.kind = .checking
             self.tone = .idle
             self.rowLabel = "Checking…"
@@ -425,58 +443,118 @@ public struct TranscriptCiCheckDisplayState: Equatable, Sendable {
 
 /// Pure cadence controller for cold-cache CI check polling.
 ///
-/// When `herdr` first surfaces a PR/workflow check before GitHub has replied (`isChecking`:
+/// When `herdr` first surfaces a PR/workflow check before GitHub has replied (`isColdUnknown`:
 /// `status == .unknown`, `fetchedMs == nil`, not rate-limited), waiting the full 10 s active CI
 /// poll interval leaves `"Checking…"` on screen much longer than GitHub takes to respond.
-/// This schedule runs a short burst of 2.5 s follow-up ticks (`maxFastTicks = 3`) and then falls
-/// back to the normal 10 s active CI cadence (or immediately once every check has `fetchedMs != nil`).
+/// However, `herdr` also leaves `fetchedMs == nil` permanently after a terminal GitHub 404
+/// (e.g. a private repo the token cannot see).
+///
+/// This schedule tracks completed fast-poll attempts per cold check ID (`maxFastAttempts = 3`):
+/// - Each newly observed cold ID gets up to 3 fast 2.5 s follow-up refreshes while displaying
+///   `"Checking…"`.
+/// - Once an ID reaches `maxFastAttempts` without receiving `fetchedMs != nil`, it transitions out
+///   of `checkingIDs(for:)` so the UI immediately shows `"Status unknown"` and stops fast-polling
+///   it, even if the server returns the exact same settled-404 payload forever.
+/// - A genuinely new cold check ID appearing later gets its own 3 fast attempts and `"Checking…"`
+///   state without replenishing already-exhausted IDs.
+/// - Attempts are consumed only via `recordFiredAttempt(for:checks:)` when a scheduled fast sleep
+///   actually finishes and refreshes (never when cancelled early).
+/// - `reset()` is called only on switching to a different agent/session, never on same-session
+///   refresh.
 public struct TranscriptCiColdPollSchedule: Equatable, Sendable {
     public static let fastIntervalMs: UInt64 = 2_500
     public static let normalActiveIntervalMs: UInt64 = 10_000
-    public static let maxFastTicks: Int = 3
+    public static let maxFastAttempts: Int = 3
 
-    private var coldCheckIDs: Set<String> = []
-    public private(set) var completedFastTicks: Int = 0
+    /// Explicit scheduling decision returned by `nextPoll(for:)`, avoiding numeric delay matching.
+    public enum PollDecision: Equatable, Sendable {
+        /// Fast cold-open poll targeting the currently active cold check IDs.
+        case fastCold(delayMs: UInt64, coldIDs: Set<String>)
+        /// Standard active CI poll cadence while unfinished or unconfirmed checks remain.
+        case normalActive(delayMs: UInt64)
+        /// No active CI checks require elevated polling.
+        case idle
+
+        public var delayMs: UInt64? {
+            switch self {
+            case .fastCold(let delayMs, _), .normalActive(let delayMs):
+                return delayMs
+            case .idle:
+                return nil
+            }
+        }
+
+        public var isFastCold: Bool {
+            if case .fastCold = self { return true }
+            return false
+        }
+    }
+
+    private var attemptsByID: [String: Int] = [:]
 
     public init() {}
 
-    /// Updates tracked cold check IDs from the latest snapshot. Returns `true` when at least one
-    /// newly cold check appeared so a sleeping poll loop can wake and reschedule at the fast cadence.
+    /// Completed fast-poll attempts recorded for `checkID` while it has remained cold.
+    public func attempts(for checkID: String) -> Int {
+        attemptsByID[checkID, default: 0]
+    }
+
+    /// True only when `check` is a cold unknown check and has not exhausted its fast-poll attempts.
+    public func isActivelyChecking(_ check: TranscriptCiCheck) -> Bool {
+        check.isColdUnknown && attemptsByID[check.id, default: 0] < Self.maxFastAttempts
+    }
+
+    /// Set of check IDs in `checks` that are currently actively checking (cold and unexhausted).
+    public func checkingIDs(for checks: [TranscriptCiCheck]) -> Set<String> {
+        Set(checks.lazy.filter { isActivelyChecking($0) }.map(\.id))
+    }
+
+    /// Reconciles tracked per-ID cold-poll state with the latest snapshot without resetting
+    /// exhausted IDs that remain cold on the same session. Returns `true` when at least one
+    /// genuinely new cold check ID appeared so a slower sleeping poll can wake immediately.
     @discardableResult
-    public mutating func observe(checks: [TranscriptCiCheck]) -> Bool {
-        let currentCold = Set(checks.filter(\.isChecking).map(\.id))
-        if currentCold.isEmpty {
-            coldCheckIDs.removeAll()
-            completedFastTicks = 0
-            return false
-        }
-        let hasNewCold = !currentCold.isSubset(of: coldCheckIDs)
-        coldCheckIDs = currentCold
-        if hasNewCold {
-            completedFastTicks = 0
+    public mutating func sync(checks: [TranscriptCiCheck]) -> Bool {
+        let currentCold = Set(checks.lazy.filter(\.isColdUnknown).map(\.id))
+        attemptsByID = attemptsByID.filter { currentCold.contains($0.key) }
+        var hasNewCold = false
+        for id in currentCold where attemptsByID[id] == nil {
+            attemptsByID[id] = 0
+            hasNewCold = true
         }
         return hasNewCold
     }
 
-    /// True when the next poll should use the fast cold-open interval (`fastIntervalMs`).
-    public func wantsFastPoll(for checks: [TranscriptCiCheck]) -> Bool {
-        checks.contains(where: \.isChecking) && completedFastTicks < Self.maxFastTicks
-    }
-
-    /// Recommended CI poll delay in milliseconds for `checks`, or `nil` when no checks are active.
-    public func pollIntervalMs(for checks: [TranscriptCiCheck]) -> UInt64? {
-        if wantsFastPoll(for: checks) {
-            return Self.fastIntervalMs
+    /// Explicit polling decision for `checks`.
+    public func nextPoll(for checks: [TranscriptCiCheck]) -> PollDecision {
+        let activeCold = checkingIDs(for: checks)
+        if !activeCold.isEmpty {
+            return .fastCold(delayMs: Self.fastIntervalMs, coldIDs: activeCold)
         }
         if checks.contains(where: \.isActive) {
-            return Self.normalActiveIntervalMs
+            return .normalActive(delayMs: Self.normalActiveIntervalMs)
         }
-        return nil
+        return .idle
     }
 
-    /// Records that a fast cold-open wait completed (not cancelled) and triggered a refresh.
-    public mutating func recordCompletedFastTick() {
-        completedFastTicks = min(completedFastTicks + 1, Self.maxFastTicks)
+    /// Convenience returning the recommended CI poll delay in milliseconds, or `nil` when idle.
+    public func pollIntervalMs(for checks: [TranscriptCiCheck]) -> UInt64? {
+        nextPoll(for: checks).delayMs
+    }
+
+    /// Records that a scheduled `.fastCold` sleep completed (not cancelled) and its follow-up
+    /// refresh ran, advancing attempt counts only for `polledIDs` that are still cold in `checks`.
+    public mutating func recordFiredAttempt(for polledIDs: Set<String>, checks: [TranscriptCiCheck]) {
+        let currentCold = Set(checks.lazy.filter(\.isColdUnknown).map(\.id))
+        for id in polledIDs where currentCold.contains(id) {
+            attemptsByID[id] = min(attemptsByID[id, default: 0] + 1, Self.maxFastAttempts)
+        }
+        attemptsByID = attemptsByID.filter { currentCold.contains($0.key) }
+    }
+
+    /// Clears all tracked cold-poll attempts. Call only when switching to a different agent or
+    /// server session, never on a same-session refresh.
+    public mutating func reset() {
+        attemptsByID.removeAll()
     }
 }
 
@@ -491,9 +569,10 @@ public struct TranscriptCiCheckCounts: Equatable, Sendable {
     /// Targets still in progress (`isInProgress`) that already have a failure (`status == .failed`
     /// or `failed > 0`).
     public let failing: Int
-    /// Targets awaiting their first GitHub fetch (`status == .unknown`, `fetchedMs == nil`, not rate-limited).
+    /// Targets actively awaiting their first GitHub fetch (cold unknown with fast-poll attempts remaining).
     public let checking: Int
-    /// Targets whose status is unconfirmed after a fetch or while rate-limited (`status == .unknown`, `!isChecking`).
+    /// Targets whose status is unconfirmed after a fetch, after cold-poll exhaustion (settled 404),
+    /// or while rate-limited.
     public let unknown: Int
     /// Confirmed finished targets with `.passed` status and zero outstanding jobs.
     public let passed: Int
@@ -509,7 +588,7 @@ public struct TranscriptCiCheckCounts: Equatable, Sendable {
     /// Confirmed terminal targets folded into the finished disclosure row.
     public var finished: Int { passed + failed + cancelled }
 
-    public init(_ checks: [TranscriptCiCheck]) {
+    public init(_ checks: [TranscriptCiCheck], activeColdIDs: Set<String> = []) {
         var running = 0
         var queued = 0
         var failing = 0
@@ -534,7 +613,7 @@ public struct TranscriptCiCheckCounts: Equatable, Sendable {
                 } else {
                     running += 1
                 }
-            } else if check.isChecking {
+            } else if check.isActivelyChecking(in: activeColdIDs) {
                 checking += 1
             } else {
                 unknown += 1
@@ -585,11 +664,23 @@ public struct TranscriptCiCardModel: Equatable, Sendable {
     public let active: [TranscriptCiCheck]
     public let finished: [TranscriptCiCheck]
     public let counts: TranscriptCiCheckCounts
+    /// Normalized subset of `activeColdIDs` that are actually cold-unknown in this card's snapshot.
+    public let activeColdIDs: Set<String>
 
-    public init(_ checks: [TranscriptCiCheck]) {
+    public init(_ checks: [TranscriptCiCheck], activeColdIDs: Set<String> = []) {
+        let normalizedColdIDs = Set(checks.lazy.filter { $0.isActivelyChecking(in: activeColdIDs) }.map(\.id))
         self.active = checks.filter(\.isActive)
         self.finished = checks.filter(\.isFinished)
-        self.counts = TranscriptCiCheckCounts(checks)
+        self.counts = TranscriptCiCheckCounts(checks, activeColdIDs: normalizedColdIDs)
+        self.activeColdIDs = normalizedColdIDs
+    }
+
+    public func isActivelyChecking(_ check: TranscriptCiCheck) -> Bool {
+        check.isActivelyChecking(in: activeColdIDs)
+    }
+
+    public func displayState(for check: TranscriptCiCheck) -> TranscriptCiCheckDisplayState {
+        check.displayState(activeColdIDs: activeColdIDs)
     }
 
     public var headerTitle: String {
@@ -732,8 +823,15 @@ public struct TranscriptCiLiveResolution: Equatable, Sendable {
     public let liveMatch: TranscriptCiCheck?
     /// The check snapshot to render (`liveMatch` when present, otherwise `lastKnown`).
     public let check: TranscriptCiCheck
+    /// True only when the check is still live, cold-unknown, and actively fast-polling.
+    public let isActivelyChecking: Bool
     /// True when the check is still present in the latest transcript snapshot.
     public var isLive: Bool { liveMatch != nil }
+
+    /// Single authoritative display state for this resolved snapshot.
+    public var displayState: TranscriptCiCheckDisplayState {
+        TranscriptCiCheckDisplayState(for: check, isActivelyChecking: isActivelyChecking)
+    }
 
     /// True when sheet freshness is unconfirmed — either because the check left the daemon's
     /// recent list (`!isLive`) or because the server's rollup status is `.unknown`.
@@ -749,7 +847,7 @@ public struct TranscriptCiLiveResolution: Equatable, Sendable {
 
     /// Semantic dot tone for the detail sheet summary. Stays neutral (`.idle`) whenever the
     /// snapshot is unconfirmed or no longer live.
-    public var tone: TranscriptCiTone { isUnconfirmed ? .idle : check.tone }
+    public var tone: TranscriptCiTone { isUnconfirmed ? .idle : displayState.tone }
 
     /// Headline status summary line inside the detail sheet, downgrading retained state to
     /// last-known wording whenever `!isLive` or `check.isUnconfirmed`.
@@ -763,14 +861,27 @@ public struct TranscriptCiLiveResolution: Equatable, Sendable {
         TranscriptCiCheckPresentation.sheetJobsHeader(for: self, rowCount: check.jobs.count)
     }
 
+    /// Empty-state copy inside the detail sheet's jobs card when `jobRows` is empty.
+    public var emptyJobsMessage: String {
+        TranscriptCiCheckPresentation.sheetEmptyJobsMessage(for: self)
+    }
+
+    /// True when the sheet should explain that retained counters/jobs are last-known and unconfirmed.
+    public var showLastKnownNotice: Bool {
+        check.isUnconfirmed && !displayState.isChecking
+            && (check.total > 0 || check.running > 0 || check.failed > 0 || !check.jobs.isEmpty)
+    }
+
     /// Individual job rows built with this resolution's freshness (`isStale = isUnconfirmed`).
     public var jobRows: [TranscriptCiJobRow] {
         TranscriptCiJobRow.rows(for: self)
     }
 
-    public init(liveMatch: TranscriptCiCheck?, lastKnown: TranscriptCiCheck) {
+    public init(liveMatch: TranscriptCiCheck?, lastKnown: TranscriptCiCheck, isActivelyChecking: Bool = false) {
         self.liveMatch = liveMatch
-        self.check = liveMatch ?? lastKnown
+        let resolvedCheck = liveMatch ?? lastKnown
+        self.check = resolvedCheck
+        self.isActivelyChecking = (liveMatch != nil) && resolvedCheck.isColdUnknown && isActivelyChecking
     }
 }
 
@@ -860,22 +971,24 @@ public enum TranscriptCiCheckPresentation {
     }
 
     /// Trailing text for a finished or non-ticking target (`"passed · 6/6"`, `"failed · 2/6"`,
-    /// `"cancelled"`, `"Checking…"` during initial cold fetch, `"status unknown"` once fetched).
-    public static func finishedOutcome(for check: TranscriptCiCheck) -> String {
-        TranscriptCiCheckDisplayState(for: check).rowLabel
+    /// `"cancelled"`, `"Checking…"` while actively cold-polling, `"status unknown"` once settled).
+    public static func finishedOutcome(for check: TranscriptCiCheck, isActivelyChecking: Bool = false) -> String {
+        TranscriptCiCheckDisplayState(for: check, isActivelyChecking: isActivelyChecking).rowLabel
     }
 
     /// Trailing ticking elapsed text for an in-progress target.
-    public static func activeElapsedText(for check: TranscriptCiCheck, nowMs: UInt64) -> String {
+    public static func activeElapsedText(for check: TranscriptCiCheck, nowMs: UInt64,
+                                         isActivelyChecking: Bool = false) -> String {
         if let anchor = check.elapsedAnchorMs, nowMs > anchor {
             return TranscriptDuration.format(ms: nowMs - anchor)
         }
-        return check.isChecking ? "Checking…" : check.status.label
+        return (check.isColdUnknown && isActivelyChecking) ? "Checking…" : check.status.label
     }
 
     /// Trailing text for an in-progress row in the CI Checks card, keeping the failure indicator
     /// visible when a check already has failures while other jobs are still pending.
-    public static func rowActiveTrailingText(for check: TranscriptCiCheck, nowMs: UInt64) -> String {
+    public static func rowActiveTrailingText(for check: TranscriptCiCheck, nowMs: UInt64,
+                                             isActivelyChecking: Bool = false) -> String {
         if check.hasFailure {
             if let anchor = check.elapsedAnchorMs, nowMs > anchor {
                 return "failing · \(TranscriptDuration.format(ms: nowMs - anchor))"
@@ -885,18 +998,19 @@ public enum TranscriptCiCheckPresentation {
             }
             return "failing"
         }
-        return activeElapsedText(for: check, nowMs: nowMs)
+        return activeElapsedText(for: check, nowMs: nowMs, isActivelyChecking: isActivelyChecking)
     }
 
     /// Headline status summary line inside the detail sheet (e.g. `"Running · 1 pending · 2/3 passed"`,
     /// `"Queued · 2 queued"`, `"Failing · 1 failed · 2 pending · 1/4 passed"`,
-    /// `"Checking…"` during cold-cache initial fetch,
+    /// `"Checking…"` during active cold-cache initial fetch,
     /// `"Status unknown · last known: 1 failed · 2 pending · 1/4 passed"`,
     /// `"Last known: running · 1 pending · 2/3 passed"` when displaced from recent checks).
     public static func sheetStatusSummary(for resolved: TranscriptCiLiveResolution) -> String {
         let check = resolved.check
+        let display = resolved.displayState
         if check.isUnconfirmed {
-            let headline = (resolved.isLive && check.isChecking) ? "Checking…" : "Status unknown"
+            let headline = display.sheetHeadline
             guard let counts = countsSummary(for: check) else { return headline }
             return "\(headline) · last known: \(counts)"
         }
@@ -905,7 +1019,7 @@ public enum TranscriptCiCheckPresentation {
             guard let counts = countsSummary(for: check) else { return "Last known: \(base)" }
             return "Last known: \(base) · \(counts)"
         }
-        let base = check.displayState.sheetHeadline
+        let base = display.sheetHeadline
         guard let counts = countsSummary(for: check) else { return base }
         return "\(base) · \(counts)"
     }
@@ -913,23 +1027,31 @@ public enum TranscriptCiCheckPresentation {
     /// Section heading for the detail sheet's jobs card (`LAST-KNOWN CHECKS · N` when stale/unconfirmed,
     /// or `CHECKS · 0` while live cold-cache initial fetch has no jobs yet).
     public static func sheetJobsHeader(for resolved: TranscriptCiLiveResolution, rowCount: Int) -> String {
-        if resolved.isLive && resolved.check.isChecking && rowCount == 0 {
+        if resolved.displayState.isChecking && rowCount == 0 {
             return "CHECKS · 0"
         }
         return resolved.isUnconfirmed ? "LAST-KNOWN CHECKS · \(rowCount)" : "CHECKS · \(rowCount)"
     }
 
-    public static func rowSpokenLabel(for check: TranscriptCiCheck) -> String {
+    /// Empty-state copy inside the detail sheet's jobs card when there are zero job rows.
+    public static func sheetEmptyJobsMessage(for resolved: TranscriptCiLiveResolution) -> String {
+        resolved.displayState.isChecking
+            ? "Checking GitHub for status…"
+            : "No individual checks reported yet."
+    }
+
+    public static func rowSpokenLabel(for check: TranscriptCiCheck, isActivelyChecking: Bool = false) -> String {
+        let display = TranscriptCiCheckDisplayState(for: check, isActivelyChecking: isActivelyChecking)
         var parts = [rowTitle(for: check)]
         if let subtitle = rowSubtitle(for: check) {
             parts.append(subtitle.replacingOccurrences(of: " · ", with: ", "))
         }
         if check.isFinished {
-            parts.append(finishedOutcome(for: check).replacingOccurrences(of: " · ", with: ", "))
+            parts.append(display.rowLabel.replacingOccurrences(of: " · ", with: ", "))
         } else if check.isInProgress && check.hasFailure {
             parts.append("failing, in progress")
-        } else if check.isChecking {
-            parts.append("Checking…")
+        } else if display.isChecking {
+            parts.append(display.rowLabel)
         } else {
             parts.append(check.status.label)
         }
@@ -952,8 +1074,13 @@ public enum TranscriptCiCheckPresentation {
     /// rolled off the server's capped list while the sheet was open, retains `lastKnown`
     /// (`isLive: false`, `liveMatch == nil`) without dismissing the sheet.
     public static func resolveLiveCheck(id: String, in checks: [TranscriptCiCheck],
-                                        lastKnown: TranscriptCiCheck) -> TranscriptCiLiveResolution {
-        TranscriptCiLiveResolution(liveMatch: checks.first { $0.id == id }, lastKnown: lastKnown)
+                                        lastKnown: TranscriptCiCheck,
+                                        activeColdIDs: Set<String> = []) -> TranscriptCiLiveResolution {
+        TranscriptCiLiveResolution(
+            liveMatch: checks.first { $0.id == id },
+            lastKnown: lastKnown,
+            isActivelyChecking: activeColdIDs.contains(id)
+        )
     }
 
     private static func nonEmpty(_ value: String?) -> String? {

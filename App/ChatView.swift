@@ -53,6 +53,10 @@ final class ChatModel: ObservableObject {
     @Published private(set) var reviews: [TranscriptReview] = []
     /// CI / check summaries for PRs and workflow runs referenced by the agent (owner only).
     @Published private(set) var ciChecks: [TranscriptCiCheck] = []
+    /// Cold CI check IDs still actively fast-polling for their initial GitHub fetch.
+    /// Published separately so exhausting fast polls on a settled 404 immediately flips
+    /// `"Checking…"` to `"Status unknown"` even when the wire payload is unchanged.
+    @Published private(set) var activeColdCiCheckIDs: Set<String> = []
     @Published private(set) var recap: TranscriptRecap?
     /// Bumped with every change of `turns`, in the same update: the rows drawn from them carry
     /// it (`ChatReplySeenProbe`), so a row's visibility is known to show the content it holds.
@@ -213,8 +217,13 @@ final class ChatModel: ObservableObject {
     private var pollWait: Task<Void, Never>?
     /// Duration (ms) of the active `pollWait`, used to avoid cancelling an already-fast sleep.
     private var pollWaitDelayMs: UInt64 = 0
+    /// Whether the active `pollWait` is already a `.fastCold` CI poll sleep.
+    private var pollWaitIsFastCold = false
     /// Cold-open fast-poll cadence while CI checks wait for their first GitHub fetch (`fetchedMs == nil`).
     private var ciColdPoll = TranscriptCiColdPollSchedule()
+    /// Last server session ID observed for `ciColdPoll`, so a new session in the same pane resets
+    /// cold-poll attempts while same-session refreshes keep exhausted settled-404 IDs settled.
+    private var ciColdPollSessionID: String?
 
     private func followSend() {
         fastPollUntil = Date().addingTimeInterval(TranscriptOutbox.unseenAfter + TimeInterval(Self.fastPollSeconds))
@@ -474,13 +483,30 @@ final class ChatModel: ObservableObject {
         }
     }
 
+    private enum PollWaitOutcome {
+        case woken
+        case ready(coldCiPolledIDs: Set<String>)
+    }
+
     private func poll(client: HerdrClient) async {
         while !Task.isCancelled {
-            let woken = await waitForPoll()
+            let outcome = await waitForPoll()
             guard !Task.isCancelled else { return }
-            // A send or newly cold CI check woke the sleep: start over at the faster interval.
-            if woken { continue }
-            await store.refresh(client: client)
+            switch outcome {
+            case .woken:
+                // A send or newly cold CI check woke the sleep: start over at the faster interval
+                // without burning a cold-poll attempt on the cancelled sleep.
+                continue
+            case .ready(let coldCiPolledIDs):
+                let sessionBeforeRefresh = ciColdPollSessionID
+                await store.refresh(client: client)
+                guard !Task.isCancelled else { return }
+                if !coldCiPolledIDs.isEmpty,
+                   sessionBeforeRefresh == nil || ciColdPollSessionID == sessionBeforeRefresh {
+                    ciColdPoll.recordFiredAttempt(for: coldCiPolledIDs, checks: ciChecks)
+                    assign(\.activeColdCiCheckIDs, ciColdPoll.checkingIDs(for: ciChecks))
+                }
+            }
         }
     }
 
@@ -490,30 +516,49 @@ final class ChatModel: ObservableObject {
     static let recoveryPollSeconds: [UInt64] = [1, 2, 4, 8, 15, 30]
     private var recoveryAttempt = 0
 
-    /// Sleeps until the next poll is due. True when a staged/updated send or newly cold CI check
-    /// cut it short.
-    private func waitForPoll() async -> Bool {
+    /// Sleeps until the next poll is due. Returns `.woken` when a staged/updated send or newly
+    /// cold CI check cut the sleep short, or `.ready` when the sleep finished cleanly.
+    private func waitForPoll() async -> PollWaitOutcome {
         let delayMs: UInt64
-        var usedColdCiFastTick = false
-        if hasPendingSend && Date() < fastPollUntil {
-            delayMs = Self.fastPollSeconds * 1_000
-        } else if unsupported {
-            let delays = Self.recoveryPollSeconds
-            delayMs = delays[min(recoveryAttempt, delays.count - 1)] * 1_000
-            recoveryAttempt += 1
+        let coldCiPolledIDs: Set<String>
+        let isFastColdWait: Bool
+        if unsupported {
+            if hasPendingSend && Date() < fastPollUntil {
+                delayMs = Self.fastPollSeconds * 1_000
+            } else {
+                let delays = Self.recoveryPollSeconds
+                delayMs = delays[min(recoveryAttempt, delays.count - 1)] * 1_000
+                recoveryAttempt += 1
+            }
+            coldCiPolledIDs = []
+            isFastColdWait = false
         } else {
             recoveryAttempt = 0
-            if ciColdPoll.wantsFastPoll(for: ciChecks) {
-                delayMs = TranscriptCiColdPollSchedule.fastIntervalMs
-                usedColdCiFastTick = true
+            let ciDecision = ciColdPoll.nextPoll(for: ciChecks)
+            if case .fastCold(let fastDelayMs, let coldIDs) = ciDecision {
+                delayMs = fastDelayMs
+                coldCiPolledIDs = coldIDs
+                isFastColdWait = true
+            } else if hasPendingSend && Date() < fastPollUntil {
+                delayMs = Self.fastPollSeconds * 1_000
+                coldCiPolledIDs = []
+                isFastColdWait = false
             } else if store.isWorking {
                 delayMs = 3_000
+                coldCiPolledIDs = []
+                isFastColdWait = false
             } else if store.review != nil {
                 delayMs = Self.reviewPollSeconds * 1_000
-            } else if let ciDelayMs = ciColdPoll.pollIntervalMs(for: ciChecks) {
-                delayMs = ciDelayMs
+                coldCiPolledIDs = []
+                isFastColdWait = false
+            } else if case .normalActive(let activeDelayMs) = ciDecision {
+                delayMs = activeDelayMs
+                coldCiPolledIDs = []
+                isFastColdWait = false
             } else {
                 delayMs = 30_000
+                coldCiPolledIDs = []
+                isFastColdWait = false
             }
         }
         let wait = Task<Void, Never> {
@@ -522,6 +567,7 @@ final class ChatModel: ObservableObject {
         }
         pollWait = wait
         pollWaitDelayMs = delayMs
+        pollWaitIsFastCold = isFastColdWait
         await withTaskCancellationHandler {
             await wait.value
         } onCancel: {
@@ -530,12 +576,12 @@ final class ChatModel: ObservableObject {
         if pollWait == wait {
             pollWait = nil
             pollWaitDelayMs = 0
+            pollWaitIsFastCold = false
         }
-        let woken = wait.isCancelled
-        if !woken && usedColdCiFastTick {
-            ciColdPoll.recordCompletedFastTick()
+        if wait.isCancelled {
+            return .woken
         }
-        return woken
+        return .ready(coldCiPolledIDs: coldCiPolledIDs)
     }
 
     private func followEvents(client: HerdrClient, paneID: String) async {
@@ -650,9 +696,17 @@ final class ChatModel: ObservableObject {
         assign(\.subagents, store.subagents)
         assign(\.reviews, store.reviews)
         assign(\.ciChecks, store.ciChecks)
-        if ciColdPoll.observe(checks: store.ciChecks),
-           !(hasPendingSend && Date() < fastPollUntil),
-           pollWaitDelayMs > TranscriptCiColdPollSchedule.fastIntervalMs {
+        if let nextSession = store.sessionID {
+            if let prevSession = ciColdPollSessionID, prevSession != nextSession {
+                ciColdPoll.reset()
+            }
+            ciColdPollSessionID = nextSession
+        }
+        let hasNewColdCi = ciColdPoll.sync(checks: store.ciChecks)
+        assign(\.activeColdCiCheckIDs, ciColdPoll.checkingIDs(for: store.ciChecks))
+        if hasNewColdCi,
+           !pollWaitIsFastCold,
+           pollWaitDelayMs > Self.fastPollSeconds * 1_000 {
             pollWait?.cancel()
         }
         assign(\.recap, store.recap)
@@ -2458,7 +2512,7 @@ struct ChatView: View {
     /// confirmed finished targets folded below into a disclosure row. An owner's row opens a
     /// live-updating detail sheet; a guest's rows never open details or external links.
     private func ciChecksCard(_ checks: [TranscriptCiCheck]) -> some View {
-        let card = TranscriptCiCardModel(checks)
+        let card = TranscriptCiCardModel(checks, activeColdIDs: model.activeColdCiCheckIDs)
         let open = !expanded.contains("ci-checks-closed")
         let showsFinished = expanded.contains("ci-checks-finished")
         return VStack(alignment: .leading, spacing: DesignTokens.Space.stackMedium) {
@@ -2480,7 +2534,7 @@ struct ChatView: View {
             .accessibilityHint(open ? "Hides the CI checks" : "Shows the CI checks")
             .accessibilityIdentifier("chat-ci-checks-toggle")
             if open {
-                ForEach(card.active) { ciCheckRow($0) }
+                ForEach(card.active) { ciCheckRow($0, isActivelyChecking: card.isActivelyChecking($0)) }
                 if !card.finished.isEmpty {
                     Button { toggleCard("ci-checks-finished") } label: {
                         HStack(spacing: DesignTokens.Space.stackSmall) {
@@ -2498,7 +2552,7 @@ struct ChatView: View {
                     .accessibilityHint(showsFinished ? "Hides the finished CI checks" : "Shows the finished CI checks")
                     .accessibilityIdentifier("chat-ci-checks-finished")
                     if showsFinished {
-                        ForEach(card.finished) { ciCheckRow($0) }
+                        ForEach(card.finished) { ciCheckRow($0, isActivelyChecking: false) }
                     }
                 }
             }
@@ -2512,8 +2566,10 @@ struct ChatView: View {
         .accessibilityIdentifier("chat-ci-checks")
     }
 
-    private func ciCheckRow(_ check: TranscriptCiCheck) -> some View {
-        ChatCiCheckRow(check: check, opens: TranscriptCiAccessPolicy.canOpenDetail(isGuest: viewer.isGuest)) {
+    private func ciCheckRow(_ check: TranscriptCiCheck, isActivelyChecking: Bool) -> some View {
+        ChatCiCheckRow(check: check,
+                       isActivelyChecking: isActivelyChecking,
+                       opens: TranscriptCiAccessPolicy.canOpenDetail(isGuest: viewer.isGuest)) {
             model.presentation.sheet = .ciCheck(id: check.id, initial: check)
         }
         .equatable()
@@ -2834,6 +2890,7 @@ private extension TranscriptCiTone {
 /// it draws, like `ChatReviewRow`.
 private struct ChatCiCheckRow: View, Equatable {
     let check: TranscriptCiCheck
+    let isActivelyChecking: Bool
     /// Tapping opens its detail sheet (owner only).
     let opens: Bool
     let onOpen: () -> Void
@@ -2842,27 +2899,32 @@ private struct ChatCiCheckRow: View, Equatable {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     nonisolated static func == (lhs: ChatCiCheckRow, rhs: ChatCiCheckRow) -> Bool {
-        lhs.check == rhs.check && lhs.opens == rhs.opens
+        lhs.check == rhs.check
+            && lhs.isActivelyChecking == rhs.isActivelyChecking
+            && lhs.opens == rhs.opens
     }
 
     var body: some View {
+        let display = check.displayState(isActivelyChecking: isActivelyChecking)
+        let spoken = TranscriptCiCheckPresentation.rowSpokenLabel(for: check,
+                                                                  isActivelyChecking: isActivelyChecking)
         if opens {
-            Button(action: onOpen) { content }
+            Button(action: onOpen) { content(display: display) }
                 .buttonStyle(.plain)
-                .accessibilityLabel(TranscriptCiCheckPresentation.rowSpokenLabel(for: check))
+                .accessibilityLabel(spoken)
                 .accessibilityHint("Opens the check runs")
                 .accessibilityIdentifier("chat-ci-check-row")
         } else {
-            content
+            content(display: display)
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel(TranscriptCiCheckPresentation.rowSpokenLabel(for: check))
+                .accessibilityLabel(spoken)
                 .accessibilityIdentifier("chat-ci-check-row")
         }
     }
 
-    private var content: some View {
+    private func content(display: TranscriptCiCheckDisplayState) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.stackMedium) {
-            StatusDot(check.displayState.tone.statusDot)
+            StatusDot(display.tone.statusDot)
                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] }
                 .frame(width: DesignTokens.Space.stackLarge)
             VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
@@ -2880,7 +2942,7 @@ private struct ChatCiCheckRow: View, Equatable {
                 }
             }
             Spacer(minLength: DesignTokens.Space.stackSmall)
-            outcome
+            outcome(display: display)
                 .font(Typography.machine(DesignTokens.Text.CardSubtitle.size * textScale,
                                          DesignTokens.Text.CardSubtitle.weight))
                 .foregroundStyle(Palette.textFaint)
@@ -2896,11 +2958,15 @@ private struct ChatCiCheckRow: View, Equatable {
         .contentShape(Rectangle())
     }
 
-    @ViewBuilder private var outcome: some View {
+    @ViewBuilder private func outcome(display: TranscriptCiCheckDisplayState) -> some View {
         if check.isInProgress {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 let nowMs = UInt64(max(context.date.timeIntervalSince1970 * 1000, 0))
-                let elapsed = TranscriptCiCheckPresentation.rowActiveTrailingText(for: check, nowMs: nowMs)
+                let elapsed = TranscriptCiCheckPresentation.rowActiveTrailingText(
+                    for: check,
+                    nowMs: nowMs,
+                    isActivelyChecking: isActivelyChecking
+                )
                 Text(elapsed)
                     .monospacedDigit()
                     .contentTransition(AppMotion.numericText(reduceMotion: reduceMotion))
@@ -2908,7 +2974,7 @@ private struct ChatCiCheckRow: View, Equatable {
                     .fixedSize()
             }
         } else {
-            Text(TranscriptCiCheckPresentation.finishedOutcome(for: check))
+            Text(display.rowLabel)
                 .monospacedDigit()
                 .fixedSize()
         }
@@ -2937,8 +3003,12 @@ private struct ChatCiCheckSheet: View {
     }
 
     var body: some View {
-        let resolved = TranscriptCiCheckPresentation.resolveLiveCheck(id: checkID, in: model.ciChecks,
-                                                                      lastKnown: lastKnown)
+        let resolved = TranscriptCiCheckPresentation.resolveLiveCheck(
+            id: checkID,
+            in: model.ciChecks,
+            lastKnown: lastKnown,
+            activeColdIDs: model.activeColdCiCheckIDs
+        )
         let check = resolved.check
         let rows = resolved.jobRows
         let checkURL = TranscriptCiAccessPolicy.externalURL(for: check.url, isGuest: viewer.isGuest)
@@ -3000,7 +3070,11 @@ private struct ChatCiCheckSheet: View {
                 if resolved.ticksLiveElapsed {
                     TimelineView(.periodic(from: .now, by: 1)) { context in
                         let nowMs = UInt64(max(context.date.timeIntervalSince1970 * 1000, 0))
-                        let elapsed = TranscriptCiCheckPresentation.activeElapsedText(for: check, nowMs: nowMs)
+                        let elapsed = TranscriptCiCheckPresentation.activeElapsedText(
+                            for: check,
+                            nowMs: nowMs,
+                            isActivelyChecking: resolved.isActivelyChecking
+                        )
                         Text(elapsed)
                             .font(Typography.machine(DesignTokens.Text.CardSubtitle.size * textScale,
                                                      DesignTokens.Text.CardSubtitle.weight))
@@ -3011,7 +3085,7 @@ private struct ChatCiCheckSheet: View {
                     }
                 }
             }
-            if check.isUnconfirmed && (check.total > 0 || check.running > 0 || check.failed > 0 || !check.jobs.isEmpty) {
+            if resolved.showLastKnownNotice {
                 Text("Showing last-known results; status is unconfirmed.")
                     .font(Typography.app(DesignTokens.Text.PillDetail.size * textScale,
                                          DesignTokens.Text.PillDetail.weight))
@@ -3054,15 +3128,13 @@ private struct ChatCiCheckSheet: View {
 
     private func jobsCard(resolved: TranscriptCiLiveResolution, rows: [TranscriptCiJobRow]) -> some View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.stackMedium) {
-            Text(TranscriptCiCheckPresentation.sheetJobsHeader(for: resolved, rowCount: rows.count))
+            Text(resolved.jobsHeader)
                 .font(Typography.machine(DesignTokens.Text.MicroLabel.size * textScale,
                                          DesignTokens.Text.MicroLabel.weight))
                 .tracking(DesignTokens.Text.MicroLabel.tracking)
                 .foregroundStyle(Palette.textFaint)
             if rows.isEmpty {
-                Text(resolved.isLive && resolved.check.isChecking
-                     ? "Checking GitHub for status…"
-                     : "No individual checks reported yet.")
+                Text(resolved.emptyJobsMessage)
                     .font(Typography.app(DesignTokens.Text.PillDetail.size * textScale,
                                          DesignTokens.Text.PillDetail.weight))
                     .foregroundStyle(Palette.textFaint)
