@@ -2286,15 +2286,18 @@ struct GramView: View {
     @MainActor
     private final class PollWake {
         private var sleepTask: Task<Void, Never>?
+        private var sleepToken: UInt64 = 0
         private var sleepNanos: UInt64 = 0
         private var woken = false
 
         func sleep(nanoseconds: UInt64) async -> Bool {
             sleepTask?.cancel()
+            sleepToken &+= 1
+            let token = sleepToken
             woken = false
             sleepNanos = nanoseconds
-            let task = Task {
-                try? await Task.sleep(nanoseconds: nanoseconds)
+            let task = Task<Void, Never> {
+                _ = try? await Task.sleep(nanoseconds: nanoseconds)
             }
             sleepTask = task
             await withTaskCancellationHandler {
@@ -2302,8 +2305,8 @@ struct GramView: View {
             } onCancel: {
                 task.cancel()
             }
-            let wasWoken = woken
-            if sleepTask === task {
+            let wasWoken = sleepToken == token && woken
+            if sleepToken == token {
                 sleepTask = nil
                 sleepNanos = 0
                 woken = false
