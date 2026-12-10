@@ -78,16 +78,39 @@ struct AgentPromptHistorySheet: View {
         AgentPromptHistoryItem.extract(from: chatModel.turns, honoursOrigin: honoursTurnOrigin)
     }
 
+    private func sheetState(promptCount: Int) -> AgentPromptHistorySheetState {
+        AgentPromptHistorySheetState.resolve(
+            promptCount: promptCount,
+            hasLoadedInitial: chatModel.hasSnapshot,
+            isLoadingInitial: chatModel.loadingInitial,
+            initialFailure: chatModel.failure,
+            unsupported: chatModel.unsupported,
+            hasOlder: chatModel.hasOlder
+        )
+    }
+
+    private var olderState: AgentPromptHistoryOlderState {
+        AgentPromptHistoryOlderState.resolve(
+            hasOlder: chatModel.hasOlder,
+            loadingOlder: chatModel.loadingOlder,
+            olderFailed: chatModel.olderFailed,
+            failureMessage: chatModel.olderFailureMessage
+        )
+    }
+
     var body: some View {
         let prompts = items
         VStack(spacing: 0) {
             header(count: prompts.count)
             Rectangle().fill(Palette.hairlineQuiet).frame(height: 1 / displayScale)
-            if !chatModel.loaded && prompts.isEmpty {
+            switch sheetState(promptCount: prompts.count) {
+            case .loading:
                 loadingState
-            } else if prompts.isEmpty {
-                emptyState
-            } else {
+            case .failed(let message):
+                failedState(message: message)
+            case .empty(let hasOlder):
+                emptyState(hasOlder: hasOlder)
+            case .prompts:
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(prompts.enumerated()), id: \.element.id) { index, item in
@@ -102,7 +125,7 @@ struct AgentPromptHistorySheet: View {
                                 onSelect(item.turnID)
                             }
                         }
-                        if chatModel.hasOlder {
+                        if olderState != .hidden {
                             loadOlderFooter
                         }
                     }
@@ -115,10 +138,10 @@ struct AgentPromptHistorySheet: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("agent-prompt-history-sheet")
         .task {
-            honoursTurnOrigin = await client.advertisesTurnOrigin()
-            if !chatModel.loaded {
-                await chatModel.refresh(client: client)
-            }
+            async let turnOrigin = client.advertisesTurnOrigin()
+            async let refreshTask: Void = chatModel.refresh(client: client)
+            honoursTurnOrigin = await turnOrigin
+            _ = await refreshTask
         }
     }
 
@@ -161,21 +184,49 @@ struct AgentPromptHistorySheet: View {
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityIdentifier("agent-prompt-history-loading")
     }
 
-    private var emptyState: some View {
+    private func failedState(message: String) -> some View {
+        VStack(spacing: DesignTokens.Space.stackMedium) {
+            Spacer()
+            Text(message)
+                .font(Typography.app(14))
+                .foregroundStyle(Palette.textDim)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, DesignTokens.Space.screenInset)
+            Button {
+                Task { await chatModel.refresh(client: client) }
+            } label: {
+                Text("Retry")
+                    .font(Typography.app(14, .medium))
+                    .foregroundStyle(Palette.brand)
+                    .padding(.horizontal, DesignTokens.Space.screenInset)
+                    .padding(.vertical, DesignTokens.Space.stackSmall)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("agent-prompt-history-retry")
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityIdentifier("agent-prompt-history-error")
+    }
+
+    private func emptyState(hasOlder: Bool) -> some View {
         VStack(spacing: DesignTokens.Space.stackSmall) {
             Spacer()
             Text("No prompts yet")
                 .font(Typography.app(15, .medium))
                 .foregroundStyle(Palette.textDim)
-            if chatModel.hasOlder {
-                loadOlderButton
+            if hasOlder {
+                loadOlderControl
                     .padding(.top, DesignTokens.Space.stackSmall)
             }
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityIdentifier("agent-prompt-history-empty")
     }
 
     private var loadOlderFooter: some View {
@@ -184,31 +235,59 @@ struct AgentPromptHistorySheet: View {
                 .fill(Palette.hairlineQuiet)
                 .frame(height: 1 / displayScale)
                 .padding(.horizontal, DesignTokens.Space.screenInset)
-            loadOlderButton
+            loadOlderControl
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, DesignTokens.Space.stackLarge)
         }
     }
 
-    private var loadOlderButton: some View {
-        Button {
-            Task { _ = await chatModel.loadOlder(client: client) }
-        } label: {
-            HStack(spacing: DesignTokens.Space.stackSmall) {
-                if chatModel.loadingOlder {
-                    Spinner().foregroundStyle(Palette.textDim)
+    @ViewBuilder
+    private var loadOlderControl: some View {
+        switch olderState {
+        case .hidden:
+            EmptyView()
+        case .ready, .loading:
+            Button {
+                Task { _ = await chatModel.loadOlder(client: client) }
+            } label: {
+                HStack(spacing: DesignTokens.Space.stackSmall) {
+                    if chatModel.loadingOlder {
+                        Spinner().foregroundStyle(Palette.textDim)
+                    }
+                    Text(chatModel.loadingOlder ? "Loading earlier prompts…" : "Load earlier prompts")
+                        .font(Typography.app(13, .medium))
+                        .foregroundStyle(chatModel.loadingOlder ? Palette.textDim : Palette.brand)
                 }
-                Text(chatModel.loadingOlder ? "Loading earlier prompts…" : "Load earlier prompts")
-                    .font(Typography.app(13, .medium))
-                    .foregroundStyle(chatModel.loadingOlder ? Palette.textDim : Palette.brand)
+                .padding(.horizontal, DesignTokens.Space.screenInset)
+                .padding(.vertical, DesignTokens.Space.stackSmall)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, DesignTokens.Space.screenInset)
-            .padding(.vertical, DesignTokens.Space.stackSmall)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .disabled(chatModel.loadingOlder)
+            .accessibilityIdentifier("agent-prompt-history-load-older")
+        case .failed(let message):
+            VStack(spacing: DesignTokens.Space.stackTight) {
+                Text(message)
+                    .font(Typography.app(12))
+                    .foregroundStyle(Palette.textDim)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, DesignTokens.Space.screenInset)
+                Button {
+                    Task { _ = await chatModel.loadOlder(client: client) }
+                } label: {
+                    Text("Retry")
+                        .font(Typography.app(13, .medium))
+                        .foregroundStyle(Palette.brand)
+                        .padding(.horizontal, DesignTokens.Space.screenInset)
+                        .padding(.vertical, DesignTokens.Space.stackTight)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("agent-prompt-history-load-older-retry")
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("agent-prompt-history-load-older-error")
         }
-        .buttonStyle(.plain)
-        .disabled(chatModel.loadingOlder)
-        .accessibilityIdentifier("agent-prompt-history-load-older")
     }
 }
 

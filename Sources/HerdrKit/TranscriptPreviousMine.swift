@@ -149,21 +149,17 @@ public enum TranscriptPreviousMine {
         }
     }
 
-    /// The `above` a tap passes to `step`: the oldest prompt on screen (`boundary`), or the last
-    /// jump's turn when that is still in flight (`offset == nil`) or older while the chat has not
-    /// moved since (its scroll may not have settled, so the screen does not show it yet). A jump
-    /// the chat has moved away from is ignored: the reader is wherever the screen says.
+    /// The `above` a tap passes to `step`: the last jump's turn while the chat is still where
+    /// that jump left it (or while the jump is still in flight), otherwise `boundary` (the
+    /// oldest prompt currently on screen or below it). A jump the chat has moved away from is
+    /// ignored: the reader is wherever the screen says.
     public static func searchStart(in turns: [TranscriptTurn], boundary: String?, lastJump: LastJump?,
                                    offset: Double?) -> String? {
-        guard let lastJump, lastJump.holds(at: offset),
-              let lastIndex = turns.firstIndex(where: { $0.id == lastJump.turnID }) else { return boundary }
-        if lastJump.offset == nil {
+        if let lastJump, lastJump.holds(at: offset),
+           turns.contains(where: { $0.id == lastJump.turnID }) {
             return lastJump.turnID
         }
-        guard let boundary, let boundaryIndex = turns.firstIndex(where: { $0.id == boundary }) else {
-            return lastJump.turnID
-        }
-        return lastIndex < boundaryIndex ? lastJump.turnID : boundary
+        return boundary
     }
 
     /// The `after` a forward-step tap passes to `next`: the last jump's turn while the chat is

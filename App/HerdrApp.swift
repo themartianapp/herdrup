@@ -7438,7 +7438,7 @@ struct TerminalPaneContent: View {
                         identifier: "pane-prompt-log-button"
                     ) { turnID in
                         if findOpen { toggleFind() }
-                        if !showingChat { setMode(.chat) }
+                        if !showingChat || topicsPanelOverInbox { setMode(.chat) }
                         chatModel.requestPromptJump(turnID: turnID)
                     }
                 } else if let promptLog, let onOpenPromptLog {

@@ -236,6 +236,51 @@ final class TranscriptPreviousMineTests: XCTestCase {
         )
     }
 
+    /// P1-2 regression: `pick(u10) -> Up -> Up (u8) -> pick(u16) -> Up` MUST land on `u15`,
+    /// never skipping back to `u7` (stale probe boundary) or `u13` (bottom-clamped boundary)
+    /// even after `pick(u16)` has settled.
+    func testSettledNewerHistorySelectionUpLandsOnImmediatePreviousNotEarlierBoundary() throws {
+        let loaded = try turns((1...16).map { Self.user("u\($0)", UInt64($0 * 10)) })
+
+        // Step through: pick(u10) -> Up (u9) -> Up (u8)
+        let afterPick10 = TranscriptPreviousMine.LastJump(turnID: "u10", offset: 1000)
+        XCTAssertEqual(tap(loaded, boundary: "u10", lastJump: afterPick10, offset: 1000), .jump(turnID: "u9"))
+        let afterUp9 = TranscriptPreviousMine.LastJump(turnID: "u9", offset: 900)
+        XCTAssertEqual(tap(loaded, boundary: "u9", lastJump: afterUp9, offset: 900), .jump(turnID: "u8"))
+
+        // Now user picks u16 from prompt history and the jump settles at bottom (offset 1600).
+        let afterPick16 = TranscriptPreviousMine.LastJump(turnID: "u16", offset: 1600)
+
+        // Case A: bottom-clamped viewport shows u14..u16 (boundary = u14). Up MUST land on u15, not u13.
+        XCTAssertEqual(
+            TranscriptPreviousMine.searchStart(in: loaded, boundary: "u14", lastJump: afterPick16, offset: 1600),
+            "u16"
+        )
+        XCTAssertEqual(
+            tap(loaded, boundary: "u14", lastJump: afterPick16, offset: 1600),
+            .jump(turnID: "u15"),
+            "Up after settled pick(u16) clamped at bottom must land on u15, not skip to u13"
+        )
+
+        // Case B: stale viewport boundary still reports u8 while offset holds at 1600. Up MUST land on u15, not u7.
+        XCTAssertEqual(
+            tap(loaded, boundary: "u8", lastJump: afterPick16, offset: 1600),
+            .jump(turnID: "u15"),
+            "Up after settled pick(u16) must anchor on u16 -> u15, not stale u8 -> u7"
+        )
+
+        // Case C: manual scroll away (offset moved to 1100) or Jump to latest (lastJump cleared)
+        // retires the jump anchor and falls back to the viewport boundary cleanly.
+        XCTAssertEqual(
+            tap(loaded, boundary: "u11", lastJump: afterPick16, offset: 1100),
+            .jump(turnID: "u10")
+        )
+        XCTAssertEqual(
+            tap(loaded, boundary: nil, lastJump: nil, offset: 1600),
+            .jump(turnID: "u16")
+        )
+    }
+
     func testALastJumpHoldsOnlyWhereItSettled() {
         let gliding = TranscriptPreviousMine.LastJump(turnID: "m2")
         XCTAssertTrue(gliding.holds(at: 500), "not settled yet: still the reader's place")
