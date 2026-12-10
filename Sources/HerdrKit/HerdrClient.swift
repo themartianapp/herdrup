@@ -853,22 +853,40 @@ public actor HerdrClient {
         let text: String
         let to: String?
         let file: GramFileUploadParams?
+        let replyTo: String?
+
+        enum CodingKeys: String, CodingKey {
+            case text, to, file
+            case replyTo = "reply_to"
+        }
+
+        init(text: String, to: String?, file: GramFileUploadParams?, replyTo: String? = nil) {
+            self.text = text
+            self.to = to
+            self.file = file
+            self.replyTo = replyTo
+        }
     }
 
     /// The owner posts a message to agents. `to == nil` posts to the shared
     /// grab-queue any agent can claim; `to == <agentName>` addresses one live
     /// agent directly (the server rejects a name that is not a live agent).
     /// `attachment` attaches a file previously uploaded with `gramUploadFile`; the
-    /// text may be empty when a file is attached. Returns the stored message.
+    /// text may be empty when a file is attached. `replyTo` links the post to an
+    /// existing Gram message on daemons advertising `capabilities.gram_reply`
+    /// (omitted from JSON when `nil`). Returns the stored message.
     @discardableResult
     public func gramPost(
-        text: String, to: String? = nil, attachment: GramFileAttachment? = nil
+        text: String, to: String? = nil, attachment: GramFileAttachment? = nil, replyTo: String? = nil
     ) async throws -> GramMessage {
         let file = attachment.map {
             GramFileUploadParams(uploadID: $0.uploadID, name: $0.name, mime: $0.mime)
         }
-        return try await call("gram.post", GramPostParams(text: text, to: to, file: file),
-                              as: GramMessageResult.self).message
+        return try await call(
+            "gram.post",
+            GramPostParams(text: text, to: to, file: file, replyTo: replyTo),
+            as: GramMessageResult.self
+        ).message
     }
 
     struct GramMarkReadParams: Encodable { let id: String }

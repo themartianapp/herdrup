@@ -64,6 +64,27 @@ public struct GramInbox: Sendable, Equatable {
         nextCursor != nil && messages.filter(\.isUnread).count < unreadCount
     }
 
+    /// How long after creation a `pending` notification keeps the inbox on its faster
+    /// follow-up poll cadence (~1.5 s) before falling back to the normal 6 s poll.
+    /// Prevents a daemon that crashed mid-notification from keeping fast polling forever.
+    public static let pendingNotificationWindowSeconds: TimeInterval = 60
+
+    /// Whether any recent owner-sent message in this inbox has a `pending` notification
+    /// status, signaling that the feed should poll sooner to show delivery settle.
+    public func hasPendingNotification(now: Date = Date()) -> Bool {
+        Self.hasPendingNotification(in: messages, now: now)
+    }
+
+    /// Pure check over any list of messages (including optimistic `pendingPosts` in the UI).
+    public static func hasPendingNotification(in messages: [GramMessage], now: Date = Date()) -> Bool {
+        let cutoffMs = now.timeIntervalSince1970 * 1000.0 - pendingNotificationWindowSeconds * 1000.0
+        return messages.contains { message in
+            !message.isFromAgent
+                && message.notification?.status == .pending
+                && Double(message.createdUnixMs) >= cutoffMs
+        }
+    }
+
     /// Bumped every time the loaded list is REPLACED (a changed head answer, or a store
     /// swap). A page fetch reads the cursor, suspends, and comes back with messages that
     /// only continue the list the cursor came from: appending them after a replacement

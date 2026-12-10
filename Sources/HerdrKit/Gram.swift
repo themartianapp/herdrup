@@ -71,6 +71,195 @@ public struct GramFile: Decodable, Sendable, Equatable {
     }
 }
 
+/// Snapshot of the message a Gram post replies to, taken by the server at post time.
+/// Mirrors `src/api/schema/gram.rs::GramReplyPreview`.
+public struct GramReplyPreview: Codable, Hashable, Sendable {
+    public let id: String
+    public let from: String
+    public let textExcerpt: String
+    public let hasFile: Bool
+
+    public init(id: String, from: String, textExcerpt: String, hasFile: Bool = false) {
+        self.id = id
+        self.from = from
+        self.textExcerpt = textExcerpt
+        self.hasFile = hasFile
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, from
+        case textExcerpt = "text_excerpt"
+        case hasFile = "has_file"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        from = try c.decode(String.self, forKey: .from)
+        textExcerpt = try c.decode(String.self, forKey: .textExcerpt)
+        hasFile = try c.decodeIfPresent(Bool.self, forKey: .hasFile) ?? false
+    }
+
+    /// Sender name formatted for compact reply headers ("You" for owner posts, else bare agent name).
+    public var senderDisplayName: String {
+        from == "owner" ? "You" : GramMessage.agentName(from: from)
+    }
+
+    /// Single-line snippet for quoted headers: the excerpt, or "Attachment" when file-only.
+    public var displayExcerpt: String {
+        let trimmed = textExcerpt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        return hasFile ? "Attachment" : ""
+    }
+
+    /// Synthesizes a fallback preview from an already-loaded message when a reply carries
+    /// `replyTo` without a server-supplied `replyPreview`.
+    public static func from(message: GramMessage) -> GramReplyPreview {
+        let collapsed = message.text
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+        let excerpt: String
+        if !collapsed.isEmpty {
+            excerpt = String(collapsed.prefix(120))
+        } else {
+            excerpt = message.attachmentPreview ?? ""
+        }
+        return GramReplyPreview(
+            id: message.id,
+            from: message.from,
+            textExcerpt: excerpt,
+            hasFile: message.file != nil || message.expiredFile != nil
+        )
+    }
+}
+
+/// Delivery state of an agent notification triggered by an owner Gram post.
+/// Mirrors `src/api/schema/gram.rs::GramNotificationState`, decoding any future wire
+/// strings into `.unknown(String)` so newer daemons never break decoding.
+public enum GramNotificationState: Codable, Hashable, Sendable {
+    case pending
+    case deliveredInbox
+    case deliveredPrompt
+    case agentBlocked
+    case agentOffline
+    case noTarget
+    case failed
+    case unknown(String)
+
+    public var rawValue: String {
+        switch self {
+        case .pending: return "pending"
+        case .deliveredInbox: return "delivered_inbox"
+        case .deliveredPrompt: return "delivered_prompt"
+        case .agentBlocked: return "agent_blocked"
+        case .agentOffline: return "agent_offline"
+        case .noTarget: return "no_target"
+        case .failed: return "failed"
+        case .unknown(let value): return value
+        }
+    }
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "pending": self = .pending
+        case "delivered_inbox": self = .deliveredInbox
+        case "delivered_prompt": self = .deliveredPrompt
+        case "agent_blocked": self = .agentBlocked
+        case "agent_offline": self = .agentOffline
+        case "no_target": self = .noTarget
+        case "failed": self = .failed
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+/// Notification delivery status attached to an `owner_to_agent` Gram message.
+/// Mirrors `src/api/schema/gram.rs::GramNotificationStatus`.
+public struct GramNotificationStatus: Codable, Hashable, Sendable {
+    public let status: GramNotificationState
+    public let target: String?
+    public let via: String?
+    public let detail: String?
+    public let updatedUnixMs: UInt64
+
+    public init(
+        status: GramNotificationState,
+        target: String? = nil,
+        via: String? = nil,
+        detail: String? = nil,
+        updatedUnixMs: UInt64 = 0
+    ) {
+        self.status = status
+        self.target = target
+        self.via = via
+        self.detail = detail
+        self.updatedUnixMs = updatedUnixMs
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case status, target, via, detail
+        case updatedUnixMs = "updated_unix_ms"
+    }
+
+    /// Bare agent name for display, or nil when no target was recorded.
+    public var targetDisplayName: String? {
+        guard let target, !target.isEmpty else { return nil }
+        return GramMessage.agentName(from: target)
+    }
+
+    /// Whether delivery is still in flight on the daemon.
+    public var isPending: Bool { status == .pending }
+
+    /// Whether the daemon delivered the notification to the agent.
+    public var isDelivered: Bool {
+        status == .deliveredInbox || status == .deliveredPrompt
+    }
+
+    /// Status line split into a semibold lead word and its trailing detail, matching
+    /// `GramRow`'s existing `"Delivered to …"` / `"Grabbed by …"` formatting.
+    public var displayParts: (lead: String, rest: String) {
+        switch status {
+        case .pending:
+            if let name = targetDisplayName { return ("Notifying", "\(name)…") }
+            return ("Notifying…", "")
+        case .deliveredInbox:
+            if let name = targetDisplayName { return ("Notified", "\(name) via inbox") }
+            return ("Notified", "via inbox")
+        case .deliveredPrompt:
+            if let name = targetDisplayName { return ("Notified", "\(name) in terminal") }
+            return ("Notified", "in terminal")
+        case .agentBlocked:
+            if let name = targetDisplayName { return ("Saved", "· \(name) blocked on dialog") }
+            return ("Saved", "· blocked on dialog")
+        case .agentOffline:
+            if let name = targetDisplayName { return ("Saved", "· \(name) offline") }
+            return ("Saved", "· offline")
+        case .noTarget:
+            return ("Saved", "· not from a live agent")
+        case .failed:
+            return ("Saved", "· notification failed")
+        case .unknown:
+            return ("Saved", "")
+        }
+    }
+
+    /// Full human-readable notification status line for owner-sent messages.
+    public var displayText: String {
+        let parts = displayParts
+        return parts.rest.isEmpty ? parts.lead : "\(parts.lead) \(parts.rest)"
+    }
+}
+
 /// One gram message as returned by the server.
 public struct GramMessage: Decodable, Identifiable, Sendable, Equatable {
     public let id: String
@@ -100,11 +289,23 @@ public struct GramMessage: Decodable, Identifiable, Sendable, Equatable {
     /// `<alias>/<name>` and the daemon knows the alias's machine. Absent otherwise, and
     /// from daemons predating it.
     public let machineLabel: String?
+    /// ID of the Gram message this post replies to, if any. Absent on older daemons.
+    public let replyTo: String?
+    /// Server-captured snapshot of the replied-to message. Absent on older daemons.
+    public let replyPreview: GramReplyPreview?
+    /// Delivery status of the agent notification triggered by this owner post.
+    /// Absent on older daemons and non-notifying posts.
+    public let notification: GramNotificationStatus?
+    /// Server-computed hint naming the live agent target a reply to this message would
+    /// reach; absent for non-agent scripts, offline senders, and older daemons.
+    public let replyTarget: String?
 
     public init(id: String, direction: GramDirection, from: String, to: String? = nil, text: String,
                 grabbedBy: String? = nil, grabbedUnixMs: UInt64? = nil, createdUnixMs: UInt64,
                 readByOwner: Bool, file: GramFile? = nil, expiredFile: GramFile? = nil,
-                machineLabel: String? = nil) {
+                machineLabel: String? = nil, replyTo: String? = nil,
+                replyPreview: GramReplyPreview? = nil, notification: GramNotificationStatus? = nil,
+                replyTarget: String? = nil) {
         self.id = id
         self.direction = direction
         self.from = from
@@ -117,6 +318,10 @@ public struct GramMessage: Decodable, Identifiable, Sendable, Equatable {
         self.file = file
         self.expiredFile = file == nil ? expiredFile : nil
         self.machineLabel = machineLabel
+        self.replyTo = replyTo
+        self.replyPreview = replyPreview
+        self.notification = notification
+        self.replyTarget = replyTarget
     }
 
     enum CodingKeys: String, CodingKey {
@@ -127,6 +332,10 @@ public struct GramMessage: Decodable, Identifiable, Sendable, Equatable {
         case createdUnixMs = "created_unix_ms"
         case readByOwner = "read_by_owner"
         case machineLabel = "machine_label"
+        case replyTo = "reply_to"
+        case replyPreview = "reply_preview"
+        case notification
+        case replyTarget = "reply_target"
     }
 
     public init(from decoder: Decoder) throws {
@@ -143,6 +352,20 @@ public struct GramMessage: Decodable, Identifiable, Sendable, Equatable {
         file = try c.decodeIfPresent(GramFile.self, forKey: .file)
         expiredFile = try file == nil ? c.decodeIfPresent(GramFile.self, forKey: .expiredFile) : nil
         machineLabel = try c.decodeIfPresent(String.self, forKey: .machineLabel)
+        replyTo = try c.decodeIfPresent(String.self, forKey: .replyTo)
+        replyPreview = try c.decodeIfPresent(GramReplyPreview.self, forKey: .replyPreview)
+        notification = try c.decodeIfPresent(GramNotificationStatus.self, forKey: .notification)
+        replyTarget = try c.decodeIfPresent(String.self, forKey: .replyTarget)
+    }
+
+    /// Resolves the quoted reply preview for this message: prefers the server-provided
+    /// `replyPreview`, falling back to synthesizing one when `replyTo` matches a loaded message.
+    public func resolvedReplyPreview(in loadedMessages: [GramMessage]) -> GramReplyPreview? {
+        if let replyPreview { return replyPreview }
+        guard let replyTo, let parent = loadedMessages.first(where: { $0.id == replyTo }) else {
+            return nil
+        }
+        return GramReplyPreview.from(message: parent)
     }
 
     /// The attachment as a one-line preview names it: the file's name, "<name> (expired)"

@@ -106,16 +106,34 @@ struct GramView: View {
     @State private var composerCardHeight: CGFloat = 0
     /// The composer's recipient hint line above the card (0 without one).
     @State private var composerHintHeight: CGFloat = 0
+    /// The composer's active reply banner above the card (0 when not replying).
+    @State private var replyBannerHeight: CGFloat = 0
+    /// Whether the connected daemon advertises `capabilities.gram_reply` (herdr#808).
+    /// Gates Reply UI entry points and `reply_to` wire parameters so older daemons are unaffected.
+    @State private var supportsGramReply = false
+    /// The message the owner is currently replying to, shown in a compact banner above the composer.
+    @State private var replyingTo: GramMessage?
+    /// Briefly highlighted message id after tapping a quoted reply preview.
+    @State private var highlightedReplyID: String?
+    /// Identity token so an older highlight clear timer never clears a newer jump's highlight.
+    @State private var highlightReplyToken = 0
+    /// Target message id and one-shot trigger for jumping from a quoted reply preview.
+    @State private var pendingJumpTargetID: String?
+    @State private var pendingJumpToken = 0
+    /// Fast follow-up poll task while any recent owner message has `notification?.status == .pending`.
+    @State private var pendingNotificationRefreshTask: Task<Void, Never>?
+    /// Single UIKit pan controller for rightward swipe-to-reply on owner inbox rows.
+    @State private var replySwipeController = GramReplySwipeController()
     /// The composer's padding around its card (top 4 + bottom 8).
     private static let composerPadding: CGFloat = 12
     /// The room the composer's pull-to-expand editor may grow into (`composerEditorRoom`):
     /// the page below the floating header, less the banner, the resting composer (hint,
-    /// padding, one-row card) and the cushion. From measurements the editor cannot move, on
+    /// reply banner, padding, one-row card) and the cushion. From measurements the editor cannot move, on
     /// purpose: it used to be the feed's measured height plus the card's growth, two values
     /// updated in different passes, and while the editor opened they disagreed frame after
     /// frame; SwiftUI never settled (main thread busy, the composer UI test hung on CI's iPhone).
     private var composerRoom: CGFloat {
-        max(0, pageHeight - headerBottom - bannerHeight - composerHintHeight - Self.composerPadding
+        max(0, pageHeight - headerBottom - bannerHeight - composerHintHeight - replyBannerHeight - Self.composerPadding
             - ComposerStyle.restingHeight - Self.feedRoomCushion)
     }
     /// The composer is one row (not wrapped, no editor open): only then does a shrinking feed
@@ -432,6 +450,15 @@ struct GramView: View {
             debugTouchRedraws &+= 1
         }
         #endif
+        // Probe `capabilities.gram_reply` per connection and clear any stale reply state on switch.
+        .task(id: ObjectIdentifier(client)) {
+            replyingTo = nil
+            supportsGramReply = false
+            await refreshCapabilities()
+        }
+        .onChange(of: inboxStore.inbox.storeID) { old, new in
+            if old != new { replyingTo = nil }
+        }
         // Poll only while Gram is the active tab and mounted in the foreground (the host's
         // ambient poller tracks the badge while another tab is showing). Keying on both
         // cancels background sleeps (including 30 s failure backoffs) and refreshes at once
@@ -494,6 +521,8 @@ struct GramView: View {
             if !phase.mountsChat {
                 trimWindowForOffscreen()
                 unreadRuleCaptured = false
+                pendingNotificationRefreshTask?.cancel()
+                pendingNotificationRefreshTask = nil
             }
             readTracker.resetBackoff()
         }
@@ -501,6 +530,8 @@ struct GramView: View {
             if !active {
                 trimWindowForOffscreen()
                 unreadRuleCaptured = false
+                pendingNotificationRefreshTask?.cancel()
+                pendingNotificationRefreshTask = nil
             }
             readTracker.resetBackoff()
         }
@@ -555,6 +586,8 @@ struct GramView: View {
             // picker over another tab, and strand a temp file after the viewer's cleanup ran.
             heldWait?.cancel()
             heldWait = nil
+            pendingNotificationRefreshTask?.cancel()
+            pendingNotificationRefreshTask = nil
             // Leaving Gram stops its attachments' uploads (a send already waiting on one
             // keeps it); `onAppear` resumes them.
             uploader.pause()
@@ -1267,6 +1300,27 @@ struct GramView: View {
                     showingNewMessages = true
                 }
             }
+            // Jump smoothly to a referenced message when a quoted reply header is tapped,
+            // then highlight it briefly with a neutral tint.
+            .task(id: pendingJumpToken) {
+                guard pendingJumpToken > 0, let targetID = pendingJumpTargetID else { return }
+                // Let a newly widened render window mount the target row before scrolling.
+                try? await Task.sleep(nanoseconds: 50_000_000)
+                guard !Task.isCancelled else { return }
+                withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
+                    feed.scrollTo(targetID, anchor: .center)
+                }
+                highlightReplyToken += 1
+                let token = highlightReplyToken
+                withAnimation(AppMotion.fade(reduceMotion: reduceMotion)) {
+                    highlightedReplyID = targetID
+                }
+                try? await Task.sleep(nanoseconds: 1_400_000_000)
+                guard !Task.isCancelled, highlightReplyToken == token else { return }
+                withAnimation(AppMotion.fade(reduceMotion: reduceMotion)) {
+                    highlightedReplyID = nil
+                }
+            }
             .overlay(alignment: .bottom) {
                 ZStack {
                     if showingNewMessages {
@@ -1344,7 +1398,8 @@ struct GramView: View {
 
     /// One inbox feed row with what draws above it: its time separator and the unread rule.
     private func inboxRow(index: Int, entry: GramFeedEntry) -> some View {
-        GramFeedRow(index: index, entry: entry) {
+        let replyPreview = entry.message.resolvedReplyPreview(in: messages)
+        return GramFeedRow(index: index, entry: entry) {
             GramRow(
                 message: entry.message,
                 isDownloadingFile: downloadingFileFor == entry.message.id,
@@ -1364,6 +1419,11 @@ struct GramView: View {
                 onToggleSave: { savedGrams.toggle(entry.message) },
                 onDelete: { delete(entry.message) },
                 onSetExpanded: { segment, open in setExpanded(entry.id, segment: segment, open) },
+                onReply: supportsGramReply ? { startReply(to: entry.message) } : nil,
+                resolvedReplyPreview: replyPreview,
+                isReplyHighlighted: highlightedReplyID == entry.message.id,
+                onTapReplyPreview: replyPreview != nil ? { targetID in jumpToMessage(targetID) } : nil,
+                replySwipeController: supportsGramReply ? replySwipeController : nil,
                 startsGroup: entry.startsGroup,
                 endsGroup: entry.endsGroup,
                 localMachine: localMachine
@@ -1473,6 +1533,14 @@ struct GramView: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHintHeight = $0 }
                     .onDisappear { composerHintHeight = 0 }
             }
+            if let replying = replyingTo {
+                replyBanner(for: replying)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 6)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { replyBannerHeight = $0 }
+                    .onDisappear { replyBannerHeight = 0 }
+                    .transition(AppMotion.opacityTransition)
+            }
             AdaptiveComposer(
                 text: draft,
                 isFocused: composerFocused,
@@ -1485,7 +1553,7 @@ struct GramView: View {
                     isEnabled: !draftDictating,
                     isFocused: composerFocused,
                     onFocusChange: { composerFocused = $0 },
-                    placeholder: "Queue, or @ an agent…",
+                    placeholder: replyingTo.map { "Reply to \(Self.replySenderLabel(for: $0))…" } ?? "Queue, or @ an agent…",
                     accessibilityIdentifier: "gram-composer-input",
                     capitalization: .sentences,
                     autocorrection: .default,
@@ -1953,12 +2021,119 @@ struct GramView: View {
         uploader.remove(current)
     }
 
+    // MARK: - Reply helpers
+
+    private func startReply(to message: GramMessage) {
+        withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) {
+            replyingTo = message
+        }
+        composerFocused = true
+    }
+
+    private func jumpToMessage(_ id: String) {
+        guard let index = visibleMessages.firstIndex(where: { $0.id == id }) else { return }
+        if index >= renderLimit {
+            renderLimit = index + 1
+        }
+        pendingJumpTargetID = id
+        pendingJumpToken += 1
+    }
+
+    private func refreshCapabilities() async {
+        let supported = (try? await client.knownCapabilities()?.gramReply) == true
+        guard !Task.isCancelled else { return }
+        if supportsGramReply != supported { supportsGramReply = supported }
+    }
+
+    private var hasPendingNotification: Bool {
+        GramInbox.hasPendingNotification(in: messages)
+    }
+
+    private func schedulePendingNotificationRefresh() {
+        guard isTabActive, scenePhase.mountsChat else { return }
+        pendingNotificationRefreshTask?.cancel()
+        pendingNotificationRefreshTask = Task { @MainActor in
+            while !Task.isCancelled, isTabActive, scenePhase.mountsChat, hasPendingNotification, loadFailures == 0 {
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                guard !Task.isCancelled, isTabActive, scenePhase.mountsChat else { break }
+                _ = await load(initial: false)
+            }
+        }
+    }
+
+    private static func replySenderLabel(for message: GramMessage) -> String {
+        message.isFromAgent ? message.senderAgentName : "You"
+    }
+
+    private static func replySnippet(for message: GramMessage) -> String {
+        let collapsed = message.text
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+        if !collapsed.isEmpty { return collapsed }
+        return message.attachmentPreview ?? "Attachment"
+    }
+
+    /// Compact neutral banner above `AdaptiveComposer` showing which message the owner is
+    /// replying to, whether the agent is offline, and a cancel button. No coloured side stripe.
+    private func replyBanner(for message: GramMessage) -> some View {
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.selection, style: .continuous)
+        return HStack(spacing: DesignTokens.Space.stackMedium) {
+            Image(systemName: "arrowshape.turn.up.left")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Palette.textDim)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
+                HStack(spacing: 4) {
+                    Text("Replying to \(Self.replySenderLabel(for: message))")
+                        .font(Typography.app(12, .semibold))
+                        .foregroundStyle(Palette.text)
+                        .lineLimit(1)
+                    if message.isFromAgent && message.replyTarget == nil {
+                        Text("· offline · won't notify")
+                            .font(Typography.app(11.5))
+                            .foregroundStyle(Palette.textFaint)
+                            .lineLimit(1)
+                    }
+                }
+                Text(verbatim: Self.replySnippet(for: message))
+                    .font(Typography.app(13))
+                    .foregroundStyle(Palette.textDim)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) {
+                    replyingTo = nil
+                }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Palette.textDim)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .hoverEffect(.highlight)
+            .accessibilityLabel("Cancel reply")
+            .accessibilityIdentifier("gram-reply-cancel")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Palette.surface, in: shape)
+        .overlay(shape.strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("gram-reply-banner")
+    }
+
     // MARK: - Actions
 
     /// Load once, then poll while the page is visible so a new agent message appears
     /// without a manual refresh (the gram store has no event stream). Backs off when
     /// the server can't serve gram (a pre-deploy daemon), so a failing `gram.list`
-    /// isn't hit every few seconds. Ends when the view goes away (task cancelled).
+    /// isn't hit every few seconds. Polls faster (~1.5 s) while any recent owner message
+    /// has a `pending` notification so delivery settles promptly. Ends when the view goes
+    /// away (task cancelled).
     ///
     /// The backoff is keyed on CONSECUTIVE FAILURES, not on `phase`. Keying it on
     /// `.unavailable` stopped working once the store outlived the page: both catch
@@ -1970,7 +2145,14 @@ struct GramView: View {
         await load(initial: true)
         while !Task.isCancelled {
             // `.unavailable` implies a failure, so the counter alone covers both.
-            try? await Task.sleep(nanoseconds: loadFailures > 0 ? 30_000_000_000 : 6_000_000_000)
+            let delay: UInt64 = if loadFailures > 0 {
+                30_000_000_000
+            } else if hasPendingNotification {
+                1_500_000_000
+            } else {
+                6_000_000_000
+            }
+            try? await Task.sleep(nanoseconds: delay)
             if Task.isCancelled { break }
             await load(initial: false)
         }
@@ -2137,6 +2319,9 @@ struct GramView: View {
             showingCached = false
             loadFailures = 0
             if recoveredFromFailure { readTracker.resetBackoff() }
+            if !supportsGramReply {
+                Task { await refreshCapabilities() }
+            }
             // Nothing moved: skip list reconciliation, but still sweep visible unread rows
             // so any earlier transient `gram.mark_read` failure retries now that SSH is up.
             guard changed || !answer.isUnchanged else {
@@ -2308,6 +2493,7 @@ struct GramView: View {
         let address = draftAddress
         let text = address.body.trimmingCharacters(in: .whitespacesAndNewlines)
         let files = attachedFiles
+        let replyToID = supportsGramReply ? replyingTo?.id : nil
         // Capture the destination BEFORE any await. Otherwise the draft's "@name" could
         // change mid-upload and a file (possibly a secret) would post to a different agent
         // than the one addressed when Send was tapped. The field is also disabled while
@@ -2339,10 +2525,14 @@ struct GramView: View {
         // Text-only: the unchanged single-message path.
         guard !files.isEmpty else {
             do {
-                let posted = try await client.gramPost(text: text, to: to)
+                let posted = try await client.gramPost(text: text, to: to, replyTo: replyToID)
                 draft = ""
+                replyingTo = nil
                 pendingPosts.removeAll { $0.id == posted.id }
                 pendingPosts.insert(posted, at: 0)
+                if posted.notification?.isPending == true {
+                    schedulePendingNotificationRefresh()
+                }
             } catch let error as APIError {
                 sendError = Self.postErrorText(error.message, to: to)
             } catch {
@@ -2359,13 +2549,24 @@ struct GramView: View {
         // never re-sends the caption onto a different file.
         let captionID = files.first?.id
         let sender = uploader.sender(client: client, into: $attachedFiles, post: { file, attachment in
+            let isCaption = file.id == captionID
             let posted = try await client.gramPost(
-                text: file.id == captionID ? text : "", to: to, attachment: attachment)
+                text: isCaption ? text : "",
+                to: to,
+                attachment: attachment,
+                replyTo: isCaption ? replyToID : nil
+            )
             // Optimistic: kept in `pendingPosts`, so a concurrent poll's snapshot
             // cannot drop it; de-duped by id, reconciled once the server reflects it.
             pendingPosts.removeAll { $0.id == posted.id }
             pendingPosts.insert(posted, at: 0)
-            if file.id == captionID { draft = "" }
+            if isCaption {
+                draft = ""
+                replyingTo = nil
+            }
+            if posted.notification?.isPending == true {
+                schedulePendingNotificationRefresh()
+            }
             return posted.id
         })
         let result = await sender.send(files, sending: { sendingAttachmentID = $0.id }) { file in
@@ -2735,6 +2936,7 @@ struct GramView: View {
                 deletedIDs.insert(message.id)
                 inboxStore.inbox.remove(id: message.id)
                 pendingPosts.removeAll { $0.id == message.id }
+                if replyingTo?.id == message.id { replyingTo = nil }
                 // The downloaded copy must not outlive the message it came from: a
                 // deleted gram's attachment stays readable on disk otherwise.
                 Downloads.remove(id: message.id)
@@ -3341,9 +3543,18 @@ struct GramRow: View, Equatable {
     var onDelete: () -> Void
     /// Opens (true) or folds (false) a text segment, by index.
     var onSetExpanded: (Int, Bool) -> Void
-    /// Answers this message from the menu: the guest's combined Gram (#697) addresses the
-    /// composer to the message's agent. Nil offers no Reply.
+    /// Answers this message from the menu, hover button, or swipe-to-reply: the owner's
+    /// Gram wires it when `capabilities.gram_reply` is true; the guest's combined Gram
+    /// (#697) addresses the composer to the message's agent. Nil offers no Reply.
     var onReply: (() -> Void)?
+    /// Resolved quoted-reply preview (server `replyPreview` or fallback from loaded messages).
+    var resolvedReplyPreview: GramReplyPreview? = nil
+    /// Briefly highlighted after jumping to this row from a quoted reply preview.
+    var isReplyHighlighted = false
+    /// Invoked when the reader taps the quoted reply preview inside this row.
+    var onTapReplyPreview: ((String) -> Void)? = nil
+    /// Shared swipe-to-reply controller for owner inbox rows; nil disables swipe-to-reply.
+    var replySwipeController: GramReplySwipeController? = nil
     /// The first message of a sender group: draws the sender line.
     var startsGroup = true
     /// The last message of a group: draws the avatar and the bubble tail.
@@ -3361,6 +3572,8 @@ struct GramRow: View, Equatable {
     /// The image card is inside the feed's visible bounds (its own placement report, see
     /// `imageCard`). Row state, not page state: see there.
     @State private var onScreen = false
+    /// Pointer hover over this row (iPadOS trackpad / Mac), revealing the inline Reply icon.
+    @State private var isHovered = false
 
     /// The card is on screen and the feed has landed: only then does it fetch a preview it
     /// does not have.
@@ -3383,7 +3596,11 @@ struct GramRow: View, Equatable {
             && lhs.endsGroup == rhs.endsGroup
             && lhs.localMachine == rhs.localMachine
             && lhs.viewer == rhs.viewer
+            && lhs.resolvedReplyPreview == rhs.resolvedReplyPreview
+            && lhs.isReplyHighlighted == rhs.isReplyHighlighted
             && (lhs.onReply == nil) == (rhs.onReply == nil)
+            && (lhs.onTapReplyPreview == nil) == (rhs.onTapReplyPreview == nil)
+            && (lhs.replySwipeController == nil) == (rhs.replySwipeController == nil)
             && (lhs.message.file?.isImage != true
                 || (lhs.feedLanded == rhs.feedLanded
                     && lhs.visibleTop == rhs.visibleTop
@@ -3409,7 +3626,7 @@ struct GramRow: View, Equatable {
         #endif
         let segments = GramText.segments(message.text)
         let hasTextPart = !segments.isEmpty || hasCard
-        VStack(alignment: mine ? .trailing : .leading, spacing: 0) {
+        let rowContent = VStack(alignment: mine ? .trailing : .leading, spacing: 0) {
             if startsGroup && !mine {
                 senderLine
                     .padding(.leading, GramBubble.groupIndent + 12)
@@ -3429,9 +3646,26 @@ struct GramRow: View, Equatable {
                     if hasTextPart {
                         chrome(textPart(segments), first: true,
                                tail: !segments.isEmpty && !hasCard && imageFile == nil)
+                    } else if let preview = resolvedReplyPreview, imageFile != nil {
+                        // Image-only reply: render its quoted reply header directly above the picture.
+                        GramReplyQuoteView(
+                            preview: preview,
+                            mine: mine,
+                            onTap: onTapReplyPreview.map { tap in { tap(preview.id) } }
+                        )
+                        .gramBubbleWidth(incoming: !mine, sizeClass: sizeClass)
                     }
                     if let image = imageFile {
                         chrome(imageCard(image), first: !hasTextPart, tail: false)
+                    }
+                }
+                .overlay(alignment: mine ? .leading : .trailing) {
+                    if viewer == .owner, let onReply, isHovered {
+                        hoverReplyButton(action: onReply)
+                            .alignmentGuide(mine ? .leading : .trailing) { dims in
+                                mine ? dims[.trailing] + 8 : dims[.leading] - 8
+                            }
+                            .transition(AppMotion.opacityTransition)
                     }
                 }
                 // The message's drawn bubble(s), for UI tests that measure it (a line-limited
@@ -3442,14 +3676,60 @@ struct GramRow: View, Equatable {
             if let status = statusLine {
                 status
                     .font(Typography.app(11, .medium))
-                    .foregroundStyle(message.grabbedBy != nil ? Palette.done : Palette.textFaint)
+                    .foregroundStyle(statusForegroundColor)
                     .padding(.top, 3)
                     .padding(.trailing, 2)
+                    .accessibilityIdentifier("gram-status-\(message.id)")
             }
         }
         .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
         // Room for the saved badge, which sits above the bubble's top edge.
         .padding(.top, isSaved ? 12 : 0)
+        .background {
+            if isReplyHighlighted {
+                RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
+                    .fill(Palette.highlight.opacity(0.6))
+                    .padding(.horizontal, -6)
+                    .padding(.vertical, -4)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            guard viewer == .owner, onReply != nil else { return }
+            if isHovered != hovering { isHovered = hovering }
+        }
+
+        if viewer == .owner, let onReply, let swipeController = replySwipeController {
+            GramReplySwipeRow(
+                id: message.id,
+                box: swipeController.box(message.id),
+                controller: swipeController,
+                onReply: onReply
+            ) {
+                rowContent
+            }
+        } else {
+            rowContent
+        }
+    }
+
+    private func hoverReplyButton(action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: "arrowshape.turn.up.left")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Palette.textDim)
+                .frame(width: 28, height: 28)
+                .background(Palette.surfaceRaised, in: Circle())
+                .overlay(Circle().strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .accessibilityLabel("Reply")
+        .accessibilityIdentifier("gram-hover-reply-\(message.id)")
+        .help("Reply")
     }
 
     /// "name · machine": the bare name is its own Text (UI tests find it by its label) and
@@ -3525,8 +3805,15 @@ struct GramRow: View, Equatable {
     /// The text and any card file (a document, or a file the store expired), drawn by the
     /// shared `GramTextPart`; the fold state is the page's.
     private func textPart(_ segments: [GramTextSegment]) -> some View {
-        GramTextPart(
-            segments: segments, mine: mine, hasCard: hasCard,
+        let preview = resolvedReplyPreview
+        return GramTextPart(
+            segments: segments,
+            mine: mine,
+            hasCard: hasCard,
+            replyPreview: preview,
+            onTapReplyPreview: preview.flatMap { p in
+                onTapReplyPreview.map { tap in { tap(p.id) } }
+            },
             isExpanded: { index in
                 Binding(
                     get: { expandedSegments.contains(index) },
@@ -3641,17 +3928,40 @@ struct GramRow: View, Equatable {
         return a.isFromAgent ? a.from == b.from : a.to == b.to
     }
 
-    /// Your post's state, first word semibold: who grabbed a queue item, whom a direct
-    /// post went to, or that a queue item is still waiting.
+    /// Your post's state, first word semibold: who grabbed a queue item, the daemon's
+    /// notification delivery status (herdr#808), whom a direct post went to (older daemons),
+    /// or that a queue item is still waiting.
     private var statusLine: Text? {
         guard mine else { return nil }
         if let grabber = message.grabbedBy {
             return status("Grabbed", "by \(GramMessage.agentName(from: grabber))")
         }
+        if let notification = message.notification {
+            let parts = notification.displayParts
+            if parts.rest.isEmpty {
+                return Text(verbatim: parts.lead).fontWeight(.semibold)
+            }
+            return status(parts.lead, parts.rest)
+        }
         if let to = message.to {
             return status("Delivered", "to \(GramMessage.agentName(from: to))")
         }
         return status("Unclaimed", "in the shared queue")
+    }
+
+    private var statusForegroundColor: Color {
+        if message.grabbedBy != nil { return Palette.done }
+        guard let notification = message.notification else { return Palette.textFaint }
+        switch notification.status {
+        case .deliveredInbox, .deliveredPrompt:
+            return Palette.done
+        case .agentBlocked:
+            return Palette.waiting
+        case .failed:
+            return Palette.died
+        case .pending, .agentOffline, .noTarget, .unknown:
+            return Palette.textFaint
+        }
     }
 
     private func status(_ verb: String, _ rest: String) -> Text {
@@ -3805,5 +4115,240 @@ private extension View {
     /// See `GramFloatingHeader`.
     func gramFloatingHeader<Bar: View>(@ViewBuilder _ bar: () -> Bar) -> some View {
         modifier(GramFloatingHeader(bar: bar()))
+    }
+}
+
+// MARK: - Swipe-to-reply (UIKit pan on enclosing UIScrollView)
+
+/// Single UIKit `UIPanGestureRecognizer` attached to the inbox `UIScrollView` for
+/// rightward swipe-to-reply on owner rows (mirrors `RowSwipeController` in
+/// `AgentFolderViews.swift` so vertical scrolling and nested horizontal code-block scroll
+/// views stay untouched).
+@MainActor
+final class GramReplySwipeController: NSObject, UIGestureRecognizerDelegate {
+    @Observable @MainActor
+    final class Box {
+        var offset: CGFloat = 0
+        var triggered = false
+    }
+
+    private static let triggerThreshold: CGFloat = 48
+    private static let maxOffset: CGFloat = 72
+
+    private var boxes: [String: Box] = [:]
+    private let markers = NSHashTable<GramReplySwipeMarkerView>.weakObjects()
+    private weak var scrollView: UIScrollView?
+    private var pan: UIPanGestureRecognizer?
+    private var activeRowID: String?
+    private weak var activeMarker: GramReplySwipeMarkerView?
+    private var crossedThreshold = false
+
+    private static var spring: Animation? {
+        AppMotion.smooth(reduceMotion: UIAccessibility.isReduceMotionEnabled)
+    }
+
+    func box(_ id: String) -> Box {
+        if let existing = boxes[id] { return existing }
+        let created = Box()
+        boxes[id] = created
+        return created
+    }
+
+    func add(_ marker: GramReplySwipeMarkerView) { markers.add(marker) }
+    func remove(_ marker: GramReplySwipeMarkerView) { markers.remove(marker) }
+
+    func attach(_ scrollView: UIScrollView) {
+        guard scrollView !== self.scrollView else { return }
+        if let pan { pan.view?.removeGestureRecognizer(pan) }
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.delegate = self
+        scrollView.addGestureRecognizer(pan)
+        self.pan = pan
+        self.scrollView = scrollView
+    }
+
+    private func row(at point: CGPoint, in view: UIView) -> GramReplySwipeMarkerView? {
+        markers.allObjects.first { marker in
+            marker.window != nil && marker.bounds.contains(view.convert(point, to: marker))
+        }
+    }
+
+    private func isInsideNestedHorizontalScrollView(_ hit: UIView, stoppingAt container: UIView) -> Bool {
+        var current: UIView? = hit
+        while let view = current, view !== container {
+            if let nested = view as? UIScrollView, nested.contentSize.width > nested.bounds.width + 1 {
+                return true
+            }
+            current = view.superview
+        }
+        return false
+    }
+
+    private static func rubberBand(_ translation: CGFloat) -> CGFloat {
+        let clamped = max(0, translation)
+        let damped = clamped <= 52 ? clamped : 52 + (clamped - 52) * 0.25
+        return min(maxOffset, damped)
+    }
+
+    @objc private func handlePan(_ pan: UIPanGestureRecognizer) {
+        let translation = pan.translation(in: pan.view).x
+        switch pan.state {
+        case .began:
+            guard let view = pan.view, let marker = row(at: pan.location(in: view), in: view) else { return }
+            activeRowID = marker.rowID
+            activeMarker = marker
+            crossedThreshold = false
+            let targetBox = box(marker.rowID)
+            targetBox.offset = Self.rubberBand(translation)
+            targetBox.triggered = false
+        case .changed:
+            guard let id = activeRowID else { return }
+            let targetBox = box(id)
+            targetBox.offset = Self.rubberBand(translation)
+            let past = translation >= Self.triggerThreshold
+            if past != crossedThreshold {
+                crossedThreshold = past
+                targetBox.triggered = past
+                if past {
+                    AppHaptics.impact(.light, intensity: 0.7)
+                }
+            }
+        case .ended:
+            guard let id = activeRowID else { return }
+            let marker = activeMarker
+            let shouldReply = crossedThreshold || (translation > 32 && pan.velocity(in: pan.view).x > 300)
+            activeRowID = nil
+            activeMarker = nil
+            crossedThreshold = false
+            let targetBox = box(id)
+            withAnimation(Self.spring) {
+                targetBox.offset = 0
+                targetBox.triggered = false
+            }
+            if shouldReply {
+                marker?.onReply?()
+            }
+        case .cancelled, .failed:
+            guard let id = activeRowID else { return }
+            activeRowID = nil
+            activeMarker = nil
+            crossedThreshold = false
+            let targetBox = box(id)
+            withAnimation(Self.spring) {
+                targetBox.offset = 0
+                targetBox.triggered = false
+            }
+        default:
+            break
+        }
+    }
+
+    // MARK: UIGestureRecognizerDelegate
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === pan, let pan, let view = pan.view else { return false }
+        if let window = view.window, pan.location(in: window).x <= 24 { return false }
+        let velocity = pan.velocity(in: view)
+        guard velocity.x > 0, velocity.x > abs(velocity.y) * 1.5 else { return false }
+        let location = pan.location(in: view)
+        if let hit = view.hitTest(location, with: nil), isInsideNestedHorizontalScrollView(hit, stoppingAt: view) {
+            return false
+        }
+        return row(at: location, in: view) != nil
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        other === scrollView?.panGestureRecognizer
+    }
+}
+
+/// Observes a single row's swipe `Box` so dragging one bubble redraws only that row.
+private struct GramReplySwipeRow<Content: View>: View {
+    let id: String
+    let box: GramReplySwipeController.Box
+    let controller: GramReplySwipeController
+    let onReply: () -> Void
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        let progress = min(1, max(0, box.offset / 48))
+        content()
+            .offset(x: box.offset)
+            .background(alignment: .leading) {
+                if box.offset > 1 {
+                    Image(systemName: "arrowshape.turn.up.left")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(box.triggered ? Palette.text : Palette.textDim)
+                        .frame(width: 28, height: 28)
+                        .background(Palette.surfaceRaised, in: Circle())
+                        .overlay(Circle().strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
+                        .scaleEffect(0.75 + 0.25 * progress)
+                        .opacity(Double(progress))
+                        .padding(.leading, 4)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .background {
+                GramReplySwipeMarker(id: id, controller: controller, onReply: onReply)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+    }
+}
+
+private struct GramReplySwipeMarker: UIViewRepresentable {
+    let id: String
+    let controller: GramReplySwipeController
+    let onReply: () -> Void
+
+    func makeUIView(context: Context) -> GramReplySwipeMarkerView {
+        let view = GramReplySwipeMarkerView()
+        view.isUserInteractionEnabled = false
+        view.controller = controller
+        view.rowID = id
+        view.onReply = onReply
+        return view
+    }
+
+    func updateUIView(_ view: GramReplySwipeMarkerView, context: Context) {
+        if view.rowID != id { view.rowID = id }
+        view.controller = controller
+        view.onReply = onReply
+    }
+}
+
+final class GramReplySwipeMarkerView: UIView {
+    weak var controller: GramReplySwipeController?
+    var rowID = ""
+    var onReply: (() -> Void)?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            controller?.add(self)
+            attachEnclosingScrollView()
+        } else {
+            controller?.remove(self)
+        }
+    }
+
+    override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        if window != nil {
+            attachEnclosingScrollView()
+        }
+    }
+
+    private func attachEnclosingScrollView() {
+        var current = superview
+        while let view = current {
+            if let scrollView = view as? UIScrollView {
+                controller?.attach(scrollView)
+                return
+            }
+            current = view.superview
+        }
     }
 }
