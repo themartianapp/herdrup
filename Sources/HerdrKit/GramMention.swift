@@ -231,3 +231,76 @@ public enum GramMention {
         character.isLetter || character.isNumber || character == "-" || character == "_"
     }
 }
+
+/// Where a composed Gram draft is addressed.
+public enum GramDraftRoute: Equatable, Sendable {
+    /// No explicit mention: the shared queue (or a preserved attachment retry route, if active).
+    case queue
+    /// One agent, by its exact sender ID.
+    case agent(GramRecipient)
+    /// A typed name several agents share and none was picked for.
+    case ambiguous(String)
+    /// A leading `@token` that names no agent in Gram (`""` for a bare `@`).
+    case unknown(String)
+}
+
+/// The resolved destination, stripped message body, and highlight range for a Gram draft.
+///
+/// Shared between Send, composer UI hints, picker sync, and `GramAttachmentRouteState` so
+/// draft-edit route reconciliation and Send always agree on destination classification.
+public struct GramDraftAddress: Equatable, Sendable {
+    public let route: GramDraftRoute
+    /// What is posted: the text with a leading addressing mention taken off.
+    public let body: String
+    /// The addressing mention starts the draft (so `body` lacks it).
+    public let leading: Bool
+    /// The addressing mention's range in the draft, drawn in the brand colour; nil unless
+    /// the route is one agent.
+    public let accent: Range<String.Index>?
+
+    public init(
+        route: GramDraftRoute,
+        body: String,
+        leading: Bool,
+        accent: Range<String.Index>?
+    ) {
+        self.route = route
+        self.body = body
+        self.leading = leading
+        self.accent = accent
+    }
+
+    /// Classifies where `draft` goes and what it says (`GramMention.resolve`).
+    ///
+    /// The first known mention addresses the draft: `pickedAgent` when it matches that name,
+    /// otherwise the single agent with that bare name; a name shared by multiple agents with no
+    /// pick is `.ambiguous`. A leading `@token` that does not resolve as the leading mention is
+    /// always `.unknown` so it never quietly falls through to the shared queue or a later
+    /// mention. No mention at all yields `.queue`.
+    public static func classify(
+        _ draft: String,
+        agents: [GramRecipient],
+        pickedAgent: GramRecipient? = nil
+    ) -> GramDraftAddress {
+        var seen = Set<String>()
+        let names = agents.map(\.name).filter { seen.insert($0.lowercased()).inserted }
+        let resolved = GramMention.resolve(draft, knownNames: names)
+        let leading = resolved.recipient != nil && resolved.body != draft
+        if let token = GramMention.leadingToken(in: draft), !leading {
+            return GramDraftAddress(route: .unknown(token), body: resolved.body, leading: false, accent: nil)
+        }
+        guard let name = resolved.recipient else {
+            return GramDraftAddress(route: .queue, body: resolved.body, leading: false, accent: nil)
+        }
+        let route: GramDraftRoute
+        if let picked = pickedAgent, picked.name.caseInsensitiveCompare(name) == .orderedSame {
+            route = .agent(picked)
+        } else {
+            let named = agents.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+            route = named.count == 1 ? .agent(named[0]) : .ambiguous(name)
+        }
+        var accent: Range<String.Index>?
+        if case .agent = route { accent = GramMention.ranges(in: draft, knownNames: names).first }
+        return GramDraftAddress(route: route, body: resolved.body, leading: leading, accent: accent)
+    }
+}
