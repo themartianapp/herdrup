@@ -129,9 +129,6 @@ struct GramView: View {
     /// Generation-guarded route state preserving an explicit `@recipient` across a
     /// partially-failed multi-attachment send after the captioned file cleared `draft`.
     @State private var attachmentRoute = GramAttachmentRouteState()
-    /// Suppresses `.onChange(of: draft)` from treating `send()`'s post-caption `draft = ""`
-    /// clear as an explicit user route edit.
-    @State private var suppressDraftRouteInvalidation = false
     /// Wake signal interrupting `pollLoop`'s long sleep when a newly posted message enters
     /// `notification.status == .pending`.
     @State private var pollWake = PollWake()
@@ -1743,25 +1740,7 @@ struct GramView: View {
             }
             let names = mentionNames
             let newRecipient = GramMention.resolve(text, knownNames: names).recipient
-            let wasSendClear = suppressDraftRouteInvalidation && text.isEmpty
-            suppressDraftRouteInvalidation = false
-            if !wasSendClear {
-                let oldRecipient = GramMention.resolve(old, knownNames: names).recipient
-                let oldLeading = GramMention.leadingToken(in: old)
-                let newLeading = GramMention.leadingToken(in: text)
-                let recipientChanged: Bool
-                switch (oldRecipient, newRecipient) {
-                case (nil, nil):
-                    recipientChanged = oldLeading != newLeading
-                case let (lhs?, rhs?):
-                    recipientChanged = lhs.caseInsensitiveCompare(rhs) != .orderedSame || oldLeading != newLeading
-                default:
-                    recipientChanged = true
-                }
-                if recipientChanged {
-                    attachmentRoute.invalidate()
-                }
-            }
+            attachmentRoute.observeDraftChange(from: old, to: text, knownNames: names)
             guard let picked = pickedAgent else { return }
             if newRecipient?.caseInsensitiveCompare(picked.name) != .orderedSame { pickedAgent = nil }
         }
@@ -2153,7 +2132,7 @@ struct GramView: View {
 
     private func clearDraftAfterCaptionPost() {
         guard !draft.isEmpty else { return }
-        suppressDraftRouteInvalidation = true
+        attachmentRoute.markCaptionPostClear(from: draft)
         draft = ""
     }
 
