@@ -367,43 +367,31 @@ public struct GramMessage: Decodable, Identifiable, Sendable, Equatable {
     /// `"Replying to london/scout → @paris/scout"`). Never claims an agent is offline.
     public func replyBannerTitle(explicitRecipient: String? = nil) -> String {
         let bareSender = isFromAgent ? senderAgentName : "your message"
-        let defaultTarget = (replyTarget?.isEmpty == false ? replyTarget : nil)
-            ?? (isFromAgent ? from : nil)
+        let explicit = explicitRecipient.flatMap { $0.isEmpty ? nil : $0 }
+        let target = replyTarget.flatMap { $0.isEmpty ? nil : $0 }
+        guard let destination = explicit ?? target else {
+            return "Replying to \(bareSender)"
+        }
 
-        if let explicitRecipient, !explicitRecipient.isEmpty {
-            let explicitBare = Self.agentName(from: explicitRecipient)
-            let overridesDefault = defaultTarget.map {
-                explicitRecipient.caseInsensitiveCompare($0) != .orderedSame
-            } ?? true
-            if isFromAgent,
-               !overridesDefault,
-               explicitRecipient.caseInsensitiveCompare(from) == .orderedSame
-            {
-                return "Replying to \(bareSender)"
-            }
-            let collidesWithSender = isFromAgent
-                && explicitBare.caseInsensitiveCompare(bareSender) == .orderedSame
-            let collidesWithDefault = defaultTarget.map {
-                explicitRecipient.caseInsensitiveCompare($0) != .orderedSame
-                    && explicitBare.caseInsensitiveCompare(Self.agentName(from: $0)) == .orderedSame
-            } ?? false
-            let authorLabel = collidesWithSender ? senderName : bareSender
-            let destLabel = (collidesWithSender || collidesWithDefault) ? explicitRecipient : explicitBare
-            return "Replying to \(authorLabel) → @\(destLabel)"
+        let defaultTarget = target ?? (isFromAgent ? from : nil)
+        let sameAsSender = isFromAgent && destination.caseInsensitiveCompare(from) == .orderedSame
+        let overridesDefault = defaultTarget.map {
+            destination.caseInsensitiveCompare($0) != .orderedSame
+        } ?? true
+        if sameAsSender && !overridesDefault {
+            return "Replying to \(bareSender)"
         }
-        if let replyTarget, !replyTarget.isEmpty {
-            let targetBare = Self.agentName(from: replyTarget)
-            if !isFromAgent {
-                return "Replying to \(bareSender) → \(targetBare)"
-            }
-            if replyTarget.caseInsensitiveCompare(from) == .orderedSame {
-                return "Replying to \(bareSender)"
-            }
-            let authorLabel = targetBare.caseInsensitiveCompare(bareSender) == .orderedSame ? senderName : bareSender
-            let destLabel = targetBare.caseInsensitiveCompare(bareSender) == .orderedSame ? replyTarget : targetBare
-            return "Replying to \(authorLabel) → \(destLabel)"
-        }
-        return "Replying to \(bareSender)"
+
+        let destBare = Self.agentName(from: destination)
+        let collidesWithSender = isFromAgent
+            && destBare.caseInsensitiveCompare(bareSender) == .orderedSame
+        let collidesWithDefault = overridesDefault && (defaultTarget.map {
+            destBare.caseInsensitiveCompare(Self.agentName(from: $0)) == .orderedSame
+        } ?? false)
+        let authorLabel = collidesWithSender ? senderName : bareSender
+        let destLabel = (collidesWithSender || collidesWithDefault) ? destination : destBare
+        let marker = explicit != nil ? "@" : ""
+        return "Replying to \(authorLabel) → \(marker)\(destLabel)"
     }
 
     /// Short recipient label for the composer placeholder while replying to this message.
@@ -517,52 +505,42 @@ public struct GramAttachmentRouteState: Equatable, Sendable {
     /// reply, clear preserved recipient, switch reply target, edit/pick recipient,
     /// switch host/store, clear composer).
     public private(set) var generation: UInt64 = 0
-    /// Expected draft text being cleared by `send()` right after posting a caption,
-    /// consumed once when the draft transitions to empty so it is not treated as an
-    /// explicit owner route edit.
-    private var pendingCaptionClearFrom: String?
+    /// Route of the currently in-flight attachment batch, cleared on `finishSend` or
+    /// `invalidate`. Lets `observeDraftDestination` compare a classified draft edit against
+    /// the active destination without diffing `oldValue` vs `newValue`.
+    private var inFlight: PendingAttachmentRoute?
 
     public init() {}
 
-    /// Records that `send()` is clearing `currentDraft` after posting a caption so the
-    /// immediate `currentDraft -> ""` transition does not invalidate the active route.
-    public mutating func markCaptionPostClear(from currentDraft: String) {
-        guard !currentDraft.isEmpty else { return }
-        pendingCaptionClearFrom = currentDraft
+    private var activeRecipient: String? {
+        if let inFlight { return inFlight.to }
+        return pending?.to
     }
 
-    /// Reconciles a composer draft change against the active route generation.
+    /// Reconciles the draft's classified destination (from `GramDraftAddress.classify`)
+    /// against any active attachment route (in-flight or preserved for retry).
     ///
-    /// Invalidates only when the resolved destination actually changes (adding, removing,
-    /// or changing a valid `@recipient`, or typing a new unresolved leading `@token`).
-    /// Moving a valid `@recipient` within the draft (e.g. inserting `"Please "` before
-    /// `"@builder"`) keeps the same valid destination and does not invalidate the route.
-    public mutating func observeDraftChange(
-        from oldText: String,
-        to newText: String,
-        knownNames: [String]
-    ) {
-        if let expectedOld = pendingCaptionClearFrom {
-            pendingCaptionClearFrom = nil
-            if newText.isEmpty && oldText == expectedOld {
+    /// Invalidates when the draft specifies a different explicit destination (another agent,
+    /// or an unknown/ambiguous leading `@mention` that blocks Send). Keeps the active route
+    /// intact when the draft carries no explicit destination (`.queue`, including empty text
+    /// after posting a caption, coalesced caption edits + post-clear, or plain retry text) or
+    /// resolves to the same active agent.
+    public mutating func observeDraftDestination(_ route: GramDraftRoute) {
+        switch route {
+        case .queue:
+            return
+        case .agent(let agent):
+            guard let active = activeRecipient else {
+                if inFlight != nil || pending != nil { invalidate() }
                 return
             }
-        }
-        let oldRecipient = GramMention.resolve(oldText, knownNames: knownNames).recipient
-        let newRecipient = GramMention.resolve(newText, knownNames: knownNames).recipient
-        let recipientChanged: Bool
-        switch (oldRecipient, newRecipient) {
-        case (nil, nil):
-            let oldLeading = GramMention.leadingToken(in: oldText)
-            let newLeading = GramMention.leadingToken(in: newText)
-            recipientChanged = newLeading != nil && oldLeading != newLeading
-        case let (lhs?, rhs?):
-            recipientChanged = lhs.caseInsensitiveCompare(rhs) != .orderedSame
-        default:
-            recipientChanged = true
-        }
-        if recipientChanged {
-            invalidate()
+            if agent.from.caseInsensitiveCompare(active) != .orderedSame {
+                invalidate()
+            }
+        case .ambiguous, .unknown:
+            if inFlight != nil || pending != nil {
+                invalidate()
+            }
         }
     }
 
@@ -577,11 +555,12 @@ public struct GramAttachmentRouteState: Equatable, Sendable {
     /// cannot write stale route state back when it finishes.
     public mutating func invalidate() {
         pending = nil
+        inFlight = nil
         generation &+= 1
     }
 
     /// Captures the resolved route and current `generation` before awaiting a send.
-    public func beginSend(
+    public mutating func beginSend(
         explicitDraftTo: String?,
         replyTo: String?
     ) -> Batch {
@@ -590,6 +569,7 @@ public struct GramAttachmentRouteState: Equatable, Sendable {
             explicitDraftTo: explicitDraftTo,
             replyTo: replyTo
         )
+        inFlight = route
         return Batch(route: route, generation: generation)
     }
 
@@ -607,6 +587,7 @@ public struct GramAttachmentRouteState: Equatable, Sendable {
         clearedDraft: Bool
     ) {
         guard generation == batch.generation else { return }
+        inFlight = nil
         if succeeded || !hasRemainingAttachments {
             pending = nil
             return

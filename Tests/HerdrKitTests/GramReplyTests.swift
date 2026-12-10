@@ -494,7 +494,7 @@ final class GramReplyTests: XCTestCase {
             """
         }
         let client = HerdrClient(transport: transport)
-        let routeState = GramAttachmentRouteState()
+        var routeState = GramAttachmentRouteState()
         let batch = routeState.beginSend(explicitDraftTo: "hetzner/builder", replyTo: "gram-scout-1")
         let captionID = staged.first?.id
 
@@ -652,44 +652,127 @@ final class GramReplyTests: XCTestCase {
         XCTAssertFalse(inbox.hasPendingNotification(now: now))
     }
 
-    // MARK: - #1208 follow-up regressions (mention placement edit + moved-sender reverse override)
+    // MARK: - Unified GramDraftAddress classification & GramAttachmentRouteState redesign
 
-    func testCaptionEditKeepingSameRecipientPreservesRetryDestination() {
-        var state = GramAttachmentRouteState()
-        let knownNames = ["builder", "scout"]
-        let batch = state.beginSend(explicitDraftTo: "hetzner/builder", replyTo: nil)
+    func testCoalescedCaptionEditAndPostSuccessClearPreservesRetryDestination() {
+        let builder = GramRecipient(from: "hetzner/builder", name: "builder", machine: "hetzner")
+        let scout = GramRecipient(from: "hetzner/scout", name: "scout", machine: "hetzner")
+        let agents = [builder, scout]
 
-        // While file 1 is pending, owner inserts "Please " before "@builder":
-        // mention moves out of leading position, but the resolved destination is still "builder".
-        let editedDraft = "Please @builder Compare both files"
-        state.observeDraftChange(
-            from: "@builder Compare both files",
-            to: editedDraft,
-            knownNames: knownNames
+        // 1. Wording edit coalesced with post-success draft = "" BEFORE finishSend.
+        var wordingBefore = GramAttachmentRouteState()
+        let batch1 = wordingBefore.beginSend(explicitDraftTo: builder.from, replyTo: nil)
+        wordingBefore.observeDraftDestination(GramDraftAddress.classify("", agents: agents).route)
+        XCTAssertEqual(wordingBefore.generation, batch1.generation)
+        wordingBefore.finishSend(batch: batch1, succeeded: false, hasRemainingAttachments: true, clearedDraft: true)
+        XCTAssertEqual(wordingBefore.preservedRecipient(forReplyTo: nil), builder.from)
+        XCTAssertEqual(wordingBefore.beginSend(explicitDraftTo: nil, replyTo: nil).route.to, builder.from)
+
+        // 2. Wording edit coalesced with post-success draft = "" AFTER finishSend.
+        var wordingAfter = GramAttachmentRouteState()
+        let batch2 = wordingAfter.beginSend(explicitDraftTo: builder.from, replyTo: "gram-scout-1")
+        wordingAfter.finishSend(batch: batch2, succeeded: false, hasRemainingAttachments: true, clearedDraft: true)
+        wordingAfter.observeDraftDestination(GramDraftAddress.classify("", agents: agents).route)
+        XCTAssertEqual(wordingAfter.preservedRecipient(forReplyTo: "gram-scout-1"), builder.from)
+        XCTAssertEqual(
+            wordingAfter.beginSend(explicitDraftTo: nil, replyTo: "gram-scout-1").route.to,
+            builder.from
         )
-        XCTAssertEqual(state.generation, batch.generation, "keeping the same valid @recipient must not invalidate the in-flight batch")
 
-        // File 1 posts and clears the caption, then file 2 fails transiently.
-        state.markCaptionPostClear(from: editedDraft)
-        state.observeDraftChange(from: editedDraft, to: "", knownNames: knownNames)
-        XCTAssertEqual(state.generation, batch.generation, "caption post clear must not invalidate the in-flight batch")
+        // 3. Mention-placement edit ("Please @builder ...") followed by / coalesced with
+        // post-success draft = "" BOTH before and after finishSend.
+        var placementBefore = GramAttachmentRouteState()
+        let batch3 = placementBefore.beginSend(explicitDraftTo: builder.from, replyTo: nil)
+        let movedMention = GramDraftAddress.classify("Please @builder Compare both files", agents: agents)
+        XCTAssertEqual(movedMention.route, .agent(builder))
+        placementBefore.observeDraftDestination(movedMention.route)
+        XCTAssertEqual(placementBefore.generation, batch3.generation)
+        placementBefore.observeDraftDestination(GramDraftAddress.classify("", agents: agents).route)
+        placementBefore.finishSend(batch: batch3, succeeded: false, hasRemainingAttachments: true, clearedDraft: true)
+        XCTAssertEqual(placementBefore.preservedRecipient(forReplyTo: nil), builder.from)
 
-        state.finishSend(batch: batch, succeeded: false, hasRemainingAttachments: true, clearedDraft: true)
-        XCTAssertEqual(state.preservedRecipient(forReplyTo: nil), "hetzner/builder")
+        var placementAfter = GramAttachmentRouteState()
+        let batch4 = placementAfter.beginSend(explicitDraftTo: builder.from, replyTo: nil)
+        placementAfter.finishSend(batch: batch4, succeeded: false, hasRemainingAttachments: true, clearedDraft: true)
+        placementAfter.observeDraftDestination(GramDraftAddress.classify("", agents: agents).route)
+        XCTAssertEqual(placementAfter.preservedRecipient(forReplyTo: nil), builder.from)
 
-        // Retrying without typing a new address MUST still go to hetzner/builder, NOT shared queue.
-        let retry = state.beginSend(explicitDraftTo: nil, replyTo: nil)
-        XCTAssertEqual(retry.route.to, "hetzner/builder")
+        // 4. Plain retry text with no @mention preserves the retry destination.
+        let plainRetry = GramDraftAddress.classify("Trying file 2 again", agents: agents)
+        XCTAssertEqual(plainRetry.route, .queue)
+        placementAfter.observeDraftDestination(plainRetry.route)
+        XCTAssertEqual(placementAfter.preservedRecipient(forReplyTo: nil), builder.from)
+        XCTAssertEqual(placementAfter.beginSend(explicitDraftTo: nil, replyTo: nil).route.to, builder.from)
+    }
 
-        // Actually changing or removing @builder MUST invalidate the preserved route.
-        state.observeDraftChange(from: "@builder retry", to: "retry", knownNames: knownNames)
-        XCTAssertNotEqual(state.generation, retry.generation)
+    func testDraftClassificationAndRouteInvalidationStayConsistent() {
+        let builder = GramRecipient(from: "hetzner/builder", name: "builder", machine: "hetzner")
+        let ops = GramRecipient(from: "hetzner/ops", name: "ops", machine: "hetzner")
+        let londonScout = GramRecipient(from: "london/scout", name: "scout", machine: "london")
+        let parisScout = GramRecipient(from: "paris/scout", name: "scout", machine: "paris")
+        let agents = [builder, ops, londonScout, parisScout]
+
+        // 1. Unknown leading @mention followed by a known @mention classifies as .unknown for
+        // BOTH Send and draft-edit route invalidation (never silently resolves @builder).
+        let typoAddress = GramDraftAddress.classify("@typo Please ask @builder", agents: agents)
+        XCTAssertEqual(typoAddress.route, .unknown("typo"))
+
+        var state = GramAttachmentRouteState()
+        let batch1 = state.beginSend(explicitDraftTo: builder.from, replyTo: nil)
+        state.finishSend(batch: batch1, succeeded: false, hasRemainingAttachments: true, clearedDraft: true)
+        XCTAssertEqual(state.preservedRecipient(forReplyTo: nil), builder.from)
+
+        state.observeDraftDestination(typoAddress.route)
+        XCTAssertNil(
+            state.preservedRecipient(forReplyTo: nil),
+            "@typo Please ask @builder must clear preserved route just as it blocks Send"
+        )
+
+        // 2. Ambiguous @scout (two agents share name, none picked) clears preserved route.
+        let ambiguousAddress = GramDraftAddress.classify("@scout check logs", agents: agents)
+        XCTAssertEqual(ambiguousAddress.route, .ambiguous("scout"))
+
+        let batch2 = state.beginSend(explicitDraftTo: londonScout.from, replyTo: nil)
+        state.finishSend(batch: batch2, succeeded: false, hasRemainingAttachments: true, clearedDraft: true)
+        XCTAssertEqual(state.preservedRecipient(forReplyTo: nil), londonScout.from)
+
+        // With pickedAgent matching london/scout, a non-leading @scout keeps london/scout.
+        let pickedSame = GramDraftAddress.classify(
+            "Please @scout check logs", agents: agents, pickedAgent: londonScout
+        )
+        XCTAssertEqual(pickedSame.route, .agent(londonScout))
+        state.observeDraftDestination(pickedSame.route)
+        XCTAssertEqual(state.preservedRecipient(forReplyTo: nil), londonScout.from)
+
+        // Without a pick, @scout is ambiguous and clears the preserved route.
+        state.observeDraftDestination(ambiguousAddress.route)
         XCTAssertNil(state.preservedRecipient(forReplyTo: nil))
 
-        var switched = GramAttachmentRouteState()
-        let batch2 = switched.beginSend(explicitDraftTo: "hetzner/builder", replyTo: nil)
-        switched.observeDraftChange(from: "@builder hi", to: "@scout hi", knownNames: knownNames)
-        XCTAssertNotEqual(switched.generation, batch2.generation)
+        // 3. Explicit override (@ops) clears preserved route, and deleting back to "" keeps nil.
+        let batch3 = state.beginSend(explicitDraftTo: builder.from, replyTo: nil)
+        state.finishSend(batch: batch3, succeeded: false, hasRemainingAttachments: true, clearedDraft: true)
+        XCTAssertEqual(state.preservedRecipient(forReplyTo: nil), builder.from)
+
+        let overrideOps = GramDraftAddress.classify("@ops take over", agents: agents)
+        XCTAssertEqual(overrideOps.route, .agent(ops))
+        state.observeDraftDestination(overrideOps.route)
+        XCTAssertNil(state.preservedRecipient(forReplyTo: nil))
+
+        state.observeDraftDestination(GramDraftAddress.classify("", agents: agents).route)
+        XCTAssertNil(
+            state.preservedRecipient(forReplyTo: nil),
+            "deleting @ops back to empty must stay nil (shared queue)"
+        )
+        XCTAssertNil(state.beginSend(explicitDraftTo: nil, replyTo: nil).route.to)
+
+        // 4. Switching destination while a batch is in flight invalidates the batch so
+        // finishSend cannot write stale hetzner/builder back.
+        var inFlight = GramAttachmentRouteState()
+        let batch4 = inFlight.beginSend(explicitDraftTo: builder.from, replyTo: nil)
+        inFlight.observeDraftDestination(overrideOps.route)
+        XCTAssertNotEqual(inFlight.generation, batch4.generation)
+        inFlight.finishSend(batch: batch4, succeeded: false, hasRemainingAttachments: true, clearedDraft: true)
+        XCTAssertNil(inFlight.preservedRecipient(forReplyTo: nil))
     }
 
     func testReplyBannerDistinguishesMovedSenderReverseOverride() {
@@ -704,6 +787,11 @@ final class GramReplyTests: XCTestCase {
             moved.replyBannerTitle(explicitRecipient: "london/scout"),
             "Replying to london/scout → @london/scout"
         )
+        // Explicitly addressing paris/scout on a moved sender still qualifies both author and target.
+        XCTAssertEqual(
+            moved.replyBannerTitle(explicitRecipient: "paris/scout"),
+            "Replying to london/scout → @paris/scout"
+        )
         // Matching both from and replyTarget stays bare.
         let unmoved = GramMessage(
             id: "g-same", direction: .agentToOwner, from: "london/scout",
@@ -711,5 +799,31 @@ final class GramReplyTests: XCTestCase {
             replyTarget: "london/scout"
         )
         XCTAssertEqual(unmoved.replyBannerTitle(explicitRecipient: "london/scout"), "Replying to scout")
+
+        // Renamed agent overridden to a different machine carrying the same bare name as replyTarget.
+        let renamed = GramMessage(
+            id: "g-renamed-same-bare", direction: .agentToOwner, from: "old-scout",
+            text: "status", createdUnixMs: 1_750_000_000_000, readByOwner: true,
+            replyTarget: "hetzner/new-scout"
+        )
+        XCTAssertEqual(
+            renamed.replyBannerTitle(explicitRecipient: "paris/new-scout"),
+            "Replying to old-scout → @paris/new-scout"
+        )
+        XCTAssertEqual(
+            renamed.replyBannerTitle(explicitRecipient: "hetzner/new-scout"),
+            "Replying to old-scout → @new-scout"
+        )
+
+        // Own direct message explicitly addressing the same agent keeps @bare.
+        let ownDirect = GramMessage(
+            id: "g-own-same", direction: .ownerToAgent, from: "owner", to: "hetzner/alpha",
+            text: "status?", createdUnixMs: 1_750_000_000_000, readByOwner: true,
+            replyTarget: "hetzner/alpha"
+        )
+        XCTAssertEqual(
+            ownDirect.replyBannerTitle(explicitRecipient: "hetzner/alpha"),
+            "Replying to your message → @alpha"
+        )
     }
 }

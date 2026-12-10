@@ -1729,7 +1729,7 @@ struct GramView: View {
             .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: mentionOpen)
         }
         // A pick holds only while the draft's addressing mention still names that agent.
-        .onChange(of: draft) { old, text in
+        .onChange(of: draft) { _, text in
             mentionHighlight.reset(to: mentionMatches)
             // The pick's own text keeps the list closed; the next edit is typing again.
             if text == mentionCompletion?.text {
@@ -1738,11 +1738,15 @@ struct GramView: View {
                 mentionCompletion = nil
                 mentionListClosed = false
             }
-            let names = mentionNames
-            let newRecipient = GramMention.resolve(text, knownNames: names).recipient
-            attachmentRoute.observeDraftChange(from: old, to: text, knownNames: names)
-            guard let picked = pickedAgent else { return }
-            if newRecipient?.caseInsensitiveCompare(picked.name) != .orderedSame { pickedAgent = nil }
+            let address = draftAddress(for: text)
+            attachmentRoute.observeDraftDestination(address.route)
+            if let picked = pickedAgent {
+                if case .agent(let addressed) = address.route, addressed.from == picked.from {
+                    // Still addressed to the picked agent.
+                } else {
+                    pickedAgent = nil
+                }
+            }
         }
         // Typing keeps the caret's distance from the end, so a change of it is the caret moving
         // on its own: the list follows typing, and coming back to a mention already written
@@ -1923,58 +1927,19 @@ struct GramView: View {
         attachmentRoute.invalidate()
     }
 
-    /// Where the draft goes.
-    private enum DraftRoute {
-        /// No mention: the shared queue.
-        case queue
-        /// One agent, by its exact sender ID.
-        case agent(GramRecipient)
-        /// A typed name several agents share and none was picked for.
-        case ambiguous(String)
-        /// A leading "@token" that names no agent in Gram ("" for a bare "@").
-        case unknown(String)
+    /// Classifies where `text` goes and what it says using the shared `GramDraftAddress`
+    /// classifier (single source of truth for composer hints, picker sync, route preservation,
+    /// and Send).
+    private func draftAddress(for text: String) -> GramDraftAddress {
+        GramDraftAddress.classify(text, agents: gramAgents, pickedAgent: pickedAgent)
     }
 
-    private struct DraftAddress {
-        let route: DraftRoute
-        /// What is posted: the text with a leading addressing mention taken off.
-        let body: String
-        /// The addressing mention starts the draft (so `body` lacks it).
-        let leading: Bool
-        /// The addressing mention's range in the draft, drawn in the brand colour; nil unless
-        /// the route is one agent.
-        let accent: Range<String.Index>?
-    }
-
-    /// Where the draft goes and what it says (`GramMention.resolve`). The first known mention
-    /// addresses it: the agent picked for it, or the one agent with that name; a name several
-    /// agents share and nobody picked is ambiguous. A leading "@token" that names no agent is
-    /// never quietly sent to the shared queue (its files could be secrets). No mention at all:
-    /// the shared queue.
-    private var draftAddress: DraftAddress {
-        let names = mentionNames
-        let resolved = GramMention.resolve(draft, knownNames: names)
-        let leading = resolved.recipient != nil && resolved.body != draft
-        if let token = GramMention.leadingToken(in: draft), !leading {
-            return DraftAddress(route: .unknown(token), body: resolved.body, leading: false, accent: nil)
-        }
-        guard let name = resolved.recipient else {
-            return DraftAddress(route: .queue, body: resolved.body, leading: false, accent: nil)
-        }
-        let route: DraftRoute
-        if let picked = pickedAgent, picked.name.caseInsensitiveCompare(name) == .orderedSame {
-            route = .agent(picked)
-        } else {
-            let named = gramAgents.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
-            route = named.count == 1 ? .agent(named[0]) : .ambiguous(name)
-        }
-        var accent: Range<String.Index>?
-        if case .agent = route { accent = GramMention.ranges(in: draft, knownNames: names).first }
-        return DraftAddress(route: route, body: resolved.body, leading: leading, accent: accent)
+    private var draftAddress: GramDraftAddress {
+        draftAddress(for: draft)
     }
 
     /// Why the draft cannot be sent as it stands, if it cannot.
-    private static func hint(for route: DraftRoute) -> String? {
+    private static func hint(for route: GramDraftRoute) -> String? {
         switch route {
         case .queue, .agent: return nil
         case .ambiguous(let name): return "Several agents are called \(name): pick one"
@@ -1985,7 +1950,7 @@ struct GramView: View {
 
     /// Explicit `@recipient` currently targeting the composer: the draft's own `@mention`
     /// when present, otherwise a recipient preserved from a partially-failed attachment batch.
-    private func effectiveExplicitRecipient(for route: DraftRoute) -> String? {
+    private func effectiveExplicitRecipient(for route: GramDraftRoute) -> String? {
         switch route {
         case .agent(let agent): return agent.from
         case .queue:
@@ -2128,12 +2093,6 @@ struct GramView: View {
             replyingTo = message
         }
         composerFocused = true
-    }
-
-    private func clearDraftAfterCaptionPost() {
-        guard !draft.isEmpty else { return }
-        attachmentRoute.markCaptionPostClear(from: draft)
-        draft = ""
     }
 
     private func applyJumpPlan(_ plan: GramReplyJumpState.Plan) {
@@ -2742,7 +2701,7 @@ struct GramView: View {
             let sendGeneration = attachmentRoute.generation
             do {
                 let posted = try await client.gramPost(text: text, to: to, replyTo: replyToID)
-                clearDraftAfterCaptionPost()
+                if !draft.isEmpty { draft = "" }
                 if attachmentRoute.generation == sendGeneration {
                     attachmentRoute.invalidate()
                     if replyingTo?.id == replyToID { replyingTo = nil }
@@ -2787,8 +2746,8 @@ struct GramView: View {
             // cannot drop it; de-duped by id, reconciled once the server reflects it.
             pendingPosts.removeAll { $0.id == posted.id }
             pendingPosts.insert(posted, at: 0)
-            if isCaption {
-                clearDraftAfterCaptionPost()
+            if isCaption, !draft.isEmpty {
+                draft = ""
             }
             if posted.notification?.isPending == true {
                 wakePollForPendingNotification()
