@@ -367,30 +367,29 @@ public struct GramMessage: Decodable, Identifiable, Sendable, Equatable {
     /// `"Replying to london/scout → @paris/scout"`). Never claims an agent is offline.
     public func replyBannerTitle(explicitRecipient: String? = nil) -> String {
         let bareSender = isFromAgent ? senderAgentName : "your message"
+        let defaultTarget = (replyTarget?.isEmpty == false ? replyTarget : nil)
+            ?? (isFromAgent ? from : nil)
+
         if let explicitRecipient, !explicitRecipient.isEmpty {
             let explicitBare = Self.agentName(from: explicitRecipient)
-            if !isFromAgent {
-                let collidesWithReplyTarget = replyTarget.map {
-                    !$0.isEmpty
-                        && explicitRecipient.caseInsensitiveCompare($0) != .orderedSame
-                        && explicitBare.caseInsensitiveCompare(Self.agentName(from: $0)) == .orderedSame
-                } ?? false
-                let label = collidesWithReplyTarget ? explicitRecipient : explicitBare
-                return "Replying to \(bareSender) → @\(label)"
-            }
-            if explicitRecipient.caseInsensitiveCompare(from) == .orderedSame {
+            let overridesDefault = defaultTarget.map {
+                explicitRecipient.caseInsensitiveCompare($0) != .orderedSame
+            } ?? true
+            if isFromAgent,
+               !overridesDefault,
+               explicitRecipient.caseInsensitiveCompare(from) == .orderedSame
+            {
                 return "Replying to \(bareSender)"
             }
-            if explicitBare.caseInsensitiveCompare(bareSender) == .orderedSame {
-                return "Replying to \(senderName) → @\(explicitRecipient)"
-            }
-            let collidesWithReplyTarget = replyTarget.map {
-                !$0.isEmpty
-                    && explicitRecipient.caseInsensitiveCompare($0) != .orderedSame
+            let collidesWithSender = isFromAgent
+                && explicitBare.caseInsensitiveCompare(bareSender) == .orderedSame
+            let collidesWithDefault = defaultTarget.map {
+                explicitRecipient.caseInsensitiveCompare($0) != .orderedSame
                     && explicitBare.caseInsensitiveCompare(Self.agentName(from: $0)) == .orderedSame
             } ?? false
-            let label = collidesWithReplyTarget ? explicitRecipient : explicitBare
-            return "Replying to \(bareSender) → @\(label)"
+            let authorLabel = collidesWithSender ? senderName : bareSender
+            let destLabel = (collidesWithSender || collidesWithDefault) ? explicitRecipient : explicitBare
+            return "Replying to \(authorLabel) → @\(destLabel)"
         }
         if let replyTarget, !replyTarget.isEmpty {
             let targetBare = Self.agentName(from: replyTarget)
@@ -400,10 +399,9 @@ public struct GramMessage: Decodable, Identifiable, Sendable, Equatable {
             if replyTarget.caseInsensitiveCompare(from) == .orderedSame {
                 return "Replying to \(bareSender)"
             }
-            if targetBare.caseInsensitiveCompare(bareSender) == .orderedSame {
-                return "Replying to \(senderName) → \(replyTarget)"
-            }
-            return "Replying to \(bareSender) → \(targetBare)"
+            let authorLabel = targetBare.caseInsensitiveCompare(bareSender) == .orderedSame ? senderName : bareSender
+            let destLabel = targetBare.caseInsensitiveCompare(bareSender) == .orderedSame ? replyTarget : targetBare
+            return "Replying to \(authorLabel) → \(destLabel)"
         }
         return "Replying to \(bareSender)"
     }
@@ -519,8 +517,54 @@ public struct GramAttachmentRouteState: Equatable, Sendable {
     /// reply, clear preserved recipient, switch reply target, edit/pick recipient,
     /// switch host/store, clear composer).
     public private(set) var generation: UInt64 = 0
+    /// Expected draft text being cleared by `send()` right after posting a caption,
+    /// consumed once when the draft transitions to empty so it is not treated as an
+    /// explicit owner route edit.
+    private var pendingCaptionClearFrom: String?
 
     public init() {}
+
+    /// Records that `send()` is clearing `currentDraft` after posting a caption so the
+    /// immediate `currentDraft -> ""` transition does not invalidate the active route.
+    public mutating func markCaptionPostClear(from currentDraft: String) {
+        guard !currentDraft.isEmpty else { return }
+        pendingCaptionClearFrom = currentDraft
+    }
+
+    /// Reconciles a composer draft change against the active route generation.
+    ///
+    /// Invalidates only when the resolved destination actually changes (adding, removing,
+    /// or changing a valid `@recipient`, or typing a new unresolved leading `@token`).
+    /// Moving a valid `@recipient` within the draft (e.g. inserting `"Please "` before
+    /// `"@builder"`) keeps the same valid destination and does not invalidate the route.
+    public mutating func observeDraftChange(
+        from oldText: String,
+        to newText: String,
+        knownNames: [String]
+    ) {
+        if let expectedOld = pendingCaptionClearFrom {
+            pendingCaptionClearFrom = nil
+            if newText.isEmpty && oldText == expectedOld {
+                return
+            }
+        }
+        let oldRecipient = GramMention.resolve(oldText, knownNames: knownNames).recipient
+        let newRecipient = GramMention.resolve(newText, knownNames: knownNames).recipient
+        let recipientChanged: Bool
+        switch (oldRecipient, newRecipient) {
+        case (nil, nil):
+            let oldLeading = GramMention.leadingToken(in: oldText)
+            let newLeading = GramMention.leadingToken(in: newText)
+            recipientChanged = newLeading != nil && oldLeading != newLeading
+        case let (lhs?, rhs?):
+            recipientChanged = lhs.caseInsensitiveCompare(rhs) != .orderedSame
+        default:
+            recipientChanged = true
+        }
+        if recipientChanged {
+            invalidate()
+        }
+    }
 
     /// The preserved explicit recipient still valid for the current reply parent,
     /// or `nil` if no preserved route applies.

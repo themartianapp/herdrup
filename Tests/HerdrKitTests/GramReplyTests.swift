@@ -651,4 +651,65 @@ final class GramReplyTests: XCTestCase {
         inbox.apply(GramListAnswer(messages: [stalePending], digest: "d3", storeID: "s1"))
         XCTAssertFalse(inbox.hasPendingNotification(now: now))
     }
+
+    // MARK: - #1208 follow-up regressions (mention placement edit + moved-sender reverse override)
+
+    func testCaptionEditKeepingSameRecipientPreservesRetryDestination() {
+        var state = GramAttachmentRouteState()
+        let knownNames = ["builder", "scout"]
+        let batch = state.beginSend(explicitDraftTo: "hetzner/builder", replyTo: nil)
+
+        // While file 1 is pending, owner inserts "Please " before "@builder":
+        // mention moves out of leading position, but the resolved destination is still "builder".
+        let editedDraft = "Please @builder Compare both files"
+        state.observeDraftChange(
+            from: "@builder Compare both files",
+            to: editedDraft,
+            knownNames: knownNames
+        )
+        XCTAssertEqual(state.generation, batch.generation, "keeping the same valid @recipient must not invalidate the in-flight batch")
+
+        // File 1 posts and clears the caption, then file 2 fails transiently.
+        state.markCaptionPostClear(from: editedDraft)
+        state.observeDraftChange(from: editedDraft, to: "", knownNames: knownNames)
+        XCTAssertEqual(state.generation, batch.generation, "caption post clear must not invalidate the in-flight batch")
+
+        state.finishSend(batch: batch, succeeded: false, hasRemainingAttachments: true, clearedDraft: true)
+        XCTAssertEqual(state.preservedRecipient(forReplyTo: nil), "hetzner/builder")
+
+        // Retrying without typing a new address MUST still go to hetzner/builder, NOT shared queue.
+        let retry = state.beginSend(explicitDraftTo: nil, replyTo: nil)
+        XCTAssertEqual(retry.route.to, "hetzner/builder")
+
+        // Actually changing or removing @builder MUST invalidate the preserved route.
+        state.observeDraftChange(from: "@builder retry", to: "retry", knownNames: knownNames)
+        XCTAssertNotEqual(state.generation, retry.generation)
+        XCTAssertNil(state.preservedRecipient(forReplyTo: nil))
+
+        var switched = GramAttachmentRouteState()
+        let batch2 = switched.beginSend(explicitDraftTo: "hetzner/builder", replyTo: nil)
+        switched.observeDraftChange(from: "@builder hi", to: "@scout hi", knownNames: knownNames)
+        XCTAssertNotEqual(switched.generation, batch2.generation)
+    }
+
+    func testReplyBannerDistinguishesMovedSenderReverseOverride() {
+        let moved = GramMessage(
+            id: "g-moved", direction: .agentToOwner, from: "london/scout",
+            text: "status", createdUnixMs: 1_750_000_000_000, readByOwner: true,
+            replyTarget: "paris/scout"
+        )
+        // Explicitly overriding back to london/scout (when server default replyTarget is paris/scout)
+        // must qualify the destination instead of collapsing to "Replying to scout".
+        XCTAssertEqual(
+            moved.replyBannerTitle(explicitRecipient: "london/scout"),
+            "Replying to london/scout → @london/scout"
+        )
+        // Matching both from and replyTarget stays bare.
+        let unmoved = GramMessage(
+            id: "g-same", direction: .agentToOwner, from: "london/scout",
+            text: "status", createdUnixMs: 1_750_000_000_000, readByOwner: true,
+            replyTarget: "london/scout"
+        )
+        XCTAssertEqual(unmoved.replyBannerTitle(explicitRecipient: "london/scout"), "Replying to scout")
+    }
 }
