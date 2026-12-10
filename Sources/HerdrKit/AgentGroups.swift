@@ -209,6 +209,25 @@ public struct AgentFolderSummary: Equatable, Sendable {
     public var waitingCount: Int { members.filter { $0.group == .needsYou }.count }
     public var stoppedCount: Int { members.filter { $0.group == .stopped }.count }
 
+    /// Summed running background work across all non-archived members of this folder, or `nil`
+    /// when the folder is empty or no member has running background work.
+    public var backgroundWork: AgentBackgroundWork? {
+        AgentBackgroundWork.sum(members.lazy.filter { !$0.info.isArchived }.map(\.info.backgroundWork))
+    }
+
+    /// Total running background work items across this folder's members (`0` when none).
+    public var backgroundWorkTotal: Int { backgroundWork?.total ?? 0 }
+
+    /// VoiceOver label for the folder row, appending the summed background-work breakdown
+    /// when `includeBackgroundWork` is true and any member has running background work.
+    public func accessibilityLabel(includeBackgroundWork: Bool = true) -> String {
+        let base = "\(folder.name), \(agentCountText), \(summaryLine)"
+        guard includeBackgroundWork, let bgLabel = backgroundWork?.accessibilityLabel else {
+            return base
+        }
+        return "\(base), \(bgLabel)"
+    }
+
     /// "enyo-review needs you · enyo-efm stopped"; "2 working" or "idle" when nothing is
     /// wrong; "empty" for a folder with no agents here.
     public var summaryLine: String {

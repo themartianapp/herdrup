@@ -421,6 +421,32 @@ struct ActivitySpinner: View {
     }
 }
 
+/// Activity spinner + count for running background work (option D): 11 pt working-blue
+/// spinner paired with a dim monospaced count, exposed as one accessible element.
+/// Shared across idle agent rows, the Idle disclosure row, and agent folder rows.
+struct BackgroundWorkMark: View {
+    let count: Int
+    let sidebar: Bool
+    var spacing: CGFloat = 4
+    let accessibilityLabel: String
+    let identifier: String
+
+    var body: some View {
+        HStack(spacing: spacing) {
+            ActivitySpinner()
+                .accessibilityHidden(true)
+            Text("\(count)")
+                .font(Typography.app(sidebar ? DesignTokens.Text.RowAge.size : DesignTokens.Text.RowAgePhone.size))
+                .foregroundStyle(Palette.textDim)
+                .monospacedDigit()
+        }
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityIdentifier(identifier)
+    }
+}
+
 private enum StatusMotion {
     /// Starts a status shape's repeating animation once the update that showed it is over.
     /// Started inside that update, the one coming back with a tab switch (Agents → Gram →

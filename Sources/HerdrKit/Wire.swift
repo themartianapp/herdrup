@@ -299,12 +299,60 @@ public struct AgentBackgroundWork: Decodable, Equatable, Sendable {
     public let reviews: Int
     public let ciChecks: Int
 
-    public var total: Int { subagents + reviews + ciChecks }
+    public var total: Int {
+        Self.saturatingAdd(Self.saturatingAdd(subagents, reviews), ciChecks)
+    }
 
     public init(subagents: Int = 0, reviews: Int = 0, ciChecks: Int = 0) {
         self.subagents = subagents
         self.reviews = reviews
         self.ciChecks = ciChecks
+    }
+
+    /// Sums running background work across `items` using saturating addition (negative
+    /// counts are clamped to 0). Returns `nil` when `items` is empty, all entries are `nil`,
+    /// or the combined total is 0.
+    public static func sum<S: Sequence>(_ items: S) -> AgentBackgroundWork?
+        where S.Element == AgentBackgroundWork?
+    {
+        var subagents = 0
+        var reviews = 0
+        var ciChecks = 0
+        for case let work? in items {
+            subagents = saturatingAdd(subagents, work.subagents)
+            reviews = saturatingAdd(reviews, work.reviews)
+            ciChecks = saturatingAdd(ciChecks, work.ciChecks)
+        }
+        let summed = AgentBackgroundWork(subagents: subagents, reviews: reviews, ciChecks: ciChecks)
+        return summed.total > 0 ? summed : nil
+    }
+
+    /// Sums running background work across a sequence of non-optional values.
+    public static func sum<S: Sequence>(_ items: S) -> AgentBackgroundWork?
+        where S.Element == AgentBackgroundWork
+    {
+        sum(items.lazy.map { Optional($0) })
+    }
+
+    /// VoiceOver breakdown of running background work, e.g.
+    /// `"3 running in background: 2 subagents, 1 review"`, or `nil` when `total == 0`.
+    public var accessibilityLabel: String? {
+        let count = total
+        guard count > 0 else { return nil }
+        var parts: [String] = []
+        if subagents > 0 { parts.append(subagents == 1 ? "1 subagent" : "\(subagents) subagents") }
+        if reviews > 0 { parts.append(reviews == 1 ? "1 review" : "\(reviews) reviews") }
+        if ciChecks > 0 { parts.append(ciChecks == 1 ? "1 CI check" : "\(ciChecks) CI checks") }
+        return parts.isEmpty
+            ? "\(count) running in background"
+            : "\(count) running in background: \(parts.joined(separator: ", "))"
+    }
+
+    private static func saturatingAdd(_ lhs: Int, _ rhs: Int) -> Int {
+        let a = max(0, lhs)
+        let b = max(0, rhs)
+        let (sum, overflow) = a.addingReportingOverflow(b)
+        return overflow ? Int.max : sum
     }
 
     enum CodingKeys: String, CodingKey {

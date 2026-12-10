@@ -12,8 +12,13 @@ struct AgentFolderRow: View {
     let summary: AgentFolderSummary
     let sidebar: Bool
     let separator: Bool
+    var showBackgroundWork: Bool = false
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var displayedBackgroundWork: AgentBackgroundWork? {
+        showBackgroundWork ? summary.backgroundWork : nil
+    }
 
     var body: some View {
         HStack(alignment: .center, spacing: 0) {
@@ -34,6 +39,17 @@ struct AgentFolderRow: View {
                         .font(Typography.app(sidebar ? DesignTokens.Text.RowAge.size : DesignTokens.Text.RowAgePhone.size))
                         .foregroundStyle(Palette.textDim)
                         .lineLimit(1)
+                        .fixedSize()
+                    if let work = displayedBackgroundWork, work.total > 0 {
+                        BackgroundWorkMark(
+                            count: work.total,
+                            sidebar: sidebar,
+                            spacing: 4,
+                            accessibilityLabel: work.accessibilityLabel ?? "\(work.total) running in background",
+                            identifier: "agent-folder-background-\(summary.folder.id)"
+                        )
+                        .transition(AppMotion.badgeTransition(reduceMotion: reduceMotion))
+                    }
                     Spacer(minLength: DesignTokens.Space.stackSmall)
                     if summary.waitingCount > 0 {
                         CountPill(count: summary.waitingCount, fill: Palette.waiting)
@@ -52,6 +68,7 @@ struct AgentFolderRow: View {
                 }
                 .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: summary.waitingCount)
                 .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: summary.stoppedCount)
+                .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: displayedBackgroundWork?.total ?? 0)
                 Text(summary.summaryLine)
                     .font(.system(size: (sidebar ? DesignTokens.Text.RowPreview.size
                                                  : DesignTokens.Text.RowPreviewPhone.size) * Typography.scale))
