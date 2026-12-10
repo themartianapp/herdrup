@@ -284,22 +284,28 @@ where Item.ID == String {
             visibility.shownNewestRequest = newestRequest
             // The reader asked for the newest: a place restore still waiting out a glide must
             // not jump back to the old top after this (it outlived the bottom jumps, #1189).
-            // The restore would have given the paging arm back at its end; the sentinel may
-            // have left the screen while it ran (its callback does not arm then) and will not
-            // leave again on the way down, so give it back here, or the next arrival at the
-            // top would fetch nothing.
             if let restore = visibility.placeRestore {
                 restore.cancel()
                 visibility.placeRestore = nil
-                visibility.anchoring = false
-                if !visibility.sentinelOnScreen, !visibility.pageRequested {
-                    visibility.pageArmed = true
-                }
                 #if DEBUG
                 visibility.anchorReceipt = "superseded"
                 #endif
             }
-            if await settleBottomScroll() { onBottomReached() }
+            // Paging waits while the feed goes down, as during a place restore: a re-tap from
+            // near the top passes the sentinel, whose arrival then fetched an older page, and
+            // that page's place restore pulled the reader back up from the newest (#1200).
+            visibility.anchoring = true
+            let reached = await settleBottomScroll()
+            // A newer re-tap took over, or the feed left (its onDisappear resets the paging).
+            guard !Task.isCancelled else { return }
+            visibility.anchoring = false
+            // The sentinel's off-screen report did not arm while paging waited, and it will not
+            // leave again at the newest: give the arm back, or the reader's next arrival at
+            // the top would fetch nothing.
+            if !visibility.sentinelOnScreen, !visibility.pageRequested {
+                visibility.pageArmed = true
+            }
+            if reached { onBottomReached() }
         }
         // Before the `.task` below, so the scroll loop already sees fresh reports.
         .onAppear { appearance += 1 }
