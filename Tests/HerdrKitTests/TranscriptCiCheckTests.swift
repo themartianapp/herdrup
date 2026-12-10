@@ -306,13 +306,14 @@ final class TranscriptCiCheckTests: XCTestCase {
             TranscriptCiCheck(id: "pr:o/r#3", kind: .pullRequest, repo: "o/r", pullRequest: 3, status: .queued),
             TranscriptCiCheck(id: "pr:o/r#4", kind: .pullRequest, repo: "o/r", pullRequest: 4, status: .failed),
             TranscriptCiCheck(id: "pr:o/r#5", kind: .pullRequest, repo: "o/r", pullRequest: 5, status: .cancelled),
-            TranscriptCiCheck(id: "pr:o/r#6", kind: .pullRequest, repo: "o/r", pullRequest: 6, status: .unknown),
+            TranscriptCiCheck(id: "pr:o/r#6", kind: .pullRequest, repo: "o/r", pullRequest: 6, status: .unknown, fetchedMs: 1_000),
+            TranscriptCiCheck(id: "pr:o/r#7", kind: .pullRequest, repo: "o/r", pullRequest: 7, status: .unknown),
         ]
         let card = TranscriptCiCardModel(checks)
-        XCTAssertEqual(card.active.map(\.id), ["pr:o/r#1", "pr:o/r#3", "pr:o/r#6"])
+        XCTAssertEqual(card.active.map(\.id), ["pr:o/r#1", "pr:o/r#3", "pr:o/r#6", "pr:o/r#7"])
         XCTAssertEqual(card.finished.map(\.id), ["pr:o/r#2", "pr:o/r#4", "pr:o/r#5"])
-        XCTAssertEqual(card.headerTitle, "CI CHECKS · 1 RUNNING · 1 QUEUED · 1 UNKNOWN")
-        XCTAssertEqual(card.accessibilityHeaderLabel, "CI checks, 1 running, 1 queued, 1 unknown")
+        XCTAssertEqual(card.headerTitle, "CI CHECKS · 1 RUNNING · 1 QUEUED · 1 CHECKING · 1 UNKNOWN")
+        XCTAssertEqual(card.accessibilityHeaderLabel, "CI checks, 1 running, 1 queued, 1 checking, 1 unknown")
         XCTAssertEqual(card.counts.finishedDisclosureLabel, "3 finished · 1 failed")
 
         let allPassed = TranscriptCiCardModel([
@@ -463,10 +464,11 @@ final class TranscriptCiCheckTests: XCTestCase {
     func testF2UnknownCheckIsNeverFinishedAndStaysVisibleInActiveSection() {
         let unconfirmed = TranscriptCiCheck(
             id: "pr:o/r#202", kind: .pullRequest, repo: "o/r", pullRequest: 202,
-            status: .unknown, updatedMs: 1_000
+            status: .unknown, updatedMs: 1_000, fetchedMs: 1_000
         )
         XCTAssertFalse(unconfirmed.isFinished, "unconfirmed unknown check must never be classified as finished")
         XCTAssertFalse(unconfirmed.isInProgress, "unconfirmed unknown check with 0 running jobs does not tick an elapsed timer")
+        XCTAssertFalse(unconfirmed.isChecking, "fetched unknown check is not in cold initial-fetch state")
         XCTAssertTrue(unconfirmed.isActive, "unconfirmed unknown check stays visible in the active/open section")
         XCTAssertEqual(TranscriptCiCheckPresentation.finishedOutcome(for: unconfirmed), "status unknown")
 
@@ -474,6 +476,7 @@ final class TranscriptCiCheckTests: XCTestCase {
         XCTAssertEqual(card.active.map(\.id), ["pr:o/r#202"])
         XCTAssertTrue(card.finished.isEmpty, "unconfirmed unknown check must not collapse into finished disclosure")
         XCTAssertEqual(card.counts.finished, 0, "unconfirmed unknown check must not increment finished count")
+        XCTAssertEqual(card.counts.checking, 0)
         XCTAssertEqual(card.counts.unknown, 1)
         XCTAssertEqual(card.headerTitle, "CI CHECKS · 1 UNKNOWN")
     }
@@ -729,6 +732,133 @@ final class TranscriptCiCheckTests: XCTestCase {
                        "Integration must keep its row ID after reordering when sharing a run URL")
     }
 
+    func testColdUnknownCheckDisplaysCheckingNotStatusUnknown() {
+        let cold = TranscriptCiCheck(
+            id: "pr:o/r#401", kind: .pullRequest, repo: "o/r", pullRequest: 401,
+            title: "Cold PR", status: .unknown, updatedMs: 1_000, fetchedMs: nil
+        )
+        XCTAssertTrue(cold.isChecking)
+        XCTAssertEqual(cold.displayState, TranscriptCiCheckDisplayState(for: cold))
+        XCTAssertEqual(cold.displayState.kind, .checking)
+        XCTAssertEqual(cold.displayState.tone, .idle)
+        XCTAssertEqual(cold.displayState.rowLabel, "Checking…")
+        XCTAssertEqual(cold.displayState.sheetHeadline, "Checking…")
+        XCTAssertEqual(cold.tone, .idle)
+        XCTAssertTrue(cold.isActive)
+        XCTAssertFalse(cold.isFinished)
+        XCTAssertFalse(cold.isInProgress)
+        XCTAssertEqual(TranscriptCiCheckPresentation.finishedOutcome(for: cold), "Checking…")
+        XCTAssertEqual(TranscriptCiCheckPresentation.sheetStatusSummary(for: live(cold)), "Checking…")
+        XCTAssertEqual(TranscriptCiCheckPresentation.sheetJobsHeader(for: live(cold), rowCount: 0), "CHECKS · 0")
+        XCTAssertEqual(TranscriptCiCheckPresentation.rowSpokenLabel(for: cold), "PR #401 · r, Cold PR, Checking…")
+        XCTAssertEqual(TranscriptCiCardModel([cold]).headerTitle, "CI CHECKS · 1 CHECKING")
+        XCTAssertEqual(TranscriptCiCardModel([cold]).counts.checking, 1)
+        XCTAssertEqual(TranscriptCiCardModel([cold]).counts.unknown, 0)
+
+        // Displaced cold check is no longer live -> falls back to Status unknown + LAST-KNOWN CHECKS.
+        let displacedCold = TranscriptCiLiveResolution(liveMatch: nil, lastKnown: cold)
+        XCTAssertEqual(TranscriptCiCheckPresentation.sheetStatusSummary(for: displacedCold), "Status unknown")
+        XCTAssertEqual(TranscriptCiCheckPresentation.sheetJobsHeader(for: displacedCold, rowCount: 0), "LAST-KNOWN CHECKS · 0")
+
+        // Fetched unknown check keeps "Status unknown".
+        let fetchedUnknown = TranscriptCiCheck(
+            id: "pr:o/r#402", kind: .pullRequest, repo: "o/r", pullRequest: 402,
+            title: "Fetched unknown PR", status: .unknown, updatedMs: 1_000, fetchedMs: 1_050
+        )
+        XCTAssertFalse(fetchedUnknown.isChecking)
+        XCTAssertEqual(fetchedUnknown.displayState.kind, .unknown)
+        XCTAssertEqual(fetchedUnknown.displayState.tone, .idle)
+        XCTAssertEqual(fetchedUnknown.displayState.rowLabel, "status unknown")
+        XCTAssertEqual(fetchedUnknown.displayState.sheetHeadline, "Status unknown")
+        XCTAssertEqual(TranscriptCiCheckPresentation.finishedOutcome(for: fetchedUnknown), "status unknown")
+        XCTAssertEqual(TranscriptCiCheckPresentation.sheetStatusSummary(for: live(fetchedUnknown)), "Status unknown")
+        XCTAssertEqual(TranscriptCiCheckPresentation.sheetJobsHeader(for: live(fetchedUnknown), rowCount: 0), "LAST-KNOWN CHECKS · 0")
+        XCTAssertEqual(TranscriptCiCardModel([fetchedUnknown]).headerTitle, "CI CHECKS · 1 UNKNOWN")
+
+        // Rate-limited cold check is paused, not actively checking.
+        let rateLimitedCold = TranscriptCiCheck(
+            id: "pr:o/r#403", kind: .pullRequest, repo: "o/r", pullRequest: 403,
+            status: .unknown, updatedMs: 1_000, fetchedMs: nil, rateLimited: true
+        )
+        XCTAssertFalse(rateLimitedCold.isChecking)
+        XCTAssertEqual(rateLimitedCold.displayState.kind, .unknown)
+        XCTAssertEqual(TranscriptCiCheckPresentation.finishedOutcome(for: rateLimitedCold), "status unknown")
+        XCTAssertEqual(TranscriptCiCheckPresentation.sheetStatusSummary(for: live(rateLimitedCold)), "Status unknown")
+    }
+
+    func testDisplayStateCoversAllConfirmedStatuses() {
+        let cases: [(TranscriptCiCheck, TranscriptCiCheckDisplayState.Kind, TranscriptCiTone, String, String)] = [
+            (TranscriptCiCheck(id: "1", kind: .pullRequest, repo: "o/r", status: .queued, running: 1, total: 1),
+             .queued, .idle, "queued", "Queued"),
+            (TranscriptCiCheck(id: "2", kind: .pullRequest, repo: "o/r", status: .running, running: 1, total: 2),
+             .running, .working, "running", "Running"),
+            (TranscriptCiCheck(id: "3", kind: .pullRequest, repo: "o/r", status: .failed, failed: 1, running: 1, total: 2),
+             .failing, .died, "failing", "Failing"),
+            (TranscriptCiCheck(id: "4", kind: .pullRequest, repo: "o/r", status: .passed, passed: 3, total: 3),
+             .passed, .done, "passed · 3/3", "Passed"),
+            (TranscriptCiCheck(id: "5", kind: .pullRequest, repo: "o/r", status: .failed, failed: 2, total: 3),
+             .failed, .died, "failed · 2/3", "Failed"),
+            (TranscriptCiCheck(id: "6", kind: .pullRequest, repo: "o/r", status: .cancelled, total: 3),
+             .cancelled, .idle, "cancelled", "Cancelled"),
+        ]
+        for (check, kind, tone, rowLabel, headline) in cases {
+            let state = check.displayState
+            XCTAssertEqual(state.kind, kind, "unexpected kind for \(check.id)")
+            XCTAssertEqual(state.tone, tone, "unexpected tone for \(check.id)")
+            XCTAssertEqual(state.rowLabel, rowLabel, "unexpected rowLabel for \(check.id)")
+            XCTAssertEqual(state.sheetHeadline, headline, "unexpected sheetHeadline for \(check.id)")
+        }
+    }
+
+    func testColdPollSchedulePollsFastInitiallyAndReturnsToNormalCadence() {
+        var schedule = TranscriptCiColdPollSchedule()
+        let coldA = TranscriptCiCheck(id: "pr:o/r#1", kind: .pullRequest, repo: "o/r", pullRequest: 1,
+                                      status: .unknown, updatedMs: 1_000, fetchedMs: nil)
+        let coldB = TranscriptCiCheck(id: "pr:o/r#2", kind: .pullRequest, repo: "o/r", pullRequest: 2,
+                                      status: .unknown, updatedMs: 1_000, fetchedMs: nil)
+        let runningA = TranscriptCiCheck(id: "pr:o/r#1", kind: .pullRequest, repo: "o/r", pullRequest: 1,
+                                         status: .running, running: 1, total: 1, updatedMs: 1_000, fetchedMs: 2_000)
+        let fetchedUnknownA = TranscriptCiCheck(id: "pr:o/r#1", kind: .pullRequest, repo: "o/r", pullRequest: 1,
+                                                status: .unknown, updatedMs: 1_000, fetchedMs: 2_000)
+        let passedA = TranscriptCiCheck(id: "pr:o/r#1", kind: .pullRequest, repo: "o/r", pullRequest: 1,
+                                        status: .passed, passed: 1, total: 1, updatedMs: 1_000, fetchedMs: 3_000)
+        let rateLimitedCold = TranscriptCiCheck(id: "pr:o/r#3", kind: .pullRequest, repo: "o/r", pullRequest: 3,
+                                                status: .unknown, updatedMs: 1_000, fetchedMs: nil, rateLimited: true)
+
+        // Initial cold open wakes and schedules fast ticks (2.5s) up to maxFastTicks.
+        XCTAssertTrue(schedule.observe(checks: [coldA]))
+        XCTAssertFalse(schedule.observe(checks: [coldA]), "same cold check ID must not re-wake or reset budget")
+        for tick in 0..<TranscriptCiColdPollSchedule.maxFastTicks {
+            XCTAssertTrue(schedule.wantsFastPoll(for: [coldA]), "tick \(tick) should be fast")
+            XCTAssertEqual(schedule.pollIntervalMs(for: [coldA]), TranscriptCiColdPollSchedule.fastIntervalMs)
+            schedule.recordCompletedFastTick()
+        }
+        // Budget exhausted -> falls back to normal 10s active cadence.
+        XCTAssertFalse(schedule.wantsFastPoll(for: [coldA]))
+        XCTAssertEqual(schedule.pollIntervalMs(for: [coldA]), TranscriptCiColdPollSchedule.normalActiveIntervalMs)
+
+        // A brand-new cold check appearing resets fast ticks and wakes a sleeping poll.
+        XCTAssertTrue(schedule.observe(checks: [coldA, coldB]))
+        XCTAssertEqual(schedule.completedFastTicks, 0)
+        XCTAssertEqual(schedule.pollIntervalMs(for: [coldA, coldB]), TranscriptCiColdPollSchedule.fastIntervalMs)
+
+        // Once fetchedMs != nil (running or fetched unknown), immediately returns to normal 10s cadence.
+        XCTAssertFalse(schedule.observe(checks: [runningA]))
+        XCTAssertFalse(schedule.wantsFastPoll(for: [runningA]))
+        XCTAssertEqual(schedule.pollIntervalMs(for: [runningA]), TranscriptCiColdPollSchedule.normalActiveIntervalMs)
+
+        XCTAssertFalse(schedule.observe(checks: [fetchedUnknownA]))
+        XCTAssertEqual(schedule.pollIntervalMs(for: [fetchedUnknownA]), TranscriptCiColdPollSchedule.normalActiveIntervalMs)
+
+        // Once finished, returns nil (ChatModel uses 30s idle backstop).
+        XCTAssertFalse(schedule.observe(checks: [passedA]))
+        XCTAssertNil(schedule.pollIntervalMs(for: [passedA]))
+
+        // Rate-limited cold check does not fast-poll.
+        XCTAssertFalse(schedule.observe(checks: [rateLimitedCold]))
+        XCTAssertEqual(schedule.pollIntervalMs(for: [rateLimitedCold]), TranscriptCiColdPollSchedule.normalActiveIntervalMs)
+    }
+
     // MARK: - Deterministic seeded property / fuzz test (320 randomized iterations)
 
     func testSeededPropertyFuzz320PayloadsAndURLs() throws {
@@ -810,6 +940,7 @@ final class TranscriptCiCheckTests: XCTestCase {
                 if rng.next() % 2 == 0 { check["head_sha"] = "deadbeef123456" }
                 if rng.next() % 2 == 0 { check["pr_state"] = "open" }
                 if let url = urlPool[Int(rng.next() % UInt64(urlPool.count))] { check["url"] = url }
+                if rng.next() % 2 == 0 { check["fetched_ms"] = rng.next() % 2_000_000_000_000 }
                 if rng.next() % 2 == 0 { check["rate_limited"] = (rng.next() % 2 == 0) }
                 if rng.next() % 3 != 0 { check["jobs"] = jobDicts }
                 checkDicts.append(check)
@@ -870,6 +1001,18 @@ final class TranscriptCiCheckTests: XCTestCase {
                     XCTAssertFalse(check.isFinished)
                     XCTAssertTrue(check.isActive)
                     XCTAssertEqual(check.tone, .idle)
+                    XCTAssertEqual(check.displayState.tone, .idle)
+                    if check.fetchedMs == nil && !check.rateLimited {
+                        XCTAssertTrue(check.isChecking)
+                        XCTAssertEqual(check.displayState.kind, .checking)
+                        XCTAssertEqual(TranscriptCiCheckPresentation.finishedOutcome(for: check), "Checking…")
+                        XCTAssertTrue(liveRes.summaryText.hasPrefix("Checking…"))
+                    } else {
+                        XCTAssertFalse(check.isChecking)
+                        XCTAssertEqual(check.displayState.kind, .unknown)
+                        XCTAssertEqual(TranscriptCiCheckPresentation.finishedOutcome(for: check), "status unknown")
+                        XCTAssertTrue(liveRes.summaryText.hasPrefix("Status unknown"))
+                    }
                 }
 
                 // Guest MUST NEVER receive an external URL.

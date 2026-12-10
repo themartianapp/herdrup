@@ -209,8 +209,12 @@ final class ChatModel: ObservableObject {
     /// Until when a pending send keeps the poll fast: the minute before an unmatched send
     /// is demoted, plus the poll that demotes it.
     private var fastPollUntil = Date.distantPast
-    /// The poll's current sleep; a staged or updated send cancels it to poll sooner.
+    /// The poll's current sleep; a staged or updated send, or a newly cold CI check, cancels it to poll sooner.
     private var pollWait: Task<Void, Never>?
+    /// Duration (ms) of the active `pollWait`, used to avoid cancelling an already-fast sleep.
+    private var pollWaitDelayMs: UInt64 = 0
+    /// Cold-open fast-poll cadence while CI checks wait for their first GitHub fetch (`fetchedMs == nil`).
+    private var ciColdPoll = TranscriptCiColdPollSchedule()
 
     private func followSend() {
         fastPollUntil = Date().addingTimeInterval(TranscriptOutbox.unseenAfter + TimeInterval(Self.fastPollSeconds))
@@ -474,7 +478,7 @@ final class ChatModel: ObservableObject {
         while !Task.isCancelled {
             let woken = await waitForPoll()
             guard !Task.isCancelled else { return }
-            // A send woke the sleep: start over at the send's faster interval.
+            // A send or newly cold CI check woke the sleep: start over at the faster interval.
             if woken { continue }
             await store.refresh(client: client)
         }
@@ -486,39 +490,52 @@ final class ChatModel: ObservableObject {
     static let recoveryPollSeconds: [UInt64] = [1, 2, 4, 8, 15, 30]
     private var recoveryAttempt = 0
 
-    /// Sleeps until the next poll is due. True when a staged or updated send cut it short.
+    /// Sleeps until the next poll is due. True when a staged/updated send or newly cold CI check
+    /// cut it short.
     private func waitForPoll() async -> Bool {
-        let seconds: UInt64
+        let delayMs: UInt64
+        var usedColdCiFastTick = false
         if hasPendingSend && Date() < fastPollUntil {
-            seconds = Self.fastPollSeconds
+            delayMs = Self.fastPollSeconds * 1_000
         } else if unsupported {
             let delays = Self.recoveryPollSeconds
-            seconds = delays[min(recoveryAttempt, delays.count - 1)]
+            delayMs = delays[min(recoveryAttempt, delays.count - 1)] * 1_000
             recoveryAttempt += 1
         } else {
             recoveryAttempt = 0
-            if store.isWorking {
-                seconds = 3
+            if ciColdPoll.wantsFastPoll(for: ciChecks) {
+                delayMs = TranscriptCiColdPollSchedule.fastIntervalMs
+                usedColdCiFastTick = true
+            } else if store.isWorking {
+                delayMs = 3_000
             } else if store.review != nil {
-                seconds = Self.reviewPollSeconds
-            } else if ciChecks.contains(where: \.isActive) {
-                seconds = Self.activeCiPollSeconds
+                delayMs = Self.reviewPollSeconds * 1_000
+            } else if let ciDelayMs = ciColdPoll.pollIntervalMs(for: ciChecks) {
+                delayMs = ciDelayMs
             } else {
-                seconds = 30
+                delayMs = 30_000
             }
         }
         let wait = Task<Void, Never> {
-            try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: delayMs * 1_000_000)
             return
         }
         pollWait = wait
+        pollWaitDelayMs = delayMs
         await withTaskCancellationHandler {
             await wait.value
         } onCancel: {
             wait.cancel()
         }
-        if pollWait == wait { pollWait = nil }
-        return wait.isCancelled
+        if pollWait == wait {
+            pollWait = nil
+            pollWaitDelayMs = 0
+        }
+        let woken = wait.isCancelled
+        if !woken && usedColdCiFastTick {
+            ciColdPoll.recordCompletedFastTick()
+        }
+        return woken
     }
 
     private func followEvents(client: HerdrClient, paneID: String) async {
@@ -633,6 +650,11 @@ final class ChatModel: ObservableObject {
         assign(\.subagents, store.subagents)
         assign(\.reviews, store.reviews)
         assign(\.ciChecks, store.ciChecks)
+        if ciColdPoll.observe(checks: store.ciChecks),
+           !(hasPendingSend && Date() < fastPollUntil),
+           pollWaitDelayMs > TranscriptCiColdPollSchedule.fastIntervalMs {
+            pollWait?.cancel()
+        }
         assign(\.recap, store.recap)
         assign(\.hasOlder, store.hasOlder)
         assign(\.loadingOlder, store.loadingOlder)
@@ -2840,7 +2862,7 @@ private struct ChatCiCheckRow: View, Equatable {
 
     private var content: some View {
         HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.stackMedium) {
-            StatusDot(check.tone.statusDot)
+            StatusDot(check.displayState.tone.statusDot)
                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] }
                 .frame(width: DesignTokens.Space.stackLarge)
             VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
@@ -3038,7 +3060,9 @@ private struct ChatCiCheckSheet: View {
                 .tracking(DesignTokens.Text.MicroLabel.tracking)
                 .foregroundStyle(Palette.textFaint)
             if rows.isEmpty {
-                Text("No individual checks reported yet.")
+                Text(resolved.isLive && resolved.check.isChecking
+                     ? "Checking GitHub for status…"
+                     : "No individual checks reported yet.")
                     .font(Typography.app(DesignTokens.Text.PillDetail.size * textScale,
                                          DesignTokens.Text.PillDetail.weight))
                     .foregroundStyle(Palette.textFaint)

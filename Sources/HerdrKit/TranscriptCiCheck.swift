@@ -149,6 +149,18 @@ public struct TranscriptCiCheck: Decodable, Sendable, Equatable, Identifiable {
         status == .unknown
     }
 
+    /// True when this target is awaiting its first GitHub fetch (`status == .unknown`,
+    /// `fetchedMs == nil`, and not paused by rate limits). Distinct from a fetched/stale or
+    /// rate-limited unknown snapshot, which displays `"Status unknown"`.
+    public var isChecking: Bool {
+        status == .unknown && fetchedMs == nil && !rateLimited
+    }
+
+    /// Pure display state (kind, dot tone, row label, sheet headline) for this check.
+    public var displayState: TranscriptCiCheckDisplayState {
+        TranscriptCiCheckDisplayState(for: self)
+    }
+
     /// True while any job is confirmed executing or queued, independent of whether another job has
     /// already failed (`herdr` sets rollup to `.failed` on the first failure even while `running > 0`).
     /// Always `false` when `status == .unknown` so retained last-known counters never drive live
@@ -325,6 +337,149 @@ public enum TranscriptCiAccessPolicy {
     }
 }
 
+// MARK: - Display state & cold-open poll schedule
+
+/// Pure display state for a CI check's status dot, card row trailing label, and detail-sheet
+/// headline. Distinguishes a cold-cache initial fetch (`status == .unknown`, `fetchedMs == nil`,
+/// not rate-limited -> `"Checking…"` with a neutral `.idle` dot) from a fetched or rate-limited
+/// unknown status (`"Status unknown"`).
+public struct TranscriptCiCheckDisplayState: Equatable, Sendable {
+    public enum Kind: String, Equatable, Sendable {
+        case checking
+        case unknown
+        case queued
+        case running
+        case failing
+        case passed
+        case failed
+        case cancelled
+    }
+
+    public let kind: Kind
+    public let tone: TranscriptCiTone
+    /// Compact trailing label for card rows (`"Checking…"`, `"status unknown"`, `"passed · 6/6"`, etc.).
+    public let rowLabel: String
+    /// Headline status prefix for the detail sheet (`"Checking…"`, `"Status unknown"`, `"Running"`, etc.).
+    public let sheetHeadline: String
+
+    public init(for check: TranscriptCiCheck) {
+        if check.isChecking {
+            self.kind = .checking
+            self.tone = .idle
+            self.rowLabel = "Checking…"
+            self.sheetHeadline = "Checking…"
+            return
+        }
+        if check.isUnconfirmed {
+            self.kind = .unknown
+            self.tone = .idle
+            self.rowLabel = "status unknown"
+            self.sheetHeadline = "Status unknown"
+            return
+        }
+        if check.isInProgress && check.hasFailure {
+            self.kind = .failing
+            self.tone = .died
+            self.rowLabel = "failing"
+            self.sheetHeadline = "Failing"
+            return
+        }
+        switch check.status {
+        case .queued:
+            self.kind = .queued
+            self.tone = .idle
+            self.rowLabel = "queued"
+            self.sheetHeadline = "Queued"
+        case .running:
+            self.kind = .running
+            self.tone = .working
+            self.rowLabel = "running"
+            self.sheetHeadline = "Running"
+        case .passed:
+            self.kind = .passed
+            self.tone = .done
+            self.rowLabel = check.total > 0 ? "passed · \(check.passed)/\(check.total)" : "passed"
+            self.sheetHeadline = "Passed"
+        case .failed:
+            self.kind = .failed
+            self.tone = .died
+            if check.total > 0, check.failed > 0 {
+                self.rowLabel = "failed · \(check.failed)/\(check.total)"
+            } else {
+                self.rowLabel = "failed"
+            }
+            self.sheetHeadline = "Failed"
+        case .cancelled:
+            self.kind = .cancelled
+            self.tone = .idle
+            self.rowLabel = "cancelled"
+            self.sheetHeadline = "Cancelled"
+        case .unknown:
+            self.kind = .unknown
+            self.tone = .idle
+            self.rowLabel = "status unknown"
+            self.sheetHeadline = "Status unknown"
+        }
+    }
+}
+
+/// Pure cadence controller for cold-cache CI check polling.
+///
+/// When `herdr` first surfaces a PR/workflow check before GitHub has replied (`isChecking`:
+/// `status == .unknown`, `fetchedMs == nil`, not rate-limited), waiting the full 10 s active CI
+/// poll interval leaves `"Checking…"` on screen much longer than GitHub takes to respond.
+/// This schedule runs a short burst of 2.5 s follow-up ticks (`maxFastTicks = 3`) and then falls
+/// back to the normal 10 s active CI cadence (or immediately once every check has `fetchedMs != nil`).
+public struct TranscriptCiColdPollSchedule: Equatable, Sendable {
+    public static let fastIntervalMs: UInt64 = 2_500
+    public static let normalActiveIntervalMs: UInt64 = 10_000
+    public static let maxFastTicks: Int = 3
+
+    private var coldCheckIDs: Set<String> = []
+    public private(set) var completedFastTicks: Int = 0
+
+    public init() {}
+
+    /// Updates tracked cold check IDs from the latest snapshot. Returns `true` when at least one
+    /// newly cold check appeared so a sleeping poll loop can wake and reschedule at the fast cadence.
+    @discardableResult
+    public mutating func observe(checks: [TranscriptCiCheck]) -> Bool {
+        let currentCold = Set(checks.filter(\.isChecking).map(\.id))
+        if currentCold.isEmpty {
+            coldCheckIDs.removeAll()
+            completedFastTicks = 0
+            return false
+        }
+        let hasNewCold = !currentCold.isSubset(of: coldCheckIDs)
+        coldCheckIDs = currentCold
+        if hasNewCold {
+            completedFastTicks = 0
+        }
+        return hasNewCold
+    }
+
+    /// True when the next poll should use the fast cold-open interval (`fastIntervalMs`).
+    public func wantsFastPoll(for checks: [TranscriptCiCheck]) -> Bool {
+        checks.contains(where: \.isChecking) && completedFastTicks < Self.maxFastTicks
+    }
+
+    /// Recommended CI poll delay in milliseconds for `checks`, or `nil` when no checks are active.
+    public func pollIntervalMs(for checks: [TranscriptCiCheck]) -> UInt64? {
+        if wantsFastPoll(for: checks) {
+            return Self.fastIntervalMs
+        }
+        if checks.contains(where: \.isActive) {
+            return Self.normalActiveIntervalMs
+        }
+        return nil
+    }
+
+    /// Records that a fast cold-open wait completed (not cancelled) and triggered a refresh.
+    public mutating func recordCompletedFastTick() {
+        completedFastTicks = min(completedFastTicks + 1, Self.maxFastTicks)
+    }
+}
+
 // MARK: - Presentation & formatting
 
 /// Counts for the CI Checks card header and finished-targets disclosure row.
@@ -336,7 +491,9 @@ public struct TranscriptCiCheckCounts: Equatable, Sendable {
     /// Targets still in progress (`isInProgress`) that already have a failure (`status == .failed`
     /// or `failed > 0`).
     public let failing: Int
-    /// Targets whose status is not yet confirmed from GitHub (`status == .unknown`, `running == 0`).
+    /// Targets awaiting their first GitHub fetch (`status == .unknown`, `fetchedMs == nil`, not rate-limited).
+    public let checking: Int
+    /// Targets whose status is unconfirmed after a fetch or while rate-limited (`status == .unknown`, `!isChecking`).
     public let unknown: Int
     /// Confirmed finished targets with `.passed` status and zero outstanding jobs.
     public let passed: Int
@@ -347,8 +504,8 @@ public struct TranscriptCiCheckCounts: Equatable, Sendable {
 
     /// Targets with jobs still executing or queued.
     public var inProgress: Int { running + queued + failing }
-    /// Targets shown in the open/active section (in-progress plus unconfirmed).
-    public var active: Int { inProgress + unknown }
+    /// Targets shown in the open/active section (in-progress plus checking and unconfirmed).
+    public var active: Int { inProgress + checking + unknown }
     /// Confirmed terminal targets folded into the finished disclosure row.
     public var finished: Int { passed + failed + cancelled }
 
@@ -356,6 +513,7 @@ public struct TranscriptCiCheckCounts: Equatable, Sendable {
         var running = 0
         var queued = 0
         var failing = 0
+        var checking = 0
         var unknown = 0
         var passed = 0
         var failed = 0
@@ -376,6 +534,8 @@ public struct TranscriptCiCheckCounts: Equatable, Sendable {
                 } else {
                     running += 1
                 }
+            } else if check.isChecking {
+                checking += 1
             } else {
                 unknown += 1
             }
@@ -383,6 +543,7 @@ public struct TranscriptCiCheckCounts: Equatable, Sendable {
         self.running = running
         self.queued = queued
         self.failing = failing
+        self.checking = checking
         self.unknown = unknown
         self.passed = passed
         self.failed = failed
@@ -396,6 +557,7 @@ public struct TranscriptCiCheckCounts: Equatable, Sendable {
                 failing > 0 ? "\(failing) failing" : nil,
                 running > 0 ? "\(running) running" : nil,
                 queued > 0 ? "\(queued) queued" : nil,
+                checking > 0 ? "\(checking) checking" : nil,
                 unknown > 0 ? "\(unknown) unknown" : nil,
             ].compactMap { $0 }
             return parts.joined(separator: " · ")
@@ -697,17 +859,10 @@ public enum TranscriptCiCheckPresentation {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    /// Trailing text for a finished target (`"passed · 6/6"`, `"failed · 2/6"`, `"cancelled"`).
+    /// Trailing text for a finished or non-ticking target (`"passed · 6/6"`, `"failed · 2/6"`,
+    /// `"cancelled"`, `"Checking…"` during initial cold fetch, `"status unknown"` once fetched).
     public static func finishedOutcome(for check: TranscriptCiCheck) -> String {
-        guard check.total > 0 else { return check.status.label }
-        switch check.status {
-        case .passed:
-            return "passed · \(check.passed)/\(check.total)"
-        case .failed:
-            return check.failed > 0 ? "failed · \(check.failed)/\(check.total)" : "failed"
-        case .cancelled, .unknown, .queued, .running:
-            return check.status.label
-        }
+        TranscriptCiCheckDisplayState(for: check).rowLabel
     }
 
     /// Trailing ticking elapsed text for an in-progress target.
@@ -715,7 +870,7 @@ public enum TranscriptCiCheckPresentation {
         if let anchor = check.elapsedAnchorMs, nowMs > anchor {
             return TranscriptDuration.format(ms: nowMs - anchor)
         }
-        return check.status.label
+        return check.isChecking ? "Checking…" : check.status.label
     }
 
     /// Trailing text for an in-progress row in the CI Checks card, keeping the failure indicator
@@ -735,32 +890,33 @@ public enum TranscriptCiCheckPresentation {
 
     /// Headline status summary line inside the detail sheet (e.g. `"Running · 1 pending · 2/3 passed"`,
     /// `"Queued · 2 queued"`, `"Failing · 1 failed · 2 pending · 1/4 passed"`,
+    /// `"Checking…"` during cold-cache initial fetch,
     /// `"Status unknown · last known: 1 failed · 2 pending · 1/4 passed"`,
     /// `"Last known: running · 1 pending · 2/3 passed"` when displaced from recent checks).
     public static func sheetStatusSummary(for resolved: TranscriptCiLiveResolution) -> String {
         let check = resolved.check
         if check.isUnconfirmed {
-            guard let counts = countsSummary(for: check) else { return "Status unknown" }
-            return "Status unknown · last known: \(counts)"
+            let headline = (resolved.isLive && check.isChecking) ? "Checking…" : "Status unknown"
+            guard let counts = countsSummary(for: check) else { return headline }
+            return "\(headline) · last known: \(counts)"
         }
         if !resolved.isLive {
             let base = (check.isInProgress && check.hasFailure) ? "failing" : check.status.label
             guard let counts = countsSummary(for: check) else { return "Last known: \(base)" }
             return "Last known: \(base) · \(counts)"
         }
-        let base: String
-        if check.isInProgress && check.hasFailure {
-            base = "Failing"
-        } else {
-            base = check.status.label.prefix(1).uppercased() + check.status.label.dropFirst()
-        }
+        let base = check.displayState.sheetHeadline
         guard let counts = countsSummary(for: check) else { return base }
         return "\(base) · \(counts)"
     }
 
-    /// Section heading for the detail sheet's jobs card (`LAST-KNOWN CHECKS · N` when stale/unconfirmed).
+    /// Section heading for the detail sheet's jobs card (`LAST-KNOWN CHECKS · N` when stale/unconfirmed,
+    /// or `CHECKS · 0` while live cold-cache initial fetch has no jobs yet).
     public static func sheetJobsHeader(for resolved: TranscriptCiLiveResolution, rowCount: Int) -> String {
-        resolved.isUnconfirmed ? "LAST-KNOWN CHECKS · \(rowCount)" : "CHECKS · \(rowCount)"
+        if resolved.isLive && resolved.check.isChecking && rowCount == 0 {
+            return "CHECKS · 0"
+        }
+        return resolved.isUnconfirmed ? "LAST-KNOWN CHECKS · \(rowCount)" : "CHECKS · \(rowCount)"
     }
 
     public static func rowSpokenLabel(for check: TranscriptCiCheck) -> String {
@@ -772,6 +928,8 @@ public enum TranscriptCiCheckPresentation {
             parts.append(finishedOutcome(for: check).replacingOccurrences(of: " · ", with: ", "))
         } else if check.isInProgress && check.hasFailure {
             parts.append("failing, in progress")
+        } else if check.isChecking {
+            parts.append("Checking…")
         } else {
             parts.append(check.status.label)
         }
