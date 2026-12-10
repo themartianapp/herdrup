@@ -138,6 +138,36 @@ public struct GuestGramMerge: Sendable, Equatable {
         return result
     }
 
+    /// Computes shown unread message IDs per grant directly from `sources` without copying
+    /// or sorting read history. Uses the same pending-grant and safe-floor rules as
+    /// `GuestGramMerge.init(lanes:)`.
+    @MainActor
+    public static func shownUnreadByGrant(sources: [GuestGramEarlier.Source]) -> [String: [String]] {
+        guard !sources.contains(where: { !$0.feed.loaded }) else { return [:] }
+        var floor: UInt64?
+        for source in sources where source.feed.hasMore {
+            let oldest = source.feed.oldestUnixMs ?? .max
+            floor = floor.map { max($0, oldest) } ?? oldest
+        }
+        var result: [String: [String]] = [:]
+        var seenByGrant: [String: Set<String>] = [:]
+        for source in sources {
+            var seen = seenByGrant[source.grant] ?? []
+            var ids: [String] = []
+            for message in source.feed.messages where message.isUnread {
+                if let floor, message.createdUnixMs <= floor { continue }
+                if seen.insert(message.id).inserted {
+                    ids.append(message.id)
+                }
+            }
+            if !ids.isEmpty {
+                seenByGrant[source.grant] = seen
+                result[source.grant, default: []].append(contentsOf: ids)
+            }
+        }
+        return result
+    }
+
     /// A reply goes to the grant of the message it answers.
     public func replyTarget(for itemID: GuestGramMergedItem.ID) -> String? {
         items.first { $0.id == itemID }?.grant

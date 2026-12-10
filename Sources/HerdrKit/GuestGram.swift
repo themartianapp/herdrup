@@ -151,8 +151,8 @@ public struct GuestGramPage: Decodable, Sendable, Equatable {
     public var unreadCount: Int { messages.filter(\.isUnread).count }
 }
 
-/// Whether a grant (or set of grants) has shown unread Grams ready to mark read now,
-/// waiting out a failure backoff, or nothing awaiting a mark-read.
+/// Whether a grant has shown unread Grams ready to mark read now, waiting out a failure
+/// backoff, or nothing awaiting a mark-read.
 public enum GuestGramReadSchedule: Equatable, Sendable {
     /// All shown Grams are already read or currently have a mark-read in flight.
     case idle
@@ -160,23 +160,32 @@ public enum GuestGramReadSchedule: Equatable, Sendable {
     case readyNow
     /// All non-in-flight shown unread Grams are waiting out failure backoff until `Date`.
     case retryAt(Date)
+}
 
-    /// Combines per-grant schedules: any `.readyNow` wins, else the earliest `.retryAt`,
-    /// else `.idle`.
-    public static func combine<S: Sequence>(_ schedules: S) -> GuestGramReadSchedule
-    where S.Element == GuestGramReadSchedule {
-        var earliestRetry: Date?
-        for schedule in schedules {
-            switch schedule {
-            case .idle:
-                continue
-            case .readyNow:
-                return .readyNow
-            case .retryAt(let date):
-                earliestRetry = earliestRetry.map { min($0, date) } ?? date
-            }
+/// Snapshot of a selection's shown-unread work and retry eligibility, used to drive read
+/// reconciliation only when eligible unread work or backoff state changes rather than on
+/// every unrelated inbox revision.
+public struct GuestGramReadWork: Equatable, Sendable {
+    public struct GrantWork: Equatable, Sendable {
+        public let grant: String
+        /// Shown unread IDs with no active failure backoff (eligible immediately).
+        public let readyIDs: [String]
+        /// Earliest recorded failure-backoff expiry among non-in-flight shown unread IDs.
+        public let earliestRetryAt: Date?
+
+        public init(grant: String, readyIDs: [String], earliestRetryAt: Date?) {
+            self.grant = grant
+            self.readyIDs = readyIDs
+            self.earliestRetryAt = earliestRetryAt
         }
-        return earliestRetry.map(GuestGramReadSchedule.retryAt) ?? .idle
+    }
+
+    public let grants: [GrantWork]
+
+    public var isEmpty: Bool { grants.isEmpty }
+
+    public init(grants: [GrantWork] = []) {
+        self.grants = grants
     }
 }
 
@@ -192,6 +201,12 @@ public struct GuestGramReadMarks: Sendable {
     private var inFlight: Set<String> = []
     private var retryAt: [String: Date] = [:]
     private var backoff: [String: TimeInterval] = [:]
+    /// Counts confirmed reads: `succeeded` stamps each confirmed ID with the next value.
+    /// A list request captures this BEFORE it is sent and passes it back when applying the
+    /// reply, so an older list answer started before confirmation cannot revert a confirmed
+    /// read back to unread.
+    public private(set) var readStamp = 0
+    private var confirmedReads: [String: Int] = [:]
 
     public init() {}
 
@@ -205,10 +220,14 @@ public struct GuestGramReadMarks: Sendable {
     }
 
     public mutating func succeeded(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        readStamp += 1
+        let stamp = readStamp
         for id in ids {
             inFlight.remove(id)
             retryAt[id] = nil
             backoff[id] = nil
+            confirmedReads[id] = stamp
         }
     }
 
@@ -230,8 +249,8 @@ public struct GuestGramReadMarks: Sendable {
     }
 
     /// Clears recorded failure backoffs (e.g. on tab return, foreground, pull-to-refresh,
-    /// or reconnect recovery) while preserving currently in-flight marks.
-    /// Returns `true` if any backoff state was cleared.
+    /// or reconnect recovery) while preserving currently in-flight marks and confirmed-read
+    /// stamps. Returns `true` if any backoff state was cleared.
     @discardableResult
     public mutating func resetBackoff() -> Bool {
         let hadBackoff = !retryAt.isEmpty || !backoff.isEmpty
@@ -244,19 +263,58 @@ public struct GuestGramReadMarks: Sendable {
     /// sent immediately, `.retryAt(earliest)` if all non-in-flight IDs are in backoff, or
     /// `.idle` if none remain.
     public func schedule(unread: [String], now: Date = Date()) -> GuestGramReadSchedule {
+        let plan = dispatchPlan(unread: unread, now: now)
+        if plan.readyNow { return .readyNow }
+        return plan.earliestRetryAt.map(GuestGramReadSchedule.retryAt) ?? .idle
+    }
+
+    /// Evaluates both immediate send eligibility and the earliest future backoff expiry among
+    /// non-in-flight `unread` IDs at `now`.
+    public func dispatchPlan(unread: [String], now: Date = Date()) -> (readyNow: Bool, earliestRetryAt: Date?) {
+        var readyNow = false
         var earliestRetry: Date?
         for id in unread where !inFlight.contains(id) {
             if let due = retryAt[id], due > now {
                 earliestRetry = earliestRetry.map { min($0, due) } ?? due
             } else {
-                return .readyNow
+                readyNow = true
             }
         }
-        return earliestRetry.map(GuestGramReadSchedule.retryAt) ?? .idle
+        return (readyNow, earliestRetry)
+    }
+
+    /// Summarizes non-in-flight `unread` IDs into immediately eligible IDs (no recorded
+    /// backoff) and the earliest recorded backoff expiry, independent of wall clock.
+    public func workSummary(unread: [String]) -> (readyIDs: [String], earliestRetryAt: Date?) {
+        var ready: [String] = []
+        var earliestRetry: Date?
+        for id in unread where !inFlight.contains(id) {
+            if let due = retryAt[id] {
+                earliestRetry = earliestRetry.map { min($0, due) } ?? due
+            } else {
+                ready.append(id)
+            }
+        }
+        return (ready, earliestRetry)
     }
 
     /// A mark is on its way to the host: a list fetched meanwhile still shows it read.
     public func isMarking(_ id: String) -> Bool { inFlight.contains(id) }
+
+    /// True when `id` must remain read in a list answer requested at `askedReadStamp`:
+    /// either its mark-read is currently in flight, or its mark-read was confirmed after
+    /// that list request began.
+    public func preservesRead(_ id: String, askedAt askedReadStamp: Int) -> Bool {
+        if inFlight.contains(id) { return true }
+        if let stamp = confirmedReads[id], stamp > askedReadStamp { return true }
+        return false
+    }
+
+    /// Drops confirmed-read stamps that a head list request sent at `askedReadStamp` could
+    /// already reflect, keeping only reads confirmed after that request began.
+    public mutating func settleConfirmedReads(askedAt askedReadStamp: Int) {
+        confirmedReads = confirmedReads.filter { $0.value > askedReadStamp }
+    }
 }
 
 /// Where a tapped push for a shared agent goes. Guest pushes carry a `herdr_guest` object
@@ -371,11 +429,19 @@ public final class GuestGramFeed {
 
     public var unreadCount: Int { messages.filter(\.isUnread).count }
 
+    /// The oldest held message timestamp, or nil when empty, computed without allocating.
+    public var oldestUnixMs: UInt64? {
+        messages.reduce(nil as UInt64?) { current, message in
+            current.map { min($0, message.createdUnixMs) } ?? message.createdUnixMs
+        }
+    }
+
     /// Reloads the newest page, keeping older pages already scrolled in. Returns false when a
     /// newer refresh overtook this one, which then applied nothing.
     @discardableResult
     public func refresh(client: HerdrClient) async -> Bool {
         let token = gate.begin()
+        let askedReadStamp = marks.readStamp
         let result: Result<GuestGramPage, Error>
         do {
             result = .success(try await client.guestGramList(limit: Self.pageSize))
@@ -389,9 +455,10 @@ public final class GuestGramFeed {
         case .success(let page):
             let head = page.messages.map { message -> GuestGramMessage in
                 var message = message
-                if marks.isMarking(message.id) { message.read = true }
+                if marks.preservesRead(message.id, askedAt: askedReadStamp) { message.read = true }
                 return message
             }
+            marks.settleConfirmedReads(askedAt: askedReadStamp)
             let headIDs = Set(head.map(\.id))
             let older: [GuestGramMessage]
             if page.hasMore, let cursor = head.last?.id,
@@ -430,6 +497,7 @@ public final class GuestGramFeed {
         loadingMore = true
         defer { loadingMore = false }
         let cursor = last.id
+        let askedReadStamp = marks.readStamp
         let page: GuestGramPage
         do {
             page = try await client.guestGramList(limit: Self.pageSize, beforeID: cursor)
@@ -441,7 +509,12 @@ public final class GuestGramFeed {
         }
         guard applies(cursor) else { return }
         let known = Set(messages.map(\.id))
-        messages += page.messages.filter { !known.contains($0.id) }
+        messages += page.messages.compactMap { message -> GuestGramMessage? in
+            guard !known.contains(message.id) else { return nil }
+            var message = message
+            if marks.preservesRead(message.id, askedAt: askedReadStamp) { message.read = true }
+            return message
+        }
         hasMore = page.hasMore
         pageError = nil
         onChange?()
@@ -470,8 +543,40 @@ public final class GuestGramFeed {
 
     /// Scheduling status for the given shown message IDs on this feed at `now`.
     public func readSchedule(for shown: [String], now: Date = Date()) -> GuestGramReadSchedule {
-        let unread = Set(messages.filter(\.isUnread).map(\.id))
+        guard !shown.isEmpty else { return .idle }
+        let unread = unreadIDSet()
         return marks.schedule(unread: shown.filter(unread.contains), now: now)
+    }
+
+    /// Evaluates immediate send eligibility and earliest future retry deadline for `shown`
+    /// message IDs on this feed at `now`.
+    public func readDispatchPlan(for shown: [String], now: Date = Date()) -> (readyNow: Bool, earliestRetryAt: Date?) {
+        guard !shown.isEmpty else { return (false, nil) }
+        let unread = unreadIDSet()
+        return marks.dispatchPlan(unread: shown.filter(unread.contains), now: now)
+    }
+
+    /// Summarizes pending shown-unread work and backoff eligibility for `shown` IDs on this
+    /// feed, returning nil when every shown message is read or currently in flight.
+    public func readWork(for shown: [String], grant: String) -> GuestGramReadWork.GrantWork? {
+        guard !shown.isEmpty else { return nil }
+        let unread = unreadIDSet()
+        guard !unread.isEmpty else { return nil }
+        let summary = marks.workSummary(unread: shown.filter(unread.contains))
+        guard !summary.readyIDs.isEmpty || summary.earliestRetryAt != nil else { return nil }
+        return GuestGramReadWork.GrantWork(
+            grant: grant,
+            readyIDs: summary.readyIDs,
+            earliestRetryAt: summary.earliestRetryAt
+        )
+    }
+
+    private func unreadIDSet() -> Set<String> {
+        var unread = Set<String>()
+        for message in messages where message.isUnread {
+            unread.insert(message.id)
+        }
+        return unread
     }
 
     /// The guest is looking at the list: every unread Gram in it is now read, for this guest

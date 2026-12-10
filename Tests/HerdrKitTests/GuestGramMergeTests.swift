@@ -415,4 +415,56 @@ final class GuestGramMergeTests: XCTestCase {
         XCTAssertEqual(both.target(choosing: "a"), "a", "a pick still shared stands over the default")
         XCTAssertNil(GuestGramMerge(lanes: []).target(choosing: "a"), "no grant left: no recipient")
     }
+
+    /// F5: `GuestGramMerge.shownUnreadByGrant(sources:)` must agree with a full
+    /// `GuestGramMerge(lanes:).shownUnreadByGrant` across unloaded grants, empty paging grants,
+    /// equal-millisecond floors, read-only history, and randomized multi-grant inputs.
+    @MainActor
+    func testDirectShownUnreadByGrantMatchesFullMergeAcrossSeededInputs() async {
+        // Deterministic LCG for 200 seeded multi-grant scenarios.
+        var rng: UInt64 = 0x5EED_F5_2026
+        func next(_ upper: Int) -> Int {
+            rng = rng &* 6364136223846793005 &+ 1442695040888963407
+            return Int((rng >> 33) % UInt64(max(1, upper)))
+        }
+
+        for trial in 0..<200 {
+            let grantCount = 1 + next(4)
+            var sources: [GuestGramEarlier.Source] = []
+            for g in 0..<grantCount {
+                let grant = "g\(g)"
+                let feed = GuestGramFeed()
+                let loaded = (trial % 7 == 0 && g == grantCount - 1) ? false : true
+                let hasMore = next(2) == 0
+                let count = next(7)
+                var items: [(id: String, ms: UInt64, incoming: Bool, read: Bool)] = []
+                for i in 0..<count {
+                    // Cluster timestamps around small set to exercise equal-millisecond floors.
+                    let ms = UInt64(100 + next(5) * 100)
+                    let incoming = next(3) != 0
+                    let read = next(2) == 0
+                    items.append(("m\(g)_\(i)", ms, incoming, incoming ? read : true))
+                }
+                let encoded = items.map { m in
+                    let dir = m.incoming ? "agent_to_owner" : "owner_to_agent"
+                    return #"{"id":"\#(m.id)","direction":"\#(dir)","from":"agent","text":"\#(m.id)","created_unix_ms":\#(m.ms),"read":\#(m.read)}"#
+                }
+                let pageJSON = #"{"id":"$ID","result":{"type":"guest_gram_list","has_more":\#(hasMore),"messages":[\#(encoded.joined(separator: ","))]}}"#
+                let client = HerdrClient(transport: PageHost(pageJSON))
+                if loaded {
+                    await feed.refresh(client: client)
+                }
+                sources.append(GuestGramEarlier.Source(grant: grant, feed: feed, client: client))
+            }
+
+            let direct = GuestGramMerge.shownUnreadByGrant(sources: sources)
+            let full = GuestGramMerge(lanes: sources.map { $0.feed.lane(grant: $0.grant) }).shownUnreadByGrant
+
+            XCTAssertEqual(Set(direct.keys), Set(full.keys), "trial \(trial): keys mismatch")
+            for key in full.keys {
+                XCTAssertEqual(Set(direct[key] ?? []), Set(full[key] ?? []), "trial \(trial) grant \(key): unread IDs mismatch")
+                XCTAssertEqual(direct[key]?.count, Set(direct[key] ?? []).count, "trial \(trial) grant \(key): no duplicates")
+            }
+        }
+    }
 }

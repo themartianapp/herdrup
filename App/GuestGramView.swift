@@ -233,6 +233,7 @@ struct GuestGramConversation: View {
         let _ = inbox.revision
         let merge = inbox.merge(selection)
         let rows = rows(merge)
+        let readWork = inbox.readWork(selection, merge: merge)
         VStack(spacing: 0) {
             header
             if let fileError { notice(fileError, id: "guest-gram-file-error") }
@@ -254,9 +255,9 @@ struct GuestGramConversation: View {
         // away: the failure clears, and the floor pager's key with it, so paging asks again.
         // A failure recorded while it shows stays, with Retry, until the reader taps it.
         .onAppear { inbox.retryPaging(selection) }
-        // Keyed on visibility (active tab AND foreground): leaving or backgrounding clears
-        // read-mark backoff and cancels any in-flight refresh/reconciliation so a hidden feed
-        // never marks arrivals read; returning clears backoff, refreshes, and reconciles.
+        // Keyed on visibility (active tab AND foreground): leaving or backgrounding stops new
+        // read reconciliations and pending retry timers while letting already-submitted
+        // receipts finish; returning clears backoff, refreshes, and reconciles.
         .task(id: isVisible) {
             await refreshAndReconcile()
         }
@@ -268,10 +269,11 @@ struct GuestGramConversation: View {
         .onChange(of: inbox.shares.map(\.id)) { _, shared in
             if let target, !shared.contains(target) { self.target = nil }
         }
-        // Observe `inbox.revision` rather than row IDs alone so a successful refresh returning
-        // the exact same row IDs after a failed mark (or a failed mark's rollback) immediately
-        // re-evaluates eligible unread work and schedules or fires backoff retries.
-        .onChange(of: inbox.revision) { _, _ in
+        // Observe the selection's shown-unread work and retry eligibility (not every unrelated
+        // inbox revision, refresh error, or optimistic flip) so new arrivals, failed-mark
+        // rollbacks, and same-ID backoff clears reconcile without rebuilding history on noise.
+        .onChange(of: readWork) { _, work in
+            guard isVisible, !work.isEmpty || readReconciler.hasPendingRetry else { return }
             reconcileRead()
         }
         .onDisappear {
@@ -315,14 +317,8 @@ struct GuestGramConversation: View {
                 landed: $landed,
                 anchorID: $anchorID,
                 onLanded: {
-                    Task { @MainActor in
-                        readReconciler.onLanded(
-                            isVisible: isVisible,
-                            sentinelOnScreen: visibility.sentinelOnScreen,
-                            sources: { inbox.sources(selection) },
-                            loadOlder: { loadOlder(top: rows.first?.id) }
-                        )
-                    }
+                    reconcileRead()
+                    if visibility.sentinelOnScreen { loadOlder(top: rows.first?.id) }
                 },
                 onSentinelArrival: { loadOlder(top: rows.first?.id) },
                 onBottomReached: {
@@ -441,14 +437,15 @@ struct GuestGramConversation: View {
     }
 
     /// Shared recovery sequence for visibility transitions (tab return / foreground) and
-    /// pull-to-refresh: clear failure backoff, refresh the selection, then reconcile shown
-    /// unread messages if still visible and not cancelled.
+    /// pull-to-refresh: stop new reconciliations on hide (letting already-submitted receipts
+    /// finish), or clear failure backoff, refresh the selection, and reconcile shown unread
+    /// messages while visible.
     private func refreshAndReconcile() async {
-        inbox.resetReadBackoff(selection)
         guard isVisible else {
             readReconciler.stop()
             return
         }
+        inbox.resetReadBackoff(selection)
         await inbox.refresh(selection)
         guard isVisible, !Task.isCancelled else { return }
         reconcileRead()

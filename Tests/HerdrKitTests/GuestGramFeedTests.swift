@@ -353,6 +353,47 @@ final class GuestGramFeedTests: XCTestCase {
         XCTAssertEqual(feed.unreadCount, 0, "successful same-ID refresh clears backoff for immediate retry")
     }
 
+    /// F2 (#1185): a `refresh` started BEFORE `markRead` confirmed must preserve the confirmed
+    /// read when its stale reply lands after confirmation, while a newer `refresh` started
+    /// AFTER confirmation is respected (server's word wins) and settles the confirmed-read stamp.
+    func testConfirmedReadSurvivesOlderRefreshButRespectsNewerRefresh() async {
+        let ok = #"{"id":"$ID","result":{"type":"ok"}}"#
+        let host = OutOfOrderHost(
+            replies: [
+                Self.page(["m1"]), // 0: initial load (m1 unread)
+                Self.page(["m1"]), // 1: older refresh started before markRead confirms (held; stale unread)
+                ok,                // 2: mark_read succeeds
+                Self.page(["m1"]), // 3: newer refresh started AFTER confirmation (server reports unread)
+            ],
+            held: [1]
+        )
+        let client = HerdrClient(transport: host)
+        let feed = GuestGramFeed()
+        let t0 = Date(timeIntervalSince1970: 7_000)
+
+        await feed.refresh(client: client)
+        XCTAssertEqual(feed.unreadCount, 1)
+
+        // Start refresh #1 before markRead confirms.
+        let olderRefresh = Task { await feed.refresh(client: client) }
+        await waitUntil(host, started: 2)
+
+        // Confirm mark_read while refresh #1 is in flight.
+        await feed.markRead(["m1"], client: client, now: t0)
+        XCTAssertEqual(feed.unreadCount, 0)
+
+        // Release older refresh #1 with stale read=false: must stay read.
+        host.release(1)
+        let olderApplied = await olderRefresh.value
+        XCTAssertTrue(olderApplied)
+        XCTAssertEqual(feed.unreadCount, 0, "refresh started before confirmation must not revert confirmed read")
+
+        // Start a NEWER refresh #2 AFTER confirmation: its answer reflects post-confirm state and wins.
+        let newerApplied = await feed.refresh(client: client)
+        XCTAssertTrue(newerApplied)
+        XCTAssertEqual(feed.unreadCount, 1, "refresh started after confirmation must be respected")
+    }
+
     /// Answers each call with the next scripted line.
     private final class ScriptedHost: HerdrTransport, @unchecked Sendable {
         private var lines: [String]
