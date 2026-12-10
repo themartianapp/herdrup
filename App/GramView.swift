@@ -120,6 +120,8 @@ struct GramView: View {
     /// Target message id and one-shot trigger for jumping from a quoted reply preview.
     @State private var pendingJumpTargetID: String?
     @State private var pendingJumpToken = 0
+    /// Bounded older-page fetch when jumping to a quoted parent that isn't loaded yet.
+    @State private var jumpFetchTask: Task<Void, Never>?
     /// Fast follow-up poll task while any recent owner message has `notification?.status == .pending`.
     @State private var pendingNotificationRefreshTask: Task<Void, Never>?
     /// Single UIKit pan controller for rightward swipe-to-reply on owner inbox rows.
@@ -454,6 +456,8 @@ struct GramView: View {
         .task(id: ObjectIdentifier(client)) {
             replyingTo = nil
             supportsGramReply = false
+            jumpFetchTask?.cancel()
+            jumpFetchTask = nil
             await refreshCapabilities()
         }
         .onChange(of: inboxStore.inbox.storeID) { old, new in
@@ -523,6 +527,8 @@ struct GramView: View {
                 unreadRuleCaptured = false
                 pendingNotificationRefreshTask?.cancel()
                 pendingNotificationRefreshTask = nil
+                jumpFetchTask?.cancel()
+                jumpFetchTask = nil
             }
             readTracker.resetBackoff()
         }
@@ -532,6 +538,8 @@ struct GramView: View {
                 unreadRuleCaptured = false
                 pendingNotificationRefreshTask?.cancel()
                 pendingNotificationRefreshTask = nil
+                jumpFetchTask?.cancel()
+                jumpFetchTask = nil
             }
             readTracker.resetBackoff()
         }
@@ -588,6 +596,8 @@ struct GramView: View {
             heldWait = nil
             pendingNotificationRefreshTask?.cancel()
             pendingNotificationRefreshTask = nil
+            jumpFetchTask?.cancel()
+            jumpFetchTask = nil
             // Leaving Gram stops its attachments' uploads (a send already waiting on one
             // keeps it); `onAppear` resumes them.
             uploader.pause()
@@ -2031,12 +2041,51 @@ struct GramView: View {
     }
 
     private func jumpToMessage(_ id: String) {
-        guard let index = visibleMessages.firstIndex(where: { $0.id == id }) else { return }
-        if index >= renderLimit {
-            renderLimit = index + 1
+        jumpFetchTask?.cancel()
+        jumpFetchTask = nil
+        if let index = visibleMessages.firstIndex(where: { $0.id == id }) {
+            if index >= renderLimit {
+                renderLimit = index + 1
+            }
+            pendingJumpTargetID = id
+            pendingJumpToken += 1
+            return
         }
-        pendingJumpTargetID = id
-        pendingJumpToken += 1
+        // If the parent is already loaded but hidden by an active search filter, clear the
+        // filter so the target row mounts before scrolling to it.
+        if let index = messages.firstIndex(where: { $0.id == id }) {
+            if !search.isEmpty {
+                search = ""
+                searchOpen = false
+            }
+            if index >= renderLimit {
+                renderLimit = index + 1
+            }
+            pendingJumpTargetID = id
+            pendingJumpToken += 1
+            return
+        }
+        // Otherwise, if older pages remain on the daemon, fetch up to a bounded number of
+        // pages until the parent arrives, then scroll to it.
+        guard inboxStore.inbox.nextCursor != nil else { return }
+        jumpFetchTask = Task { @MainActor in
+            defer { if !Task.isCancelled { jumpFetchTask = nil } }
+            for _ in 0..<Self.searchPagesPerArrival {
+                guard !Task.isCancelled, await loadMore() else { return }
+                if let index = messages.firstIndex(where: { $0.id == id }) {
+                    if !search.isEmpty {
+                        search = ""
+                        searchOpen = false
+                    }
+                    if index >= renderLimit {
+                        renderLimit = index + 1
+                    }
+                    pendingJumpTargetID = id
+                    pendingJumpToken += 1
+                    return
+                }
+            }
+        }
     }
 
     private func refreshCapabilities() async {
@@ -2083,18 +2132,10 @@ struct GramView: View {
                 .foregroundStyle(Palette.textDim)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
-                HStack(spacing: 4) {
-                    Text("Replying to \(Self.replySenderLabel(for: message))")
-                        .font(Typography.app(12, .semibold))
-                        .foregroundStyle(Palette.text)
-                        .lineLimit(1)
-                    if message.isFromAgent && message.replyTarget == nil {
-                        Text("· offline · won't notify")
-                            .font(Typography.app(11.5))
-                            .foregroundStyle(Palette.textFaint)
-                            .lineLimit(1)
-                    }
-                }
+                Text("Replying to \(Self.replySenderLabel(for: message))")
+                    .font(Typography.app(12, .semibold))
+                    .foregroundStyle(Palette.text)
+                    .lineLimit(1)
                 Text(verbatim: Self.replySnippet(for: message))
                     .font(Typography.app(13))
                     .foregroundStyle(Palette.textDim)
@@ -2527,7 +2568,7 @@ struct GramView: View {
             do {
                 let posted = try await client.gramPost(text: text, to: to, replyTo: replyToID)
                 draft = ""
-                replyingTo = nil
+                if replyingTo?.id == replyToID { replyingTo = nil }
                 pendingPosts.removeAll { $0.id == posted.id }
                 pendingPosts.insert(posted, at: 0)
                 if posted.notification?.isPending == true {
@@ -2554,7 +2595,7 @@ struct GramView: View {
                 text: isCaption ? text : "",
                 to: to,
                 attachment: attachment,
-                replyTo: isCaption ? replyToID : nil
+                replyTo: replyToID
             )
             // Optimistic: kept in `pendingPosts`, so a concurrent poll's snapshot
             // cannot drop it; de-duped by id, reconciled once the server reflects it.
@@ -2562,7 +2603,6 @@ struct GramView: View {
             pendingPosts.insert(posted, at: 0)
             if isCaption {
                 draft = ""
-                replyingTo = nil
             }
             if posted.notification?.isPending == true {
                 schedulePendingNotificationRefresh()
@@ -2581,6 +2621,9 @@ struct GramView: View {
         attachedFiles.removeAll { posted.contains($0.id) }
         // Each post consumed its upload: nothing left on the host to discard.
         uploader.forget(posted)
+        if case .success = result, replyingTo?.id == replyToID {
+            replyingTo = nil
+        }
         if case .failure(let failure) = result {
             failedAttachmentID = failure.attachment.id
             let reason: String
@@ -3695,20 +3738,24 @@ struct GramRow: View, Equatable {
                     .accessibilityHidden(true)
             }
         }
-        .contentShape(Rectangle())
-        .onHover { hovering in
-            guard viewer == .owner, onReply != nil else { return }
-            if isHovered != hovering { isHovered = hovering }
-        }
 
-        if viewer == .owner, let onReply, let swipeController = replySwipeController {
-            GramReplySwipeRow(
-                id: message.id,
-                box: swipeController.box(message.id),
-                controller: swipeController,
-                onReply: onReply
-            ) {
-                rowContent
+        if viewer == .owner, let onReply {
+            let interactiveRow = rowContent
+                .contentShape(Rectangle())
+                .onHover { hovering in
+                    if isHovered != hovering { isHovered = hovering }
+                }
+            if let swipeController = replySwipeController {
+                GramReplySwipeRow(
+                    id: message.id,
+                    box: swipeController.box(message.id),
+                    controller: swipeController,
+                    onReply: onReply
+                ) {
+                    interactiveRow
+                }
+            } else {
+                interactiveRow
             }
         } else {
             rowContent
