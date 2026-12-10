@@ -7429,7 +7429,19 @@ struct TerminalPaneContent: View {
                     InlineSearchToggle(isOpen: findOpen, identifier: "terminal-find",
                                        target: CGSize(width: 40, height: 44)) { toggleFind() }
                 }
-                if let promptLog, let onOpenPromptLog {
+                if chatAvailable && !showingTopicChat {
+                    AgentPromptHistoryToolbarButton(
+                        chatModel: chatModel,
+                        client: client,
+                        agentTitle: agent?.displayName ?? title,
+                        inSectionBar: false,
+                        identifier: "pane-prompt-log-button"
+                    ) { turnID in
+                        if findOpen { toggleFind() }
+                        if !showingChat || topicsPanelOverInbox { setMode(.chat) }
+                        chatModel.requestPromptJump(turnID: turnID)
+                    }
+                } else if let promptLog, let onOpenPromptLog {
                     PromptLogToolbarButton(
                         store: promptLog,
                         client: client,
