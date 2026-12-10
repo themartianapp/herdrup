@@ -854,17 +854,26 @@ public actor HerdrClient {
         let to: String?
         let file: GramFileUploadParams?
         let replyTo: String?
+        let notify: Bool?
 
         enum CodingKeys: String, CodingKey {
             case text, to, file
             case replyTo = "reply_to"
+            case notify
         }
 
-        init(text: String, to: String?, file: GramFileUploadParams?, replyTo: String? = nil) {
+        init(
+            text: String,
+            to: String?,
+            file: GramFileUploadParams?,
+            replyTo: String? = nil,
+            notify: Bool? = nil
+        ) {
             self.text = text
             self.to = to
             self.file = file
             self.replyTo = replyTo
+            self.notify = notify
         }
     }
 
@@ -874,17 +883,23 @@ public actor HerdrClient {
     /// `attachment` attaches a file previously uploaded with `gramUploadFile`; the
     /// text may be empty when a file is attached. `replyTo` links the post to an
     /// existing Gram message on daemons advertising `capabilities.gram_reply`
-    /// (omitted from JSON when `nil`). Returns the stored message.
+    /// (omitted from JSON when `nil`). `notify` controls agent notification on
+    /// multi-attachment batches (`false` suppresses duplicate notifications after
+    /// the first attachment; omitted from JSON when `nil`). Returns the stored message.
     @discardableResult
     public func gramPost(
-        text: String, to: String? = nil, attachment: GramFileAttachment? = nil, replyTo: String? = nil
+        text: String,
+        to: String? = nil,
+        attachment: GramFileAttachment? = nil,
+        replyTo: String? = nil,
+        notify: Bool? = nil
     ) async throws -> GramMessage {
         let file = attachment.map {
             GramFileUploadParams(uploadID: $0.uploadID, name: $0.name, mime: $0.mime)
         }
         return try await call(
             "gram.post",
-            GramPostParams(text: text, to: to, file: file, replyTo: replyTo),
+            GramPostParams(text: text, to: to, file: file, replyTo: replyTo, notify: notify),
             as: GramMessageResult.self
         ).message
     }

@@ -85,6 +85,10 @@ where Item.ID == String {
     var armedOnReturn: () -> Bool = { true }
     /// Whether a sentinel still in view once the anchor settled is an arrival at the top.
     var chainsAfterAnchor: () -> Bool = { true }
+    /// Whether a change in `search` should run the feed's default scroll-to-newest settle
+    /// loop. Returning `false` lets an owner-initiated search clear (such as jumping to a
+    /// quoted reply parent hidden by the filter) navigate directly to its target instead.
+    var shouldScrollOnSearchChange: (String) -> Bool = { _ in true }
     /// Whether this feed's hosting tab is currently active on screen. Defaults to `true` for
     /// standalone hosts; tab-bar hosts pass `selectedTab == .gram` (or `active`) so a visited
     /// Gram tab unmounts its eager stack when hidden behind another tab.
@@ -337,21 +341,24 @@ where Item.ID == String {
             }
             guard shown != search else { return }
             visibility.shownSearch = search
-            // (The window itself is reset by its owner's onChange(of: search), which for the
-            // inbox also runs while the feed is swapped for "No matches".)
-            // Same bounded settle loop as the initial scroll: estimated row heights can make
-            // one jump land short.
-            for _ in 0..<8 {
-                try? await Task.sleep(nanoseconds: 60_000_000)
-                guard !Task.isCancelled else { return }
-                feed.scrollTo(bottomID, anchor: .bottom)
-                try? await Task.sleep(nanoseconds: 60_000_000)
-                if visibility.atBottom { break }
+            if shouldScrollOnSearchChange(search) {
+                // (The window itself is reset by its owner's onChange(of: search), which for the
+                // inbox also runs while the feed is swapped for "No matches".)
+                // Same bounded settle loop as the initial scroll: estimated row heights can make
+                // one jump land short.
+                for _ in 0..<8 {
+                    try? await Task.sleep(nanoseconds: 60_000_000)
+                    guard !Task.isCancelled else { return }
+                    feed.scrollTo(bottomID, anchor: .bottom)
+                    try? await Task.sleep(nanoseconds: 60_000_000)
+                    if visibility.atBottom { break }
+                }
             }
-            // The results are on screen at the newest match. A sentinel off screen now
-            // arrives only when the reader scrolls up to it, so it may search older pages
-            // then; one already in view (the results fit) waits for a tap. Arming on its
-            // own reports alone missed a sentinel that stayed off screen across the change.
+            // The results are on screen at the newest match (or the owner's jump target). A
+            // sentinel off screen now arrives only when the reader scrolls up to it, so it may
+            // search older pages then; one already in view (the results fit) waits for a tap.
+            // Arming on its own reports alone missed a sentinel that stayed off screen across
+            // the change.
             try? await Task.sleep(nanoseconds: 60_000_000)
             guard !Task.isCancelled else { return }
             if !visibility.sentinelOnScreen, !visibility.pageRequested, !visibility.anchoring {

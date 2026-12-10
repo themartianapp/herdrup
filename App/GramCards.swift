@@ -427,26 +427,8 @@ struct GramTextPart<Card: View>: View {
 
     var body: some View {
         let hasCode = segments.contains { if case .code = $0 { return true } else { return false } }
-        if segments.isEmpty, hasCard {
-            if let replyPreview {
-                VStack(alignment: .leading, spacing: 0) {
-                    GramReplyQuoteView(
-                        preview: replyPreview,
-                        mine: mine,
-                        fillsWidth: true,
-                        onTap: onTapReplyPreview
-                    )
-                    .padding(.horizontal, 8)
-                    .padding(.top, 7)
-                    card(true)
-                        .padding(.top, 7)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(fill)
-                .clipShape(bubbleShape)
-            } else {
-                card(false)
-            }
+        if segments.isEmpty, hasCard, replyPreview == nil {
+            card(false)
         } else if hasCode || hasCard {
             VStack(alignment: .leading, spacing: 0) {
                 if let replyPreview {
@@ -473,7 +455,7 @@ struct GramTextPart<Card: View>: View {
                 }
                 if hasCard {
                     card(true)
-                        .padding(.top, 9)
+                        .padding(.top, segments.isEmpty ? 7 : 9)
                 } else {
                     Color.clear.frame(height: 8)
                 }

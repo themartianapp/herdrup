@@ -167,50 +167,110 @@ final class GramReplyTests: XCTestCase {
             replyPreview: serverPreview
         )
         XCTAssertEqual(replyWithServerPreview.resolvedReplyPreview(in: [parent]), serverPreview)
+
+        // Dictionary lookup overload (used by feed render snapshot) matches array lookup.
+        let byID = [parent.id: parent]
+        XCTAssertEqual(replyWithoutServerPreview.resolvedReplyPreview(in: byID), synthesized)
+        XCTAssertNil(replyWithoutServerPreview.resolvedReplyPreview(in: [:]))
+        XCTAssertEqual(replyWithServerPreview.resolvedReplyPreview(in: byID), serverPreview)
     }
 
-    // MARK: - Notification status display copy
+    // MARK: - Notification status displayParts
 
-    func testNotificationStatusDisplayText() {
-        let cases: [(GramNotificationState, String?, String)] = [
-            (.pending, "hetzner/scout", "Notifying scout…"),
-            (.pending, nil, "Notifying…"),
-            (.deliveredInbox, "scout", "Notified scout via inbox"),
-            (.deliveredPrompt, "w1:p2/jarvis", "Notified jarvis in terminal"),
-            (.agentBlocked, "scout", "Saved · scout blocked on dialog"),
-            (.agentOffline, "scout", "Saved · scout offline"),
-            (.noTarget, nil, "Saved · not from a live agent"),
-            (.failed, "scout", "Saved · notification failed"),
-            (.unknown("future_state"), "scout", "Saved"),
+    func testNotificationStatusDisplayParts() {
+        let cases: [(GramNotificationState, String?, String, String)] = [
+            (.pending, "hetzner/scout", "Notifying", "scout…"),
+            (.pending, nil, "Notifying…", ""),
+            (.deliveredInbox, "scout", "Notified", "scout via inbox"),
+            (.deliveredInbox, nil, "Notified", "via inbox"),
+            (.deliveredPrompt, "w1:p2/jarvis", "Notified", "jarvis in terminal"),
+            (.deliveredPrompt, nil, "Notified", "in terminal"),
+            (.agentBlocked, "scout", "Saved", "· scout blocked on dialog"),
+            (.agentBlocked, nil, "Saved", "· blocked on dialog"),
+            (.agentOffline, "scout", "Saved", "· scout offline"),
+            (.agentOffline, nil, "Saved", "· offline"),
+            (.noTarget, nil, "Saved", "· not from a live agent"),
+            (.failed, "scout", "Saved", "· notification failed"),
+            (.unknown("future_state"), "scout", "Saved", ""),
         ]
-        for (state, target, expected) in cases {
+        for (state, target, expectedLead, expectedRest) in cases {
             let status = GramNotificationStatus(status: state, target: target, updatedUnixMs: 1)
-            XCTAssertEqual(status.displayText, expected, "displayText mismatch for \(state)")
+            let parts = status.displayParts
+            XCTAssertEqual(parts.lead, expectedLead, "lead mismatch for \(state)")
+            XCTAssertEqual(parts.rest, expectedRest, "rest mismatch for \(state)")
         }
+    }
+
+    // MARK: - Reply banner title & placeholder target
+
+    func testReplyBannerTitleAndPlaceholderTarget() {
+        let ownDirect = GramMessage(
+            id: "g-own", direction: .ownerToAgent, from: "owner", to: "hetzner/alpha",
+            text: "status?", createdUnixMs: 1, readByOwner: true, replyTarget: "hetzner/alpha"
+        )
+        XCTAssertEqual(ownDirect.replyBannerTitle(), "Replying to You → alpha")
+        XCTAssertEqual(ownDirect.replyBannerTitle(explicitRecipient: "hetzner/builder"), "Replying to You → @builder")
+        XCTAssertEqual(ownDirect.replyPlaceholderTarget, "alpha")
+
+        let ownQueue = GramMessage(
+            id: "g-own-q", direction: .ownerToAgent, from: "owner",
+            text: "anybody?", createdUnixMs: 2, readByOwner: true
+        )
+        XCTAssertEqual(ownQueue.replyBannerTitle(), "Replying to You")
+        XCTAssertEqual(ownQueue.replyBannerTitle(explicitRecipient: "builder"), "Replying to You → @builder")
+        XCTAssertEqual(ownQueue.replyPlaceholderTarget, "You")
+
+        let agentMsg = GramMessage(
+            id: "g-agent", direction: .agentToOwner, from: "hetzner/scout",
+            text: "ready", createdUnixMs: 3, readByOwner: true, replyTarget: "hetzner/scout"
+        )
+        XCTAssertEqual(agentMsg.replyBannerTitle(), "Replying to scout")
+        XCTAssertEqual(agentMsg.replyBannerTitle(explicitRecipient: "hetzner/scout"), "Replying to scout")
+        XCTAssertEqual(agentMsg.replyBannerTitle(explicitRecipient: "hetzner/builder"), "Replying to scout → @builder")
+        XCTAssertEqual(agentMsg.replyPlaceholderTarget, "scout")
+
+        let renamedAgent = GramMessage(
+            id: "g-renamed", direction: .agentToOwner, from: "old-scout",
+            text: "moved", createdUnixMs: 4, readByOwner: true, replyTarget: "hetzner/new-scout"
+        )
+        XCTAssertEqual(renamedAgent.replyBannerTitle(), "Replying to old-scout → new-scout")
+        XCTAssertEqual(renamedAgent.replyBannerTitle(explicitRecipient: "builder"), "Replying to old-scout → @builder")
+        XCTAssertEqual(renamedAgent.replyPlaceholderTarget, "new-scout")
+
+        let offlineOrScript = GramMessage(
+            id: "g-script", direction: .agentToOwner, from: "cron-bot",
+            text: "nightly", createdUnixMs: 5, readByOwner: true, replyTarget: nil
+        )
+        XCTAssertEqual(offlineOrScript.replyBannerTitle(), "Replying to cron-bot")
+        XCTAssertEqual(offlineOrScript.replyPlaceholderTarget, "cron-bot")
     }
 
     // MARK: - GramPostParams encoding & HerdrClient.gramPost
 
-    func testGramPostParamsOmitsReplyToWhenNilAndEncodesWhenPresent() throws {
-        let withoutReply = HerdrClient.GramPostParams(text: "hello", to: nil, file: nil, replyTo: nil)
-        let withoutData = try JSONEncoder().encode(withoutReply)
-        let withoutJSON = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: withoutData) as? [String: Any]
+    func testGramPostParamsOmitsReplyToAndNotifyWhenNilAndEncodesWhenPresent() throws {
+        let plain = HerdrClient.GramPostParams(text: "hello", to: nil, file: nil, replyTo: nil, notify: nil)
+        let plainData = try JSONEncoder().encode(plain)
+        let plainJSON = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: plainData) as? [String: Any]
         )
-        XCTAssertEqual(withoutJSON["text"] as? String, "hello")
-        XCTAssertNil(withoutJSON["reply_to"], "reply_to must be omitted when nil for older daemons")
+        XCTAssertEqual(plainJSON["text"] as? String, "hello")
+        XCTAssertNil(plainJSON["reply_to"], "reply_to must be omitted when nil for older daemons")
+        XCTAssertNil(plainJSON["notify"], "notify must be omitted when nil for older daemons")
 
-        let withReply = HerdrClient.GramPostParams(text: "looks good", to: "scout", file: nil, replyTo: "gram-42")
-        let withData = try JSONEncoder().encode(withReply)
-        let withJSON = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: withData) as? [String: Any]
+        let withReplyAndSuppressNotify = HerdrClient.GramPostParams(
+            text: "", to: "builder", file: nil, replyTo: "gram-42", notify: false
         )
-        XCTAssertEqual(withJSON["text"] as? String, "looks good")
-        XCTAssertEqual(withJSON["to"] as? String, "scout")
-        XCTAssertEqual(withJSON["reply_to"] as? String, "gram-42")
+        let data = try JSONEncoder().encode(withReplyAndSuppressNotify)
+        let json = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: data) as? [String: Any]
+        )
+        XCTAssertEqual(json["text"] as? String, "")
+        XCTAssertEqual(json["to"] as? String, "builder")
+        XCTAssertEqual(json["reply_to"] as? String, "gram-42")
+        XCTAssertEqual(json["notify"] as? Bool, false)
     }
 
-    func testHerdrClientGramPostWireRequestWithAndWithoutReplyTo() async throws {
+    func testHerdrClientGramPostWireRequestWithAndWithoutReplyToAndNotify() async throws {
         let replyJSON = """
         {"id":"1","result":{"type":"gram_sent","message":{"id":"gram-posted","direction":"owner_to_agent","from":"owner","to":"scout","text":"hi","created_unix_ms":1750000000000,"read_by_owner":true,"reply_to":"gram-orig","notification":{"status":"pending","target":"scout","updated_unix_ms":1750000000000}}}}
         """
@@ -221,13 +281,140 @@ final class GramReplyTests: XCTestCase {
         let first = try transport.last()
         XCTAssertEqual(first.method, "gram.post")
         XCTAssertNil(first.params["reply_to"])
+        XCTAssertNil(first.params["notify"])
 
-        let posted = try await client.gramPost(text: "hi", to: nil, replyTo: "gram-orig")
+        let posted = try await client.gramPost(text: "hi", to: "builder", replyTo: "gram-orig")
         let second = try transport.last()
         XCTAssertEqual(second.method, "gram.post")
+        XCTAssertEqual(second.params["to"] as? String, "builder")
         XCTAssertEqual(second.params["reply_to"] as? String, "gram-orig")
+        XCTAssertNil(second.params["notify"])
         XCTAssertEqual(posted.replyTo, "gram-orig")
         XCTAssertEqual(posted.notification?.status, .pending)
+
+        _ = try await client.gramPost(text: "", to: "builder", replyTo: "gram-orig", notify: false)
+        let third = try transport.last()
+        XCTAssertEqual(third.method, "gram.post")
+        XCTAssertEqual(third.params["to"] as? String, "builder")
+        XCTAssertEqual(third.params["reply_to"] as? String, "gram-orig")
+        XCTAssertEqual(third.params["notify"] as? Bool, false)
+    }
+
+    // MARK: - PendingAttachmentRoute (multi-attachment retry preservation & notify deduplication)
+
+    func testPendingAttachmentRoutePreservesExplicitRecipientAcrossRetryAndDeduplicatesNotify() {
+        // Initial multi-attachment reply to scout with explicit @builder.
+        var route = PendingAttachmentRoute.resolve(
+            existing: nil, explicitDraftTo: "hetzner/builder", replyTo: "gram-scout-1"
+        )
+        XCTAssertEqual(route.to, "hetzner/builder")
+        XCTAssertEqual(route.replyTo, "gram-scout-1")
+        XCTAssertFalse(route.alreadyNotified)
+        XCTAssertNil(route.notifyParameter(supportsGramReply: true), "first attachment notifies normally")
+
+        // File 1 succeeds and clears draft (removing @builder). File 2 fails transiently.
+        route.markPosted()
+        XCTAssertEqual(route.notifyParameter(supportsGramReply: true), false)
+        XCTAssertNil(route.notifyParameter(supportsGramReply: false), "legacy daemons must not receive notify")
+
+        // User retries with empty draft (explicitDraftTo == nil): must still route to builder, NOT scout!
+        let retryRoute = PendingAttachmentRoute.resolve(
+            existing: route, explicitDraftTo: nil, replyTo: "gram-scout-1"
+        )
+        XCTAssertEqual(retryRoute.to, "hetzner/builder")
+        XCTAssertEqual(retryRoute.replyTo, "gram-scout-1")
+        XCTAssertTrue(retryRoute.alreadyNotified)
+        XCTAssertEqual(retryRoute.notifyParameter(supportsGramReply: true), false)
+
+        // If the user explicitly types a DIFFERENT @recipient before retrying, override and re-enable notify.
+        let overrideRoute = PendingAttachmentRoute.resolve(
+            existing: route, explicitDraftTo: "hetzner/other", replyTo: "gram-scout-1"
+        )
+        XCTAssertEqual(overrideRoute.to, "hetzner/other")
+        XCTAssertEqual(overrideRoute.replyTo, "gram-scout-1")
+        XCTAssertFalse(overrideRoute.alreadyNotified)
+        XCTAssertNil(overrideRoute.notifyParameter(supportsGramReply: true))
+
+        // Cancelling reply / clearing pendingAttachmentRoute resets route cleanly.
+        let afterCancel = PendingAttachmentRoute.resolve(
+            existing: nil, explicitDraftTo: nil, replyTo: nil
+        )
+        XCTAssertNil(afterCancel.to)
+        XCTAssertNil(afterCancel.replyTo)
+        XCTAssertFalse(afterCancel.alreadyNotified)
+        XCTAssertNil(afterCancel.notifyParameter(supportsGramReply: true))
+
+        // Shared-queue multi-attachment batch never sends notify: false (nothing to notify).
+        var queueRoute = PendingAttachmentRoute.resolve(existing: nil, explicitDraftTo: nil, replyTo: nil)
+        queueRoute.markPosted()
+        XCTAssertNil(queueRoute.notifyParameter(supportsGramReply: true))
+    }
+
+    // MARK: - GramReplyJumpState (unified search-clear + jump intent + one-shot consumption)
+
+    func testReplyJumpClearsSearchWithoutResettingWindowOrScrollingToNewest() {
+        var state = GramReplyJumpState()
+        let allIDs = (0..<140).map { "g-\($0)" }
+        // Search matched only g-5 (a reply whose parent is g-115, hidden by search and past renderWindow 80).
+        let visibleIDs = ["g-5"]
+
+        let plan = state.planJump(
+            to: "g-115",
+            visibleMessageIDs: visibleIDs,
+            allMessageIDs: allIDs,
+            currentRenderLimit: 80,
+            activeSearch: "reply-text"
+        )
+        XCTAssertEqual(plan, GramReplyJumpState.Plan(targetID: "g-115", renderLimit: 116, clearsSearch: true))
+        XCTAssertEqual(state.pendingTargetID, "g-115")
+        XCTAssertEqual(state.jumpToken, 1)
+
+        // Search-clear handlers triggered by clearing `search = ""` must NOT reset renderLimit
+        // or scroll back to the newest row!
+        XCTAssertFalse(state.shouldResetRenderLimitOnSearchChange(newSearch: ""))
+        XCTAssertFalse(state.shouldScrollToNewestOnSearchChange(newSearch: ""))
+
+        // Subsequent normal search edits or clears behave normally again.
+        XCTAssertTrue(state.shouldResetRenderLimitOnSearchChange(newSearch: "next"))
+        XCTAssertTrue(state.shouldScrollToNewestOnSearchChange(newSearch: "next"))
+        XCTAssertTrue(state.shouldResetRenderLimitOnSearchChange(newSearch: ""))
+        XCTAssertTrue(state.shouldScrollToNewestOnSearchChange(newSearch: ""))
+
+        // Scroll task consumes pendingTargetID once; remounting (e.g. returning from Saved) does not replay.
+        XCTAssertEqual(state.consumePendingTarget(), "g-115")
+        XCTAssertNil(state.consumePendingTarget())
+    }
+
+    func testReplyJumpVisibleParentAndClearPendingOnLeave() {
+        var state = GramReplyJumpState()
+        let allIDs = (0..<120).map { "g-\($0)" }
+
+        // Parent is already visible inside the current search: must NOT clear search or suppress future clears.
+        let visiblePlan = state.planJump(
+            to: "g-90",
+            visibleMessageIDs: allIDs,
+            allMessageIDs: allIDs,
+            currentRenderLimit: 80,
+            activeSearch: "match"
+        )
+        XCTAssertEqual(visiblePlan, GramReplyJumpState.Plan(targetID: "g-90", renderLimit: 91, clearsSearch: false))
+        XCTAssertTrue(state.shouldResetRenderLimitOnSearchChange(newSearch: ""))
+        XCTAssertTrue(state.shouldScrollToNewestOnSearchChange(newSearch: ""))
+
+        // Switching to Saved / leaving Inbox clears unconsumed pending target and suppression flags.
+        state.clearPending()
+        XCTAssertNil(state.pendingTargetID)
+        XCTAssertNil(state.consumePendingTarget())
+
+        // Missing target returns nil so caller knows to fetch older pages.
+        let missing = state.planJump(
+            to: "g-999",
+            visibleMessageIDs: allIDs,
+            allMessageIDs: allIDs,
+            currentRenderLimit: 80,
+            activeSearch: ""
+        )
+        XCTAssertNil(missing)
     }
 
     // MARK: - GramInbox pending notification tracking & transitions
