@@ -6642,6 +6642,9 @@ struct TerminalPaneContent: View {
     @FocusState private var findFocused: Bool
     /// The pane's width: whether Topics fits as a column beside the conversation (`topicsSizeClass`).
     @State private var paneWidth: CGFloat = 0
+    /// Whether the per-agent prompt history popover/sheet is currently presented; held here so
+    /// the presenter stays mounted across transient `transcript_unsupported` refusals.
+    @State private var showingPromptHistory = false
 
     private var findRequest: FindRequest? {
         guard findOpen else { return nil }
@@ -6686,12 +6689,29 @@ struct TerminalPaneContent: View {
     }
 
     private var group: AgentGroup? { agent.map { AgentRow(info: $0).group } }
+    /// Whether this agent kind and server capabilities support Chat transcripts, independent of
+    /// a transient `transcript_unsupported` refusal.
+    private var chatSupported: Bool {
+        ChatPreference.supportsChat(agent?.agent, transcriptCapable: transcriptCapable,
+                                    agyCapable: transcriptAgyCapable)
+    }
     /// The page offers the Chat view: an omp agent on a `agent_transcript` machine, or an agy
     /// agent on a machine that also advertises `transcript_agy`, unless the server's latest
     /// answer is that it cannot give this agent a transcript.
     private var chatAvailable: Bool {
-        ChatPreference.supportsChat(agent?.agent, transcriptCapable: transcriptCapable,
-                                    agyCapable: transcriptAgyCapable) && !chatModel.unsupported
+        chatSupported && !chatModel.unsupported
+    }
+    /// Keeps the per-agent prompt history clock mounted for a transcript-capable agent (even
+    /// during a recoverable `transcript_unsupported` refusal while the Chat tab is temporarily
+    /// withheld) and whenever the history sheet is currently presented, so Retry stays available.
+    private var showsAgentPromptHistoryPresenter: Bool {
+        AgentPromptHistorySheetState.keepsHistoryPresenter(
+            supportsChat: chatSupported,
+            unsupported: chatModel.unsupported,
+            unsupportedRecoverable: chatModel.unsupportedRecoverable,
+            showingTopicChat: showingTopicChat,
+            isPresented: showingPromptHistory
+        )
     }
     /// A chat-capable agent whose transcript was refused. A just-started agent can be refused
     /// for its first seconds, until its session file or conversation DB is ready (#604); the
@@ -7429,13 +7449,14 @@ struct TerminalPaneContent: View {
                     InlineSearchToggle(isOpen: findOpen, identifier: "terminal-find",
                                        target: CGSize(width: 40, height: 44)) { toggleFind() }
                 }
-                if chatAvailable && !showingTopicChat {
+                if showsAgentPromptHistoryPresenter {
                     AgentPromptHistoryToolbarButton(
                         chatModel: chatModel,
                         client: client,
                         agentTitle: agent?.displayName ?? title,
                         inSectionBar: false,
-                        identifier: "pane-prompt-log-button"
+                        identifier: "pane-prompt-log-button",
+                        isPresented: $showingPromptHistory
                     ) { turnID in
                         if findOpen { toggleFind() }
                         if !showingChat || topicsPanelOverInbox { setMode(.chat) }

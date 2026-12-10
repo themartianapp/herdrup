@@ -198,17 +198,59 @@ public struct ChatPromptJumpPlan: Equatable, Sendable {
 /// end, display-link tail-follow `jumpToLatest`, `slideWindowToTail`) and competing top-sentinel
 /// `showOlder` reveals so nothing fights or snaps back the jump.
 public struct ChatPromptJumpCoordinator: Equatable, Sendable {
+    /// Active prompt-navigation operation owned by the current `generation`.
+    public enum Operation: Equatable, Sendable {
+        case idle
+        case searching
+        case jumping(turnID: String, landedAtBottom: Bool, deferredOlderCheck: Bool)
+    }
+
+    /// Decisions produced when an active jump settles for its matching `generation`.
+    public struct JumpCompletion: Equatable, Sendable {
+        /// Re-enable live tail-follow because this jump landed or settled at the bottom-clamped
+        /// offset with no blockers.
+        public let restoreTailFollow: Bool
+        /// Re-check ordinary top-sentinel upward paging once because the top sentinel became
+        /// visible while this jump suppressed `showOlder` and is still visible on settle.
+        public let shouldCheckOlder: Bool
+
+        public init(restoreTailFollow: Bool, shouldCheckOlder: Bool) {
+            self.restoreTailFollow = restoreTailFollow
+            self.shouldCheckOlder = shouldCheckOlder
+        }
+    }
+
     public private(set) var generation: Int = 0
-    public private(set) var activeTurnID: String? = nil
-    public private(set) var isJumping: Bool = false
-    /// Generation of an in-flight `Up` older-page search, or `nil` when none is active.
-    public private(set) var activeSearchGeneration: Int? = nil
+    public private(set) var operation: Operation = .idle
 
     public init() {}
 
+    public var activeTurnID: String? {
+        if case .jumping(let turnID, _, _) = operation { return turnID }
+        return nil
+    }
+
+    public var isJumping: Bool {
+        if case .jumping = operation { return true }
+        return false
+    }
+
     /// True while an `Up` older-page search is actively waiting for older history.
     public var isSearchingPrevious: Bool {
-        activeSearchGeneration != nil && activeSearchGeneration == generation
+        operation == .searching
+    }
+
+    /// True when the active jump has observed landing at the bottom-clamped offset.
+    public var landedAtBottom: Bool {
+        if case .jumping(_, let atBottom, _) = operation { return atBottom }
+        return false
+    }
+
+    /// True when a top-sentinel upward-paging check was deferred while the active jump owned
+    /// the viewport.
+    public var hasDeferredOlderCheck: Bool {
+        if case .jumping(_, _, let deferred) = operation { return deferred }
+        return false
     }
 
     /// True while a jump is widening, scrolling, or settling: suppresses tail-follow snapback.
@@ -222,21 +264,19 @@ public struct ChatPromptJumpCoordinator: Equatable, Sendable {
     @discardableResult
     public mutating func beginPreviousSearch() -> Int {
         generation += 1
-        activeTurnID = nil
-        isJumping = false
-        activeSearchGeneration = generation
+        operation = .searching
         return generation
     }
 
     /// True when `generation` is still the active `Up` older-page search.
     public func isCurrentSearch(generation: Int) -> Bool {
-        self.generation == generation && activeSearchGeneration == generation
+        self.generation == generation && operation == .searching
     }
 
     /// Ends the `Up` older-page search for `generation` (no-op if already superseded/cancelled).
     public mutating func endPreviousSearch(generation: Int) {
-        guard activeSearchGeneration == generation else { return }
-        activeSearchGeneration = nil
+        guard self.generation == generation, operation == .searching else { return }
+        operation = .idle
     }
 
     /// Starts a new jump to `turnID`, superseding any prior jump or pending `Up` older-page
@@ -244,20 +284,65 @@ public struct ChatPromptJumpCoordinator: Equatable, Sendable {
     @discardableResult
     public mutating func beginJump(to turnID: String) -> Int {
         generation += 1
-        activeTurnID = turnID
-        isJumping = true
-        activeSearchGeneration = nil
+        operation = .jumping(turnID: turnID, landedAtBottom: false, deferredOlderCheck: false)
         return generation
     }
 
     /// True when `turnID` and `generation` match the currently tracked jump.
     public func isCurrent(turnID: String, generation: Int) -> Bool {
-        self.generation == generation && activeTurnID == turnID
+        guard self.generation == generation,
+              case .jumping(let active, _, _) = operation else { return false }
+        return active == turnID
+    }
+
+    /// Records that the jump for `generation` landed at the bottom-clamped offset (e.g. jumping
+    /// to the latest prompt whose short response fits on screen). Preserved through settle even
+    /// if live output extends the transcript before settle completes, until cancelled by reader
+    /// input, Find, or a newer navigation.
+    public mutating func noteJumpLandedAtBottom(generation: Int) {
+        guard self.generation == generation,
+              case .jumping(let turnID, _, let deferredOlderCheck) = operation else { return }
+        operation = .jumping(turnID: turnID, landedAtBottom: true, deferredOlderCheck: deferredOlderCheck)
+    }
+
+    /// Records that the top sentinel was visible while an active jump suppressed `showOlder`,
+    /// so settling that same generation re-checks upward paging once suppression lifts.
+    public mutating func noteTopSentinelSuppressed() {
+        guard case .jumping(let turnID, let landedAtBottom, _) = operation else { return }
+        operation = .jumping(turnID: turnID, landedAtBottom: landedAtBottom, deferredOlderCheck: true)
     }
 
     /// Marks the jump for `generation` finished settling (no-op if superseded or cancelled),
-    /// and returns whether live tail-follow should be re-enabled because the jump settled at
-    /// the bottom of the transcript (e.g. jumping to the latest answered prompt).
+    /// returning whether live tail-follow should be re-enabled and whether a deferred
+    /// top-sentinel upward-paging check should now run.
+    @discardableResult
+    public mutating func finishJump(
+        generation: Int,
+        settledAtBottom: Bool = false,
+        topSentinelVisible: Bool = false,
+        finding: Bool = false,
+        userInteracting: Bool = false,
+        hasPendingJump: Bool = false
+    ) -> JumpCompletion {
+        guard self.generation == generation,
+              case .jumping(_, let landedAtBottom, let deferredOlderCheck) = operation else {
+            return JumpCompletion(restoreTailFollow: false, shouldCheckOlder: false)
+        }
+        operation = .idle
+        let restoreTailFollow = (landedAtBottom || settledAtBottom)
+            && !finding
+            && !userInteracting
+            && !hasPendingJump
+        let shouldCheckOlder = deferredOlderCheck
+            && topSentinelVisible
+            && !finding
+            && !hasPendingJump
+        return JumpCompletion(restoreTailFollow: restoreTailFollow, shouldCheckOlder: shouldCheckOlder)
+    }
+
+    /// Marks the jump for `generation` finished settling (no-op if superseded or cancelled),
+    /// and returns whether live tail-follow should be re-enabled because the jump landed or
+    /// settled at the bottom of the transcript.
     @discardableResult
     public mutating func completeJump(
         generation: Int,
@@ -266,18 +351,21 @@ public struct ChatPromptJumpCoordinator: Equatable, Sendable {
         userInteracting: Bool = false,
         hasPendingJump: Bool = false
     ) -> Bool {
-        guard self.generation == generation else { return false }
-        isJumping = false
-        return settledAtBottom && !finding && !userInteracting && !hasPendingJump
+        finishJump(
+            generation: generation,
+            settledAtBottom: settledAtBottom,
+            topSentinelVisible: false,
+            finding: finding,
+            userInteracting: userInteracting,
+            hasPendingJump: hasPendingJump
+        ).restoreTailFollow
     }
 
     /// Cancels any active jump or `Up` older-page search (on reader drag/wheel, Find open,
     /// `Jump to latest`, form submit, or pane switch/disappear).
     public mutating func cancel() {
         generation += 1
-        activeTurnID = nil
-        isJumping = false
-        activeSearchGeneration = nil
+        operation = .idle
     }
 
     /// Whether the display-link observer may auto-scroll to the tail (`jumpToLatest`/`glideToLatest`).
@@ -331,6 +419,28 @@ public enum AgentPromptHistorySheetState: Equatable, Sendable {
     case prompts
 
     public static let defaultUnavailableMessage = "Transcript isn't available right now."
+
+    /// Whether the pane header should keep the per-agent prompt history clock button (and its
+    /// popover/sheet presenter) mounted.
+    ///
+    /// Keeps the presenter mounted whenever:
+    /// - The history sheet is currently presented (so a transient refusal or state change never
+    ///   tears down an open sheet while the user is looking at it or about to tap Retry).
+    /// - The agent supports Chat outside a topic chat and either Chat is available or a
+    ///   `transcript_unsupported` refusal is recoverable (e.g. a just-started `omp`/`agy` agent
+    ///   whose session has not opened yet), so Retry remains reachable while the Chat tab is
+    ///   temporarily withheld.
+    public static func keepsHistoryPresenter(
+        supportsChat: Bool,
+        unsupported: Bool,
+        unsupportedRecoverable: Bool,
+        showingTopicChat: Bool,
+        isPresented: Bool
+    ) -> Bool {
+        if isPresented { return true }
+        guard supportsChat, !showingTopicChat else { return false }
+        return !unsupported || unsupportedRecoverable
+    }
 
     public static func resolve(
         promptCount: Int,
