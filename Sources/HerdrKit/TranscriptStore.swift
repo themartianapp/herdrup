@@ -290,6 +290,11 @@ public final class TranscriptStore {
     /// answered yet (`showCached`). A loaded page or a failed refresh ends it.
     public private(set) var isShowingCached = false
     public var onChange: (() -> Void)?
+    /// Called after every live server transcript page is applied (`applyNewest` or `mergeAfter`),
+    /// even when the payload is identical and `onChange` is skipped to avoid redrawing the chat.
+    /// Never called for disk-cached pages (`showCached`), older history paging (`mergeOlder`), or
+    /// failed/cancelled refreshes.
+    public var onLiveRefresh: (() -> Void)?
 
     private var afterCursor: String?
     private var beforeCursor: String?
@@ -638,8 +643,10 @@ public final class TranscriptStore {
         lastError = nil
         loaded = true
         isShowingCached = false
-        guard !unchanged else { return }
-        regroup()
+        if !unchanged {
+            regroup()
+        }
+        onLiveRefresh?()
     }
 
     @discardableResult
@@ -731,6 +738,7 @@ public final class TranscriptStore {
         } else if notifies {
             onChange?()
         }
+        onLiveRefresh?()
         return true
     }
 
