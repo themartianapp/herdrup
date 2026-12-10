@@ -348,17 +348,8 @@ public struct GramMessage: Decodable, Identifiable, Sendable, Equatable {
     }
 
     /// Resolves the quoted reply preview for this message: prefers the server-provided
-    /// `replyPreview`, falling back to synthesizing one when `replyTo` matches a loaded message.
-    public func resolvedReplyPreview(in loadedMessages: [GramMessage]) -> GramReplyPreview? {
-        if let replyPreview { return replyPreview }
-        guard let replyTo, let parent = loadedMessages.first(where: { $0.id == replyTo }) else {
-            return nil
-        }
-        return GramReplyPreview.from(message: parent)
-    }
-
-    /// O(1) dictionary variant of `resolvedReplyPreview(in:)` for feed render passes that
-    /// snapshot the loaded message lookup table once.
+    /// `replyPreview`, falling back to synthesizing one when `replyTo` matches a loaded
+    /// message in the O(1) lookup table snapshotted for a feed render pass.
     public func resolvedReplyPreview(in messagesByID: [String: GramMessage]) -> GramReplyPreview? {
         if let replyPreview { return replyPreview }
         guard let replyTo, let parent = messagesByID[replyTo] else {
@@ -370,25 +361,51 @@ public struct GramMessage: Decodable, Identifiable, Sendable, Equatable {
     /// Header label for the composer's reply banner when replying to this message.
     ///
     /// Consults any explicit `@recipient` active in the draft (or preserved for an attachment
-    /// retry) first, then the server's `replyTarget` hint so replying to your own direct Gram
-    /// or a renamed agent shows the actual target (e.g. `"Replying to You → alpha"` or
-    /// `"Replying to scout → @builder"`). Never claims an agent is offline.
+    /// retry) first, then the server's `replyTarget` hint so replying to your own direct Gram,
+    /// a renamed agent, or a same-named agent on another machine shows the actual target
+    /// (e.g. `"Replying to your message → alpha"`, `"Replying to scout → @builder"`, or
+    /// `"Replying to london/scout → @paris/scout"`). Never claims an agent is offline.
     public func replyBannerTitle(explicitRecipient: String? = nil) -> String {
-        let senderLabel = isFromAgent ? senderAgentName : "You"
+        let bareSender = isFromAgent ? senderAgentName : "your message"
         if let explicitRecipient, !explicitRecipient.isEmpty {
-            let explicitName = Self.agentName(from: explicitRecipient)
-            if !isFromAgent || explicitName.caseInsensitiveCompare(senderLabel) != .orderedSame {
-                return "Replying to \(senderLabel) → @\(explicitName)"
+            let explicitBare = Self.agentName(from: explicitRecipient)
+            if !isFromAgent {
+                let collidesWithReplyTarget = replyTarget.map {
+                    !$0.isEmpty
+                        && explicitRecipient.caseInsensitiveCompare($0) != .orderedSame
+                        && explicitBare.caseInsensitiveCompare(Self.agentName(from: $0)) == .orderedSame
+                } ?? false
+                let label = collidesWithReplyTarget ? explicitRecipient : explicitBare
+                return "Replying to \(bareSender) → @\(label)"
             }
-            return "Replying to \(senderLabel)"
+            if explicitRecipient.caseInsensitiveCompare(from) == .orderedSame {
+                return "Replying to \(bareSender)"
+            }
+            if explicitBare.caseInsensitiveCompare(bareSender) == .orderedSame {
+                return "Replying to \(senderName) → @\(explicitRecipient)"
+            }
+            let collidesWithReplyTarget = replyTarget.map {
+                !$0.isEmpty
+                    && explicitRecipient.caseInsensitiveCompare($0) != .orderedSame
+                    && explicitBare.caseInsensitiveCompare(Self.agentName(from: $0)) == .orderedSame
+            } ?? false
+            let label = collidesWithReplyTarget ? explicitRecipient : explicitBare
+            return "Replying to \(bareSender) → @\(label)"
         }
         if let replyTarget, !replyTarget.isEmpty {
-            let targetName = Self.agentName(from: replyTarget)
-            if !isFromAgent || targetName.caseInsensitiveCompare(senderLabel) != .orderedSame {
-                return "Replying to \(senderLabel) → \(targetName)"
+            let targetBare = Self.agentName(from: replyTarget)
+            if !isFromAgent {
+                return "Replying to \(bareSender) → \(targetBare)"
             }
+            if replyTarget.caseInsensitiveCompare(from) == .orderedSame {
+                return "Replying to \(bareSender)"
+            }
+            if targetBare.caseInsensitiveCompare(bareSender) == .orderedSame {
+                return "Replying to \(senderName) → \(replyTarget)"
+            }
+            return "Replying to \(bareSender) → \(targetBare)"
         }
-        return "Replying to \(senderLabel)"
+        return "Replying to \(bareSender)"
     }
 
     /// Short recipient label for the composer placeholder while replying to this message.
@@ -396,7 +413,7 @@ public struct GramMessage: Decodable, Identifiable, Sendable, Equatable {
         if let replyTarget, !replyTarget.isEmpty {
             return Self.agentName(from: replyTarget)
         }
-        return isFromAgent ? senderAgentName : "You"
+        return isFromAgent ? senderAgentName : "your message"
     }
 
     /// The attachment as a one-line preview names it: the file's name, "<name> (expired)"
@@ -448,59 +465,113 @@ public struct GramMessage: Decodable, Identifiable, Sendable, Equatable {
     public var createdAt: Date { Date(timeIntervalSince1970: Double(createdUnixMs) / 1000.0) }
 }
 
-/// Preserves destination routing and notification deduplication across a multi-attachment
-/// Gram send (including retries after a partial failure cleared `draft`).
+/// Preserves an explicit `@recipient` across a partially-failed multi-attachment Gram send
+/// after the captioned file cleared `draft`, scoped to the reply parent active when the
+/// batch started.
+///
+/// The composer's current `replyTo` selection is always authoritative: `resolve` never
+/// resurrects a cancelled `replyTo` when `replyTo` is `nil` and never carries a preserved
+/// recipient across a reply-parent change.
 public struct PendingAttachmentRoute: Equatable, Sendable {
     public let to: String?
     public let replyTo: String?
-    /// True once at least one attachment in this batch has already been posted for `(to, replyTo)`,
-    /// so subsequent files in the batch (or retries to the same destination) pass `notify: false`.
-    public var alreadyNotified: Bool
 
-    public init(to: String?, replyTo: String?, alreadyNotified: Bool = false) {
+    public init(to: String?, replyTo: String?) {
         self.to = to
         self.replyTo = replyTo
-        self.alreadyNotified = alreadyNotified
     }
 
     /// Resolves the active route for an attachment send attempt.
     ///
-    /// Preserves `existing.to` when `explicitDraftTo` is `nil` (for example after the first
-    /// attachment posted and cleared `draft`), while allowing a new explicit `@recipient` in
-    /// `draft` to override the preserved route. Keeps `alreadyNotified` only when the
-    /// resolved destination `(to, replyTo)` matches `existing`.
+    /// Preserves `existing.to` only when `explicitDraftTo` is `nil` and `existing.replyTo`
+    /// still matches the composer's current `replyTo`. Never resurrects `existing.replyTo`
+    /// when `replyTo` is `nil` or changed.
     public static func resolve(
         existing: PendingAttachmentRoute?,
         explicitDraftTo: String?,
         replyTo: String?
     ) -> PendingAttachmentRoute {
-        let effectiveTo = explicitDraftTo ?? existing?.to
-        let effectiveReplyTo = replyTo ?? existing?.replyTo
-        let sameDestination = existing.map {
-            $0.to == effectiveTo && $0.replyTo == effectiveReplyTo
-        } ?? false
+        let preservedTo = (existing?.replyTo == replyTo) ? existing?.to : nil
         return PendingAttachmentRoute(
-            to: effectiveTo,
-            replyTo: effectiveReplyTo,
-            alreadyNotified: sameDestination ? (existing?.alreadyNotified ?? false) : false
+            to: explicitDraftTo ?? preservedTo,
+            replyTo: replyTo
         )
     }
+}
 
-    /// The `notify` wire parameter for the next `gram.post` call in this batch.
-    ///
-    /// Returns `false` once an earlier attachment already notified the same target on a daemon
-    /// supporting `gram_reply`; returns `nil` (omitted from wire JSON) otherwise.
-    public func notifyParameter(supportsGramReply: Bool) -> Bool? {
-        guard supportsGramReply, alreadyNotified, to != nil || replyTo != nil else {
-            return nil
+/// Pure generation-guarded state for preserving an explicit `@recipient` across a
+/// partially-failed multi-attachment Gram send without ever resurrecting a reply or
+/// recipient the owner cancelled or changed while the send was in flight.
+public struct GramAttachmentRouteState: Equatable, Sendable {
+    /// Snapshot captured before awaiting a send pass.
+    public struct Batch: Equatable, Sendable {
+        public let route: PendingAttachmentRoute
+        public let generation: UInt64
+
+        public init(route: PendingAttachmentRoute, generation: UInt64) {
+            self.route = route
+            self.generation = generation
         }
-        return false
     }
 
-    /// Marks that a post for this route succeeded, suppressing duplicate notifications on
-    /// subsequent attachments to the same destination.
-    public mutating func markPosted() {
-        alreadyNotified = true
+    public private(set) var pending: PendingAttachmentRoute?
+    /// Monotonic counter incremented on every explicit composer route mutation (cancel
+    /// reply, clear preserved recipient, switch reply target, edit/pick recipient,
+    /// switch host/store, clear composer).
+    public private(set) var generation: UInt64 = 0
+
+    public init() {}
+
+    /// The preserved explicit recipient still valid for the current reply parent,
+    /// or `nil` if no preserved route applies.
+    public func preservedRecipient(forReplyTo replyTo: String?) -> String? {
+        guard let pending, pending.replyTo == replyTo else { return nil }
+        return pending.to
+    }
+
+    /// Invalidates any preserved route and advances `generation` so an in-flight send
+    /// cannot write stale route state back when it finishes.
+    public mutating func invalidate() {
+        pending = nil
+        generation &+= 1
+    }
+
+    /// Captures the resolved route and current `generation` before awaiting a send.
+    public func beginSend(
+        explicitDraftTo: String?,
+        replyTo: String?
+    ) -> Batch {
+        let route = PendingAttachmentRoute.resolve(
+            existing: pending,
+            explicitDraftTo: explicitDraftTo,
+            replyTo: replyTo
+        )
+        return Batch(route: route, generation: generation)
+    }
+
+    /// Reconciles `pending` after an attachment send finishes.
+    ///
+    /// If the owner mutated or cancelled the route while the send was in flight
+    /// (`generation != batch.generation`), this is a no-op so stale batch state is never
+    /// written back. On partial failure with remaining attachments, retains `batch.route`
+    /// only when an explicit `@recipient` was active and either this pass cleared `draft`
+    /// (removing the typed `@recipient`) or a preserved route was already active.
+    public mutating func finishSend(
+        batch: Batch,
+        succeeded: Bool,
+        hasRemainingAttachments: Bool,
+        clearedDraft: Bool
+    ) {
+        guard generation == batch.generation else { return }
+        if succeeded || !hasRemainingAttachments {
+            pending = nil
+            return
+        }
+        if batch.route.to != nil, clearedDraft || pending != nil {
+            pending = batch.route
+        } else {
+            pending = nil
+        }
     }
 }
 
