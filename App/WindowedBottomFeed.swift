@@ -284,10 +284,17 @@ where Item.ID == String {
             visibility.shownNewestRequest = newestRequest
             // The reader asked for the newest: a place restore still waiting out a glide must
             // not jump back to the old top after this (it outlived the bottom jumps, #1189).
+            // The restore would have given the paging arm back at its end; the sentinel may
+            // have left the screen while it ran (its callback does not arm then) and will not
+            // leave again on the way down, so give it back here, or the next arrival at the
+            // top would fetch nothing.
             if let restore = visibility.placeRestore {
                 restore.cancel()
                 visibility.placeRestore = nil
                 visibility.anchoring = false
+                if !visibility.sentinelOnScreen, !visibility.pageRequested {
+                    visibility.pageArmed = true
+                }
                 #if DEBUG
                 visibility.anchorReceipt = "superseded"
                 #endif
@@ -415,10 +422,12 @@ where Item.ID == String {
                 // Bounded so a feed that cannot get there (it fits on screen) never spins.
                 var tries = 0, waits = 0
                 while tries < 10 {
+                    // Superseded (the reader asked for the newest, or the feed left), also
+                    // before the first jump: that owner already reset `anchoring` and the
+                    // arming; no more jumps.
+                    guard !Task.isCancelled else { return }
                     feed.scrollTo(id, anchor: .top)
                     try? await Task.sleep(nanoseconds: 60_000_000)
-                    // Superseded (the reader asked for the newest, or the feed left): that
-                    // owner already reset `anchoring` and the arming; no more jumps.
                     guard !Task.isCancelled else { return }
                     if visibility.scrollMoving, waits < 50 {
                         waits += 1
