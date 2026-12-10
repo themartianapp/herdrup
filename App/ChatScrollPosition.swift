@@ -30,6 +30,13 @@ final class ChatScrollPosition {
         view.setContentOffset(CGPoint(x: view.contentOffset.x, y: bottomOffset), animated: false)
     }
 
+    /// Stops an in-flight fling deceleration immediately so a programmatic prompt jump is not
+    /// fought by residual momentum or snapped back when deceleration ends.
+    func stopDeceleration() {
+        guard let view, view.isDecelerating else { return }
+        view.setContentOffset(view.contentOffset, animated: false)
+    }
+
     /// The tail follow right after a Chat send: the offset springs to the tail on the new
     /// bubble's spring (`ChatSendMotion`), so the list and the bubble move together. The model
     /// offset is final at once, so the next sample finds nothing to do unless the tail moved

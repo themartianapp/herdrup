@@ -221,6 +221,21 @@ final class TranscriptPreviousMineTests: XCTestCase {
                        .jump(turnID: "m2"))
     }
 
+    func testUnsettledForwardJumpSearchStartUsesTargetTurn() throws {
+        let loaded = try turns([Self.user("m1", 1), Self.user("m2", 2), Self.user("m3", 3), Self.user("m4", 4)])
+        // Reader was at m1 (boundary = m1) and jumped forward to m3 (unsettled: offset == nil).
+        // Stepping up before the scroll settles must step from m3 -> m2, not from stale m1 -> none.
+        let forwardInFlight = TranscriptPreviousMine.LastJump(turnID: "m3")
+        XCTAssertEqual(
+            TranscriptPreviousMine.searchStart(in: loaded, boundary: "m1", lastJump: forwardInFlight, offset: 100),
+            "m3"
+        )
+        XCTAssertEqual(
+            tap(loaded, boundary: "m1", lastJump: forwardInFlight, offset: 100),
+            .jump(turnID: "m2")
+        )
+    }
+
     func testALastJumpHoldsOnlyWhereItSettled() {
         let gliding = TranscriptPreviousMine.LastJump(turnID: "m2")
         XCTAssertTrue(gliding.holds(at: 500), "not settled yet: still the reader's place")
