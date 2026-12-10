@@ -2104,6 +2104,10 @@ struct TerminalHomeView: View {
     /// `ping` on a daemon without that field). Observable because it keys the stream
     /// task; it changes at most once or twice per connection.
     @State private var liveEventsSupported = false
+    /// The daemon advertises `agent_background_work` (from `origin_capabilities` or `ping`).
+    /// When false, no background-work spinner or count is drawn and the status stream does
+    /// not subscribe to `agent.background_work_changed`.
+    @State private var backgroundWorkSupported = false
     /// One shared time source for every status-age badge. It updates at most once
     /// per production poll interval, never once per row. `rosterClockNow` is its clock.
     @State private var rosterNow = TerminalHomeView.rosterClockNow()
@@ -3534,7 +3538,7 @@ struct TerminalHomeView: View {
         // held while the app is not backgrounded and the daemon advertises
         // `events_v2`. Keyed on both, so backgrounding cancels the task, which closes
         // the SSH channel, and returning reopens it; leaving the view cancels it too.
-        .task(id: liveEventsSupported && scenePhase != .background) {
+        .task(id: liveEventsSupported && scenePhase != .background ? (backgroundWorkSupported ? 2 : 1) : 0) {
             guard liveEventsSupported, scenePhase != .background else { return }
             await runLiveEvents()
         }
@@ -4877,7 +4881,9 @@ struct TerminalHomeView: View {
             // ("Idle  4 ›") that opens its rows underneath. An active search shows the rows
             // without the disclosure, as before. The count includes the agents in its folders.
             if group.startsCollapsed && search.isEmpty {
-                disclosureRow(group.sectionTitle.capitalized, count: section.agentCount, open: !isCollapsed,
+                disclosureRow(group.sectionTitle.capitalized, count: section.agentCount,
+                              backgroundWorkAgents: backgroundWorkSupported ? section.backgroundWorkAgentCount : 0,
+                              open: !isCollapsed,
                               separator: aboveOpen != Self.disclosureKey(group)) {
                     withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
                         if isCollapsed { collapsed.remove(group) } else { collapsed.insert(group) }
@@ -5202,14 +5208,26 @@ struct TerminalHomeView: View {
     /// A plain roster row that opens or closes a group (#352): label, count and a chevron that
     /// turns down while open, on the ground with an inset divider like the agent rows; held, the
     /// list row's raised pill.
-    private func disclosureRow(_ title: String, count: Int, open: Bool, separator: Bool = true,
+    @ViewBuilder
+    private func disclosureRow(_ title: String, count: Int, backgroundWorkAgents: Int = 0,
+                               open: Bool, separator: Bool = true,
                                _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let sidebar = hSizeClass == .regular
+        let button = Button(action: action) {
             HStack(spacing: DesignTokens.Space.stackMedium) {
                 Text(title)
                     .font(Typography.app(DesignTokens.Text.DisclosureTitle.size, DesignTokens.Text.DisclosureTitle.weight))
                     .foregroundStyle(Palette.text)
                 Spacer(minLength: DesignTokens.Space.stackMedium)
+                if backgroundWorkAgents > 0 {
+                    backgroundWorkMark(
+                        count: backgroundWorkAgents,
+                        sidebar: sidebar,
+                        spacing: 5,
+                        accessibilityLabel: "\(backgroundWorkAgents) with background work",
+                        identifier: "idle-background-work"
+                    )
+                }
                 Text("\(count)")
                     .font(Typography.app(DesignTokens.Text.DisclosureCount.size, DesignTokens.Text.DisclosureCount.weight))
                     .foregroundStyle(Palette.textDim)
@@ -5234,10 +5252,14 @@ struct TerminalHomeView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.listRow)
-        .accessibilityLabel("\(title), \(count)")
         .accessibilityValue(open ? "expanded" : "collapsed")
         .accessibilityAddTraits(.isButton)
         .accessibilityHint(open ? "Hides the \(title.lowercased()) agents" : "Shows the \(title.lowercased()) agents")
+        if backgroundWorkAgents == 0 {
+            button.accessibilityLabel("\(title), \(count)")
+        } else {
+            button
+        }
     }
 
     /// #352: a Messages-style row. Full width on the ground (no card), a 52 pt round avatar
@@ -5279,6 +5301,15 @@ struct TerminalHomeView: View {
                             .accessibilityLabel("starred")
                     }
                     rowMarkers(row)
+                    if backgroundWorkSupported, row.group != .working, row.info.backgroundWorkTotal > 0 {
+                        backgroundWorkMark(
+                            count: row.info.backgroundWorkTotal,
+                            sidebar: sidebar,
+                            spacing: 4,
+                            accessibilityLabel: "\(row.info.backgroundWorkTotal) running in background",
+                            identifier: "agent-row-background-\(row.info.paneID)"
+                        )
+                    }
                     Spacer(minLength: DesignTokens.Space.stackSmall)
                     // How long the agent has been in its current state ("5m/2h/3d"), derived
                     // from the daemon's status_since (#173). Absent on an older server / before
@@ -5343,6 +5374,24 @@ struct TerminalHomeView: View {
         }
         .contentShape(Rectangle())
         .accessibilityAddTraits(isOpen ? .isSelected : [])
+    }
+
+    /// Activity spinner + count for running background work (option D): 11 pt working-blue
+    /// spinner paired with a dim monospaced count, exposed as one accessible element.
+    private func backgroundWorkMark(count: Int, sidebar: Bool, spacing: CGFloat,
+                                    accessibilityLabel: String, identifier: String) -> some View {
+        HStack(spacing: spacing) {
+            ActivitySpinner()
+                .accessibilityHidden(true)
+            Text("\(count)")
+                .font(Typography.app(sidebar ? DesignTokens.Text.RowAge.size : DesignTokens.Text.RowAgePhone.size))
+                .foregroundStyle(Palette.textDim)
+                .monospacedDigit()
+        }
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityIdentifier(identifier)
     }
 
     /// The no-account and stale pills, after the name: neutral pills, never a status fill.
@@ -5570,6 +5619,9 @@ struct TerminalHomeView: View {
             guard rosterLoadGate.accepts(loadToken) else { return }
             if let origin = listing.originCapabilities {
                 setLiveEventsSupported(origin.eventsV2)
+                if origin.agentBackgroundWork != backgroundWorkSupported {
+                    backgroundWorkSupported = origin.agentBackgroundWork
+                }
             }
             liveEvents.backstop.loadSucceeded(startedAt: startedAt)
             liveEvents.unlistedReloads.loadPublished(startedAt: startedAt)
@@ -5620,6 +5672,10 @@ struct TerminalHomeView: View {
                     guard rosterLoadGate.accepts(loadToken) else { return }
                     if listing.originCapabilities == nil {
                         setLiveEventsSupported(capabilities?.eventsV2 == true)
+                        let bgSupported = capabilities?.agentBackgroundWork == true
+                        if bgSupported != backgroundWorkSupported {
+                            backgroundWorkSupported = bgSupported
+                        }
                     }
                     sessionTransferSupported = capabilities?.agentSessionTransfer == true
                     forgetSupported = capabilities?.agentForget == true
@@ -5752,7 +5808,7 @@ struct TerminalHomeView: View {
         while !Task.isCancelled {
             var acknowledged = false
             do {
-                for try await line in client.subscribeAgentStatus() {
+                for try await line in client.subscribeAgentStatus(includeBackgroundWork: backgroundWorkSupported) {
                     if case .started = line {
                         acknowledged = true
                         liveEvents.streaming = true
@@ -11824,6 +11880,12 @@ struct MockTransport: HerdrTransport {
         if AgentAvatarMockServer.enabled, requestLine.contains(#""method":"ping""#) {
             return #"{"id":"mock","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_avatar":true}}}"#
         }
+        // `HERDR_MOCK_BACKGROUND_WORK=1`: a herdr advertising `agent_background_work` whose
+        // idle agents carry running background work (option D UI test).
+        if ProcessInfo.processInfo.environment["HERDR_MOCK_BACKGROUND_WORK"] == "1",
+           requestLine.contains(#""method":"ping""#) {
+            return #"{"id":"mock","result":{"type":"pong","version":"0.9.9","protocol":22,"capabilities":{"agent_background_work":true}}}"#
+        }
         // `HERDR_MOCK_TURN_ORIGIN=1`: a herdr that keeps turn origins, so Settings' "Only my
         // requests" has no fallback note. Unset, the mock's ping predates capabilities.
         if ProcessInfo.processInfo.environment["HERDR_MOCK_TURN_ORIGIN"] == "1",
@@ -11836,7 +11898,10 @@ struct MockTransport: HerdrTransport {
             if let rosterDriver {
                 return try await rosterDriver.nextAgentList()
             }
-            return AgentAvatarMockServer.overlay(MockWireFixtures.agentList)
+            let baseList = ProcessInfo.processInfo.environment["HERDR_MOCK_BACKGROUND_WORK"] == "1"
+                ? MockWireFixtures.agentListWithBackgroundWork
+                : MockWireFixtures.agentList
+            return AgentAvatarMockServer.overlay(baseList)
         }
         if requestLine.contains("pane.history"), let historyPaging {
             return try await historyPaging.page(requestLine)

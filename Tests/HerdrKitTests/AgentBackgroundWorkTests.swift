@@ -107,4 +107,25 @@ final class AgentBackgroundWorkTests: XCTestCase {
         XCTAssertEqual(open.sections.first?.backgroundWorkAgentCount, 2,
                        "open folder members must not be double-counted")
     }
+
+    #if DEBUG
+    func testMockBackgroundWorkFixtureDecodesCleanly() async throws {
+        struct Transport: HerdrTransport {
+            func roundTrip(_ requestLine: String) async throws -> String {
+                MockWireFixtures.agentListWithBackgroundWork
+            }
+            func stream(_ requestLine: String) -> AsyncThrowingStream<String, Error> {
+                AsyncThrowingStream { $0.finish() }
+            }
+        }
+        let listing = try await HerdrClient(transport: Transport()).agentListing()
+        XCTAssertEqual(listing.originCapabilities?.agentBackgroundWork, true)
+        let byPane = Dictionary(uniqueKeysWithValues: listing.agents.map { ($0.paneID, $0) })
+        XCTAssertEqual(byPane["w3:p2"]?.backgroundWorkTotal, 3)
+        XCTAssertEqual(byPane["w4:p1"]?.backgroundWorkTotal, 1)
+        XCTAssertEqual(byPane["w3:p1"]?.backgroundWorkTotal, 0)
+        XCTAssertNil(byPane["w4:p2"]?.backgroundWork)
+        XCTAssertEqual(byPane["w2:p2"]?.backgroundWorkTotal, 2)
+    }
+    #endif
 }

@@ -17,6 +17,7 @@ public enum AgentStatusStreamLine: Sendable, Equatable {
     case started(rejectedIndices: [Int])
     case statusChanged(AgentStatusChange)
     case turnCompleted(AgentTurnCompletion)
+    case backgroundWorkChanged(AgentBackgroundWorkChange)
     case paneCreated(paneID: String?, seq: UInt64?)
     case paneClosed(paneID: String, seq: UInt64?)
     case paneExited(paneID: String, seq: UInt64?)
@@ -34,7 +35,7 @@ public enum AgentStatusStreamLine: Sendable, Equatable {
         switch self {
         case .paneCreated, .paneClosed, .paneExited, .agentDetected, .lagged:
             return true
-        case .started, .statusChanged, .turnCompleted, .heartbeat, .unknown:
+        case .started, .statusChanged, .turnCompleted, .backgroundWorkChanged, .heartbeat, .unknown:
             return false
         }
     }
@@ -44,6 +45,7 @@ public enum AgentStatusStreamLine: Sendable, Equatable {
         switch self {
         case .statusChanged(let change): return .status(change)
         case .turnCompleted(let completion): return .turn(completion)
+        case .backgroundWorkChanged(let change): return .backgroundWork(change)
         default: return nil
         }
     }
@@ -107,6 +109,10 @@ public enum AgentStatusStreamLine: Sendable, Equatable {
         case "pane_agent_detected":
             guard let pane = payload(PaneIDPayload.self)?.paneID else { return .unknown(raw: line) }
             return .agentDetected(paneID: pane, seq: probe.seq)
+        case "agent_background_work_changed":
+            guard let p = payload(BackgroundWorkPayload.self) else { return .unknown(raw: line) }
+            return .backgroundWorkChanged(AgentBackgroundWorkChange(
+                seq: probe.seq, paneID: p.paneID, backgroundWork: p.backgroundWork))
         default:
             return .unknown(raw: line)
         }
@@ -172,15 +178,31 @@ public struct AgentTurnCompletion: Sendable, Equatable {
     }
 }
 
+/// `agent.background_work_changed`: running background work counts for one agent pane.
+/// `backgroundWork` is `nil` when the server clears or no longer knows the counts.
+public struct AgentBackgroundWorkChange: Sendable, Equatable {
+    public let seq: UInt64?
+    public let paneID: String
+    public let backgroundWork: AgentBackgroundWork?
+
+    public init(seq: UInt64?, paneID: String, backgroundWork: AgentBackgroundWork?) {
+        self.seq = seq
+        self.paneID = paneID
+        self.backgroundWork = backgroundWork
+    }
+}
+
 /// A change `AgentInfo` rows can absorb without reloading `agent.list`.
 public enum AgentLiveUpdate: Sendable, Equatable {
     case status(AgentStatusChange)
     case turn(AgentTurnCompletion)
+    case backgroundWork(AgentBackgroundWorkChange)
 
     public var paneID: String {
         switch self {
         case .status(let change): return change.paneID
         case .turn(let completion): return completion.paneID
+        case .backgroundWork(let change): return change.paneID
         }
     }
 
@@ -190,6 +212,7 @@ public enum AgentLiveUpdate: Sendable, Equatable {
         switch self {
         case .status(let change): return change.agent
         case .turn(let completion): return completion.agent
+        case .backgroundWork: return nil
         }
     }
 }
@@ -229,6 +252,8 @@ extension AgentInfo {
             next.lastCompletedTurn = CompletedTurn(
                 turn: completion.turn, turnEpoch: completion.turnEpoch,
                 completedUnixMs: completion.completedUnixMs ?? lastCompletedTurn?.completedUnixMs)
+        case .backgroundWork(let change):
+            next.backgroundWork = change.backgroundWork
         }
         return next
     }
@@ -538,4 +563,14 @@ private struct PanePayload: Decodable {
 private struct PaneIDPayload: Decodable {
     let paneID: String
     enum CodingKeys: String, CodingKey { case paneID = "pane_id" }
+}
+
+private struct BackgroundWorkPayload: Decodable {
+    let paneID: String
+    let backgroundWork: AgentBackgroundWork?
+
+    enum CodingKeys: String, CodingKey {
+        case paneID = "pane_id"
+        case backgroundWork = "background_work"
+    }
 }

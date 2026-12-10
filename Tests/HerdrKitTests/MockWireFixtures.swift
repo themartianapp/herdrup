@@ -35,6 +35,25 @@ enum MockWireFixtures {
     ]}}
     """#
 
+    /// `agentList` with `agent_background_work` enabled (`HERDR_MOCK_BACKGROUND_WORK=1`):
+    /// two idle agents carry running background work (`w3:p2` = 3, `w4:p1` = 1), one idle agent
+    /// carries all zeros (`w3:p1`), one idle agent omits the field (`w4:p2`), and the working
+    /// agent (`w2:p2`) carries 2 (suppressed on Working rows because the avatar already spins).
+    static let agentListWithBackgroundWork = #"""
+    {"id":"mock","result":{"type":"agent_list","origin_capabilities":{"agent_background_work":true},"agents":[
+      {"pane_id":"w1:p1","terminal_id":"t-jarvis","name":"jarvis","agent":"claude","agent_status":"blocked","cwd":"/root/herdr-ios","terminal_title_stripped":"asking to run tests"},
+      {"pane_id":"w1:p2","terminal_id":"t-vetrina","name":"vetrina","agent":"codex","agent_status":"blocked","cwd":"/root/vetrina","terminal_title_stripped":"overwrite config.ts?"},
+      {"pane_id":"w2:p1","name":"trend-scout","agent":"codex","agent_status":"idle","cwd":"/root/trend-scout","terminal_title_stripped":"exited, code 1"},
+      {"pane_id":"w2:p2","terminal_id":"t-herdr-app","name":"herdr-app","agent":"omp","agent_status":"working","cwd":"/root/herdr","terminal_title_stripped":"editing src/acp.rs","account":"claudecrazy","account_config_dir":"/root/.claude-9","background_work":{"subagents":2,"reviews":0,"ci_checks":0}},
+      {"pane_id":"w3:p1","terminal_id":"t-clientloop","name":"clientloop","avatar":{"style":"mascot","mascot":"tri","sha256":null,"updated_unix_ms":1723041000000},"agent":"omp","agent_status":"idle","cwd":"/root/clientloop","terminal_title_stripped":"amigo-poc scaffold","account":"retired-account","account_unresolved":true,"background_work":{"subagents":0,"reviews":0,"ci_checks":0}},
+      {"pane_id":"w3:p2","name":"aste-screener","agent":"omp","agent_status":"idle","cwd":"/root/aste-screener","terminal_title_stripped":"apify-harvest","background_work":{"subagents":2,"reviews":1,"ci_checks":0}},
+      {"pane_id":"w4:p1","terminal_id":"t-discovery","name":"discovery","avatar":{"style":"image","mascot":null,"sha256":"20d7932ab0342ec9aab4e2e3c26e95051c987786fb98c2ac2e4ef2ddc5ca8a99","updated_unix_ms":1723041000000},"agent":"agy","agent_status":"idle","cwd":"/root/discovery-calls","terminal_title_stripped":"redaction-pass v3","background_work":{"subagents":0,"reviews":0,"ci_checks":1}},
+      {"pane_id":"w4:p2","terminal_id":"t-bank-qa","name":"bank-qa","agent":"claude","agent_status":"done","cwd":"/root/bank-qa","terminal_title_stripped":"deal-assistant rag"},
+      {"pane_id":"mcb-air/w1:p9","name":"mcb-air/mcb-air","agent":"omp","agent_status":"unknown","last_known_status":"blocked","machine_id":"mcb-air","reachability":"degraded","cwd":"/Users/jerry/omp-workspace","terminal_title_stripped":"clone repo and help deimos"},
+      {"pane_id":"w5:p1","name":"huurjacht","agent":"claude","agent_status":"idle","cwd":"/root/huurjacht","terminal_title_stripped":"pararius scrape","archived":{"at":"2026-08-26T18:00:00Z","by":"jerry","reason":"parked for the weekend"}}
+    ]}}
+    """#
+
     /// The photo `discovery` wears in `agentList` (herdrup#538): a 32 px PNG of orange and
     /// violet bands, answered by the mock `agent.avatar.get`. Its sha256 is the descriptor's.
     static let avatarImageSHA256 = "20d7932ab0342ec9aab4e2e3c26e95051c987786fb98c2ac2e4ef2ddc5ca8a99"
