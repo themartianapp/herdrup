@@ -2080,7 +2080,7 @@ struct GramView: View {
 
     private func startReply(to message: GramMessage) {
         if replyingTo?.id != message.id {
-            attachmentRoute.invalidate()
+            attachmentRoute.invalidateReply()
         }
         withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) {
             replyingTo = message
@@ -2185,7 +2185,7 @@ struct GramView: View {
             Button {
                 withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) {
                     replyingTo = nil
-                    attachmentRoute.invalidate()
+                    attachmentRoute.invalidateReply()
                 }
             } label: {
                 Image(systemName: "xmark")
@@ -2225,7 +2225,7 @@ struct GramView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button {
                 withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) {
-                    attachmentRoute.invalidate()
+                    attachmentRoute.clearPreservedRecipient()
                 }
             } label: {
                 Image(systemName: "xmark")
@@ -2696,7 +2696,7 @@ struct GramView: View {
             let batch = attachmentRoute.beginSend(
                 explicitDraftTo: to,
                 replyTo: replyToID,
-                sentDraft: draft,
+                text: draft,
                 preservePending: false
             )
             do {
@@ -2708,7 +2708,7 @@ struct GramView: View {
                     succeeded: true,
                     hasRemainingAttachments: false,
                     clearedDraft: clearedDraft,
-                    currentDraft: draft
+                    text: draft
                 )
                 if shouldConsumeReply, replyingTo?.id == batch.route.replyTo {
                     replyingTo = nil
@@ -2718,24 +2718,16 @@ struct GramView: View {
                 if posted.notification?.isPending == true {
                     wakePollForPendingNotification()
                 }
-            } catch let error as APIError {
-                attachmentRoute.finishSend(
-                    batch: batch,
-                    succeeded: false,
-                    hasRemainingAttachments: false,
-                    clearedDraft: false,
-                    currentDraft: draft
-                )
-                sendError = Self.postErrorText(error.message, to: to)
             } catch {
                 attachmentRoute.finishSend(
                     batch: batch,
                     succeeded: false,
                     hasRemainingAttachments: false,
                     clearedDraft: false,
-                    currentDraft: draft
+                    text: draft
                 )
-                sendError = "Couldn't send. Try again."
+                sendError = (error as? APIError).map { Self.postErrorText($0.message, to: to) }
+                    ?? "Couldn't send. Try again."
             }
             return
         }
@@ -2753,7 +2745,7 @@ struct GramView: View {
         let batch = attachmentRoute.beginSend(
             explicitDraftTo: to,
             replyTo: replyToID,
-            sentDraft: draft
+            text: draft
         )
         let captionID = files.first?.id
         let sender = uploader.sender(client: client, into: $attachedFiles, post: { file, attachment in
@@ -2800,7 +2792,7 @@ struct GramView: View {
             succeeded: succeeded,
             hasRemainingAttachments: !attachedFiles.isEmpty,
             clearedDraft: captionPosted,
-            currentDraft: draft
+            text: draft
         )
         if shouldConsumeReply, replyingTo?.id == batch.route.replyTo {
             replyingTo = nil

@@ -489,18 +489,50 @@ public struct PendingAttachmentRoute: Equatable, Sendable {
 /// preserving an explicit `@recipient` across a partially-failed multi-attachment send
 /// without ever clobbering an owner's in-flight edit or resurrecting a reply or recipient
 /// the owner cancelled or changed while the send was in flight.
+///
+/// Tracks three independent ownership dimensions for an in-flight send:
+/// - **Text ownership** (`draftModified` / `expectedDraft`): whether the owner edited the
+///   composer draft text since Send was tapped. Editing only plain text prevents completion
+///   from wiping the draft or clearing `replyingTo`, without clearing an unchanged preserved
+///   `@recipient`.
+/// - **Route ownership** (`routeModified`): whether the owner removed, replaced, blocked,
+///   or explicitly cleared the active `@recipient` (or cancelled/switched reply). Prevents a
+///   failed send from restoring a cleared recipient.
+/// - **Reply ownership** (`replyModified`): whether the owner cancelled or switched
+///   `replyingTo`. Prevents completion from clearing the new reply selection or restoring
+///   the old reply's preserved route, without blocking consumption of an unchanged caption
+///   that was already posted.
 public struct GramAttachmentRouteState: Equatable, Sendable {
     /// Immutable snapshot captured at Send-tap time before awaiting a send pass.
     public struct Batch: Equatable, Sendable {
         public let route: PendingAttachmentRoute
-        public let sentDraft: String
         public let generation: UInt64
 
-        public init(route: PendingAttachmentRoute, sentDraft: String = "", generation: UInt64) {
+        public init(route: PendingAttachmentRoute, generation: UInt64) {
             self.route = route
-            self.sentDraft = sentDraft
             self.generation = generation
         }
+    }
+
+    private struct InFlightSend: Equatable, Sendable {
+        let generation: UInt64
+        let route: PendingAttachmentRoute
+        /// Whether this send inherited an already-preserved recipient (`pending != nil`)
+        /// rather than taking an explicit `@recipient` from the draft.
+        let startedFromPreserved: Bool
+        /// Exact draft text owned by this send (the initial draft, or `""` once
+        /// `consumeDraftForSend` cleared it). Any live draft differing from this proves an
+        /// owner text edit occurred since Send was tapped even when SwiftUI coalesces `.onChange`.
+        var expectedDraft: String
+        /// True once `consumeDraftForSend` programmatically cleared the draft for this send.
+        var didConsumeDraft: Bool = false
+        /// Text ownership lost (owner edited `draft` while this send was in flight).
+        var draftModified: Bool = false
+        /// Route/recipient ownership lost (owner removed/switched `@recipient`, introduced a
+        /// blocked mention, cleared the preserved recipient, or cancelled/switched reply).
+        var routeModified: Bool = false
+        /// Reply-selection ownership lost (owner cancelled or switched `replyingTo`).
+        var replyModified: Bool = false
     }
 
     private enum DraftDestination: Equatable, Sendable {
@@ -529,104 +561,108 @@ public struct GramAttachmentRouteState: Equatable, Sendable {
     }
 
     public private(set) var pending: PendingAttachmentRoute?
-    /// Monotonic counter incremented on every explicit composer mutation (editing the draft
-    /// while a send is in flight, changing or removing an explicit `@recipient`, cancelling
-    /// or switching reply target, clearing preserved recipient, switching host/store).
+    /// Monotonic counter incremented on every send start and explicit composer mutation
+    /// (editing the draft while a send is in flight, changing or removing an explicit
+    /// `@recipient`, cancelling or switching reply target, clearing preserved recipient,
+    /// switching host/store).
     public private(set) var generation: UInt64 = 0
-    /// Route of the currently in-flight send (text-only or attachment batch), cleared on
-    /// `finishSend` or `invalidate`.
-    private var inFlight: PendingAttachmentRoute?
-    /// Exact draft text owned by the in-flight send (`batch.sentDraft`, or `""` once
-    /// `consumeDraftForSend` cleared it). Any live draft differing from this proves an owner
-    /// edit occurred since Send was tapped even when SwiftUI coalesces `.onChange`.
-    private var inFlightDraft: String?
+    /// Currently in-flight send (text-only or attachment batch), cleared on `finishSend`
+    /// or `invalidate`.
+    private var inFlight: InFlightSend?
     /// Last classified destination observed in the composer draft, reset to `.queue` when
     /// `consumeDraftForSend` programmatically empties `draft`.
     private var draftDestination: DraftDestination = .queue
-    /// Set immediately before `send()` assigns `draft = ""` and consumed once when SwiftUI
-    /// delivers the resulting empty `.onChange(of: draft)`, so programmatic caption clears
-    /// are never mistaken for an owner edit removing an address.
-    private var expectingProgrammaticDraftClear = false
 
     public init() {}
 
     private var activeRecipient: String? {
-        if let inFlight { return inFlight.to }
+        if let inFlight, !inFlight.routeModified { return inFlight.route.to }
         return pending?.to
     }
 
     /// Decides whether `send()` may programmatically clear `draft` after a text-only post or
     /// the captioned first attachment succeeds.
     ///
-    /// Returns `true` only when `currentDraft` is non-empty and the owner has not mutated the
-    /// draft, destination, or reply parent since Send was tapped (`generation == batch.generation`
-    /// and `currentDraft == inFlightDraft`). If `currentDraft` already differs (e.g. a
-    /// same-frame SwiftUI edit before `.onChange` ran), invalidates immediately and returns
-    /// `false` so completion never clobbers the owner's in-flight edit.
+    /// Returns `true` only when `currentDraft` is non-empty and the owner has not edited the
+    /// draft text since Send was tapped (`!draftModified` and `currentDraft == expectedDraft`).
+    /// Reply-selection or preserved-recipient changes that did not alter the draft text do NOT
+    /// block consuming an already-posted caption. If `currentDraft` already differs (e.g. a
+    /// same-frame SwiftUI edit before `.onChange` ran), marks text ownership lost immediately
+    /// and returns `false` so completion never clobbers the owner's in-flight edit.
     public mutating func consumeDraftForSend(
         batch: Batch,
         currentDraft: String
     ) -> Bool {
-        guard generation == batch.generation else { return false }
-        if let expectedDraft = inFlightDraft, currentDraft != expectedDraft {
-            invalidate()
+        guard var send = inFlight, send.generation == batch.generation else { return false }
+        guard !send.draftModified else { return false }
+        if currentDraft != send.expectedDraft {
+            send.draftModified = true
+            inFlight = send
+            generation &+= 1
             return false
         }
         guard !currentDraft.isEmpty else { return false }
-        inFlightDraft = ""
+        send.expectedDraft = ""
+        send.didConsumeDraft = true
+        inFlight = send
         draftDestination = .queue
-        expectingProgrammaticDraftClear = true
         return true
     }
 
     /// Reconciles an owner draft edit (and its `GramDraftAddress.classify` route) against
     /// any active send or preserved attachment retry route.
     ///
-    /// - Consumes a pending programmatic clear from `consumeDraftForSend` when the draft
-    ///   arrives empty (`""`).
-    /// - While a send is in flight, any owner text edit (`text != inFlightDraft`) invalidates
-    ///   the in-flight batch so completion cannot clear the edited draft, clear `replyingTo`,
-    ///   or restore a removed destination.
-    /// - Outside an in-flight send, preserves a retry route (`pending`) across plain text
-    ///   with no `@mention` (`.queue -> .queue`) and same-agent edits, while invalidating on
-    ///   explicit address removal (`.agent -> .queue`), agent switch, or blocked mentions.
-    public mutating func observeDraftDestination(_ route: GramDraftRoute, text: String? = nil) {
-        if expectingProgrammaticDraftClear {
-            expectingProgrammaticDraftClear = false
-            if text?.isEmpty ?? (route == .queue) {
-                draftDestination = .queue
-                return
-            }
-        }
-
+    /// - A programmatic clear from `consumeDraftForSend` already updated `expectedDraft` to
+    ///   `""` and `draftDestination` to `.queue`, so the resulting empty `.onChange` matches
+    ///   expected text with no route transition and leaves state untouched.
+    /// - While a send is in flight, an owner text edit (`text != expectedDraft`) marks text
+    ///   ownership lost (`draftModified = true`) so completion never wipes the edited draft or
+    ///   clears `replyingTo`, WITHOUT clearing a preserved `@recipient` when the effective
+    ///   destination did not change (e.g. plain-text caption edit during a preserved retry).
+    /// - Removing an explicit `@address` (`.agent -> .queue`), switching agents, or entering a
+    ///   blocked mention clears `pending` and marks route ownership lost (`routeModified = true`).
+    public mutating func observeDraftDestination(_ route: GramDraftRoute, text: String) {
         let previous = draftDestination
         let next = DraftDestination(route)
         draftDestination = next
 
-        if inFlight != nil, let text, let expectedDraft = inFlightDraft, text != expectedDraft {
-            invalidate()
-            return
+        var mutated = false
+        if var send = inFlight, !send.draftModified, text != send.expectedDraft {
+            send.draftModified = true
+            inFlight = send
+            mutated = true
         }
 
+        let routeChanged: Bool
         switch next {
         case .queue:
-            if case .agent = previous {
-                invalidate()
-            } else if case .blocked = previous {
-                invalidate()
+            switch previous {
+            case .agent, .blocked:
+                routeChanged = true
+            case .queue:
+                routeChanged = false
             }
         case .agent(let recipient):
             if let active = activeRecipient {
-                if recipient.caseInsensitiveCompare(active) != .orderedSame {
-                    invalidate()
-                }
-            } else if inFlight != nil || pending != nil || !previous.matches(next) {
-                invalidate()
+                routeChanged = recipient.caseInsensitiveCompare(active) != .orderedSame
+            } else {
+                routeChanged = inFlight != nil || pending != nil || !previous.matches(next)
             }
         case .blocked:
-            if inFlight != nil || pending != nil || !previous.matches(next) {
-                invalidate()
+            routeChanged = inFlight != nil || pending != nil || !previous.matches(next)
+        }
+
+        if routeChanged {
+            pending = nil
+            if var send = inFlight {
+                send.routeModified = true
+                inFlight = send
             }
+            mutated = true
+        }
+
+        if mutated {
+            generation &+= 1
         }
     }
 
@@ -637,70 +673,108 @@ public struct GramAttachmentRouteState: Equatable, Sendable {
         return pending.to
     }
 
-    /// Invalidates any preserved or in-flight route and advances `generation` so an
-    /// in-flight send cannot write stale route state back, clear `draft`, or clear
-    /// `replyingTo` when it finishes.
-    public mutating func invalidate() {
+    /// Records that the owner cancelled or switched `replyingTo` without necessarily editing
+    /// the composer draft text.
+    ///
+    /// Clears any preserved recipient (which was scoped to the previous reply parent) and marks
+    /// reply and route ownership lost on an in-flight send so completion never clears the new
+    /// reply selection or restores the cancelled route, while keeping sent-text ownership intact
+    /// so an already-posted caption that the owner did not edit is still consumed cleanly.
+    public mutating func invalidateReply() {
         pending = nil
-        inFlight = nil
-        inFlightDraft = nil
-        expectingProgrammaticDraftClear = false
+        if var send = inFlight {
+            send.replyModified = true
+            send.routeModified = true
+            inFlight = send
+        }
         generation &+= 1
     }
 
-    /// Captures an immutable send snapshot (`route`, `sentDraft`, `generation`) before
-    /// awaiting a send pass. Pass `preservePending: false` for text-only sends so they never
-    /// inherit a preserved attachment route while still participating in owner-edit tracking.
+    /// Records that the owner explicitly cleared the preserved `@recipient` banner without
+    /// necessarily editing the composer draft text.
+    ///
+    /// Clears `pending` and prevents an in-flight retry from restoring the cleared recipient
+    /// when it finishes, while preserving sent-text ownership for any already-posted caption
+    /// the owner did not edit.
+    public mutating func clearPreservedRecipient() {
+        pending = nil
+        if var send = inFlight {
+            send.routeModified = true
+            inFlight = send
+        }
+        generation &+= 1
+    }
+
+    /// Full reset: invalidates any preserved or in-flight send state across text, route, and
+    /// reply (used on host/store switch, explicit mention picker/pill addressing, or clearing
+    /// all staged attachments).
+    public mutating func invalidate() {
+        pending = nil
+        inFlight = nil
+        generation &+= 1
+    }
+
+    /// Captures an immutable send snapshot (`route`, `generation`) before awaiting a send pass.
+    /// Pass `preservePending: false` for text-only sends so they never inherit a preserved
+    /// attachment route while still participating in owner-edit tracking.
     public mutating func beginSend(
         explicitDraftTo: String?,
         replyTo: String?,
-        sentDraft: String? = nil,
+        text: String,
         preservePending: Bool = true
     ) -> Batch {
-        if !preservePending {
-            pending = nil
-        }
+        let resolvedExisting = preservePending ? pending : nil
+        let preservedTo = (resolvedExisting?.replyTo == replyTo) ? resolvedExisting?.to : nil
         let route = PendingAttachmentRoute.resolve(
-            existing: preservePending ? pending : nil,
+            existing: resolvedExisting,
             explicitDraftTo: explicitDraftTo,
             replyTo: replyTo
         )
-        inFlight = route
-        inFlightDraft = sentDraft
+        let startedFromPreserved = (explicitDraftTo == nil) && (preservedTo != nil)
+        if !startedFromPreserved {
+            pending = nil
+        }
+        generation &+= 1
+        inFlight = InFlightSend(
+            generation: generation,
+            route: route,
+            startedFromPreserved: startedFromPreserved,
+            expectedDraft: text
+        )
         draftDestination = explicitDraftTo.map { .agent($0) } ?? .queue
-        expectingProgrammaticDraftClear = false
-        return Batch(route: route, sentDraft: sentDraft ?? "", generation: generation)
+        return Batch(route: route, generation: generation)
     }
 
     /// Reconciles `pending` and `inFlight` after a send finishes, returning `true` when the
-    /// send succeeded without any intervening owner mutation (so the caller may safely clear
-    /// an active `replyingTo` matching `batch.route.replyTo`).
+    /// send succeeded without any intervening owner mutation to text, route, or reply (so the
+    /// caller may safely clear an active `replyingTo` matching `batch.route.replyTo`).
     ///
-    /// If the owner mutated or cancelled the draft, route, or reply while the send was in
-    /// flight (`generation != batch.generation` or `currentDraft` differs from the batch's
-    /// expected draft), invalidates if needed and returns `false` so stale batch state is
-    /// never written back and `replyingTo` is never cleared.
+    /// On a partial attachment failure (`!succeeded && hasRemainingAttachments`), preserves
+    /// `batch.route` only when neither route nor reply ownership was invalidated and either the
+    /// send inherited an already-preserved route or programmatically consumed the draft's
+    /// explicit `@recipient`.
     @discardableResult
     public mutating func finishSend(
         batch: Batch,
         succeeded: Bool,
         hasRemainingAttachments: Bool,
         clearedDraft: Bool,
-        currentDraft: String? = nil
+        text: String
     ) -> Bool {
-        guard generation == batch.generation else { return false }
-        if let currentDraft, let expectedDraft = inFlightDraft, currentDraft != expectedDraft {
-            invalidate()
-            return false
+        guard var send = inFlight, send.generation == batch.generation else { return false }
+        if !send.draftModified && text != send.expectedDraft {
+            send.draftModified = true
+            generation &+= 1
         }
         inFlight = nil
-        inFlightDraft = nil
         if succeeded || !hasRemainingAttachments {
             pending = nil
-            return succeeded
+            return succeeded && !send.draftModified && !send.routeModified && !send.replyModified
         }
-        if batch.route.to != nil, clearedDraft || pending != nil {
-            pending = batch.route
+        if !send.routeModified, !send.replyModified,
+           send.route.to != nil,
+           send.startedFromPreserved || (clearedDraft && send.didConsumeDraft) {
+            pending = send.route
         } else {
             pending = nil
         }

@@ -185,7 +185,9 @@ public enum GramMention {
     /// and composer addressing commands (`addressing` / `unaddressed`) so they cannot drift.
     public static func knownNames(for agents: [GramRecipient]) -> [String] {
         var seen = Set<String>()
-        return agents.map(\.name).filter { seen.insert($0.lowercased()).inserted }
+        return agents.compactMap { agent in
+            seen.insert(agent.name.lowercased()).inserted ? agent.name : nil
+        }
     }
 
     /// The ranges of every known mention in `text` (each from its `@` to the end of the
