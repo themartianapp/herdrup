@@ -357,12 +357,14 @@ private struct AgentPromptHistoryRow: View {
     private var rowContent: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
             HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.stackMedium) {
+                // The excerpt takes every point the age leaves: beside a Spacer it was offered
+                // only part of the row and wrapped mid-line.
                 Text(item.excerpt)
                     .font(excerptFont)
                     .foregroundStyle(Palette.text)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
-                Spacer(minLength: DesignTokens.Space.stackSmall)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 if !ageText.isEmpty {
                     Text(ageText)
                         .font(Typography.machine(DesignTokens.Text.CardSubtitle.size,

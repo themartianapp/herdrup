@@ -52,12 +52,23 @@ final class ScrollInputObserverTests: XCTestCase {
         observer.scrolled(pan)
         XCTAssertEqual(inputs, 2)
         XCTAssertEqual(ends, 1, "its end settles the reader's takeover (#1242)")
-        pan.state = .cancelled
-        observer.scrolled(pan)
-        XCTAssertEqual(ends, 2, "a cancelled gesture settles it too")
 
         observer.stop()
         XCTAssertFalse(scrollView.gestureRecognizers?.contains(pan) ?? false, "stop() takes it off the scroll view")
+    }
+
+    /// UIKit only moves a recognizer to `.cancelled` from `.began`/`.changed`, so a fresh one.
+    func testACancelledWheelGestureSettlesTheTakeoverToo() throws {
+        var ends = 0
+        let (observer, _, window) = attachedObserver(onScrollInput: {})
+        observer.onScrollInputEnded = { ends += 1 }
+        defer { observer.stop(); _ = window }
+        let pan = try XCTUnwrap(observer.scrollInput)
+        pan.state = .began
+        observer.scrolled(pan)
+        pan.state = .cancelled
+        observer.scrolled(pan)
+        XCTAssertEqual(ends, 1, "a cancelled gesture settles the reader's takeover (#1242)")
     }
 
     func testWithoutAListenerTheRecognizerStaysOff() throws {
