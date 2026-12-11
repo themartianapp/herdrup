@@ -166,7 +166,7 @@ struct VoiceSettingsView: View {
             .padding(.horizontal, DesignTokens.Space.screenInset)
 
             Text(djiMicFooterText)
-                .font(Typography.app(DesignTokens.Text.CardSubtitle.size))
+                .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
                 .foregroundStyle(Palette.textFaint)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, DesignTokens.Space.rowLead)
@@ -408,10 +408,10 @@ struct VoiceSettingsView: View {
         ) {
             VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
                 Text("DJI Mic button")
-                    .font(Typography.app(DesignTokens.Text.DisclosureTitle.size))
+                    .font(Typography.app(DesignTokens.Text.DisclosureTitle.size, DesignTokens.Text.DisclosureTitle.weight))
                     .foregroundStyle(Palette.text)
                 Text("Press the mic button to start or stop dictation.")
-                    .font(Typography.app(DesignTokens.Text.PillDetail.size))
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
                     .foregroundStyle(Palette.textDim)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -428,16 +428,16 @@ struct VoiceSettingsView: View {
             StatusDot(djiMic.statusDot, pulsing: djiMic.statusPulsing)
             VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
                 Text(djiMic.statusLabel)
-                    .font(Typography.app(DesignTokens.Text.PillName.size, .semibold))
+                    .font(Typography.app(DesignTokens.Text.PillName.size, DesignTokens.Text.PillName.weight))
                     .foregroundStyle(Palette.text)
                 if let name = djiMic.activeDeviceName {
                     Text(name)
-                        .font(Typography.machine(DesignTokens.Text.CardSubtitle.size))
+                        .font(Typography.machine(DesignTokens.Text.CardSubtitle.size, DesignTokens.Text.CardSubtitle.weight))
                         .foregroundStyle(Palette.textDim)
                 }
                 if djiMic.effectiveConnectionState.isConnected, djiMic.lastButtonPressAt != nil {
                     Text("Button press received")
-                        .font(Typography.app(DesignTokens.Text.CardSubtitle.size))
+                        .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
                         .foregroundStyle(Palette.textFaint)
                 }
             }
@@ -458,7 +458,7 @@ struct VoiceSettingsView: View {
                         openURL(url)
                     }
                 }
-                .font(Typography.app(DesignTokens.Text.PillDetail.size, .semibold))
+                .font(Typography.app(DesignTokens.Text.PillName.size, DesignTokens.Text.PillName.weight))
                 .foregroundStyle(Palette.brand)
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("voice-dji-mic-open-settings")
@@ -470,7 +470,7 @@ struct VoiceSettingsView: View {
                         djiMic.startScanning()
                     }
                 }
-                .font(Typography.app(DesignTokens.Text.PillDetail.size, .semibold))
+                .font(Typography.app(DesignTokens.Text.PillName.size, DesignTokens.Text.PillName.weight))
                 .foregroundStyle(djiMic.canScan ? Palette.brand : Palette.textFaint)
                 .buttonStyle(.plain)
                 .disabled(!djiMic.canScan)
@@ -481,7 +481,7 @@ struct VoiceSettingsView: View {
                 Button("Forget device") {
                     djiMic.forgetSavedDevice()
                 }
-                .font(Typography.app(DesignTokens.Text.PillDetail.size, .semibold))
+                .font(Typography.app(DesignTokens.Text.PillName.size, DesignTokens.Text.PillName.weight))
                 .foregroundStyle(Palette.textDim)
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("voice-dji-mic-forget")
@@ -511,11 +511,11 @@ struct VoiceSettingsView: View {
             HStack(spacing: DesignTokens.Space.stackLarge) {
                 VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
                     Text(device.name)
-                        .font(Typography.app(DesignTokens.Text.DisclosureTitle.size))
+                        .font(Typography.app(DesignTokens.Text.DisclosureTitle.size, DesignTokens.Text.DisclosureTitle.weight))
                         .foregroundStyle(Palette.text)
                     if let rssi = device.rssi {
                         Text("\(rssi) dBm")
-                            .font(Typography.machine(DesignTokens.Text.CardSubtitle.size))
+                            .font(Typography.machine(DesignTokens.Text.CardSubtitle.size, DesignTokens.Text.CardSubtitle.weight))
                             .foregroundStyle(Palette.textFaint)
                     }
                 }
@@ -523,17 +523,17 @@ struct VoiceSettingsView: View {
 
                 if isConnected {
                     Image(systemName: "checkmark")
-                        .font(Typography.app(DesignTokens.Text.PillDetail.size, .semibold))
+                        .font(Typography.app(DesignTokens.Text.PillName.size, DesignTokens.Text.PillName.weight))
                         .foregroundStyle(Palette.brand)
                         .frame(width: DesignTokens.Size.check, alignment: .trailing)
                         .accessibilityHidden(true)
                 } else if isConnecting {
                     Text("Connecting…")
-                        .font(Typography.app(DesignTokens.Text.PillDetail.size))
+                        .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
                         .foregroundStyle(Palette.textDim)
                 } else {
                     Text("Connect")
-                        .font(Typography.app(DesignTokens.Text.PillDetail.size, .semibold))
+                        .font(Typography.app(DesignTokens.Text.PillName.size, DesignTokens.Text.PillName.weight))
                         .foregroundStyle(Palette.brand)
                 }
             }

@@ -308,6 +308,171 @@ final class DJIMicProtocolUnitTests: XCTestCase {
         XCTAssertNil(DJIMicUUIDs.manufacturerCompanyID(from: Data([0xAA])))
     }
 
+    // MARK: - Zero-Copy DUMLPacket Classifier Tests
+
+    func testDUMLPacketClassifiesTelemetryDeviceInfoHeartbeatAndErrorsWithoutThrowing() throws {
+        // Telemetry frame (including non-zero Data slice startIndex)
+        let telemetryRaw = Self.makeValidTelemetryData(sequence: 0x2233, flags: 0x11)
+        var padded = Data([0xAA, 0xBB, 0xCC])
+        padded.append(telemetryRaw)
+        let slice = padded.dropFirst(3)
+        switch DUMLPacket.parse(slice) {
+        case .success(.telemetry(let telemetry)):
+            XCTAssertEqual(telemetry.sequence, 0x2233)
+            XCTAssertTrue(telemetry.isRecording)
+            XCTAssertEqual(telemetry.flags, 0x11)
+            XCTAssertEqual(telemetry.rawData.count, 48)
+        default:
+            XCTFail("Expected .success(.telemetry)")
+        }
+
+        // Device info frame
+        let devInfoHex = "55 34 04 ac 3a 02 12 a2 00 5b 03 03 24 00 01 00 00 00 00 12 01 06 00 02 39 53 46 58 4e 42 36 30 32 34 59 38 34 58 04 00 00 00 00 06 66 38 61 37 37 64 d2 c5"
+        let devInfoData = Data(devInfoHex.split(separator: " ").compactMap { UInt8($0, radix: 16) })
+        switch DUMLPacket.parse(devInfoData) {
+        case .success(.deviceInfo(let info)):
+            XCTAssertEqual(info.serialNumber, "9SFXNB6024Y84X")
+            XCTAssertEqual(info.shortDeviceID, "f8a77d")
+        default:
+            XCTFail("Expected .success(.deviceInfo)")
+        }
+
+        // Short 14-byte heartbeat classifies cleanly as .other without throwing
+        let shortHex = "55 0e 04 66 3a 02 7a a2 00 5b 04 05 af 27"
+        let shortData = Data(shortHex.split(separator: " ").compactMap { UInt8($0, radix: 16) })
+        switch DUMLPacket.parse(shortData) {
+        case .success(.other(let frame)):
+            XCTAssertEqual(frame.commandSet, 0x5B)
+            XCTAssertEqual(frame.commandID, 0x04)
+            XCTAssertEqual(Array(frame.payload), [0x05])
+            XCTAssertEqual(frame.rawData, shortData)
+        default:
+            XCTFail("Expected .success(.other) for heartbeat")
+        }
+
+        // Truncated packet returns .failure(.truncatedFrame)
+        XCTAssertEqual(
+            DUMLPacket.parse(telemetryRaw.prefix(20)),
+            .failure(.truncatedFrame(expected: 48, actual: 20))
+        )
+    }
+
+    // MARK: - Scan vs Reconnect Coordinator Tests
+
+    func testManualScanDuringReconnectCanBeStoppedAndResumesAutoReconnect() {
+        let saved = DJIMicDevice(id: UUID(), name: "DJI Mic 3 TX-f8a77d")
+        var state = DJIMicScanReconnectState()
+
+        // Connect and subscribe, then lose BLE link -> .reconnecting(saved).
+        _ = state.beginConnect(to: saved, isReconnect: false, peripheralCached: true, bluetoothAvailability: .poweredOn)
+        state.handlePeripheralConnected(saved)
+        state.handleSubscribed(saved)
+        XCTAssertEqual(state.connectionState, .connected(saved))
+        XCTAssertFalse(state.isScanningForDevices)
+
+        let disconnectEffect = state.handleDisconnectOrFailure(peripheralID: saved.id, autoReconnect: true)
+        XCTAssertEqual(disconnectEffect, .scheduleReconnect(saved))
+        XCTAssertEqual(state.connectionState, .reconnecting(saved))
+        XCTAssertEqual(state.reconnectTarget, saved)
+        XCTAssertFalse(state.isScanningForDevices)
+
+        // Start manual discovery scan while reconnecting: MUST set isScanningForDevices == true
+        // WITHOUT erasing reconnectTarget!
+        let startEffect = state.startUserScan(bluetoothAvailability: .poweredOn)
+        XCTAssertTrue(startEffect.cancelReconnectTimer)
+        XCTAssertTrue(startEffect.startBLEScan)
+        XCTAssertTrue(state.isScanningForDevices)
+        XCTAssertEqual(state.reconnectTarget, saved)
+        XCTAssertEqual(state.connectionState, .reconnecting(saved))
+
+        // Stop manual discovery scan: MUST clear isScanningForDevices and resume auto-reconnect!
+        let stopEffect = state.stopUserScan(bluetoothPoweredOn: true, autoReconnect: true)
+        XCTAssertEqual(stopEffect, .stopBLEScanAndResumeReconnect(saved))
+        XCTAssertFalse(state.isScanningForDevices)
+        XCTAssertEqual(state.reconnectTarget, saved)
+        XCTAssertEqual(state.connectionState, .reconnecting(saved))
+
+        // Second stop is a clean no-op.
+        XCTAssertEqual(state.stopUserScan(bluetoothPoweredOn: true, autoReconnect: true), .noOp)
+    }
+
+    func testManualScanWhileReconnectingAllowsDiscoveringSavedDeviceAndSwitchingToAnother() {
+        let saved = DJIMicDevice(id: UUID(), name: "DJI Mic 3 TX-f8a77d")
+        let other = DJIMicDevice(id: UUID(), name: "DJI Mic 3 TX-a1c902")
+        var state = DJIMicScanReconnectState()
+
+        _ = state.beginConnect(to: saved, isReconnect: false, peripheralCached: false, bluetoothAvailability: .poweredOn)
+        XCTAssertTrue(state.isReconnectScanActive)
+        XCTAssertFalse(state.isScanningForDevices)
+
+        // User starts manual discovery while waiting for saved device.
+        let scanEffect = state.startUserScan(bluetoothAvailability: .poweredOn)
+        XCTAssertTrue(scanEffect.startBLEScan)
+        XCTAssertTrue(state.isScanningForDevices)
+        XCTAssertEqual(state.reconnectTarget, saved)
+
+        // Unrelated DJI Mic advertises: stays scanning, does not auto-connect.
+        XCTAssertEqual(state.handleDiscovered(other, autoReconnect: true), .none)
+        XCTAssertTrue(state.isScanningForDevices)
+
+        // Saved DJI Mic advertises during manual scan: reconnects without terminating user scan.
+        let discoveredSaved = state.handleDiscovered(saved, autoReconnect: true)
+        XCTAssertEqual(
+            discoveredSaved,
+            .connectPeripheral(device: saved, isReconnect: true, stopBLEScan: false)
+        )
+        XCTAssertTrue(state.isScanningForDevices)
+
+        // User finishes subscribing, then stops scanning -> stays connected!
+        state.handlePeripheralConnected(saved)
+        state.handleSubscribed(saved)
+        XCTAssertEqual(state.connectionState, .connected(saved))
+        XCTAssertTrue(state.isScanningForDevices)
+
+        let stopWhileConnected = state.stopUserScan(bluetoothPoweredOn: true, autoReconnect: true)
+        XCTAssertEqual(stopWhileConnected, .stopBLEScan)
+        XCTAssertFalse(state.isScanningForDevices)
+        XCTAssertEqual(state.connectionState, .connected(saved))
+
+        // User scans again while connected, then picks `other` -> stops discovery and switches target.
+        _ = state.startUserScan(bluetoothAvailability: .poweredOn)
+        XCTAssertTrue(state.isScanningForDevices)
+        XCTAssertEqual(state.connectionState, .connected(saved))
+
+        let switchEffect = state.beginConnect(to: other, isReconnect: false, peripheralCached: true, bluetoothAvailability: .poweredOn)
+        XCTAssertEqual(switchEffect, .connectDirect(stopBLEScan: true))
+        XCTAssertFalse(state.isScanningForDevices)
+        XCTAssertNil(state.connectedDevice)
+        XCTAssertEqual(state.reconnectTarget, other)
+        XCTAssertEqual(state.connectionState, .connecting(other))
+    }
+
+    func testBluetoothPowerCycleClearsUserScanWhilePreservingReconnectTarget() {
+        let saved = DJIMicDevice(id: UUID(), name: "DJI Mic 3 TX-f8a77d")
+        var state = DJIMicScanReconnectState()
+
+        _ = state.beginConnect(to: saved, isReconnect: false, peripheralCached: true, bluetoothAvailability: .poweredOn)
+        state.handlePeripheralConnected(saved)
+        state.handleSubscribed(saved)
+        _ = state.startUserScan(bluetoothAvailability: .poweredOn)
+        XCTAssertTrue(state.isScanningForDevices)
+
+        let offEffect = state.bluetoothStateChanged(to: .poweredOff, autoReconnect: true)
+        XCTAssertEqual(offEffect, .cancelReconnectAndStopScan)
+        XCTAssertFalse(state.isScanningForDevices)
+        XCTAssertEqual(state.connectionState, .poweredOff)
+        XCTAssertEqual(state.reconnectTarget, saved)
+
+        let onEffect = state.bluetoothStateChanged(to: .poweredOn, autoReconnect: true)
+        XCTAssertEqual(onEffect, .beginConnect(device: saved, isReconnect: true))
+
+        // Explicit disconnect forgets target and clears everything.
+        state.disconnect(bluetoothAvailability: .poweredOn)
+        XCTAssertNil(state.reconnectTarget)
+        XCTAssertFalse(state.isScanningForDevices)
+        XCTAssertEqual(state.connectionState, .idle)
+    }
+
     // MARK: - Cross-Platform DJIMicKit Model Tests
 
     func testDJIMicKitCrossPlatformModels() {

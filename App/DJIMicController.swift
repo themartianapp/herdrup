@@ -9,16 +9,20 @@ import SwiftUI
 /// Design invariants:
 /// - **Off by default / lazy Bluetooth:** `DJIMicMonitor` is never created and `CBCentralManager`
 ///   is never initialized unless the user explicitly enables DJI Mic in Settings › Voice.
-/// - **Edge-triggered toggle routing:** forwards `.buttonToggled` transitions (`0 -> 1` / `1 -> 0`,
-///   never baseline connect) to the currently active voice composer (`DJIMicTargetRouter`).
-/// - **Lifecycle-aware:** auto-reconnects to a saved mic on foreground only when enabled; pauses
-///   active discovery scans on background while leaving an existing connection intact.
+/// - **Edge-aware toggle routing:** forwards `.buttonToggled` transitions with their edge direction
+///   (`0 -> 1` `.started` vs `1 -> 0` `.stopped`, never baseline connect) to the active voice composer.
+/// - **Disconnect safety:** broadcasts `.hardwareLinkLost` on BLE disconnect, disable, or forget so
+///   only hardware-started dictation sessions stop without interrupting touch-started sessions.
+/// - **Orthogonal discovery vs reconnect:** tracks user-initiated discovery (`isScanning`) directly
+///   from `DJIMicMonitor.isScanningForDevices` so scanning during `.reconnecting` can always be stopped
+///   and cleanly resumes saved-device auto-reconnect.
 @MainActor
 final class DJIMicController: ObservableObject {
     static let shared = DJIMicController()
 
     @Published private(set) var preferences: DJIMicPreferences
     @Published private(set) var connectionState: DJIMicConnectionState = .idle
+    @Published private(set) var isScanning: Bool = false
     @Published private(set) var discoveredDevices: [DJIMicDevice] = []
     @Published private(set) var connectedDevice: DJIMicDevice?
     @Published private(set) var lastButtonPressAt: Date?
@@ -26,7 +30,8 @@ final class DJIMicController: ObservableObject {
     private let defaults: UserDefaults
     private var monitor: DJIMicMonitor?
     private var cancellables: Set<AnyCancellable> = []
-    private var router = DJIMicTargetRouter<() -> Void>()
+    private var router = DJIMicTargetRouter<(DJIMicTargetEvent) -> Void>()
+    private var wasConnected = false
     #if DEBUG
     private var isMockDevicesMode: Bool {
         ProcessInfo.processInfo.environment["HERDR_MOCK_DJI_MIC"] == "devices"
@@ -59,11 +64,6 @@ final class DJIMicController: ObservableObject {
             return .connected(connectedDevice)
         }
         return connectionState
-    }
-
-    var isScanning: Bool {
-        if case .scanning = connectionState { return true }
-        return false
     }
 
     var canScan: Bool {
@@ -128,7 +128,8 @@ final class DJIMicController: ObservableObject {
     // MARK: - User Actions
 
     /// Enables or disables DJI Mic BLE monitoring.
-    /// Turning this off immediately disconnects, stops scanning, and releases `CBCentralManager`.
+    /// Turning this off immediately stops any hardware-started dictation, disconnects, stops scanning,
+    /// and releases `CBCentralManager`.
     func setEnabled(_ enabled: Bool) {
         guard preferences.enabled != enabled else { return }
         preferences.setEnabled(enabled)
@@ -137,9 +138,11 @@ final class DJIMicController: ObservableObject {
         if enabled {
             #if DEBUG
             if isMockDevicesMode {
-                connectionState = .scanning
-                discoveredDevices = Self.mockDevices
+                isScanning = false
+                discoveredDevices = []
                 connectedDevice = nil
+                wasConnected = false
+                connectionState = .idle
                 return
             }
             #endif
@@ -150,33 +153,40 @@ final class DJIMicController: ObservableObject {
                 activeMonitor.setEnabled(true)
             }
         } else {
+            wasConnected = false
             lastButtonPressAt = nil
+            handleHardwareDisconnect()
             monitor?.disconnect()
             monitor?.setEnabled(false)
+            isScanning = false
             connectionState = .idle
             discoveredDevices = []
             connectedDevice = nil
         }
     }
 
-    /// Starts foreground BLE discovery for nearby DJI Mic transmitters.
+    /// Starts foreground BLE discovery for nearby DJI Mic transmitters without erasing reconnect intent.
     func startScanning() {
         guard preferences.enabled else { return }
         #if DEBUG
         if isMockDevicesMode {
-            connectionState = .scanning
+            isScanning = true
             discoveredDevices = Self.mockDevices
+            if connectedDevice == nil {
+                connectionState = .scanning
+            }
             return
         }
         #endif
         ensureMonitor().startScanning()
     }
 
-    /// Stops an active discovery scan without disturbing a pending reconnect scan fallback.
+    /// Stops an active user-initiated discovery scan and resumes saved-device reconnect if needed.
     func stopScanning() {
         guard isScanning else { return }
         #if DEBUG
         if isMockDevicesMode {
+            isScanning = false
             connectionState = connectedDevice.map { .connected($0) } ?? .idle
             return
         }
@@ -191,7 +201,9 @@ final class DJIMicController: ObservableObject {
         preferences.save(to: defaults)
         #if DEBUG
         if isMockDevicesMode {
+            isScanning = false
             connectedDevice = device
+            wasConnected = true
             connectionState = .connected(device)
             return
         }
@@ -199,13 +211,16 @@ final class DJIMicController: ObservableObject {
         ensureMonitor().connect(to: device)
     }
 
-    /// Forgets the saved transmitter and disconnects the active peripheral.
+    /// Forgets the saved transmitter, stops any hardware-started dictation, and disconnects the active peripheral.
     func forgetSavedDevice() {
         preferences.forgetDevice()
         preferences.save(to: defaults)
+        wasConnected = false
         lastButtonPressAt = nil
+        handleHardwareDisconnect()
         #if DEBUG
         if isMockDevicesMode {
+            isScanning = false
             connectedDevice = nil
             connectionState = .idle
             return
@@ -229,18 +244,12 @@ final class DJIMicController: ObservableObject {
             case .idle, .scanning, .poweredOff, .unauthorized, .bluetoothUnavailable:
                 alreadyActive = false
             }
-            switch preferences.foregroundAction(isAlreadyConnectedOrConnecting: alreadyActive) {
-            case .connectSaved(let saved):
+            if let saved = preferences.foregroundDeviceToReconnect(isAlreadyConnectedOrConnecting: alreadyActive) {
                 ensureMonitor().connectSaved(uuid: saved.id, name: saved.name)
-            case .none, .stopScanning:
-                break
             }
         case .background:
-            switch preferences.backgroundAction(isScanning: isScanning) {
-            case .stopScanning:
+            if preferences.shouldStopScanningOnBackground(isScanning: isScanning) {
                 monitor?.stopScanning()
-            case .none, .connectSaved:
-                break
             }
         case .inactive:
             break
@@ -251,15 +260,15 @@ final class DJIMicController: ObservableObject {
 
     // MARK: - Active Composer Registration
 
-    func registerToggleTarget(id: UUID, toggle: @escaping () -> Void) {
-        router.register(id: id, handler: toggle)
+    func registerTarget(id: UUID, handler: @escaping (DJIMicTargetEvent) -> Void) {
+        router.register(id: id, handler: handler)
     }
 
-    func updateToggleHandler(id: UUID, toggle: @escaping () -> Void) {
-        router.updateHandler(id: id, handler: toggle)
+    func updateTargetHandler(id: UUID, handler: @escaping (DJIMicTargetEvent) -> Void) {
+        router.updateHandler(id: id, handler: handler)
     }
 
-    func unregisterToggleTarget(id: UUID) {
+    func unregisterTarget(id: UUID) {
         router.unregister(id: id)
     }
 
@@ -268,15 +277,25 @@ final class DJIMicController: ObservableObject {
     private func ensureMonitor() -> DJIMicMonitor {
         if let monitor { return monitor }
         let created = DJIMicMonitor(autoReconnect: true, scanForAllServices: true)
-        created.onButtonToggle = { [weak self] _ in
-            self?.handleButtonToggle()
+        created.onButtonToggle = { [weak self] isRecording in
+            self?.handleButtonToggle(isRecording: isRecording)
         }
+        created.$isScanningForDevices
+            .sink { [weak self] scanning in
+                self?.isScanning = scanning
+            }
+            .store(in: &cancellables)
         created.$connectionState
             .sink { [weak self] state in
                 guard let self else { return }
+                let previouslyConnected = self.wasConnected
+                self.wasConnected = state.isConnected
                 self.connectionState = state
                 if !state.isConnected {
                     self.lastButtonPressAt = nil
+                    if previouslyConnected {
+                        self.handleHardwareDisconnect()
+                    }
                 }
             }
             .store(in: &cancellables)
@@ -302,9 +321,13 @@ final class DJIMicController: ObservableObject {
         return created
     }
 
-    private func handleButtonToggle() {
+    private func handleButtonToggle(isRecording: Bool) {
         guard preferences.enabled else { return }
         lastButtonPressAt = Date()
-        _ = router.dispatchToggle()
+        _ = router.dispatchButtonPress(DJIMicButtonEdge(isRecording: isRecording))
+    }
+
+    private func handleHardwareDisconnect() {
+        _ = router.dispatchHardwareLinkLost()
     }
 }

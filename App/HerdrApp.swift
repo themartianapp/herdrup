@@ -6739,6 +6739,9 @@ struct TerminalPaneContent: View {
     private var topicsColumnInset: CGFloat {
         topicsSizeClass == .regular && showingTopics && !topicsModel.columnHidden ? TopicsPane.columnWidth + 1 : 0
     }
+    private var paneCoveredBySheet: Bool {
+        chatCovered || chatCoveredAbove || showingPromptHistory
+    }
     /// The owner sees this pane's chat: it is shown, the pane is in front, the app is active
     /// and nothing presented covers it, so prompt history reads the replies it shows
     /// (`PromptLogStore.chatShown`).
@@ -6747,7 +6750,7 @@ struct TerminalPaneContent: View {
                                      appActive: scenePhase == .active,
                                      // The iPhone topics panel is opaque over the Inbox: none of
                                      // its replies is seen under it.
-                                     covered: chatCovered || chatCoveredAbove || topicsPanelOverInbox)
+                                     covered: paneCoveredBySheet || topicsPanelOverInbox)
     }
     /// iPhone, a topic open: the topic is its own screen ("Topics · A, revised"), with its own
     /// "‹ Topics" header, so the page's header and switch step aside. The terminal is not
@@ -7041,7 +7044,7 @@ struct TerminalPaneContent: View {
                 .overlay(alignment: .topLeading) {
                     if showingTopics, isForeground, scenePhase.mountsChat {
                         TopicsPane(client: client, model: topicsModel, viewer: .owner, eventsPaneID: paneID,
-                                   isActive: isForeground, live: true,
+                                   isActive: isForeground && !paneCoveredBySheet, live: true,
                                    inboxPreview: agent?.activityText,
                                    showsInbox: inboxBesideTopics,
                                    onOpenInbox: { openInboxFromTopics() },
@@ -8047,7 +8050,8 @@ struct TerminalPaneContent: View {
                     .disabled(sending || autoDelivering || loadingReplyAttachment)
                     .accessibilityIdentifier("terminal-attach-button")
                 MicButton(text: $reply,
-                          isActive: isForeground && !autoDelivering, recording: $replyDictating,
+                          isActive: isForeground && !autoDelivering && !paneCoveredBySheet && !topicsPanelOverInbox,
+                          recording: $replyDictating,
                           context: VoiceContext(activeAgent: agent?.name ?? title),
                           onStart: { ctrlArmed = false })
                     .fixedSize()

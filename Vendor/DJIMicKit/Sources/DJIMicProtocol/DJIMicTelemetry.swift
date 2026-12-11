@@ -32,6 +32,9 @@ public struct DUMLFrame: Equatable, Hashable, Sendable {
     /// Header size protected by CRC-8 (SOF + length/version + CRC-8).
     public static let headerSize = 4
 
+    /// Envelope size before payload bytes (`0..<11`).
+    public static let envelopeHeaderSize = 11
+
     /// Minimum valid DUML frame length: 11-byte envelope header + 2-byte CRC-16.
     public static let minimumFrameSize = 13
 
@@ -62,57 +65,134 @@ public struct DUMLFrame: Equatable, Hashable, Sendable {
     /// Command identifier (`pkt[10]`, `0x03` for telemetry/device info, `0x04` for heartbeat).
     public let commandID: UInt8
 
-    /// Payload bytes (`pkt[11..<(declaredLength - 2)]`).
-    public let payload: Data
-
     /// Trailing little-endian CRC-16 value (`pkt[(declaredLength - 2)..<declaredLength]`).
     public let frameCRC: UInt16
 
-    /// Exact raw frame bytes (`0..<declaredLength`).
+    /// Exact raw frame bytes (`0..<declaredLength`). Retained as a single buffer; ``payload`` slices into it.
     public let rawData: Data
+
+    /// Payload bytes (`pkt[11..<(declaredLength - 2)]`), sliced directly from ``rawData`` without copying.
+    public var payload: Data {
+        let start = rawData.index(rawData.startIndex, offsetBy: Self.envelopeHeaderSize)
+        let end = rawData.index(rawData.startIndex, offsetBy: declaredLength - 2)
+        return rawData[start..<end]
+    }
+
+    private init(
+        version: UInt8,
+        declaredLength: Int,
+        headerCRC: UInt8,
+        sender: UInt8,
+        receiver: UInt8,
+        sequence: UInt16,
+        commandType: UInt8,
+        commandSet: UInt8,
+        commandID: UInt8,
+        frameCRC: UInt16,
+        rawData: Data
+    ) {
+        self.version = version
+        self.declaredLength = declaredLength
+        self.headerCRC = headerCRC
+        self.sender = sender
+        self.receiver = receiver
+        self.sequence = sequence
+        self.commandType = commandType
+        self.commandSet = commandSet
+        self.commandID = commandID
+        self.frameCRC = frameCRC
+        self.rawData = rawData
+    }
+
+    /// Parses and validates a single DUML frame directly against `data` without copying into `[UInt8]`.
+    public static func parse(_ data: Data) -> Result<DUMLFrame, DJIMicParseError> {
+        let validated: Result<(
+            version: UInt8,
+            declaredLength: Int,
+            headerCRC: UInt8,
+            sender: UInt8,
+            receiver: UInt8,
+            sequence: UInt16,
+            commandType: UInt8,
+            commandSet: UInt8,
+            commandID: UInt8,
+            frameCRC: UInt16
+        ), DJIMicParseError> = data.withUnsafeBytes { rawBuffer in
+            let count = rawBuffer.count
+            guard count >= Self.headerSize else {
+                return .failure(.tooShortForHeader(actual: count))
+            }
+            guard rawBuffer[0] == Self.sofByte else {
+                return .failure(.invalidSOF(rawBuffer[0]))
+            }
+
+            let expectedHeaderCRC = DUMLCRC.crc8(rawBuffer[0..<3])
+            let actualHeaderCRC = rawBuffer[3]
+            guard actualHeaderCRC == expectedHeaderCRC else {
+                return .failure(.invalidHeaderCRC(expected: expectedHeaderCRC, actual: actualHeaderCRC))
+            }
+
+            let declaredLength = Int(rawBuffer[1]) | (Int(rawBuffer[2] & 0x03) << 8)
+            guard declaredLength >= Self.minimumFrameSize else {
+                return .failure(.invalidDeclaredLength(declaredLength))
+            }
+            guard count >= declaredLength else {
+                return .failure(.truncatedFrame(expected: declaredLength, actual: count))
+            }
+
+            let bodyEnd = declaredLength - 2
+            let expectedFrameCRC = DUMLCRC.crc16(rawBuffer[0..<bodyEnd])
+            let actualFrameCRC = UInt16(rawBuffer[bodyEnd]) | (UInt16(rawBuffer[bodyEnd + 1]) << 8)
+            guard actualFrameCRC == expectedFrameCRC else {
+                return .failure(.invalidFrameCRC(expected: expectedFrameCRC, actual: actualFrameCRC))
+            }
+
+            return .success((
+                version: rawBuffer[2] >> 2,
+                declaredLength: declaredLength,
+                headerCRC: actualHeaderCRC,
+                sender: rawBuffer[4],
+                receiver: rawBuffer[5],
+                sequence: UInt16(rawBuffer[6]) | (UInt16(rawBuffer[7]) << 8),
+                commandType: rawBuffer[8],
+                commandSet: rawBuffer[9],
+                commandID: rawBuffer[10],
+                frameCRC: actualFrameCRC
+            ))
+        }
+
+        switch validated {
+        case .failure(let error):
+            return .failure(error)
+        case .success(let fields):
+            let retainedRaw: Data
+            if data.count == fields.declaredLength {
+                retainedRaw = data
+            } else {
+                let end = data.index(data.startIndex, offsetBy: fields.declaredLength)
+                retainedRaw = data[data.startIndex..<end]
+            }
+            return .success(
+                DUMLFrame(
+                    version: fields.version,
+                    declaredLength: fields.declaredLength,
+                    headerCRC: fields.headerCRC,
+                    sender: fields.sender,
+                    receiver: fields.receiver,
+                    sequence: fields.sequence,
+                    commandType: fields.commandType,
+                    commandSet: fields.commandSet,
+                    commandID: fields.commandID,
+                    frameCRC: fields.frameCRC,
+                    rawData: retainedRaw
+                )
+            )
+        }
+    }
 
     /// Parses and validates a single DUML frame from raw notification bytes.
     public init(data: Data) throws {
-        let bytes = Array(data)
-        guard bytes.count >= Self.headerSize else {
-            throw DJIMicParseError.tooShortForHeader(actual: bytes.count)
-        }
-        guard bytes[0] == Self.sofByte else {
-            throw DJIMicParseError.invalidSOF(bytes[0])
-        }
-
-        let expectedHeaderCRC = DUMLCRC.crc8(bytes[0..<3])
-        guard bytes[3] == expectedHeaderCRC else {
-            throw DJIMicParseError.invalidHeaderCRC(expected: expectedHeaderCRC, actual: bytes[3])
-        }
-
-        let declaredLength = Int(bytes[1]) | (Int(bytes[2] & 0x03) << 8)
-        guard declaredLength >= Self.minimumFrameSize else {
-            throw DJIMicParseError.invalidDeclaredLength(declaredLength)
-        }
-        guard bytes.count >= declaredLength else {
-            throw DJIMicParseError.truncatedFrame(expected: declaredLength, actual: bytes.count)
-        }
-
-        let bodyEnd = declaredLength - 2
-        let expectedFrameCRC = DUMLCRC.crc16(bytes[0..<bodyEnd])
-        let actualFrameCRC = UInt16(bytes[bodyEnd]) | (UInt16(bytes[bodyEnd + 1]) << 8)
-        guard actualFrameCRC == expectedFrameCRC else {
-            throw DJIMicParseError.invalidFrameCRC(expected: expectedFrameCRC, actual: actualFrameCRC)
-        }
-
-        self.version = bytes[2] >> 2
-        self.declaredLength = declaredLength
-        self.headerCRC = bytes[3]
-        self.sender = bytes[4]
-        self.receiver = bytes[5]
-        self.sequence = UInt16(bytes[6]) | (UInt16(bytes[7]) << 8)
-        self.commandType = bytes[8]
-        self.commandSet = bytes[9]
-        self.commandID = bytes[10]
-        self.payload = Data(bytes[11..<bodyEnd])
-        self.frameCRC = actualFrameCRC
-        self.rawData = Data(bytes[0..<declaredLength])
+        self = try Self.parse(data).get()
     }
 }
 
@@ -132,6 +212,9 @@ public struct DJIMicTelemetry: Equatable, Hashable, Sendable {
 
     /// Payload offset of the sub-type byte (`pkt[14]`).
     public static let subTypePayloadOffset = 3
+
+    /// Packet offset of the sub-type byte (`pkt[14]`).
+    public static let subTypePacketOffset = DUMLFrame.envelopeHeaderSize + subTypePayloadOffset
 
     /// Payload offset of the status flags byte (`pkt[23]`).
     public static let flagsPayloadOffset = 12
@@ -168,31 +251,53 @@ public struct DJIMicTelemetry: Equatable, Hashable, Sendable {
         try self.init(frame: frame)
     }
 
-    /// Extracts DJI Mic telemetry from a validated ``DUMLFrame``.
-    public init(frame: DUMLFrame) throws {
-        let payloadBytes = Array(frame.payload)
-        let subType: UInt8? = payloadBytes.count > Self.subTypePayloadOffset
-            ? payloadBytes[Self.subTypePayloadOffset]
-            : nil
-
-        guard
-            frame.commandSet == Self.commandSet,
-            frame.commandID == Self.commandID,
-            subType == Self.telemetrySubType,
-            payloadBytes.count > Self.flagsPayloadOffset
-        else {
-            throw DJIMicParseError.notTelemetryFrame(
-                cmdSet: frame.commandSet,
-                cmdID: frame.commandID,
-                subType: subType
-            )
+    /// Non-throwing extraction of DJI Mic telemetry from a validated ``DUMLFrame``.
+    /// Returns `nil` for non-telemetry DUML frames (heartbeats, device info, etc.).
+    public init?(validating frame: DUMLFrame) {
+        guard frame.commandSet == Self.commandSet, frame.commandID == Self.commandID else {
+            return nil
+        }
+        let bodyEnd = frame.declaredLength - 2
+        guard bodyEnd > Self.flagsPacketOffset else {
+            return nil
         }
 
-        let flags = payloadBytes[Self.flagsPayloadOffset]
+        let extracted: UInt8? = frame.rawData.withUnsafeBytes { rawBuffer in
+            guard rawBuffer.count >= bodyEnd,
+                  rawBuffer[Self.subTypePacketOffset] == Self.telemetrySubType else {
+                return nil
+            }
+            return rawBuffer[Self.flagsPacketOffset]
+        }
+        guard let flags = extracted else {
+            return nil
+        }
+
         self.sequence = frame.sequence
         self.flags = flags
         self.isRecording = (flags & Self.recordingBitMask) != 0
         self.rawData = frame.rawData
+    }
+
+    /// Extracts DJI Mic telemetry from a validated ``DUMLFrame``.
+    public init(frame: DUMLFrame) throws {
+        if let telemetry = DJIMicTelemetry(validating: frame) {
+            self = telemetry
+            return
+        }
+
+        let bodyEnd = frame.declaredLength - 2
+        let subType: UInt8? = frame.rawData.withUnsafeBytes { rawBuffer in
+            guard bodyEnd > Self.subTypePacketOffset, rawBuffer.count > Self.subTypePacketOffset else {
+                return nil
+            }
+            return rawBuffer[Self.subTypePacketOffset]
+        }
+        throw DJIMicParseError.notTelemetryFrame(
+            cmdSet: frame.commandSet,
+            cmdID: frame.commandID,
+            subType: subType
+        )
     }
 }
 
@@ -218,43 +323,89 @@ public struct DJIMicDeviceInfo: Equatable, Hashable, Sendable {
 
     /// Decodes a ``DJIMicDeviceInfo`` from a validated ``DUMLFrame``, returning `nil` if the frame is not a device-info frame.
     public init?(frame: DUMLFrame) {
-        let payloadBytes = Array(frame.payload)
-        guard
-            frame.commandSet == DJIMicTelemetry.commandSet,
-            frame.commandID == DJIMicTelemetry.commandID,
-            payloadBytes.count > DJIMicTelemetry.subTypePayloadOffset,
-            payloadBytes[DJIMicTelemetry.subTypePayloadOffset] == Self.deviceInfoSubType
-        else {
+        guard frame.commandSet == DJIMicTelemetry.commandSet,
+              frame.commandID == DJIMicTelemetry.commandID else {
             return nil
         }
 
-        let raw = Array(frame.rawData)
-        self.sequence = frame.sequence
-        self.rawData = frame.rawData
-
-        if raw.count >= 38 {
-            self.serialNumber = Self.decodePrintableASCII(raw[24..<38])
-        } else {
-            self.serialNumber = nil
+        let bodyEnd = frame.declaredLength - 2
+        guard bodyEnd > DJIMicTelemetry.subTypePacketOffset else {
+            return nil
         }
 
-        if raw.count > 44 {
-            let idLength = Int(raw[43])
-            let idEnd = 44 + idLength
-            if idLength > 0, idEnd <= raw.count - 2 {
-                self.shortDeviceID = Self.decodePrintableASCII(raw[44..<idEnd])
-            } else {
-                self.shortDeviceID = nil
+        let decoded: (serialNumber: String?, shortDeviceID: String?)? = frame.rawData.withUnsafeBytes { rawBuffer in
+            guard rawBuffer.count >= frame.declaredLength,
+                  rawBuffer[DJIMicTelemetry.subTypePacketOffset] == Self.deviceInfoSubType else {
+                return nil
             }
-        } else {
-            self.shortDeviceID = nil
+
+            let serialNumber: String?
+            if rawBuffer.count >= 38 {
+                serialNumber = Self.decodePrintableASCII(rawBuffer[24..<38])
+            } else {
+                serialNumber = nil
+            }
+
+            let shortDeviceID: String?
+            if rawBuffer.count > 44 {
+                let idLength = Int(rawBuffer[43])
+                let idEnd = 44 + idLength
+                if idLength > 0, idEnd <= rawBuffer.count - 2 {
+                    shortDeviceID = Self.decodePrintableASCII(rawBuffer[44..<idEnd])
+                } else {
+                    shortDeviceID = nil
+                }
+            } else {
+                shortDeviceID = nil
+            }
+
+            return (serialNumber, shortDeviceID)
         }
+
+        guard let decoded else { return nil }
+        self.sequence = frame.sequence
+        self.serialNumber = decoded.serialNumber
+        self.shortDeviceID = decoded.shortDeviceID
+        self.rawData = frame.rawData
     }
 
-    private static func decodePrintableASCII(_ slice: ArraySlice<UInt8>) -> String? {
+    private static func decodePrintableASCII(_ slice: Slice<UnsafeRawBufferPointer>) -> String? {
         guard !slice.isEmpty, slice.allSatisfy({ $0 >= 0x20 && $0 <= 0x7E }) else {
             return nil
         }
-        return String(bytes: slice, encoding: .ascii)
+        return String(decoding: slice, as: UTF8.self)
+    }
+}
+
+/// Classified DJI Mic DUML notification packet decoded in one pass without throw/catch on non-telemetry frames.
+public enum DUMLPacket: Equatable, Hashable, Sendable {
+    /// Validated DJI Mic telemetry frame (`cmdSet=0x5B, cmdID=0x03, subType=0x02`).
+    case telemetry(DJIMicTelemetry)
+
+    /// Validated DJI Mic device-info frame (`cmdSet=0x5B, cmdID=0x03, subType=0x01`).
+    case deviceInfo(DJIMicDeviceInfo)
+
+    /// Any other valid DUML frame (such as `cmdSet=0x5B, cmdID=0x04` heartbeats).
+    case other(DUMLFrame)
+
+    /// Classifies a validated ``DUMLFrame`` without throwing on heartbeats or device-info packets.
+    public static func classify(_ frame: DUMLFrame) -> DUMLPacket {
+        if let telemetry = DJIMicTelemetry(validating: frame) {
+            return .telemetry(telemetry)
+        }
+        if let deviceInfo = DJIMicDeviceInfo(frame: frame) {
+            return .deviceInfo(deviceInfo)
+        }
+        return .other(frame)
+    }
+
+    /// Validates and classifies raw BLE notification bytes in one pass without throwing.
+    public static func parse(_ data: Data) -> Result<DUMLPacket, DJIMicParseError> {
+        switch DUMLFrame.parse(data) {
+        case .success(let frame):
+            return .success(classify(frame))
+        case .failure(let error):
+            return .failure(error)
+        }
     }
 }

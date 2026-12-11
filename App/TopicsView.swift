@@ -1062,6 +1062,7 @@ private struct TopicsList: View {
                 await model.create(client: client, title: title, message: message)
             }
         }
+        .coversChat(composing)
         .alert("Rename topic", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Title", text: $renameTitle)
                 .accessibilityIdentifier("topics-rename-field")
@@ -1363,6 +1364,7 @@ extension TopicsList {
                 .presentationCompactAdaptation(.sheet)
                 .presentationDetents([.medium, .large])
         }
+        .coversChat(showingAbout)
     }
 }
 
@@ -1542,6 +1544,8 @@ private struct TopicChat: View {
     @State private var sendPresses = 0
     @State private var actionNote: String?
     @State private var showAttachSheet = false
+    @State private var topicCovered = false
+    @Environment(\.chatCoveredAbove) private var chatCoveredAbove
     #if DEBUG
     /// The `callsProbe` labels.
     @State private var sendCallsProbe = ""
@@ -1618,6 +1622,7 @@ private struct TopicChat: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("topic-chat")
         .chatSheets(client: client, model: chat, viewer: viewer, presents: isActive, onOpenTerminal: onOpenTerminal)
+        .onPreferenceChange(ChatCoveredKey.self) { topicCovered = $0 }
     }
 
     /// For the UI tests (DEBUG, topics mock): what the mocks received, as LABELS (GramView's
@@ -1832,7 +1837,7 @@ private struct TopicChat: View {
                     .accessibilityIdentifier("topic-attach-button")
                 MicButton(
                     text: $draft.reply,
-                    isActive: isActive,
+                    isActive: isActive && !(topicCovered || chatCoveredAbove || showAttachSheet),
                     recording: $dictating,
                     context: VoiceContext(
                         activeAgent: model.agentName.isEmpty ? nil : model.agentName,

@@ -17,7 +17,7 @@ import SwiftUI
 ///    the user's Keychain-stored API key for single-shot context-aware transcription & cleanup.
 @MainActor
 final class SpeechDictator: ObservableObject {
-    enum State: Equatable { case idle, requesting, recording, transcribing, denied, unavailable }
+    typealias State = SpeechDictationState
 
     @Published private(set) var state: State = .idle
     /// The live (on-device) or finalized (OpenRouter) transcript of the CURRENT dictation session.
@@ -636,6 +636,7 @@ struct MicButton: View {
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.chatCoveredAbove) private var chatCoveredAbove
     /// The enclosing composer's level meter, when there is one; it drives the waveform
     /// and the glowing border.
     @Environment(VoiceLevelMeter.self) private var meter: VoiceLevelMeter?
@@ -645,16 +646,26 @@ struct MicButton: View {
     @State private var showNote = false
     /// Stable registration token for hardware button toggles (`DJIMicController`).
     @State private var djiMicTargetID = UUID()
+    /// Tracks whether the active dictation session was started by DJI Mic hardware so
+    /// BLE link loss stops hardware-started sessions without interrupting touch dictation.
+    @State private var startedByHardware = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Active only when the enclosing composer is active and no presentation covers it from above.
+    private var isEffectivelyActive: Bool {
+        isActive && !chatCoveredAbove
+    }
 
     var body: some View {
         Button {
             if dictator.isRecording {
+                startedByHardware = false
                 dictator.stop()
             } else if dictator.state == .transcribing || dictator.state == .requesting {
+                startedByHardware = false
                 dictator.cancel()
             } else {
-                startDictation()
+                startDictation(startedByHardware: false)
             }
         } label: {
             ZStack {
@@ -696,29 +707,39 @@ struct MicButton: View {
         .onChange(of: dictator.state) { _, state in
             recording?.wrappedValue = dictator.isBusy
             if state == .recording { meter?.begin() } else { meter?.end() }
+            if state != .recording && state != .requesting {
+                startedByHardware = false
+            }
         }
         .onAppear { syncDJIMicTarget() }
-        .onChange(of: isActive) { _, active in
-            if !active { dictator.cancel() }
+        .onChange(of: isEffectivelyActive) { _, active in
+            if !active {
+                startedByHardware = false
+                dictator.cancel()
+            }
             syncDJIMicTarget()
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { dictator.cancel() }
+            if phase != .active {
+                startedByHardware = false
+                dictator.cancel()
+            }
             syncDJIMicTarget()
         }
         .onChange(of: isEnabled) { _, _ in
-            DJIMicController.shared.updateToggleHandler(id: djiMicTargetID) {
-                handleHardwareToggle()
+            DJIMicController.shared.updateTargetHandler(id: djiMicTargetID) { event in
+                handleHardwareEvent(event)
             }
         }
         .onChange(of: context) { _, _ in
-            DJIMicController.shared.updateToggleHandler(id: djiMicTargetID) {
-                handleHardwareToggle()
+            DJIMicController.shared.updateTargetHandler(id: djiMicTargetID) { event in
+                handleHardwareEvent(event)
             }
         }
         .onDisappear {
+            startedByHardware = false
             dictator.cancel()
-            DJIMicController.shared.unregisterToggleTarget(id: djiMicTargetID)
+            DJIMicController.shared.unregisterTarget(id: djiMicTargetID)
         }
         .onChange(of: dictator.note) { _, n in showNote = n != nil }
         .alert("Dictation", isPresented: $showNote, presenting: dictator.note) { _ in
@@ -726,41 +747,48 @@ struct MicButton: View {
         } message: { Text($0) }
     }
 
-    private func startDictation() {
+    private func startDictation(startedByHardware: Bool) {
+        self.startedByHardware = startedByHardware
         base = text
         onStart()
         let meter = meter
         dictator.levelHandler = { level in meter?.push(level) }
         dictator.start(context: context)
+        if dictator.state != .recording && dictator.state != .requesting {
+            self.startedByHardware = false
+        }
     }
 
     private func syncDJIMicTarget() {
-        if isActive && scenePhase == .active {
-            DJIMicController.shared.registerToggleTarget(id: djiMicTargetID) {
-                handleHardwareToggle()
+        if isEffectivelyActive && scenePhase == .active {
+            DJIMicController.shared.registerTarget(id: djiMicTargetID) { event in
+                handleHardwareEvent(event)
             }
         } else {
-            DJIMicController.shared.unregisterToggleTarget(id: djiMicTargetID)
+            DJIMicController.shared.unregisterTarget(id: djiMicTargetID)
         }
     }
 
-    private func handleHardwareToggle() {
-        let phase: DJIMicDictationPhase
-        switch dictator.state {
-        case .idle: phase = .idle
-        case .requesting: phase = .requesting
-        case .recording: phase = .recording
-        case .transcribing: phase = .transcribing
-        case .denied: phase = .denied
-        case .unavailable: phase = .unavailable
-        }
-        switch DJIMicTogglePolicy.action(for: phase, composerEnabled: isEnabled) {
-        case .start:
-            startDictation()
-        case .stop:
-            dictator.stop()
-        case .ignore:
-            break
+    private func handleHardwareEvent(_ event: DJIMicTargetEvent) {
+        switch event {
+        case .buttonPressed(let edge):
+            switch DJIMicTogglePolicy.action(for: dictator.state, edge: edge, composerEnabled: isEnabled) {
+            case .start:
+                startDictation(startedByHardware: true)
+            case .stop:
+                startedByHardware = false
+                dictator.stop()
+            case .ignore:
+                break
+            }
+        case .hardwareLinkLost:
+            switch DJIMicTogglePolicy.disconnectAction(for: dictator.state, startedByHardware: startedByHardware) {
+            case .stop:
+                startedByHardware = false
+                dictator.stop()
+            case .start, .ignore:
+                break
+            }
         }
     }
 }

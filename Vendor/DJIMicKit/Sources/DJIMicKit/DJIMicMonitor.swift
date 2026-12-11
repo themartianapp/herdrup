@@ -23,12 +23,17 @@ extension DJIMicUUIDs {
 ///   permission prompt until the user enables the feature or starts scanning/connecting.
 /// - **Zero pairing or handshake writes:** Connects via standard BLE GATT, discovers service `0xFFF0`
 ///   and characteristic `0xFFF4`, and enables notifications with `setNotifyValue(true, for:)`.
+/// - **Orthogonal discovery vs reconnect:** Manual device discovery (`isScanningForDevices`) never erases
+///   saved-device reconnect intent; stopping manual discovery cleanly resumes auto-reconnect.
 /// - **Baseline-safe button detection:** Feeds validated telemetry frames into ``DJIMicButtonDetector``
 ///   and resets the detector on disconnect so initial connect and auto-reconnect never fire a false toggle.
 @MainActor
 public final class DJIMicMonitor: ObservableObject {
     /// Current Bluetooth / connection lifecycle state.
     @Published public private(set) var connectionState: DJIMicConnectionState = .idle
+
+    /// Whether a user-initiated foreground discovery scan is active (independent of saved-device reconnects).
+    @Published public private(set) var isScanningForDevices: Bool = false
 
     /// DJI Mic peripherals discovered during the current or most recent scan.
     @Published public private(set) var discoveredDevices: [DJIMicDevice] = []
@@ -69,17 +74,11 @@ public final class DJIMicMonitor: ObservableObject {
         }
     }
 
-    private enum PendingAction: Equatable {
-        case scan
-        case connect(DJIMicDevice)
-    }
-
     private var centralManager: CBCentralManager?
     private let delegateProxy = DelegateProxy()
     private var peripheralsByID: [UUID: CBPeripheral] = [:]
     private var activePeripheral: CBPeripheral?
-    private var savedTarget: DJIMicDevice?
-    private var pendingAction: PendingAction?
+    private var coordinator = DJIMicScanReconnectState()
     private var detector: DJIMicButtonDetector
     private var reconnectTask: Task<Void, Never>?
     private var reconnectAttempt: Int = 0
@@ -106,78 +105,71 @@ public final class DJIMicMonitor: ObservableObject {
     /// detector baseline, and releases `CBCentralManager`.
     public func setEnabled(_ enabled: Bool) {
         if enabled {
-            guard !isEnabled else { return }
-            isEnabled = true
+            guard !coordinator.isEnabled else { return }
             let central = ensureCentralManager()
-            if central.state == .poweredOn {
-                if let target = savedTarget {
-                    beginConnect(to: target, using: central, isReconnect: false)
-                } else {
-                    updateConnectionState(.idle)
-                }
-            } else {
-                syncState(for: central.state)
-            }
+            let effect = coordinator.setEnabled(bluetoothAvailability: Self.availability(for: central.state))
+            publishCoordinatorState()
+            applyBluetoothEffect(effect, using: central)
         } else {
-            isEnabled = false
             cancelReconnect()
-            pendingAction = nil
             stopScanIfNeeded()
             if let peripheral = activePeripheral {
                 peripheral.delegate = nil
                 centralManager?.cancelPeripheralConnection(peripheral)
             }
             activePeripheral = nil
-            connectedDevice = nil
             detector.reset()
             peripheralsByID.removeAll()
             discoveredDevices.removeAll()
             centralManager?.delegate = nil
             centralManager = nil
-            updateConnectionState(.idle)
+            coordinator.setDisabled()
+            publishCoordinatorState()
         }
     }
 
-    /// Starts scanning for nearby DJI Mic BLE transmitters.
+    /// Starts user-initiated foreground discovery for nearby DJI Mic BLE transmitters.
+    /// Preserves any saved reconnect target so stopping discovery cleanly resumes auto-reconnect.
     public func startScanning() {
-        isEnabled = true
-        cancelReconnect()
         discoveredDevices.removeAll()
-        pendingAction = .scan
-
         let central = ensureCentralManager()
-        if central.state == .poweredOn {
-            beginScan(using: central)
-        } else {
-            syncState(for: central.state)
+        let effect = coordinator.startUserScan(bluetoothAvailability: Self.availability(for: central.state))
+        publishCoordinatorState()
+
+        if effect.cancelReconnectTimer {
+            cancelReconnect()
+        }
+        if effect.startBLEScan {
+            startBLEScan(using: central)
         }
     }
 
-    /// Stops an active BLE scan.
+    /// Stops an active user-initiated BLE discovery scan and resumes auto-reconnect if a saved device is disconnected.
     public func stopScanning() {
-        if case .scan = pendingAction {
-            pendingAction = nil
-        }
-        stopScanIfNeeded()
-        if case .scanning = connectionState {
-            updateConnectionState(.idle)
+        let poweredOn = centralManager?.state == .poweredOn
+        let effect = coordinator.stopUserScan(
+            bluetoothPoweredOn: poweredOn,
+            autoReconnect: autoReconnect
+        )
+        publishCoordinatorState()
+
+        switch effect {
+        case .noOp:
+            break
+        case .stopBLEScan:
+            stopScanIfNeeded()
+        case .stopBLEScanAndResumeReconnect(let target):
+            stopScanIfNeeded()
+            scheduleReconnect(for: target)
         }
     }
 
     /// Connects to a discovered or previously saved ``DJIMicDevice`` and subscribes to `0xFFF4`.
     public func connect(to device: DJIMicDevice) {
-        isEnabled = true
         cancelReconnect()
         reconnectAttempt = 0
-        savedTarget = device
-        pendingAction = .connect(device)
-
         let central = ensureCentralManager()
-        if central.state == .poweredOn {
-            beginConnect(to: device, using: central, isReconnect: false)
-        } else {
-            syncState(for: central.state)
-        }
+        beginConnect(to: device, using: central, isReconnect: false)
     }
 
     /// Connects to a previously paired/remembered DJI Mic by its CoreBluetooth peripheral UUID.
@@ -188,11 +180,9 @@ public final class DJIMicMonitor: ObservableObject {
         connect(to: DJIMicDevice(id: uuid, name: name))
     }
 
-    /// Disconnects from the active transmitter and cancels any pending auto-reconnect.
+    /// Disconnects from the active transmitter and cancels any pending discovery scan or auto-reconnect.
     public func disconnect() {
         cancelReconnect()
-        savedTarget = nil
-        pendingAction = nil
         reconnectAttempt = 0
         stopScanIfNeeded()
 
@@ -201,14 +191,11 @@ public final class DJIMicMonitor: ObservableObject {
             centralManager?.cancelPeripheralConnection(peripheral)
         }
         activePeripheral = nil
-        connectedDevice = nil
         detector.reset()
 
-        if let state = centralManager?.state, state != .poweredOn {
-            syncState(for: state)
-        } else {
-            updateConnectionState(.idle)
-        }
+        let availability = centralManager.map { Self.availability(for: $0.state) } ?? .poweredOn
+        coordinator.disconnect(bluetoothAvailability: availability)
+        publishCoordinatorState()
     }
 
     // MARK: - Internal CoreBluetooth lifecycle
@@ -222,17 +209,13 @@ public final class DJIMicMonitor: ObservableObject {
         return manager
     }
 
-    private func beginScan(using central: CBCentralManager) {
+    private func startBLEScan(using central: CBCentralManager) {
+        guard central.state == .poweredOn else { return }
         let services: [CBUUID]? = scanForAllServices ? nil : [DJIMicUUIDs.serviceCBUUID]
         central.scanForPeripherals(
             withServices: services,
             options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
         )
-        if case .reconnecting = connectionState {
-            // Preserve .reconnecting state during scan fallback for a saved target.
-        } else {
-            updateConnectionState(.scanning)
-        }
     }
 
     private func stopScanIfNeeded() {
@@ -242,54 +225,72 @@ public final class DJIMicMonitor: ObservableObject {
         central.stopScan()
     }
 
-    private func beginConnect(to device: DJIMicDevice, using central: CBCentralManager, isReconnect: Bool) {
-        stopScanIfNeeded()
+    private func resolvePeripheral(for id: UUID, using central: CBCentralManager) -> CBPeripheral? {
+        if let cached = peripheralsByID[id] {
+            return cached
+        }
+        if let retrieved = central.retrievePeripherals(withIdentifiers: [id]).first {
+            peripheralsByID[id] = retrieved
+            return retrieved
+        }
+        return nil
+    }
 
+    private func beginConnect(to device: DJIMicDevice, using central: CBCentralManager, isReconnect: Bool) {
         if let existing = activePeripheral, existing.identifier != device.id {
             existing.delegate = nil
             central.cancelPeripheralConnection(existing)
             activePeripheral = nil
-            connectedDevice = nil
             detector.reset()
         }
 
-        let targetPeripheral: CBPeripheral?
-        if let cached = peripheralsByID[device.id] {
-            targetPeripheral = cached
-        } else if let retrieved = central.retrievePeripherals(withIdentifiers: [device.id]).first {
-            peripheralsByID[device.id] = retrieved
-            targetPeripheral = retrieved
-        } else {
-            targetPeripheral = nil
-        }
+        let availability = Self.availability(for: central.state)
+        let targetPeripheral: CBPeripheral? = (availability == .poweredOn)
+            ? resolvePeripheral(for: device.id, using: central)
+            : nil
 
-        updateConnectionState(isReconnect ? .reconnecting(device) : .connecting(device))
+        let effect = coordinator.beginConnect(
+            to: device,
+            isReconnect: isReconnect,
+            peripheralCached: targetPeripheral != nil,
+            bluetoothAvailability: availability
+        )
+        publishCoordinatorState()
 
-        if let peripheral = targetPeripheral {
-            activePeripheral = peripheral
-            peripheral.delegate = delegateProxy
-            central.connect(peripheral, options: nil)
-        } else {
-            // Peripheral not cached yet; scan until it advertises and connect on discovery.
-            pendingAction = .connect(device)
-            beginScan(using: central)
+        switch effect {
+        case .waitForBluetoothPowerOn:
+            break
+        case .connectDirect(let stopBLEScan):
+            if stopBLEScan {
+                stopScanIfNeeded()
+            }
+            if let peripheral = targetPeripheral {
+                activePeripheral = peripheral
+                peripheral.delegate = delegateProxy
+                central.connect(peripheral, options: nil)
+            }
+        case .scanForTarget:
+            startBLEScan(using: central)
         }
     }
 
     private func scheduleReconnect(for target: DJIMicDevice) {
         cancelReconnect()
-        guard isEnabled, autoReconnect, savedTarget?.id == target.id else {
+        guard coordinator.isEnabled, autoReconnect, coordinator.reconnectTarget?.id == target.id else {
             return
         }
 
-        updateConnectionState(.reconnecting(target))
         let delaySeconds = min(1 << min(reconnectAttempt, 5), 30)
         reconnectAttempt += 1
 
         reconnectTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(delaySeconds))
             guard !Task.isCancelled, let self else { return }
-            guard self.isEnabled, self.autoReconnect, let currentTarget = self.savedTarget, currentTarget.id == target.id else {
+            guard self.coordinator.isEnabled,
+                  self.autoReconnect,
+                  !self.coordinator.isScanningForDevices,
+                  let currentTarget = self.coordinator.reconnectTarget,
+                  currentTarget.id == target.id else {
                 return
             }
             guard let central = self.centralManager, central.state == .poweredOn else {
@@ -297,8 +298,10 @@ public final class DJIMicMonitor: ObservableObject {
             }
             // Alternate between direct retrievePeripherals and scan fallback when repeated attempts fail.
             if self.reconnectAttempt.isMultiple(of: 2) {
-                self.pendingAction = .connect(currentTarget)
-                self.beginScan(using: central)
+                if self.coordinator.beginReconnectScanFallback(for: currentTarget) {
+                    self.publishCoordinatorState()
+                    self.startBLEScan(using: central)
+                }
             } else {
                 self.beginConnect(to: currentTarget, using: central, isReconnect: true)
             }
@@ -310,43 +313,48 @@ public final class DJIMicMonitor: ObservableObject {
         reconnectTask = nil
     }
 
-    private func syncState(for bluetoothState: CBManagerState) {
-        switch bluetoothState {
-        case .unsupported:
-            updateConnectionState(.bluetoothUnavailable)
-        case .unauthorized:
-            updateConnectionState(.unauthorized)
-        case .poweredOff:
+    private func applyBluetoothEffect(_ effect: DJIMicScanReconnectState.BluetoothEffect, using central: CBCentralManager) {
+        switch effect {
+        case .none:
+            break
+        case .cancelReconnectAndStopScan:
             cancelReconnect()
+            stopScanIfNeeded()
             activePeripheral?.delegate = nil
             activePeripheral = nil
-            connectedDevice = nil
             detector.reset()
-            updateConnectionState(.poweredOff)
-        case .poweredOn:
-            if let action = pendingAction {
-                switch action {
-                case .scan:
-                    beginScan(using: ensureCentralManager())
-                case .connect(let device):
-                    beginConnect(to: device, using: ensureCentralManager(), isReconnect: false)
-                }
-            } else if isEnabled, autoReconnect, let target = savedTarget {
-                beginConnect(to: target, using: ensureCentralManager(), isReconnect: true)
-            } else {
-                updateConnectionState(.idle)
-            }
-        case .resetting, .unknown:
-            break
-        @unknown default:
-            updateConnectionState(.bluetoothUnavailable)
+        case .startDiscoveryScan:
+            startBLEScan(using: central)
+        case .beginConnect(let device, let isReconnect):
+            beginConnect(to: device, using: central, isReconnect: isReconnect)
         }
     }
 
-    private func updateConnectionState(_ newState: DJIMicConnectionState) {
-        guard connectionState != newState else { return }
-        connectionState = newState
-        emit(.connectionChanged(newState))
+    private func publishCoordinatorState() {
+        if isEnabled != coordinator.isEnabled {
+            isEnabled = coordinator.isEnabled
+        }
+        if isScanningForDevices != coordinator.isScanningForDevices {
+            isScanningForDevices = coordinator.isScanningForDevices
+        }
+        if connectedDevice != coordinator.connectedDevice {
+            connectedDevice = coordinator.connectedDevice
+        }
+        if connectionState != coordinator.connectionState {
+            connectionState = coordinator.connectionState
+            emit(.connectionChanged(connectionState))
+        }
+    }
+
+    private static func availability(for state: CBManagerState) -> DJIMicBluetoothAvailability {
+        switch state {
+        case .poweredOn: return .poweredOn
+        case .poweredOff: return .poweredOff
+        case .unauthorized: return .unauthorized
+        case .unsupported: return .unsupported
+        case .resetting, .unknown: return .transient
+        @unknown default: return .unsupported
+        }
     }
 
     private func addSubscriber(_ id: UUID, continuation: AsyncStream<DJIMicEvent>.Continuation) {
@@ -364,7 +372,8 @@ public final class DJIMicMonitor: ObservableObject {
     }
 
     private func deviceDescriptor(for peripheral: CBPeripheral, fallbackName: String? = nil, rssi: Int? = nil) -> DJIMicDevice {
-        let resolvedName = [fallbackName, peripheral.name, savedTarget?.id == peripheral.identifier ? savedTarget?.name : nil]
+        let targetName = coordinator.reconnectTarget?.id == peripheral.identifier ? coordinator.reconnectTarget?.name : nil
+        let resolvedName = [fallbackName, peripheral.name, targetName]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .first(where: { !$0.isEmpty }) ?? "DJI Mic"
         return DJIMicDevice(id: peripheral.identifier, name: resolvedName, rssi: rssi)
@@ -374,7 +383,12 @@ public final class DJIMicMonitor: ObservableObject {
 
     private func handleDidUpdateState(_ central: CBCentralManager) {
         guard central === centralManager else { return }
-        syncState(for: central.state)
+        let effect = coordinator.bluetoothStateChanged(
+            to: Self.availability(for: central.state),
+            autoReconnect: autoReconnect
+        )
+        publishCoordinatorState()
+        applyBluetoothEffect(effect, using: central)
     }
 
     private func handleDidDiscover(
@@ -387,7 +401,7 @@ public final class DJIMicMonitor: ObservableObject {
     ) {
         guard central === centralManager else { return }
 
-        let isSavedTarget = savedTarget?.id == peripheral.identifier
+        let isSavedTarget = coordinator.reconnectTarget?.id == peripheral.identifier
         let matchesAdvertisement = DJIMicUUIDs.isDJIMicAdvertising(
             name: advertisedName ?? peripheral.name,
             serviceUUIDs: serviceUUIDs,
@@ -412,28 +426,29 @@ public final class DJIMicMonitor: ObservableObject {
             discoveredDevices.append(device)
         }
 
-        if case .connect(let target) = pendingAction, target.id == device.id {
-            pendingAction = nil
-            savedTarget = device
-            let isReconnecting: Bool
-            if case .reconnecting = connectionState {
-                isReconnecting = true
-            } else {
-                isReconnecting = false
+        let effect = coordinator.handleDiscovered(device, autoReconnect: autoReconnect)
+        publishCoordinatorState()
+
+        if case .connectPeripheral(_, _, let stopBLEScan) = effect {
+            if stopBLEScan {
+                stopScanIfNeeded()
             }
-            beginConnect(to: device, using: central, isReconnect: isReconnecting)
+            activePeripheral = peripheral
+            peripheral.delegate = delegateProxy
+            central.connect(peripheral, options: nil)
         }
     }
 
     private func handleDidConnect(_ central: CBCentralManager, peripheral: CBPeripheral) {
         guard central === centralManager, peripheral.identifier == activePeripheral?.identifier else { return }
-        pendingAction = nil
         reconnectAttempt = 0
         cancelReconnect()
         detector.reset()
 
         let device = deviceDescriptor(for: peripheral)
-        savedTarget = device
+        coordinator.handlePeripheralConnected(device)
+        publishCoordinatorState()
+
         peripheral.delegate = delegateProxy
         peripheral.discoverServices([DJIMicUUIDs.serviceCBUUID])
     }
@@ -442,30 +457,34 @@ public final class DJIMicMonitor: ObservableObject {
         guard central === centralManager, peripheral.identifier == activePeripheral?.identifier else { return }
         detector.reset()
         activePeripheral = nil
-        connectedDevice = nil
 
-        if isEnabled, autoReconnect, let target = savedTarget, target.id == peripheral.identifier {
+        let effect = coordinator.handleDisconnectOrFailure(
+            peripheralID: peripheral.identifier,
+            autoReconnect: autoReconnect
+        )
+        publishCoordinatorState()
+        if case .scheduleReconnect(let target) = effect {
             scheduleReconnect(for: target)
-        } else {
-            updateConnectionState(.idle)
         }
     }
 
     private func handleDidDisconnect(_ central: CBCentralManager, peripheral: CBPeripheral) {
         guard central === centralManager else { return }
         let wasActive = peripheral.identifier == activePeripheral?.identifier
-            || peripheral.identifier == connectedDevice?.id
+            || peripheral.identifier == coordinator.connectedDevice?.id
         guard wasActive else { return }
 
         detector.reset()
         peripheral.delegate = nil
         activePeripheral = nil
-        connectedDevice = nil
 
-        if isEnabled, autoReconnect, let target = savedTarget, target.id == peripheral.identifier {
+        let effect = coordinator.handleDisconnectOrFailure(
+            peripheralID: peripheral.identifier,
+            autoReconnect: autoReconnect
+        )
+        publishCoordinatorState()
+        if case .scheduleReconnect(let target) = effect {
             scheduleReconnect(for: target)
-        } else {
-            updateConnectionState(.idle)
         }
     }
 
@@ -508,9 +527,8 @@ public final class DJIMicMonitor: ObservableObject {
         }
 
         let device = deviceDescriptor(for: peripheral)
-        savedTarget = device
-        connectedDevice = device
-        updateConnectionState(.connected(device))
+        coordinator.handleSubscribed(device)
+        publishCoordinatorState()
     }
 
     private func handleDidUpdateValue(_ peripheral: CBPeripheral, characteristic: CBCharacteristic, error: Error?) {
@@ -521,26 +539,25 @@ public final class DJIMicMonitor: ObservableObject {
             return
         }
 
-        do {
-            let frame = try DUMLFrame(data: data)
-            if let telemetry = try? DJIMicTelemetry(frame: frame) {
-                latestTelemetry = telemetry
-                emit(.telemetry(telemetry))
+        switch DUMLPacket.parse(data) {
+        case .success(.telemetry(let telemetry)):
+            latestTelemetry = telemetry
+            emit(.telemetry(telemetry))
 
-                let transition = detector.process(telemetry)
-                if case .toggled(let isRecording) = transition {
-                    emit(.buttonToggled(isRecording: isRecording, telemetry: telemetry))
-                    onButtonToggle?(isRecording)
-                }
-            } else if let deviceInfo = DJIMicDeviceInfo(frame: frame) {
-                latestDeviceInfo = deviceInfo
+            let transition = detector.process(telemetry)
+            if case .toggled(let isRecording) = transition {
+                emit(.buttonToggled(isRecording: isRecording, telemetry: telemetry))
+                onButtonToggle?(isRecording)
             }
-        } catch let parseError as DJIMicParseError {
-            if case .truncatedFrame(let expected, let actual) = parseError {
-                emit(.truncatedMTU(expected: expected, actual: actual))
-            }
-        } catch {
-            // Non-protocol errors are ignored without disturbing detector baseline.
+        case .success(.deviceInfo(let deviceInfo)):
+            latestDeviceInfo = deviceInfo
+        case .success(.other):
+            break
+        case .failure(.truncatedFrame(let expected, let actual)):
+            emit(.truncatedMTU(expected: expected, actual: actual))
+        case .failure:
+            // Malformed or corrupted frames are ignored without disturbing detector baseline.
+            break
         }
     }
 

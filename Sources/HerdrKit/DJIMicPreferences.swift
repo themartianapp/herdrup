@@ -28,13 +28,6 @@ public struct DJIMicSavedDevice: Equatable, Hashable, Sendable {
     }
 }
 
-/// Lifecycle action computed from `DJIMicPreferences` and current monitor/app state.
-public enum DJIMicLifecycleAction: Equatable, Sendable {
-    case none
-    case connectSaved(DJIMicSavedDevice)
-    case stopScanning
-}
-
 /// Pure, CoreBluetooth-free preferences and lifecycle policy for the optional DJI Mic trigger.
 ///
 /// Always **off by default** (`enabled == false`) so users who do not enable a DJI Mic in
@@ -42,14 +35,6 @@ public enum DJIMicLifecycleAction: Equatable, Sendable {
 public struct DJIMicPreferences: Equatable, Sendable {
     public var enabled: Bool
     public var savedDevice: DJIMicSavedDevice?
-
-    public var savedDeviceID: String? {
-        savedDevice?.id.uuidString
-    }
-
-    public var savedDeviceName: String? {
-        savedDevice?.name
-    }
 
     public init(enabled: Bool = false, savedDevice: DJIMicSavedDevice? = nil) {
         self.enabled = enabled
@@ -110,31 +95,24 @@ public struct DJIMicPreferences: Equatable, Sendable {
         self.savedDevice = nil
     }
 
-    /// Whether the app should attempt to reconnect to a saved DJI Mic when becoming active.
-    public var shouldAutoConnectOnForeground: Bool {
-        enabled && savedDevice != nil
+    /// Returns the saved DJI Mic to reconnect when the app launches or enters `.active`, or `nil`
+    /// when disabled, already connected/connecting/reconnecting, or no device is saved.
+    public func foregroundDeviceToReconnect(isAlreadyConnectedOrConnecting: Bool) -> DJIMicSavedDevice? {
+        guard enabled, !isAlreadyConnectedOrConnecting else {
+            return nil
+        }
+        return savedDevice
     }
 
-    /// Decides what Bluetooth lifecycle action to take when the app launches or enters `.active`.
-    public func foregroundAction(isAlreadyConnectedOrConnecting: Bool) -> DJIMicLifecycleAction {
-        guard enabled, !isAlreadyConnectedOrConnecting, let savedDevice else {
-            return .none
-        }
-        return .connectSaved(savedDevice)
-    }
-
-    /// Decides what Bluetooth lifecycle action to take when the app enters `.background`.
-    /// Active discovery scans pause in the background; an existing peripheral connection stays intact.
-    public func backgroundAction(isScanning: Bool) -> DJIMicLifecycleAction {
-        guard enabled, isScanning else {
-            return .none
-        }
-        return .stopScanning
+    /// Returns `true` when entering `.background` should stop an active foreground discovery scan.
+    /// An existing peripheral connection stays intact.
+    public func shouldStopScanningOnBackground(isScanning: Bool) -> Bool {
+        enabled && isScanning
     }
 }
 
-/// Platform-independent mirror of `SpeechDictator.State` used by `DJIMicTogglePolicy`.
-public enum DJIMicDictationPhase: Equatable, Sendable {
+/// Shared voice dictation lifecycle state used by both `SpeechDictator` and `DJIMicTogglePolicy`.
+public enum SpeechDictationState: Equatable, Hashable, Sendable {
     case idle
     case requesting
     case recording
@@ -143,38 +121,92 @@ public enum DJIMicDictationPhase: Equatable, Sendable {
     case unavailable
 }
 
-/// Action to execute when a DJI Mic hardware button toggle arrives at the active composer.
+/// Edge direction of a DJI Mic transmitter recording-state transition (`0 -> 1` vs `1 -> 0`).
+public enum DJIMicButtonEdge: Equatable, Hashable, Sendable {
+    /// Transmitter transitioned `0 -> 1` (started recording).
+    case started
+    /// Transmitter transitioned `1 -> 0` (stopped recording).
+    case stopped
+
+    public init(isRecording: Bool) {
+        self = isRecording ? .started : .stopped
+    }
+}
+
+/// Hardware event routed from `DJIMicController` to mounted voice composers.
+public enum DJIMicTargetEvent: Equatable, Hashable, Sendable {
+    /// Transmitter button transitioned (`0 -> 1` `.started` or `1 -> 0` `.stopped`).
+    case buttonPressed(DJIMicButtonEdge)
+    /// BLE link dropped, DJI Mic was disabled, or the saved device was forgotten.
+    case hardwareLinkLost
+}
+
+/// Action to execute in a composer in response to a DJI Mic hardware event.
 public enum DJIMicToggleAction: Equatable, Sendable {
     case start
     case stop
     case ignore
 }
 
-/// Pure state-transition policy mapping a DJI Mic button toggle + current dictation state to an action.
+/// Pure state-transition policy mapping DJI Mic hardware events + current dictation state to an action.
 ///
-/// - `.idle` / `.denied` / `.unavailable` (when composer is enabled) -> `.start`
-/// - `.recording` -> `.stop` (always allowed so a hot mic can always be stopped)
-/// - `.requesting` / `.transcribing` -> `.ignore` (never interrupt in-flight permission or upload)
+/// Button transitions:
+/// - Rising edge (`.started`, `0 -> 1`):
+///   - `.idle` / `.denied` / `.unavailable` (when composer is enabled) -> `.start`
+///   - `.recording` -> `.stop`
+///   - `.requesting` / `.transcribing` -> `.ignore`
+/// - Falling edge (`.stopped`, `1 -> 0`):
+///   - `.recording` / `.requesting` -> `.stop`
+///   - `.idle` / `.denied` / `.unavailable` / `.transcribing` -> `.ignore` (never starts a new dictation)
+///
+/// Hardware link loss:
+/// - Stops ONLY a session started by DJI Mic hardware (`startedByHardware == true`) while `.recording` or `.requesting`.
+/// - Touch-started dictation (`startedByHardware == false`) is NEVER interrupted.
 public enum DJIMicTogglePolicy {
     public static func action(
-        for phase: DJIMicDictationPhase,
+        for state: SpeechDictationState,
+        edge: DJIMicButtonEdge,
         composerEnabled: Bool = true
     ) -> DJIMicToggleAction {
-        switch phase {
-        case .recording:
+        switch edge {
+        case .started:
+            switch state {
+            case .recording:
+                return .stop
+            case .requesting, .transcribing:
+                return .ignore
+            case .idle, .denied, .unavailable:
+                return composerEnabled ? .start : .ignore
+            }
+        case .stopped:
+            switch state {
+            case .recording, .requesting:
+                return .stop
+            case .idle, .denied, .unavailable, .transcribing:
+                return .ignore
+            }
+        }
+    }
+
+    public static func disconnectAction(
+        for state: SpeechDictationState,
+        startedByHardware: Bool
+    ) -> DJIMicToggleAction {
+        guard startedByHardware else { return .ignore }
+        switch state {
+        case .recording, .requesting:
             return .stop
-        case .requesting, .transcribing:
+        case .idle, .transcribing, .denied, .unavailable:
             return .ignore
-        case .idle, .denied, .unavailable:
-            return composerEnabled ? .start : .ignore
         }
     }
 }
 
 /// Ordered registry tracking which mounted voice composer currently owns hardware button toggles.
 ///
-/// Most-recently registered active composer wins; unregistering it cleanly falls back to the
-/// previously active mounted composer (if any) or becomes a no-op when none is active.
+/// Most-recently registered active composer wins for button presses; unregistering it cleanly falls back
+/// to the previously active mounted composer (if any) or becomes a no-op when none is active.
+/// Hardware link loss broadcasts to all registered composers so any hardware-started session stops cleanly.
 public struct DJIMicTargetRouter<Handler> {
     private struct Entry {
         let id: UUID
@@ -207,7 +239,7 @@ public struct DJIMicTargetRouter<Handler> {
         entries[index].handler = handler
     }
 
-    /// Unregisters `id` (for example on view disappear or tab switch).
+    /// Unregisters `id` (for example on view disappear, tab switch, or modal sheet cover).
     public mutating func unregister(id: UUID) {
         entries.removeAll { $0.id == id }
     }
@@ -216,15 +248,32 @@ public struct DJIMicTargetRouter<Handler> {
     public func activeHandler() -> Handler? {
         entries.last?.handler
     }
+
+    /// Returns all registered handlers in registration order.
+    public func allHandlers() -> [Handler] {
+        entries.map(\.handler)
+    }
 }
 
-extension DJIMicTargetRouter where Handler == () -> Void {
-    /// Invokes the active composer's toggle closure if one is registered.
+extension DJIMicTargetRouter where Handler == (DJIMicTargetEvent) -> Void {
+    /// Invokes the active composer's handler with a button edge event if one is registered.
     /// Returns `true` when dispatched, `false` when no composer is active (clean no-op).
     @discardableResult
-    public func dispatchToggle() -> Bool {
+    public func dispatchButtonPress(_ edge: DJIMicButtonEdge) -> Bool {
         guard let handler = activeHandler() else { return false }
-        handler()
+        handler(.buttonPressed(edge))
         return true
+    }
+
+    /// Broadcasts `.hardwareLinkLost` to every registered composer so any hardware-started
+    /// dictation stops immediately without interrupting touch-started sessions.
+    /// Returns the number of registered composers notified.
+    @discardableResult
+    public func dispatchHardwareLinkLost() -> Int {
+        let handlers = allHandlers()
+        for handler in handlers {
+            handler(.hardwareLinkLost)
+        }
+        return handlers.count
     }
 }

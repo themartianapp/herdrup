@@ -14,11 +14,8 @@ final class DJIMicPreferencesTests: XCTestCase {
         let fresh = DJIMicPreferences()
         XCTAssertFalse(fresh.enabled)
         XCTAssertNil(fresh.savedDevice)
-        XCTAssertNil(fresh.savedDeviceID)
-        XCTAssertNil(fresh.savedDeviceName)
-        XCTAssertFalse(fresh.shouldAutoConnectOnForeground)
-        XCTAssertEqual(fresh.foregroundAction(isAlreadyConnectedOrConnecting: false), .none)
-        XCTAssertEqual(fresh.backgroundAction(isScanning: true), .none)
+        XCTAssertNil(fresh.foregroundDeviceToReconnect(isAlreadyConnectedOrConnecting: false))
+        XCTAssertFalse(fresh.shouldStopScanningOnBackground(isScanning: true))
 
         let (defaults, suite) = makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -37,7 +34,7 @@ final class DJIMicPreferencesTests: XCTestCase {
         )
         XCTAssertTrue(badUUID.enabled)
         XCTAssertNil(badUUID.savedDevice)
-        XCTAssertFalse(badUUID.shouldAutoConnectOnForeground)
+        XCTAssertNil(badUUID.foregroundDeviceToReconnect(isAlreadyConnectedOrConnecting: false))
 
         let id = UUID()
         let blankName = DJIMicPreferences.resolve(
@@ -47,8 +44,8 @@ final class DJIMicPreferencesTests: XCTestCase {
         )
         XCTAssertTrue(blankName.enabled)
         XCTAssertEqual(blankName.savedDevice, DJIMicSavedDevice(id: id, name: DJIMicSavedDevice.defaultName))
-        XCTAssertEqual(blankName.savedDeviceName, "DJI Mic")
-        XCTAssertEqual(blankName.savedDeviceID, id.uuidString)
+        XCTAssertEqual(blankName.savedDevice?.name, "DJI Mic")
+        XCTAssertEqual(blankName.savedDevice?.id, id)
     }
 
     func testEnableDisableRememberForgetAndPersistenceRoundTrip() {
@@ -57,6 +54,7 @@ final class DJIMicPreferencesTests: XCTestCase {
 
         var prefs = DJIMicPreferences.load(from: defaults)
         let deviceID = UUID()
+        let expectedSaved = DJIMicSavedDevice(id: deviceID, name: "DJI Mic 3 TX-f8a77d")
 
         prefs.setEnabled(true)
         prefs.rememberDevice(id: deviceID, name: "  DJI Mic 3 TX-f8a77d  ")
@@ -64,8 +62,8 @@ final class DJIMicPreferencesTests: XCTestCase {
 
         var reloaded = DJIMicPreferences.load(from: defaults)
         XCTAssertTrue(reloaded.enabled)
-        XCTAssertEqual(reloaded.savedDevice, DJIMicSavedDevice(id: deviceID, name: "DJI Mic 3 TX-f8a77d"))
-        XCTAssertTrue(reloaded.shouldAutoConnectOnForeground)
+        XCTAssertEqual(reloaded.savedDevice, expectedSaved)
+        XCTAssertEqual(reloaded.foregroundDeviceToReconnect(isAlreadyConnectedOrConnecting: false), expectedSaved)
 
         // Disabling preserves the saved device while suppressing auto-connect.
         reloaded.setEnabled(false)
@@ -73,20 +71,18 @@ final class DJIMicPreferencesTests: XCTestCase {
 
         var afterDisable = DJIMicPreferences.load(from: defaults)
         XCTAssertFalse(afterDisable.enabled)
-        XCTAssertEqual(afterDisable.savedDevice?.id, deviceID)
-        XCTAssertFalse(afterDisable.shouldAutoConnectOnForeground)
-        XCTAssertEqual(afterDisable.foregroundAction(isAlreadyConnectedOrConnecting: false), .none)
+        XCTAssertEqual(afterDisable.savedDevice, expectedSaved)
+        XCTAssertNil(afterDisable.foregroundDeviceToReconnect(isAlreadyConnectedOrConnecting: false))
 
         // Re-enabling restores auto-connect for the remembered device.
         afterDisable.setEnabled(true)
         afterDisable.save(to: defaults)
         XCTAssertEqual(
-            afterDisable.foregroundAction(isAlreadyConnectedOrConnecting: false),
-            .connectSaved(DJIMicSavedDevice(id: deviceID, name: "DJI Mic 3 TX-f8a77d"))
+            afterDisable.foregroundDeviceToReconnect(isAlreadyConnectedOrConnecting: false),
+            expectedSaved
         )
-        XCTAssertEqual(
-            afterDisable.foregroundAction(isAlreadyConnectedOrConnecting: true),
-            .none
+        XCTAssertNil(
+            afterDisable.foregroundDeviceToReconnect(isAlreadyConnectedOrConnecting: true)
         )
 
         // Forgetting removes stored ID and name while leaving enabled on.
@@ -98,78 +94,192 @@ final class DJIMicPreferencesTests: XCTestCase {
         XCTAssertNil(afterForget.savedDevice)
         XCTAssertNil(defaults.string(forKey: DJIMicSettingsKeys.savedDeviceID))
         XCTAssertNil(defaults.string(forKey: DJIMicSettingsKeys.savedDeviceName))
-        XCTAssertEqual(afterForget.foregroundAction(isAlreadyConnectedOrConnecting: false), .none)
+        XCTAssertNil(afterForget.foregroundDeviceToReconnect(isAlreadyConnectedOrConnecting: false))
     }
 
-    func testBackgroundActionOnlyStopsActiveScanWhenEnabled() {
+    func testBackgroundScanPolicyOnlyStopsActiveScanWhenEnabled() {
         var prefs = DJIMicPreferences(enabled: false, savedDevice: nil)
-        XCTAssertEqual(prefs.backgroundAction(isScanning: true), .none)
-        XCTAssertEqual(prefs.backgroundAction(isScanning: false), .none)
+        XCTAssertFalse(prefs.shouldStopScanningOnBackground(isScanning: true))
+        XCTAssertFalse(prefs.shouldStopScanningOnBackground(isScanning: false))
 
         prefs.setEnabled(true)
-        XCTAssertEqual(prefs.backgroundAction(isScanning: true), .stopScanning)
-        XCTAssertEqual(prefs.backgroundAction(isScanning: false), .none)
+        XCTAssertTrue(prefs.shouldStopScanningOnBackground(isScanning: true))
+        XCTAssertFalse(prefs.shouldStopScanningOnBackground(isScanning: false))
     }
 
-    func testTogglePolicyStateMachine() {
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: .idle), .start)
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: .denied), .start)
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: .unavailable), .start)
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: .recording), .stop)
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: .requesting), .ignore)
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: .transcribing), .ignore)
+    func testRisingEdgeTogglePolicyStateMachine() {
+        XCTAssertEqual(DJIMicButtonEdge(isRecording: true), .started)
+        XCTAssertEqual(DJIMicButtonEdge(isRecording: false), .stopped)
 
-        // Disabled composer ignores start, but still allows stopping a hot mic.
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: .idle, composerEnabled: false), .ignore)
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: .denied, composerEnabled: false), .ignore)
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: .unavailable, composerEnabled: false), .ignore)
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: .requesting, composerEnabled: false), .ignore)
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: .transcribing, composerEnabled: false), .ignore)
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: .recording, composerEnabled: false), .stop)
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: .idle, edge: .started), .start)
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: .denied, edge: .started), .start)
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: .unavailable, edge: .started), .start)
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: .recording, edge: .started), .stop)
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: .requesting, edge: .started), .ignore)
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: .transcribing, edge: .started), .ignore)
+
+        // Disabled composer ignores start on rising edge, but still allows stopping a hot mic.
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: .idle, edge: .started, composerEnabled: false), .ignore)
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: .denied, edge: .started, composerEnabled: false), .ignore)
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: .unavailable, edge: .started, composerEnabled: false), .ignore)
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: .requesting, edge: .started, composerEnabled: false), .ignore)
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: .transcribing, edge: .started, composerEnabled: false), .ignore)
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: .recording, edge: .started, composerEnabled: false), .stop)
+    }
+
+    /// Regression for P1 [1]: stopping the transmitter (1 -> 0 falling edge) stops an active recording
+    /// and is a strict no-op when the composer is idle (e.g. after manual app-stop or OpenRouter 2-min cap).
+    func testFallingEdgeStopsActiveRecordingAndNeverStartsDictationWhenIdle() {
+        // Active recording or permission request stops on falling edge (even if composer is disabled).
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: .recording, edge: .stopped), .stop)
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: .recording, edge: .stopped, composerEnabled: false), .stop)
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: .requesting, edge: .stopped), .stop)
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: .requesting, edge: .stopped, composerEnabled: false), .stop)
+
+        // Idle, transcribing, denied, and unavailable MUST ignore falling edge — never start a new dictation!
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: .idle, edge: .stopped), .ignore)
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: .transcribing, edge: .stopped), .ignore)
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: .denied, edge: .stopped), .ignore)
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: .unavailable, edge: .stopped), .ignore)
+
+        // End-to-end simulation:
+        // Case A: Hardware starts recording (0 -> 1), user stops in app (-> .idle), then stops transmitter (1 -> 0).
+        var dictationState: SpeechDictationState = .idle
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: dictationState, edge: .started), .start)
+        dictationState = .recording
+        // User taps Stop on screen:
+        dictationState = .idle
+        // User now presses DJI Mic button to stop transmitter recording (1 -> 0 falling edge):
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: dictationState, edge: .stopped), .ignore)
+        XCTAssertEqual(dictationState, .idle)
+
+        // Case B: OpenRouter hits 2-minute cap -> .transcribing -> .idle, then transmitter stops (1 -> 0).
+        dictationState = .transcribing
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: dictationState, edge: .stopped), .ignore)
+        dictationState = .idle
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: dictationState, edge: .stopped), .ignore)
+    }
+
+    /// Regression for P1 [2]: hardware link loss stops ONLY hardware-started dictation and
+    /// never interrupts an unrelated touch-started dictation session.
+    func testHardwareDisconnectStopsHardwareStartedSessionOnlyAndPreservesTouchStartedSession() {
+        // Policy truth table for hardware-started sessions.
+        XCTAssertEqual(DJIMicTogglePolicy.disconnectAction(for: .recording, startedByHardware: true), .stop)
+        XCTAssertEqual(DJIMicTogglePolicy.disconnectAction(for: .requesting, startedByHardware: true), .stop)
+        XCTAssertEqual(DJIMicTogglePolicy.disconnectAction(for: .idle, startedByHardware: true), .ignore)
+        XCTAssertEqual(DJIMicTogglePolicy.disconnectAction(for: .transcribing, startedByHardware: true), .ignore)
+        XCTAssertEqual(DJIMicTogglePolicy.disconnectAction(for: .denied, startedByHardware: true), .ignore)
+        XCTAssertEqual(DJIMicTogglePolicy.disconnectAction(for: .unavailable, startedByHardware: true), .ignore)
+
+        // Policy truth table for touch-started sessions: ALWAYS ignore!
+        for state in [SpeechDictationState.idle, .requesting, .recording, .transcribing, .denied, .unavailable] {
+            XCTAssertEqual(
+                DJIMicTogglePolicy.disconnectAction(for: state, startedByHardware: false),
+                .ignore,
+                "Touch-started session in state \(state) must never be stopped on BLE disconnect"
+            )
+        }
+
+        // End-to-end router simulation with two composers:
+        // Composer A starts via DJI Mic hardware; Composer B starts via manual touch.
+        var router = DJIMicTargetRouter<(DJIMicTargetEvent) -> Void>()
+        let hwComposerID = UUID()
+        let touchComposerID = UUID()
+
+        var hwState: SpeechDictationState = .idle
+        var hwStartedByHardware = false
+
+        var touchState: SpeechDictationState = .recording
+        let touchStartedByHardware = false
+
+        router.register(id: hwComposerID) { event in
+            switch event {
+            case .buttonPressed(let edge):
+                switch DJIMicTogglePolicy.action(for: hwState, edge: edge) {
+                case .start:
+                    hwStartedByHardware = true
+                    hwState = .recording
+                case .stop:
+                    hwStartedByHardware = false
+                    hwState = .idle
+                case .ignore:
+                    break
+                }
+            case .hardwareLinkLost:
+                if DJIMicTogglePolicy.disconnectAction(for: hwState, startedByHardware: hwStartedByHardware) == .stop {
+                    hwStartedByHardware = false
+                    hwState = .idle
+                }
+            }
+        }
+
+        // Start Composer A via DJI Mic rising edge.
+        XCTAssertTrue(router.dispatchButtonPress(.started))
+        XCTAssertEqual(hwState, .recording)
+        XCTAssertTrue(hwStartedByHardware)
+
+        // Register Composer B (touch-started) on top of Composer A.
+        router.register(id: touchComposerID) { event in
+            if case .hardwareLinkLost = event,
+               DJIMicTogglePolicy.disconnectAction(for: touchState, startedByHardware: touchStartedByHardware) == .stop {
+                touchState = .idle
+            }
+        }
+
+        // BLE link drops: broadcasts to all registered composers.
+        // Composer A (hardware-started) MUST stop; Composer B (touch-started) MUST stay recording!
+        XCTAssertEqual(router.dispatchHardwareLinkLost(), 2)
+        XCTAssertEqual(hwState, .idle)
+        XCTAssertFalse(hwStartedByHardware)
+        XCTAssertEqual(touchState, .recording)
     }
 
     func testTargetRouterPrecedenceFallbackAndNoOpWhenEmpty() {
-        var router = DJIMicTargetRouter<() -> Void>()
+        var router = DJIMicTargetRouter<(DJIMicTargetEvent) -> Void>()
         XCTAssertNil(router.activeTargetID)
-        XCTAssertFalse(router.dispatchToggle())
+        XCTAssertFalse(router.dispatchButtonPress(.started))
+        XCTAssertEqual(router.dispatchHardwareLinkLost(), 0)
 
         let chatID = UUID()
         let gramID = UUID()
         let topicID = UUID()
         var hits: [String] = []
 
-        router.register(id: chatID) { hits.append("chat-v1") }
+        router.register(id: chatID) { event in hits.append("chat-v1:\(event)") }
         XCTAssertEqual(router.activeTargetID, chatID)
-        XCTAssertTrue(router.dispatchToggle())
-        XCTAssertEqual(hits, ["chat-v1"])
+        XCTAssertTrue(router.dispatchButtonPress(.started))
+        XCTAssertEqual(hits, ["chat-v1:buttonPressed(HerdrKit.DJIMicButtonEdge.started)"])
 
         // New active composer takes precedence.
-        router.register(id: gramID) { hits.append("gram") }
+        router.register(id: gramID) { event in hits.append("gram:\(event)") }
         XCTAssertEqual(router.activeTargetID, gramID)
-        XCTAssertTrue(router.dispatchToggle())
-        XCTAssertEqual(hits, ["chat-v1", "gram"])
+        XCTAssertTrue(router.dispatchButtonPress(.stopped))
+        XCTAssertEqual(hits.count, 2)
+        XCTAssertTrue(hits[1].hasPrefix("gram:buttonPressed"))
 
         // Updating an older composer's handler does not steal precedence.
-        router.updateHandler(id: chatID) { hits.append("chat-v2") }
+        router.updateHandler(id: chatID) { event in hits.append("chat-v2:\(event)") }
         XCTAssertEqual(router.activeTargetID, gramID)
-        XCTAssertTrue(router.dispatchToggle())
-        XCTAssertEqual(hits, ["chat-v1", "gram", "gram"])
+        XCTAssertTrue(router.dispatchButtonPress(.started))
+        XCTAssertEqual(hits.count, 3)
+        XCTAssertTrue(hits[2].hasPrefix("gram:buttonPressed"))
 
         // Re-registering chat promotes it back to top with fresh handler.
-        router.register(id: chatID) { hits.append("chat-v3") }
+        router.register(id: chatID) { event in hits.append("chat-v3:\(event)") }
         XCTAssertEqual(router.activeTargetID, chatID)
         XCTAssertEqual(router.count, 2)
-        XCTAssertTrue(router.dispatchToggle())
-        XCTAssertEqual(hits, ["chat-v1", "gram", "gram", "chat-v3"])
+        XCTAssertTrue(router.dispatchButtonPress(.started))
+        XCTAssertTrue(hits.last?.hasPrefix("chat-v3:buttonPressed") == true)
 
         // Topic opens over chat, then disappears -> falls back cleanly to chat.
-        router.register(id: topicID) { hits.append("topic") }
+        router.register(id: topicID) { event in hits.append("topic:\(event)") }
         XCTAssertEqual(router.activeTargetID, topicID)
-        XCTAssertTrue(router.dispatchToggle())
+        XCTAssertTrue(router.dispatchButtonPress(.started))
+        XCTAssertTrue(hits.last?.hasPrefix("topic:buttonPressed") == true)
         router.unregister(id: topicID)
         XCTAssertEqual(router.activeTargetID, chatID)
-        XCTAssertTrue(router.dispatchToggle())
-        XCTAssertEqual(hits, ["chat-v1", "gram", "gram", "chat-v3", "topic", "chat-v3"])
+        XCTAssertTrue(router.dispatchButtonPress(.stopped))
+        XCTAssertTrue(hits.last?.hasPrefix("chat-v3:buttonPressed") == true)
 
         // Unregistering remaining composers returns to clean no-op.
         router.unregister(id: chatID)
@@ -177,6 +287,7 @@ final class DJIMicPreferencesTests: XCTestCase {
         router.unregister(id: gramID)
         XCTAssertNil(router.activeTargetID)
         XCTAssertEqual(router.count, 0)
-        XCTAssertFalse(router.dispatchToggle())
+        XCTAssertFalse(router.dispatchButtonPress(.started))
+        XCTAssertEqual(router.dispatchHardwareLinkLost(), 0)
     }
 }
