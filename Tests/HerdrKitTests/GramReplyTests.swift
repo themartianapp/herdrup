@@ -376,11 +376,13 @@ final class GramReplyTests: XCTestCase {
         var state = GramAttachmentRouteState()
 
         // 1. Reply to scout's Gram, address @builder, send 2 files.
-        let batch1 = state.beginSend(explicitDraftTo: "hetzner/builder", replyTo: "gram-scout-1")
+        let batch1 = state.beginSend(explicitDraftTo: "hetzner/builder", replyTo: "gram-scout-1", text: "@builder hi")
         XCTAssertEqual(batch1.route, PendingAttachmentRoute(to: "hetzner/builder", replyTo: "gram-scout-1"))
 
         // 2. File 1 posts and clears draft. While file 2 is in flight, owner taps Cancel reply.
-        state.invalidate()
+        XCTAssertTrue(state.consumeDraftForSend(batch: batch1, currentDraft: "@builder hi"))
+        state.observeDraftDestination(.queue, text: "")
+        state.invalidateReply()
         XCTAssertNil(state.pending)
         XCTAssertGreaterThan(state.generation, batch1.generation)
 
@@ -389,14 +391,15 @@ final class GramReplyTests: XCTestCase {
             batch: batch1,
             succeeded: false,
             hasRemainingAttachments: true,
-            clearedDraft: true
+            clearedDraft: true,
+            text: ""
         )
         XCTAssertNil(state.pending, "failed in-flight batch must not resurrect cancelled route")
         XCTAssertNil(state.preservedRecipient(forReplyTo: nil))
         XCTAssertNil(state.preservedRecipient(forReplyTo: "gram-scout-1"))
 
         // 4. Owner taps Send again with empty draft and no active reply: goes to shared queue.
-        let retryAfterCancel = state.beginSend(explicitDraftTo: nil, replyTo: nil)
+        let retryAfterCancel = state.beginSend(explicitDraftTo: nil, replyTo: nil, text: "")
         XCTAssertNil(retryAfterCancel.route.replyTo)
         XCTAssertNil(retryAfterCancel.route.to)
     }
@@ -405,59 +408,68 @@ final class GramReplyTests: XCTestCase {
         var state = GramAttachmentRouteState()
 
         // Normal partial failure after caption file clears draft preserves @builder on same reply.
-        let batch1 = state.beginSend(explicitDraftTo: "hetzner/builder", replyTo: "gram-scout-1")
+        let batch1 = state.beginSend(explicitDraftTo: "hetzner/builder", replyTo: "gram-scout-1", text: "@builder hi")
+        XCTAssertTrue(state.consumeDraftForSend(batch: batch1, currentDraft: "@builder hi"))
+        state.observeDraftDestination(.queue, text: "")
         state.finishSend(
             batch: batch1,
             succeeded: false,
             hasRemainingAttachments: true,
-            clearedDraft: true
+            clearedDraft: true,
+            text: ""
         )
         XCTAssertEqual(state.pending, PendingAttachmentRoute(to: "hetzner/builder", replyTo: "gram-scout-1"))
         XCTAssertEqual(state.preservedRecipient(forReplyTo: "gram-scout-1"), "hetzner/builder")
         XCTAssertNil(state.preservedRecipient(forReplyTo: nil))
 
         // Retry 1 fails again (draft already empty, clearedDraft == false): still preserved.
-        let batch2 = state.beginSend(explicitDraftTo: nil, replyTo: "gram-scout-1")
+        let batch2 = state.beginSend(explicitDraftTo: nil, replyTo: "gram-scout-1", text: "")
         XCTAssertEqual(batch2.route, PendingAttachmentRoute(to: "hetzner/builder", replyTo: "gram-scout-1"))
         state.finishSend(
             batch: batch2,
             succeeded: false,
             hasRemainingAttachments: true,
-            clearedDraft: false
+            clearedDraft: false,
+            text: ""
         )
         XCTAssertEqual(state.pending, PendingAttachmentRoute(to: "hetzner/builder", replyTo: "gram-scout-1"))
 
         // Retry 2 succeeds: clears pending cleanly.
-        let batch3 = state.beginSend(explicitDraftTo: nil, replyTo: "gram-scout-1")
+        let batch3 = state.beginSend(explicitDraftTo: nil, replyTo: "gram-scout-1", text: "")
         state.finishSend(
             batch: batch3,
             succeeded: true,
             hasRemainingAttachments: false,
-            clearedDraft: false
+            clearedDraft: false,
+            text: ""
         )
         XCTAssertNil(state.pending)
 
         // Out-of-order partial failure where file 2 posted and captioned file 1 failed
         // (draft still contains @builder, clearedDraft == false) does NOT store phantom route.
-        let batch4 = state.beginSend(explicitDraftTo: "hetzner/builder", replyTo: "gram-scout-1")
+        let batch4 = state.beginSend(explicitDraftTo: "hetzner/builder", replyTo: "gram-scout-1", text: "@builder hi")
         state.finishSend(
             batch: batch4,
             succeeded: false,
             hasRemainingAttachments: true,
-            clearedDraft: false
+            clearedDraft: false,
+            text: "@builder hi"
         )
         XCTAssertNil(state.pending)
 
         // Non-reply direct batch preserves @builder after draft clear, and explicit clear drops it.
-        let directBatch = state.beginSend(explicitDraftTo: "hetzner/builder", replyTo: nil)
+        let directBatch = state.beginSend(explicitDraftTo: "hetzner/builder", replyTo: nil, text: "@builder hi")
+        XCTAssertTrue(state.consumeDraftForSend(batch: directBatch, currentDraft: "@builder hi"))
+        state.observeDraftDestination(.queue, text: "")
         state.finishSend(
             batch: directBatch,
             succeeded: false,
             hasRemainingAttachments: true,
-            clearedDraft: true
+            clearedDraft: true,
+            text: ""
         )
         XCTAssertEqual(state.preservedRecipient(forReplyTo: nil), "hetzner/builder")
-        state.invalidate()
+        state.clearPreservedRecipient()
         XCTAssertNil(state.preservedRecipient(forReplyTo: nil))
     }
 
@@ -495,7 +507,11 @@ final class GramReplyTests: XCTestCase {
         }
         let client = HerdrClient(transport: transport)
         var routeState = GramAttachmentRouteState()
-        let batch = routeState.beginSend(explicitDraftTo: "hetzner/builder", replyTo: "gram-scout-1")
+        let batch = routeState.beginSend(
+            explicitDraftTo: "hetzner/builder",
+            replyTo: "gram-scout-1",
+            text: "@builder Compare both files"
+        )
         let captionID = staged.first?.id
 
         let sender = GramAttachmentSender(
@@ -663,7 +679,7 @@ final class GramReplyTests: XCTestCase {
         // 1. Programmatic caption clear delivered to `.onChange` BEFORE `finishSend` preserves retry route.
         var clearBeforeFinish = GramAttachmentRouteState()
         let batch1 = clearBeforeFinish.beginSend(
-            explicitDraftTo: builder.from, replyTo: nil, sentDraft: initialDraft
+            explicitDraftTo: builder.from, replyTo: nil, text: initialDraft
         )
         XCTAssertTrue(clearBeforeFinish.consumeDraftForSend(batch: batch1, currentDraft: initialDraft))
         clearBeforeFinish.observeDraftDestination(GramDraftAddress.classify("", agents: agents).route, text: "")
@@ -671,48 +687,48 @@ final class GramReplyTests: XCTestCase {
         XCTAssertFalse(
             clearBeforeFinish.finishSend(
                 batch: batch1, succeeded: false, hasRemainingAttachments: true,
-                clearedDraft: true, currentDraft: ""
+                clearedDraft: true, text: ""
             )
         )
         XCTAssertEqual(clearBeforeFinish.preservedRecipient(forReplyTo: nil), builder.from)
-        XCTAssertEqual(clearBeforeFinish.beginSend(explicitDraftTo: nil, replyTo: nil, sentDraft: "").route.to, builder.from)
+        XCTAssertEqual(clearBeforeFinish.beginSend(explicitDraftTo: nil, replyTo: nil, text: "").route.to, builder.from)
 
         // 2. Programmatic caption clear delivered to `.onChange` AFTER `finishSend` preserves retry route.
         var clearAfterFinish = GramAttachmentRouteState()
         let batch2 = clearAfterFinish.beginSend(
-            explicitDraftTo: builder.from, replyTo: "gram-scout-1", sentDraft: initialDraft
+            explicitDraftTo: builder.from, replyTo: "gram-scout-1", text: initialDraft
         )
         XCTAssertTrue(clearAfterFinish.consumeDraftForSend(batch: batch2, currentDraft: initialDraft))
         XCTAssertFalse(
             clearAfterFinish.finishSend(
                 batch: batch2, succeeded: false, hasRemainingAttachments: true,
-                clearedDraft: true, currentDraft: ""
+                clearedDraft: true, text: ""
             )
         )
         clearAfterFinish.observeDraftDestination(GramDraftAddress.classify("", agents: agents).route, text: "")
         XCTAssertEqual(clearAfterFinish.preservedRecipient(forReplyTo: "gram-scout-1"), builder.from)
         XCTAssertEqual(
-            clearAfterFinish.beginSend(explicitDraftTo: nil, replyTo: "gram-scout-1", sentDraft: "").route.to,
+            clearAfterFinish.beginSend(explicitDraftTo: nil, replyTo: "gram-scout-1", text: "").route.to,
             builder.from
         )
 
         // 3. Plain retry text with no @mention after partial failure preserves the retry destination.
         var plainRetryState = GramAttachmentRouteState()
         let batchRetry = plainRetryState.beginSend(
-            explicitDraftTo: builder.from, replyTo: nil, sentDraft: initialDraft
+            explicitDraftTo: builder.from, replyTo: nil, text: initialDraft
         )
         XCTAssertTrue(plainRetryState.consumeDraftForSend(batch: batchRetry, currentDraft: initialDraft))
         plainRetryState.observeDraftDestination(GramDraftAddress.classify("", agents: agents).route, text: "")
         plainRetryState.finishSend(
             batch: batchRetry, succeeded: false, hasRemainingAttachments: true,
-            clearedDraft: true, currentDraft: ""
+            clearedDraft: true, text: ""
         )
         let plainRetry = GramDraftAddress.classify("Trying file 2 again", agents: agents)
         XCTAssertEqual(plainRetry.route, .queue)
         plainRetryState.observeDraftDestination(plainRetry.route, text: "Trying file 2 again")
         XCTAssertEqual(plainRetryState.preservedRecipient(forReplyTo: nil), builder.from)
         XCTAssertEqual(
-            plainRetryState.beginSend(explicitDraftTo: nil, replyTo: nil, sentDraft: "Trying file 2 again").route.to,
+            plainRetryState.beginSend(explicitDraftTo: nil, replyTo: nil, text: "Trying file 2 again").route.to,
             builder.from
         )
 
@@ -725,7 +741,7 @@ final class GramReplyTests: XCTestCase {
 
         var nonCoalesced = GramAttachmentRouteState()
         let batch3 = nonCoalesced.beginSend(
-            explicitDraftTo: builder.from, replyTo: nil, sentDraft: initialDraft
+            explicitDraftTo: builder.from, replyTo: nil, text: initialDraft
         )
         nonCoalesced.observeDraftDestination(movedAddress.route, text: movedDraft)
         XCTAssertNotEqual(nonCoalesced.generation, batch3.generation)
@@ -735,18 +751,18 @@ final class GramReplyTests: XCTestCase {
         )
         nonCoalesced.finishSend(
             batch: batch3, succeeded: false, hasRemainingAttachments: true,
-            clearedDraft: true, currentDraft: movedDraft
+            clearedDraft: true, text: movedDraft
         )
         XCTAssertNil(nonCoalesced.preservedRecipient(forReplyTo: nil))
         // Retry uses the intact edited draft ("Please @builder ..."), still addressing hetzner/builder.
         let retryAfterMove = nonCoalesced.beginSend(
-            explicitDraftTo: builder.from, replyTo: nil, sentDraft: movedDraft
+            explicitDraftTo: builder.from, replyTo: nil, text: movedDraft
         )
         XCTAssertEqual(retryAfterMove.route.to, builder.from)
 
         var coalesced = GramAttachmentRouteState()
         let batch4 = coalesced.beginSend(
-            explicitDraftTo: builder.from, replyTo: nil, sentDraft: initialDraft
+            explicitDraftTo: builder.from, replyTo: nil, text: initialDraft
         )
         // Same-frame edit before `.onChange` ran: `consumeDraftForSend` catches the mismatch.
         XCTAssertFalse(
@@ -756,11 +772,11 @@ final class GramReplyTests: XCTestCase {
         XCTAssertNotEqual(coalesced.generation, batch4.generation)
         coalesced.finishSend(
             batch: batch4, succeeded: false, hasRemainingAttachments: true,
-            clearedDraft: true, currentDraft: movedDraft
+            clearedDraft: true, text: movedDraft
         )
         XCTAssertNil(coalesced.preservedRecipient(forReplyTo: nil))
         XCTAssertEqual(
-            coalesced.beginSend(explicitDraftTo: builder.from, replyTo: nil, sentDraft: movedDraft).route.to,
+            coalesced.beginSend(explicitDraftTo: builder.from, replyTo: nil, text: movedDraft).route.to,
             builder.from
         )
     }
@@ -772,26 +788,32 @@ final class GramReplyTests: XCTestCase {
         // P1 #1 repro: send report.txt + trace.txt with "@builder Compare both files".
         // While report.txt is pending, owner replaces draft with "Compare both files" (removing @builder).
         var state = GramAttachmentRouteState()
-        let batch = state.beginSend(explicitDraftTo: builder.from, replyTo: nil)
+        let batch = state.beginSend(
+            explicitDraftTo: builder.from, replyTo: nil, text: "@builder Compare both files"
+        )
 
         let removedAddress = GramDraftAddress.classify("Compare both files", agents: agents)
         XCTAssertEqual(removedAddress.route, .queue)
-        state.observeDraftDestination(removedAddress.route)
+        state.observeDraftDestination(removedAddress.route, text: "Compare both files")
         XCTAssertNotEqual(
             state.generation,
             batch.generation,
             "removing @builder while an attachment send is in flight must advance generation"
         )
+        XCTAssertFalse(state.consumeDraftForSend(batch: batch, currentDraft: "Compare both files"))
 
         // report.txt posts and trace.txt fails transiently: stale hetzner/builder must NOT be restored.
-        state.finishSend(batch: batch, succeeded: false, hasRemainingAttachments: true, clearedDraft: true)
+        state.finishSend(
+            batch: batch, succeeded: false, hasRemainingAttachments: true,
+            clearedDraft: true, text: "Compare both files"
+        )
         XCTAssertNil(
             state.preservedRecipient(forReplyTo: nil),
             "removing @builder mid-send must not leave hetzner/builder active for retry"
         )
 
         // Tapping Send again without entering a new address must go to the shared queue.
-        let retry = state.beginSend(explicitDraftTo: nil, replyTo: nil)
+        let retry = state.beginSend(explicitDraftTo: nil, replyTo: nil, text: "Compare both files")
         XCTAssertNil(retry.route.to, "retry after removing @builder must go to the shared queue")
     }
 
@@ -803,7 +825,7 @@ final class GramReplyTests: XCTestCase {
         // and send the retry to the shared queue.
         var coalesced = GramAttachmentRouteState()
         let batch = coalesced.beginSend(
-            explicitDraftTo: builder.from, replyTo: nil, sentDraft: "@builder Compare both files"
+            explicitDraftTo: builder.from, replyTo: nil, text: "@builder Compare both files"
         )
         XCTAssertFalse(
             coalesced.consumeDraftForSend(batch: batch, currentDraft: "Compare both files"),
@@ -812,13 +834,13 @@ final class GramReplyTests: XCTestCase {
         XCTAssertNotEqual(coalesced.generation, batch.generation)
         coalesced.finishSend(
             batch: batch, succeeded: false, hasRemainingAttachments: true,
-            clearedDraft: true, currentDraft: "Compare both files"
+            clearedDraft: true, text: "Compare both files"
         )
         XCTAssertNil(coalesced.preservedRecipient(forReplyTo: nil))
         let retryRoute = GramDraftAddress.classify("Compare both files", agents: agents).route
         XCTAssertEqual(retryRoute, .queue)
         XCTAssertNil(
-            coalesced.beginSend(explicitDraftTo: nil, replyTo: nil, sentDraft: "Compare both files").route.to
+            coalesced.beginSend(explicitDraftTo: nil, replyTo: nil, text: "Compare both files").route.to
         )
     }
 
@@ -830,10 +852,16 @@ final class GramReplyTests: XCTestCase {
         // P1 #2 repro: reply to g1 without attachments and send "@builder Please check".
         // While the post is pending, owner pastes "@ops Please check" without changing replyingTo.
         var state = GramAttachmentRouteState()
-        state.observeDraftDestination(GramDraftAddress.classify("@builder Please check", agents: agents).route)
+        state.observeDraftDestination(
+            GramDraftAddress.classify("@builder Please check", agents: agents).route,
+            text: "@builder Please check"
+        )
         let sendGeneration = state.generation
 
-        state.observeDraftDestination(GramDraftAddress.classify("@ops Please check", agents: agents).route)
+        state.observeDraftDestination(
+            GramDraftAddress.classify("@ops Please check", agents: agents).route,
+            text: "@ops Please check"
+        )
         XCTAssertNotEqual(
             state.generation,
             sendGeneration,
@@ -842,9 +870,15 @@ final class GramReplyTests: XCTestCase {
 
         // Removing @builder during a text-only send must also advance generation.
         var removedState = GramAttachmentRouteState()
-        removedState.observeDraftDestination(GramDraftAddress.classify("@builder Please check", agents: agents).route)
+        removedState.observeDraftDestination(
+            GramDraftAddress.classify("@builder Please check", agents: agents).route,
+            text: "@builder Please check"
+        )
         let removedSendGen = removedState.generation
-        removedState.observeDraftDestination(GramDraftAddress.classify("Please check", agents: agents).route)
+        removedState.observeDraftDestination(
+            GramDraftAddress.classify("Please check", agents: agents).route,
+            text: "Please check"
+        )
         XCTAssertNotEqual(
             removedState.generation,
             removedSendGen,
@@ -853,9 +887,15 @@ final class GramReplyTests: XCTestCase {
 
         // Making no route edit leaves generation unchanged so completion clears replyingTo.
         var unchangedState = GramAttachmentRouteState()
-        unchangedState.observeDraftDestination(GramDraftAddress.classify("@builder Please check", agents: agents).route)
+        unchangedState.observeDraftDestination(
+            GramDraftAddress.classify("@builder Please check", agents: agents).route,
+            text: "@builder Please check"
+        )
         let unchangedGen = unchangedState.generation
-        unchangedState.observeDraftDestination(GramDraftAddress.classify("@builder Please check", agents: agents).route)
+        unchangedState.observeDraftDestination(
+            GramDraftAddress.classify("@builder Please check", agents: agents).route,
+            text: "@builder Please check"
+        )
         XCTAssertEqual(
             unchangedState.generation,
             unchangedGen,
@@ -873,7 +913,7 @@ final class GramReplyTests: XCTestCase {
         var switched = GramAttachmentRouteState()
         let batch1 = switched.beginSend(
             explicitDraftTo: builder.from, replyTo: "g1",
-            sentDraft: "@builder Please check", preservePending: false
+            text: "@builder Please check", preservePending: false
         )
         switched.observeDraftDestination(
             GramDraftAddress.classify("@ops Please check", agents: agents).route,
@@ -883,7 +923,7 @@ final class GramReplyTests: XCTestCase {
         XCTAssertFalse(
             switched.finishSend(
                 batch: batch1, succeeded: true, hasRemainingAttachments: false,
-                clearedDraft: false, currentDraft: "@ops Please check"
+                clearedDraft: false, text: "@ops Please check"
             ),
             "old text-only post completion must NOT clear replyingTo after owner switched to @ops"
         )
@@ -892,13 +932,13 @@ final class GramReplyTests: XCTestCase {
         var coalesced = GramAttachmentRouteState()
         let batch2 = coalesced.beginSend(
             explicitDraftTo: builder.from, replyTo: "g1",
-            sentDraft: "@builder Please check", preservePending: false
+            text: "@builder Please check", preservePending: false
         )
         XCTAssertFalse(coalesced.consumeDraftForSend(batch: batch2, currentDraft: "@ops Please check"))
         XCTAssertFalse(
             coalesced.finishSend(
                 batch: batch2, succeeded: true, hasRemainingAttachments: false,
-                clearedDraft: false, currentDraft: "@ops Please check"
+                clearedDraft: false, text: "@ops Please check"
             )
         )
 
@@ -906,13 +946,13 @@ final class GramReplyTests: XCTestCase {
         var unchanged = GramAttachmentRouteState()
         let batch3 = unchanged.beginSend(
             explicitDraftTo: builder.from, replyTo: "g1",
-            sentDraft: "@builder Please check", preservePending: false
+            text: "@builder Please check", preservePending: false
         )
         XCTAssertTrue(unchanged.consumeDraftForSend(batch: batch3, currentDraft: "@builder Please check"))
         XCTAssertTrue(
             unchanged.finishSend(
                 batch: batch3, succeeded: true, hasRemainingAttachments: false,
-                clearedDraft: true, currentDraft: ""
+                clearedDraft: true, text: ""
             ),
             "unedited text-only send completion must clear replyingTo"
         )
@@ -922,23 +962,23 @@ final class GramReplyTests: XCTestCase {
         // text-only beginSend also never inherits a stale pending attachment route.
         var failed = GramAttachmentRouteState()
         let staleBatch = failed.beginSend(
-            explicitDraftTo: builder.from, replyTo: "g1", sentDraft: "@builder file"
+            explicitDraftTo: builder.from, replyTo: "g1", text: "@builder file"
         )
         XCTAssertTrue(failed.consumeDraftForSend(batch: staleBatch, currentDraft: "@builder file"))
         failed.finishSend(
             batch: staleBatch, succeeded: false, hasRemainingAttachments: true,
-            clearedDraft: true, currentDraft: ""
+            clearedDraft: true, text: ""
         )
         XCTAssertEqual(failed.preservedRecipient(forReplyTo: "g1"), builder.from)
 
         let textBatch = failed.beginSend(
-            explicitDraftTo: nil, replyTo: "g1", sentDraft: "plain reply", preservePending: false
+            explicitDraftTo: nil, replyTo: "g1", text: "plain reply", preservePending: false
         )
         XCTAssertNil(textBatch.route.to, "text-only send must never inherit a stale pending attachment recipient")
         XCTAssertFalse(
             failed.finishSend(
                 batch: textBatch, succeeded: false, hasRemainingAttachments: false,
-                clearedDraft: false, currentDraft: "plain reply"
+                clearedDraft: false, text: "plain reply"
             )
         )
         XCTAssertNil(failed.preservedRecipient(forReplyTo: "g1"))
@@ -1032,11 +1072,16 @@ final class GramReplyTests: XCTestCase {
         XCTAssertEqual(typoAddress.route, .unknown("typo"))
 
         var state = GramAttachmentRouteState()
-        let batch1 = state.beginSend(explicitDraftTo: builder.from, replyTo: nil)
-        state.finishSend(batch: batch1, succeeded: false, hasRemainingAttachments: true, clearedDraft: true)
+        let batch1 = state.beginSend(explicitDraftTo: builder.from, replyTo: nil, text: "@builder files")
+        XCTAssertTrue(state.consumeDraftForSend(batch: batch1, currentDraft: "@builder files"))
+        state.observeDraftDestination(.queue, text: "")
+        state.finishSend(
+            batch: batch1, succeeded: false, hasRemainingAttachments: true,
+            clearedDraft: true, text: ""
+        )
         XCTAssertEqual(state.preservedRecipient(forReplyTo: nil), builder.from)
 
-        state.observeDraftDestination(typoAddress.route)
+        state.observeDraftDestination(typoAddress.route, text: "@typo Please ask @builder")
         XCTAssertNil(
             state.preservedRecipient(forReplyTo: nil),
             "@typo Please ask @builder must clear preserved route just as it blocks Send"
@@ -1046,8 +1091,13 @@ final class GramReplyTests: XCTestCase {
         let ambiguousAddress = GramDraftAddress.classify("@scout check logs", agents: agents)
         XCTAssertEqual(ambiguousAddress.route, .ambiguous("scout"))
 
-        let batch2 = state.beginSend(explicitDraftTo: londonScout.from, replyTo: nil)
-        state.finishSend(batch: batch2, succeeded: false, hasRemainingAttachments: true, clearedDraft: true)
+        let batch2 = state.beginSend(explicitDraftTo: londonScout.from, replyTo: nil, text: "@scout files")
+        XCTAssertTrue(state.consumeDraftForSend(batch: batch2, currentDraft: "@scout files"))
+        state.observeDraftDestination(.queue, text: "")
+        state.finishSend(
+            batch: batch2, succeeded: false, hasRemainingAttachments: true,
+            clearedDraft: true, text: ""
+        )
         XCTAssertEqual(state.preservedRecipient(forReplyTo: nil), londonScout.from)
 
         // With pickedAgent matching london/scout, a non-leading @scout keeps london/scout.
@@ -1055,37 +1105,45 @@ final class GramReplyTests: XCTestCase {
             "Please @scout check logs", agents: agents, pickedAgent: londonScout
         )
         XCTAssertEqual(pickedSame.route, .agent(londonScout))
-        state.observeDraftDestination(pickedSame.route)
+        state.observeDraftDestination(pickedSame.route, text: "Please @scout check logs")
         XCTAssertEqual(state.preservedRecipient(forReplyTo: nil), londonScout.from)
 
         // Without a pick, @scout is ambiguous and clears the preserved route.
-        state.observeDraftDestination(ambiguousAddress.route)
+        state.observeDraftDestination(ambiguousAddress.route, text: "@scout check logs")
         XCTAssertNil(state.preservedRecipient(forReplyTo: nil))
 
         // 3. Explicit override (@ops) clears preserved route, and deleting back to "" keeps nil.
-        let batch3 = state.beginSend(explicitDraftTo: builder.from, replyTo: nil)
-        state.finishSend(batch: batch3, succeeded: false, hasRemainingAttachments: true, clearedDraft: true)
+        let batch3 = state.beginSend(explicitDraftTo: builder.from, replyTo: nil, text: "@builder files")
+        XCTAssertTrue(state.consumeDraftForSend(batch: batch3, currentDraft: "@builder files"))
+        state.observeDraftDestination(.queue, text: "")
+        state.finishSend(
+            batch: batch3, succeeded: false, hasRemainingAttachments: true,
+            clearedDraft: true, text: ""
+        )
         XCTAssertEqual(state.preservedRecipient(forReplyTo: nil), builder.from)
 
         let overrideOps = GramDraftAddress.classify("@ops take over", agents: agents)
         XCTAssertEqual(overrideOps.route, .agent(ops))
-        state.observeDraftDestination(overrideOps.route)
+        state.observeDraftDestination(overrideOps.route, text: "@ops take over")
         XCTAssertNil(state.preservedRecipient(forReplyTo: nil))
 
-        state.observeDraftDestination(GramDraftAddress.classify("", agents: agents).route)
+        state.observeDraftDestination(GramDraftAddress.classify("", agents: agents).route, text: "")
         XCTAssertNil(
             state.preservedRecipient(forReplyTo: nil),
             "deleting @ops back to empty must stay nil (shared queue)"
         )
-        XCTAssertNil(state.beginSend(explicitDraftTo: nil, replyTo: nil).route.to)
+        XCTAssertNil(state.beginSend(explicitDraftTo: nil, replyTo: nil, text: "").route.to)
 
         // 4. Switching destination while a batch is in flight invalidates the batch so
         // finishSend cannot write stale hetzner/builder back.
         var inFlight = GramAttachmentRouteState()
-        let batch4 = inFlight.beginSend(explicitDraftTo: builder.from, replyTo: nil)
-        inFlight.observeDraftDestination(overrideOps.route)
+        let batch4 = inFlight.beginSend(explicitDraftTo: builder.from, replyTo: nil, text: "@builder files")
+        inFlight.observeDraftDestination(overrideOps.route, text: "@ops take over")
         XCTAssertNotEqual(inFlight.generation, batch4.generation)
-        inFlight.finishSend(batch: batch4, succeeded: false, hasRemainingAttachments: true, clearedDraft: true)
+        inFlight.finishSend(
+            batch: batch4, succeeded: false, hasRemainingAttachments: true,
+            clearedDraft: true, text: "@ops take over"
+        )
         XCTAssertNil(inFlight.preservedRecipient(forReplyTo: nil))
     }
 
@@ -1138,6 +1196,192 @@ final class GramReplyTests: XCTestCase {
         XCTAssertEqual(
             ownDirect.replyBannerTitle(explicitRecipient: "hetzner/alpha"),
             "Replying to your message → @alpha"
+        )
+    }
+
+    func testPlainTextCaptionEditDuringPendingRetryPreservesRecipient() {
+        let builder = GramRecipient(from: "hetzner/builder", name: "builder", machine: "hetzner")
+        let ops = GramRecipient(from: "hetzner/ops", name: "ops", machine: "hetzner")
+        let agents = [builder, ops]
+
+        // 1. Send report.txt + trace.txt to @builder; report.txt posts and clears draft, trace.txt fails.
+        var state = GramAttachmentRouteState()
+        let initialBatch = state.beginSend(
+            explicitDraftTo: builder.from, replyTo: nil, text: "@builder Compare both files"
+        )
+        XCTAssertTrue(state.consumeDraftForSend(batch: initialBatch, currentDraft: "@builder Compare both files"))
+        state.observeDraftDestination(GramDraftAddress.classify("", agents: agents).route, text: "")
+        state.finishSend(
+            batch: initialBatch, succeeded: false, hasRemainingAttachments: true,
+            clearedDraft: true, text: ""
+        )
+        XCTAssertEqual(state.preservedRecipient(forReplyTo: nil), builder.from)
+
+        // 2. Owner enters plain caption "Remaining file" and taps Send to retry trace.txt.
+        let retryDraft = "Remaining file"
+        let retryAddress = GramDraftAddress.classify(retryDraft, agents: agents)
+        XCTAssertEqual(retryAddress.route, .queue)
+        state.observeDraftDestination(retryAddress.route, text: retryDraft)
+        let retryBatch = state.beginSend(explicitDraftTo: nil, replyTo: nil, text: retryDraft)
+        XCTAssertEqual(retryBatch.route.to, builder.from)
+
+        // 3. While the retry is pending, owner edits ONLY the caption (still no @mention).
+        let editedDraft = "Remaining file for today"
+        let editedAddress = GramDraftAddress.classify(editedDraft, agents: agents)
+        XCTAssertEqual(editedAddress.route, .queue)
+        state.observeDraftDestination(editedAddress.route, text: editedDraft)
+
+        // Effective recipient is unchanged, so preserved @builder stays active while the edited caption is protected.
+        XCTAssertEqual(
+            state.preservedRecipient(forReplyTo: nil),
+            builder.from,
+            "plain-text caption edit during a pending retry must NOT clear preserved @builder"
+        )
+        XCTAssertFalse(
+            state.consumeDraftForSend(batch: retryBatch, currentDraft: editedDraft),
+            "edited caption must NOT be cleared if a post completes"
+        )
+
+        // 4. Retry fails again -> preserved @builder must STILL be active for the next Send tap.
+        state.finishSend(
+            batch: retryBatch, succeeded: false, hasRemainingAttachments: true,
+            clearedDraft: false, text: editedDraft
+        )
+        XCTAssertEqual(
+            state.preservedRecipient(forReplyTo: nil),
+            builder.from,
+            "failed retry after plain-text caption edit must keep preserved @builder"
+        )
+        let nextRetry = state.beginSend(explicitDraftTo: nil, replyTo: nil, text: editedDraft)
+        XCTAssertEqual(
+            nextRetry.route.to,
+            builder.from,
+            "retrying trace.txt with edited caption must still route to hetzner/builder, not shared queue"
+        )
+
+        // 5. Same-frame coalesced plain-text caption edit during pending retry also preserves @builder.
+        state.finishSend(
+            batch: nextRetry, succeeded: false, hasRemainingAttachments: true,
+            clearedDraft: false, text: "Remaining file for today (v2)"
+        )
+        XCTAssertEqual(state.preservedRecipient(forReplyTo: nil), builder.from)
+
+        // 6. Replacing the destination with @ops or explicitly clearing the preserved recipient
+        // during a pending retry STILL invalidates preserved @builder.
+        let opsRetry = state.beginSend(
+            explicitDraftTo: nil, replyTo: nil, text: "Remaining file for today (v2)"
+        )
+        state.observeDraftDestination(
+            GramDraftAddress.classify("@ops Remaining file", agents: agents).route,
+            text: "@ops Remaining file"
+        )
+        XCTAssertNil(state.preservedRecipient(forReplyTo: nil))
+        state.finishSend(
+            batch: opsRetry, succeeded: false, hasRemainingAttachments: true,
+            clearedDraft: false, text: "@ops Remaining file"
+        )
+        XCTAssertNil(state.preservedRecipient(forReplyTo: nil))
+
+        // Explicit Clear recipient banner during a pending retry clears preserved @builder
+        // without blocking consumption of an already-posted caption.
+        var clearState = GramAttachmentRouteState()
+        let first = clearState.beginSend(explicitDraftTo: builder.from, replyTo: nil, text: "@builder files")
+        XCTAssertTrue(clearState.consumeDraftForSend(batch: first, currentDraft: "@builder files"))
+        clearState.observeDraftDestination(.queue, text: "")
+        clearState.finishSend(
+            batch: first, succeeded: false, hasRemainingAttachments: true,
+            clearedDraft: true, text: ""
+        )
+        let second = clearState.beginSend(explicitDraftTo: nil, replyTo: nil, text: "Remaining file")
+        clearState.clearPreservedRecipient()
+        XCTAssertNil(clearState.preservedRecipient(forReplyTo: nil))
+        XCTAssertTrue(
+            clearState.consumeDraftForSend(batch: second, currentDraft: "Remaining file"),
+            "clearing preserved recipient without editing text still consumes an already-posted caption"
+        )
+        clearState.finishSend(
+            batch: second, succeeded: false, hasRemainingAttachments: true,
+            clearedDraft: true, text: ""
+        )
+        XCTAssertNil(clearState.preservedRecipient(forReplyTo: nil))
+    }
+
+    func testCancellingReplyDuringPendingMultiFileSendStillConsumesPostedCaption() {
+        let builder = GramRecipient(from: "hetzner/builder", name: "builder", machine: "hetzner")
+        let agents = [builder]
+        let caption = "The review notes are attached"
+
+        // 1. Reply to g1 with report.txt + trace.txt and caption; tap Send.
+        var state = GramAttachmentRouteState()
+        let batch = state.beginSend(explicitDraftTo: nil, replyTo: "g1", text: caption)
+
+        // 2. While report.txt is pending, owner taps Cancel reply WITHOUT editing the caption text.
+        state.invalidateReply()
+
+        // 3. report.txt posts to g1 -> caption was already posted and MUST be consumed/cleared!
+        XCTAssertTrue(
+            state.consumeDraftForSend(batch: batch, currentDraft: caption),
+            "cancelling reply without editing text must still consume the already-posted caption"
+        )
+        state.observeDraftDestination(GramDraftAddress.classify("", agents: agents).route, text: "")
+
+        // 4. trace.txt fails -> cancelled reply is neither resurrected nor restored; retry has empty caption.
+        XCTAssertFalse(
+            state.finishSend(
+                batch: batch, succeeded: false, hasRemainingAttachments: true,
+                clearedDraft: true, text: ""
+            )
+        )
+        XCTAssertNil(state.preservedRecipient(forReplyTo: nil))
+        XCTAssertNil(state.preservedRecipient(forReplyTo: "g1"))
+        let retry = state.beginSend(explicitDraftTo: nil, replyTo: nil, text: "")
+        XCTAssertNil(retry.route.replyTo)
+        XCTAssertNil(retry.route.to)
+
+        // 5. Same cancel-reply scenario with explicit @builder override: posted caption is still
+        // consumed, while neither @builder nor g1 is resurrected on trace.txt failure.
+        var directed = GramAttachmentRouteState()
+        let directedCaption = "@builder The review notes are attached"
+        let directedBatch = directed.beginSend(
+            explicitDraftTo: builder.from, replyTo: "g1", text: directedCaption
+        )
+        directed.invalidateReply()
+        XCTAssertTrue(directed.consumeDraftForSend(batch: directedBatch, currentDraft: directedCaption))
+        directed.observeDraftDestination(.queue, text: "")
+        XCTAssertFalse(
+            directed.finishSend(
+                batch: directedBatch, succeeded: false, hasRemainingAttachments: true,
+                clearedDraft: true, text: ""
+            )
+        )
+        XCTAssertNil(directed.preservedRecipient(forReplyTo: nil))
+        XCTAssertNil(directed.preservedRecipient(forReplyTo: "g1"))
+
+        // 6. If the owner cancels reply AND edits the text before report.txt posts,
+        // the edited draft is protected from clearing.
+        var editedAfterCancel = GramAttachmentRouteState()
+        let editedBatch = editedAfterCancel.beginSend(explicitDraftTo: nil, replyTo: "g1", text: caption)
+        editedAfterCancel.invalidateReply()
+        editedAfterCancel.observeDraftDestination(.queue, text: "New unrelated note")
+        XCTAssertFalse(
+            editedAfterCancel.consumeDraftForSend(batch: editedBatch, currentDraft: "New unrelated note"),
+            "editing text after cancelling reply must protect the new draft"
+        )
+
+        // 7. Switching reply target (g1 -> g2) during a pending text-only reply without editing
+        // text still consumes the already-posted text while preserving g2 as replyingTo.
+        var switchedReply = GramAttachmentRouteState()
+        let textBatch = switchedReply.beginSend(
+            explicitDraftTo: nil, replyTo: "g1", text: "Sounds good", preservePending: false
+        )
+        switchedReply.invalidateReply()
+        XCTAssertTrue(switchedReply.consumeDraftForSend(batch: textBatch, currentDraft: "Sounds good"))
+        XCTAssertFalse(
+            switchedReply.finishSend(
+                batch: textBatch, succeeded: true, hasRemainingAttachments: false,
+                clearedDraft: true, text: ""
+            ),
+            "completing the g1 reply must NOT clear the newly selected g2 reply"
         )
     }
 }
