@@ -255,21 +255,33 @@ public struct ChatPromptJumpCoordinator: Equatable, Sendable {
     /// The older-page fetch whose anchor may still be restored; nil once reader input or any
     /// navigation retired it.
     private var olderFetchOwner: Int?
+    /// The generation of an anchor restore a landed page queued (`.restoreAnchor`) and that has
+    /// not scrolled yet (`anchorRestoreSettled`). Its scroll runs only while the generation is
+    /// unchanged, so reader input advances the generation to retire it.
+    private var queuedAnchorRestore: Int?
 
     public init() {}
 
     /// True while an older-page fetch started by `beginOlderFetch` may still restore its anchor.
     public var hasOlderFetchAnchor: Bool { olderFetchOwner != nil }
 
+    /// True while a landed page's anchor restore is queued and still owns the scroll position.
+    public var hasQueuedAnchorRestore: Bool { queuedAnchorRestore == generation }
+
     /// The single retirement path for reader input (a drag, a deceleration, a wheel or trackpad
     /// scroll, or a settle sample that saw the chat move): retires the active jump or `Up`
-    /// search, retires any older-page fetch anchor, and keeps a top-sentinel check the jump had
-    /// deferred for when the takeover settles. Safe to call on every input sample.
-    public mutating func readerInput() {
+    /// search, any older-page fetch anchor, any anchor restore a landed page queued, and any
+    /// restore queued for a settled jump the chat still holds (`hadSettledJump`), and keeps a
+    /// top-sentinel check the jump had deferred for when the takeover settles. Safe to call on
+    /// every input sample: with nothing to retire it leaves the generation alone, so the
+    /// reader's own reveals at the top keep their anchor.
+    public mutating func readerInput(hadSettledJump: Bool) {
         olderFetchOwner = nil
+        let restoreQueued = hasQueuedAnchorRestore
+        queuedAnchorRestore = nil
         switch operation {
         case .idle:
-            return
+            guard restoreQueued || hadSettledJump else { return }
         case .searching:
             break
         case .jumping(_, _, let deferredOlderCheck):
@@ -313,8 +325,17 @@ public struct ChatPromptJumpCoordinator: Equatable, Sendable {
         let owned = ticket.generation == generation && olderFetchOwner == ticket.fetch
         if olderFetchOwner == ticket.fetch { olderFetchOwner = nil }
         guard added else { return .mergeOnly }
-        if owned { return .restoreAnchor }
+        if owned {
+            queuedAnchorRestore = generation
+            return .restoreAnchor
+        }
         return topSentinelVisible ? .revealFromCurrentTop : .mergeOnly
+    }
+
+    /// The anchor restore queued for `generation` has scrolled (or was superseded): reader
+    /// input no longer needs to retire it.
+    public mutating func anchorRestoreSettled(generation: Int) {
+        if queuedAnchorRestore == generation { queuedAnchorRestore = nil }
     }
 
     public var activeTurnID: String? {

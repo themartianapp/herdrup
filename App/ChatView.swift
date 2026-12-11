@@ -1157,13 +1157,15 @@ private final class ChatPromptTops {
     /// The reader moved the chat (a drag, a deceleration, a wheel or trackpad scroll, or a settle
     /// sample that saw it move): the one fail-safe retirement path (#1242). The prompt arrows
     /// search from where they are now, any pending jump or `Up` older-page search stops
-    /// immediately (review of #649, F1), and no older-page fetch in flight may restore its old
-    /// anchor. A top-sentinel check the jump deferred waits for `readerTakeoverSettled`.
+    /// immediately (review of #649, F1), and neither an older-page fetch in flight nor a restore
+    /// already queued (by a landed page or a settled jump) may scroll back to its old anchor. A
+    /// top-sentinel check the jump deferred waits for `readerTakeoverSettled`.
     func readerInput() {
+        let hadSettledJump = lastJump != nil
         settle.readerInput()
         lastJump = nil
         scrollIssuedGeneration = nil
-        jumpCoordinator.readerInput()
+        jumpCoordinator.readerInput(hadSettledJump: hadSettledJump)
     }
 
     /// The reader's takeover settled: whether the top sentinel should be paged once now.
@@ -2585,6 +2587,7 @@ struct ChatView: View {
             try? await Task.sleep(nanoseconds: 30_000_000)
             guard promptTops.navigation == navigation else { return }
             proxy.scrollTo(anchor, anchor: .top)
+            promptTops.jumpCoordinator.anchorRestoreSettled(generation: navigation)
             if promptTops.hasPendingOlder(for: navigation) {
                 // Give layout a beat to re-measure top-sentinel visibility after the scroll before
                 // honoring the follow-up once ownership is released.
