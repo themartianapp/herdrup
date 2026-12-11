@@ -97,6 +97,15 @@ public final class ContentCache: @unchecked Sendable {
                                  lease: lease(for: owner))
     }
 
+    /// Cache scope for a dynamic folder share: caches the host's folder-scoped agent list and
+    /// each live member's chat/terminal, while still prohibiting owner-only Gram head storage.
+    public func scope(folderShare id: String) -> ContentCacheScope {
+        let owner = Owner.share(id)
+        return ContentCacheScope(cache: self, owner: owner, session: nil,
+                                 sharedAgent: nil,
+                                 lease: lease(for: owner))
+    }
+
     private func lease(for owner: Owner) -> Lease {
         queue.sync { currentLease(owner) }
     }
@@ -369,7 +378,7 @@ public struct ContentCacheScope: Sendable {
               let result = try? JSONDecoder().decode(ResultEnvelope<AgentListResult>.self, from: data).result
         else { return nil }
         return AgentListing(agents: result.agents, originCapabilities: result.originCapabilities,
-                            originMachineID: result.originMachineID)
+                            originMachineID: result.originMachineID, folder: result.folder)
     }
 
     /// Whether an agent list is kept, without reading it.
@@ -394,7 +403,7 @@ public struct ContentCacheScope: Sendable {
 
     /// The Gram inbox's last first page. Never for a guest: a share has no owner inbox.
     public func gramHead() -> GramListAnswer? {
-        guard sharedAgent == nil, let data = cache.read(gramPath),
+        guard case .machine = owner, let data = cache.read(gramPath),
               let result = try? JSONDecoder().decode(ResultEnvelope<GramListResult>.self, from: data).result,
               result.messages != nil
         else { return nil }
@@ -451,7 +460,7 @@ public struct ContentCacheScope: Sendable {
     }
 
     func recordGramHead(_ responseLine: String) {
-        guard sharedAgent == nil else { return }
+        guard case .machine = owner else { return }
         put(Data(responseLine.utf8), at: gramPath)
     }
 

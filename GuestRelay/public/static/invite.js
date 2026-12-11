@@ -200,6 +200,72 @@ export function isRelay(relay, origin) {
   return typeof relay === "string" && (relay === origin || relay === origin + "/");
 }
 
+function isInviteText(value) {
+  return typeof value === "string" && value.trim().length > 0 && value.length <= 200;
+}
+
+/**
+ * Validates the display fields of a decoded v1 invite payload: either a single-agent invite
+ * (`agent_name` set, no `folder_id`/`folder_name`) or a dynamic folder invite (`folder_id` set,
+ * `agent_name` absent or null, optional `folder_name`).
+ * @param {unknown} invite
+ * @returns {boolean}
+ */
+export function validInvite(invite) {
+  if (invite === null || typeof invite !== "object" || invite.v !== 1) return false;
+  if (!isInviteText(invite.machine_label) || !isInviteText(invite.owner_name) ||
+      !isInviteText(invite.guest_name) || typeof invite.expires_unix !== "number") {
+    return false;
+  }
+  var hasFolder = invite.folder_id !== undefined && invite.folder_id !== null;
+  var hasAgent = invite.agent_name !== undefined && invite.agent_name !== null;
+  if (hasFolder) {
+    if (hasAgent) return false;
+    if (!isInviteText(invite.folder_id)) return false;
+    if (invite.folder_name !== undefined && invite.folder_name !== null && !isInviteText(invite.folder_name)) {
+      return false;
+    }
+    return true;
+  }
+  if (invite.folder_name !== undefined && invite.folder_name !== null) return false;
+  return isInviteText(invite.agent_name);
+}
+
+/**
+ * Computes the plain-text labels and avatar metadata the /i/ landing page renders for a valid
+ * single-agent or dynamic folder invite.
+ * @param {object} invite validated v1 invite payload
+ * @param {string} device "phone" | "computer" | "device"
+ */
+export function inviteSummary(invite, device) {
+  var isFolder = isInviteText(invite.folder_id);
+  if (isFolder) {
+    var folderName = isInviteText(invite.folder_name) ? invite.folder_name : invite.folder_id;
+    return {
+      isFolder: true,
+      targetLabel: "Folder",
+      targetValue: folderName,
+      avatarText: Array.from(folderName)[0].toUpperCase(),
+      avatarTint: tintIndex(folderName),
+      pageTitle: invite.owner_name + " shared folder " + folderName + " with you · HerdrUp",
+      heading: invite.owner_name + " shared folder " + folderName + " with you",
+      lead: "You'll see every agent in this folder and send them messages and files from this " + device + ".",
+      noteTarget: "agents in folder " + folderName,
+    };
+  }
+  return {
+    isFolder: false,
+    targetLabel: "Agent",
+    targetValue: invite.agent_name,
+    avatarText: Array.from(invite.agent_name)[0].toUpperCase(),
+    avatarTint: tintIndex(invite.agent_name),
+    pageTitle: invite.owner_name + " shared " + invite.agent_name + " with you · HerdrUp",
+    heading: invite.owner_name + " shared " + invite.agent_name + " with you",
+    lead: "You'll be able to watch it work and send it messages and files from this " + device + ".",
+    noteTarget: invite.agent_name,
+  };
+}
+
 function b64urlBytes(text) {
   var base64 = text.replace(/-/g, "+").replace(/_/g, "/");
   var binary = atob(base64 + "===".slice((base64.length + 3) % 4));

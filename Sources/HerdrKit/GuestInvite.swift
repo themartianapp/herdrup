@@ -27,12 +27,29 @@ public struct GuestInvite: Equatable, Sendable {
     public let secret: String
     public let machineLabel: String
     public let ownerName: String
-    public let agentName: String
+    /// Present for single-agent invites; nil for dynamic folder invites.
+    public let agentName: String?
+    /// Present for dynamic folder invites (`jerryfane/herdr#870`); nil for single-agent invites.
+    public let folderID: String?
+    /// Optional human-readable folder name for folder invites.
+    public let folderName: String?
     public let guestName: String
     public let expires: Date
     /// The host takes an account statement at redemption (`"acct": 1`, herdr's `[guest]
     /// accounts`): the guest may bind the share to their HerdrUp account. Older hosts omit it.
     public let acceptsAccount: Bool
+
+    /// Whether this invite grants access to a dynamic folder rather than a single agent.
+    public var isFolder: Bool { folderID != nil }
+
+    /// The target name to display: folder name (falling back to folder id) or agent name.
+    public var displayTargetName: String {
+        if let folderID {
+            if let folderName, !folderName.isEmpty { return folderName }
+            return folderID
+        }
+        return agentName ?? "agent"
+    }
 
     public enum Failure: Error, Equatable, CustomStringConvertible {
         /// The text holds no guest invite link.
@@ -61,8 +78,9 @@ public struct GuestInvite: Equatable, Sendable {
 
     public init(
         relay: URL, hostID: String, hostPublicKey: Data, inviteID: String, secret: String,
-        machineLabel: String, ownerName: String, agentName: String, guestName: String, expires: Date,
-        acceptsAccount: Bool = false
+        machineLabel: String, ownerName: String, agentName: String? = nil, guestName: String,
+        expires: Date, acceptsAccount: Bool = false,
+        folderID: String? = nil, folderName: String? = nil
     ) {
         self.relay = relay
         self.hostID = hostID
@@ -72,6 +90,8 @@ public struct GuestInvite: Equatable, Sendable {
         self.machineLabel = machineLabel
         self.ownerName = ownerName
         self.agentName = agentName
+        self.folderID = folderID
+        self.folderName = folderName
         self.guestName = guestName
         self.expires = expires
         self.acceptsAccount = acceptsAccount
@@ -384,7 +404,9 @@ public struct GuestInvite: Equatable, Sendable {
         let secret: String
         let machineLabel: String
         let ownerName: String
-        let agentName: String
+        let agentName: String?
+        let folderID: String?
+        let folderName: String?
         let guestName: String
         let expiresUnix: Int64
         /// `1` when the host accepts an account statement; absent otherwise.
@@ -398,6 +420,8 @@ public struct GuestInvite: Equatable, Sendable {
             case machineLabel = "machine_label"
             case ownerName = "owner_name"
             case agentName = "agent_name"
+            case folderID = "folder_id"
+            case folderName = "folder_name"
             case guestName = "guest_name"
             case expiresUnix = "expires_unix"
         }
@@ -436,21 +460,48 @@ public struct GuestInvite: Equatable, Sendable {
         guard Base64URL.decode(wire.inviteID)?.count == 16 else { throw Failure.malformed("invite_id") }
         guard Base64URL.decode(wire.secret)?.count == 32 else { throw Failure.malformed("secret") }
         guard GuestName.isValid(wire.guestName) else { throw Failure.malformed("guest_name") }
-        for (field, value) in [("machine_label", wire.machineLabel), ("owner_name", wire.ownerName),
-                               ("agent_name", wire.agentName)] {
+        func isValidLabel(_ value: String) -> Bool {
             let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, value.count <= maxLabelLength,
-                  !value.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
-            else { throw Failure.malformed(field) }
+            return !trimmed.isEmpty && value.count <= maxLabelLength
+                && !value.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+        }
+        for (field, value) in [("machine_label", wire.machineLabel), ("owner_name", wire.ownerName)] {
+            guard isValidLabel(value) else { throw Failure.malformed(field) }
+        }
+        let decodedAgentName: String?
+        let decodedFolderID: String?
+        let decodedFolderName: String?
+        if let rawFolderID = wire.folderID {
+            // Folder invite: `agent_name` must be absent/null (mutually exclusive with `folder_id`).
+            guard wire.agentName == nil else { throw Failure.malformed("agent_name") }
+            guard isValidLabel(rawFolderID) else { throw Failure.malformed("folder_id") }
+            if let rawFolderName = wire.folderName {
+                guard isValidLabel(rawFolderName) else { throw Failure.malformed("folder_name") }
+                decodedFolderName = rawFolderName
+            } else {
+                decodedFolderName = nil
+            }
+            decodedFolderID = rawFolderID
+            decodedAgentName = nil
+        } else {
+            // Single-agent invite: `agent_name` required, stray `folder_name` rejected.
+            guard wire.folderName == nil else { throw Failure.malformed("folder_name") }
+            guard let rawAgentName = wire.agentName, isValidLabel(rawAgentName) else {
+                throw Failure.malformed("agent_name")
+            }
+            decodedAgentName = rawAgentName
+            decodedFolderID = nil
+            decodedFolderName = nil
         }
         guard wire.expiresUnix > 0 else { throw Failure.malformed("expires_unix") }
 
         return GuestInvite(
             relay: relay, hostID: wire.hostID, hostPublicKey: hostPub, inviteID: wire.inviteID,
             secret: wire.secret, machineLabel: wire.machineLabel, ownerName: wire.ownerName,
-            agentName: wire.agentName, guestName: wire.guestName,
+            agentName: decodedAgentName, guestName: wire.guestName,
             expires: Date(timeIntervalSince1970: TimeInterval(wire.expiresUnix)),
-            acceptsAccount: wire.acct == 1)
+            acceptsAccount: wire.acct == 1,
+            folderID: decodedFolderID, folderName: decodedFolderName)
     }
 
     /// HTTPS, or plain HTTP to this machine for a relay under local development.
@@ -474,7 +525,10 @@ public struct GuestInvite: Equatable, Sendable {
         let wire = Wire(
             v: 1, relay: relay.absoluteString, hostID: hostID, hostPub: Base64URL.encode(hostPublicKey),
             inviteID: inviteID, secret: secret, machineLabel: machineLabel, ownerName: ownerName,
-            agentName: agentName, guestName: guestName, expiresUnix: Int64(expires.timeIntervalSince1970),
+            agentName: folderID == nil ? agentName : nil,
+            folderID: folderID,
+            folderName: folderID != nil ? folderName : nil,
+            guestName: guestName, expiresUnix: Int64(expires.timeIntervalSince1970),
             acct: acceptsAccount ? 1 : nil)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]

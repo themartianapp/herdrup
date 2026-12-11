@@ -74,6 +74,8 @@ enum GuestAdminError {
             return "\(agentName ?? "This agent") is gone."
         case "agent_not_ready":
             return "\(agentName ?? "This agent") isn't running a live session yet, so it can't be shared."
+        case "folder_not_found":
+            return "\(agentName ?? "This folder") no longer exists."
         case "machine_not_found":
             return "Herdr doesn't have this machine among its saved machines."
         case "guest_not_found":
@@ -92,12 +94,48 @@ enum GuestAdminError {
 
 // MARK: - Share sheet
 
-/// ••• → "Share with someone": name the guest, see exactly how their messages will reach
-/// the agent, then create a one-use invite. On success the same sheet shows the invite.
+/// ••• → "Share with someone" (single agent) or Folder context menu → "Share folder…":
+/// name the guest, see how their messages will reach the agent(s), then create a one-use
+/// invite. On success the same sheet shows the invite.
 struct GuestShareSheet: View {
+    enum ShareTarget {
+        case agent(AgentInfo, fallbackTitle: String)
+        case folder(AgentFolder, liveMemberCount: Int)
+    }
+
+    private enum ExpiryChoice: CaseIterable, Identifiable {
+        case oneHour, oneDay, sevenDays
+
+        var id: Self { self }
+        var label: String {
+            switch self {
+            case .oneHour: return "1 hour"
+            case .oneDay: return "24 hours"
+            case .sevenDays: return "7 days"
+            }
+        }
+        /// Nil uses the daemon's default 24 h TTL.
+        var ttlSecs: UInt64? {
+            switch self {
+            case .oneHour: return 3600
+            case .oneDay: return nil
+            case .sevenDays: return 7 * 86_400
+            }
+        }
+    }
+
     let client: HerdrClient
-    let agent: AgentInfo
-    let fallbackTitle: String
+    let shareTarget: ShareTarget
+
+    init(client: HerdrClient, agent: AgentInfo, fallbackTitle: String) {
+        self.client = client
+        self.shareTarget = .agent(agent, fallbackTitle: fallbackTitle)
+    }
+
+    init(client: HerdrClient, folder: AgentFolder, liveMemberCount: Int) {
+        self.client = client
+        self.shareTarget = .folder(folder, liveMemberCount: liveMemberCount)
+    }
 
     @AppStorage(GuestOwnerName.storageKey) private var ownerName = ""
     @Environment(\.guestMachineLabel) private var hostLabel
@@ -109,19 +147,45 @@ struct GuestShareSheet: View {
     @State private var creating = false
     @State private var failure: String?
     @State private var created: GuestInviteCreated?
-    /// "Share Gram": the guest also sees what this agent sends the owner. Off by default.
+    /// "Share Gram": the guest also sees what this agent (or folder's agents) sends the owner. Off by default.
     @State private var shareGram = false
+    @State private var expiry: ExpiryChoice = .oneDay
     @FocusState private var nameFocused: Bool
 
-    private var route: GuestRoute { GuestRoute(agent: agent) }
+    private var isFolder: Bool {
+        if case .folder = shareTarget { return true }
+        return false
+    }
 
-    private var agentName: String {
-        route.local(agent.name).flatMap { $0.isEmpty ? nil : $0 } ?? fallbackTitle
+    private var route: GuestRoute? {
+        guard case .agent(let agent, _) = shareTarget else { return nil }
+        return GuestRoute(agent: agent)
+    }
+
+    private var targetDisplayName: String {
+        switch shareTarget {
+        case .agent(let agent, let fallbackTitle):
+            let r = GuestRoute(agent: agent)
+            return r.local(agent.name).flatMap { $0.isEmpty ? nil : $0 } ?? fallbackTitle
+        case .folder(let folder, _):
+            return folder.name
+        }
+    }
+
+    private var folderSummaryLine: String? {
+        guard case .folder(let folder, _) = shareTarget else { return nil }
+        if folder.members.isEmpty {
+            return "Empty folder · agents you move into it will appear automatically."
+        }
+        let preview = folder.members.prefix(4).joined(separator: ", ")
+        let extra = folder.members.count > 4 ? " +\(folder.members.count - 4)" : ""
+        let noun = folder.members.count == 1 ? "agent" : "agents"
+        return "\(folder.members.count) \(noun) in folder: \(preview)\(extra)"
     }
 
     private var machineLabel: String {
-        if route.machine != nil {
-            return agent.machineLabel.flatMap { $0.isEmpty ? nil : $0 } ?? route.machine ?? ""
+        if case .agent(let agent, _) = shareTarget, let r = route, r.machine != nil {
+            return agent.machineLabel.flatMap { $0.isEmpty ? nil : $0 } ?? r.machine ?? ""
         }
         return hostLabel.isEmpty ? "this machine" : hostLabel
     }
@@ -134,8 +198,8 @@ struct GuestShareSheet: View {
         ZStack {
             Palette.ground.ignoresSafeArea()
             if let created {
-                GuestInviteView(created: created, agentName: agentName, machineLabel: machineLabel,
-                                requestedShareGram: shareGram)
+                GuestInviteView(created: created, agentName: targetDisplayName, machineLabel: machineLabel,
+                                requestedShareGram: shareGram, isFolder: isFolder)
                     .transition(.opacity)
             } else {
                 form
@@ -151,15 +215,32 @@ struct GuestShareSheet: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 VStack(spacing: 4) {
-                    Text("Share \(agentName)")
+                    Text(isFolder ? "Share folder \(targetDisplayName)" : "Share \(targetDisplayName)")
                         .font(Typography.app(20, .bold)).foregroundStyle(Palette.text)
-                    Text("They see only this agent on \(machineLabel). No SSH, no other agents.")
+                    Text(isFolder
+                         ? "They see live agents in this folder on \(machineLabel). Access tracks folder membership automatically — no SSH, no other folders."
+                         : "They see only this agent on \(machineLabel). No SSH, no other agents.")
                         .font(Typography.app(13)).foregroundStyle(Palette.textFaint)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 24)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.top, 22)
+                if let folderSummaryLine {
+                    GuestStyle.card {
+                        HStack(spacing: 10) {
+                            Image(systemName: "folder")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(Palette.textDim)
+                            Text(folderSummaryLine)
+                                .font(Typography.app(13)).foregroundStyle(Palette.textDim)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(.horizontal, 14).padding(.vertical, 11)
+                    }
+                    .padding(.top, 14)
+                    .accessibilityIdentifier("guest-share-folder-summary")
+                }
                 Spacer().frame(height: 18)
 
                 if askOwnerName == true { ownerSection }
@@ -231,7 +312,8 @@ struct GuestShareSheet: View {
         let shown = nameValid ? trimmedGuestName : "their-name"
         let tag = Text(GuestName.label(shown).trimmingCharacters(in: .whitespaces))
             .foregroundStyle(GuestStyle.label).fontWeight(.semibold)
-        return Text("\(agentName) will see:\n\(tag) <their message>")
+        let subject = isFolder ? "Agents in \(targetDisplayName)" : targetDisplayName
+        return Text("\(subject) will see:\n\(tag) <their message>")
             .font(Typography.machine(13))
             .foregroundStyle(GuestStyle.terminalInk)
             .lineSpacing(3)
@@ -248,14 +330,53 @@ struct GuestShareSheet: View {
     /// a name. The rows state that rather than offer choices the daemon would not honour.
     private var accessCard: some View {
         GuestStyle.card {
-            accessRow("Watch the live terminal", detail: nil, on: true)
+            accessRow(isFolder ? "Watch live terminals in this folder" : "Watch the live terminal",
+                      detail: isFolder ? "Follows agents added to or removed from \(targetDisplayName)" : nil,
+                      on: true)
             GuestStyle.divider
             accessRow("Send messages and files", detail: "Through the composer, always labeled", on: true)
             GuestStyle.divider
             accessRow("Type into the terminal", detail: "Off: keystrokes can't carry a name", on: false)
+            if isFolder {
+                GuestStyle.divider
+                expiryRow
+            }
             GuestStyle.divider
             shareGramRow
         }
+    }
+
+    private var expiryRow: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Invite expires in").font(Typography.app(15, .semibold)).foregroundStyle(Palette.text)
+                Text("Link works once before it expires").font(Typography.app(12.5)).foregroundStyle(Palette.textFaint)
+            }
+            Spacer(minLength: 8)
+            Menu {
+                ForEach(ExpiryChoice.allCases) { option in
+                    Button {
+                        expiry = option
+                    } label: {
+                        if expiry == option {
+                            Label(option.label, systemImage: "checkmark")
+                        } else {
+                            Text(option.label)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(expiry.label).font(Typography.app(14, .semibold)).foregroundStyle(Palette.text)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.textFaint)
+                }
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(Capsule().fill(Palette.surfaceRaised))
+            }
+            .accessibilityIdentifier("guest-share-expiry")
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
     }
 
     private func accessRow(_ title: String, detail: String?, on: Bool) -> some View {
@@ -292,7 +413,9 @@ struct GuestShareSheet: View {
         Toggle(isOn: $shareGram) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Share Gram").font(Typography.app(15, .semibold)).foregroundStyle(Palette.text)
-                Text("They also see what \(agentName) sends you from now on, files included, and get notified")
+                Text(isFolder
+                     ? "They also see what agents in \(targetDisplayName) send you from now on, files included, and get notified"
+                     : "They also see what \(targetDisplayName) sends you from now on, files included, and get notified")
                     .font(Typography.app(12.5)).foregroundStyle(Palette.textFaint)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -315,11 +438,19 @@ struct GuestShareSheet: View {
         failure = nil
         defer { creating = false }
         do {
-            created = try await client.guestInviteCreate(
-                target: route.target, name: trimmedGuestName, ownerName: owner,
-                machineLabel: machineLabel, machine: route.machine, shareGram: shareGram)
+            switch shareTarget {
+            case .agent:
+                guard let route else { return }
+                created = try await client.guestInviteCreate(
+                    target: route.target, name: trimmedGuestName, ownerName: owner,
+                    machineLabel: machineLabel, machine: route.machine, shareGram: shareGram)
+            case .folder(let folder, _):
+                created = try await client.guestInviteCreate(
+                    folderID: folder.id, name: trimmedGuestName, ownerName: owner,
+                    machineLabel: machineLabel, ttlSecs: expiry.ttlSecs, shareGram: shareGram)
+            }
         } catch {
-            failure = GuestAdminError.message(error, agentName: agentName)
+            failure = GuestAdminError.message(error, agentName: targetDisplayName)
         }
     }
 }
@@ -334,6 +465,7 @@ struct GuestInviteView: View {
     let machineLabel: String
     /// Whether the owner switched Share Gram on for this invite.
     var requestedShareGram = false
+    var isFolder = false
 
     @State private var copied = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -363,7 +495,7 @@ struct GuestInviteView: View {
                 GuestQRCode(text: created.url)
                     .padding(.top, 22).padding(.bottom, 18)
                 GuestStyle.card {
-                    row("Agent", agentName, mono: true)
+                    row(isFolder ? "Folder" : "Agent", agentName, mono: true)
                     GuestStyle.divider
                     row("Machine", machineLabel)
                     GuestStyle.divider
@@ -392,7 +524,7 @@ struct GuestInviteView: View {
                     // One URL item in the path form: Messages splits a '#' link in two.
                     if let url = URL(string: created.shareableWebURL) {
                         ShareLink(item: url,
-                                  message: Text("Join \(agentName) on HerdrUp")) {
+                                  message: Text(isFolder ? "Join folder \(agentName) on HerdrUp" : "Join \(agentName) on HerdrUp")) {
                             Text("Send…")
                         }
                         .buttonStyle(.capsule(.filled, .large, fullWidth: true))

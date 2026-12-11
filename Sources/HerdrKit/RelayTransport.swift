@@ -332,6 +332,8 @@ public struct RelayTransport: HerdrTransport {
     /// Hears each session's hello `agent` binding (`target` and optional `name`), before the
     /// session's request is answered.
     let onAgentBinding: (@Sendable (GuestAgentBinding) -> Void)?
+    /// Hears each session's hello `folder` metadata (`{ id, name, deleted }`) for folder shares.
+    let onFolderInfo: (@Sendable (GuestFolderInfo) -> Void)?
 
     /// Whether every hello carries the account's statement, and where it comes from.
     public enum Account: Sendable {
@@ -376,7 +378,8 @@ public struct RelayTransport: HerdrTransport {
     public init(guestID: String, endpoint: RelayEndpoint, identity: GuestIdentity, account: Account = .plain,
                 connector: RelaySocketConnector = URLSessionRelayConnector(),
                 onFeatures: (@Sendable (GuestFeatures) -> Void)? = nil,
-                onAgentBinding: (@Sendable (GuestAgentBinding) -> Void)? = nil) {
+                onAgentBinding: (@Sendable (GuestAgentBinding) -> Void)? = nil,
+                onFolderInfo: (@Sendable (GuestFolderInfo) -> Void)? = nil) {
         self.endpoint = endpoint
         self.identity = identity
         self.guestID = guestID
@@ -384,6 +387,7 @@ public struct RelayTransport: HerdrTransport {
         self.connector = connector
         self.onFeatures = onFeatures
         self.onAgentBinding = onAgentBinding
+        self.onFolderInfo = onFolderInfo
         self.reusable = ReusableSession.shared(
             ReusableSession.Key(endpoint: endpoint, guestID: guestID, device: identity.publicKey))
     }
@@ -433,6 +437,9 @@ public struct RelayTransport: HerdrTransport {
         }
         reusable.learn(multiRequest: session.multiRequest)
         onFeatures?(GuestFeatures(helloReply: session.reply))
+        if let folder = GuestFolderInfo(helloReply: session.reply) {
+            onFolderInfo?(folder)
+        }
         reusable.recordHandshake(for: session) { binding, revision in
             deliverAgentBinding(binding, revision: revision)
         }
@@ -567,6 +574,9 @@ public struct RelayTransport: HerdrTransport {
         // This transport did not run the session's handshake; its consumer hears
         // the features that handshake authenticated, as on a session of its own.
         onFeatures?(GuestFeatures(helloReply: reused.reply))
+        if let folder = GuestFolderInfo(helloReply: reused.reply) {
+            onFolderInfo?(folder)
+        }
         do {
             try await reused.sendLine(requestLine)
             return try await reply(on: reused)

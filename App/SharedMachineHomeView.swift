@@ -82,7 +82,9 @@ struct SharedMachineHomeView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(lead.machineLabel).font(Typography.app(20, .bold))
                                     .accessibilityIdentifier("guest-home-title")
-                                Text("Shared by \(lead.ownerName) · \(peers.count) agents")
+                                let hasFolders = peers.contains(where: \.isFolder)
+                                let countLabel = hasFolders ? "\(peers.count) shares" : "\(peers.count) agents"
+                                Text("Shared by \(lead.ownerName) · \(countLabel)")
                                     .font(Typography.app(14)).foregroundStyle(Palette.textDim)
                             }
                             .padding(.horizontal, 20).padding(.vertical, 10)
@@ -115,12 +117,12 @@ struct SharedMachineHomeView: View {
                         } label: {
                             Label {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(peer.agentName)
+                                    Text(peer.displayTitle)
                                     Text(statuses.summaries[peer.id] ?? "connecting")
                                         .font(Typography.app(13)).foregroundStyle(Palette.textDim)
                                 }
                             } icon: {
-                                Image(systemName: "person.crop.circle")
+                                Image(systemName: peer.isFolder ? "folder" : "person.crop.circle")
                             }
                         }
                         .accessibilityIdentifier("guest-share-row")

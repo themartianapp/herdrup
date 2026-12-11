@@ -23,7 +23,10 @@ struct SharedMachineGroup: Identifiable {
 
     var machineLabel: String { accesses.first?.machineLabel ?? synced.first?.machineLabel ?? "" }
     var ownerName: String { accesses.first?.ownerName ?? synced.first?.ownerName ?? "" }
-    var agentNames: [String] { accesses.map(\.agentName) + synced.map(\.agentName) }
+    var agentNames: [String] {
+        accesses.map { $0.isFolder ? "Folder \($0.displayTitle)" : $0.agentName }
+            + synced.map { $0.isFolder ? "Folder \($0.displayTitle)" : $0.displayTitle }
+    }
 }
 
 /// Machines someone else shared with this phone ("Shared with you"). Each entry is a
@@ -178,6 +181,17 @@ final class SharedMachinesStore: ObservableObject {
     @discardableResult
     func rebind(id: GuestAccess.ID, to binding: GuestAgentBinding) -> GuestAccess? {
         guard let updated = GuestAccess.applyRebind(binding, forID: id, in: &machines) else { return nil }
+        persist()
+        return updated
+    }
+
+    /// Updates a live folder share's name and deleted flag from `agent.list` or `hello`.
+    /// A grant this phone already left stays gone (never resurrected).
+    @discardableResult
+    func updateFolder(id: GuestAccess.ID, folder: GuestFolderInfo) -> GuestAccess? {
+        guard let index = machines.firstIndex(where: { $0.id == id }),
+              let updated = machines[index].withFolder(folder) else { return nil }
+        machines[index] = updated
         persist()
         return updated
     }

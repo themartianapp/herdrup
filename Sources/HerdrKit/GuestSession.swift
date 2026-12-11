@@ -1,15 +1,16 @@
 import Foundation
 
-/// What a guest holds after accepting an invite: one agent on one machine. The app
-/// persists this as a "shared with you" machine.
+/// What a guest holds after accepting an invite: one agent or one dynamic folder on someone
+/// else's machine. The app persists this as a "shared with you" machine.
 public struct GuestAccess: Codable, Equatable, Hashable, Sendable, Identifiable {
     public let guestID: String
     /// The name the host labels this guest's prompts with.
     public let guestName: String
     public let machineLabel: String
     public let ownerName: String
+    /// Agent name for a single-agent share (or the selected member name for a member-scoped view).
     public let agentName: String
-    /// The host-local pane id of the shared agent.
+    /// The host-local pane/terminal id of the shared agent (`""` on a folder-level share).
     public let agentTarget: String
     public let endpoint: RelayEndpoint
     public let acceptedAt: Date
@@ -17,13 +18,32 @@ public struct GuestAccess: Codable, Equatable, Hashable, Sendable, Identifiable 
     /// every hello for it must carry a fresh statement. Saved shares from before default to
     /// false: plain, as they were redeemed.
     public let accountBound: Bool
+    /// Present for a dynamic folder share (`jerryfane/herdr#870`); nil for a single-agent share.
+    public let folderID: String?
+    /// Last-known human name of the shared folder (updated live from `agent.list` / `hello`).
+    public let folderName: String?
+    /// True when the host reported that the shared folder was deleted.
+    public let folderDeleted: Bool
 
     public var id: String { "\(endpoint.hostID)/\(guestID)" }
+
+    /// Whether this grant is a dynamic folder share rather than a single-agent share.
+    public var isFolder: Bool { folderID != nil }
+
+    /// Primary label for this share: folder name (or id) for folder shares, else agent name.
+    public var displayTitle: String {
+        if let folderID {
+            if let folderName, !folderName.isEmpty { return folderName }
+            return folderID
+        }
+        return agentName
+    }
 
     public init(
         guestID: String, guestName: String, machineLabel: String, ownerName: String,
         agentName: String, agentTarget: String, endpoint: RelayEndpoint, acceptedAt: Date,
-        accountBound: Bool = false
+        accountBound: Bool = false, folderID: String? = nil, folderName: String? = nil,
+        folderDeleted: Bool = false
     ) {
         self.guestID = guestID
         self.guestName = guestName
@@ -34,10 +54,14 @@ public struct GuestAccess: Codable, Equatable, Hashable, Sendable, Identifiable 
         self.endpoint = endpoint
         self.acceptedAt = acceptedAt
         self.accountBound = accountBound
+        self.folderID = folderID.flatMap { $0.isEmpty ? nil : $0 }
+        self.folderName = folderName.flatMap { $0.isEmpty ? nil : $0 }
+        self.folderDeleted = folderDeleted
     }
 
     private enum CodingKeys: String, CodingKey {
         case guestID, guestName, machineLabel, ownerName, agentName, agentTarget, endpoint, acceptedAt, accountBound
+        case folderID, folderName, folderDeleted
     }
 
     public init(from decoder: Decoder) throws {
@@ -47,15 +71,21 @@ public struct GuestAccess: Codable, Equatable, Hashable, Sendable, Identifiable 
             guestName: try container.decode(String.self, forKey: .guestName),
             machineLabel: try container.decode(String.self, forKey: .machineLabel),
             ownerName: try container.decode(String.self, forKey: .ownerName),
-            agentName: try container.decode(String.self, forKey: .agentName),
-            agentTarget: try container.decode(String.self, forKey: .agentTarget),
+            agentName: try container.decodeIfPresent(String.self, forKey: .agentName) ?? "",
+            agentTarget: try container.decodeIfPresent(String.self, forKey: .agentTarget) ?? "",
             endpoint: try container.decode(RelayEndpoint.self, forKey: .endpoint),
             acceptedAt: try container.decode(Date.self, forKey: .acceptedAt),
-            accountBound: try container.decodeIfPresent(Bool.self, forKey: .accountBound) ?? false)
+            accountBound: try container.decodeIfPresent(Bool.self, forKey: .accountBound) ?? false,
+            folderID: try container.decodeIfPresent(String.self, forKey: .folderID),
+            folderName: try container.decodeIfPresent(String.self, forKey: .folderName),
+            folderDeleted: try container.decodeIfPresent(Bool.self, forKey: .folderDeleted) ?? false)
     }
 
     /// The composer placeholder: "Message <agent> as <name>".
-    public var composerPlaceholder: String { "Message \(agentName) as \(guestName)" }
+    public var composerPlaceholder: String {
+        let targetName = agentName.isEmpty ? displayTitle : agentName
+        return "Message \(targetName) as \(guestName)"
+    }
 
     /// Whether `agent` is the one this share grants: listed by the grant's terminal id, or
     /// by its pane id (a guest's projection may omit `terminal_id`).
@@ -95,6 +125,7 @@ public struct GuestAccess: Codable, Equatable, Hashable, Sendable, Identifiable 
     /// unchanged or the host does not list the shared agent (`isSharedAgent`). The grant is
     /// the agent in that terminal, so it survives the owner renaming the agent.
     public func renamed(listing agents: [AgentInfo]) -> GuestAccess? {
+        guard !isFolder else { return nil }
         guard let name = agents.first(where: isSharedAgent)?.name,
               !name.isEmpty, name != agentName else { return nil }
         return GuestAccess(guestID: guestID, guestName: guestName, machineLabel: machineLabel,
@@ -102,10 +133,34 @@ public struct GuestAccess: Codable, Equatable, Hashable, Sendable, Identifiable 
                            endpoint: endpoint, acceptedAt: acceptedAt, accountBound: accountBound)
     }
 
+    /// This folder share updated with live `folder` metadata from `agent.list` or `hello`,
+    /// or nil when nothing changed or this is not a matching folder share.
+    public func withFolder(_ folder: GuestFolderInfo) -> GuestAccess? {
+        guard folderID == nil || folderID == folder.id else { return nil }
+        let nextName = folder.name.isEmpty ? (folderName ?? folder.id) : folder.name
+        guard folderID != folder.id || folderName != nextName || folderDeleted != folder.deleted else { return nil }
+        return GuestAccess(guestID: guestID, guestName: guestName, machineLabel: machineLabel,
+                           ownerName: ownerName, agentName: agentName, agentTarget: agentTarget,
+                           endpoint: endpoint, acceptedAt: acceptedAt, accountBound: accountBound,
+                           folderID: folder.id, folderName: nextName, folderDeleted: folder.deleted)
+    }
+
+    /// Returns a member-scoped view of this folder share targeting `agent` (for opening
+    /// `GuestPaneView` on one live member of a shared folder).
+    public func forFolderMember(_ agent: AgentInfo) -> GuestAccess {
+        let target = (agent.terminalID?.isEmpty == false ? agent.terminalID! : agent.paneID)
+        let memberName = (agent.name?.isEmpty == false ? agent.name! : agent.displayName)
+        return GuestAccess(guestID: guestID, guestName: guestName, machineLabel: machineLabel,
+                           ownerName: ownerName, agentName: memberName, agentTarget: target,
+                           endpoint: endpoint, acceptedAt: acceptedAt, accountBound: accountBound,
+                           folderID: folderID, folderName: folderName, folderDeleted: folderDeleted)
+    }
+
     /// This share updated with the host's hello `agent` binding (a recreated terminal's new
     /// `target`, and its current `name` if valid), or nil when neither changed or the target
     /// is invalid. Preserves every other field of the grant.
     public func rebound(to binding: GuestAgentBinding) -> GuestAccess? {
+        guard !isFolder else { return nil }
         guard let nextTarget = GuestAgentBinding.validTarget(binding.target) else { return nil }
         let nextName = binding.name.flatMap(GuestAgentBinding.validName) ?? agentName
         guard nextTarget != agentTarget || nextName != agentName else { return nil }
@@ -144,19 +199,21 @@ public struct GuestAccess: Codable, Equatable, Hashable, Sendable, Identifiable 
     /// share whose owner turned Gram on (or a host that learned guest push) shows it on
     /// the next call without a new accept. `onAgentBinding` hears the host's current
     /// `agent.target` (and optional `agent.name`) on every returning hello reply, so a
-    /// grant whose terminal was recreated rebinds automatically. `statements` gives an
-    /// account-bound share its statement for each hello; without one its calls fail with
-    /// `.accountStatement(.signedOut)`.
+    /// grant whose terminal was recreated rebinds automatically. `onFolderInfo` hears live
+    /// folder metadata (`folder: { id, name, deleted }`) for dynamic folder shares.
+    /// `statements` gives an account-bound share its statement for each hello; without one
+    /// its calls fail with `.accountStatement(.signedOut)`.
     public func transport(
         identity: GuestIdentity, statements: GuestStatementSource? = nil,
         connector: RelaySocketConnector = URLSessionRelayConnector(),
         onFeatures: (@Sendable (GuestFeatures) -> Void)? = nil,
-        onAgentBinding: (@Sendable (GuestAgentBinding) -> Void)? = nil
+        onAgentBinding: (@Sendable (GuestAgentBinding) -> Void)? = nil,
+        onFolderInfo: (@Sendable (GuestFolderInfo) -> Void)? = nil
     ) -> RelayTransport {
         RelayTransport(guestID: guestID, endpoint: endpoint, identity: identity,
                        account: accountBound ? .bound(statements) : .plain,
                        connector: connector, onFeatures: onFeatures,
-                       onAgentBinding: onAgentBinding)
+                       onAgentBinding: onAgentBinding, onFolderInfo: onFolderInfo)
     }
 }
 
@@ -167,18 +224,24 @@ public struct GuestFeatures: Equatable, Hashable, Sendable {
     public var gram: Bool
     /// The host takes a guest device's push registration.
     public var push: Bool
+    /// This grant is a dynamic folder share (`features.folder == true` or `folder` present).
+    public var folder: Bool
 
-    public static let none = GuestFeatures(gram: false, push: false)
+    public static let none = GuestFeatures(gram: false, push: false, folder: false)
 
-    public init(gram: Bool, push: Bool) {
+    public init(gram: Bool, push: Bool, folder: Bool = false) {
         self.gram = gram
         self.push = push
+        self.folder = folder
     }
 
     /// Reads `features` from a decoded hello reply; anything missing or not a bool is off.
     public init(helloReply: [String: Any]) {
         let features = helloReply["features"] as? [String: Any]
-        self.init(gram: features?["gram"] as? Bool ?? false, push: features?["push"] as? Bool ?? false)
+        let hasFolder = (features?["folder"] as? Bool) ?? (helloReply["folder"] is [String: Any])
+        self.init(gram: features?["gram"] as? Bool ?? false,
+                  push: features?["push"] as? Bool ?? false,
+                  folder: hasFolder)
     }
 
     /// Whether the host serves many requests on one session (`multi_request`, herdr #356).
@@ -453,18 +516,24 @@ public enum GuestSession {
         var machineLabel: String
         var ownerName: String
         var agentName: String
+        var folderID: String?
+        var folderName: String?
 
-        init(guestID: String? = nil, guestName: String?, machineLabel: String, ownerName: String, agentName: String) {
+        init(guestID: String? = nil, guestName: String?, machineLabel: String, ownerName: String,
+             agentName: String, folderID: String? = nil, folderName: String? = nil) {
             self.guestID = guestID
             self.guestName = guestName
             self.machineLabel = machineLabel
             self.ownerName = ownerName
             self.agentName = agentName
+            self.folderID = folderID
+            self.folderName = folderName
         }
 
         init(_ invite: GuestInvite) {
             self.init(guestName: invite.guestName, machineLabel: invite.machineLabel,
-                      ownerName: invite.ownerName, agentName: invite.agentName)
+                      ownerName: invite.ownerName, agentName: invite.agentName ?? "",
+                      folderID: invite.folderID, folderName: invite.folderName)
         }
     }
 
@@ -505,13 +574,47 @@ public enum GuestSession {
             guard let string = value as? String, !string.isEmpty else { return nil }
             return string
         }
-        let agent = reply["agent"] as? [String: Any]
         guard let guestID = text(reply["guest_id"]),
-              let target = GuestAgentBinding.validTarget(agent?["target"]),
               let guestName = text(reply["name"]) ?? expected.guestName else {
             throw GuestError.secureChannelFailed("the host's answer is incomplete")
         }
         if let selected = expected.guestID, guestID != selected { throw GuestError.revoked }
+
+        let folderInfo = GuestFolderInfo(helloReply: reply)
+        let features = GuestFeatures(helloReply: reply)
+        if folderInfo != nil || features.folder || expected.folderID != nil {
+            guard let folderID = folderInfo?.id ?? expected.folderID else {
+                throw GuestError.secureChannelFailed("the host's answer is incomplete")
+            }
+            let resolvedFolderName: String
+            if let liveName = folderInfo?.name, !liveName.isEmpty {
+                resolvedFolderName = liveName
+            } else if let expectedFolderName = expected.folderName, !expectedFolderName.isEmpty {
+                resolvedFolderName = expectedFolderName
+            } else if !expected.agentName.isEmpty {
+                resolvedFolderName = expected.agentName
+            } else {
+                resolvedFolderName = folderID
+            }
+            return GuestAccess(
+                guestID: guestID,
+                guestName: guestName,
+                machineLabel: text(reply["machine_label"]) ?? expected.machineLabel,
+                ownerName: text(reply["owner_name"]) ?? expected.ownerName,
+                agentName: "",
+                agentTarget: "",
+                endpoint: endpoint,
+                acceptedAt: now,
+                accountBound: accountBound,
+                folderID: folderID,
+                folderName: resolvedFolderName,
+                folderDeleted: folderInfo?.deleted ?? false)
+        }
+
+        let agent = reply["agent"] as? [String: Any]
+        guard let target = GuestAgentBinding.validTarget(agent?["target"]) else {
+            throw GuestError.secureChannelFailed("the host's answer is incomplete")
+        }
         return GuestAccess(
             guestID: guestID,
             guestName: guestName,

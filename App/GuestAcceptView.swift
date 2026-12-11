@@ -114,14 +114,29 @@ struct GuestAcceptView: View {
 
     private var hero: some View {
         VStack(spacing: 0) {
-            // The invite carries no avatar, so the card shows the agent's initial tile (herdrup#538).
-            AgentAvatarView(agent: nil, name: invite.agentName, size: 72, glyphSize: 34)
-            .padding(.bottom, 16)
-            Text("\(invite.ownerName) shared \(invite.agentName) with you")
+            if invite.isFolder {
+                Image(systemName: "folder.fill")
+                    .font(.system(size: 30, weight: .semibold))
+                    .foregroundStyle(Palette.text)
+                    .frame(width: 72, height: 72)
+                    .background(Circle().fill(Palette.surfaceRaised))
+                    .overlay(Circle().stroke(Palette.hairline, lineWidth: 1))
+                    .padding(.bottom, 16)
+                    .accessibilityHidden(true)
+            } else {
+                // The invite carries no avatar, so the card shows the agent's initial tile (herdrup#538).
+                AgentAvatarView(agent: nil, name: invite.displayTargetName, size: 72, glyphSize: 34)
+                    .padding(.bottom, 16)
+            }
+            Text(invite.isFolder
+                 ? "\(invite.ownerName) wants to share folder \(invite.displayTargetName) on \(invite.machineLabel)"
+                 : "\(invite.ownerName) shared \(invite.displayTargetName) with you")
                 .font(Typography.app(24, .bold)).tracking(-0.24)
                 .foregroundStyle(Palette.text)
                 .accessibilityIdentifier("guest-accept-title")
-            Text("You'll be able to watch it work and send it messages and files from this phone.")
+            Text(invite.isFolder
+                 ? "You'll see live agents in this folder as membership changes, and send them messages and files from this phone."
+                 : "You'll be able to watch it work and send it messages and files from this phone.")
                 .font(Typography.app(15)).foregroundStyle(Palette.textDim)
                 .lineSpacing(3.5)
                 .padding(.top, 8)
@@ -137,8 +152,8 @@ struct GuestAcceptView: View {
                 Text(invite.machineLabel).font(Typography.app(15)).foregroundStyle(Palette.text)
             }
             GuestShellStyle.divider
-            GuestShellStyle.keyValue("Agent") {
-                Text(invite.agentName).font(Typography.machine(13.5, .medium)).foregroundStyle(Palette.text)
+            GuestShellStyle.keyValue(invite.isFolder ? "Folder" : "Agent") {
+                Text(invite.displayTargetName).font(Typography.machine(13.5, .medium)).foregroundStyle(Palette.text)
             }
             GuestShellStyle.divider
             GuestShellStyle.keyValue("You appear as") {
@@ -150,7 +165,8 @@ struct GuestAcceptView: View {
     private var labelNote: Text {
         let tag = Text(GuestName.label(invite.guestName).trimmingCharacters(in: .whitespaces))
             .font(Typography.machine(13, .semibold)).foregroundStyle(GuestShellStyle.label)
-        return Text("Every message you send reaches \(invite.agentName) starting with \(tag). \(invite.ownerName) can see what you send and can remove access at any time.")
+        let targetPhrase = invite.isFolder ? "agents in folder \(invite.displayTargetName)" : invite.displayTargetName
+        return Text("Every message you send reaches \(targetPhrase) starting with \(tag). \(invite.ownerName) can see what you send and can remove access at any time.")
     }
 
     private var footer: some View {
