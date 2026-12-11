@@ -3951,12 +3951,14 @@ struct TerminalHomeView: View {
                 Button("Cancel", role: .cancel) {}
                 Button(folderNamingConfirm(naming)) { commitFolderName(naming) }
             }
+            .coversChat(folderNaming != nil)
             .alert("Couldn't save folders", isPresented: $groups.error.isPresent(),
                    presenting: groups.error) { _ in
                 Button("OK", role: .cancel) {}
             } message: { message in
                 Text(message)
             }
+            .coversChat(groups.error != nil)
     }
 
     private var folderNamingTitle: String {

@@ -370,10 +370,12 @@ private final class MockDJIMicBLETransport: DJIMicBLETransport {
         delegate?.transportDidSubscribe(peripheralID: device.id, peripheralName: device.name)
     }
 
-    func cancelConnection(peripheralID: UUID?) {
+    @discardableResult
+    func cancelConnection(peripheralID: UUID?) -> Bool {
         if peripheralID == nil || connectedPeripheralID == peripheralID {
             connectedPeripheralID = nil
         }
+        return false
     }
 }
 #endif

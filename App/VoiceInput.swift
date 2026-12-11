@@ -655,7 +655,11 @@ struct MicButton: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var isModalCovered: Bool {
-        isHardwareCovered || chatCoveredAbove
+        DJIMicTogglePolicy.isModalCovered(
+            isHardwareCovered: isHardwareCovered,
+            chatCoveredAbove: chatCoveredAbove,
+            isShowingDictationAlert: showNote
+        )
     }
 
     /// Whether this composer should remain registered with `DJIMicController`.
@@ -743,6 +747,13 @@ struct MicButton: View {
         }
         .onChange(of: isModalCovered) { _, _ in
             updateDJIMicTargetHandler()
+        }
+        .onChange(of: showNote) { _, _ in
+            if !shouldRegisterHardwareTarget {
+                syncDJIMicTarget()
+            } else {
+                updateDJIMicTargetHandler()
+            }
         }
         .onChange(of: isEnabled) { _, _ in
             updateDJIMicTargetHandler()

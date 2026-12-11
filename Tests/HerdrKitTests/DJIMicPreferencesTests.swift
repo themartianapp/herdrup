@@ -546,4 +546,146 @@ final class DJIMicPreferencesTests: XCTestCase {
         XCTAssertEqual(dictationState, .idle)
         XCTAssertNil(router.activeTargetID)
     }
+
+    /// Regression for #1244 (P1): MicButton's own Dictation alert (`showNote`) must block rising-edge
+    /// hardware starts while presented, and stop blocking immediately once dismissed even though
+    /// `dictator.note` retains its previous string until the next dictation starts.
+    func testDictationAlertCoverBlocksRisingEdgeUntilDismissedDespiteLingeringNote() {
+        // 1. Truth table for `isModalCovered(isHardwareCovered:chatCoveredAbove:isShowingDictationAlert:)`.
+        XCTAssertFalse(DJIMicTogglePolicy.isModalCovered(
+            isHardwareCovered: false, chatCoveredAbove: false, isShowingDictationAlert: false
+        ))
+        XCTAssertTrue(DJIMicTogglePolicy.isModalCovered(
+            isHardwareCovered: true, chatCoveredAbove: false, isShowingDictationAlert: false
+        ))
+        XCTAssertTrue(DJIMicTogglePolicy.isModalCovered(
+            isHardwareCovered: false, chatCoveredAbove: true, isShowingDictationAlert: false
+        ))
+        XCTAssertTrue(DJIMicTogglePolicy.isModalCovered(
+            isHardwareCovered: false, chatCoveredAbove: false, isShowingDictationAlert: true
+        ))
+
+        // 2. End-to-end MicButton lifecycle: short/failed dictation returns to `.idle` with
+        //    `dictator.note != nil` and `showNote = true`.
+        var router = DJIMicTargetRouter<(DJIMicTargetEvent) -> Void>()
+        let composerID = UUID()
+
+        var dictationState: SpeechDictationState = .idle
+        var startedByHardware = false
+        var note: String?
+        var showNote = false
+        var startCount = 0
+        var stopCount = 0
+
+        func currentModalCover() -> Bool {
+            DJIMicTogglePolicy.isModalCovered(
+                isHardwareCovered: false,
+                chatCoveredAbove: false,
+                isShowingDictationAlert: showNote
+            )
+        }
+
+        func makeHandler(covered: Bool) -> (DJIMicTargetEvent) -> Void {
+            { event in
+                switch DJIMicTogglePolicy.resolve(
+                    event: event,
+                    state: dictationState,
+                    startedByHardware: startedByHardware,
+                    composerEnabled: true,
+                    isCoveredByModal: covered
+                ) {
+                case .start:
+                    startCount += 1
+                    startedByHardware = true
+                    dictationState = .recording
+                case .stop:
+                    stopCount += 1
+                    startedByHardware = false
+                    dictationState = .idle
+                case .ignore:
+                    break
+                }
+            }
+        }
+
+        func syncRegistration() {
+            let covered = currentModalCover()
+            if DJIMicTogglePolicy.shouldRegisterHardwareTarget(
+                isPaneActive: true,
+                isSceneActive: true,
+                isCoveredByModal: covered,
+                dictationState: dictationState
+            ) {
+                if router.activeTargetID == composerID {
+                    router.updateHandler(id: composerID, handler: makeHandler(covered: covered))
+                } else {
+                    router.register(id: composerID, handler: makeHandler(covered: covered))
+                }
+            } else {
+                router.unregister(id: composerID)
+            }
+        }
+
+        // Initial uncovered state registers and accepts rising-edge Start.
+        syncRegistration()
+        XCTAssertEqual(router.activeTargetID, composerID)
+        XCTAssertTrue(router.dispatchButtonPress(.started))
+        XCTAssertEqual(startCount, 1)
+        XCTAssertEqual(dictationState, .recording)
+
+        // Dictation ends too short: returns to `.idle`, sets `note`, and presents Dictation alert (`showNote = true`).
+        dictationState = .idle
+        startedByHardware = false
+        note = "Speech was too short."
+        showNote = (note != nil)
+        syncRegistration()
+
+        XCTAssertNil(router.activeTargetID, "Idle composer with open Dictation alert must unregister")
+        XCTAssertFalse(router.dispatchButtonPress(.started), "Rising edge while Dictation alert is open must not start")
+        XCTAssertEqual(startCount, 1)
+
+        // Even if resolved directly against the policy while `showNote == true`, rising edge is ignored.
+        XCTAssertEqual(
+            DJIMicTogglePolicy.resolve(
+                event: .buttonPressed(.started),
+                state: .idle,
+                startedByHardware: false,
+                composerEnabled: true,
+                isCoveredByModal: currentModalCover()
+            ),
+            .ignore
+        )
+
+        // If dictation were active while `showNote == true`, Stop and link loss still work.
+        XCTAssertEqual(
+            DJIMicTogglePolicy.resolve(
+                event: .buttonPressed(.stopped),
+                state: .recording,
+                startedByHardware: true,
+                composerEnabled: true,
+                isCoveredByModal: currentModalCover()
+            ),
+            .stop
+        )
+        XCTAssertEqual(
+            DJIMicTogglePolicy.resolve(
+                event: .hardwareLinkLost,
+                state: .recording,
+                startedByHardware: true,
+                composerEnabled: true,
+                isCoveredByModal: currentModalCover()
+            ),
+            .stop
+        )
+
+        // User taps OK to dismiss the alert: `showNote` flips `false`, while `note` STILL lingers non-nil!
+        showNote = false
+        XCTAssertNotNil(note, "Lingering dictator.note must not keep the composer blocked after alert dismissal")
+        syncRegistration()
+        XCTAssertEqual(router.activeTargetID, composerID)
+        XCTAssertTrue(router.dispatchButtonPress(.started))
+        XCTAssertEqual(startCount, 2)
+        XCTAssertEqual(dictationState, .recording)
+        XCTAssertEqual(stopCount, 0)
+    }
 }
