@@ -117,8 +117,7 @@ struct GuestPaneView: View {
     @State private var loadingAttachment = false
     @State private var showAttachSheet = false
     @State private var paneCovered = false
-    @Environment(\.chatCoveredAbove) private var chatCoveredAbove
-    private var isComposerCovered: Bool { paneCovered || chatCoveredAbove || showAttachSheet }
+    private var isComposerCovered: Bool { paneCovered || showAttachSheet }
     /// A FILE drag is hovering the terminal (#575), which drops into this composer.
     @State private var terminalDropTargeted = false
     @State private var findOpen = false
@@ -272,7 +271,8 @@ struct GuestPaneView: View {
                 if showingTopics, scenePhase.mountsChat {
                     TopicsPane(client: client, model: topicsModel,
                                viewer: .guest(name: access.guestName, ownerName: access.ownerName),
-                               eventsPaneID: nil, isActive: !isComposerCovered, live: availability == .running,
+                               eventsPaneID: nil, isActive: true, live: availability == .running,
+                               isHardwareCovered: isComposerCovered,
                                inboxPreview: matchedAgent?.activityText,
                                onOpenInbox: { tab = showsChat ? .chat : .terminal },
                                onOpenTerminal: { tab = .terminal })
@@ -897,7 +897,7 @@ struct GuestPaneView: View {
                     .accessibilityIdentifier("guest-attach-button")
                 MicButton(
                     text: $reply,
-                    isActive: !isComposerCovered,
+                    isHardwareCovered: isComposerCovered,
                     recording: $dictating,
                     context: VoiceContext(activeAgent: liveAgentName)
                 )

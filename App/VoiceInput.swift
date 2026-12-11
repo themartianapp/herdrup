@@ -625,6 +625,9 @@ struct MicButton: View {
     /// False when the enclosing surface is backgrounded (e.g. a keep-mounted terminal
     /// pane that is no longer front): recording auto-stops so the mic never runs hidden.
     var isActive: Bool = true
+    /// True when a local modal sheet or panel covers this composer. Blocks DJI Mic hardware
+    /// button registration without cancelling touch-started dictation (unlike `isActive`).
+    var isHardwareCovered: Bool = false
     /// Mirrors the live recording state out to the parent (used to disable the field
     /// while dictating and to suppress the terminal's ctrl-chord interception).
     var recording: Binding<Bool>?
@@ -651,9 +654,14 @@ struct MicButton: View {
     @State private var startedByHardware = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// Active only when the enclosing composer is active and no presentation covers it from above.
-    private var isEffectivelyActive: Bool {
-        isActive && !chatCoveredAbove
+    /// Eligible for DJI Mic hardware button toggles only when the enclosing pane is active,
+    /// the app scene is active, and no modal sheet or root approval overlay covers the composer.
+    private var isHardwareEligible: Bool {
+        DJIMicTogglePolicy.isHardwareTargetEligible(
+            isPaneActive: isActive,
+            isSceneActive: scenePhase == .active,
+            isCoveredByModal: isHardwareCovered || chatCoveredAbove
+        )
     }
 
     var body: some View {
@@ -712,18 +720,19 @@ struct MicButton: View {
             }
         }
         .onAppear { syncDJIMicTarget() }
-        .onChange(of: isEffectivelyActive) { _, active in
-            if !active {
+        .onChange(of: isActive) { _, active in
+            if DJIMicTogglePolicy.shouldCancelDictation(isPaneActive: active, isSceneActive: scenePhase == .active) {
                 startedByHardware = false
                 dictator.cancel()
             }
-            syncDJIMicTarget()
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active {
+            if DJIMicTogglePolicy.shouldCancelDictation(isPaneActive: isActive, isSceneActive: phase == .active) {
                 startedByHardware = false
                 dictator.cancel()
             }
+        }
+        .onChange(of: isHardwareEligible) { _, _ in
             syncDJIMicTarget()
         }
         .onChange(of: isEnabled) { _, _ in
@@ -760,7 +769,7 @@ struct MicButton: View {
     }
 
     private func syncDJIMicTarget() {
-        if isEffectivelyActive && scenePhase == .active {
+        if isHardwareEligible {
             DJIMicController.shared.registerTarget(id: djiMicTargetID) { event in
                 handleHardwareEvent(event)
             }

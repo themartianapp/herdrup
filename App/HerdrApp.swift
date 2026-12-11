@@ -221,9 +221,9 @@ struct RootView: View {
                 openPairedMachine(nickname)
             }
         }
-        // An invite or a pairing code opened over a live pane covers its chat: added to what
-        // the home reports for its own presentations (`chatCoveredAbove`).
-        .transformEnvironment(\.chatCoveredAbove) { [covered = invites.pending != nil || pairing.pending != nil] in
+        // An invite, pairing code, or root browser/device approval sheet opened over a live pane
+        // covers its chat and blocks hardware dictation triggers (`chatCoveredAbove`).
+        .transformEnvironment(\.chatCoveredAbove) { [covered = rootCoveredByModal] in
             $0 = $0 || covered
         }
         .alert("Can't use this pairing code", isPresented: Binding(
@@ -308,6 +308,19 @@ struct RootView: View {
         .webAccessApprovalSheet(webAccess, active: !herdrupAccount.screenVisible)
         // "Pair ‹device›?" likewise.
         .pairApprovalSheet(pairApprovals, active: !herdrupAccount.screenVisible)
+    }
+
+    private var rootCoveredByModal: Bool {
+        DJIMicTogglePolicy.isRootCoveredByModal(
+            hasPendingInvite: invites.pending != nil,
+            hasInviteFailure: invites.failure != nil,
+            hasPendingPairing: pairing.pending != nil,
+            hasPairingFailure: pairing.failure != nil,
+            accountScreenVisible: herdrupAccount.screenVisible,
+            hasPendingWebApproval: webAccess.presented != nil,
+            hasPendingPairApproval: pairApprovals.presented != nil,
+            hasAccountNotice: herdrupAccount.notice != nil
+        )
     }
 
     @ViewBuilder
@@ -6740,7 +6753,7 @@ struct TerminalPaneContent: View {
         topicsSizeClass == .regular && showingTopics && !topicsModel.columnHidden ? TopicsPane.columnWidth + 1 : 0
     }
     private var paneCoveredBySheet: Bool {
-        chatCovered || chatCoveredAbove || showingPromptHistory
+        chatCovered || chatCoveredAbove || showingPromptHistory || showReplyAttachSheet
     }
     /// The owner sees this pane's chat: it is shown, the pane is in front, the app is active
     /// and nothing presented covers it, so prompt history reads the replies it shows
@@ -7044,7 +7057,8 @@ struct TerminalPaneContent: View {
                 .overlay(alignment: .topLeading) {
                     if showingTopics, isForeground, scenePhase.mountsChat {
                         TopicsPane(client: client, model: topicsModel, viewer: .owner, eventsPaneID: paneID,
-                                   isActive: isForeground && !paneCoveredBySheet, live: true,
+                                   isActive: isForeground, live: true,
+                                   isHardwareCovered: paneCoveredBySheet,
                                    inboxPreview: agent?.activityText,
                                    showsInbox: inboxBesideTopics,
                                    onOpenInbox: { openInboxFromTopics() },
@@ -8050,7 +8064,8 @@ struct TerminalPaneContent: View {
                     .disabled(sending || autoDelivering || loadingReplyAttachment)
                     .accessibilityIdentifier("terminal-attach-button")
                 MicButton(text: $reply,
-                          isActive: isForeground && !autoDelivering && !paneCoveredBySheet && !topicsPanelOverInbox,
+                          isActive: isForeground && !autoDelivering,
+                          isHardwareCovered: paneCoveredBySheet || topicsPanelOverInbox,
                           recording: $replyDictating,
                           context: VoiceContext(activeAgent: agent?.name ?? title),
                           onStart: { ctrlArmed = false })

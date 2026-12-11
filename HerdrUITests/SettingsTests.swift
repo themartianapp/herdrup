@@ -601,10 +601,28 @@ final class SettingsTests: XCTestCase {
         djiToggle.waitForSettledFrame()
         attach(app, "settings-voice-dji-off")
 
-        // Follow the real user flow: enable -> tap Scan for DJI Mic -> pick a discovered transmitter.
+        // Follow the real user flow: enable -> verify pre-scan state -> tap Scan for DJI Mic -> pick a discovered transmitter.
         djiToggle.tap()
+        let statusRow = app.descendants(matching: .any)["voice-dji-mic-status"].firstMatch
+        XCTAssertTrue(statusRow.exists(within: 5), "Enabling DJI Mic should reveal the DJI Mic status row")
+        let preScanNotConnected = poll(5, every: 0.1) { statusRow.exists && statusRow.label.contains("Not connected") }
+        XCTAssertTrue(
+            preScanNotConnected,
+            "Enabling DJI Mic without scanning must show Not connected (got: \(statusRow.label))"
+        )
         let scanButton = app.buttons["voice-dji-mic-scan"].firstMatch
         XCTAssertTrue(scanButton.exists(within: 5), "Enabling DJI Mic should reveal the Scan for DJI Mic action")
+        XCTAssertEqual(
+            scanButton.label,
+            "Scan for DJI Mic",
+            "Before tapping Scan, the action button must read Scan for DJI Mic"
+        )
+        let firstDevice = app.buttons["voice-dji-mic-device-11111111-2222-3333-4444-555555555551"].firstMatch
+        XCTAssertFalse(
+            firstDevice.exists,
+            "Discovered DJI Mic devices must not appear before tapping Scan for DJI Mic"
+        )
+
         var scanScrolls = 0
         while !app.frame.contains(scanButton.frame), scanScrolls < 4 {
             app.swipeUp()
@@ -613,7 +631,6 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(scanButton.waitForHittable(timeout: 5), "Scan for DJI Mic button should become hittable")
         scanButton.tap()
 
-        let firstDevice = app.buttons["voice-dji-mic-device-11111111-2222-3333-4444-555555555551"].firstMatch
         let secondDevice = app.buttons["voice-dji-mic-device-11111111-2222-3333-4444-555555555552"].firstMatch
         XCTAssertTrue(firstDevice.exists(within: 5), "Tapping Scan for DJI Mic should reveal the first discovered device")
         XCTAssertTrue(secondDevice.exists(within: 5), "Tapping Scan for DJI Mic should reveal the second discovered device")
@@ -626,7 +643,6 @@ final class SettingsTests: XCTestCase {
         attach(app, "settings-voice-dji-on")
 
         firstDevice.tap()
-        let statusRow = app.descendants(matching: .any)["voice-dji-mic-status"].firstMatch
         XCTAssertTrue(statusRow.exists(within: 5), "DJI Mic status row should remain visible after selecting a device")
         let connected = poll(5, every: 0.1) { statusRow.exists && statusRow.label.contains("Connected") }
         XCTAssertTrue(connected, "Selecting a device should transition voice-dji-mic-status to Connected (got: \(statusRow.label))")

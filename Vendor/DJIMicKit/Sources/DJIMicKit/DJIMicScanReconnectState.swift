@@ -6,7 +6,8 @@ public enum DJIMicBluetoothAvailability: Equatable, Hashable, Sendable {
     case poweredOff
     case unauthorized
     case unsupported
-    case transient
+    case resetting
+    case unknown
 }
 
 /// Pure, cross-platform state machine separating user-initiated BLE discovery (`isScanningForDevices`)
@@ -14,16 +15,22 @@ public enum DJIMicBluetoothAvailability: Equatable, Hashable, Sendable {
 ///
 /// Key invariants:
 /// - Starting manual discovery (`startUserScan`) sets `isScanningForDevices = true` without erasing
-///   `reconnectTarget`, so UI controls always know discovery is active and can stop it.
+///   `reconnectTarget` or cancelling active reconnect retries, so UI controls always know discovery
+///   is active and can stop it while saved-device reconnects stay independent.
 /// - Stopping manual discovery (`stopUserScan`) clears `isScanningForDevices = false`, stops the BLE
 ///   discovery scan, and resumes auto-reconnect if `reconnectTarget` is still disconnected.
-/// - Discovering `reconnectTarget` while disconnected connects cleanly without dropping the user's
-///   active discovery scan until they stop scanning or explicitly pick a device.
+/// - Unexpected disconnects or failed connects while `isScanningForDevices == true` still schedule
+///   independent reconnect backoff retries via direct `retrievePeripherals` + `connect` without
+///   relying on CoreBluetooth emitting a second coalesced `didDiscover` callback.
+/// - CoreBluetooth `.resetting` retires any active connection and invalidates cached peripherals
+///   while preserving `reconnectTarget` so `.poweredOn` can retrieve fresh handles.
 public struct DJIMicScanReconnectState: Equatable, Sendable {
     /// Result of requesting a manual user discovery scan.
-    public struct StartScanEffect: Equatable, Sendable {
-        public let cancelReconnectTimer: Bool
-        public let startBLEScan: Bool
+    public enum StartScanEffect: Equatable, Sendable {
+        case none
+        case startBLEScan
+        case cancelReconnect
+        case resetBluetoothSession
     }
 
     /// Result of stopping a manual user discovery scan.
@@ -43,21 +50,29 @@ public struct DJIMicScanReconnectState: Equatable, Sendable {
     /// Result of handling a discovered DJI Mic peripheral advertisement.
     public enum DiscoveryEffect: Equatable, Sendable {
         case none
-        case connectPeripheral(device: DJIMicDevice, isReconnect: Bool, stopBLEScan: Bool)
+        case connectPeripheral(stopBLEScan: Bool)
     }
 
     /// Result of handling a connection failure or unexpected disconnect.
     public enum DisconnectEffect: Equatable, Sendable {
         case idle
-        case stayScanningForUser
         case scheduleReconnect(DJIMicDevice)
+    }
+
+    /// Result of a scheduled reconnect backoff timer firing.
+    public enum ReconnectTimerEffect: Equatable, Sendable {
+        case ignore
+        case attemptDirectConnect(DJIMicDevice)
+        case startReconnectScanFallback
     }
 
     /// Result of handling a CoreBluetooth adapter state change.
     public enum BluetoothEffect: Equatable, Sendable {
         case none
         case cancelReconnectAndStopScan
+        case resetBluetoothSession
         case startDiscoveryScan
+        case startDiscoveryScanAndConnect(device: DJIMicDevice, isReconnect: Bool)
         case beginConnect(device: DJIMicDevice, isReconnect: Bool)
     }
 
@@ -105,7 +120,7 @@ public struct DJIMicScanReconnectState: Equatable, Sendable {
         connectionState = .idle
     }
 
-    /// Starts a user-initiated discovery scan without erasing `reconnectTarget`.
+    /// Starts a user-initiated discovery scan without erasing `reconnectTarget` or cancelling active reconnect retries.
     public mutating func startUserScan(bluetoothAvailability: DJIMicBluetoothAvailability) -> StartScanEffect {
         isEnabled = true
         isScanningForDevices = true
@@ -122,21 +137,27 @@ public struct DJIMicScanReconnectState: Equatable, Sendable {
             } else {
                 connectionState = .scanning
             }
-            return StartScanEffect(cancelReconnectTimer: true, startBLEScan: true)
+            return .startBLEScan
         case .poweredOff:
             isScanningForDevices = false
             connectionState = .poweredOff
-            return StartScanEffect(cancelReconnectTimer: true, startBLEScan: false)
+            return .cancelReconnect
         case .unauthorized:
             isScanningForDevices = false
             connectionState = .unauthorized
-            return StartScanEffect(cancelReconnectTimer: true, startBLEScan: false)
+            return .cancelReconnect
         case .unsupported:
             isScanningForDevices = false
             connectionState = .bluetoothUnavailable
-            return StartScanEffect(cancelReconnectTimer: true, startBLEScan: false)
-        case .transient:
-            return StartScanEffect(cancelReconnectTimer: true, startBLEScan: false)
+            return .cancelReconnect
+        case .resetting:
+            isScanningForDevices = false
+            hasActiveConnectionAttempt = false
+            connectedDevice = nil
+            connectionState = .bluetoothUnavailable
+            return .resetBluetoothSession
+        case .unknown:
+            return .none
         }
     }
 
@@ -215,15 +236,32 @@ public struct DJIMicScanReconnectState: Equatable, Sendable {
         }
     }
 
-    /// Prepares a reconnect fallback scan when periodic backoff alternates to scanning.
-    public mutating func beginReconnectScanFallback(for target: DJIMicDevice) -> Bool {
-        guard isEnabled, !isScanningForDevices, connectedDevice == nil, !hasActiveConnectionAttempt,
-              reconnectTarget?.id == target.id else {
-            return false
+    /// Handles a scheduled reconnect backoff timer firing.
+    ///
+    /// While `isScanningForDevices == true`, manual discovery remains open and retries still run
+    /// directly via `retrievePeripherals` + `connect` so CoreBluetooth duplicate coalescing never
+    /// strands the saved transmitter in `.reconnecting`.
+    public mutating func handleReconnectTimerFired(
+        for targetID: UUID,
+        autoReconnect: Bool,
+        preferScanFallback: Bool
+    ) -> ReconnectTimerEffect {
+        guard isEnabled,
+              autoReconnect,
+              connectedDevice == nil,
+              !hasActiveConnectionAttempt,
+              let target = reconnectTarget,
+              target.id == targetID else {
+            return .ignore
         }
-        isReconnectScanActive = true
-        connectionState = .reconnecting(target)
-        return true
+
+        if !isScanningForDevices && preferScanFallback {
+            isReconnectScanActive = true
+            connectionState = .reconnecting(target)
+            return .startReconnectScanFallback
+        }
+
+        return .attemptDirectConnect(target)
     }
 
     /// Processes a discovered DJI Mic peripheral advertisement.
@@ -250,11 +288,7 @@ public struct DJIMicScanReconnectState: Equatable, Sendable {
                 isReconnecting = false
             }
             connectionState = isReconnecting ? .reconnecting(device) : .connecting(device)
-            return .connectPeripheral(
-                device: device,
-                isReconnect: isReconnecting,
-                stopBLEScan: !isScanningForDevices
-            )
+            return .connectPeripheral(stopBLEScan: !isScanningForDevices)
         }
 
         if isScanningForDevices, autoReconnect {
@@ -263,11 +297,7 @@ public struct DJIMicScanReconnectState: Equatable, Sendable {
             reconnectTarget = device
             hasActiveConnectionAttempt = true
             connectionState = .reconnecting(device)
-            return .connectPeripheral(
-                device: device,
-                isReconnect: true,
-                stopBLEScan: false
-            )
+            return .connectPeripheral(stopBLEScan: false)
         }
 
         return .none
@@ -292,6 +322,9 @@ public struct DJIMicScanReconnectState: Equatable, Sendable {
     }
 
     /// Handles a failed connection attempt or unexpected BLE disconnect.
+    ///
+    /// Always schedules saved-target reconnect backoff independently of `isScanningForDevices`,
+    /// preserving any active manual discovery scan until the user stops it.
     public mutating func handleDisconnectOrFailure(
         peripheralID: UUID,
         autoReconnect: Bool
@@ -302,9 +335,6 @@ public struct DJIMicScanReconnectState: Equatable, Sendable {
 
         if isEnabled, autoReconnect, let target = reconnectTarget, target.id == peripheralID {
             connectionState = .reconnecting(target)
-            if isScanningForDevices {
-                return .stayScanningForUser
-            }
             return .scheduleReconnect(target)
         }
 
@@ -321,7 +351,7 @@ public struct DJIMicScanReconnectState: Equatable, Sendable {
         hasPendingInitialConnect = false
         connectedDevice = nil
 
-        if bluetoothAvailability == .poweredOn || bluetoothAvailability == .transient {
+        if bluetoothAvailability == .poweredOn || bluetoothAvailability == .unknown {
             connectionState = .idle
         } else {
             applyUnavailableBluetoothState(bluetoothAvailability)
@@ -355,12 +385,23 @@ public struct DJIMicScanReconnectState: Equatable, Sendable {
             connectedDevice = nil
             connectionState = .poweredOff
             return .cancelReconnectAndStopScan
+        case .resetting:
+            isScanningForDevices = false
+            isReconnectScanActive = false
+            hasActiveConnectionAttempt = false
+            connectedDevice = nil
+            connectionState = .bluetoothUnavailable
+            return .resetBluetoothSession
         case .poweredOn:
             if isScanningForDevices {
+                if connectedDevice == nil, let target = reconnectTarget, (hasPendingInitialConnect || autoReconnect) {
+                    let isReconnect = !hasPendingInitialConnect
+                    hasPendingInitialConnect = false
+                    connectionState = isReconnect ? .reconnecting(target) : .connecting(target)
+                    return .startDiscoveryScanAndConnect(device: target, isReconnect: isReconnect)
+                }
                 if connectedDevice == nil, reconnectTarget == nil {
                     connectionState = .scanning
-                } else if connectedDevice == nil, let target = reconnectTarget {
-                    connectionState = .reconnecting(target)
                 }
                 return .startDiscoveryScan
             }
@@ -373,20 +414,20 @@ public struct DJIMicScanReconnectState: Equatable, Sendable {
                 connectionState = .idle
             }
             return .none
-        case .transient:
+        case .unknown:
             return .none
         }
     }
 
     private mutating func applyUnavailableBluetoothState(_ availability: DJIMicBluetoothAvailability) {
         switch availability {
-        case .unsupported:
+        case .unsupported, .resetting:
             connectionState = .bluetoothUnavailable
         case .unauthorized:
             connectionState = .unauthorized
         case .poweredOff:
             connectionState = .poweredOff
-        case .poweredOn, .transient:
+        case .poweredOn, .unknown:
             break
         }
     }

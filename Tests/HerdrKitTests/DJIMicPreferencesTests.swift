@@ -290,4 +290,174 @@ final class DJIMicPreferencesTests: XCTestCase {
         XCTAssertFalse(router.dispatchButtonPress(.started))
         XCTAssertEqual(router.dispatchHardwareLinkLost(), 0)
     }
+
+    /// Regression for Round 2 P1 [1] & [2]:
+    /// - Pane activity (`isPaneActive`) and modal/sheet cover (`isCoveredByModal`) are strictly separate.
+    /// - Opening Prompt History or a Topic sheet flips `isCoveredByModal` `false -> true` while `isPaneActive`
+    ///   stays `true`: DJI Mic hardware target unregisters (blocking hardware starts behind the sheet),
+    ///   touch-started dictation is NOT cancelled, and Topic sheet presentation (`presents: isPaneActive`)
+    ///   is unaffected and does not self-dismiss.
+    func testModalCoverBlocksHardwareTriggerWithoutCancellingDictationOrDismissingTopicSheet() {
+        var router = DJIMicTargetRouter<(DJIMicTargetEvent) -> Void>()
+        let composerID = UUID()
+
+        var isPaneActive = true
+        let isSceneActive = true
+        var isCoveredByModal = false
+        var touchDictationState: SpeechDictationState = .recording
+        var hardwareStartCount = 0
+
+        func syncRegistration() {
+            if DJIMicTogglePolicy.isHardwareTargetEligible(
+                isPaneActive: isPaneActive,
+                isSceneActive: isSceneActive,
+                isCoveredByModal: isCoveredByModal
+            ) {
+                router.register(id: composerID) { event in
+                    if case .buttonPressed(.started) = event {
+                        hardwareStartCount += 1
+                    }
+                }
+            } else {
+                router.unregister(id: composerID)
+            }
+        }
+
+        syncRegistration()
+        XCTAssertEqual(router.activeTargetID, composerID)
+
+        // User opens Prompt History or Topic "Select Text" sheet over the active pane:
+        // `isPaneActive` remains `true` (so Topic `.chatSheets(presents: isPaneActive)` stays open),
+        // dictation cancellation policy stays `false` (touch-started OpenRouter dictation survives),
+        // and hardware eligibility flips `false` (unregistering DJI Mic target).
+        isCoveredByModal = true
+        XCTAssertTrue(isPaneActive, "Local modal sheet must never flip pane/Topics isActive to false")
+        XCTAssertFalse(
+            DJIMicTogglePolicy.shouldCancelDictation(isPaneActive: isPaneActive, isSceneActive: isSceneActive),
+            "Covering a pane with a modal sheet must not cancel touch-started dictation"
+        )
+        syncRegistration()
+        XCTAssertNil(router.activeTargetID, "Covered composer must unregister from DJI Mic hardware routing")
+        XCTAssertFalse(router.dispatchButtonPress(.started), "Hardware press behind a modal sheet must be ignored")
+        XCTAssertEqual(hardwareStartCount, 0)
+        XCTAssertEqual(touchDictationState, .recording)
+
+        // Dismissing the modal sheet restores hardware eligibility without disturbing dictation.
+        isCoveredByModal = false
+        syncRegistration()
+        XCTAssertEqual(router.activeTargetID, composerID)
+        XCTAssertTrue(router.dispatchButtonPress(.started))
+        XCTAssertEqual(hardwareStartCount, 1)
+
+        // Actually leaving the pane (`isPaneActive = false`) DOES cancel dictation and unregister hardware.
+        isPaneActive = false
+        if DJIMicTogglePolicy.shouldCancelDictation(isPaneActive: isPaneActive, isSceneActive: isSceneActive) {
+            touchDictationState = .idle
+        }
+        syncRegistration()
+        XCTAssertEqual(touchDictationState, .idle)
+        XCTAssertNil(router.activeTargetID)
+        XCTAssertTrue(DJIMicTogglePolicy.shouldCancelDictation(isPaneActive: true, isSceneActive: false))
+        XCTAssertFalse(
+            DJIMicTogglePolicy.isHardwareTargetEligible(
+                isPaneActive: true,
+                isSceneActive: false,
+                isCoveredByModal: false
+            )
+        )
+    }
+
+    /// Regression for Round 2 P1 [4]: root browser approval (`WebAccessApprovals`) and device approval
+    /// (`PairApprovals`) sheets must feed `chatCoveredAbove` so a DJI Mic press never starts dictation
+    /// behind an open approval sheet.
+    func testRootApprovalSheetsBlockHardwareEligibility() {
+        // Baseline: nothing presented at root -> not covered, hardware eligible.
+        let baselineCovered = DJIMicTogglePolicy.isRootCoveredByModal(
+            hasPendingInvite: false,
+            hasInviteFailure: false,
+            hasPendingPairing: false,
+            hasPairingFailure: false,
+            accountScreenVisible: false,
+            hasPendingWebApproval: false,
+            hasPendingPairApproval: false,
+            hasAccountNotice: false
+        )
+        XCTAssertFalse(baselineCovered)
+        XCTAssertTrue(
+            DJIMicTogglePolicy.isHardwareTargetEligible(
+                isPaneActive: true,
+                isSceneActive: true,
+                isCoveredByModal: baselineCovered
+            )
+        )
+
+        // Root browser approval sheet ("Approve a browser?") covers Chat / Gram / Topics.
+        let webApprovalCovered = DJIMicTogglePolicy.isRootCoveredByModal(
+            hasPendingInvite: false,
+            hasInviteFailure: false,
+            hasPendingPairing: false,
+            hasPairingFailure: false,
+            accountScreenVisible: false,
+            hasPendingWebApproval: true,
+            hasPendingPairApproval: false,
+            hasAccountNotice: false
+        )
+        XCTAssertTrue(webApprovalCovered)
+        XCTAssertFalse(
+            DJIMicTogglePolicy.isHardwareTargetEligible(
+                isPaneActive: true,
+                isSceneActive: true,
+                isCoveredByModal: webApprovalCovered
+            )
+        )
+
+        // Root device pair approval sheet ("Pair <device>?") covers Chat / Gram / Topics.
+        let pairApprovalCovered = DJIMicTogglePolicy.isRootCoveredByModal(
+            hasPendingInvite: false,
+            hasInviteFailure: false,
+            hasPendingPairing: false,
+            hasPairingFailure: false,
+            accountScreenVisible: false,
+            hasPendingWebApproval: false,
+            hasPendingPairApproval: true,
+            hasAccountNotice: false
+        )
+        XCTAssertTrue(pairApprovalCovered)
+        XCTAssertFalse(
+            DJIMicTogglePolicy.isHardwareTargetEligible(
+                isPaneActive: true,
+                isSceneActive: true,
+                isCoveredByModal: pairApprovalCovered
+            )
+        )
+
+        // Root account notice, invite, invite failure, pairing, and pairing failure also cover root.
+        XCTAssertTrue(DJIMicTogglePolicy.isRootCoveredByModal(
+            hasPendingInvite: false, hasInviteFailure: false, hasPendingPairing: false, hasPairingFailure: false,
+            accountScreenVisible: false, hasPendingWebApproval: false, hasPendingPairApproval: false, hasAccountNotice: true
+        ))
+        XCTAssertTrue(DJIMicTogglePolicy.isRootCoveredByModal(
+            hasPendingInvite: true, hasInviteFailure: false, hasPendingPairing: false, hasPairingFailure: false,
+            accountScreenVisible: true, hasPendingWebApproval: false, hasPendingPairApproval: false, hasAccountNotice: false
+        ))
+        XCTAssertTrue(DJIMicTogglePolicy.isRootCoveredByModal(
+            hasPendingInvite: false, hasInviteFailure: true, hasPendingPairing: false, hasPairingFailure: false,
+            accountScreenVisible: true, hasPendingWebApproval: false, hasPendingPairApproval: false, hasAccountNotice: false
+        ))
+        XCTAssertTrue(DJIMicTogglePolicy.isRootCoveredByModal(
+            hasPendingInvite: false, hasInviteFailure: false, hasPendingPairing: true, hasPairingFailure: false,
+            accountScreenVisible: true, hasPendingWebApproval: false, hasPendingPairApproval: false, hasAccountNotice: false
+        ))
+        XCTAssertTrue(DJIMicTogglePolicy.isRootCoveredByModal(
+            hasPendingInvite: false, hasInviteFailure: false, hasPendingPairing: false, hasPairingFailure: true,
+            accountScreenVisible: true, hasPendingWebApproval: false, hasPendingPairApproval: false, hasAccountNotice: false
+        ))
+
+        // While the account screen itself is visible (already covered by Settings' own cover),
+        // root approval sheets stand back cleanly.
+        XCTAssertFalse(DJIMicTogglePolicy.isRootCoveredByModal(
+            hasPendingInvite: false, hasInviteFailure: false, hasPendingPairing: false, hasPairingFailure: false,
+            accountScreenVisible: true, hasPendingWebApproval: true, hasPendingPairApproval: true, hasAccountNotice: true
+        ))
+    }
 }

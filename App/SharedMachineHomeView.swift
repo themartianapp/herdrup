@@ -145,6 +145,9 @@ struct SharedMachineHomeView: View {
                              agents: [], host: peer.machineLabel,
                              onClose: { settingsAccess = nil })
             }
+            .transformEnvironment(\.chatCoveredAbove) { [covered = settingsAccess != nil] in
+                $0 = $0 || covered
+            }
         }
     }
 

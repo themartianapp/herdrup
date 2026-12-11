@@ -752,6 +752,9 @@ struct TopicsPane: View {
     let isActive: Bool
     /// The agent can change its topics now (a guest's share is running).
     let live: Bool
+    /// True when a sheet outside `TopicChat` (e.g. pane-level Prompt History) covers the composer.
+    /// Gates DJI Mic hardware registration without affecting `isActive` or sheet lifetimes.
+    var isHardwareCovered: Bool = false
     /// The Inbox row's second line: what the agent is doing in its own conversation.
     let inboxPreview: String?
     /// The Inbox is the open conversation: the host draws it (the page's own chat and composer),
@@ -766,6 +769,9 @@ struct TopicsPane: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// True when a modal presented from the sibling `TopicsList` column (New Topic, About, Rename)
+    /// covers the pane on wide layouts. Gates DJI Mic hardware registration only.
+    @State private var listCovered = false
 
     /// iPad: the topics column's width. The desktop's 320 (Apple clean's 299 widened).
     static let columnWidth: CGFloat = 320
@@ -810,6 +816,7 @@ struct TopicsPane: View {
             Rectangle().fill(Palette.hairlineQuiet).frame(width: 1)
         }
         .background(Palette.groundMachine)
+        .onPreferenceChange(ChatCoveredKey.self) { listCovered = $0 }
         .transition(reduceMotion || !AppMotion.allowed
             ? AppMotion.opacityTransition
             : .move(edge: .leading).combined(with: .opacity))
@@ -904,7 +911,9 @@ struct TopicsPane: View {
     private func chat(_ topic: AgentTopic, compact: Bool) -> some View {
         TopicChat(client: client, model: model, chat: model.chatModel(for: topic.id), topic: topic,
                   viewer: viewer, eventsPaneID: eventsPaneID,
-                  isActive: isActive && scenePhase.mountsChat, live: live, showsBack: compact,
+                  isActive: isActive && scenePhase.mountsChat, live: live,
+                  isHardwareCovered: isHardwareCovered || listCovered,
+                  showsBack: compact,
                   onOpenInbox: onOpenInbox,
                   onShowColumn: !compact && model.columnHidden ? toggleColumn : nil,
                   onOpenTerminal: onOpenTerminal, draft: model.draft(for: topic.id))
@@ -1062,7 +1071,7 @@ private struct TopicsList: View {
                 await model.create(client: client, title: title, message: message)
             }
         }
-        .coversChat(composing)
+        .coversChat(composing || renaming != nil)
         .alert("Rename topic", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Title", text: $renameTitle)
                 .accessibilityIdentifier("topics-rename-field")
@@ -1527,6 +1536,7 @@ private struct TopicChat: View {
     let eventsPaneID: String?
     let isActive: Bool
     let live: Bool
+    var isHardwareCovered: Bool = false
     /// iPhone: the topic is its own screen, with "‹ Topics" back to the list.
     let showsBack: Bool
     /// iPad: "‹ Inbox" in the header opens the agent's own conversation (the Chat view).
@@ -1545,7 +1555,6 @@ private struct TopicChat: View {
     @State private var actionNote: String?
     @State private var showAttachSheet = false
     @State private var topicCovered = false
-    @Environment(\.chatCoveredAbove) private var chatCoveredAbove
     #if DEBUG
     /// The `callsProbe` labels.
     @State private var sendCallsProbe = ""
@@ -1837,7 +1846,8 @@ private struct TopicChat: View {
                     .accessibilityIdentifier("topic-attach-button")
                 MicButton(
                     text: $draft.reply,
-                    isActive: isActive && !(topicCovered || chatCoveredAbove || showAttachSheet),
+                    isActive: isActive,
+                    isHardwareCovered: isHardwareCovered || topicCovered || showAttachSheet,
                     recording: $dictating,
                     context: VoiceContext(
                         activeAgent: model.agentName.isEmpty ? nil : model.agentName,

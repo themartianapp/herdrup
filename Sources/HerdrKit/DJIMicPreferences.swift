@@ -200,6 +200,51 @@ public enum DJIMicTogglePolicy {
             return .ignore
         }
     }
+
+    /// Whether a composer should cancel an in-flight dictation session.
+    ///
+    /// Strictly tied to real pane/tab foregrounding (`isPaneActive`) and app foregrounding (`isSceneActive`).
+    /// Modal/sheet covers NEVER cancel an in-flight dictation session so touch-started OpenRouter dictation
+    /// survives opening Prompt History or another modal sheet.
+    public static func shouldCancelDictation(
+        isPaneActive: Bool,
+        isSceneActive: Bool
+    ) -> Bool {
+        !isPaneActive || !isSceneActive
+    }
+
+    /// Whether a composer may register as a DJI Mic hardware button target.
+    ///
+    /// Requires the enclosing pane/tab to be active, the app scene to be `.active`, AND no modal,
+    /// sheet, or root approval overlay covering the composer (`!isCoveredByModal`).
+    public static func isHardwareTargetEligible(
+        isPaneActive: Bool,
+        isSceneActive: Bool,
+        isCoveredByModal: Bool
+    ) -> Bool {
+        isPaneActive && isSceneActive && !isCoveredByModal
+    }
+
+    /// Whether `RootView` currently presents a modal sheet, cover, or alert above Chat / Gram / Topics,
+    /// including browser (`WebAccessApprovals`) and device (`PairApprovals`) approval sheets.
+    public static func isRootCoveredByModal(
+        hasPendingInvite: Bool,
+        hasInviteFailure: Bool,
+        hasPendingPairing: Bool,
+        hasPairingFailure: Bool,
+        accountScreenVisible: Bool,
+        hasPendingWebApproval: Bool,
+        hasPendingPairApproval: Bool,
+        hasAccountNotice: Bool
+    ) -> Bool {
+        if hasPendingInvite || hasInviteFailure || hasPendingPairing || hasPairingFailure {
+            return true
+        }
+        guard !accountScreenVisible else {
+            return false
+        }
+        return hasPendingWebApproval || hasPendingPairApproval || hasAccountNotice
+    }
 }
 
 /// Ordered registry tracking which mounted voice composer currently owns hardware button toggles.

@@ -95,9 +95,8 @@ struct GramView: View {
     @State private var draftDictating = false
     /// Any presentation inside Gram (Prompt History, attach picker) covering the composer.
     @State private var gramCovered = false
-    @Environment(\.chatCoveredAbove) private var chatCoveredAbove
     private var isComposerCovered: Bool {
-        gramCovered || chatCoveredAbove || showingAgentsSheet || showAttachSheet || preview != nil || exportFile != nil
+        gramCovered || showingAgentsSheet || showAttachSheet || preview != nil || exportFile != nil
     }
     /// The Gram page's height (feed, banner and composer together, above the keyboard). The
     /// composer cannot change it: its growth only moves space between the feed and itself.
@@ -1680,7 +1679,8 @@ struct GramView: View {
                         .accessibilityIdentifier("gram-attach-button")
                     MicButton(
                         text: $draft,
-                        isActive: isTabActive && !isComposerCovered,
+                        isActive: isTabActive,
+                        isHardwareCovered: isComposerCovered,
                         recording: $draftDictating,
                         context: VoiceContext(knownTerms: roster.compactMap(\.name))
                     )

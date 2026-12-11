@@ -71,10 +71,24 @@ public struct DUMLFrame: Equatable, Hashable, Sendable {
     /// Exact raw frame bytes (`0..<declaredLength`). Retained as a single buffer; ``payload`` slices into it.
     public let rawData: Data
 
+    /// Exclusive upper bound of the payload inside ``rawData`` (excludes the 2-byte trailing CRC-16).
+    internal var bodyEnd: Int {
+        declaredLength - 2
+    }
+
+    /// Optional sub-type byte at packet offset `14` (payload offset `3`) when present inside the payload body.
+    public var subType: UInt8? {
+        guard bodyEnd > DJIMicTelemetry.subTypePacketOffset,
+              rawData.count >= declaredLength else {
+            return nil
+        }
+        return rawData[rawData.index(rawData.startIndex, offsetBy: DJIMicTelemetry.subTypePacketOffset)]
+    }
+
     /// Payload bytes (`pkt[11..<(declaredLength - 2)]`), sliced directly from ``rawData`` without copying.
     public var payload: Data {
         let start = rawData.index(rawData.startIndex, offsetBy: Self.envelopeHeaderSize)
-        let end = rawData.index(rawData.startIndex, offsetBy: declaredLength - 2)
+        let end = rawData.index(rawData.startIndex, offsetBy: bodyEnd)
         return rawData[start..<end]
     }
 
@@ -254,17 +268,23 @@ public struct DJIMicTelemetry: Equatable, Hashable, Sendable {
     /// Non-throwing extraction of DJI Mic telemetry from a validated ``DUMLFrame``.
     /// Returns `nil` for non-telemetry DUML frames (heartbeats, device info, etc.).
     public init?(validating frame: DUMLFrame) {
-        guard frame.commandSet == Self.commandSet, frame.commandID == Self.commandID else {
+        guard frame.commandSet == Self.commandSet,
+              frame.commandID == Self.commandID,
+              frame.subType == Self.telemetrySubType else {
             return nil
         }
-        let bodyEnd = frame.declaredLength - 2
+        self.init(matchedFrame: frame)
+    }
+
+    /// Extracts DJI Mic telemetry payload after `(commandSet, commandID, subType)` has already matched.
+    internal init?(matchedFrame frame: DUMLFrame) {
+        let bodyEnd = frame.bodyEnd
         guard bodyEnd > Self.flagsPacketOffset else {
             return nil
         }
 
         let extracted: UInt8? = frame.rawData.withUnsafeBytes { rawBuffer in
-            guard rawBuffer.count >= bodyEnd,
-                  rawBuffer[Self.subTypePacketOffset] == Self.telemetrySubType else {
+            guard rawBuffer.count >= frame.declaredLength else {
                 return nil
             }
             return rawBuffer[Self.flagsPacketOffset]
@@ -286,17 +306,10 @@ public struct DJIMicTelemetry: Equatable, Hashable, Sendable {
             return
         }
 
-        let bodyEnd = frame.declaredLength - 2
-        let subType: UInt8? = frame.rawData.withUnsafeBytes { rawBuffer in
-            guard bodyEnd > Self.subTypePacketOffset, rawBuffer.count > Self.subTypePacketOffset else {
-                return nil
-            }
-            return rawBuffer[Self.subTypePacketOffset]
-        }
         throw DJIMicParseError.notTelemetryFrame(
             cmdSet: frame.commandSet,
             cmdID: frame.commandID,
-            subType: subType
+            subType: frame.subType
         )
     }
 }
@@ -309,10 +322,22 @@ public struct DJIMicDeviceInfo: Equatable, Hashable, Sendable {
     /// Device-info sub-type byte at packet offset `14` (payload offset `3`).
     public static let deviceInfoSubType: UInt8 = 0x01
 
+    /// Packet offset where the fixed-width 14-byte ASCII serial number starts (`pkt[24..<38]`).
+    public static let serialPacketOffset = 24
+
+    /// Fixed width of the ASCII serial number field in bytes.
+    public static let serialMaxLength = 14
+
+    /// Packet offset of the short transmitter ID length byte (`pkt[43]`).
+    public static let shortDeviceIDLengthPacketOffset = 43
+
+    /// Packet offset where the short transmitter ID bytes begin (`pkt[44...]`).
+    public static let shortDeviceIDPacketOffset = 44
+
     /// Little-endian 16-bit DUML sequence counter from `pkt[6..7]`.
     public let sequence: UInt16
 
-    /// Printable ASCII serial number from packet bytes `24..<38`, if present and valid ASCII.
+    /// Printable ASCII serial number from packet bytes `24..<38`, bounded strictly within the payload body.
     public let serialNumber: String?
 
     /// Printable ASCII short transmitter ID (e.g. `"f8a77d"`) from the length-prefixed field at byte `43`, if valid.
@@ -324,34 +349,39 @@ public struct DJIMicDeviceInfo: Equatable, Hashable, Sendable {
     /// Decodes a ``DJIMicDeviceInfo`` from a validated ``DUMLFrame``, returning `nil` if the frame is not a device-info frame.
     public init?(frame: DUMLFrame) {
         guard frame.commandSet == DJIMicTelemetry.commandSet,
-              frame.commandID == DJIMicTelemetry.commandID else {
+              frame.commandID == DJIMicTelemetry.commandID,
+              frame.subType == Self.deviceInfoSubType else {
             return nil
         }
+        self.init(matchedFrame: frame)
+    }
 
-        let bodyEnd = frame.declaredLength - 2
+    /// Decodes a ``DJIMicDeviceInfo`` payload after `(commandSet, commandID, subType)` has already matched.
+    internal init?(matchedFrame frame: DUMLFrame) {
+        let bodyEnd = frame.bodyEnd
         guard bodyEnd > DJIMicTelemetry.subTypePacketOffset else {
             return nil
         }
 
         let decoded: (serialNumber: String?, shortDeviceID: String?)? = frame.rawData.withUnsafeBytes { rawBuffer in
-            guard rawBuffer.count >= frame.declaredLength,
-                  rawBuffer[DJIMicTelemetry.subTypePacketOffset] == Self.deviceInfoSubType else {
+            guard rawBuffer.count >= frame.declaredLength else {
                 return nil
             }
 
+            let serialEnd = Self.serialPacketOffset + Self.serialMaxLength
             let serialNumber: String?
-            if rawBuffer.count >= 38 {
-                serialNumber = Self.decodePrintableASCII(rawBuffer[24..<38])
+            if bodyEnd >= serialEnd {
+                serialNumber = Self.decodePrintableASCII(rawBuffer[Self.serialPacketOffset..<serialEnd])
             } else {
                 serialNumber = nil
             }
 
             let shortDeviceID: String?
-            if rawBuffer.count > 44 {
-                let idLength = Int(rawBuffer[43])
-                let idEnd = 44 + idLength
-                if idLength > 0, idEnd <= rawBuffer.count - 2 {
-                    shortDeviceID = Self.decodePrintableASCII(rawBuffer[44..<idEnd])
+            if bodyEnd > Self.shortDeviceIDPacketOffset {
+                let idLength = Int(rawBuffer[Self.shortDeviceIDLengthPacketOffset])
+                let idEnd = Self.shortDeviceIDPacketOffset + idLength
+                if idLength > 0, idEnd <= bodyEnd {
+                    shortDeviceID = Self.decodePrintableASCII(rawBuffer[Self.shortDeviceIDPacketOffset..<idEnd])
                 } else {
                     shortDeviceID = nil
                 }
@@ -388,15 +418,22 @@ public enum DUMLPacket: Equatable, Hashable, Sendable {
     /// Any other valid DUML frame (such as `cmdSet=0x5B, cmdID=0x04` heartbeats).
     case other(DUMLFrame)
 
-    /// Classifies a validated ``DUMLFrame`` without throwing on heartbeats or device-info packets.
+    /// Classifies a validated ``DUMLFrame`` in a single dispatch without throwing on heartbeats or device-info packets.
     public static func classify(_ frame: DUMLFrame) -> DUMLPacket {
-        if let telemetry = DJIMicTelemetry(validating: frame) {
-            return .telemetry(telemetry)
+        switch (frame.commandSet, frame.commandID, frame.subType) {
+        case (DJIMicTelemetry.commandSet, DJIMicTelemetry.commandID, DJIMicTelemetry.telemetrySubType):
+            if let telemetry = DJIMicTelemetry(matchedFrame: frame) {
+                return .telemetry(telemetry)
+            }
+            return .other(frame)
+        case (DJIMicTelemetry.commandSet, DJIMicTelemetry.commandID, DJIMicDeviceInfo.deviceInfoSubType):
+            if let deviceInfo = DJIMicDeviceInfo(matchedFrame: frame) {
+                return .deviceInfo(deviceInfo)
+            }
+            return .other(frame)
+        default:
+            return .other(frame)
         }
-        if let deviceInfo = DJIMicDeviceInfo(frame: frame) {
-            return .deviceInfo(deviceInfo)
-        }
-        return .other(frame)
     }
 
     /// Validates and classifies raw BLE notification bytes in one pass without throwing.

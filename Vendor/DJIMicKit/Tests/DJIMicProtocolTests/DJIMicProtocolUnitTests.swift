@@ -357,6 +357,91 @@ final class DJIMicProtocolUnitTests: XCTestCase {
         )
     }
 
+    /// Regression for P2 [6]: a CRC-valid 38-byte device-info frame has `bodyEnd = 36`, so bytes
+    /// `36..<38` are the trailing CRC-16 — even when both CRC bytes are printable ASCII (`0x20...0x7E`),
+    /// `DJIMicDeviceInfo` must NEVER read them into `serialNumber`.
+    func testShort38ByteDeviceInfoFrameWithPrintableCRCBytesNeverLeaksCRCIntoSerialNumber() throws {
+        func makeDeviceInfoFrame(length: Int, sequence: UInt16, serialBytes: [UInt8]) -> Data {
+            precondition(length >= 17)
+            var frame = [UInt8](repeating: 0x00, count: length)
+            frame[0] = 0x55
+            frame[1] = UInt8(length & 0xFF)
+            frame[2] = UInt8(((length >> 8) & 0x03) | (1 << 2))
+            frame[3] = DUMLCRC.crc8(frame[0..<3])
+            frame[4] = 0x3A
+            frame[5] = 0x02
+            frame[6] = UInt8(sequence & 0xFF)
+            frame[7] = UInt8(sequence >> 8)
+            frame[8] = 0x00
+            frame[9] = DJIMicTelemetry.commandSet
+            frame[10] = DJIMicTelemetry.commandID
+            frame[14] = DJIMicDeviceInfo.deviceInfoSubType
+            for (offset, byte) in serialBytes.enumerated() where 24 + offset < length - 2 {
+                frame[24 + offset] = byte
+            }
+            let crc = DUMLCRC.crc16(frame[0..<(length - 2)])
+            frame[length - 2] = UInt8(crc & 0xFF)
+            frame[length - 1] = UInt8(crc >> 8)
+            return Data(frame)
+        }
+
+        // Find a sequence whose 38-byte device-info frame has two printable ASCII CRC-16 bytes.
+        let partialSerial = Array("9SFXNB6024Y8".utf8)
+        XCTAssertEqual(partialSerial.count, 12)
+        var shortFrameWithPrintableCRC: Data?
+        for seq: UInt16 in 0..<10_000 {
+            let candidate = makeDeviceInfoFrame(length: 38, sequence: seq, serialBytes: partialSerial)
+            let crcLo = candidate[36]
+            let crcHi = candidate[37]
+            if (0x20...0x7E).contains(crcLo) && (0x20...0x7E).contains(crcHi) {
+                shortFrameWithPrintableCRC = candidate
+                break
+            }
+        }
+        let shortData = try XCTUnwrap(shortFrameWithPrintableCRC, "Must construct a 38-byte frame with printable CRC bytes")
+        XCTAssertEqual(shortData.count, 38)
+        XCTAssertTrue((0x20...0x7E).contains(shortData[36]))
+        XCTAssertTrue((0x20...0x7E).contains(shortData[37]))
+
+        switch DUMLPacket.parse(shortData) {
+        case .success(.deviceInfo(let info)):
+            XCTAssertNil(info.serialNumber, "38-byte frame (bodyEnd=36) must not leak trailing CRC bytes into serialNumber")
+            XCTAssertNil(info.shortDeviceID)
+        default:
+            XCTFail("Expected .success(.deviceInfo) for 38-byte device-info frame")
+        }
+
+        // A 40-byte device-info frame (`bodyEnd = 38`) fits all 14 fixed-width serial bytes cleanly.
+        let fullSerial = Array("9SFXNB6024Y84X".utf8)
+        let exactSerialData = makeDeviceInfoFrame(length: 40, sequence: 42, serialBytes: fullSerial)
+        switch DUMLPacket.parse(exactSerialData) {
+        case .success(.deviceInfo(let info)):
+            XCTAssertEqual(info.serialNumber, "9SFXNB6024Y84X")
+            XCTAssertNil(info.shortDeviceID)
+        default:
+            XCTFail("Expected .success(.deviceInfo) for 40-byte device-info frame")
+        }
+
+        // Single-dispatch classifier also safely classifies a short subType=0x02 frame (too short for flags) as .other.
+        var shortTelemetry = [UInt8](repeating: 0x00, count: 20)
+        shortTelemetry[0] = 0x55
+        shortTelemetry[1] = 20
+        shortTelemetry[2] = 0x04
+        shortTelemetry[3] = DUMLCRC.crc8(shortTelemetry[0..<3])
+        shortTelemetry[9] = DJIMicTelemetry.commandSet
+        shortTelemetry[10] = DJIMicTelemetry.commandID
+        shortTelemetry[14] = DJIMicTelemetry.telemetrySubType
+        let stCRC = DUMLCRC.crc16(shortTelemetry[0..<18])
+        shortTelemetry[18] = UInt8(stCRC & 0xFF)
+        shortTelemetry[19] = UInt8(stCRC >> 8)
+        switch DUMLPacket.parse(Data(shortTelemetry)) {
+        case .success(.other(let frame)):
+            XCTAssertEqual(frame.subType, DJIMicTelemetry.telemetrySubType)
+        default:
+            XCTFail("Short frame with subType=0x02 and bodyEnd <= flagsPacketOffset must classify as .other")
+        }
+    }
+
     // MARK: - Scan vs Reconnect Coordinator Tests
 
     func testManualScanDuringReconnectCanBeStoppedAndResumesAutoReconnect() {
@@ -377,10 +462,9 @@ final class DJIMicProtocolUnitTests: XCTestCase {
         XCTAssertFalse(state.isScanningForDevices)
 
         // Start manual discovery scan while reconnecting: MUST set isScanningForDevices == true
-        // WITHOUT erasing reconnectTarget!
+        // WITHOUT erasing reconnectTarget or cancelling active reconnect retries!
         let startEffect = state.startUserScan(bluetoothAvailability: .poweredOn)
-        XCTAssertTrue(startEffect.cancelReconnectTimer)
-        XCTAssertTrue(startEffect.startBLEScan)
+        XCTAssertEqual(startEffect, .startBLEScan)
         XCTAssertTrue(state.isScanningForDevices)
         XCTAssertEqual(state.reconnectTarget, saved)
         XCTAssertEqual(state.connectionState, .reconnecting(saved))
@@ -396,6 +480,72 @@ final class DJIMicProtocolUnitTests: XCTestCase {
         XCTAssertEqual(state.stopUserScan(bluetoothPoweredOn: true, autoReconnect: true), .noOp)
     }
 
+    /// Regression for P1 [3]: disconnecting or failing to connect while manual discovery is active
+    /// must STILL schedule reconnect backoff and retry direct `retrievePeripherals` + `connect`
+    /// without waiting on a second coalesced `didDiscover` or stopping manual discovery.
+    func testDisconnectDuringManualDiscoverySchedulesIndependentDirectReconnect() {
+        let saved = DJIMicDevice(id: UUID(), name: "DJI Mic 3 TX-f8a77d")
+        var state = DJIMicScanReconnectState()
+
+        _ = state.beginConnect(to: saved, isReconnect: false, peripheralCached: true, bluetoothAvailability: .poweredOn)
+        state.handlePeripheralConnected(saved)
+        state.handleSubscribed(saved)
+
+        // User opens Settings and starts manual discovery while already connected.
+        XCTAssertEqual(state.startUserScan(bluetoothAvailability: .poweredOn), .startBLEScan)
+        XCTAssertTrue(state.isScanningForDevices)
+        XCTAssertEqual(state.connectionState, .connected(saved))
+
+        // Unexpected disconnect during active manual discovery MUST still schedule reconnect timer
+        // and keep `isScanningForDevices == true`.
+        let disconnectEffect = state.handleDisconnectOrFailure(peripheralID: saved.id, autoReconnect: true)
+        XCTAssertEqual(disconnectEffect, .scheduleReconnect(saved))
+        XCTAssertTrue(state.isScanningForDevices)
+        XCTAssertEqual(state.connectionState, .reconnecting(saved))
+        XCTAssertEqual(state.reconnectTarget, saved)
+
+        // Reconnect timer fires while manual discovery is STILL open (even on alternating attempts):
+        // must attempt direct connect via `retrievePeripherals` + `connect` without needing `didDiscover`.
+        XCTAssertEqual(
+            state.handleReconnectTimerFired(for: saved.id, autoReconnect: true, preferScanFallback: false),
+            .attemptDirectConnect(saved)
+        )
+        XCTAssertEqual(
+            state.handleReconnectTimerFired(for: saved.id, autoReconnect: true, preferScanFallback: true),
+            .attemptDirectConnect(saved)
+        )
+
+        // Direct reconnect attempt MUST NOT stop the user's manual discovery scan!
+        let reconnectEffect = state.beginConnect(
+            to: saved,
+            isReconnect: true,
+            peripheralCached: true,
+            bluetoothAvailability: .poweredOn
+        )
+        XCTAssertEqual(reconnectEffect, .connectDirect(stopBLEScan: false))
+        XCTAssertTrue(state.isScanningForDevices)
+        XCTAssertTrue(state.hasActiveConnectionAttempt)
+        XCTAssertEqual(state.connectionState, .reconnecting(saved))
+
+        // If that retry fails while manual discovery is still active, it schedules the next retry too.
+        XCTAssertEqual(
+            state.handleDisconnectOrFailure(peripheralID: saved.id, autoReconnect: true),
+            .scheduleReconnect(saved)
+        )
+        XCTAssertTrue(state.isScanningForDevices)
+        XCTAssertEqual(state.connectionState, .reconnecting(saved))
+
+        // Once the next direct retry succeeds, user still controls manual discovery until Stop Scanning.
+        _ = state.beginConnect(to: saved, isReconnect: true, peripheralCached: true, bluetoothAvailability: .poweredOn)
+        state.handlePeripheralConnected(saved)
+        state.handleSubscribed(saved)
+        XCTAssertEqual(state.connectionState, .connected(saved))
+        XCTAssertTrue(state.isScanningForDevices)
+        XCTAssertEqual(state.stopUserScan(bluetoothPoweredOn: true, autoReconnect: true), .stopBLEScan)
+        XCTAssertFalse(state.isScanningForDevices)
+        XCTAssertEqual(state.connectionState, .connected(saved))
+    }
+
     func testManualScanWhileReconnectingAllowsDiscoveringSavedDeviceAndSwitchingToAnother() {
         let saved = DJIMicDevice(id: UUID(), name: "DJI Mic 3 TX-f8a77d")
         let other = DJIMicDevice(id: UUID(), name: "DJI Mic 3 TX-a1c902")
@@ -407,7 +557,7 @@ final class DJIMicProtocolUnitTests: XCTestCase {
 
         // User starts manual discovery while waiting for saved device.
         let scanEffect = state.startUserScan(bluetoothAvailability: .poweredOn)
-        XCTAssertTrue(scanEffect.startBLEScan)
+        XCTAssertEqual(scanEffect, .startBLEScan)
         XCTAssertTrue(state.isScanningForDevices)
         XCTAssertEqual(state.reconnectTarget, saved)
 
@@ -417,10 +567,7 @@ final class DJIMicProtocolUnitTests: XCTestCase {
 
         // Saved DJI Mic advertises during manual scan: reconnects without terminating user scan.
         let discoveredSaved = state.handleDiscovered(saved, autoReconnect: true)
-        XCTAssertEqual(
-            discoveredSaved,
-            .connectPeripheral(device: saved, isReconnect: true, stopBLEScan: false)
-        )
+        XCTAssertEqual(discoveredSaved, .connectPeripheral(stopBLEScan: false))
         XCTAssertTrue(state.isScanningForDevices)
 
         // User finishes subscribing, then stops scanning -> stays connected!
@@ -445,6 +592,41 @@ final class DJIMicProtocolUnitTests: XCTestCase {
         XCTAssertNil(state.connectedDevice)
         XCTAssertEqual(state.reconnectTarget, other)
         XCTAssertEqual(state.connectionState, .connecting(other))
+    }
+
+    /// Regression for P2 [5]: CoreBluetooth `.resetting` must be distinguished from initial `.unknown` —
+    /// retiring the active connection, requesting full peripheral cache reset, transitioning out of
+    /// `.connected` (so callers dispatch `hardwareLinkLost`), and preserving `reconnectTarget` for `.poweredOn`.
+    func testBluetoothResettingRetiresConnectionClearsCacheAndPreservesReconnectTarget() {
+        let saved = DJIMicDevice(id: UUID(), name: "DJI Mic 3 TX-f8a77d")
+        var state = DJIMicScanReconnectState()
+
+        _ = state.beginConnect(to: saved, isReconnect: false, peripheralCached: true, bluetoothAvailability: .poweredOn)
+        state.handlePeripheralConnected(saved)
+        state.handleSubscribed(saved)
+        _ = state.startUserScan(bluetoothAvailability: .poweredOn)
+        XCTAssertTrue(state.connectionState.isConnected)
+        XCTAssertTrue(state.isScanningForDevices)
+
+        // Initial/spurious `.unknown` does not tear down an active session.
+        XCTAssertEqual(state.bluetoothStateChanged(to: .unknown, autoReconnect: true), .none)
+        XCTAssertTrue(state.connectionState.isConnected)
+        XCTAssertEqual(state.connectedDevice, saved)
+
+        // `.resetting` MUST retire the connection, request cached-peripheral teardown,
+        // transition out of `.connected`, and preserve `reconnectTarget`.
+        let resetEffect = state.bluetoothStateChanged(to: .resetting, autoReconnect: true)
+        XCTAssertEqual(resetEffect, .resetBluetoothSession)
+        XCTAssertNil(state.connectedDevice)
+        XCTAssertFalse(state.connectionState.isConnected)
+        XCTAssertEqual(state.connectionState, .bluetoothUnavailable)
+        XCTAssertFalse(state.isScanningForDevices)
+        XCTAssertFalse(state.hasActiveConnectionAttempt)
+        XCTAssertEqual(state.reconnectTarget, saved)
+
+        // When `.poweredOn` returns, reconnect resumes against `saved` with fresh peripheral handles.
+        let powerOnEffect = state.bluetoothStateChanged(to: .poweredOn, autoReconnect: true)
+        XCTAssertEqual(powerOnEffect, .beginConnect(device: saved, isReconnect: true))
     }
 
     func testBluetoothPowerCycleClearsUserScanWhilePreservingReconnectTarget() {
