@@ -142,17 +142,15 @@ where Item.ID == String {
                                     visibility.sentinelOnScreen = onScreen
                                     if onScreen {
                                         onSentinelArrival()
-                                    } else if !visibility.anchoring, !visibility.pageRequested {
-                                        visibility.pageArmed = true
+                                    } else {
+                                        visibility.rearmIfIdle()
                                     }
                                 }
                                 .id(appearance)
                         }
                         .onDisappear {
                             visibility.sentinelOnScreen = false
-                            if !visibility.anchoring, !visibility.pageRequested {
-                                visibility.pageArmed = true
-                            }
+                            visibility.rearmIfIdle()
                         }
                 }
                 ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
@@ -228,7 +226,7 @@ where Item.ID == String {
                                 // and the tall editor is for writing, not for following.
                                 let shrank = previousHeight > 0 && bottom.viewportHeight > 0
                                     && bottom.viewportHeight < previousHeight - 0.5
-                                if shrank, wasAtBottom, landed, !visibility.anchoring,
+                                if shrank, wasAtBottom, landed, !visibility.restoring,
                                    followsShrink() {
                                     visibility.atBottom = true
                                     visibility.shrinkJump?.cancel()
@@ -294,16 +292,21 @@ where Item.ID == String {
             // Paging waits while the feed goes down, as during a place restore: a re-tap from
             // near the top passes the sentinel, whose arrival then fetched an older page, and
             // that page's place restore pulled the reader back up from the newest (#1200).
-            visibility.anchoring = true
+            // Its own hold, so it never releases one a place restore still owns (a page that
+            // was already on its way can land meanwhile).
+            visibility.goingNewest = true
             let reached = await settleBottomScroll()
             // A newer re-tap took over, or the feed left (its onDisappear resets the paging).
             guard !Task.isCancelled else { return }
-            visibility.anchoring = false
-            // The sentinel's off-screen report did not arm while paging waited, and it will not
-            // leave again at the newest: give the arm back, or the reader's next arrival at
-            // the top would fetch nothing.
-            if !visibility.sentinelOnScreen, !visibility.pageRequested {
-                visibility.pageArmed = true
+            visibility.goingNewest = false
+            if !reached, visibility.sentinelOnScreen {
+                // Could not get down, and the top is in view: the reader can see it, so an
+                // arrival held back on the way is delivered now (the owner checks the arm).
+                onSentinelArrival()
+            } else {
+                // The sentinel's off-screen report did not arm while paging waited, and it will
+                // not leave again at the newest.
+                visibility.rearmIfIdle()
             }
             if reached { onBottomReached() }
         }
@@ -384,9 +387,7 @@ where Item.ID == String {
             // the change.
             try? await Task.sleep(nanoseconds: 60_000_000)
             guard !Task.isCancelled else { return }
-            if !visibility.sentinelOnScreen, !visibility.pageRequested, !visibility.anchoring {
-                visibility.pageArmed = true
-            }
+            visibility.rearmIfIdle()
         }
         .onDisappear {
             landed = false
@@ -395,7 +396,7 @@ where Item.ID == String {
             // During a search the inbox's next feed waits for the reader to bring the
             // sentinel in (see the page's `onChange(of: search)`).
             visibility.pageArmed = armedOnReturn()
-            visibility.anchoring = false
+            visibility.goingNewest = false
             visibility.shownSearch = nil
             visibility.shownNewestRequest = nil
             onLeave()
@@ -410,7 +411,6 @@ where Item.ID == String {
         .onChange(of: anchorID) { _, id in
             guard let id else { return }
             anchorID = nil
-            visibility.anchoring = true
             #if DEBUG
             visibility.anchorReceipt = "restoring \(id)"
             #endif
@@ -429,8 +429,8 @@ where Item.ID == String {
                 var tries = 0, waits = 0
                 while tries < 10 {
                     // Superseded (the reader asked for the newest, or the feed left), also
-                    // before the first jump: that owner already reset `anchoring` and the
-                    // arming; no more jumps.
+                    // before the first jump: that owner already took over the paging; no more
+                    // jumps.
                     guard !Task.isCancelled else { return }
                     feed.scrollTo(id, anchor: .top)
                     try? await Task.sleep(nanoseconds: 60_000_000)
@@ -445,7 +445,6 @@ where Item.ID == String {
                 try? await Task.sleep(nanoseconds: 100_000_000)
                 guard !Task.isCancelled else { return }
                 visibility.placeRestore = nil
-                visibility.anchoring = false
                 // Landed: at the top, or on screen with the bottom marker too (the whole
                 // feed fits, so the row cannot be scrolled up to the top).
                 let settled = visibility.rowsAtTop.contains(id)
@@ -454,8 +453,8 @@ where Item.ID == String {
                 visibility.anchorReceipt = "\(settled ? "settled" : "unsettled") \(id)"
                 #endif
                 if !visibility.sentinelOnScreen {
-                    visibility.pageArmed = true
-                } else if settled, chainsAfterAnchor() {
+                    visibility.rearmIfIdle()
+                } else if settled, !visibility.goingNewest, chainsAfterAnchor() {
                     // The reader's place is back and the top is STILL in view: the reader
                     // can see it, so this is an arrival at the top too.
                     visibility.pageArmed = true
@@ -519,9 +518,19 @@ final class FeedVisibility {
     /// the page has landed, the reader's place is restored, and the sentinel is still in
     /// view (the loaded rows do not reach the top of the feed).
     var pageArmed = true
-    /// Restoring the reader's place after an older page landed: the sentinel's visibility
-    /// flickers while the anchor scroll converges and must not arm or fetch meanwhile.
-    var anchoring = false
+    /// Restoring the reader's place after an older page landed (`placeRestore` runs).
+    var restoring: Bool { placeRestore != nil }
+    /// A re-tap's scroll down to the newest message is running.
+    var goingNewest = false
+    /// Paging waits: while a place restore or a re-tap's scroll to the newest moves the feed,
+    /// the sentinel's visibility flickers and must not arm or fetch. Each keeps its own hold,
+    /// so paging resumes only once neither runs.
+    var anchoring: Bool { restoring || goingNewest }
+    /// Gives the sentinel its arm back when it is off screen, no page is pending and nothing
+    /// holds paging: the one rule for its off-screen reports and the end of a hold.
+    func rearmIfIdle() {
+        if !sentinelOnScreen, !pageRequested, !anchoring { pageArmed = true }
+    }
     /// The feed glides or bounces on its own after the reader's flick, or scrolls with an
     /// animation (iOS 18+; always false before): a jump made meanwhile is carried away.
     var scrollMoving = false
