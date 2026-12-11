@@ -363,63 +363,50 @@ final class PromptLogStore: ObservableObject {
 
 // MARK: - Top bar / header capsule button
 
-/// Clock button with red open+unread count badge. Observes `PromptLogStore` itself so badge
-/// updates redraw only this button, not the surrounding section or tab host.
-/// Presents `PromptLogSheet` as a bottom sheet on iPhone and a popover on iPad/Mac.
-struct PromptLogToolbarButton: View {
-    @ObservedObject var store: PromptLogStore
-    let client: HerdrClient
-    let agents: [AgentInfo]
-    let onOpen: (PromptLogItem) -> Void
-    /// True inside a `SectionTopBar` (uses `.sectionBarSlot()`); false inside `PaneHeaderCapsule`
-    /// or `GramView.headerTrailing` (uses fixed 40 × 44).
-    var inSectionBar = true
-    var identifier = "prompt-log-button"
+/// Shared clock button + popover/sheet presentation shell used by both the cross-agent
+/// `PromptLogToolbarButton` (with open/unread badge) and the per-agent
+/// `AgentPromptHistoryToolbarButton`.
+struct PromptHistoryClockButton<SheetContent: View>: View {
+    @Binding var isPresented: Bool
+    var badgeCount: Int = 0
+    var inSectionBar: Bool
+    var identifier: String
+    var accessibilityHintText: String? = nil
+    @ViewBuilder let sheetContent: () -> SheetContent
 
-    @State private var showing = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if store.supported {
-            Button { showing = true } label: {
-                ZStack(alignment: .topTrailing) {
-                    Image(systemName: "clock")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(Palette.text)
-                    if store.badgeCount > 0 {
-                        badge(store.badgeCount)
-                            .offset(x: 9, y: -8)
-                            .transition(AppMotion.badgeTransition(reduceMotion: reduceMotion))
-                    }
+        Button { isPresented = true } label: {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: "clock")
+                    .font(.system(size: DesignTokens.Text.Placeholder.size, weight: .medium))
+                    .foregroundStyle(Palette.text)
+                if badgeCount > 0 {
+                    badge(badgeCount)
+                        .offset(x: 9, y: -8)
+                        .transition(AppMotion.badgeTransition(reduceMotion: reduceMotion))
                 }
-                .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: store.badgeCount)
-                .modifier(SlotModifier(inSectionBar: inSectionBar))
             }
-            .buttonStyle(.plain)
-            .hoverEffect(.highlight)
-            .accessibilityLabel("Prompt history")
-            .accessibilityValue(store.badgeCount > 0 ? "\(store.badgeCount)" : "")
-            .accessibilityIdentifier(identifier)
-            .popover(isPresented: $showing, arrowEdge: .top) {
-                PromptLogSheet(
-                    store: store,
-                    client: client,
-                    agents: agents,
-                    onOpen: { item in
-                        showing = false
-                        onOpen(item)
-                    },
-                    onClose: { showing = false }
-                )
+            .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: badgeCount)
+            .modifier(SlotModifier(inSectionBar: inSectionBar))
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .accessibilityLabel("Prompt history")
+        .accessibilityValue(badgeCount > 0 ? "\(badgeCount)" : "")
+        .accessibilityHint(accessibilityHintText ?? "")
+        .accessibilityIdentifier(identifier)
+        .popover(isPresented: $isPresented, arrowEdge: .top) {
+            sheetContent()
                 // iPad: a popover about 320 wide (desktop `.popover`); iPhone: a sheet.
                 .frame(idealWidth: 320, idealHeight: 520)
                 .presentationCompactAdaptation(.sheet)
                 .presentationDetents([.medium, .large])
-            }
-            // Over the chat on iPhone (a sheet) and beside it on iPad (a popover): a reply
-            // that lands under it is not seen (prompt history's read once seen).
-            .coversChat(showing)
         }
+        // Over the chat on iPhone (a sheet) and beside it on iPad (a popover): a reply
+        // that lands under it is not seen (prompt history's read once seen).
+        .coversChat(isPresented)
     }
 
     /// Matches `TerminalHomeView.tabBadge`: red capsule with white monospaced digits.
@@ -444,6 +431,44 @@ struct PromptLogToolbarButton: View {
                 content.sectionBarSlot()
             } else {
                 content.frame(width: 40, height: 44).contentShape(Rectangle())
+            }
+        }
+    }
+}
+
+/// Clock button with red open+unread count badge. Observes `PromptLogStore` itself so badge
+/// updates redraw only this button, not the surrounding section or tab host.
+/// Presents `PromptLogSheet` as a bottom sheet on iPhone and a popover on iPad/Mac.
+struct PromptLogToolbarButton: View {
+    @ObservedObject var store: PromptLogStore
+    let client: HerdrClient
+    let agents: [AgentInfo]
+    let onOpen: (PromptLogItem) -> Void
+    /// True inside a `SectionTopBar` (uses `.sectionBarSlot()`); false inside `PaneHeaderCapsule`
+    /// or `GramView.headerTrailing` (uses fixed 40 × 44).
+    var inSectionBar = true
+    var identifier = "prompt-log-button"
+
+    @State private var showing = false
+
+    var body: some View {
+        if store.supported {
+            PromptHistoryClockButton(
+                isPresented: $showing,
+                badgeCount: store.badgeCount,
+                inSectionBar: inSectionBar,
+                identifier: identifier
+            ) {
+                PromptLogSheet(
+                    store: store,
+                    client: client,
+                    agents: agents,
+                    onOpen: { item in
+                        showing = false
+                        onOpen(item)
+                    },
+                    onClose: { showing = false }
+                )
             }
         }
     }

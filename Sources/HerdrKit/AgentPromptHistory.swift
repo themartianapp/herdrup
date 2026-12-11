@@ -220,6 +220,21 @@ public struct ChatPromptJumpCoordinator: Equatable, Sendable {
         }
     }
 
+    /// Decisions produced when reader scroll/drag input cancels an active prompt navigation.
+    public struct ReaderCancel: Equatable, Sendable {
+        /// True when an active jump or `Up` older-page search was retired.
+        public let cancelledOperation: Bool
+        /// True when the cancelled jump had deferred a top-sentinel upward-paging check and
+        /// the top sentinel is still visible with no blockers, so the caller should dispatch
+        /// `showOlder` once while keeping the jump cancelled.
+        public let shouldCheckOlder: Bool
+
+        public init(cancelledOperation: Bool, shouldCheckOlder: Bool) {
+            self.cancelledOperation = cancelledOperation
+            self.shouldCheckOlder = shouldCheckOlder
+        }
+    }
+
     public private(set) var generation: Int = 0
     public private(set) var operation: Operation = .idle
 
@@ -340,29 +355,35 @@ public struct ChatPromptJumpCoordinator: Equatable, Sendable {
         return JumpCompletion(restoreTailFollow: restoreTailFollow, shouldCheckOlder: shouldCheckOlder)
     }
 
-    /// Marks the jump for `generation` finished settling (no-op if superseded or cancelled),
-    /// and returns whether live tail-follow should be re-enabled because the jump landed or
-    /// settled at the bottom of the transcript.
+    /// Cancels any active jump or `Up` older-page search on reader scroll/drag input.
+    ///
+    /// Keeps the jump cancelled (advancing `generation` and resetting `operation` to `.idle` so
+    /// it can never revive or restore tail-follow), while returning whether a deferred
+    /// top-sentinel upward-paging check should run immediately because `topSentinelVisible` is
+    /// still true.
     @discardableResult
-    public mutating func completeJump(
-        generation: Int,
-        settledAtBottom: Bool = false,
+    public mutating func cancelForReaderInput(
+        topSentinelVisible: Bool,
         finding: Bool = false,
-        userInteracting: Bool = false,
         hasPendingJump: Bool = false
-    ) -> Bool {
-        finishJump(
-            generation: generation,
-            settledAtBottom: settledAtBottom,
-            topSentinelVisible: false,
-            finding: finding,
-            userInteracting: userInteracting,
-            hasPendingJump: hasPendingJump
-        ).restoreTailFollow
+    ) -> ReaderCancel {
+        let wasActive = operation != .idle
+        let hadDeferredOlderCheck: Bool
+        if case .jumping(_, _, let deferred) = operation {
+            hadDeferredOlderCheck = deferred
+        } else {
+            hadDeferredOlderCheck = false
+        }
+        cancel()
+        let shouldCheckOlder = hadDeferredOlderCheck
+            && topSentinelVisible
+            && !finding
+            && !hasPendingJump
+        return ReaderCancel(cancelledOperation: wasActive, shouldCheckOlder: shouldCheckOlder)
     }
 
-    /// Cancels any active jump or `Up` older-page search (on reader drag/wheel, Find open,
-    /// `Jump to latest`, form submit, or pane switch/disappear).
+    /// Cancels any active jump or `Up` older-page search (on Find open, `Jump to latest`,
+    /// form submit, or pane switch/disappear).
     public mutating func cancel() {
         generation += 1
         operation = .idle
@@ -415,10 +436,30 @@ public enum AgentPromptHistorySheetState: Equatable, Sendable {
     case failed(message: String)
     /// Initial live load completed cleanly and returned 0 prompts.
     case empty(hasOlder: Bool)
-    /// At least one prompt is available to show.
-    case prompts
+    /// At least one prompt is available to show. When Chat is unavailable (e.g. cached prompts
+    /// shown during a recoverable `transcript_unsupported` refusal), `canJump` is false so rows
+    /// stay readable without dismissing to Terminal, and `showsRetry` surfaces an inline Retry.
+    case prompts(canJump: Bool, unavailableMessage: String?, showsRetry: Bool)
 
     public static let defaultUnavailableMessage = "Transcript isn't available right now."
+
+    /// Whether tapping a prompt row can dismiss the sheet and jump to that prompt in Chat.
+    public var canJump: Bool {
+        if case .prompts(let canJump, _, _) = self { return canJump }
+        return false
+    }
+
+    /// Whether the sheet exposes a Retry action (full-sheet error or inline unavailable banner).
+    public var showsRetry: Bool {
+        switch self {
+        case .failed:
+            return true
+        case .prompts(_, _, let showsRetry):
+            return showsRetry
+        case .loading, .empty:
+            return false
+        }
+    }
 
     /// Whether the pane header should keep the per-agent prompt history clock button (and its
     /// popover/sheet presenter) mounted.
@@ -426,20 +467,15 @@ public enum AgentPromptHistorySheetState: Equatable, Sendable {
     /// Keeps the presenter mounted whenever:
     /// - The history sheet is currently presented (so a transient refusal or state change never
     ///   tears down an open sheet while the user is looking at it or about to tap Retry).
-    /// - The agent supports Chat outside a topic chat and either Chat is available or a
-    ///   `transcript_unsupported` refusal is recoverable (e.g. a just-started `omp`/`agy` agent
-    ///   whose session has not opened yet), so Retry remains reachable while the Chat tab is
-    ///   temporarily withheld.
+    /// - Outside a topic chat, either Chat is available or `chatRecoveryNeeded` is active
+    ///   (recoverable `transcript_unsupported` while the Chat tab is temporarily withheld).
     public static func keepsHistoryPresenter(
-        supportsChat: Bool,
-        unsupported: Bool,
-        unsupportedRecoverable: Bool,
+        chatAvailable: Bool,
+        chatRecoveryNeeded: Bool,
         showingTopicChat: Bool,
         isPresented: Bool
     ) -> Bool {
-        if isPresented { return true }
-        guard supportsChat, !showingTopicChat else { return false }
-        return !unsupported || unsupportedRecoverable
+        isPresented || (!showingTopicChat && (chatAvailable || chatRecoveryNeeded))
     }
 
     public static func resolve(
@@ -448,19 +484,30 @@ public enum AgentPromptHistorySheetState: Equatable, Sendable {
         isLoadingInitial: Bool,
         initialFailure: String?,
         unsupported: Bool,
+        unsupportedRecoverable: Bool = false,
+        chatAvailable: Bool = true,
         hasOlder: Bool
     ) -> AgentPromptHistorySheetState {
+        let trimmedFailure: String? = {
+            guard let initialFailure else { return nil }
+            let trimmed = initialFailure.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }()
+
         if promptCount > 0 {
-            return .prompts
+            let effectiveChatAvailable = chatAvailable && !unsupported
+            if effectiveChatAvailable {
+                return .prompts(canJump: true, unavailableMessage: nil, showsRetry: false)
+            }
+            let message = trimmedFailure ?? defaultUnavailableMessage
+            let showsRetry = unsupportedRecoverable || trimmedFailure != nil
+            return .prompts(canJump: false, unavailableMessage: message, showsRetry: showsRetry)
         }
         if isLoadingInitial {
             return .loading
         }
-        if let initialFailure {
-            let trimmed = initialFailure.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                return .failed(message: trimmed)
-            }
+        if let trimmedFailure {
+            return .failed(message: trimmedFailure)
         }
         if unsupported {
             return .failed(message: defaultUnavailableMessage)

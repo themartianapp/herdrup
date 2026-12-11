@@ -9,6 +9,10 @@ struct AgentPromptHistoryToolbarButton: View {
     @ObservedObject var chatModel: ChatModel
     let client: HerdrClient
     let agentTitle: String
+    /// Whether the Chat tab is currently available to receive a jump. When false (e.g. during a
+    /// recoverable `transcript_unsupported` refusal), cached prompts remain readable with an
+    /// inline Retry action and row taps do not dismiss or jump.
+    var chatAvailable = true
     /// True inside a `SectionTopBar` (uses `.sectionBarSlot()`); false inside `PaneHeaderCapsule`
     /// (uses fixed 40 × 44).
     var inSectionBar = false
@@ -17,44 +21,24 @@ struct AgentPromptHistoryToolbarButton: View {
     let onSelectPrompt: (String) -> Void
 
     var body: some View {
-        Button { isPresented = true } label: {
-            Image(systemName: "clock")
-                .font(.system(size: DesignTokens.Text.Placeholder.size, weight: .medium))
-                .foregroundStyle(Palette.text)
-                .modifier(SlotModifier(inSectionBar: inSectionBar))
-        }
-        .buttonStyle(.plain)
-        .hoverEffect(.highlight)
-        .accessibilityLabel("Prompt history")
-        .accessibilityHint("Shows prompts sent to \(agentTitle)")
-        .accessibilityIdentifier(identifier)
-        .popover(isPresented: $isPresented, arrowEdge: .top) {
+        PromptHistoryClockButton(
+            isPresented: $isPresented,
+            inSectionBar: inSectionBar,
+            identifier: identifier,
+            accessibilityHintText: "Shows prompts sent to \(agentTitle)"
+        ) {
             AgentPromptHistorySheet(
                 chatModel: chatModel,
                 client: client,
                 agentTitle: agentTitle,
+                chatAvailable: chatAvailable,
                 onSelect: { turnID in
+                    guard chatAvailable else { return }
                     isPresented = false
                     onSelectPrompt(turnID)
                 },
                 onClose: { isPresented = false }
             )
-            .frame(idealWidth: 320, idealHeight: 520)
-            .presentationCompactAdaptation(.sheet)
-            .presentationDetents([.medium, .large])
-        }
-        .coversChat(isPresented)
-    }
-
-    private struct SlotModifier: ViewModifier {
-        let inSectionBar: Bool
-        @ViewBuilder
-        func body(content: Content) -> some View {
-            if inSectionBar {
-                content.sectionBarSlot()
-            } else {
-                content.frame(width: 40, height: 44).contentShape(Rectangle())
-            }
         }
     }
 }
@@ -66,6 +50,7 @@ struct AgentPromptHistorySheet: View {
     @ObservedObject var chatModel: ChatModel
     let client: HerdrClient
     let agentTitle: String
+    var chatAvailable = true
     let onSelect: (String) -> Void
     let onClose: () -> Void
 
@@ -84,6 +69,8 @@ struct AgentPromptHistorySheet: View {
             isLoadingInitial: chatModel.loadingInitial,
             initialFailure: chatModel.failure,
             unsupported: chatModel.unsupported,
+            unsupportedRecoverable: chatModel.unsupportedRecoverable,
+            chatAvailable: chatAvailable,
             hasOlder: chatModel.hasOlder
         )
     }
@@ -109,7 +96,11 @@ struct AgentPromptHistorySheet: View {
                 failedState(message: message)
             case .empty(let hasOlder):
                 emptyState(hasOlder: hasOlder)
-            case .prompts:
+            case .prompts(let canJump, let unavailableMessage, let showsRetry):
+                if let unavailableMessage {
+                    unavailableBanner(message: unavailableMessage, showsRetry: showsRetry)
+                    Rectangle().fill(Palette.hairlineQuiet).frame(height: 1 / displayScale)
+                }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(prompts.enumerated()), id: \.element.id) { index, item in
@@ -119,12 +110,15 @@ struct AgentPromptHistorySheet: View {
                                     .frame(height: 1 / displayScale)
                                     .padding(.horizontal, DesignTokens.Space.screenInset)
                             }
-                            AgentPromptHistoryRow(item: item) {
-                                AppHaptics.impact(.light)
-                                onSelect(item.turnID)
-                            }
+                            AgentPromptHistoryRow(
+                                item: item,
+                                onTap: canJump ? {
+                                    AppHaptics.impact(.light)
+                                    onSelect(item.turnID)
+                                } : nil
+                            )
                         }
-                        if olderState != .hidden {
+                        if canJump, olderState != .hidden {
                             loadOlderFooter
                         }
                     }
@@ -185,6 +179,37 @@ struct AgentPromptHistorySheet: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityIdentifier("agent-prompt-history-loading")
+    }
+
+    private func unavailableBanner(message: String, showsRetry: Bool) -> some View {
+        HStack(spacing: DesignTokens.Space.stackMedium) {
+            Text(message)
+                .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
+                .foregroundStyle(Palette.textDim)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: DesignTokens.Space.stackSmall)
+            if showsRetry {
+                Button {
+                    Task { await chatModel.refresh(client: client) }
+                } label: {
+                    if chatModel.loadingInitial {
+                        Spinner().foregroundStyle(Palette.textDim)
+                    } else {
+                        Text("Retry")
+                            .font(Typography.app(DesignTokens.Text.PillDetail.size, .medium))
+                            .foregroundStyle(Palette.brand)
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(chatModel.loadingInitial)
+                .accessibilityIdentifier("agent-prompt-history-retry")
+            }
+        }
+        .padding(.horizontal, DesignTokens.Space.screenInset)
+        .padding(.vertical, DesignTokens.Space.stackLarge)
+        .background(Palette.surface)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("agent-prompt-history-unavailable-banner")
     }
 
     private func failedState(message: String) -> some View {
@@ -255,7 +280,7 @@ struct AgentPromptHistorySheet: View {
                         Spinner().foregroundStyle(Palette.textDim)
                     }
                     Text(chatModel.loadingOlder ? "Loading earlier prompts…" : "Load earlier prompts")
-                        .font(Typography.app(DesignTokens.Text.CountPill.size, .medium))
+                        .font(Typography.app(DesignTokens.Text.PillDetail.size, .medium))
                         .foregroundStyle(chatModel.loadingOlder ? Palette.textDim : Palette.brand)
                 }
                 .padding(.horizontal, DesignTokens.Space.screenInset)
@@ -277,7 +302,7 @@ struct AgentPromptHistorySheet: View {
                     Task { _ = await chatModel.loadOlder(client: client) }
                 } label: {
                     Text("Retry")
-                        .font(Typography.app(DesignTokens.Text.CountPill.size, .medium))
+                        .font(Typography.app(DesignTokens.Text.PillDetail.size, .medium))
                         .foregroundStyle(Palette.brand)
                         .padding(.horizontal, DesignTokens.Space.screenInset)
                         .padding(.vertical, DesignTokens.Space.stackTight)
@@ -294,7 +319,9 @@ struct AgentPromptHistorySheet: View {
 
 private struct AgentPromptHistoryRow: View {
     let item: AgentPromptHistoryItem
-    let onTap: () -> Void
+    /// Non-nil when Chat is available and tapping jumps to the prompt; nil keeps the cached row
+    /// readable without dismissing or jumping while Chat is unavailable.
+    let onTap: (() -> Void)?
 
     @State private var hovered = false
 
@@ -315,42 +342,53 @@ private struct AgentPromptHistoryRow: View {
         return AgentPromptHistoryItem.shortAge(fromUnixMs: item.startMs, nowMs: nowMs)
     }
 
-    var body: some View {
-        Button(action: onTap) {
-            VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
-                HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.stackMedium) {
-                    Text(item.excerpt)
-                        .font(Typography.app(DesignTokens.Text.PillDetail.size, .medium))
-                        .foregroundStyle(Palette.text)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                    Spacer(minLength: DesignTokens.Space.stackSmall)
-                    if !ageText.isEmpty {
-                        Text(ageText)
-                            .font(Typography.machine(DesignTokens.Text.CardSubtitle.size,
-                                                     DesignTokens.Text.CardSubtitle.weight))
-                            .foregroundStyle(Palette.textFaint)
-                            .monospacedDigit()
-                            .fixedSize()
-                    }
-                }
-                if let subtitleLine {
-                    Text(subtitleLine)
-                        .font(Typography.app(DesignTokens.Text.CountPill.size, .regular))
-                        .foregroundStyle(Palette.textDim)
-                        .lineLimit(1)
+    private var rowContent: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
+            HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.stackMedium) {
+                Text(item.excerpt)
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size, .medium))
+                    .foregroundStyle(Palette.text)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: DesignTokens.Space.stackSmall)
+                if !ageText.isEmpty {
+                    Text(ageText)
+                        .font(Typography.machine(DesignTokens.Text.CardSubtitle.size,
+                                                 DesignTokens.Text.CardSubtitle.weight))
+                        .foregroundStyle(Palette.textFaint)
+                        .monospacedDigit()
+                        .fixedSize()
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, DesignTokens.Space.screenInset)
-            .padding(.vertical, DesignTokens.Space.stackLarge)
-            .background(hovered ? Palette.surface : Palette.ground)
-            .contentShape(Rectangle())
+            if let subtitleLine {
+                Text(subtitleLine)
+                    .font(Typography.app(DesignTokens.Text.RowPreview.size,
+                                         DesignTokens.Text.RowPreview.weight))
+                    .foregroundStyle(Palette.textDim)
+                    .lineLimit(1)
+            }
         }
-        .buttonStyle(.listRow)
-        .onHover { hovered = $0 }
-        .accessibilityElement(children: .combine)
-        .accessibilityHint("Jumps to this prompt in chat")
-        .accessibilityIdentifier("agent-prompt-history-row-\(item.turnID)")
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, DesignTokens.Space.screenInset)
+        .padding(.vertical, DesignTokens.Space.stackLarge)
+        .background(onTap != nil && hovered ? Palette.surface : Palette.ground)
+        .contentShape(Rectangle())
+    }
+
+    var body: some View {
+        if let onTap {
+            Button(action: onTap) {
+                rowContent
+            }
+            .buttonStyle(.listRow)
+            .onHover { hovered = $0 }
+            .accessibilityElement(children: .combine)
+            .accessibilityHint("Jumps to this prompt in chat")
+            .accessibilityIdentifier("agent-prompt-history-row-\(item.turnID)")
+        } else {
+            rowContent
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("agent-prompt-history-row-\(item.turnID)")
+        }
     }
 }

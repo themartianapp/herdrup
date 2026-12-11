@@ -209,12 +209,42 @@ final class AgentPromptHistoryTests: XCTestCase {
         XCTAssertEqual(TranscriptPreviousMine.next(in: turns, after: "m1", honoursOrigin: false), "other1")
         XCTAssertEqual(TranscriptPreviousMine.next(in: turns, after: "other1", honoursOrigin: false), "m2")
 
-        // nextStart honors in-flight or settled jump that holds, else falls back to boundary.
+        // Unified targets honor in-flight or settled jump that holds, else fall back to boundary.
         let holding = TranscriptPreviousMine.LastJump(turnID: "m1", offset: 400)
-        XCTAssertEqual(TranscriptPreviousMine.nextStart(in: turns, boundary: "m2", lastJump: holding, offset: 402), "m1")
-        XCTAssertEqual(TranscriptPreviousMine.nextStart(in: turns, boundary: "m2", lastJump: holding, offset: 600), "m2")
+        XCTAssertEqual(
+            TranscriptPreviousMine.targets(
+                in: turns,
+                boundary: .init(turnID: "m2", isAtTop: true),
+                lastJump: holding,
+                offset: 402,
+                hasOlder: false,
+                honoursOrigin: true
+            ).anchor,
+            .selected(turnID: "m1")
+        )
+        XCTAssertEqual(
+            TranscriptPreviousMine.targets(
+                in: turns,
+                boundary: .init(turnID: "m2", isAtTop: true),
+                lastJump: holding,
+                offset: 600,
+                hasOlder: false,
+                honoursOrigin: true
+            ).anchor,
+            .viewport(.init(turnID: "m2", isAtTop: true))
+        )
         let inFlight = TranscriptPreviousMine.LastJump(turnID: "m2")
-        XCTAssertEqual(TranscriptPreviousMine.nextStart(in: turns, boundary: "m1", lastJump: inFlight, offset: 100), "m2")
+        XCTAssertEqual(
+            TranscriptPreviousMine.targets(
+                in: turns,
+                boundary: .init(turnID: "m1", isAtTop: true),
+                lastJump: inFlight,
+                offset: 100,
+                hasOlder: false,
+                honoursOrigin: true
+            ).anchor,
+            .selected(turnID: "m2")
+        )
     }
 
     // MARK: - Tail-follow & top-sentinel suppression during active jump
@@ -249,16 +279,16 @@ final class AgentPromptHistoryTests: XCTestCase {
         XCTAssertFalse(coord.allowsWindowSlideToTail(landed: true, followingLatest: true, finding: false,
                                                      sendIsLanding: false, hasPendingJump: false))
 
-        // Superseding with a second jump invalidates gen1; completing gen1 must NOT end gen2.
+        // Superseding with a second jump invalidates gen1; finishing gen1 must NOT end gen2.
         let gen2 = coord.beginJump(to: "m2")
         XCTAssertFalse(coord.isCurrent(turnID: "m1", generation: gen1))
         XCTAssertTrue(coord.isCurrent(turnID: "m2", generation: gen2))
-        coord.completeJump(generation: gen1)
+        coord.finishJump(generation: gen1)
         XCTAssertTrue(coord.isJumping, "stale generation completion must not clear active newer jump")
         XCTAssertTrue(coord.suppressesTailFollow)
 
-        // Completing gen2 lifts suppression cleanly.
-        coord.completeJump(generation: gen2)
+        // Finishing gen2 lifts suppression cleanly.
+        coord.finishJump(generation: gen2)
         XCTAssertFalse(coord.isJumping)
         XCTAssertFalse(coord.suppressesTailFollow)
         XCTAssertFalse(coord.suppressesTopSentinelPaging)
@@ -280,13 +310,13 @@ final class AgentPromptHistoryTests: XCTestCase {
         // Jumping to latest answered prompt that settles clamped at bottom re-enables tail-follow.
         let latestGen = coord.beginJump(to: "u16")
         XCTAssertTrue(coord.suppressesTailFollow)
-        let restored = coord.completeJump(
+        let restored = coord.finishJump(
             generation: latestGen,
             settledAtBottom: true,
             finding: false,
             userInteracting: false,
             hasPendingJump: false
-        )
+        ).restoreTailFollow
         XCTAssertTrue(restored, "settling at bottom must restore live tail-follow")
         XCTAssertFalse(coord.isJumping)
         XCTAssertTrue(coord.allowsAutoTailFollow(
@@ -299,26 +329,26 @@ final class AgentPromptHistoryTests: XCTestCase {
 
         // Jumping to an older prompt (not at bottom) keeps tail-follow OFF.
         let olderGen = coord.beginJump(to: "u5")
-        XCTAssertFalse(coord.completeJump(
+        XCTAssertFalse(coord.finishJump(
             generation: olderGen,
             settledAtBottom: false,
             finding: false,
             userInteracting: false,
             hasPendingJump: false
-        ))
+        ).restoreTailFollow)
 
         // Blockers (Find open, reader interacting, pending jump) must NOT re-enable tail-follow.
         let g1 = coord.beginJump(to: "u16")
-        XCTAssertFalse(coord.completeJump(generation: g1, settledAtBottom: true, finding: true))
+        XCTAssertFalse(coord.finishJump(generation: g1, settledAtBottom: true, finding: true).restoreTailFollow)
         let g2 = coord.beginJump(to: "u16")
-        XCTAssertFalse(coord.completeJump(generation: g2, settledAtBottom: true, userInteracting: true))
+        XCTAssertFalse(coord.finishJump(generation: g2, settledAtBottom: true, userInteracting: true).restoreTailFollow)
         let g3 = coord.beginJump(to: "u16")
-        XCTAssertFalse(coord.completeJump(generation: g3, settledAtBottom: true, hasPendingJump: true))
+        XCTAssertFalse(coord.finishJump(generation: g3, settledAtBottom: true, hasPendingJump: true).restoreTailFollow)
 
         // Superseded jump settling at bottom must NOT complete the newer jump or re-enable tail-follow.
         let oldGen = coord.beginJump(to: "u16")
         let newGen = coord.beginJump(to: "u4")
-        XCTAssertFalse(coord.completeJump(generation: oldGen, settledAtBottom: true))
+        XCTAssertFalse(coord.finishJump(generation: oldGen, settledAtBottom: true).restoreTailFollow)
         XCTAssertTrue(coord.isJumping)
         XCTAssertTrue(coord.isCurrent(turnID: "u4", generation: newGen))
     }
@@ -383,7 +413,7 @@ final class AgentPromptHistoryTests: XCTestCase {
         coord.endPreviousSearch(generation: searchGen1)
         XCTAssertTrue(coord.isCurrent(turnID: "u16", generation: pickGen))
         XCTAssertTrue(coord.isJumping)
-        coord.completeJump(generation: pickGen, settledAtBottom: true)
+        coord.finishJump(generation: pickGen, settledAtBottom: true)
 
         // 4. User starts another Up search for p3, then taps Jump to latest / switches pane (`cancel()`).
         let searchGen2 = coord.beginPreviousSearch()
@@ -514,7 +544,7 @@ final class AgentPromptHistoryTests: XCTestCase {
             .empty(hasOlder: false)
         )
 
-        // 5. Subsequent refresh brings a prompt -> .prompts.
+        // 5. Subsequent refresh brings a prompt -> .prompts (jumpable, no retry banner).
         await store.refresh(client: client)
         XCTAssertEqual(
             AgentPromptHistorySheetState.resolve(
@@ -525,7 +555,7 @@ final class AgentPromptHistoryTests: XCTestCase {
                 unsupported: false,
                 hasOlder: store.hasOlder
             ),
-            .prompts
+            .prompts(canJump: true, unavailableMessage: nil, showsRetry: false)
         )
     }
 
@@ -611,12 +641,14 @@ final class AgentPromptHistoryTests: XCTestCase {
         ]
         """#)
 
-        // PromptEdge classification boundaries
+        // PromptEdge classification boundaries (layout-rounding tolerance only: [-1, +1] pt)
         XCTAssertEqual(TranscriptPreviousMine.PromptEdge.classify(minY: -2), .above)
         XCTAssertEqual(TranscriptPreviousMine.PromptEdge.classify(minY: -1), .atTop)
         XCTAssertEqual(TranscriptPreviousMine.PromptEdge.classify(minY: 0), .atTop)
-        XCTAssertEqual(TranscriptPreviousMine.PromptEdge.classify(minY: 12), .atTop)
-        XCTAssertEqual(TranscriptPreviousMine.PromptEdge.classify(minY: 13), .belowTop)
+        XCTAssertEqual(TranscriptPreviousMine.PromptEdge.classify(minY: 0.5), .atTop)
+        XCTAssertEqual(TranscriptPreviousMine.PromptEdge.classify(minY: 1), .atTop)
+        XCTAssertEqual(TranscriptPreviousMine.PromptEdge.classify(minY: 2), .belowTop)
+        XCTAssertEqual(TranscriptPreviousMine.PromptEdge.classify(minY: 10), .belowTop)
         XCTAssertEqual(TranscriptPreviousMine.PromptEdge.classify(minY: 600), .belowTop)
 
         // Exact P1 #1 trigger: reader manually scrolled into u1's long reply; u1 is above viewport,
@@ -726,69 +758,54 @@ final class AgentPromptHistoryTests: XCTestCase {
     func testHistoryPresenterStaysMountedOnTransientUnsupportedAndWhileSheetIsOpen() {
         // Normal transcript-capable agent outside topic chat -> mounted.
         XCTAssertTrue(AgentPromptHistorySheetState.keepsHistoryPresenter(
-            supportsChat: true,
-            unsupported: false,
-            unsupportedRecoverable: false,
+            chatAvailable: true,
+            chatRecoveryNeeded: false,
             showingTopicChat: false,
             isPresented: false
         ))
 
-        // Exact P1 #2 trigger: just-started omp agent returns transient transcript_unsupported
-        // (`unsupported: true, unsupportedRecoverable: true`) -> presenter MUST stay mounted
-        // (both while the sheet is open AND when closed) so Retry remains available while the
-        // Chat tab is temporarily withheld.
+        // Transient transcript_unsupported recovery (`chatAvailable: false, chatRecoveryNeeded: true`)
+        // -> presenter MUST stay mounted (both while the sheet is open AND when closed) so Retry
+        // remains available while the Chat tab is temporarily withheld.
         XCTAssertTrue(AgentPromptHistorySheetState.keepsHistoryPresenter(
-            supportsChat: true,
-            unsupported: true,
-            unsupportedRecoverable: true,
+            chatAvailable: false,
+            chatRecoveryNeeded: true,
             showingTopicChat: false,
             isPresented: true
         ))
         XCTAssertTrue(AgentPromptHistorySheetState.keepsHistoryPresenter(
-            supportsChat: true,
-            unsupported: true,
-            unsupportedRecoverable: true,
+            chatAvailable: false,
+            chatRecoveryNeeded: true,
             showingTopicChat: false,
             isPresented: false
         ))
 
-        // Non-recoverable refusal (e.g. forbidden/guest_forbidden):
+        // Non-recoverable refusal (`chatAvailable: false, chatRecoveryNeeded: false`):
         // - Keeps presenter mounted while sheet is still open so SwiftUI doesn't tear it down mid-use.
         XCTAssertTrue(AgentPromptHistorySheetState.keepsHistoryPresenter(
-            supportsChat: true,
-            unsupported: true,
-            unsupportedRecoverable: false,
+            chatAvailable: false,
+            chatRecoveryNeeded: false,
             showingTopicChat: false,
             isPresented: true
         ))
         // - Unmounts once dismissed.
         XCTAssertFalse(AgentPromptHistorySheetState.keepsHistoryPresenter(
-            supportsChat: true,
-            unsupported: true,
-            unsupportedRecoverable: false,
+            chatAvailable: false,
+            chatRecoveryNeeded: false,
             showingTopicChat: false,
             isPresented: false
         ))
 
-        // Non-chat-capable pane or inside a topic chat: hidden when closed, never ripped away while open.
+        // Inside a topic chat: hidden when closed, never ripped away while open.
         XCTAssertFalse(AgentPromptHistorySheetState.keepsHistoryPresenter(
-            supportsChat: false,
-            unsupported: false,
-            unsupportedRecoverable: false,
-            showingTopicChat: false,
-            isPresented: false
-        ))
-        XCTAssertFalse(AgentPromptHistorySheetState.keepsHistoryPresenter(
-            supportsChat: true,
-            unsupported: false,
-            unsupportedRecoverable: false,
+            chatAvailable: true,
+            chatRecoveryNeeded: false,
             showingTopicChat: true,
             isPresented: false
         ))
         XCTAssertTrue(AgentPromptHistorySheetState.keepsHistoryPresenter(
-            supportsChat: false,
-            unsupported: true,
-            unsupportedRecoverable: false,
+            chatAvailable: false,
+            chatRecoveryNeeded: false,
             showingTopicChat: true,
             isPresented: true
         ))
@@ -910,6 +927,175 @@ final class AgentPromptHistoryTests: XCTestCase {
         XCTAssertFalse(coord.finishJump(generation: gen7, settledAtBottom: false).restoreTailFollow)
     }
 
+    // MARK: - Round 2 P1 #1: Prompt at +10 pt below viewport top is not skipped by Down
+
+    func testP1_1_DownDoesNotSkipPromptAtTenPointsBelowViewportTop() throws {
+        let turns = try decodeTurns(#"""
+        [
+          {"id":"u1","ts_ms":10,"kind":"user","text":"Prompt 1","author":"owner"},
+          {"id":"r1","ts_ms":15,"kind":"reply","text":"Long reply 1","final":true},
+          {"id":"u2","ts_ms":20,"kind":"user","text":"Prompt 2","author":"owner"},
+          {"id":"r2","ts_ms":25,"kind":"reply","text":"Reply 2","final":true},
+          {"id":"u3","ts_ms":30,"kind":"user","text":"Prompt 3","author":"owner"}
+        ]
+        """#)
+
+        // Exact P1 #1 trigger: manually scroll through u1's reply and stop with u2 sitting +10 pt
+        // below the viewport top (no retained jump anchor, later prompt u3 exists).
+        let edgeAtTenPt = TranscriptPreviousMine.PromptEdge.classify(minY: 10)
+        XCTAssertEqual(edgeAtTenPt, .belowTop,
+                       "an unselected prompt +10 pt below viewport top must classify as .belowTop, not .atTop")
+        let navAtTenPt = TranscriptPreviousMine.targets(
+            in: turns,
+            boundary: .init(turnID: "u2", isAtTop: edgeAtTenPt == .atTop),
+            lastJump: nil,
+            offset: 480,
+            hasOlder: false,
+            honoursOrigin: true
+        )
+        XCTAssertEqual(navAtTenPt.nextTurnID, "u2",
+                       "Down must select u2 when u2 sits +10 pt below viewport top, not skip to u3")
+        XCTAssertEqual(navAtTenPt.previous, .jump(turnID: "u1"))
+
+        // Pinned prompt at 0 pt or +0.5 pt (within layout-rounding tolerance) classifies as .atTop
+        // so Down steps strictly after u2 to u3.
+        for pinnedY in [0.0, 0.5] {
+            let edge = TranscriptPreviousMine.PromptEdge.classify(minY: pinnedY)
+            XCTAssertEqual(edge, .atTop, "prompt pinned at \(pinnedY) pt must classify as .atTop")
+            let nav = TranscriptPreviousMine.targets(
+                in: turns,
+                boundary: .init(turnID: "u2", isAtTop: edge == .atTop),
+                lastJump: nil,
+                offset: 500,
+                hasOlder: false,
+                honoursOrigin: true
+            )
+            XCTAssertEqual(nav.nextTurnID, "u3",
+                           "Down must step strictly after u2 to u3 when u2 is pinned at \(pinnedY) pt")
+        }
+    }
+
+    // MARK: - Round 2 P1 #2: Reader drag cancelling an active jump preserves deferred older check
+
+    func testP1_2_ReaderInputCancellingActiveJumpPreservesDeferredOlderCheckWhenTopVisible() {
+        var coord = ChatPromptJumpCoordinator()
+
+        // 1. Up jumps to oldest loaded prompt u1; top sentinel becomes visible and is suppressed.
+        let gen1 = coord.beginJump(to: "u1")
+        coord.noteTopSentinelSuppressed()
+        XCTAssertTrue(coord.hasDeferredOlderCheck)
+        XCTAssertTrue(coord.suppressesTopSentinelPaging)
+
+        // Exact P1 #2 trigger: reader manually drags upward BEFORE settle finishes while top
+        // sentinel remains visible. The jump MUST stay cancelled (never revived) AND return
+        // shouldCheckOlder == true so ChatView dispatches showOlder once immediately!
+        let dragAtTop = coord.cancelForReaderInput(topSentinelVisible: true)
+        XCTAssertTrue(dragAtTop.cancelledOperation)
+        XCTAssertTrue(dragAtTop.shouldCheckOlder,
+                      "reader drag cancelling a jump with deferredOlderCheck while topVisible must trigger showOlder once")
+        XCTAssertEqual(coord.operation, .idle)
+        XCTAssertFalse(coord.isJumping, "cancelled jump must stay cancelled and never revive")
+        XCTAssertFalse(coord.isCurrent(turnID: "u1", generation: gen1))
+        XCTAssertFalse(coord.suppressesTopSentinelPaging)
+
+        // Subsequent settle defer for gen1 is a complete no-op (never revives or double-dispatches).
+        let staleFinish = coord.finishJump(generation: gen1, settledAtBottom: true, topSentinelVisible: true)
+        XCTAssertFalse(staleFinish.restoreTailFollow)
+        XCTAssertFalse(staleFinish.shouldCheckOlder)
+
+        // 2. If topSentinelVisible is false when reader drags, shouldCheckOlder MUST be false.
+        let gen2 = coord.beginJump(to: "u1")
+        coord.noteTopSentinelSuppressed()
+        let dragAwayFromTop = coord.cancelForReaderInput(topSentinelVisible: false)
+        XCTAssertTrue(dragAwayFromTop.cancelledOperation)
+        XCTAssertFalse(dragAwayFromTop.shouldCheckOlder,
+                       "must not dispatch showOlder when top sentinel is no longer visible")
+        XCTAssertFalse(coord.isCurrent(turnID: "u1", generation: gen2))
+
+        // 3. If no top-sentinel event was deferred, or Find/pending jump blocks it, shouldCheckOlder is false.
+        _ = coord.beginJump(to: "u1")
+        XCTAssertFalse(coord.cancelForReaderInput(topSentinelVisible: true).shouldCheckOlder)
+
+        _ = coord.beginJump(to: "u1")
+        coord.noteTopSentinelSuppressed()
+        XCTAssertFalse(coord.cancelForReaderInput(topSentinelVisible: true, finding: true).shouldCheckOlder)
+
+        _ = coord.beginJump(to: "u1")
+        coord.noteTopSentinelSuppressed()
+        XCTAssertFalse(coord.cancelForReaderInput(topSentinelVisible: true, hasPendingJump: true).shouldCheckOlder)
+    }
+
+    // MARK: - Round 2 P1 #3: Cached prompts stay readable with Retry and no jump while Chat is unavailable
+
+    func testP1_3_CachedPromptsShowInlineRetryAndDisableJumpWhileChatUnavailable() {
+        // Exact P1 #3 trigger: >=1 cached prompt present while server returns recoverable
+        // transcript_unsupported (chatAvailable == false). Sheet MUST expose BOTH the cached
+        // prompts (read-only / canJump == false) AND Retry (showsRetry == true)!
+        let unavailableRecoverable = AgentPromptHistorySheetState.resolve(
+            promptCount: 2,
+            hasLoadedInitial: false,
+            isLoadingInitial: false,
+            initialFailure: nil,
+            unsupported: true,
+            unsupportedRecoverable: true,
+            chatAvailable: false,
+            hasOlder: true
+        )
+        XCTAssertEqual(
+            unavailableRecoverable,
+            .prompts(
+                canJump: false,
+                unavailableMessage: AgentPromptHistorySheetState.defaultUnavailableMessage,
+                showsRetry: true
+            )
+        )
+        XCTAssertFalse(unavailableRecoverable.canJump,
+                       "cached prompts must not offer dismiss-and-jump while Chat is unavailable")
+        XCTAssertTrue(unavailableRecoverable.showsRetry,
+                      "cached prompts must still expose Retry while recoverable transcript_unsupported is active")
+
+        // Non-recoverable refusal with cached prompts while sheet stays open: read-only, no Retry.
+        let unavailablePermanent = AgentPromptHistorySheetState.resolve(
+            promptCount: 2,
+            hasLoadedInitial: false,
+            isLoadingInitial: false,
+            initialFailure: nil,
+            unsupported: true,
+            unsupportedRecoverable: false,
+            chatAvailable: false,
+            hasOlder: false
+        )
+        XCTAssertEqual(
+            unavailablePermanent,
+            .prompts(
+                canJump: false,
+                unavailableMessage: AgentPromptHistorySheetState.defaultUnavailableMessage,
+                showsRetry: false
+            )
+        )
+        XCTAssertFalse(unavailablePermanent.canJump)
+        XCTAssertFalse(unavailablePermanent.showsRetry)
+
+        // Once Chat recovers (`chatAvailable == true, unsupported == false`): prompts become
+        // jumpable (`canJump == true`) and inline Retry disappears (`showsRetry == false`).
+        let recovered = AgentPromptHistorySheetState.resolve(
+            promptCount: 2,
+            hasLoadedInitial: true,
+            isLoadingInitial: false,
+            initialFailure: nil,
+            unsupported: false,
+            unsupportedRecoverable: false,
+            chatAvailable: true,
+            hasOlder: true
+        )
+        XCTAssertEqual(
+            recovered,
+            .prompts(canJump: true, unavailableMessage: nil, showsRetry: false)
+        )
+        XCTAssertTrue(recovered.canJump)
+        XCTAssertFalse(recovered.showsRetry)
+    }
+
     // MARK: - Seeded property / fuzz test (300 randomized iterations)
 
     func testSeededPropertyFuzz300JumpPlansAndPromptExtraction() throws {
@@ -959,7 +1145,7 @@ final class AgentPromptHistoryTests: XCTestCase {
             }
 
             // Invariant 3: unified monotonic generation & tail-follow / search / deferred-older invariants.
-            switch next() % 6 {
+            switch next() % 7 {
             case 0:
                 let searchGen = coord.beginPreviousSearch()
                 XCTAssertGreaterThan(searchGen, lastGeneration)
@@ -1020,6 +1206,27 @@ final class AgentPromptHistoryTests: XCTestCase {
                 let wasJumping = coord.isJumping
                 coord.noteTopSentinelSuppressed()
                 XCTAssertEqual(coord.hasDeferredOlderCheck, wasJumping)
+            case 5:
+                let wasActive = coord.operation != .idle
+                let wasDeferred = coord.hasDeferredOlderCheck
+                let topVisible = (next() % 2 == 0)
+                let finding = (next() % 3 == 0)
+                let pending = (next() % 7 == 0)
+                let cancel = coord.cancelForReaderInput(
+                    topSentinelVisible: topVisible,
+                    finding: finding,
+                    hasPendingJump: pending
+                )
+                XCTAssertGreaterThan(coord.generation, lastGeneration)
+                lastGeneration = coord.generation
+                XCTAssertEqual(cancel.cancelledOperation, wasActive)
+                XCTAssertEqual(cancel.shouldCheckOlder, wasDeferred && topVisible && !finding && !pending)
+                XCTAssertEqual(coord.operation, .idle)
+                XCTAssertFalse(coord.isJumping)
+                XCTAssertFalse(coord.isSearchingPrevious)
+                for stale in knownSearchGens {
+                    XCTAssertFalse(coord.isCurrentSearch(generation: stale))
+                }
             default:
                 coord.cancel()
                 XCTAssertGreaterThan(coord.generation, lastGeneration)
