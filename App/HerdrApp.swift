@@ -6672,26 +6672,20 @@ struct TerminalPaneContent: View {
     }
 
     private var group: AgentGroup? { agent.map { AgentRow(info: $0).group } }
-    /// Whether this agent kind and server capabilities support Chat transcripts, independent of
-    /// a transient `transcript_unsupported` refusal.
-    private var chatSupported: Bool {
-        ChatPreference.supportsChat(agent?.agent, transcriptCapable: transcriptCapable,
-                                    agyCapable: transcriptAgyCapable)
-    }
     /// The page offers the Chat view: an omp agent on a `agent_transcript` machine, or an agy
     /// agent on a machine that also advertises `transcript_agy`, unless the server's latest
     /// answer is that it cannot give this agent a transcript.
     private var chatAvailable: Bool {
-        chatSupported && !chatModel.unsupported
+        ChatPreference.supportsChat(agent?.agent, transcriptCapable: transcriptCapable,
+                                    agyCapable: transcriptAgyCapable) && !chatModel.unsupported
     }
     /// Keeps the per-agent prompt history clock mounted for a transcript-capable agent (even
     /// during a recoverable `transcript_unsupported` refusal while the Chat tab is temporarily
     /// withheld) and whenever the history sheet is currently presented, so Retry stays available.
     private var showsAgentPromptHistoryPresenter: Bool {
         AgentPromptHistorySheetState.keepsHistoryPresenter(
-            supportsChat: chatSupported,
-            unsupported: chatModel.unsupported,
-            unsupportedRecoverable: chatModel.unsupportedRecoverable,
+            chatAvailable: chatAvailable,
+            chatRecoveryNeeded: chatRecoveryNeeded,
             showingTopicChat: showingTopicChat,
             isPresented: showingPromptHistory
         )
@@ -7437,10 +7431,12 @@ struct TerminalPaneContent: View {
                         chatModel: chatModel,
                         client: client,
                         agentTitle: agent?.displayName ?? title,
+                        chatAvailable: chatAvailable,
                         inSectionBar: false,
                         identifier: "pane-prompt-log-button",
                         isPresented: $showingPromptHistory
                     ) { turnID in
+                        guard chatAvailable else { return }
                         if findOpen { toggleFind() }
                         if !showingChat || topicsPanelOverInbox { setMode(.chat) }
                         chatModel.requestPromptJump(turnID: turnID)

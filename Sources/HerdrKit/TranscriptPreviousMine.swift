@@ -155,13 +155,14 @@ public enum TranscriptPreviousMine {
     public enum PromptEdge: Equatable, Sendable {
         /// Prompt top is strictly above the viewport top (`minY < aboveThreshold`).
         case above
-        /// Prompt top is pinned at or near the viewport top (`aboveThreshold <= minY <= atTopMaxY`).
+        /// Prompt top is pinned at the viewport top within layout-rounding tolerance
+        /// (`aboveThreshold <= minY <= atTopMaxY`).
         case atTop
         /// Prompt top is strictly below the viewport top (`minY > atTopMaxY`).
         case belowTop
 
         public static let aboveThreshold: Double = -1
-        public static let atTopMaxY: Double = 12
+        public static let atTopMaxY: Double = 1
 
         public static func classify(minY: Double) -> PromptEdge {
             if minY < aboveThreshold { return .above }
@@ -283,14 +284,6 @@ public enum TranscriptPreviousMine {
         case .viewport(let boundary):
             return boundary?.turnID
         }
-    }
-
-    /// The `after` a forward-step tap passes to `next`: the last jump's turn while the chat is
-    /// still where that jump left it (or while the jump is still in flight), otherwise `boundary`
-    /// (the oldest prompt currently on screen or below it).
-    public static func nextStart(in turns: [TranscriptTurn], boundary: String?, lastJump: LastJump?,
-                                 offset: Double?) -> String? {
-        searchStart(in: turns, boundary: boundary, lastJump: lastJump, offset: offset)
     }
 
     /// Steps forward to the next (newer) owner prompt strictly after `after` in `turns`
