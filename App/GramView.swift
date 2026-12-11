@@ -1673,6 +1673,7 @@ struct GramView: View {
                         .accessibilityIdentifier("gram-attach-button")
                     MicButton(
                         text: $draft,
+                        isActive: isTabActive,
                         recording: $draftDictating,
                         context: VoiceContext(knownTerms: roster.compactMap(\.name))
                     )

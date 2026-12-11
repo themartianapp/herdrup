@@ -635,6 +635,7 @@ struct MicButton: View {
     var onStart: () -> Void = {}
 
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.isEnabled) private var isEnabled
     /// The enclosing composer's level meter, when there is one; it drives the waveform
     /// and the glowing border.
     @Environment(VoiceLevelMeter.self) private var meter: VoiceLevelMeter?
@@ -642,6 +643,8 @@ struct MicButton: View {
     /// The field's content when recording started; the transcript is appended after it.
     @State private var base: String = ""
     @State private var showNote = false
+    /// Stable registration token for hardware button toggles (`DJIMicController`).
+    @State private var djiMicTargetID = UUID()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -651,11 +654,7 @@ struct MicButton: View {
             } else if dictator.state == .transcribing || dictator.state == .requesting {
                 dictator.cancel()
             } else {
-                base = text
-                onStart()
-                let meter = meter
-                dictator.levelHandler = { level in meter?.push(level) }
-                dictator.start(context: context)
+                startDictation()
             }
         } label: {
             ZStack {
@@ -698,12 +697,70 @@ struct MicButton: View {
             recording?.wrappedValue = dictator.isBusy
             if state == .recording { meter?.begin() } else { meter?.end() }
         }
-        .onChange(of: isActive) { _, active in if !active { dictator.cancel() } }
-        .onChange(of: scenePhase) { _, phase in if phase != .active { dictator.cancel() } }
-        .onDisappear { dictator.cancel() }
+        .onAppear { syncDJIMicTarget() }
+        .onChange(of: isActive) { _, active in
+            if !active { dictator.cancel() }
+            syncDJIMicTarget()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { dictator.cancel() }
+            syncDJIMicTarget()
+        }
+        .onChange(of: isEnabled) { _, _ in
+            DJIMicController.shared.updateToggleHandler(id: djiMicTargetID) {
+                handleHardwareToggle()
+            }
+        }
+        .onChange(of: context) { _, _ in
+            DJIMicController.shared.updateToggleHandler(id: djiMicTargetID) {
+                handleHardwareToggle()
+            }
+        }
+        .onDisappear {
+            dictator.cancel()
+            DJIMicController.shared.unregisterToggleTarget(id: djiMicTargetID)
+        }
         .onChange(of: dictator.note) { _, n in showNote = n != nil }
         .alert("Dictation", isPresented: $showNote, presenting: dictator.note) { _ in
             Button("OK", role: .cancel) {}
         } message: { Text($0) }
+    }
+
+    private func startDictation() {
+        base = text
+        onStart()
+        let meter = meter
+        dictator.levelHandler = { level in meter?.push(level) }
+        dictator.start(context: context)
+    }
+
+    private func syncDJIMicTarget() {
+        if isActive && scenePhase == .active {
+            DJIMicController.shared.registerToggleTarget(id: djiMicTargetID) {
+                handleHardwareToggle()
+            }
+        } else {
+            DJIMicController.shared.unregisterToggleTarget(id: djiMicTargetID)
+        }
+    }
+
+    private func handleHardwareToggle() {
+        let phase: DJIMicDictationPhase
+        switch dictator.state {
+        case .idle: phase = .idle
+        case .requesting: phase = .requesting
+        case .recording: phase = .recording
+        case .transcribing: phase = .transcribing
+        case .denied: phase = .denied
+        case .unavailable: phase = .unavailable
+        }
+        switch DJIMicTogglePolicy.action(for: phase, composerEnabled: isEnabled) {
+        case .start:
+            startDictation()
+        case .stop:
+            dictator.stop()
+        case .ignore:
+            break
+        }
     }
 }

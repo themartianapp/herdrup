@@ -551,6 +551,9 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(openRouter.exists(within: 10), "Voice page should offer OpenRouter engine")
         XCTAssertTrue(app.textViews["voice-dictionary-field"].exists || app.textFields["voice-dictionary-field"].exists,
                       "Voice page should offer the personal dictionary field")
+        let djiToggle = app.descendants(matching: .any)["voice-dji-mic-toggle"].firstMatch
+        XCTAssertTrue(djiToggle.exists(within: 5), "Voice page should offer the DJI Mic opt-in toggle")
+        XCTAssertEqual(djiToggle.value as? String, "0", "DJI Mic trigger must be off by default")
         attach(app, "settings-voice-on-device")
 
         openRouter.tap()

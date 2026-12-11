@@ -299,6 +299,7 @@ struct RootView: View {
                 HerdrUpAccount.shared.foregrounded()
                 VoicePreferencesStore.shared.refreshFromKeychain()
             }
+            DJIMicController.shared.handleScenePhase(phase)
             // Browsers asking for approval are listed only in the foreground (no push, §5.9).
             webAccess.setActive(phase == .active)
             pairApprovals.setActive(phase == .active)
@@ -9392,7 +9393,7 @@ struct SettingsView: View {
     /// model selection, and personal dictionary.
     private func voiceDetail(showBack: Bool) -> some View {
         detailScaffold(title: "Voice", subtitle: voicePreferences.configuration.summaryLabel, showBack: showBack) {
-            VoiceSettingsView(store: voicePreferences)
+            VoiceSettingsView(store: voicePreferences, djiMic: DJIMicController.shared)
         }
     }
 
