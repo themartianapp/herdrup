@@ -485,30 +485,68 @@ public struct PendingAttachmentRoute: Equatable, Sendable {
     }
 }
 
-/// Pure generation-guarded state for preserving an explicit `@recipient` across a
-/// partially-failed multi-attachment Gram send without ever resurrecting a reply or
-/// recipient the owner cancelled or changed while the send was in flight.
+/// Pure generation-guarded state for tracking the active Gram composer send snapshot and
+/// preserving an explicit `@recipient` across a partially-failed multi-attachment send
+/// without ever clobbering an owner's in-flight edit or resurrecting a reply or recipient
+/// the owner cancelled or changed while the send was in flight.
 public struct GramAttachmentRouteState: Equatable, Sendable {
-    /// Snapshot captured before awaiting a send pass.
+    /// Immutable snapshot captured at Send-tap time before awaiting a send pass.
     public struct Batch: Equatable, Sendable {
         public let route: PendingAttachmentRoute
+        public let sentDraft: String
         public let generation: UInt64
 
-        public init(route: PendingAttachmentRoute, generation: UInt64) {
+        public init(route: PendingAttachmentRoute, sentDraft: String = "", generation: UInt64) {
             self.route = route
+            self.sentDraft = sentDraft
             self.generation = generation
         }
     }
 
+    private enum DraftDestination: Equatable, Sendable {
+        case queue
+        case agent(String)
+        case blocked
+
+        init(_ route: GramDraftRoute) {
+            switch route {
+            case .queue: self = .queue
+            case .agent(let recipient): self = .agent(recipient.from)
+            case .ambiguous, .unknown: self = .blocked
+            }
+        }
+
+        func matches(_ other: DraftDestination) -> Bool {
+            switch (self, other) {
+            case (.queue, .queue), (.blocked, .blocked):
+                return true
+            case (.agent(let lhs), .agent(let rhs)):
+                return lhs.caseInsensitiveCompare(rhs) == .orderedSame
+            default:
+                return false
+            }
+        }
+    }
+
     public private(set) var pending: PendingAttachmentRoute?
-    /// Monotonic counter incremented on every explicit composer route mutation (cancel
-    /// reply, clear preserved recipient, switch reply target, edit/pick recipient,
-    /// switch host/store, clear composer).
+    /// Monotonic counter incremented on every explicit composer mutation (editing the draft
+    /// while a send is in flight, changing or removing an explicit `@recipient`, cancelling
+    /// or switching reply target, clearing preserved recipient, switching host/store).
     public private(set) var generation: UInt64 = 0
-    /// Route of the currently in-flight attachment batch, cleared on `finishSend` or
-    /// `invalidate`. Lets `observeDraftDestination` compare a classified draft edit against
-    /// the active destination without diffing `oldValue` vs `newValue`.
+    /// Route of the currently in-flight send (text-only or attachment batch), cleared on
+    /// `finishSend` or `invalidate`.
     private var inFlight: PendingAttachmentRoute?
+    /// Exact draft text owned by the in-flight send (`batch.sentDraft`, or `""` once
+    /// `consumeDraftForSend` cleared it). Any live draft differing from this proves an owner
+    /// edit occurred since Send was tapped even when SwiftUI coalesces `.onChange`.
+    private var inFlightDraft: String?
+    /// Last classified destination observed in the composer draft, reset to `.queue` when
+    /// `consumeDraftForSend` programmatically empties `draft`.
+    private var draftDestination: DraftDestination = .queue
+    /// Set immediately before `send()` assigns `draft = ""` and consumed once when SwiftUI
+    /// delivers the resulting empty `.onChange(of: draft)`, so programmatic caption clears
+    /// are never mistaken for an owner edit removing an address.
+    private var expectingProgrammaticDraftClear = false
 
     public init() {}
 
@@ -517,28 +555,76 @@ public struct GramAttachmentRouteState: Equatable, Sendable {
         return pending?.to
     }
 
-    /// Reconciles the draft's classified destination (from `GramDraftAddress.classify`)
-    /// against any active attachment route (in-flight or preserved for retry).
+    /// Decides whether `send()` may programmatically clear `draft` after a text-only post or
+    /// the captioned first attachment succeeds.
     ///
-    /// Invalidates when the draft specifies a different explicit destination (another agent,
-    /// or an unknown/ambiguous leading `@mention` that blocks Send). Keeps the active route
-    /// intact when the draft carries no explicit destination (`.queue`, including empty text
-    /// after posting a caption, coalesced caption edits + post-clear, or plain retry text) or
-    /// resolves to the same active agent.
-    public mutating func observeDraftDestination(_ route: GramDraftRoute) {
-        switch route {
-        case .queue:
-            return
-        case .agent(let agent):
-            guard let active = activeRecipient else {
-                if inFlight != nil || pending != nil { invalidate() }
+    /// Returns `true` only when `currentDraft` is non-empty and the owner has not mutated the
+    /// draft, destination, or reply parent since Send was tapped (`generation == batch.generation`
+    /// and `currentDraft == inFlightDraft`). If `currentDraft` already differs (e.g. a
+    /// same-frame SwiftUI edit before `.onChange` ran), invalidates immediately and returns
+    /// `false` so completion never clobbers the owner's in-flight edit.
+    public mutating func consumeDraftForSend(
+        batch: Batch,
+        currentDraft: String
+    ) -> Bool {
+        guard generation == batch.generation else { return false }
+        if let expectedDraft = inFlightDraft, currentDraft != expectedDraft {
+            invalidate()
+            return false
+        }
+        guard !currentDraft.isEmpty else { return false }
+        inFlightDraft = ""
+        draftDestination = .queue
+        expectingProgrammaticDraftClear = true
+        return true
+    }
+
+    /// Reconciles an owner draft edit (and its `GramDraftAddress.classify` route) against
+    /// any active send or preserved attachment retry route.
+    ///
+    /// - Consumes a pending programmatic clear from `consumeDraftForSend` when the draft
+    ///   arrives empty (`""`).
+    /// - While a send is in flight, any owner text edit (`text != inFlightDraft`) invalidates
+    ///   the in-flight batch so completion cannot clear the edited draft, clear `replyingTo`,
+    ///   or restore a removed destination.
+    /// - Outside an in-flight send, preserves a retry route (`pending`) across plain text
+    ///   with no `@mention` (`.queue -> .queue`) and same-agent edits, while invalidating on
+    ///   explicit address removal (`.agent -> .queue`), agent switch, or blocked mentions.
+    public mutating func observeDraftDestination(_ route: GramDraftRoute, text: String? = nil) {
+        if expectingProgrammaticDraftClear {
+            expectingProgrammaticDraftClear = false
+            if text?.isEmpty ?? (route == .queue) {
+                draftDestination = .queue
                 return
             }
-            if agent.from.caseInsensitiveCompare(active) != .orderedSame {
+        }
+
+        let previous = draftDestination
+        let next = DraftDestination(route)
+        draftDestination = next
+
+        if inFlight != nil, let text, let expectedDraft = inFlightDraft, text != expectedDraft {
+            invalidate()
+            return
+        }
+
+        switch next {
+        case .queue:
+            if case .agent = previous {
+                invalidate()
+            } else if case .blocked = previous {
                 invalidate()
             }
-        case .ambiguous, .unknown:
-            if inFlight != nil || pending != nil {
+        case .agent(let recipient):
+            if let active = activeRecipient {
+                if recipient.caseInsensitiveCompare(active) != .orderedSame {
+                    invalidate()
+                }
+            } else if inFlight != nil || pending != nil || !previous.matches(next) {
+                invalidate()
+            }
+        case .blocked:
+            if inFlight != nil || pending != nil || !previous.matches(next) {
                 invalidate()
             }
         }
@@ -551,52 +637,74 @@ public struct GramAttachmentRouteState: Equatable, Sendable {
         return pending.to
     }
 
-    /// Invalidates any preserved route and advances `generation` so an in-flight send
-    /// cannot write stale route state back when it finishes.
+    /// Invalidates any preserved or in-flight route and advances `generation` so an
+    /// in-flight send cannot write stale route state back, clear `draft`, or clear
+    /// `replyingTo` when it finishes.
     public mutating func invalidate() {
         pending = nil
         inFlight = nil
+        inFlightDraft = nil
+        expectingProgrammaticDraftClear = false
         generation &+= 1
     }
 
-    /// Captures the resolved route and current `generation` before awaiting a send.
+    /// Captures an immutable send snapshot (`route`, `sentDraft`, `generation`) before
+    /// awaiting a send pass. Pass `preservePending: false` for text-only sends so they never
+    /// inherit a preserved attachment route while still participating in owner-edit tracking.
     public mutating func beginSend(
         explicitDraftTo: String?,
-        replyTo: String?
+        replyTo: String?,
+        sentDraft: String? = nil,
+        preservePending: Bool = true
     ) -> Batch {
+        if !preservePending {
+            pending = nil
+        }
         let route = PendingAttachmentRoute.resolve(
-            existing: pending,
+            existing: preservePending ? pending : nil,
             explicitDraftTo: explicitDraftTo,
             replyTo: replyTo
         )
         inFlight = route
-        return Batch(route: route, generation: generation)
+        inFlightDraft = sentDraft
+        draftDestination = explicitDraftTo.map { .agent($0) } ?? .queue
+        expectingProgrammaticDraftClear = false
+        return Batch(route: route, sentDraft: sentDraft ?? "", generation: generation)
     }
 
-    /// Reconciles `pending` after an attachment send finishes.
+    /// Reconciles `pending` and `inFlight` after a send finishes, returning `true` when the
+    /// send succeeded without any intervening owner mutation (so the caller may safely clear
+    /// an active `replyingTo` matching `batch.route.replyTo`).
     ///
-    /// If the owner mutated or cancelled the route while the send was in flight
-    /// (`generation != batch.generation`), this is a no-op so stale batch state is never
-    /// written back. On partial failure with remaining attachments, retains `batch.route`
-    /// only when an explicit `@recipient` was active and either this pass cleared `draft`
-    /// (removing the typed `@recipient`) or a preserved route was already active.
+    /// If the owner mutated or cancelled the draft, route, or reply while the send was in
+    /// flight (`generation != batch.generation` or `currentDraft` differs from the batch's
+    /// expected draft), invalidates if needed and returns `false` so stale batch state is
+    /// never written back and `replyingTo` is never cleared.
+    @discardableResult
     public mutating func finishSend(
         batch: Batch,
         succeeded: Bool,
         hasRemainingAttachments: Bool,
-        clearedDraft: Bool
-    ) {
-        guard generation == batch.generation else { return }
+        clearedDraft: Bool,
+        currentDraft: String? = nil
+    ) -> Bool {
+        guard generation == batch.generation else { return false }
+        if let currentDraft, let expectedDraft = inFlightDraft, currentDraft != expectedDraft {
+            invalidate()
+            return false
+        }
         inFlight = nil
+        inFlightDraft = nil
         if succeeded || !hasRemainingAttachments {
             pending = nil
-            return
+            return succeeded
         }
         if batch.route.to != nil, clearedDraft || pending != nil {
             pending = batch.route
         } else {
             pending = nil
         }
+        return false
     }
 }
 

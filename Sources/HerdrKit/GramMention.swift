@@ -180,6 +180,14 @@ public enum GramMention {
         return String(text[nameStart..<index])
     }
 
+    /// Bare agent names an `@` can address, deduplicated case-insensitively while keeping
+    /// the first spelling seen. Shared by draft classification (`GramDraftAddress.classify`)
+    /// and composer addressing commands (`addressing` / `unaddressed`) so they cannot drift.
+    public static func knownNames(for agents: [GramRecipient]) -> [String] {
+        var seen = Set<String>()
+        return agents.map(\.name).filter { seen.insert($0.lowercased()).inserted }
+    }
+
     /// The ranges of every known mention in `text` (each from its `@` to the end of the
     /// name), in order. The composer draws the addressing one in the brand colour.
     public static func ranges(in text: String, knownNames: [String]) -> [Range<String.Index>] {
@@ -244,7 +252,8 @@ public enum GramDraftRoute: Equatable, Sendable {
     case unknown(String)
 }
 
-/// The resolved destination, stripped message body, and highlight range for a Gram draft.
+/// The resolved destination, stripped message body, highlight range, and retained
+/// exact-agent pick for a Gram draft.
 ///
 /// Shared between Send, composer UI hints, picker sync, and `GramAttachmentRouteState` so
 /// draft-edit route reconciliation and Send always agree on destination classification.
@@ -252,23 +261,14 @@ public struct GramDraftAddress: Equatable, Sendable {
     public let route: GramDraftRoute
     /// What is posted: the text with a leading addressing mention taken off.
     public let body: String
-    /// The addressing mention starts the draft (so `body` lacks it).
-    public let leading: Bool
     /// The addressing mention's range in the draft, drawn in the brand colour; nil unless
     /// the route is one agent.
     public let accent: Range<String.Index>?
-
-    public init(
-        route: GramDraftRoute,
-        body: String,
-        leading: Bool,
-        accent: Range<String.Index>?
-    ) {
-        self.route = route
-        self.body = body
-        self.leading = leading
-        self.accent = accent
-    }
+    /// The picked exact agent to keep attached across edits: preserved while the draft's
+    /// first known `@mention` still names `pickedAgent` (even if a separate leading `@token`
+    /// temporarily makes `route` `.unknown`), and cleared once that mention is gone or
+    /// replaced by a different known agent.
+    public let retainedPickedAgent: GramRecipient?
 
     /// Classifies where `draft` goes and what it says (`GramMention.resolve`).
     ///
@@ -282,18 +282,35 @@ public struct GramDraftAddress: Equatable, Sendable {
         agents: [GramRecipient],
         pickedAgent: GramRecipient? = nil
     ) -> GramDraftAddress {
-        var seen = Set<String>()
-        let names = agents.map(\.name).filter { seen.insert($0.lowercased()).inserted }
+        let names = GramMention.knownNames(for: agents)
         let resolved = GramMention.resolve(draft, knownNames: names)
-        let leading = resolved.recipient != nil && resolved.body != draft
-        if let token = GramMention.leadingToken(in: draft), !leading {
-            return GramDraftAddress(route: .unknown(token), body: resolved.body, leading: false, accent: nil)
+        let isLeading = resolved.recipient != nil && resolved.body != draft
+        let retainedPick: GramRecipient? = {
+            guard let picked = pickedAgent,
+                  let name = resolved.recipient,
+                  picked.name.caseInsensitiveCompare(name) == .orderedSame else {
+                return nil
+            }
+            return picked
+        }()
+        if let token = GramMention.leadingToken(in: draft), !isLeading {
+            return GramDraftAddress(
+                route: .unknown(token),
+                body: resolved.body,
+                accent: nil,
+                retainedPickedAgent: retainedPick
+            )
         }
         guard let name = resolved.recipient else {
-            return GramDraftAddress(route: .queue, body: resolved.body, leading: false, accent: nil)
+            return GramDraftAddress(
+                route: .queue,
+                body: resolved.body,
+                accent: nil,
+                retainedPickedAgent: nil
+            )
         }
         let route: GramDraftRoute
-        if let picked = pickedAgent, picked.name.caseInsensitiveCompare(name) == .orderedSame {
+        if let picked = retainedPick {
             route = .agent(picked)
         } else {
             let named = agents.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
@@ -301,6 +318,11 @@ public struct GramDraftAddress: Equatable, Sendable {
         }
         var accent: Range<String.Index>?
         if case .agent = route { accent = GramMention.ranges(in: draft, knownNames: names).first }
-        return GramDraftAddress(route: route, body: resolved.body, leading: leading, accent: accent)
+        return GramDraftAddress(
+            route: route,
+            body: resolved.body,
+            accent: accent,
+            retainedPickedAgent: retainedPick
+        )
     }
 }
