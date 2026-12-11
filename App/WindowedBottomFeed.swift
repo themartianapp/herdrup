@@ -294,14 +294,21 @@ where Item.ID == String {
             // that page's place restore pulled the reader back up from the newest (#1200).
             // Its own hold, so it never releases one a place restore still owns (a page that
             // was already on its way can land meanwhile).
-            visibility.goingNewest = true
+            visibility.newestHold = newestRequest
             let reached = await settleBottomScroll()
-            // A newer re-tap took over, or the feed left (its onDisappear resets the paging).
-            guard !Task.isCancelled else { return }
-            visibility.goingNewest = false
+            // Each re-tap releases only its own hold: a newer re-tap that took over holds its
+            // own, and the feed leaving clears it (onDisappear).
+            guard !Task.isCancelled else {
+                if visibility.newestHold == newestRequest { visibility.newestHold = nil }
+                return
+            }
+            visibility.newestHold = nil
             if !reached, visibility.sentinelOnScreen {
-                // Could not get down, and the top is in view: the reader can see it, so an
-                // arrival held back on the way is delivered now (the owner checks the arm).
+                // Could not get down, and the top is in view: the reader moved the feed back
+                // up (a feed that fits shows the bottom marker too). That is an arrival at the
+                // top; an off-screen report the hold swallowed meanwhile cannot have armed it,
+                // so arm here unless a page is pending or a restore still runs.
+                if !visibility.pageRequested, !visibility.restoring { visibility.pageArmed = true }
                 onSentinelArrival()
             } else {
                 // The sentinel's off-screen report did not arm while paging waited, and it will
@@ -396,7 +403,7 @@ where Item.ID == String {
             // During a search the inbox's next feed waits for the reader to bring the
             // sentinel in (see the page's `onChange(of: search)`).
             visibility.pageArmed = armedOnReturn()
-            visibility.goingNewest = false
+            visibility.newestHold = nil
             visibility.shownSearch = nil
             visibility.shownNewestRequest = nil
             onLeave()
@@ -520,8 +527,9 @@ final class FeedVisibility {
     var pageArmed = true
     /// Restoring the reader's place after an older page landed (`placeRestore` runs).
     var restoring: Bool { placeRestore != nil }
-    /// A re-tap's scroll down to the newest message is running.
-    var goingNewest = false
+    /// The re-tap (its `newestRequest` token) whose scroll down to the newest message runs.
+    var newestHold: Int?
+    var goingNewest: Bool { newestHold != nil }
     /// Paging waits: while a place restore or a re-tap's scroll to the newest moves the feed,
     /// the sentinel's visibility flickers and must not arm or fetch. Each keeps its own hold,
     /// so paging resumes only once neither runs.
