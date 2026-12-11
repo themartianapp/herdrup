@@ -1058,6 +1058,59 @@ final class ChatViewTests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any)["chat-view"].firstMatch.exists)
     }
 
+    // MARK: Prompt history (#1242)
+
+    private static let promptRow = NSPredicate(format: "identifier BEGINSWITH %@", "agent-prompt-history-row-")
+
+    /// Opens herdr-app in Chat, waits for its newest page, then opens its prompt history.
+    private func openPromptHistory(_ environment: [String: String] = [:]) -> (XCUIApplication, XCUIElement) {
+        let app = launch("chatview", environment)
+        openAgent("herdr-app", in: app)
+        let chat = app.otherElements["chat-view"].firstMatch
+        XCTAssertTrue(chat.exists(within: 10), "an omp agent should open in Chat")
+        XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
+        let clock = app.buttons["pane-prompt-log-button"].firstMatch
+        XCTAssertTrue(clock.exists(within: 6), "a transcript-capable agent has its prompt history")
+        clock.tap()
+        let sheet = app.descendants(matching: .any)["agent-prompt-history-sheet"].firstMatch
+        XCTAssertTrue(sheet.exists(within: 6), "the prompt history should open")
+        return (app, sheet)
+    }
+
+    /// With Chat available the rows are buttons, and picking one jumps there in Chat.
+    func testPromptHistoryRowsAreSelectableWhileChatIsAvailable() {
+        let (app, sheet) = openPromptHistory()
+        let rows = app.buttons.matching(Self.promptRow)
+        XCTAssertTrue(rows.firstMatch.exists(within: 8), "the owner's prompts should list as selectable rows")
+        XCTAssertFalse(app.descendants(matching: .any)["agent-prompt-history-unavailable-banner"].exists,
+                       "nothing is withheld while Chat is available")
+        rows.firstMatch.waitForSettledFrame()
+        attach(app, "prompt-history-selectable")
+
+        rows.firstMatch.tap()
+        XCTAssertTrue(sheet.gone(within: 6), "picking a prompt closes the history")
+        XCTAssertTrue(app.otherElements["chat-view"].firstMatch.exists(within: 6), "and lands in Chat")
+    }
+
+    /// `HERDR_MOCK_CHAT_REFUSE_AFTER=1`: the first page loads, then the agent refuses its
+    /// transcript (recoverable). The history keeps its cached prompts, read-only, under a
+    /// banner with Retry; nothing renders as selectable while Chat is withheld.
+    func testPromptHistoryKeepsCachedPromptsReadOnlyWhileChatRecovers() {
+        let (app, sheet) = openPromptHistory(["HERDR_MOCK_CHAT_REFUSE_AFTER": "1"])
+        let banner = app.descendants(matching: .any)["agent-prompt-history-unavailable-banner"].firstMatch
+        XCTAssertTrue(banner.exists(within: 10), "the refusal should show in the history")
+        XCTAssertTrue(app.buttons["agent-prompt-history-retry"].exists(within: 4), "a recoverable refusal offers Retry")
+        let cached = app.descendants(matching: .any).matching(Self.promptRow)
+        XCTAssertTrue(cached.firstMatch.exists(within: 4), "the cached prompts stay listed")
+        XCTAssertEqual(app.buttons.matching(Self.promptRow).count, 0,
+                       "no row renders as selectable while Chat is withheld")
+        banner.waitForSettledFrame()
+        attach(app, "prompt-history-recovering")
+
+        cached.firstMatch.tap()
+        XCTAssertTrue(sheet.exists, "a read-only row does not jump or close the history")
+    }
+
     // MARK: - Screenshots
 
     /// The mockups' four screens (iPhone/iPad × own/shared), for the visual comparison.

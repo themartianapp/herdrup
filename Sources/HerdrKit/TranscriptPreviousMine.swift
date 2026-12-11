@@ -184,6 +184,54 @@ public enum TranscriptPreviousMine {
         }
     }
 
+    /// The viewport boundary derived from the DRAWN prompt rows, in drawn order, and the edge
+    /// each last reported. The boundary is never cached on its own: it is recomputed whenever
+    /// the drawn prompt IDs or their order change (a reload that drops a middle prompt, a new
+    /// page above, a widened or slid render window) and whenever an edge changes, so it can
+    /// never name a prompt that is no longer drawn or skip one that now is.
+    public struct BoundaryTracker: Equatable, Sendable {
+        public private(set) var drawnPromptIDs: [String] = []
+        public private(set) var edges: [String: PromptEdge] = [:]
+        public private(set) var boundary: ViewportBoundary?
+
+        public init() {}
+
+        /// The first drawn prompt whose top is at or below the viewport top; prompts above the
+        /// top, or not yet reported, are skipped.
+        public static func boundary(drawnPromptIDs: [String],
+                                    edges: [String: PromptEdge]) -> ViewportBoundary? {
+            for turnID in drawnPromptIDs {
+                switch edges[turnID] {
+                case .atTop: return ViewportBoundary(turnID: turnID, isAtTop: true)
+                case .belowTop: return ViewportBoundary(turnID: turnID, isAtTop: false)
+                case .above, nil: continue
+                }
+            }
+            return nil
+        }
+
+        /// The drawn prompt rows changed (IDs or order): forget edges of prompts no longer
+        /// drawn and recompute the boundary.
+        public mutating func setDrawnPrompts(_ turnIDs: [String]) {
+            guard turnIDs != drawnPromptIDs else { return }
+            drawnPromptIDs = turnIDs
+            let drawn = Set(turnIDs)
+            edges = edges.filter { drawn.contains($0.key) }
+            recompute()
+        }
+
+        /// A prompt row reported its edge (or `nil` when it stopped reporting one).
+        public mutating func report(_ turnID: String, edge: PromptEdge?) {
+            guard edges[turnID] != edge else { return }
+            edges[turnID] = edge
+            recompute()
+        }
+
+        private mutating func recompute() {
+            boundary = Self.boundary(drawnPromptIDs: drawnPromptIDs, edges: edges)
+        }
+    }
+
     /// Unified prompt-navigation anchor distinguishing an explicit retained jump target from
     /// the current viewport boundary after manual scrolling.
     public enum Anchor: Equatable, Sendable {

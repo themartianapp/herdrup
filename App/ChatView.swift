@@ -164,6 +164,9 @@ final class ChatModel: ObservableObject {
     fileprivate private(set) var rows: [ChatRow] = []
     fileprivate private(set) var rowIndex: [String: Int] = [:]
     var rowCount: Int { rows.count }
+    /// Bumped with every rebuild of `rows`: the chat re-reads which prompt rows it draws, in
+    /// order, so the prompt arrows' boundary follows a reload that drops or reorders prompts.
+    fileprivate private(set) var rowsRevision = 0
 
     let store: TranscriptStore
     /// Which sheet the chat has open. Here, not in ChatView, so a sheet survives the chat's
@@ -684,6 +687,7 @@ final class ChatModel: ObservableObject {
     private func rebuildRows() {
         rows = ChatRow.rows(turns: turns, outgoing: outgoing, listed: listedSuggestions, settled: settledSuggestions)
         rowIndex = Dictionary(rows.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        rowsRevision &+= 1
     }
 
     /// Rows changed without a store change: `rows` is not `@Published`, and a transcript change
@@ -1021,12 +1025,14 @@ private final class ChatSearchTextCache {
 }
 
 /// Where the drawn prompts sit against the top of the screen, for the Up/Down prompt arrows
-/// (owner decision 2026-11-06). Rows write `edges` as they cross thresholds; only `anchorState`
-/// (`boundary` and `lastJump`) is observable so smooth scrolling never redraws the chat and only
-/// the Up/Down arrow overlay refreshes on anchor/boundary transitions.
+/// (owner decision 2026-11-06). Rows report their edges as they cross thresholds into
+/// `boundaryTracker`; only `anchorState` (`boundary` and `lastJump`) is observable so smooth
+/// scrolling never redraws the chat and only the Up/Down arrow overlay refreshes on
+/// anchor/boundary transitions.
 private final class ChatPromptTops {
     /// Observable anchor state read by `ChatPromptNavigationOverlay`. Updated only on prompt-edge
-    /// bucket crossings or when a jump anchor is assigned, settled, or retired.
+    /// bucket crossings, drawn-prompt changes, or when a jump anchor is assigned, settled, or
+    /// retired.
     @Observable
     final class NavigationAnchorState {
         var boundary: TranscriptPreviousMine.ViewportBoundary?
@@ -1035,14 +1041,31 @@ private final class ChatPromptTops {
 
     let anchorState = NavigationAnchorState()
 
-    /// Turn id → its prompt's top edge relative to the viewport (`.above`, `.atTop`, `.belowTop`).
-    /// Only drawn rows report.
-    var edges: [String: TranscriptPreviousMine.PromptEdge] = [:]
+    /// The drawn prompt IDs in order and each one's top edge relative to the viewport; derives
+    /// the boundary whenever either changes (#1242).
+    private var boundaryTracker = TranscriptPreviousMine.BoundaryTracker()
     /// The oldest drawn prompt on screen or below it (and whether it is pinned at viewport top).
-    var boundary: TranscriptPreviousMine.ViewportBoundary? {
-        get { anchorState.boundary }
-        set { if anchorState.boundary != newValue { anchorState.boundary = newValue } }
+    var boundary: TranscriptPreviousMine.ViewportBoundary? { anchorState.boundary }
+
+    /// The drawn prompt rows changed (IDs or order).
+    func setDrawnPrompts(_ turnIDs: [String]) {
+        boundaryTracker.setDrawnPrompts(turnIDs)
+        publishBoundary()
     }
+
+    /// A drawn prompt's edge crossed a bucket (`nil`: forget it until it reports again).
+    func reportEdge(_ turnID: String, _ edge: TranscriptPreviousMine.PromptEdge?) {
+        boundaryTracker.report(turnID, edge: edge)
+        publishBoundary()
+    }
+
+    func hasEdge(_ turnID: String) -> Bool { boundaryTracker.edges[turnID] != nil }
+
+    private func publishBoundary() {
+        let boundary = boundaryTracker.boundary
+        if anchorState.boundary != boundary { anchorState.boundary = boundary }
+    }
+
     /// The turn the prompt arrows last scrolled to, so a tap before the scroll has settled still
     /// steps cleanly from that target. Valid only while the chat stays at the offset the jump
     /// left it at (`TranscriptPreviousMine.LastJump`): a drag, search, Jump to latest or any other
@@ -1065,11 +1088,11 @@ private final class ChatPromptTops {
     var navigation: Int { jumpCoordinator.generation }
 
     func isAbove(_ turnID: String) -> Bool {
-        edges[turnID] == .above
+        boundaryTracker.edges[turnID] == .above
     }
 
     func isAtOrBelowTop(_ turnID: String) -> Bool {
-        guard let edge = edges[turnID] else { return false }
+        guard let edge = boundaryTracker.edges[turnID] else { return false }
         return edge == .atTop || edge == .belowTop
     }
     enum PendingOlderFollowUp: Int, Comparable {
@@ -1131,24 +1154,25 @@ private final class ChatPromptTops {
         return pending
     }
 
-    /// The reader moved the chat (a drag, a deceleration, a wheel or trackpad scroll): the prompt
-    /// arrows search from where they are now, and any pending jump or `Up` older-page search
-    /// stops immediately (review of #649, F1). Returns true when a cancelled jump had deferred a
-    /// top-sentinel upward-paging check while `topVisible` is still true, so `ChatView` can
-    /// dispatch `showOlder` once without reviving the cancelled jump.
-    @discardableResult
-    func readerInput(topVisible: Bool, finding: Bool, hasPendingJump: Bool = false) -> Bool {
-        guard lastJump != nil || jumpCoordinator.isJumping || jumpCoordinator.isSearchingPrevious else {
-            return false
-        }
+    /// The reader moved the chat (a drag, a deceleration, a wheel or trackpad scroll, or a settle
+    /// sample that saw it move): the one fail-safe retirement path (#1242). The prompt arrows
+    /// search from where they are now, any pending jump or `Up` older-page search stops
+    /// immediately (review of #649, F1), and no older-page fetch in flight may restore its old
+    /// anchor. A top-sentinel check the jump deferred waits for `readerTakeoverSettled`.
+    func readerInput() {
         settle.readerInput()
         lastJump = nil
         scrollIssuedGeneration = nil
-        return jumpCoordinator.cancelForReaderInput(
+        jumpCoordinator.readerInput()
+    }
+
+    /// The reader's takeover settled: whether the top sentinel should be paged once now.
+    func readerTakeoverSettled(topVisible: Bool, finding: Bool, hasPendingJump: Bool) -> Bool {
+        jumpCoordinator.readerTakeoverSettled(
             topSentinelVisible: topVisible,
             finding: finding,
             hasPendingJump: hasPendingJump
-        ).shouldCheckOlder
+        )
     }
 
     /// Retires any issued prompt jump, in-flight `Up` older-page search, and paging anchor
@@ -1441,6 +1465,8 @@ struct ChatView: View {
     @State private var landed = false
     /// What the landing task waits on: the first page loaded and Find shut.
     private struct LandingTrigger: Hashable { let loaded: Bool; let finding: Bool }
+    /// What decides the drawn prompt rows: the rows themselves and the render window.
+    private struct DrawnPromptsKey: Equatable { let rows: Int; let window: ChatWindow }
     /// The top of the list is within reach (40 pt) of the viewport's top.
     @State private var topVisible = false
     @State private var selectedSearchHit: String?
@@ -1760,6 +1786,9 @@ struct ChatView: View {
             startPromptJump(jumpTurnID, proxy)
         }
         .onChange(of: model.rowCount) { _, _ in slideWindowToTail() }
+        .onChange(of: DrawnPromptsKey(rows: model.rowsRevision, window: drawWindow), initial: true) { _, _ in
+            refreshDrawnPrompts()
+        }
         // One search update per change: a new term (once typing pauses), a step (Next or
         // Previous), or a new transcript under the same term.
         .task(id: findRequest?.term ?? "") {
@@ -1852,6 +1881,7 @@ struct ChatView: View {
                     finding: findRequest != nil,
                     hasPendingJump: model.pendingPromptJumpTurnID != nil
                 )
+                handleReaderTakeoverSettled(proxy)
             }, onSample: { view in
                 scrollPosition.view = view
                 if view.isDragging || view.isDecelerating {
@@ -1861,7 +1891,7 @@ struct ChatView: View {
                 // The reader moved the chat: the prompt arrows search from where they are now,
                 // and a form's review stays where they put it.
                 if view.isDragging || view.isDecelerating {
-                    handleReaderScrollInput(proxy)
+                    handleReaderScrollInput()
                 } else if case .jumping(let turnID, let landedAtBottom, _) = promptTops.jumpCoordinator.operation,
                           !landedAtBottom,
                           promptTops.scrollIssuedGeneration == promptTops.navigation,
@@ -1889,7 +1919,9 @@ struct ChatView: View {
                 if atBottom != bottom { atBottom = bottom }
             }, onScrollInput: {
                 // A Mac wheel or trackpad: none of the flags above (see `onScrollInput`).
-                handleReaderScrollInput(proxy)
+                handleReaderScrollInput()
+            }, onScrollInputEnded: {
+                handleReaderTakeoverSettled(proxy)
             })
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -2100,19 +2132,29 @@ struct ChatView: View {
         if clearPending { model.clearPendingPromptJump() }
     }
 
-    /// Cancels an active jump or search on reader drag/deceleration/wheel input while preserving
-    /// any deferred top-sentinel upward-paging check if the top sentinel is still visible.
-    private func handleReaderScrollInput(_ proxy: ScrollViewProxy) {
+    /// Reader drag/deceleration/wheel input, on every sample: retires everything a jump, search
+    /// or older-page fetch was going to do to the scroll position, through the one fail-safe
+    /// path (`ChatPromptTops.readerInput`, #1242). Never pages by itself: a top-sentinel check a
+    /// cancelled jump deferred runs once the takeover settles (`handleReaderTakeoverSettled`).
+    private func handleReaderScrollInput() {
         formReveal.pending = false
         model.clearPendingPromptJump()
-        let shouldCheckOlder = promptTops.readerInput(
+        retirePromptNavigationForReaderInput()
+    }
+
+    private func retirePromptNavigationForReaderInput() {
+        promptTops.readerInput()
+        if findingPreviousMine { findingPreviousMine = false }
+    }
+
+    /// The reader's drag and deceleration, or wheel gesture, ended: recheck the top sentinel
+    /// once, from its geometry now, if a jump the reader took over had deferred it.
+    private func handleReaderTakeoverSettled(_ proxy: ScrollViewProxy) {
+        if promptTops.readerTakeoverSettled(
             topVisible: topVisible,
-            finding: promptTops.finding || findRequest != nil
-        )
-        if findingPreviousMine, !promptTops.jumpCoordinator.isSearchingPrevious {
-            findingPreviousMine = false
-        }
-        if shouldCheckOlder {
+            finding: promptTops.finding || findRequest != nil,
+            hasPendingJump: model.pendingPromptJumpTurnID != nil
+        ) {
             showOlder(proxy)
         }
     }
@@ -2130,29 +2172,17 @@ struct ChatView: View {
         )
     }
 
-    /// The oldest drawn prompt on screen or below it (`ChatPromptTops`), along with whether it
-    /// is already pinned at the viewport top; nil when every drawn prompt is above the screen.
-    /// Rows above the drawn window are above the screen too.
-    private var currentMineBoundary: TranscriptPreviousMine.ViewportBoundary? {
+    /// The drawn prompt rows changed (a rebuild, a new page, a reload that dropped or reordered
+    /// prompts, or the render window moved): hand their IDs, in order, to the boundary tracker
+    /// so the boundary never names a prompt that is no longer drawn (#1242).
+    private func refreshDrawnPrompts() {
         let rows = model.rows
-        guard drawnStart < rows.count else { return nil }
-        for row in rows[drawnStart...] {
-            guard let id = row.promptTurnID, let edge = promptTops.edges[id] else { continue }
-            switch edge {
-            case .above:
-                continue
-            case .atTop:
-                return TranscriptPreviousMine.ViewportBoundary(turnID: id, isAtTop: true)
-            case .belowTop:
-                return TranscriptPreviousMine.ViewportBoundary(turnID: id, isAtTop: false)
-            }
-        }
-        return nil
+        let ids = drawnStart < rows.count ? rows[drawnStart...].compactMap(\.promptTurnID) : []
+        promptTops.setDrawnPrompts(ids)
     }
 
     private func promptTopChanged(_ turnID: String, edge: TranscriptPreviousMine.PromptEdge) {
-        promptTops.edges[turnID] = edge
-        promptTops.boundary = currentMineBoundary
+        promptTops.reportEdge(turnID, edge)
     }
 
     /// A row's exposure changed: a new revision or cover is stamped now (its dwell starts
@@ -2238,7 +2268,7 @@ struct ChatView: View {
         if let jumpID = promptTops.lastJump?.turnID, let index = model.rowIndex["prompt:" + jumpID] {
             return index
         }
-        if let boundary = currentMineBoundary?.turnID, let index = model.rowIndex["prompt:" + boundary] {
+        if let boundary = promptTops.boundary?.turnID, let index = model.rowIndex["prompt:" + boundary] {
             return index
         }
         return model.rows.isEmpty ? nil : model.rows.count - 1
@@ -2290,8 +2320,7 @@ struct ChatView: View {
         atBottom = false
         if plan.needsWindowWidening {
             // Undrawn, the row reports nothing: what it reported before it left the window is stale.
-            promptTops.edges[turnID] = nil
-            promptTops.boundary = currentMineBoundary
+            promptTops.reportEdge(turnID, nil)
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) {
@@ -2316,7 +2345,7 @@ struct ChatView: View {
                 guard isCurrentJump(turnID, generation) else { return }
                 let scrollReady = scrollPosition.view != nil
                 if plan.needsWindowWidening {
-                    let probeReady = offersPreviousMine ? (promptTops.edges[turnID] != nil) : (attempt >= 1)
+                    let probeReady = offersPreviousMine ? promptTops.hasEdge(turnID) : (attempt >= 1)
                     if scrollReady && probeReady { break }
                 } else if scrollReady {
                     break
@@ -2419,18 +2448,13 @@ struct ChatView: View {
                 settledAtBottom = scrollPosition.isAtBottom
                 return
             case .retire:
-                // The reader moved the chat: keep the jump cancelled so defer never revives it or
-                // restores tail-follow, while replaying a deferred top-sentinel check once if top
-                // is still visible.
-                promptTops.lastJump = nil
-                promptTops.scrollIssuedGeneration = nil
-                let cancel = promptTops.jumpCoordinator.cancelForReaderInput(
-                    topSentinelVisible: topVisible,
-                    finding: promptTops.finding || findRequest != nil,
-                    hasPendingJump: model.pendingPromptJumpTurnID != nil
-                )
-                if cancel.shouldCheckOlder {
-                    showOlder(proxy)
+                // Something else moved the chat: the same fail-safe retirement as reader input,
+                // so defer never revives the jump or restores tail-follow. A top-sentinel check it
+                // deferred runs when the takeover settles: now, unless a drag or deceleration the
+                // observer saw is still under way (its end settles it).
+                retirePromptNavigationForReaderInput()
+                if !userScrolling {
+                    handleReaderTakeoverSettled(proxy)
                 }
                 return
             case .giveUp:
@@ -2539,9 +2563,10 @@ struct ChatView: View {
         Task { @MainActor in position.jumpToLatest() }
     }
 
-    /// Reveals already-loaded rows above `drawnStart` when an older-page fetch finished after
-    /// Find closed (or navigation retired the fetch's original anchor) while the top sentinel is
-    /// still on screen. Never starts a new fetch, and shares the single restore owner in `showOlder`.
+    /// Reveals already-loaded rows above `drawnStart` from the CURRENT top row when an
+    /// older-page fetch landed after its own anchor was retired (reader input, Find, a jump)
+    /// while the top sentinel is still on screen. Never starts a new fetch, and shares the
+    /// single restore owner in `showOlder`.
     private func revealStrandedOlder(_ proxy: ScrollViewProxy) {
         guard topVisible else { return }
         showOlder(proxy, fetches: false)
@@ -2610,23 +2635,25 @@ struct ChatView: View {
             return
         }
         let anchor = anchorRowID
-        let navigation = promptTops.navigation
+        let ticket = promptTops.jumpCoordinator.beginOlderFetch()
         Task {
             let added = await model.loadOlder(client: client)
-            // If navigation (Jump to latest, Find, form submit) retired our original anchor while
-            // this page was in flight, never scroll back to it. When Find is now closed and the
-            // top sentinel is still on screen with undrawn history above `drawnStart`, hand off
-            // to a single fresh reveal under the current generation instead of stranding rows.
-            guard promptTops.navigation == navigation else {
-                if added { revealStrandedOlder(proxy) }
-                return
+            // The page merges whatever happened meanwhile; only the scroll position depends on
+            // it. Reader input or any navigation since the fetch started retired its anchor, so
+            // it is never scrolled back to (#1242): the page is drawn from the current top only
+            // when the top sentinel is on screen now, else it waits for the reader to get there.
+            // A page that changed no rows (failed, duplicates, non-rendering entries) draws
+            // nothing (#897).
+            switch promptTops.jumpCoordinator.olderPageLanded(ticket, added: added, topSentinelVisible: topVisible) {
+            case .restoreAnchor:
+                guard let anchor, let index = model.rowIndex[anchor] else { return }
+                restoreOlderWindow(proxy, to: anchor, targetStart: index - Self.renderWindow,
+                                   navigation: ticket.generation, initialFollowUp: .none)
+            case .revealFromCurrentTop:
+                revealStrandedOlder(proxy)
+            case .mergeOnly:
+                break
             }
-            // Only claim a scroll-anchor restore when applying this page actually changed the
-            // visible rows (measured at the merge, not across the network wait), not when it
-            // failed, returned duplicates, or merged only non-rendering entries (#897).
-            guard added, let anchor, let index = model.rowIndex[anchor] else { return }
-            restoreOlderWindow(proxy, to: anchor, targetStart: index - Self.renderWindow,
-                               navigation: navigation, initialFollowUp: .none)
         }
     }
 

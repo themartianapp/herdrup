@@ -197,6 +197,13 @@ public struct ChatPromptJumpPlan: Equatable, Sendable {
 /// suppresses competing scroll-to-bottom mechanics (`followingLatest` re-engagement on deceleration
 /// end, display-link tail-follow `jumpToLatest`, `slideWindowToTail`) and competing top-sentinel
 /// `showOlder` reveals so nothing fights or snaps back the jump.
+///
+/// Reader input fails safe through ONE path, `readerInput()`: every sample retires the active
+/// jump or search, the scroll anchor of any older-page fetch in flight (`beginOlderFetch`), and
+/// turns a top-sentinel check the jump deferred into a recheck that runs only once the reader's
+/// takeover settles (`readerTakeoverSettled`). Nothing reader input retires can scroll the chat
+/// back to where the reader left: a page that lands afterwards still merges, and is drawn from
+/// the current top only when the top sentinel is on screen then (`olderPageLanded`).
 public struct ChatPromptJumpCoordinator: Equatable, Sendable {
     /// Active prompt-navigation operation owned by the current `generation`.
     public enum Operation: Equatable, Sendable {
@@ -220,25 +227,95 @@ public struct ChatPromptJumpCoordinator: Equatable, Sendable {
         }
     }
 
-    /// Decisions produced when reader scroll/drag input cancels an active prompt navigation.
-    public struct ReaderCancel: Equatable, Sendable {
-        /// True when an active jump or `Up` older-page search was retired.
-        public let cancelledOperation: Bool
-        /// True when the cancelled jump had deferred a top-sentinel upward-paging check and
-        /// the top sentinel is still visible with no blockers, so the caller should dispatch
-        /// `showOlder` once while keeping the jump cancelled.
-        public let shouldCheckOlder: Bool
+    /// An older-page fetch that wants to keep the row on top in place when its page lands.
+    public struct OlderFetchTicket: Equatable, Sendable {
+        public let generation: Int
+        let fetch: Int
+    }
 
-        public init(cancelledOperation: Bool, shouldCheckOlder: Bool) {
-            self.cancelledOperation = cancelledOperation
-            self.shouldCheckOlder = shouldCheckOlder
-        }
+    /// What a finished older-page fetch may do to the scroll position.
+    public enum OlderPageLanding: Equatable, Sendable {
+        /// Nothing moved the chat since the fetch started: draw the page and keep the row that
+        /// was on top where it was.
+        case restoreAnchor
+        /// The fetch's anchor was retired, but the top sentinel is on screen now: draw the
+        /// loaded rows above the CURRENT top row.
+        case revealFromCurrentTop
+        /// Leave the scroll position alone. The page (if any) stays merged and undrawn until
+        /// the reader reaches the top again.
+        case mergeOnly
     }
 
     public private(set) var generation: Int = 0
     public private(set) var operation: Operation = .idle
+    /// A jump the reader took over had deferred a top-sentinel check: recheck the sentinel once
+    /// the takeover settles (`readerTakeoverSettled`), never while the reader is still moving.
+    public private(set) var olderCheckAfterTakeover = false
+    private var fetchSequence = 0
+    /// The older-page fetch whose anchor may still be restored; nil once reader input or any
+    /// navigation retired it.
+    private var olderFetchOwner: Int?
 
     public init() {}
+
+    /// True while an older-page fetch started by `beginOlderFetch` may still restore its anchor.
+    public var hasOlderFetchAnchor: Bool { olderFetchOwner != nil }
+
+    /// The single retirement path for reader input (a drag, a deceleration, a wheel or trackpad
+    /// scroll, or a settle sample that saw the chat move): retires the active jump or `Up`
+    /// search, retires any older-page fetch anchor, and keeps a top-sentinel check the jump had
+    /// deferred for when the takeover settles. Safe to call on every input sample.
+    public mutating func readerInput() {
+        olderFetchOwner = nil
+        switch operation {
+        case .idle:
+            return
+        case .searching:
+            break
+        case .jumping(_, _, let deferredOlderCheck):
+            if deferredOlderCheck { olderCheckAfterTakeover = true }
+        }
+        generation += 1
+        operation = .idle
+    }
+
+    /// The reader's takeover settled (the drag and its deceleration ended, or a wheel gesture
+    /// ended). Returns whether the top sentinel should be paged once now, judged by the
+    /// sentinel's geometry at this moment, and consumes the pending recheck either way.
+    public mutating func readerTakeoverSettled(
+        topSentinelVisible: Bool,
+        finding: Bool,
+        hasPendingJump: Bool
+    ) -> Bool {
+        defer { olderCheckAfterTakeover = false }
+        return olderCheckAfterTakeover
+            && operation == .idle
+            && topSentinelVisible
+            && !finding
+            && !hasPendingJump
+    }
+
+    /// Starts an older-page fetch that keeps the current top row in place when it lands,
+    /// superseding any earlier fetch's anchor.
+    public mutating func beginOlderFetch() -> OlderFetchTicket {
+        fetchSequence += 1
+        olderFetchOwner = fetchSequence
+        return OlderFetchTicket(generation: generation, fetch: fetchSequence)
+    }
+
+    /// The fetch for `ticket` finished. `added`: applying the page changed the rows.
+    /// `topSentinelVisible`: the sentinel's geometry now, not when the fetch started.
+    public mutating func olderPageLanded(
+        _ ticket: OlderFetchTicket,
+        added: Bool,
+        topSentinelVisible: Bool
+    ) -> OlderPageLanding {
+        let owned = ticket.generation == generation && olderFetchOwner == ticket.fetch
+        if olderFetchOwner == ticket.fetch { olderFetchOwner = nil }
+        guard added else { return .mergeOnly }
+        if owned { return .restoreAnchor }
+        return topSentinelVisible ? .revealFromCurrentTop : .mergeOnly
+    }
 
     public var activeTurnID: String? {
         if case .jumping(let turnID, _, _) = operation { return turnID }
@@ -280,6 +357,7 @@ public struct ChatPromptJumpCoordinator: Equatable, Sendable {
     public mutating func beginPreviousSearch() -> Int {
         generation += 1
         operation = .searching
+        olderCheckAfterTakeover = false
         return generation
     }
 
@@ -300,6 +378,7 @@ public struct ChatPromptJumpCoordinator: Equatable, Sendable {
     public mutating func beginJump(to turnID: String) -> Int {
         generation += 1
         operation = .jumping(turnID: turnID, landedAtBottom: false, deferredOlderCheck: false)
+        olderCheckAfterTakeover = false
         return generation
     }
 
@@ -355,38 +434,13 @@ public struct ChatPromptJumpCoordinator: Equatable, Sendable {
         return JumpCompletion(restoreTailFollow: restoreTailFollow, shouldCheckOlder: shouldCheckOlder)
     }
 
-    /// Cancels any active jump or `Up` older-page search on reader scroll/drag input.
-    ///
-    /// Keeps the jump cancelled (advancing `generation` and resetting `operation` to `.idle` so
-    /// it can never revive or restore tail-follow), while returning whether a deferred
-    /// top-sentinel upward-paging check should run immediately because `topSentinelVisible` is
-    /// still true.
-    @discardableResult
-    public mutating func cancelForReaderInput(
-        topSentinelVisible: Bool,
-        finding: Bool = false,
-        hasPendingJump: Bool = false
-    ) -> ReaderCancel {
-        let wasActive = operation != .idle
-        let hadDeferredOlderCheck: Bool
-        if case .jumping(_, _, let deferred) = operation {
-            hadDeferredOlderCheck = deferred
-        } else {
-            hadDeferredOlderCheck = false
-        }
-        cancel()
-        let shouldCheckOlder = hadDeferredOlderCheck
-            && topSentinelVisible
-            && !finding
-            && !hasPendingJump
-        return ReaderCancel(cancelledOperation: wasActive, shouldCheckOlder: shouldCheckOlder)
-    }
-
     /// Cancels any active jump or `Up` older-page search (on Find open, `Jump to latest`,
     /// form submit, or pane switch/disappear).
     public mutating func cancel() {
         generation += 1
         operation = .idle
+        olderCheckAfterTakeover = false
+        olderFetchOwner = nil
     }
 
     /// Whether the display-link observer may auto-scroll to the tail (`jumpToLatest`/`glideToLatest`).
@@ -461,31 +515,14 @@ public enum AgentPromptHistorySheetState: Equatable, Sendable {
         }
     }
 
-    /// Whether the pane header should keep the per-agent prompt history clock button (and its
-    /// popover/sheet presenter) mounted.
-    ///
-    /// Keeps the presenter mounted whenever:
-    /// - The history sheet is currently presented (so a transient refusal or state change never
-    ///   tears down an open sheet while the user is looking at it or about to tap Retry).
-    /// - Outside a topic chat, either Chat is available or `chatRecoveryNeeded` is active
-    ///   (recoverable `transcript_unsupported` while the Chat tab is temporarily withheld).
-    public static func keepsHistoryPresenter(
-        chatAvailable: Bool,
-        chatRecoveryNeeded: Bool,
-        showingTopicChat: Bool,
-        isPresented: Bool
-    ) -> Bool {
-        isPresented || (!showingTopicChat && (chatAvailable || chatRecoveryNeeded))
-    }
-
+    /// `availability` is the pane's one Chat availability input: rows are selectable only when
+    /// it permits selection, with no default that could silently make them selectable.
     public static func resolve(
         promptCount: Int,
         hasLoadedInitial: Bool,
         isLoadingInitial: Bool,
         initialFailure: String?,
-        unsupported: Bool,
-        unsupportedRecoverable: Bool = false,
-        chatAvailable: Bool = true,
+        availability: AgentPromptHistoryAvailability,
         hasOlder: Bool
     ) -> AgentPromptHistorySheetState {
         let trimmedFailure: String? = {
@@ -495,12 +532,11 @@ public enum AgentPromptHistorySheetState: Equatable, Sendable {
         }()
 
         if promptCount > 0 {
-            let effectiveChatAvailable = chatAvailable && !unsupported
-            if effectiveChatAvailable {
+            if availability.permitsSelection {
                 return .prompts(canJump: true, unavailableMessage: nil, showsRetry: false)
             }
             let message = trimmedFailure ?? defaultUnavailableMessage
-            let showsRetry = unsupportedRecoverable || trimmedFailure != nil
+            let showsRetry = availability == .recovering || trimmedFailure != nil
             return .prompts(canJump: false, unavailableMessage: message, showsRetry: showsRetry)
         }
         if isLoadingInitial {
@@ -509,13 +545,43 @@ public enum AgentPromptHistorySheetState: Equatable, Sendable {
         if let trimmedFailure {
             return .failed(message: trimmedFailure)
         }
-        if unsupported {
+        if !availability.permitsSelection {
             return .failed(message: defaultUnavailableMessage)
         }
         if !hasLoadedInitial {
             return .loading
         }
         return .empty(hasOlder: hasOlder)
+    }
+}
+
+/// Whether the pane's Chat can take a prompt-history selection: the ONE availability input the
+/// history toolbar button, its popover/sheet, and the pane's selection handler share. There is
+/// no default; the pane resolves it once from its Chat support and refusal state.
+public enum AgentPromptHistoryAvailability: Equatable, Sendable {
+    /// Chat is available: rows are selectable and jump to their prompt in Chat.
+    case chat
+    /// Chat is temporarily refused (recoverable `transcript_unsupported`): cached rows stay
+    /// readable, not selectable, with an inline Retry.
+    case recovering
+    /// Chat is not available and not recovering: rows are readable only.
+    case unavailable
+
+    /// `chatAvailable`: the agent supports Chat and the transcript is not refused.
+    /// `recoveryNeeded`: the refusal is recoverable.
+    public static func resolve(chatAvailable: Bool, recoveryNeeded: Bool) -> Self {
+        if chatAvailable { return .chat }
+        return recoveryNeeded ? .recovering : .unavailable
+    }
+
+    /// Whether a prompt row may be selected to jump to it in Chat.
+    public var permitsSelection: Bool { self == .chat }
+
+    /// Whether the pane header keeps the prompt history button (and its popover/sheet
+    /// presenter) mounted: always while it is presented, so a refusal never tears down an open
+    /// sheet, and otherwise outside a topic chat while Chat is available or recovering.
+    public func keepsPresenter(showingTopicChat: Bool, isPresented: Bool) -> Bool {
+        isPresented || (!showingTopicChat && self != .unavailable)
     }
 }
 

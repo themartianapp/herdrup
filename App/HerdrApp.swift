@@ -1888,6 +1888,8 @@ struct ScrollActivityObserver: UIViewRepresentable {
     /// Called when a wheel or trackpad scrolls the scroll view, which sets none of the
     /// tracking/dragging/deceleration flags `onSample` sees (see `Coordinator.scrollInput`).
     var onScrollInput: (() -> Void)? = nil
+    /// Called when that wheel or trackpad gesture ends or is cancelled.
+    var onScrollInputEnded: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(isEnabled: isEnabled, onChange: onChange)
@@ -1904,6 +1906,7 @@ struct ScrollActivityObserver: UIViewRepresentable {
         context.coordinator.onChange = onChange
         context.coordinator.onSample = onSample
         context.coordinator.onScrollInput = onScrollInput
+        context.coordinator.onScrollInputEnded = onScrollInputEnded
         context.coordinator.setEnabled(isEnabled)
         context.coordinator.attach(from: uiView)
     }
@@ -1919,6 +1922,7 @@ struct ScrollActivityObserver: UIViewRepresentable {
         var onScrollInput: (() -> Void)? {
             didSet { scrollInput?.isEnabled = onScrollInput != nil }
         }
+        var onScrollInputEnded: (() -> Void)?
         /// Sees wheel and trackpad scrolling, and nothing else. A Mac wheel or trackpad moves the
         /// offset without `isTracking`/`isDragging`/`isDecelerating` (LiveTerminalView's history
         /// paging found the same), so no flag sampled on the display link tells the reader is
@@ -1983,8 +1987,14 @@ struct ScrollActivityObserver: UIViewRepresentable {
         }
 
         @objc func scrolled(_ pan: UIPanGestureRecognizer) {
-            guard pan.state == .began || pan.state == .changed else { return }
-            onScrollInput?()
+            switch pan.state {
+            case .began, .changed:
+                onScrollInput?()
+            case .ended, .cancelled:
+                onScrollInputEnded?()
+            default:
+                break
+            }
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
@@ -6691,16 +6701,18 @@ struct TerminalPaneContent: View {
         ChatPreference.supportsChat(agent?.agent, transcriptCapable: transcriptCapable,
                                     agyCapable: transcriptAgyCapable) && !chatModel.unsupported
     }
+    /// The one prompt-history availability input (#1242): the history button, its popover or
+    /// sheet, and the selection handler below all read this value, resolved once from Chat
+    /// support and the server's refusal.
+    private var promptHistoryAvailability: AgentPromptHistoryAvailability {
+        .resolve(chatAvailable: chatAvailable, recoveryNeeded: chatRecoveryNeeded)
+    }
     /// Keeps the per-agent prompt history clock mounted for a transcript-capable agent (even
     /// during a recoverable `transcript_unsupported` refusal while the Chat tab is temporarily
     /// withheld) and whenever the history sheet is currently presented, so Retry stays available.
     private var showsAgentPromptHistoryPresenter: Bool {
-        AgentPromptHistorySheetState.keepsHistoryPresenter(
-            chatAvailable: chatAvailable,
-            chatRecoveryNeeded: chatRecoveryNeeded,
-            showingTopicChat: showingTopicChat,
-            isPresented: showingPromptHistory
-        )
+        promptHistoryAvailability.keepsPresenter(showingTopicChat: showingTopicChat,
+                                                 isPresented: showingPromptHistory)
     }
     /// A chat-capable agent whose transcript was refused. A just-started agent can be refused
     /// for its first seconds, until its session file or conversation DB is ready (#604); the
@@ -7447,12 +7459,14 @@ struct TerminalPaneContent: View {
                         chatModel: chatModel,
                         client: client,
                         agentTitle: agent?.displayName ?? title,
-                        chatAvailable: chatAvailable,
+                        availability: promptHistoryAvailability,
                         inSectionBar: false,
                         identifier: "pane-prompt-log-button",
                         isPresented: $showingPromptHistory
                     ) { turnID in
-                        guard chatAvailable else { return }
+                        // The pane boundary validates every selection against the same input
+                        // the sheet rendered from: a stale tap after a refusal jumps nowhere.
+                        guard promptHistoryAvailability.permitsSelection else { return }
                         if findOpen { toggleFind() }
                         if !showingChat || topicsPanelOverInbox { setMode(.chat) }
                         chatModel.requestPromptJump(turnID: turnID)

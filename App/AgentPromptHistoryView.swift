@@ -9,10 +9,10 @@ struct AgentPromptHistoryToolbarButton: View {
     @ObservedObject var chatModel: ChatModel
     let client: HerdrClient
     let agentTitle: String
-    /// Whether the Chat tab is currently available to receive a jump. When false (e.g. during a
-    /// recoverable `transcript_unsupported` refusal), cached prompts remain readable with an
-    /// inline Retry action and row taps do not dismiss or jump.
-    var chatAvailable = true
+    /// The pane's one prompt-history availability input; no default. Unless it is `.chat` (e.g.
+    /// during a recoverable `transcript_unsupported` refusal), cached prompts remain readable,
+    /// rows are not selectable, and the pane's selection handler validates it again.
+    let availability: AgentPromptHistoryAvailability
     /// True inside a `SectionTopBar` (uses `.sectionBarSlot()`); false inside `PaneHeaderCapsule`
     /// (uses fixed 40 × 44).
     var inSectionBar = false
@@ -31,9 +31,8 @@ struct AgentPromptHistoryToolbarButton: View {
                 chatModel: chatModel,
                 client: client,
                 agentTitle: agentTitle,
-                chatAvailable: chatAvailable,
+                availability: availability,
                 onSelect: { turnID in
-                    guard chatAvailable else { return }
                     isPresented = false
                     onSelectPrompt(turnID)
                 },
@@ -50,7 +49,7 @@ struct AgentPromptHistorySheet: View {
     @ObservedObject var chatModel: ChatModel
     let client: HerdrClient
     let agentTitle: String
-    var chatAvailable = true
+    let availability: AgentPromptHistoryAvailability
     let onSelect: (String) -> Void
     let onClose: () -> Void
 
@@ -68,9 +67,7 @@ struct AgentPromptHistorySheet: View {
             hasLoadedInitial: chatModel.hasSnapshot,
             isLoadingInitial: chatModel.loadingInitial,
             initialFailure: chatModel.failure,
-            unsupported: chatModel.unsupported,
-            unsupportedRecoverable: chatModel.unsupportedRecoverable,
-            chatAvailable: chatAvailable,
+            availability: availability,
             hasOlder: chatModel.hasOlder
         )
     }
@@ -148,8 +145,8 @@ struct AgentPromptHistorySheet: View {
                     .accessibilityAddTraits(.isHeader)
                 if !agentTitle.isEmpty {
                     Text(count > 0 ? "\(agentTitle) · \(count)" : agentTitle)
-                        .font(Typography.app(DesignTokens.Text.CardSubtitle.size,
-                                             DesignTokens.Text.CardSubtitle.weight))
+                        .font(Typography.app(DesignTokens.Text.PillDetail.size,
+                                             DesignTokens.Text.PillDetail.weight))
                         .foregroundStyle(Palette.textFaint)
                         .lineLimit(1)
                         .monospacedDigit()
@@ -196,7 +193,7 @@ struct AgentPromptHistorySheet: View {
                         Spinner().foregroundStyle(Palette.textDim)
                     } else {
                         Text("Retry")
-                            .font(Typography.app(DesignTokens.Text.PillDetail.size, .medium))
+                            .font(Typography.app(DesignTokens.Text.PillName.size, DesignTokens.Text.PillName.weight))
                             .foregroundStyle(Palette.brand)
                     }
                 }
@@ -224,7 +221,7 @@ struct AgentPromptHistorySheet: View {
                 Task { await chatModel.refresh(client: client) }
             } label: {
                 Text("Retry")
-                    .font(Typography.app(DesignTokens.Text.PillDetail.size, .medium))
+                    .font(Typography.app(DesignTokens.Text.PillName.size, DesignTokens.Text.PillName.weight))
                     .foregroundStyle(Palette.brand)
                     .padding(.horizontal, DesignTokens.Space.screenInset)
                     .padding(.vertical, DesignTokens.Space.stackSmall)
@@ -280,7 +277,7 @@ struct AgentPromptHistorySheet: View {
                         Spinner().foregroundStyle(Palette.textDim)
                     }
                     Text(chatModel.loadingOlder ? "Loading earlier prompts…" : "Load earlier prompts")
-                        .font(Typography.app(DesignTokens.Text.PillDetail.size, .medium))
+                        .font(Typography.app(DesignTokens.Text.PillName.size, DesignTokens.Text.PillName.weight))
                         .foregroundStyle(chatModel.loadingOlder ? Palette.textDim : Palette.brand)
                 }
                 .padding(.horizontal, DesignTokens.Space.screenInset)
@@ -293,8 +290,8 @@ struct AgentPromptHistorySheet: View {
         case .failed(let message):
             VStack(spacing: DesignTokens.Space.stackTight) {
                 Text(message)
-                    .font(Typography.app(DesignTokens.Text.CardSubtitle.size,
-                                         DesignTokens.Text.CardSubtitle.weight))
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size,
+                                         DesignTokens.Text.PillDetail.weight))
                     .foregroundStyle(Palette.textDim)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, DesignTokens.Space.screenInset)
@@ -302,7 +299,7 @@ struct AgentPromptHistorySheet: View {
                     Task { _ = await chatModel.loadOlder(client: client) }
                 } label: {
                     Text("Retry")
-                        .font(Typography.app(DesignTokens.Text.PillDetail.size, .medium))
+                        .font(Typography.app(DesignTokens.Text.PillName.size, DesignTokens.Text.PillName.weight))
                         .foregroundStyle(Palette.brand)
                         .padding(.horizontal, DesignTokens.Space.screenInset)
                         .padding(.vertical, DesignTokens.Space.stackTight)
@@ -323,7 +320,22 @@ private struct AgentPromptHistoryRow: View {
     /// readable without dismissing or jumping while Chat is unavailable.
     let onTap: (() -> Void)?
 
+    @Environment(\.horizontalSizeClass) private var hSizeClass
     @State private var hovered = false
+
+    /// The prompt reads as an agent row does (`text.rowName` / `text.rowPreview`, system
+    /// font), the phone roles in a compact width, as the agent list picks them.
+    private var regular: Bool { hSizeClass == .regular }
+    private var excerptFont: Font {
+        .system(size: (regular ? DesignTokens.Text.RowName.size : DesignTokens.Text.RowNamePhone.size)
+                    * Typography.scale,
+                weight: regular ? DesignTokens.Text.RowName.weight : DesignTokens.Text.RowNamePhone.weight)
+    }
+    private var subtitleFont: Font {
+        .system(size: (regular ? DesignTokens.Text.RowPreview.size : DesignTokens.Text.RowPreviewPhone.size)
+                    * Typography.scale,
+                weight: regular ? DesignTokens.Text.RowPreview.weight : DesignTokens.Text.RowPreviewPhone.weight)
+    }
 
     private var subtitleLine: String? {
         var parts: [String] = []
@@ -345,12 +357,14 @@ private struct AgentPromptHistoryRow: View {
     private var rowContent: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
             HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.stackMedium) {
+                // The excerpt takes every point the age leaves: beside a Spacer it was offered
+                // only part of the row and wrapped mid-line.
                 Text(item.excerpt)
-                    .font(Typography.app(DesignTokens.Text.PillDetail.size, .medium))
+                    .font(excerptFont)
                     .foregroundStyle(Palette.text)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
-                Spacer(minLength: DesignTokens.Space.stackSmall)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 if !ageText.isEmpty {
                     Text(ageText)
                         .font(Typography.machine(DesignTokens.Text.CardSubtitle.size,
@@ -362,8 +376,7 @@ private struct AgentPromptHistoryRow: View {
             }
             if let subtitleLine {
                 Text(subtitleLine)
-                    .font(Typography.app(DesignTokens.Text.RowPreview.size,
-                                         DesignTokens.Text.RowPreview.weight))
+                    .font(subtitleFont)
                     .foregroundStyle(Palette.textDim)
                     .lineLimit(1)
             }
