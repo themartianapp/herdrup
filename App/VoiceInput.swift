@@ -654,13 +654,19 @@ struct MicButton: View {
     @State private var startedByHardware = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// Eligible for DJI Mic hardware button toggles only when the enclosing pane is active,
-    /// the app scene is active, and no modal sheet or root approval overlay covers the composer.
-    private var isHardwareEligible: Bool {
-        DJIMicTogglePolicy.isHardwareTargetEligible(
+    private var isModalCovered: Bool {
+        isHardwareCovered || chatCoveredAbove
+    }
+
+    /// Whether this composer should remain registered with `DJIMicController`.
+    /// Active dictation (`.requesting` or `.recording`) stays registered behind a modal cover so
+    /// transmitter Stop and `.hardwareLinkLost` still reach it, then unregisters once inactive.
+    private var shouldRegisterHardwareTarget: Bool {
+        DJIMicTogglePolicy.shouldRegisterHardwareTarget(
             isPaneActive: isActive,
             isSceneActive: scenePhase == .active,
-            isCoveredByModal: isHardwareCovered || chatCoveredAbove
+            isCoveredByModal: isModalCovered,
+            dictationState: dictator.state
         )
     }
 
@@ -732,18 +738,17 @@ struct MicButton: View {
                 dictator.cancel()
             }
         }
-        .onChange(of: isHardwareEligible) { _, _ in
+        .onChange(of: shouldRegisterHardwareTarget) { _, _ in
             syncDJIMicTarget()
         }
+        .onChange(of: isModalCovered) { _, _ in
+            updateDJIMicTargetHandler()
+        }
         .onChange(of: isEnabled) { _, _ in
-            DJIMicController.shared.updateTargetHandler(id: djiMicTargetID) { event in
-                handleHardwareEvent(event)
-            }
+            updateDJIMicTargetHandler()
         }
         .onChange(of: context) { _, _ in
-            DJIMicController.shared.updateTargetHandler(id: djiMicTargetID) { event in
-                handleHardwareEvent(event)
-            }
+            updateDJIMicTargetHandler()
         }
         .onDisappear {
             startedByHardware = false
@@ -769,7 +774,7 @@ struct MicButton: View {
     }
 
     private func syncDJIMicTarget() {
-        if isHardwareEligible {
+        if shouldRegisterHardwareTarget {
             DJIMicController.shared.registerTarget(id: djiMicTargetID) { event in
                 handleHardwareEvent(event)
             }
@@ -778,26 +783,27 @@ struct MicButton: View {
         }
     }
 
+    private func updateDJIMicTargetHandler() {
+        DJIMicController.shared.updateTargetHandler(id: djiMicTargetID) { event in
+            handleHardwareEvent(event)
+        }
+    }
+
     private func handleHardwareEvent(_ event: DJIMicTargetEvent) {
-        switch event {
-        case .buttonPressed(let edge):
-            switch DJIMicTogglePolicy.action(for: dictator.state, edge: edge, composerEnabled: isEnabled) {
-            case .start:
-                startDictation(startedByHardware: true)
-            case .stop:
-                startedByHardware = false
-                dictator.stop()
-            case .ignore:
-                break
-            }
-        case .hardwareLinkLost:
-            switch DJIMicTogglePolicy.disconnectAction(for: dictator.state, startedByHardware: startedByHardware) {
-            case .stop:
-                startedByHardware = false
-                dictator.stop()
-            case .start, .ignore:
-                break
-            }
+        switch DJIMicTogglePolicy.resolve(
+            event: event,
+            state: dictator.state,
+            startedByHardware: startedByHardware,
+            composerEnabled: isEnabled,
+            isCoveredByModal: isModalCovered
+        ) {
+        case .start:
+            startDictation(startedByHardware: true)
+        case .stop:
+            startedByHardware = false
+            dictator.stop()
+        case .ignore:
+            break
         }
     }
 }

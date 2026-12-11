@@ -70,6 +70,11 @@ final class HerdrUpAccount: ObservableObject {
     /// The account page is on screen and shows `notice` itself; the root shows it otherwise.
     @Published var screenVisible = false
     @Published var notice: AccountNotice?
+
+    /// Whether `accountNoticeAlert(_:root:)` currently presents a notice alert for this account.
+    func isPresentingNotice(root: Bool = false) -> Bool {
+        notice != nil && !(root && screenVisible)
+    }
     /// Sign-ins started since launch: the number `signIn()` checks before touching `busy`.
     private var signInAttempts = 0
     #if DEBUG

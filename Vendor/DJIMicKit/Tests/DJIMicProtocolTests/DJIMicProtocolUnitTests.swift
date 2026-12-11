@@ -655,6 +655,205 @@ final class DJIMicProtocolUnitTests: XCTestCase {
         XCTAssertEqual(state.connectionState, .idle)
     }
 
+    /// Regression for Round 3 P2 [2]: with a saved transmitter, tapping "Scan for DJI Mic" while
+    /// CoreBluetooth is still `.unknown` queues discovery; when `.poweredOn` arrives with a cached
+    /// peripheral, replaying the pending saved-device connect MUST NOT clear `isScanningForDevices`
+    /// or request `stopBLEScan: true`.
+    func testSavedConnectQueuedBeforePoweredOnDoesNotCancelRequestedManualDiscoveryScan() {
+        let saved = DJIMicDevice(id: UUID(), name: "DJI Mic 3 TX-f8a77d")
+        let other = DJIMicDevice(id: UUID(), name: "DJI Mic 3 TX-a1c902")
+        var state = DJIMicScanReconnectState()
+
+        // 1. Saved transmitter connect queued while Bluetooth is still `.unknown`.
+        let queuedConnect = state.beginConnect(
+            to: saved,
+            isReconnect: false,
+            peripheralCached: false,
+            bluetoothAvailability: .unknown
+        )
+        XCTAssertEqual(queuedConnect, .waitForBluetoothPowerOn)
+        XCTAssertTrue(state.hasPendingInitialConnect)
+        XCTAssertFalse(state.isScanningForDevices)
+
+        // 2. User taps "Scan for DJI Mic" while Bluetooth is still `.unknown`.
+        let queuedScan = state.startUserScan(bluetoothAvailability: .unknown)
+        XCTAssertEqual(queuedScan, .none)
+        XCTAssertTrue(state.isScanningForDevices)
+        XCTAssertTrue(state.hasPendingInitialConnect)
+        XCTAssertEqual(state.reconnectTarget, saved)
+
+        // 3. Bluetooth reaches `.poweredOn`: reducer requests BOTH discovery scan and pending connect.
+        let powerOnEffect = state.bluetoothStateChanged(to: .poweredOn, autoReconnect: true)
+        XCTAssertEqual(powerOnEffect, .startDiscoveryScanAndConnect(device: saved, isReconnect: false))
+        XCTAssertTrue(state.isScanningForDevices)
+
+        // 4. Replaying the pending saved-device connect with `preservesUserScan: true` and a cached
+        //    peripheral MUST keep `isScanningForDevices == true` and return `stopBLEScan: false`!
+        let replayEffect = state.beginConnect(
+            to: saved,
+            isReconnect: false,
+            preservesUserScan: true,
+            peripheralCached: true,
+            bluetoothAvailability: .poweredOn
+        )
+        XCTAssertEqual(replayEffect, .connectDirect(stopBLEScan: false))
+        XCTAssertTrue(state.isScanningForDevices, "Replaying pending saved connect on .poweredOn must not cancel manual discovery")
+        XCTAssertTrue(state.hasActiveConnectionAttempt)
+        XCTAssertEqual(state.connectionState, .connecting(saved))
+
+        // 5. Explicit user selection of another transmitter STILL stops manual discovery.
+        let explicitSelect = state.beginConnect(
+            to: other,
+            isReconnect: false,
+            peripheralCached: true,
+            bluetoothAvailability: .poweredOn
+        )
+        XCTAssertEqual(explicitSelect, .connectDirect(stopBLEScan: true))
+        XCTAssertFalse(state.isScanningForDevices)
+        XCTAssertEqual(state.reconnectTarget, other)
+    }
+
+    // MARK: - DJIMicMonitor End-to-End Transport Tests (Round 3 [2] & [3])
+
+    func testMonitorEnableDoesNotScanAndExecutesTransportEffectsEndToEnd() async {
+        await MainActor.run {
+            let mic1 = DJIMicDevice(id: UUID(), name: "DJI Mic 3 TX-f8a77d", rssi: -48)
+            let mic2 = DJIMicDevice(id: UUID(), name: "DJI Mic 3 TX-a1c902", rssi: -64)
+            let lampID = UUID()
+
+            let transport = RecordingDJIMicBLETransport(
+                initialAvailability: .poweredOn,
+                advertisements: [
+                    DJIMicBLEAdvertisement(
+                        id: lampID,
+                        advertisedName: "Generic BLE Lamp",
+                        serviceUUIDs: ["FFF0"],
+                        rssi: -50
+                    ),
+                    DJIMicBLEAdvertisement(
+                        id: mic1.id,
+                        advertisedName: mic1.name,
+                        peripheralName: mic1.name,
+                        serviceUUIDs: [DJIMicUUIDs.serviceShortUUIDString],
+                        rssi: -48
+                    ),
+                    DJIMicBLEAdvertisement(
+                        id: mic2.id,
+                        advertisedName: mic2.name,
+                        peripheralName: mic2.name,
+                        serviceUUIDs: [DJIMicUUIDs.serviceShortUUIDString],
+                        rssi: -64
+                    ),
+                ],
+                cachedIDs: [mic1.id, mic2.id]
+            )
+
+            let monitor = DJIMicMonitor(transport: transport, autoReconnect: true, scanForAllServices: true)
+            var toggles: [Bool] = []
+            monitor.onButtonToggle = { toggles.append($0) }
+
+            // Init must not activate Bluetooth.
+            XCTAssertEqual(transport.activateCount, 0)
+
+            // Enabling monitoring must NOT scan or emit discovered devices.
+            monitor.setEnabled(true)
+            XCTAssertEqual(transport.activateCount, 1)
+            XCTAssertEqual(transport.startScanCount, 0)
+            XCTAssertEqual(monitor.connectionState, .idle)
+            XCTAssertFalse(monitor.isScanningForDevices)
+            XCTAssertTrue(monitor.discoveredDevices.isEmpty)
+
+            // Starting manual scan runs transport.startScan and filters advertisements through DJIMicMonitor.
+            monitor.startScanning()
+            XCTAssertEqual(transport.startScanCount, 1)
+            XCTAssertTrue(monitor.isScanningForDevices)
+            XCTAssertEqual(monitor.connectionState, .scanning)
+            XCTAssertEqual(monitor.discoveredDevices, [mic1, mic2])
+            XCTAssertFalse(transport.acceptedAdvertisementIDs.contains(lampID))
+
+            // Selecting mic1 stops scanning and executes transport.connect -> didConnect -> didSubscribe.
+            let expectedConnectedMic1 = DJIMicDevice(id: mic1.id, name: mic1.name)
+            monitor.connect(to: mic1)
+            XCTAssertEqual(transport.stopScanCount, 1)
+            XCTAssertEqual(transport.connectIDs, [mic1.id])
+            XCTAssertFalse(monitor.isScanningForDevices)
+            XCTAssertEqual(monitor.connectedDevice, expectedConnectedMic1)
+            XCTAssertEqual(monitor.connectionState, .connected(expectedConnectedMic1))
+
+            // Baseline telemetry establishes state without firing toggle; transitions emit edges.
+            transport.emitNotification(Self.makeValidTelemetryData(sequence: 1, flags: 0x01), from: mic1.id)
+            XCTAssertEqual(toggles, [])
+            transport.emitNotification(Self.makeValidTelemetryData(sequence: 2, flags: 0x11), from: mic1.id)
+            XCTAssertEqual(toggles, [true])
+            transport.emitNotification(Self.makeValidTelemetryData(sequence: 3, flags: 0x01), from: mic1.id)
+            XCTAssertEqual(toggles, [true, false])
+
+            // Unexpected disconnect resets detector baseline so reconnecting while recording does not false-trigger.
+            transport.emitDisconnect(peripheralID: mic1.id)
+            XCTAssertNil(monitor.connectedDevice)
+            XCTAssertEqual(monitor.connectionState, .reconnecting(expectedConnectedMic1))
+
+            monitor.connect(to: mic1)
+            XCTAssertEqual(monitor.connectionState, .connected(expectedConnectedMic1))
+            transport.emitNotification(Self.makeValidTelemetryData(sequence: 4, flags: 0x11), from: mic1.id)
+            XCTAssertEqual(toggles, [true, false], "Reconnect while mic is already recording must establish baseline only")
+        }
+    }
+
+    func testMonitorQueuedSavedConnectAndManualScanBeforePoweredOnPreservesDiscoveryScan() async {
+        await MainActor.run {
+            let saved = DJIMicDevice(id: UUID(), name: "DJI Mic 3 TX-f8a77d", rssi: -48)
+            let other = DJIMicDevice(id: UUID(), name: "DJI Mic 3 TX-a1c902", rssi: -64)
+
+            let transport = RecordingDJIMicBLETransport(
+                initialAvailability: .unknown,
+                advertisements: [
+                    DJIMicBLEAdvertisement(
+                        id: saved.id,
+                        advertisedName: saved.name,
+                        peripheralName: saved.name,
+                        serviceUUIDs: [DJIMicUUIDs.serviceShortUUIDString],
+                        rssi: -48
+                    ),
+                    DJIMicBLEAdvertisement(
+                        id: other.id,
+                        advertisedName: other.name,
+                        peripheralName: other.name,
+                        serviceUUIDs: [DJIMicUUIDs.serviceShortUUIDString],
+                        rssi: -64
+                    ),
+                ],
+                cachedIDs: [saved.id]
+            )
+
+            let monitor = DJIMicMonitor(transport: transport, autoReconnect: true, scanForAllServices: true)
+
+            // Queue saved-device connect AND manual discovery while Bluetooth is still `.unknown`.
+            monitor.connectSaved(uuid: saved.id, name: saved.name)
+            monitor.startScanning()
+            XCTAssertTrue(monitor.isScanningForDevices)
+            XCTAssertEqual(transport.startScanCount, 0)
+            XCTAssertEqual(transport.connectIDs, [])
+
+            // Bluetooth powers on: monitor must connect directly to `saved` AND start discovery scan
+            // WITHOUT cancelling the scan it just started!
+            transport.setAvailability(.poweredOn)
+            XCTAssertTrue(monitor.isScanningForDevices, "Manual discovery must stay active after .poweredOn replay")
+            XCTAssertEqual(transport.startScanCount, 1)
+            XCTAssertEqual(transport.stopScanCount, 0, "Replaying pending saved connect must not stop discovery scan")
+            XCTAssertEqual(transport.connectIDs, [saved.id])
+            XCTAssertEqual(monitor.connectedDevice?.id, saved.id)
+            XCTAssertEqual(monitor.discoveredDevices.map(\.id), [saved.id, other.id])
+
+            // Stopping discovery manually keeps the saved connection intact.
+            monitor.stopScanning()
+            XCTAssertFalse(monitor.isScanningForDevices)
+            XCTAssertEqual(transport.stopScanCount, 1)
+            XCTAssertEqual(monitor.connectedDevice?.id, saved.id)
+            XCTAssertEqual(monitor.connectionState, .connected(DJIMicDevice(id: saved.id, name: saved.name)))
+        }
+    }
+
     // MARK: - Cross-Platform DJIMicKit Model Tests
 
     func testDJIMicKitCrossPlatformModels() {
@@ -669,5 +868,86 @@ final class DJIMicProtocolUnitTests: XCTestCase {
 
         let event = DJIMicEvent.buttonToggled(isRecording: true, telemetry: telemetry)
         XCTAssertEqual(event, .buttonToggled(isRecording: true, telemetry: telemetry))
+    }
+}
+
+@MainActor
+private final class RecordingDJIMicBLETransport: DJIMicBLETransport {
+    weak var delegate: (any DJIMicBLETransportDelegate)?
+    private(set) var availability: DJIMicBluetoothAvailability
+    private let advertisements: [DJIMicBLEAdvertisement]
+    private let cachedIDs: Set<UUID>
+
+    private(set) var activateCount = 0
+    private(set) var deactivateCount = 0
+    private(set) var startScanCount = 0
+    private(set) var stopScanCount = 0
+    private(set) var connectIDs: [UUID] = []
+    private(set) var acceptedAdvertisementIDs: Set<UUID> = []
+    private var isScanning = false
+
+    init(
+        initialAvailability: DJIMicBluetoothAvailability,
+        advertisements: [DJIMicBLEAdvertisement],
+        cachedIDs: Set<UUID>
+    ) {
+        self.availability = initialAvailability
+        self.advertisements = advertisements
+        self.cachedIDs = cachedIDs
+    }
+
+    func activate() {
+        activateCount += 1
+    }
+
+    func deactivate() {
+        deactivateCount += 1
+        isScanning = false
+    }
+
+    func resetSession() {
+        isScanning = false
+    }
+
+    func setAvailability(_ availability: DJIMicBluetoothAvailability) {
+        self.availability = availability
+        delegate?.transportDidUpdateAvailability(availability)
+    }
+
+    func startScan(scanForAllServices: Bool) {
+        startScanCount += 1
+        isScanning = true
+        for ad in advertisements {
+            guard isScanning else { break }
+            if delegate?.transportDidDiscover(ad) == true {
+                acceptedAdvertisementIDs.insert(ad.id)
+            }
+        }
+    }
+
+    func stopScan() {
+        stopScanCount += 1
+        isScanning = false
+    }
+
+    func hasCachedPeripheral(id: UUID) -> Bool {
+        availability == .poweredOn && cachedIDs.contains(id)
+    }
+
+    func connect(peripheralID: UUID) {
+        connectIDs.append(peripheralID)
+        let name = advertisements.first(where: { $0.id == peripheralID })?.advertisedName
+        delegate?.transportDidConnect(peripheralID: peripheralID, peripheralName: name)
+        delegate?.transportDidSubscribe(peripheralID: peripheralID, peripheralName: name)
+    }
+
+    func cancelConnection(peripheralID: UUID?) {}
+
+    func emitNotification(_ data: Data, from peripheralID: UUID) {
+        delegate?.transportDidReceiveNotification(data, from: peripheralID)
+    }
+
+    func emitDisconnect(peripheralID: UUID) {
+        delegate?.transportDidDisconnect(peripheralID: peripheralID)
     }
 }

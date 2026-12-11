@@ -198,16 +198,23 @@ public struct DJIMicScanReconnectState: Equatable, Sendable {
         return .stopBLEScan
     }
 
-    /// Initiates a connection or reconnect to `device`. Explicit connects stop manual discovery.
+    /// Initiates a connection or reconnect to `device`.
+    ///
+    /// Explicit user device selections (`!isReconnect && !preservesUserScan`) stop manual discovery.
+    /// Replaying a pending saved-device connect on `.poweredOn` while manual discovery is active
+    /// passes `preservesUserScan: true` so the requested discovery scan is not cancelled.
     public mutating func beginConnect(
         to device: DJIMicDevice,
         isReconnect: Bool,
+        preservesUserScan: Bool = false,
         peripheralCached: Bool,
         bluetoothAvailability: DJIMicBluetoothAvailability
     ) -> ConnectEffect {
         if !isReconnect {
             isEnabled = true
-            isScanningForDevices = false
+            if !preservesUserScan {
+                isScanningForDevices = false
+            }
         }
         if let connected = connectedDevice, connected.id != device.id {
             connectedDevice = nil
@@ -400,7 +407,7 @@ public struct DJIMicScanReconnectState: Equatable, Sendable {
                     connectionState = isReconnect ? .reconnecting(target) : .connecting(target)
                     return .startDiscoveryScanAndConnect(device: target, isReconnect: isReconnect)
                 }
-                if connectedDevice == nil, reconnectTarget == nil {
+                if connectedDevice == nil {
                     connectionState = .scanning
                 }
                 return .startDiscoveryScan

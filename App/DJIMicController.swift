@@ -28,7 +28,8 @@ final class DJIMicController: ObservableObject {
     @Published private(set) var lastButtonPressAt: Date?
 
     private let defaults: UserDefaults
-    private var driver: (any DJIMicBLEDriver)?
+    private var monitor: DJIMicMonitor?
+    private var cancellables: Set<AnyCancellable> = []
     private var router = DJIMicTargetRouter<(DJIMicTargetEvent) -> Void>()
     private var wasConnected = false
 
@@ -118,18 +119,18 @@ final class DJIMicController: ObservableObject {
         preferences.save(to: defaults)
 
         if enabled {
-            let activeDriver = ensureDriver()
+            let activeMonitor = ensureMonitor()
             if let saved = preferences.savedDevice {
-                activeDriver.connectSaved(uuid: saved.id, name: saved.name)
+                activeMonitor.connectSaved(uuid: saved.id, name: saved.name)
             } else {
-                activeDriver.setEnabled(true)
+                activeMonitor.setEnabled(true)
             }
         } else {
             wasConnected = false
             lastButtonPressAt = nil
             handleHardwareDisconnect()
-            driver?.disconnect()
-            driver?.setEnabled(false)
+            monitor?.disconnect()
+            monitor?.setEnabled(false)
             isScanning = false
             connectionState = .idle
             discoveredDevices = []
@@ -140,13 +141,13 @@ final class DJIMicController: ObservableObject {
     /// Starts foreground BLE discovery for nearby DJI Mic transmitters without erasing reconnect intent.
     func startScanning() {
         guard preferences.enabled else { return }
-        ensureDriver().startScanning()
+        ensureMonitor().startScanning()
     }
 
     /// Stops an active user-initiated discovery scan and resumes saved-device reconnect if needed.
     func stopScanning() {
         guard isScanning else { return }
-        driver?.stopScanning()
+        monitor?.stopScanning()
     }
 
     /// Connects to a discovered transmitter and saves it as the preferred DJI Mic.
@@ -154,7 +155,7 @@ final class DJIMicController: ObservableObject {
         guard preferences.enabled else { return }
         preferences.rememberDevice(id: device.id, name: device.name)
         preferences.save(to: defaults)
-        ensureDriver().connect(to: device)
+        ensureMonitor().connect(to: device)
     }
 
     /// Forgets the saved transmitter, stops any hardware-started dictation, and disconnects the active peripheral.
@@ -164,7 +165,7 @@ final class DJIMicController: ObservableObject {
         wasConnected = false
         lastButtonPressAt = nil
         handleHardwareDisconnect()
-        driver?.disconnect()
+        monitor?.disconnect()
     }
 
     // MARK: - App Lifecycle
@@ -180,11 +181,11 @@ final class DJIMicController: ObservableObject {
                 alreadyActive = false
             }
             if let saved = preferences.foregroundDeviceToReconnect(isAlreadyConnectedOrConnecting: alreadyActive) {
-                ensureDriver().connectSaved(uuid: saved.id, name: saved.name)
+                ensureMonitor().connectSaved(uuid: saved.id, name: saved.name)
             }
         case .background:
             if preferences.shouldStopScanningOnBackground(isScanning: isScanning) {
-                driver?.stopScanning()
+                monitor?.stopScanning()
             }
         case .inactive:
             break
@@ -209,41 +210,53 @@ final class DJIMicController: ObservableObject {
 
     // MARK: - Internals
 
-    private func ensureDriver() -> any DJIMicBLEDriver {
-        if let driver { return driver }
+    private func ensureMonitor() -> DJIMicMonitor {
+        if let monitor { return monitor }
 
-        let created: any DJIMicBLEDriver
+        let created: DJIMicMonitor
         #if DEBUG
         if ProcessInfo.processInfo.environment["HERDR_MOCK_DJI_MIC"] == "devices" {
-            created = MockDJIMicBLEDriver()
+            created = DJIMicMonitor(
+                transport: MockDJIMicBLETransport(),
+                autoReconnect: true,
+                scanForAllServices: true
+            )
         } else {
-            created = LiveDJIMicBLEDriver()
+            created = DJIMicMonitor(autoReconnect: true, scanForAllServices: true)
         }
         #else
-        created = LiveDJIMicBLEDriver()
+        created = DJIMicMonitor(autoReconnect: true, scanForAllServices: true)
         #endif
 
         created.onButtonToggle = { [weak self] isRecording in
             self?.handleButtonToggle(isRecording: isRecording)
         }
-        created.onScanningChanged = { [weak self] scanning in
-            self?.isScanning = scanning
-        }
-        created.onConnectionStateChanged = { [weak self] state in
-            self?.handleDriverConnectionState(state)
-        }
-        created.onDiscoveredDevicesChanged = { [weak self] devices in
-            self?.discoveredDevices = devices
-        }
-        created.onConnectedDeviceChanged = { [weak self] device in
-            self?.handleDriverConnectedDevice(device)
-        }
+        created.$isScanningForDevices
+            .sink { [weak self] scanning in
+                self?.isScanning = scanning
+            }
+            .store(in: &cancellables)
+        created.$connectionState
+            .sink { [weak self] state in
+                self?.handleMonitorConnectionState(state)
+            }
+            .store(in: &cancellables)
+        created.$discoveredDevices
+            .sink { [weak self] devices in
+                self?.discoveredDevices = devices
+            }
+            .store(in: &cancellables)
+        created.$connectedDevice
+            .sink { [weak self] device in
+                self?.handleMonitorConnectedDevice(device)
+            }
+            .store(in: &cancellables)
 
-        self.driver = created
+        self.monitor = created
         return created
     }
 
-    private func handleDriverConnectionState(_ state: DJIMicConnectionState) {
+    private func handleMonitorConnectionState(_ state: DJIMicConnectionState) {
         let previouslyConnected = wasConnected
         wasConnected = state.isConnected
         connectionState = state
@@ -255,7 +268,7 @@ final class DJIMicController: ObservableObject {
         }
     }
 
-    private func handleDriverConnectedDevice(_ device: DJIMicDevice?) {
+    private func handleMonitorConnectedDevice(_ device: DJIMicDevice?) {
         connectedDevice = device
         if let device,
            preferences.enabled,
@@ -277,94 +290,16 @@ final class DJIMicController: ObservableObject {
     }
 }
 
-// MARK: - BLE Driver Adapter
-
-@MainActor
-private protocol DJIMicBLEDriver: AnyObject {
-    var onScanningChanged: ((Bool) -> Void)? { get set }
-    var onConnectionStateChanged: ((DJIMicConnectionState) -> Void)? { get set }
-    var onDiscoveredDevicesChanged: (([DJIMicDevice]) -> Void)? { get set }
-    var onConnectedDeviceChanged: ((DJIMicDevice?) -> Void)? { get set }
-    var onButtonToggle: ((Bool) -> Void)? { get set }
-
-    func setEnabled(_ enabled: Bool)
-    func startScanning()
-    func stopScanning()
-    func connect(to device: DJIMicDevice)
-    func connectSaved(uuid: UUID, name: String)
-    func disconnect()
-}
-
-@MainActor
-private final class LiveDJIMicBLEDriver: DJIMicBLEDriver {
-    var onScanningChanged: ((Bool) -> Void)?
-    var onConnectionStateChanged: ((DJIMicConnectionState) -> Void)?
-    var onDiscoveredDevicesChanged: (([DJIMicDevice]) -> Void)?
-    var onConnectedDeviceChanged: ((DJIMicDevice?) -> Void)?
-    var onButtonToggle: ((Bool) -> Void)?
-
-    private let monitor: DJIMicMonitor
-    private var cancellables: Set<AnyCancellable> = []
-
-    init() {
-        let monitor = DJIMicMonitor(autoReconnect: true, scanForAllServices: true)
-        self.monitor = monitor
-        monitor.onButtonToggle = { [weak self] isRecording in
-            self?.onButtonToggle?(isRecording)
-        }
-        monitor.$isScanningForDevices
-            .sink { [weak self] scanning in
-                self?.onScanningChanged?(scanning)
-            }
-            .store(in: &cancellables)
-        monitor.$connectionState
-            .sink { [weak self] state in
-                self?.onConnectionStateChanged?(state)
-            }
-            .store(in: &cancellables)
-        monitor.$discoveredDevices
-            .sink { [weak self] devices in
-                self?.onDiscoveredDevicesChanged?(devices)
-            }
-            .store(in: &cancellables)
-        monitor.$connectedDevice
-            .sink { [weak self] device in
-                self?.onConnectedDeviceChanged?(device)
-            }
-            .store(in: &cancellables)
-    }
-
-    func setEnabled(_ enabled: Bool) {
-        monitor.setEnabled(enabled)
-    }
-
-    func startScanning() {
-        monitor.startScanning()
-    }
-
-    func stopScanning() {
-        monitor.stopScanning()
-    }
-
-    func connect(to device: DJIMicDevice) {
-        monitor.connect(to: device)
-    }
-
-    func connectSaved(uuid: UUID, name: String) {
-        monitor.connectSaved(uuid: uuid, name: name)
-    }
-
-    func disconnect() {
-        monitor.disconnect()
-    }
-}
-
 #if DEBUG
-/// Lightweight simulated BLE driver for UI tests (`HERDR_MOCK_DJI_MIC=devices`).
-/// Drives the real `DJIMicScanReconnectState` and feeds all transitions through `DJIMicController`'s
-/// standard driver callbacks so the controller's state, preference, and disconnect handlers run identically.
+/// Simulated `DJIMicBLETransport` for UI tests (`HERDR_MOCK_DJI_MIC=devices`).
+///
+/// Sits strictly below `DJIMicMonitor`'s shared state machine and effect executor:
+/// - Does nothing on `init` or `activate()` (never emits advertisements until `DJIMicMonitor` calls `startScan`).
+/// - Feeds raw BLE advertisements through `DJIMicMonitor.transportDidDiscover(_:)` so real advertisement
+///   filtering and reducer transitions run identically to CoreBluetooth.
+/// - Connects and subscribes only when `DJIMicMonitor` executes `connect(peripheralID:)`.
 @MainActor
-private final class MockDJIMicBLEDriver: DJIMicBLEDriver {
+private final class MockDJIMicBLETransport: DJIMicBLETransport {
     private static let mockDevices: [DJIMicDevice] = [
         DJIMicDevice(
             id: UUID(uuidString: "11111111-2222-3333-4444-555555555551")!,
@@ -378,63 +313,67 @@ private final class MockDJIMicBLEDriver: DJIMicBLEDriver {
         ),
     ]
 
-    var onScanningChanged: ((Bool) -> Void)?
-    var onConnectionStateChanged: ((DJIMicConnectionState) -> Void)?
-    var onDiscoveredDevicesChanged: (([DJIMicDevice]) -> Void)?
-    var onConnectedDeviceChanged: ((DJIMicDevice?) -> Void)?
-    var onButtonToggle: ((Bool) -> Void)?
+    weak var delegate: (any DJIMicBLETransportDelegate)?
+    private(set) var availability: DJIMicBluetoothAvailability = .unknown
+    private var isScanning = false
+    private var connectedPeripheralID: UUID?
 
-    private var coordinator = DJIMicScanReconnectState()
-    private var discoveredDevices: [DJIMicDevice] = []
+    func activate() {
+        availability = .poweredOn
+    }
 
-    func setEnabled(_ enabled: Bool) {
-        if enabled {
-            _ = coordinator.setEnabled(bluetoothAvailability: .poweredOn)
-            discoveredDevices = []
-        } else {
-            coordinator.setDisabled()
-            discoveredDevices = []
+    func deactivate() {
+        isScanning = false
+        connectedPeripheralID = nil
+        availability = .unknown
+    }
+
+    func resetSession() {
+        isScanning = false
+        connectedPeripheralID = nil
+    }
+
+    func startScan(scanForAllServices: Bool) {
+        guard availability == .poweredOn else { return }
+        isScanning = true
+        for device in Self.mockDevices {
+            guard isScanning else { break }
+            _ = delegate?.transportDidDiscover(
+                DJIMicBLEAdvertisement(
+                    id: device.id,
+                    advertisedName: device.name,
+                    peripheralName: device.name,
+                    serviceUUIDs: [DJIMicUUIDs.serviceShortUUIDString],
+                    manufacturerData: nil,
+                    rssi: device.rssi ?? 127
+                )
+            )
         }
-        publish()
     }
 
-    func startScanning() {
-        _ = coordinator.startUserScan(bluetoothAvailability: .poweredOn)
-        discoveredDevices = Self.mockDevices
-        publish()
+    func stopScan() {
+        isScanning = false
     }
 
-    func stopScanning() {
-        _ = coordinator.stopUserScan(bluetoothPoweredOn: true, autoReconnect: true)
-        publish()
+    func hasCachedPeripheral(id: UUID) -> Bool {
+        guard availability == .poweredOn else { return false }
+        return Self.mockDevices.contains(where: { $0.id == id })
     }
 
-    func connect(to device: DJIMicDevice) {
-        _ = coordinator.beginConnect(
-            to: device,
-            isReconnect: false,
-            peripheralCached: true,
-            bluetoothAvailability: .poweredOn
-        )
-        coordinator.handlePeripheralConnected(device)
-        coordinator.handleSubscribed(device)
-        publish()
+    func connect(peripheralID: UUID) {
+        guard availability == .poweredOn,
+              let device = Self.mockDevices.first(where: { $0.id == peripheralID }) else {
+            return
+        }
+        connectedPeripheralID = peripheralID
+        delegate?.transportDidConnect(peripheralID: device.id, peripheralName: device.name)
+        delegate?.transportDidSubscribe(peripheralID: device.id, peripheralName: device.name)
     }
 
-    func connectSaved(uuid: UUID, name: String) {
-        connect(to: DJIMicDevice(id: uuid, name: name))
-    }
-
-    func disconnect() {
-        coordinator.disconnect(bluetoothAvailability: .poweredOn)
-        publish()
-    }
-
-    private func publish() {
-        onScanningChanged?(coordinator.isScanningForDevices)
-        onDiscoveredDevicesChanged?(discoveredDevices)
-        onConnectedDeviceChanged?(coordinator.connectedDevice)
-        onConnectionStateChanged?(coordinator.connectionState)
+    func cancelConnection(peripheralID: UUID?) {
+        if peripheralID == nil || connectedPeripheralID == peripheralID {
+            connectedPeripheralID = nil
+        }
     }
 }
 #endif

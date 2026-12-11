@@ -18,6 +18,16 @@ final class WebAccessApprovals: ObservableObject {
     /// The request the sheet is open on.
     @Published var presented: ApprovalRequest?
 
+    /// The request currently presented by `webAccessApprovalSheet(_:active:)`.
+    func activePresentation(active: Bool) -> ApprovalRequest? {
+        active ? presented : nil
+    }
+
+    /// Whether `webAccessApprovalSheet(_:active:)` currently presents an approval sheet.
+    func isPresentingSheet(active: Bool) -> Bool {
+        activePresentation(active: active) != nil
+    }
+
     /// The interval between lists while in the foreground.
     static let pollInterval: UInt64 = 5_000_000_000
 

@@ -16,6 +16,16 @@ final class PairApprovals: ObservableObject {
     /// The request the sheet is open on.
     @Published var presented: PairRequest?
 
+    /// The request currently presented by `pairApprovalSheet(_:active:)`.
+    func activePresentation(active: Bool) -> PairRequest? {
+        active ? presented : nil
+    }
+
+    /// Whether `pairApprovalSheet(_:active:)` currently presents an approval sheet.
+    func isPresentingSheet(active: Bool) -> Bool {
+        activePresentation(active: active) != nil
+    }
+
     static let pollInterval: UInt64 = 5_000_000_000
 
     private let account = HerdrUpAccount.shared

@@ -769,9 +769,6 @@ struct TopicsPane: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// True when a modal presented from the sibling `TopicsList` column (New Topic, About, Rename)
-    /// covers the pane on wide layouts. Gates DJI Mic hardware registration only.
-    @State private var listCovered = false
 
     /// iPad: the topics column's width. The desktop's 320 (Apple clean's 299 widened).
     static let columnWidth: CGFloat = 320
@@ -816,7 +813,6 @@ struct TopicsPane: View {
             Rectangle().fill(Palette.hairlineQuiet).frame(width: 1)
         }
         .background(Palette.groundMachine)
-        .onPreferenceChange(ChatCoveredKey.self) { listCovered = $0 }
         .transition(reduceMotion || !AppMotion.allowed
             ? AppMotion.opacityTransition
             : .move(edge: .leading).combined(with: .opacity))
@@ -912,7 +908,7 @@ struct TopicsPane: View {
         TopicChat(client: client, model: model, chat: model.chatModel(for: topic.id), topic: topic,
                   viewer: viewer, eventsPaneID: eventsPaneID,
                   isActive: isActive && scenePhase.mountsChat, live: live,
-                  isHardwareCovered: isHardwareCovered || listCovered,
+                  isHardwareCovered: isHardwareCovered,
                   showsBack: compact,
                   onOpenInbox: onOpenInbox,
                   onShowColumn: !compact && model.columnHidden ? toggleColumn : nil,
@@ -1554,7 +1550,6 @@ private struct TopicChat: View {
     @State private var sendPresses = 0
     @State private var actionNote: String?
     @State private var showAttachSheet = false
-    @State private var topicCovered = false
     #if DEBUG
     /// The `callsProbe` labels.
     @State private var sendCallsProbe = ""
@@ -1631,7 +1626,6 @@ private struct TopicChat: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("topic-chat")
         .chatSheets(client: client, model: chat, viewer: viewer, presents: isActive, onOpenTerminal: onOpenTerminal)
-        .onPreferenceChange(ChatCoveredKey.self) { topicCovered = $0 }
     }
 
     /// For the UI tests (DEBUG, topics mock): what the mocks received, as LABELS (GramView's
@@ -1847,7 +1841,7 @@ private struct TopicChat: View {
                 MicButton(
                     text: $draft.reply,
                     isActive: isActive,
-                    isHardwareCovered: isHardwareCovered || topicCovered || showAttachSheet,
+                    isHardwareCovered: isHardwareCovered || showAttachSheet,
                     recording: $dictating,
                     context: VoiceContext(
                         activeAgent: model.agentName.isEmpty ? nil : model.agentName,

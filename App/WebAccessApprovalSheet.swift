@@ -404,7 +404,7 @@ extension View {
     /// sheet can't be presented from under another). A sheet on iPad is a centred form sheet.
     func webAccessApprovalSheet(_ approvals: WebAccessApprovals, active: Bool) -> some View {
         sheet(item: Binding(
-            get: { active ? approvals.presented : nil },
+            get: { approvals.activePresentation(active: active) },
             set: { if $0 == nil, let request = approvals.presented { approvals.closed(request) } }
         )) { request in
             WebAccessApprovalSheet(request: request) { approvals.closed(request) }

@@ -152,7 +152,7 @@ public enum DJIMicToggleAction: Equatable, Sendable {
 ///
 /// Button transitions:
 /// - Rising edge (`.started`, `0 -> 1`):
-///   - `.idle` / `.denied` / `.unavailable` (when composer is enabled) -> `.start`
+///   - `.idle` / `.denied` / `.unavailable` (when composer is enabled and not covered by a modal) -> `.start`
 ///   - `.recording` -> `.stop`
 ///   - `.requesting` / `.transcribing` -> `.ignore`
 /// - Falling edge (`.stopped`, `1 -> 0`):
@@ -166,7 +166,8 @@ public enum DJIMicTogglePolicy {
     public static func action(
         for state: SpeechDictationState,
         edge: DJIMicButtonEdge,
-        composerEnabled: Bool = true
+        composerEnabled: Bool = true,
+        isCoveredByModal: Bool = false
     ) -> DJIMicToggleAction {
         switch edge {
         case .started:
@@ -176,7 +177,7 @@ public enum DJIMicTogglePolicy {
             case .requesting, .transcribing:
                 return .ignore
             case .idle, .denied, .unavailable:
-                return composerEnabled ? .start : .ignore
+                return (composerEnabled && !isCoveredByModal) ? .start : .ignore
             }
         case .stopped:
             switch state {
@@ -201,6 +202,34 @@ public enum DJIMicTogglePolicy {
         }
     }
 
+    /// Resolves any ``DJIMicTargetEvent`` against current dictation, hardware-ownership,
+    /// composer-enabled, and modal-cover state.
+    ///
+    /// While `isCoveredByModal == true`, rising edges never start a new dictation session, while
+    /// falling edges (`.stopped`) and `.hardwareLinkLost` still stop an in-flight session.
+    public static func resolve(
+        event: DJIMicTargetEvent,
+        state: SpeechDictationState,
+        startedByHardware: Bool,
+        composerEnabled: Bool = true,
+        isCoveredByModal: Bool = false
+    ) -> DJIMicToggleAction {
+        switch event {
+        case .buttonPressed(let edge):
+            return action(
+                for: state,
+                edge: edge,
+                composerEnabled: composerEnabled,
+                isCoveredByModal: isCoveredByModal
+            )
+        case .hardwareLinkLost:
+            return disconnectAction(
+                for: state,
+                startedByHardware: startedByHardware
+            )
+        }
+    }
+
     /// Whether a composer should cancel an in-flight dictation session.
     ///
     /// Strictly tied to real pane/tab foregrounding (`isPaneActive`) and app foregrounding (`isSceneActive`).
@@ -213,37 +242,29 @@ public enum DJIMicTogglePolicy {
         !isPaneActive || !isSceneActive
     }
 
-    /// Whether a composer may register as a DJI Mic hardware button target.
+    /// Whether a composer should stay registered as a DJI Mic hardware target.
     ///
-    /// Requires the enclosing pane/tab to be active, the app scene to be `.active`, AND no modal,
-    /// sheet, or root approval overlay covering the composer (`!isCoveredByModal`).
-    public static func isHardwareTargetEligible(
+    /// Requires the enclosing pane/tab to be active and the app scene to be `.active`.
+    /// When covered by a modal/sheet (`isCoveredByModal == true`), an idle/inactive composer unregisters
+    /// immediately so it cannot start dictation behind the sheet or block a modal's own composer; an
+    /// active dictation session (`.requesting` or `.recording`) stays registered until it leaves those
+    /// states so transmitter Stop (`.stopped`) and `.hardwareLinkLost` still reach it.
+    public static func shouldRegisterHardwareTarget(
         isPaneActive: Bool,
         isSceneActive: Bool,
-        isCoveredByModal: Bool
+        isCoveredByModal: Bool,
+        dictationState: SpeechDictationState
     ) -> Bool {
-        isPaneActive && isSceneActive && !isCoveredByModal
-    }
-
-    /// Whether `RootView` currently presents a modal sheet, cover, or alert above Chat / Gram / Topics,
-    /// including browser (`WebAccessApprovals`) and device (`PairApprovals`) approval sheets.
-    public static func isRootCoveredByModal(
-        hasPendingInvite: Bool,
-        hasInviteFailure: Bool,
-        hasPendingPairing: Bool,
-        hasPairingFailure: Bool,
-        accountScreenVisible: Bool,
-        hasPendingWebApproval: Bool,
-        hasPendingPairApproval: Bool,
-        hasAccountNotice: Bool
-    ) -> Bool {
-        if hasPendingInvite || hasInviteFailure || hasPendingPairing || hasPairingFailure {
+        guard isPaneActive && isSceneActive else { return false }
+        if !isCoveredByModal {
             return true
         }
-        guard !accountScreenVisible else {
+        switch dictationState {
+        case .requesting, .recording:
+            return true
+        case .idle, .transcribing, .denied, .unavailable:
             return false
         }
-        return hasPendingWebApproval || hasPendingPairApproval || hasAccountNotice
     }
 }
 

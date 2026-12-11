@@ -311,16 +311,12 @@ struct RootView: View {
     }
 
     private var rootCoveredByModal: Bool {
-        DJIMicTogglePolicy.isRootCoveredByModal(
-            hasPendingInvite: invites.pending != nil,
-            hasInviteFailure: invites.failure != nil,
-            hasPendingPairing: pairing.pending != nil,
-            hasPairingFailure: pairing.failure != nil,
-            accountScreenVisible: herdrupAccount.screenVisible,
-            hasPendingWebApproval: webAccess.presented != nil,
-            hasPendingPairApproval: pairApprovals.presented != nil,
-            hasAccountNotice: herdrupAccount.notice != nil
-        )
+        let rootAccountOverlaysActive = !herdrupAccount.screenVisible
+        return invites.isPresentingCover
+            || pairing.isPresentingCover
+            || herdrupAccount.isPresentingNotice(root: true)
+            || webAccess.isPresentingSheet(active: rootAccountOverlaysActive)
+            || pairApprovals.isPresentingSheet(active: rootAccountOverlaysActive)
     }
 
     @ViewBuilder

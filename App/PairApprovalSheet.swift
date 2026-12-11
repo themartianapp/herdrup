@@ -472,7 +472,7 @@ extension View {
     /// root while the account page is closed; the account page while it is open).
     func pairApprovalSheet(_ approvals: PairApprovals, active: Bool) -> some View {
         sheet(item: Binding(
-            get: { active ? approvals.presented : nil },
+            get: { approvals.activePresentation(active: active) },
             set: { if $0 == nil, let request = approvals.presented { approvals.closed(request) } }
         )) { request in
             PairApprovalSheet(request: request) { approvals.closed(request) }
