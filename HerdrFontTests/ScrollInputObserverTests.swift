@@ -57,18 +57,31 @@ final class ScrollInputObserverTests: XCTestCase {
         XCTAssertFalse(scrollView.gestureRecognizers?.contains(pan) ?? false, "stop() takes it off the scroll view")
     }
 
-    /// UIKit only moves a recognizer to `.cancelled` from `.began`/`.changed`, so a fresh one.
-    func testACancelledWheelGestureSettlesTheTakeoverToo() throws {
+    /// UIKit ignores a `.cancelled` assigned to a recognizer it is not tracking, so the cancelled
+    /// phase goes through a recognizer whose state the test owns.
+    func testACancelledWheelGestureSettlesTheTakeoverToo() {
+        var inputs = 0
         var ends = 0
-        let (observer, _, window) = attachedObserver(onScrollInput: {})
+        let (observer, _, window) = attachedObserver(onScrollInput: { inputs += 1 })
         observer.onScrollInputEnded = { ends += 1 }
         defer { observer.stop(); _ = window }
-        let pan = try XCTUnwrap(observer.scrollInput)
-        pan.state = .began
+        let pan = StatePan()
+        pan.stubbedState = .began
         observer.scrolled(pan)
-        pan.state = .cancelled
+        XCTAssertEqual(inputs, 1)
+        XCTAssertEqual(ends, 0)
+        pan.stubbedState = .cancelled
         observer.scrolled(pan)
+        XCTAssertEqual(inputs, 1)
         XCTAssertEqual(ends, 1, "a cancelled gesture settles the reader's takeover (#1242)")
+    }
+
+    private final class StatePan: UIPanGestureRecognizer {
+        var stubbedState: UIGestureRecognizer.State = .possible
+        override var state: UIGestureRecognizer.State {
+            get { stubbedState }
+            set { stubbedState = newValue }
+        }
     }
 
     func testWithoutAListenerTheRecognizerStaysOff() throws {
