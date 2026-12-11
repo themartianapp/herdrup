@@ -546,14 +546,24 @@ public final class DJIMicMonitor: ObservableObject {
 
     // MARK: - Non-isolated CoreBluetooth delegate proxy
 
+    /// Transfers main-queue-confined CoreBluetooth Objective-C objects across Swift 6's
+    /// region-isolation boundary into `MainActor.assumeIsolated`. Safe because `CBCentralManager`
+    /// is initialized with `queue: .main`, so CoreBluetooth invokes every delegate method
+    /// synchronously on the main actor's executor.
+    private struct MainQueueTransfer<Value>: @unchecked Sendable {
+        let value: Value
+        init(_ value: Value) { self.value = value }
+    }
+
     /// Forwards synchronous main-queue CoreBluetooth callbacks into `@MainActor` ``DJIMicMonitor``
-    /// using `MainActor.assumeIsolated`, avoiding non-Sendable capture warnings under Swift 6.
+    /// using `MainActor.assumeIsolated`, avoiding non-Sendable capture errors under Swift 6.
     private final class DelegateProxy: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, @unchecked Sendable {
         weak var owner: DJIMicMonitor?
 
         func centralManagerDidUpdateState(_ central: CBCentralManager) {
+            let centralBox = MainQueueTransfer(central)
             MainActor.assumeIsolated {
-                owner?.handleDidUpdateState(central)
+                owner?.handleDidUpdateState(centralBox.value)
             }
         }
 
@@ -563,60 +573,84 @@ public final class DJIMicMonitor: ObservableObject {
             advertisementData: [String: Any],
             rssi RSSI: NSNumber
         ) {
+            let centralBox = MainQueueTransfer(central)
+            let peripheralBox = MainQueueTransfer(peripheral)
+            let advertisedName = advertisementData[CBAdvertisementDataLocalNameKey] as? String
+            let serviceUUIDs = (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID])?.map(\.uuidString) ?? []
+            let manufacturerData = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data
+            let rssiValue = RSSI.intValue
             MainActor.assumeIsolated {
-                let advertisedName = advertisementData[CBAdvertisementDataLocalNameKey] as? String
-                let serviceUUIDs = (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID])?.map(\.uuidString) ?? []
-                let manufacturerData = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data
                 owner?.handleDidDiscover(
-                    central: central,
-                    peripheral: peripheral,
+                    central: centralBox.value,
+                    peripheral: peripheralBox.value,
                     advertisedName: advertisedName,
                     serviceUUIDs: serviceUUIDs,
                     manufacturerData: manufacturerData,
-                    rssi: RSSI.intValue
+                    rssi: rssiValue
                 )
             }
         }
 
         func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+            let centralBox = MainQueueTransfer(central)
+            let peripheralBox = MainQueueTransfer(peripheral)
             MainActor.assumeIsolated {
-                owner?.handleDidConnect(central, peripheral: peripheral)
+                owner?.handleDidConnect(centralBox.value, peripheral: peripheralBox.value)
             }
         }
 
         func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+            let centralBox = MainQueueTransfer(central)
+            let peripheralBox = MainQueueTransfer(peripheral)
             MainActor.assumeIsolated {
-                owner?.handleDidFailToConnect(central, peripheral: peripheral)
+                owner?.handleDidFailToConnect(centralBox.value, peripheral: peripheralBox.value)
             }
         }
 
         func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+            let centralBox = MainQueueTransfer(central)
+            let peripheralBox = MainQueueTransfer(peripheral)
             MainActor.assumeIsolated {
-                owner?.handleDidDisconnect(central, peripheral: peripheral)
+                owner?.handleDidDisconnect(centralBox.value, peripheral: peripheralBox.value)
             }
         }
 
         func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+            let peripheralBox = MainQueueTransfer(peripheral)
             MainActor.assumeIsolated {
-                owner?.handleDidDiscoverServices(peripheral, error: error)
+                owner?.handleDidDiscoverServices(peripheralBox.value, error: error)
             }
         }
 
         func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+            let peripheralBox = MainQueueTransfer(peripheral)
+            let serviceBox = MainQueueTransfer(service)
             MainActor.assumeIsolated {
-                owner?.handleDidDiscoverCharacteristics(peripheral, service: service, error: error)
+                owner?.handleDidDiscoverCharacteristics(peripheralBox.value, service: serviceBox.value, error: error)
             }
         }
 
         func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+            let peripheralBox = MainQueueTransfer(peripheral)
+            let characteristicBox = MainQueueTransfer(characteristic)
             MainActor.assumeIsolated {
-                owner?.handleDidUpdateNotificationState(peripheral, characteristic: characteristic, error: error)
+                owner?.handleDidUpdateNotificationState(
+                    peripheralBox.value,
+                    characteristic: characteristicBox.value,
+                    error: error
+                )
             }
         }
 
         func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+            let peripheralBox = MainQueueTransfer(peripheral)
+            let characteristicBox = MainQueueTransfer(characteristic)
             MainActor.assumeIsolated {
-                owner?.handleDidUpdateValue(peripheral, characteristic: characteristic, error: error)
+                owner?.handleDidUpdateValue(
+                    peripheralBox.value,
+                    characteristic: characteristicBox.value,
+                    error: error
+                )
             }
         }
     }
