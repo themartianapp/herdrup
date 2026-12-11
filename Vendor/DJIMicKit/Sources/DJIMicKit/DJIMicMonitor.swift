@@ -79,14 +79,23 @@ public protocol DJIMicBLETransport: AnyObject {
     /// Stops scanning, cancels any active connection, clears cached handles, and releases the BLE stack.
     func deactivate()
 
-    /// Stops scanning and clears cached handles without tearing down the central manager (`.resetting`).
+    /// Stops scanning and clears cached handles without tearing down the central manager
+    /// or issuing radio commands while Bluetooth is unavailable (`.poweredOff`, `.unauthorized`,
+    /// `.unsupported`, `.resetting`).
     func resetSession()
 
     func startScan(scanForAllServices: Bool)
     func stopScan()
     func hasCachedPeripheral(id: UUID) -> Bool
     func connect(peripheralID: UUID)
-    func cancelConnection(peripheralID: UUID?)
+
+    /// Cancels an active or in-flight connection.
+    ///
+    /// Returns `true` if the underlying BLE stack has an asynchronous cancellation in flight
+    /// that will deliver `transportDidDisconnect(peripheralID:)` (or `transportDidFailToConnect`),
+    /// or `false` if the peripheral was already disconnected / cancelled synchronously.
+    @discardableResult
+    func cancelConnection(peripheralID: UUID?) -> Bool
 }
 
 /// Main-actor BLE monitor for DJI Mic transmitters (DJI Mic 3 verified).
@@ -173,11 +182,23 @@ public final class DJIMicMonitor {
 
     private let transport: any DJIMicBLETransport
     private var activePeripheralID: UUID?
+    private var pendingCancellationIDs: Set<UUID> = []
+    private var deferredConnectID: UUID?
     private var coordinator = DJIMicScanReconnectState()
     private var detector: DJIMicButtonDetector
     private var reconnectTask: Task<Void, Never>?
     private var reconnectAttempt: Int = 0
     private var subscribers: [UUID: AsyncStream<DJIMicEvent>.Continuation] = [:]
+
+    /// Test-injectable reconnect backoff sleep hook; defaults to `Task.sleep(for: .seconds(_:))`.
+    internal var reconnectSleep: @MainActor (Int) async -> Bool = { seconds in
+        do {
+            try await Task.sleep(for: .seconds(seconds))
+            return true
+        } catch {
+            return false
+        }
+    }
 
     /// Creates a monitor backed by `transport` without activating Bluetooth yet.
     public init(
@@ -227,6 +248,8 @@ public final class DJIMicMonitor {
             cancelReconnect()
             transport.deactivate()
             activePeripheralID = nil
+            pendingCancellationIDs.removeAll()
+            deferredConnectID = nil
             detector.reset()
             discoveredDevices.removeAll()
             coordinator.setDisabled()
@@ -247,14 +270,12 @@ public final class DJIMicMonitor {
             break
         case .startBLEScan:
             startBLEScan()
-        case .cancelReconnect:
-            cancelReconnect()
         case .resetBluetoothSession:
             resetBluetoothSession()
         }
     }
 
-    /// Stops an active user-initiated BLE discovery scan and resumes auto-reconnect if a saved device is disconnected.
+    /// Stops an active user-initiated BLE discovery scan and resumes any explicit pending target scan or auto-reconnect.
     public func stopScanning() {
         let poweredOn = transport.availability == .poweredOn
         let effect = coordinator.stopUserScan(
@@ -271,6 +292,15 @@ public final class DJIMicMonitor {
         case .stopBLEScanAndResumeReconnect(let target):
             transport.stopScan()
             scheduleReconnect(for: target)
+        case .stopBLEScanAndResumeTargetScan(let target):
+            transport.stopScan()
+            if transport.availability == .poweredOn {
+                if transport.hasCachedPeripheral(id: target.id) {
+                    beginConnect(to: target, isReconnect: false, preservesUserScan: false)
+                } else {
+                    startBLEScan()
+                }
+            }
         }
     }
 
@@ -294,9 +324,15 @@ public final class DJIMicMonitor {
     public func disconnect() {
         cancelReconnect()
         reconnectAttempt = 0
-        transport.stopScan()
-        transport.cancelConnection(peripheralID: activePeripheralID)
-        activePeripheralID = nil
+        deferredConnectID = nil
+        if transport.availability == .poweredOn {
+            transport.stopScan()
+            cancelActivePeripheralConnection()
+        } else {
+            transport.resetSession()
+            activePeripheralID = nil
+            pendingCancellationIDs.removeAll()
+        }
         detector.reset()
 
         coordinator.disconnect(bluetoothAvailability: transport.availability)
@@ -310,19 +346,77 @@ public final class DJIMicMonitor {
         transport.startScan(scanForAllServices: scanForAllServices)
     }
 
+    private func cancelActivePeripheralConnection() {
+        guard let existing = activePeripheralID else { return }
+        activePeripheralID = nil
+        if deferredConnectID == existing {
+            deferredConnectID = nil
+        }
+        pendingCancellationIDs.insert(existing)
+        let hasPendingAsyncDisconnect = transport.cancelConnection(peripheralID: existing)
+        if !hasPendingAsyncDisconnect {
+            pendingCancellationIDs.remove(existing)
+        }
+    }
+
+    private func connectOrDefer(peripheralID: UUID) {
+        activePeripheralID = peripheralID
+        if pendingCancellationIDs.contains(peripheralID) {
+            deferredConnectID = peripheralID
+        } else {
+            deferredConnectID = nil
+            transport.connect(peripheralID: peripheralID)
+        }
+    }
+
+    private func consumePendingCancellationIfNeeded(for peripheralID: UUID) -> Bool {
+        guard pendingCancellationIDs.remove(peripheralID) != nil else {
+            return false
+        }
+        if deferredConnectID == peripheralID,
+           activePeripheralID == peripheralID,
+           coordinator.isEnabled,
+           transport.availability == .poweredOn {
+            deferredConnectID = nil
+            if transport.hasCachedPeripheral(id: peripheralID) {
+                transport.connect(peripheralID: peripheralID)
+            } else if let target = coordinator.reconnectTarget, target.id == peripheralID {
+                let isReconnect: Bool
+                if case .reconnecting = coordinator.connectionState {
+                    isReconnect = true
+                } else {
+                    isReconnect = false
+                }
+                beginConnect(
+                    to: target,
+                    isReconnect: isReconnect,
+                    preservesUserScan: coordinator.isScanningForDevices
+                )
+            }
+        }
+        return true
+    }
+
     @discardableResult
     private func beginConnect(
         to device: DJIMicDevice,
         isReconnect: Bool,
         preservesUserScan: Bool
     ) -> DJIMicScanReconnectState.ConnectEffect {
+        let availability = transport.availability
         if let existing = activePeripheralID, existing != device.id {
-            transport.cancelConnection(peripheralID: existing)
-            activePeripheralID = nil
+            if availability == .poweredOn {
+                cancelActivePeripheralConnection()
+            } else {
+                activePeripheralID = nil
+                deferredConnectID = nil
+            }
             detector.reset()
         }
+        if let deferred = deferredConnectID, deferred != device.id {
+            deferredConnectID = nil
+        }
 
-        let availability = transport.availability
         let peripheralCached = (availability == .poweredOn) && transport.hasCachedPeripheral(id: device.id)
 
         let effect = coordinator.beginConnect(
@@ -335,15 +429,19 @@ public final class DJIMicMonitor {
         publishCoordinatorState()
 
         switch effect {
+        case .alreadyConnected(let stopBLEScan):
+            if stopBLEScan {
+                transport.stopScan()
+            }
         case .waitForBluetoothPowerOn:
-            break
+            deferredConnectID = nil
         case .connectDirect(let stopBLEScan):
             if stopBLEScan {
                 transport.stopScan()
             }
-            activePeripheralID = device.id
-            transport.connect(peripheralID: device.id)
+            connectOrDefer(peripheralID: device.id)
         case .scanForTarget:
+            deferredConnectID = nil
             startBLEScan()
         }
         return effect
@@ -360,8 +458,9 @@ public final class DJIMicMonitor {
         let preferScanFallback = reconnectAttempt.isMultiple(of: 2)
 
         reconnectTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(delaySeconds))
-            guard !Task.isCancelled, let self else { return }
+            guard let self else { return }
+            let completed = await self.reconnectSleep(delaySeconds)
+            guard completed, !Task.isCancelled else { return }
             guard self.transport.availability == .poweredOn else {
                 return
             }
@@ -393,6 +492,8 @@ public final class DJIMicMonitor {
         cancelReconnect()
         transport.resetSession()
         activePeripheralID = nil
+        pendingCancellationIDs.removeAll()
+        deferredConnectID = nil
         detector.reset()
         discoveredDevices.removeAll()
     }
@@ -401,12 +502,6 @@ public final class DJIMicMonitor {
         switch effect {
         case .none:
             break
-        case .cancelReconnectAndStopScan:
-            cancelReconnect()
-            transport.stopScan()
-            transport.cancelConnection(peripheralID: activePeripheralID)
-            activePeripheralID = nil
-            detector.reset()
         case .resetBluetoothSession:
             resetBluetoothSession()
         case .startDiscoveryScan:
@@ -526,15 +621,16 @@ extension DJIMicMonitor: DJIMicBLETransportDelegate {
             if stopBLEScan {
                 transport.stopScan()
             }
-            activePeripheralID = device.id
-            transport.connect(peripheralID: device.id)
+            connectOrDefer(peripheralID: device.id)
         }
         return true
     }
 
     public func transportDidConnect(peripheralID: UUID, peripheralName: String?) {
-        guard peripheralID == activePeripheralID else { return }
-        reconnectAttempt = 0
+        guard peripheralID == activePeripheralID,
+              !pendingCancellationIDs.contains(peripheralID) else {
+            return
+        }
         cancelReconnect()
         detector.reset()
 
@@ -544,13 +640,21 @@ extension DJIMicMonitor: DJIMicBLETransportDelegate {
     }
 
     public func transportDidSubscribe(peripheralID: UUID, peripheralName: String?) {
-        guard peripheralID == activePeripheralID else { return }
+        guard peripheralID == activePeripheralID,
+              !pendingCancellationIDs.contains(peripheralID) else {
+            return
+        }
+        reconnectAttempt = 0
+        cancelReconnect()
         let device = deviceDescriptor(id: peripheralID, peripheralName: peripheralName)
         coordinator.handleSubscribed(device)
         publishCoordinatorState()
     }
 
     public func transportDidFailToConnect(peripheralID: UUID) {
+        if consumePendingCancellationIfNeeded(for: peripheralID) {
+            return
+        }
         guard peripheralID == activePeripheralID else { return }
         detector.reset()
         activePeripheralID = nil
@@ -566,6 +670,9 @@ extension DJIMicMonitor: DJIMicBLETransportDelegate {
     }
 
     public func transportDidDisconnect(peripheralID: UUID) {
+        if consumePendingCancellationIfNeeded(for: peripheralID) {
+            return
+        }
         let wasActive = peripheralID == activePeripheralID
             || peripheralID == coordinator.connectedDevice?.id
         guard wasActive else { return }
@@ -625,6 +732,8 @@ public final class CoreBluetoothDJIMicTransport: DJIMicBLETransport {
     private let delegateProxy = DelegateProxy()
     private var peripheralsByID: [UUID: CBPeripheral] = [:]
     private var activePeripheral: CBPeripheral?
+    private var cancellingPeripheralIDs: Set<UUID> = []
+    private var deferredConnectPeripheralID: UUID?
 
     public init() {
         self.delegateProxy.owner = self
@@ -636,16 +745,19 @@ public final class CoreBluetoothDJIMicTransport: DJIMicBLETransport {
 
     public func deactivate() {
         stopScan()
-        cancelConnection(peripheralID: nil)
+        _ = cancelConnection(peripheralID: nil)
+        cancellingPeripheralIDs.removeAll()
+        deferredConnectPeripheralID = nil
         peripheralsByID.removeAll()
         centralManager?.delegate = nil
         centralManager = nil
     }
 
     public func resetSession() {
-        stopScan()
         activePeripheral?.delegate = nil
         activePeripheral = nil
+        cancellingPeripheralIDs.removeAll()
+        deferredConnectPeripheralID = nil
         peripheralsByID.removeAll()
     }
 
@@ -671,8 +783,14 @@ public final class CoreBluetoothDJIMicTransport: DJIMicBLETransport {
     }
 
     public func connect(peripheralID: UUID) {
-        guard let central = centralManager,
-              let peripheral = resolvePeripheral(for: peripheralID, using: central) else {
+        guard let central = centralManager, central.state == .poweredOn else { return }
+        if cancellingPeripheralIDs.contains(peripheralID) {
+            deferredConnectPeripheralID = peripheralID
+            activePeripheral = nil
+            return
+        }
+        deferredConnectPeripheralID = nil
+        guard let peripheral = resolvePeripheral(for: peripheralID, using: central) else {
             return
         }
         activePeripheral = peripheral
@@ -680,12 +798,42 @@ public final class CoreBluetoothDJIMicTransport: DJIMicBLETransport {
         central.connect(peripheral, options: nil)
     }
 
-    public func cancelConnection(peripheralID: UUID?) {
-        guard let peripheral = activePeripheral else { return }
-        guard peripheralID == nil || peripheral.identifier == peripheralID else { return }
+    @discardableResult
+    public func cancelConnection(peripheralID: UUID?) -> Bool {
+        if let deferred = deferredConnectPeripheralID,
+           peripheralID == nil || deferred == peripheralID {
+            deferredConnectPeripheralID = nil
+        }
+        guard let peripheral = activePeripheral else {
+            if let id = peripheralID, cancellingPeripheralIDs.contains(id) {
+                return true
+            }
+            return false
+        }
+        guard peripheralID == nil || peripheral.identifier == peripheralID else {
+            if let id = peripheralID, cancellingPeripheralIDs.contains(id) {
+                return true
+            }
+            return false
+        }
+        let id = peripheral.identifier
         peripheral.delegate = nil
-        centralManager?.cancelPeripheralConnection(peripheral)
         activePeripheral = nil
+        guard let central = centralManager, central.state == .poweredOn else {
+            return false
+        }
+        switch peripheral.state {
+        case .disconnected:
+            return false
+        case .connected, .connecting, .disconnecting:
+            cancellingPeripheralIDs.insert(id)
+            central.cancelPeripheralConnection(peripheral)
+            return true
+        @unknown default:
+            cancellingPeripheralIDs.insert(id)
+            central.cancelPeripheralConnection(peripheral)
+            return true
+        }
     }
 
     // MARK: - Internals
@@ -753,50 +901,87 @@ public final class CoreBluetoothDJIMicTransport: DJIMicBLETransport {
     }
 
     private func handleDidConnect(_ central: CBCentralManager, peripheral: CBPeripheral) {
-        guard central === centralManager, peripheral.identifier == activePeripheral?.identifier else { return }
+        guard central === centralManager,
+              peripheral.identifier == activePeripheral?.identifier,
+              !cancellingPeripheralIDs.contains(peripheral.identifier) else {
+            return
+        }
         peripheral.delegate = delegateProxy
         delegate?.transportDidConnect(peripheralID: peripheral.identifier, peripheralName: peripheral.name)
         peripheral.discoverServices([DJIMicUUIDs.serviceCBUUID])
     }
 
+    private func cancelPeripheralIfPoweredOn(_ peripheral: CBPeripheral) {
+        guard let central = centralManager, central.state == .poweredOn else { return }
+        central.cancelPeripheralConnection(peripheral)
+    }
+
     private func handleDidFailToConnect(_ central: CBCentralManager, peripheral: CBPeripheral) {
-        guard central === centralManager, peripheral.identifier == activePeripheral?.identifier else { return }
+        guard central === centralManager else { return }
+        let id = peripheral.identifier
+        if cancellingPeripheralIDs.remove(id) != nil {
+            peripheral.delegate = nil
+            let shouldDeferredConnect = (deferredConnectPeripheralID == id)
+            if shouldDeferredConnect {
+                deferredConnectPeripheralID = nil
+            }
+            delegate?.transportDidFailToConnect(peripheralID: id)
+            if shouldDeferredConnect {
+                connect(peripheralID: id)
+            }
+            return
+        }
+        guard id == activePeripheral?.identifier else { return }
         activePeripheral = nil
-        delegate?.transportDidFailToConnect(peripheralID: peripheral.identifier)
+        delegate?.transportDidFailToConnect(peripheralID: id)
     }
 
     private func handleDidDisconnect(_ central: CBCentralManager, peripheral: CBPeripheral) {
-        guard central === centralManager, peripheral.identifier == activePeripheral?.identifier else { return }
+        guard central === centralManager else { return }
+        let id = peripheral.identifier
+        if cancellingPeripheralIDs.remove(id) != nil {
+            peripheral.delegate = nil
+            let shouldDeferredConnect = (deferredConnectPeripheralID == id)
+            if shouldDeferredConnect {
+                deferredConnectPeripheralID = nil
+            }
+            delegate?.transportDidDisconnect(peripheralID: id)
+            if shouldDeferredConnect {
+                connect(peripheralID: id)
+            }
+            return
+        }
+        guard id == activePeripheral?.identifier else { return }
         peripheral.delegate = nil
         activePeripheral = nil
-        delegate?.transportDidDisconnect(peripheralID: peripheral.identifier)
+        delegate?.transportDidDisconnect(peripheralID: id)
     }
 
     private func handleDidDiscoverServices(_ peripheral: CBPeripheral, error: Error?) {
         guard peripheral.identifier == activePeripheral?.identifier else { return }
         guard error == nil, let services = peripheral.services else {
-            centralManager?.cancelPeripheralConnection(peripheral)
+            cancelPeripheralIfPoweredOn(peripheral)
             return
         }
 
         if let telemetryService = services.first(where: { $0.uuid == DJIMicUUIDs.serviceCBUUID }) {
             peripheral.discoverCharacteristics([DJIMicUUIDs.notifyCharacteristicCBUUID], for: telemetryService)
         } else {
-            centralManager?.cancelPeripheralConnection(peripheral)
+            cancelPeripheralIfPoweredOn(peripheral)
         }
     }
 
     private func handleDidDiscoverCharacteristics(_ peripheral: CBPeripheral, service: CBService, error: Error?) {
         guard peripheral.identifier == activePeripheral?.identifier else { return }
         guard error == nil, let characteristics = service.characteristics else {
-            centralManager?.cancelPeripheralConnection(peripheral)
+            cancelPeripheralIfPoweredOn(peripheral)
             return
         }
 
         if let notifyChar = characteristics.first(where: { $0.uuid == DJIMicUUIDs.notifyCharacteristicCBUUID }) {
             peripheral.setNotifyValue(true, for: notifyChar)
         } else {
-            centralManager?.cancelPeripheralConnection(peripheral)
+            cancelPeripheralIfPoweredOn(peripheral)
         }
     }
 
@@ -806,7 +991,7 @@ public final class CoreBluetoothDJIMicTransport: DJIMicBLETransport {
             return
         }
         guard error == nil, characteristic.isNotifying else {
-            centralManager?.cancelPeripheralConnection(peripheral)
+            cancelPeripheralIfPoweredOn(peripheral)
             return
         }
 

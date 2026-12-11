@@ -242,6 +242,18 @@ public enum DJIMicTogglePolicy {
         !isPaneActive || !isSceneActive
     }
 
+    /// Combines composer modal-cover sources: local parent sheets (`isHardwareCovered`),
+    /// ancestor/sibling presentations (`chatCoveredAbove`), and the composer's own presented
+    /// Dictation alert (`isShowingDictationAlert` — the live presentation binding, not a
+    /// lingering note string).
+    public static func isModalCovered(
+        isHardwareCovered: Bool,
+        chatCoveredAbove: Bool,
+        isShowingDictationAlert: Bool
+    ) -> Bool {
+        isHardwareCovered || chatCoveredAbove || isShowingDictationAlert
+    }
+
     /// Whether a composer should stay registered as a DJI Mic hardware target.
     ///
     /// Requires the enclosing pane/tab to be active and the app scene to be `.active`.
