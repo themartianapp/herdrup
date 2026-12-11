@@ -1001,7 +1001,7 @@ final class AgentPromptHistoryTests: XCTestCase {
 
         // The reader drags before the jump settles: the jump is retired, never revived, and the
         // deferred check waits for the takeover to settle (the reader is still moving).
-        coord.readerInput()
+        coord.readerInput(hadSettledJump: false)
         XCTAssertEqual(coord.operation, .idle)
         XCTAssertFalse(coord.isCurrent(turnID: "u1", generation: gen1))
         XCTAssertFalse(coord.suppressesTopSentinelPaging)
@@ -1011,7 +1011,7 @@ final class AgentPromptHistoryTests: XCTestCase {
                        "the retired jump's settle is a no-op")
 
         // Later samples of the same drag are safe to feed through the same path.
-        coord.readerInput()
+        coord.readerInput(hadSettledJump: false)
         XCTAssertTrue(coord.olderCheckAfterTakeover, "a later sample keeps the pending recheck")
 
         // The reader left the top: the recheck judges the sentinel NOW and is consumed.
@@ -1023,23 +1023,23 @@ final class AgentPromptHistoryTests: XCTestCase {
         // The reader stayed at the top: the recheck pages exactly once.
         _ = coord.beginJump(to: "u1")
         coord.noteTopSentinelSuppressed()
-        coord.readerInput()
+        coord.readerInput(hadSettledJump: false)
         XCTAssertTrue(coord.readerTakeoverSettled(topSentinelVisible: true, finding: false, hasPendingJump: false))
         XCTAssertFalse(coord.readerTakeoverSettled(topSentinelVisible: true, finding: false, hasPendingJump: false))
 
         // No deferred check, Find open, a pending jump, or new navigation: no recheck.
         _ = coord.beginJump(to: "u1")
-        coord.readerInput()
+        coord.readerInput(hadSettledJump: false)
         XCTAssertFalse(coord.readerTakeoverSettled(topSentinelVisible: true, finding: false, hasPendingJump: false))
         for (finding, pending) in [(true, false), (false, true)] {
             _ = coord.beginJump(to: "u1")
             coord.noteTopSentinelSuppressed()
-            coord.readerInput()
+            coord.readerInput(hadSettledJump: false)
             XCTAssertFalse(coord.readerTakeoverSettled(topSentinelVisible: true, finding: finding, hasPendingJump: pending))
         }
         _ = coord.beginJump(to: "u1")
         coord.noteTopSentinelSuppressed()
-        coord.readerInput()
+        coord.readerInput(hadSettledJump: false)
         _ = coord.beginJump(to: "u7")
         XCTAssertFalse(coord.olderCheckAfterTakeover, "a new jump owns the viewport again")
     }
@@ -1060,20 +1060,20 @@ final class AgentPromptHistoryTests: XCTestCase {
 
         // The reader moved away while it loaded: merge only, never the old anchor.
         let away = coord.beginOlderFetch()
-        coord.readerInput()
+        coord.readerInput(hadSettledJump: false)
         XCTAssertFalse(coord.hasOlderFetchAnchor)
         XCTAssertEqual(coord.olderPageLanded(away, added: true, topSentinelVisible: false), .mergeOnly)
 
         // The reader moved but is at the top again: draw the page from the CURRENT top row.
         let back = coord.beginOlderFetch()
-        coord.readerInput()
+        coord.readerInput(hadSettledJump: false)
         XCTAssertEqual(coord.olderPageLanded(back, added: true, topSentinelVisible: true), .revealFromCurrentTop)
 
         // A fetch started by a jump the reader then took over: same rule.
         let jump = coord.beginJump(to: "u1")
         let jumpFetch = coord.beginOlderFetch()
         XCTAssertEqual(jumpFetch.generation, jump)
-        coord.readerInput()
+        coord.readerInput(hadSettledJump: false)
         XCTAssertEqual(coord.olderPageLanded(jumpFetch, added: true, topSentinelVisible: false), .mergeOnly)
 
         // A superseded fetch never restores; a page that added nothing never moves anything.
@@ -1088,6 +1088,40 @@ final class AgentPromptHistoryTests: XCTestCase {
         let cancelled = coord.beginOlderFetch()
         coord.cancel()
         XCTAssertEqual(coord.olderPageLanded(cancelled, added: true, topSentinelVisible: false), .mergeOnly)
+    }
+
+    /// Regression (post-merge review of #1254): a landed page queues its anchor restore and
+    /// scrolls ~30 ms later only while the navigation generation is unchanged. Reader input in
+    /// that window must advance the generation, or the queued scroll pulls the chat back to the
+    /// old anchor. The same holds for a restore queued while a settled jump is still held.
+    func testReaderInputBeforeAQueuedAnchorRestoreScrollsRetiresIt() {
+        var coord = ChatPromptJumpCoordinator()
+
+        // A page landed and queued its restore; the reader drags before it scrolls.
+        let ticket = coord.beginOlderFetch()
+        XCTAssertEqual(coord.olderPageLanded(ticket, added: true, topSentinelVisible: false), .restoreAnchor)
+        XCTAssertTrue(coord.hasQueuedAnchorRestore)
+        let queued = coord.generation
+        coord.readerInput(hadSettledJump: false)
+        XCTAssertNotEqual(coord.generation, queued, "the queued restore's generation is retired")
+        XCTAssertFalse(coord.hasQueuedAnchorRestore)
+
+        // Once that restore has scrolled, the reader's own scrolling leaves the generation alone,
+        // so a reveal the reader triggers at the top keeps its anchor.
+        let settled = coord.beginOlderFetch()
+        XCTAssertEqual(coord.olderPageLanded(settled, added: true, topSentinelVisible: false), .restoreAnchor)
+        coord.anchorRestoreSettled(generation: coord.generation)
+        let afterScroll = coord.generation
+        coord.readerInput(hadSettledJump: false)
+        XCTAssertEqual(coord.generation, afterScroll)
+
+        // A settled jump the chat still holds: any restore queued under it is retired too.
+        let jump = coord.beginJump(to: "u1")
+        _ = coord.finishJump(generation: jump)
+        XCTAssertNil(coord.activeTurnID)
+        let held = coord.generation
+        coord.readerInput(hadSettledJump: true)
+        XCTAssertNotEqual(coord.generation, held)
     }
 
     // MARK: - #1242: One availability input, no silent Chat-available default
@@ -1251,7 +1285,7 @@ final class AgentPromptHistoryTests: XCTestCase {
                 let wasDeferred = coord.hasDeferredOlderCheck
                 let hadPendingRecheck = coord.olderCheckAfterTakeover
                 let ticket = coord.beginOlderFetch()
-                coord.readerInput()
+                coord.readerInput(hadSettledJump: false)
                 if wasActive {
                     XCTAssertGreaterThan(coord.generation, lastGeneration)
                     lastGeneration = coord.generation
