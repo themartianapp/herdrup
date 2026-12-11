@@ -27,6 +27,23 @@ final class DJIMicController: ObservableObject {
     private var monitor: DJIMicMonitor?
     private var cancellables: Set<AnyCancellable> = []
     private var router = DJIMicTargetRouter<() -> Void>()
+    #if DEBUG
+    private var isMockDevicesMode: Bool {
+        ProcessInfo.processInfo.environment["HERDR_MOCK_DJI_MIC"] == "devices"
+    }
+    private static let mockDevices: [DJIMicDevice] = [
+        DJIMicDevice(
+            id: UUID(uuidString: "11111111-2222-3333-4444-555555555551")!,
+            name: "DJI Mic 3 TX-f8a77d",
+            rssi: -48
+        ),
+        DJIMicDevice(
+            id: UUID(uuidString: "11111111-2222-3333-4444-555555555552")!,
+            name: "DJI Mic 3 TX-a1c902",
+            rssi: -64
+        ),
+    ]
+    #endif
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -118,6 +135,14 @@ final class DJIMicController: ObservableObject {
         preferences.save(to: defaults)
 
         if enabled {
+            #if DEBUG
+            if isMockDevicesMode {
+                connectionState = .scanning
+                discoveredDevices = Self.mockDevices
+                connectedDevice = nil
+                return
+            }
+            #endif
             let activeMonitor = ensureMonitor()
             if let saved = preferences.savedDevice {
                 activeMonitor.connectSaved(uuid: saved.id, name: saved.name)
@@ -137,12 +162,25 @@ final class DJIMicController: ObservableObject {
     /// Starts foreground BLE discovery for nearby DJI Mic transmitters.
     func startScanning() {
         guard preferences.enabled else { return }
+        #if DEBUG
+        if isMockDevicesMode {
+            connectionState = .scanning
+            discoveredDevices = Self.mockDevices
+            return
+        }
+        #endif
         ensureMonitor().startScanning()
     }
 
     /// Stops an active discovery scan without disturbing a pending reconnect scan fallback.
     func stopScanning() {
         guard isScanning else { return }
+        #if DEBUG
+        if isMockDevicesMode {
+            connectionState = connectedDevice.map { .connected($0) } ?? .idle
+            return
+        }
+        #endif
         monitor?.stopScanning()
     }
 
@@ -151,6 +189,13 @@ final class DJIMicController: ObservableObject {
         guard preferences.enabled else { return }
         preferences.rememberDevice(id: device.id, name: device.name)
         preferences.save(to: defaults)
+        #if DEBUG
+        if isMockDevicesMode {
+            connectedDevice = device
+            connectionState = .connected(device)
+            return
+        }
+        #endif
         ensureMonitor().connect(to: device)
     }
 
@@ -159,12 +204,22 @@ final class DJIMicController: ObservableObject {
         preferences.forgetDevice()
         preferences.save(to: defaults)
         lastButtonPressAt = nil
+        #if DEBUG
+        if isMockDevicesMode {
+            connectedDevice = nil
+            connectionState = .idle
+            return
+        }
+        #endif
         monitor?.disconnect()
     }
 
     // MARK: - App Lifecycle
 
     func handleScenePhase(_ phase: ScenePhase) {
+        #if DEBUG
+        if isMockDevicesMode { return }
+        #endif
         switch phase {
         case .active:
             let alreadyActive: Bool

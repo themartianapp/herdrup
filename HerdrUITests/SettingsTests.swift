@@ -571,4 +571,52 @@ final class SettingsTests: XCTestCase {
         // Restore On-device so simulator UserDefaults stay clean for later tests.
         onDevice.tap()
     }
+
+    /// Settings › Preferences › Voice DJI Mic section: off by default, toggling on reveals the
+    /// status row, Scan action, and nearby device picker, and selecting a device connects and
+    /// reveals Forget device. Captures receipts on both phone (`iphone-app`) and wide (`ipad`).
+    func testVoiceSettingsDJIMicToggleOffAndOnShowsDevicePicker() {
+        let app = XCUIApplication.launched(
+            mock: "settings",
+            environment: ["HERDR_MOCK_DJI_MIC": "devices"]
+        )
+        let voiceRow = app.buttons["settings-voice"].firstMatch
+        XCTAssertTrue(voiceRow.exists(within: 10), "Settings › Preferences should include the Voice row")
+        var scrolls = 0
+        while !app.frame.contains(voiceRow.frame), scrolls < 8 {
+            app.swipeUp()
+            scrolls += 1
+        }
+        voiceRow.tap()
+
+        let djiToggle = app.descendants(matching: .any)["voice-dji-mic-toggle"].firstMatch
+        XCTAssertTrue(djiToggle.exists(within: 10), "Voice page should offer the DJI Mic opt-in toggle")
+        var toggleScrolls = 0
+        while !app.frame.contains(djiToggle.frame), toggleScrolls < 6 {
+            app.swipeUp()
+            toggleScrolls += 1
+        }
+        XCTAssertEqual(djiToggle.value as? String, "0", "DJI Mic trigger must start off")
+        attach(app, "settings-voice-dji-off")
+
+        djiToggle.tap()
+        let firstDevice = app.buttons["voice-dji-mic-device-11111111-2222-3333-4444-555555555551"].firstMatch
+        XCTAssertTrue(firstDevice.exists(within: 5), "Enabling DJI Mic should reveal discovered devices")
+        var pickerScrolls = 0
+        while !app.frame.contains(firstDevice.frame), pickerScrolls < 4 {
+            app.swipeUp()
+            pickerScrolls += 1
+        }
+        attach(app, "settings-voice-dji-on")
+
+        firstDevice.tap()
+        let forgetButton = app.buttons["voice-dji-mic-forget"].firstMatch
+        XCTAssertTrue(forgetButton.exists(within: 5), "Selecting a device should connect and show Forget device")
+        attach(app, "settings-voice-dji-connected")
+
+        // Restore off & forget so simulator UserDefaults stay clean for later tests.
+        forgetButton.tap()
+        djiToggle.tap()
+        XCTAssertEqual(djiToggle.value as? String, "0", "DJI Mic toggle should restore to off")
+    }
 }
