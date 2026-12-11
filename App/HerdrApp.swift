@@ -5093,11 +5093,12 @@ struct TerminalHomeView: View {
             }
         } label: {
             AgentFolderRow(summary: summary, sidebar: hSizeClass == .regular,
-                           separator: aboveOpen != Self.folderKey(folder.id))
+                           separator: aboveOpen != Self.folderKey(folder.id),
+                           showBackgroundWork: backgroundWorkSupported)
         }
         .buttonStyle(.listRow)
         .accessibilityIdentifier("agent-folder-\(folder.id)")
-        .accessibilityLabel("\(folder.name), \(summary.agentCountText), \(summary.summaryLine)")
+        .accessibilityLabel(summary.accessibilityLabel(includeBackgroundWork: backgroundWorkSupported))
         .accessibilityValue("\(summary.isOpen ? "expanded" : "collapsed"), \(summary.waitingCount) waiting, \(summary.stoppedCount) stopped")
         .stableContextMenu {
             if let document = groups.document {
@@ -5223,7 +5224,7 @@ struct TerminalHomeView: View {
                     .foregroundStyle(Palette.text)
                 Spacer(minLength: DesignTokens.Space.stackMedium)
                 if backgroundWorkAgents > 0 {
-                    backgroundWorkMark(
+                    BackgroundWorkMark(
                         count: backgroundWorkAgents,
                         sidebar: sidebar,
                         spacing: 5,
@@ -5301,7 +5302,7 @@ struct TerminalHomeView: View {
                     }
                     rowMarkers(row)
                     if backgroundWorkSupported, row.group != .working, row.info.backgroundWorkTotal > 0 {
-                        backgroundWorkMark(
+                        BackgroundWorkMark(
                             count: row.info.backgroundWorkTotal,
                             sidebar: sidebar,
                             spacing: 4,
@@ -5373,24 +5374,6 @@ struct TerminalHomeView: View {
         }
         .contentShape(Rectangle())
         .accessibilityAddTraits(isOpen ? .isSelected : [])
-    }
-
-    /// Activity spinner + count for running background work (option D): 11 pt working-blue
-    /// spinner paired with a dim monospaced count, exposed as one accessible element.
-    private func backgroundWorkMark(count: Int, sidebar: Bool, spacing: CGFloat,
-                                    accessibilityLabel: String, identifier: String) -> some View {
-        HStack(spacing: spacing) {
-            ActivitySpinner()
-                .accessibilityHidden(true)
-            Text("\(count)")
-                .font(Typography.app(sidebar ? DesignTokens.Text.RowAge.size : DesignTokens.Text.RowAgePhone.size))
-                .foregroundStyle(Palette.textDim)
-                .monospacedDigit()
-        }
-        .fixedSize()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityLabel)
-        .accessibilityIdentifier(identifier)
     }
 
     /// The no-account and stale pills, after the name: neutral pills, never a status fill.
