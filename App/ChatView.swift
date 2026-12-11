@@ -3018,7 +3018,7 @@ private struct ChatReviewRow: View, Equatable {
 
     private var content: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            StatusDot(dot)
+            StatusDot(dot, pulsing: dot == .working)
                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] }
                 .frame(width: 12)
             VStack(alignment: .leading, spacing: 2) {
@@ -3178,7 +3178,7 @@ private struct ChatCiCheckRow: View, Equatable {
 
     private func content(display: TranscriptCiCheckDisplayState) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.stackMedium) {
-            StatusDot(display.tone.statusDot)
+            StatusDot(display.tone.statusDot, pulsing: display.tone.statusDot == .working)
                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] }
                 .frame(width: DesignTokens.Space.stackLarge)
             VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
@@ -3313,7 +3313,7 @@ private struct ChatCiCheckSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.stackMedium) {
-                StatusDot(resolved.tone.statusDot)
+                StatusDot(resolved.tone.statusDot, pulsing: resolved.tone.statusDot == .working)
                     .alignmentGuide(.firstTextBaseline) { $0[.bottom] }
                 Text(resolved.summaryText)
                     .font(Typography.app(DesignTokens.Text.PillDetail.size * textScale,
@@ -3447,7 +3447,7 @@ private struct ChatCiJobRowView: View, Equatable {
 
     private func content(hasLink: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.stackMedium) {
-            StatusDot(row.tone.statusDot)
+            StatusDot(row.tone.statusDot, pulsing: row.tone.statusDot == .working)
                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] }
                 .frame(width: DesignTokens.Space.stackLarge)
             VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {

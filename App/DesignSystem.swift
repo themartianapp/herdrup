@@ -778,15 +778,26 @@ struct StatusDot: View {
 
     let status: Status
     var label: String?
+    var pulsing: Bool = false
+    @Environment(\.statusMotion) private var statusMotion
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(_ status: Status, label: String? = nil) {
+    init(_ status: Status, label: String? = nil, pulsing: Bool = false) {
         self.status = status
         self.label = label
+        self.pulsing = pulsing
     }
 
     var body: some View {
-        let dot = Circle().fill(status.color)
+        let base = Circle().fill(status.color)
             .frame(width: DesignTokens.Size.statusDot, height: DesignTokens.Size.statusDot)
+        let dot = Group {
+            if pulsing, Pulsing.shouldPulse(statusMotion: statusMotion, reduceMotion: reduceMotion, testsHoldStill: UITestMotion.off) {
+                base.modifier(Pulsing(low: 0.35))
+            } else {
+                base
+            }
+        }
         if let label {
             dot.accessibilityElement().accessibilityLabel(Text(label))
         } else {
@@ -896,7 +907,7 @@ struct Skeleton<Content: View>: View {
     }
 
     nonisolated static func pulses(statusMotion: Bool, reduceMotion: Bool, testsHoldStill: Bool) -> Bool {
-        statusMotion && !reduceMotion && !testsHoldStill
+        Pulsing.shouldPulse(statusMotion: statusMotion, reduceMotion: reduceMotion, testsHoldStill: testsHoldStill)
     }
 
     var body: some View {
@@ -914,13 +925,22 @@ struct Skeleton<Content: View>: View {
 
 private struct Pulsing: ViewModifier {
     /// The dim end of the pulse, and half its cycle.
-    private static let low = 0.55
+    private static let defaultLow = 0.55
     private static let half = 0.8
+    let low: Double
     @State private var dim = false
+
+    init(low: Double = Self.defaultLow) {
+        self.low = low
+    }
+
+    nonisolated static func shouldPulse(statusMotion: Bool, reduceMotion: Bool, testsHoldStill: Bool) -> Bool {
+        statusMotion && !reduceMotion && !testsHoldStill
+    }
 
     func body(content: Content) -> some View {
         content
-            .opacity(dim ? Self.low : 1)
+            .opacity(dim ? low : 1)
             .onAppear {
                 StatusMotion.start(.easeInOut(duration: Self.half).repeatForever(autoreverses: true)) { dim = true }
             }
