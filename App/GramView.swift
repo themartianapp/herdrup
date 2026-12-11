@@ -93,6 +93,11 @@ struct GramView: View {
     /// True while dictating into the composer, so the field is disabled (typing can't be
     /// overwritten by the next partial) while the live transcript still appends.
     @State private var draftDictating = false
+    /// Any presentation inside Gram (Prompt History, attach picker) covering the composer.
+    @State private var gramCovered = false
+    private var isComposerCovered: Bool {
+        gramCovered || showingAgentsSheet || showAttachSheet || preview != nil || exportFile != nil
+    }
     /// The Gram page's height (feed, banner and composer together, above the keyboard). The
     /// composer cannot change it: its growth only moves space between the feed and itself.
     @State private var pageHeight: CGFloat = 0
@@ -609,6 +614,7 @@ struct GramView: View {
             }
             .ignoresSafeArea()
         }
+        .onPreferenceChange(ChatCoveredKey.self) { gramCovered = $0 }
         // Gram is a persistent tab: coming back picks up the uploads leaving it stopped,
         // and waits again on a download the reader started before leaving (#574): its ring
         // is back on the card and the file opens when it lands.
@@ -1673,6 +1679,8 @@ struct GramView: View {
                         .accessibilityIdentifier("gram-attach-button")
                     MicButton(
                         text: $draft,
+                        isActive: isTabActive,
+                        isHardwareCovered: isComposerCovered,
                         recording: $draftDictating,
                         context: VoiceContext(knownTerms: roster.compactMap(\.name))
                     )

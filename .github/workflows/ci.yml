@@ -103,6 +103,9 @@ jobs:
       - name: Test vendored SwiftTerm core
         run: swift test --package-path Vendor/SwiftTerm
 
+      - name: Test vendored DJIMicKit protocol
+        run: swift test --package-path Vendor/DJIMicKit
+
 
   # The shipped symbol font is a PRIVATE-USE-ONLY SUBSET of the upstream Nerd Fonts
   # artifact, because no cascade ordering can be right while the font also maps 14

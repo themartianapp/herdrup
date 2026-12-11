@@ -1,5 +1,7 @@
+import DJIMicKit
 import HerdrKit
 import SwiftUI
+import UIKit
 
 /// Shared Settings menu-picker presentation (used by both `SettingsView` and `VoiceSettingsView`):
 /// Geist `DisclosureTitle` value in `textDim` with trailing `chevron.up.chevron.down`, backed by
@@ -48,11 +50,13 @@ struct SettingsMenuPicker<Value: Hashable>: View {
 }
 
 /// Settings › Voice: choose between free offline on-device dictation and BYOK OpenRouter audio
-/// transcription, manage the Keychain-stored OpenRouter API key, pick a model, and edit the
-/// personal vocabulary injected into both engines.
+/// transcription, manage the Keychain-stored OpenRouter API key, pick a model, edit the
+/// personal vocabulary injected into both engines, and optionally configure a DJI Mic BLE trigger.
 struct VoiceSettingsView: View {
     @ObservedObject var store: VoicePreferencesStore
+    @ObservedObject var djiMic: DJIMicController = .shared
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
 
     @State private var apiKeyDraft = ""
     @State private var loadedKeySnapshot: String?
@@ -143,6 +147,30 @@ struct VoiceSettingsView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, DesignTokens.Space.rowLead)
                 .padding(.top, DesignTokens.Space.stackMedium)
+
+            sectionHeader("DJI MIC")
+            VStack(spacing: 0) {
+                djiMicToggleRow
+                if djiMic.isEnabled {
+                    rowDivider
+                    djiMicStatusRow
+                    rowDivider
+                    djiMicActionsRow
+                    ForEach(djiMic.discoveredDevices) { device in
+                        rowDivider
+                        djiMicDeviceRow(device)
+                    }
+                }
+            }
+            .settingsGroup()
+            .padding(.horizontal, DesignTokens.Space.screenInset)
+
+            Text(djiMicFooterText)
+                .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
+                .foregroundStyle(Palette.textFaint)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, DesignTokens.Space.rowLead)
+                .padding(.top, DesignTokens.Space.stackMedium)
         }
         .padding(.bottom, DesignTokens.Space.rowLead)
         .onAppear { loadInitialState() }
@@ -156,7 +184,10 @@ struct VoiceSettingsView: View {
             }
             syncModelDraft(with: updated)
         }
-        .onDisappear { cancelPendingVerification() }
+        .onDisappear {
+            cancelPendingVerification()
+            djiMic.stopScanning()
+        }
     }
 
     // MARK: - Sections
@@ -366,6 +397,169 @@ struct VoiceSettingsView: View {
         }
         .padding(.horizontal, DesignTokens.Space.screenInset)
         .padding(.vertical, DesignTokens.Space.stackLarge)
+    }
+
+    private var djiMicToggleRow: some View {
+        Toggle(
+            isOn: Binding(
+                get: { djiMic.isEnabled },
+                set: { djiMic.setEnabled($0) }
+            )
+        ) {
+            VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
+                Text("DJI Mic button")
+                    .font(Typography.app(DesignTokens.Text.DisclosureTitle.size, DesignTokens.Text.DisclosureTitle.weight))
+                    .foregroundStyle(Palette.text)
+                Text("Press the mic button to start or stop dictation.")
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
+                    .foregroundStyle(Palette.textDim)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .toggleStyle(.herdrSwitch)
+        .padding(.horizontal, DesignTokens.Space.screenInset)
+        .padding(.vertical, DesignTokens.Space.stackLarge)
+        .frame(maxWidth: .infinity, minHeight: DesignTokens.Size.disclosureRow, alignment: .leading)
+        .accessibilityIdentifier("voice-dji-mic-toggle")
+    }
+
+    private var djiMicStatusRow: some View {
+        HStack(alignment: .center, spacing: DesignTokens.Space.stackMedium) {
+            StatusDot(djiMic.statusDot, pulsing: djiMic.statusPulsing)
+            VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
+                Text(djiMic.statusLabel)
+                    .font(Typography.app(DesignTokens.Text.PillName.size, DesignTokens.Text.PillName.weight))
+                    .foregroundStyle(Palette.text)
+                if let name = djiMic.activeDeviceName {
+                    Text(name)
+                        .font(Typography.machine(DesignTokens.Text.CardSubtitle.size, DesignTokens.Text.CardSubtitle.weight))
+                        .foregroundStyle(Palette.textDim)
+                }
+                if djiMic.effectiveConnectionState.isConnected, djiMic.lastButtonPressAt != nil {
+                    Text("Button press received")
+                        .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
+                        .foregroundStyle(Palette.textFaint)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, DesignTokens.Space.screenInset)
+        .padding(.vertical, DesignTokens.Space.stackLarge)
+        .frame(maxWidth: .infinity, minHeight: DesignTokens.Size.disclosureRow, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("voice-dji-mic-status")
+    }
+
+    private var djiMicActionsRow: some View {
+        HStack(spacing: DesignTokens.Space.stackLarge) {
+            if djiMic.effectiveConnectionState == .unauthorized {
+                Button("Open Settings") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        openURL(url)
+                    }
+                }
+                .font(Typography.app(DesignTokens.Text.PillName.size, DesignTokens.Text.PillName.weight))
+                .foregroundStyle(Palette.brand)
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("voice-dji-mic-open-settings")
+            } else {
+                Button(djiMic.isScanning ? "Stop scanning" : "Scan for DJI Mic") {
+                    if djiMic.isScanning {
+                        djiMic.stopScanning()
+                    } else {
+                        djiMic.startScanning()
+                    }
+                }
+                .font(Typography.app(DesignTokens.Text.PillName.size, DesignTokens.Text.PillName.weight))
+                .foregroundStyle(djiMic.canScan ? Palette.brand : Palette.textFaint)
+                .buttonStyle(.plain)
+                .disabled(!djiMic.canScan)
+                .accessibilityIdentifier("voice-dji-mic-scan")
+            }
+
+            if djiMic.savedDevice != nil {
+                Button("Forget device") {
+                    djiMic.forgetSavedDevice()
+                }
+                .font(Typography.app(DesignTokens.Text.PillName.size, DesignTokens.Text.PillName.weight))
+                .foregroundStyle(Palette.textDim)
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("voice-dji-mic-forget")
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, DesignTokens.Space.screenInset)
+        .padding(.vertical, DesignTokens.Space.stackLarge)
+        .frame(maxWidth: .infinity, minHeight: DesignTokens.Size.disclosureRow, alignment: .leading)
+    }
+
+    private func djiMicDeviceRow(_ device: DJIMicDevice) -> some View {
+        let isConnected = djiMic.connectedDevice?.id == device.id
+        let isConnecting: Bool = {
+            switch djiMic.effectiveConnectionState {
+            case .connecting(let active), .reconnecting(let active):
+                return active.id == device.id
+            default:
+                return false
+            }
+        }()
+
+        return Button {
+            djiMic.selectDevice(device)
+        } label: {
+            HStack(spacing: DesignTokens.Space.stackLarge) {
+                VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
+                    Text(device.name)
+                        .font(Typography.app(DesignTokens.Text.DisclosureTitle.size, DesignTokens.Text.DisclosureTitle.weight))
+                        .foregroundStyle(Palette.text)
+                    if let rssi = device.rssi {
+                        Text("\(rssi) dBm")
+                            .font(Typography.machine(DesignTokens.Text.CardSubtitle.size, DesignTokens.Text.CardSubtitle.weight))
+                            .foregroundStyle(Palette.textFaint)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if isConnected {
+                    Image(systemName: "checkmark")
+                        .font(Typography.app(DesignTokens.Text.PillName.size, DesignTokens.Text.PillName.weight))
+                        .foregroundStyle(Palette.brand)
+                        .frame(width: DesignTokens.Size.check, alignment: .trailing)
+                        .accessibilityHidden(true)
+                } else if isConnecting {
+                    Text("Connecting…")
+                        .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
+                        .foregroundStyle(Palette.textDim)
+                } else {
+                    Text("Connect")
+                        .font(Typography.app(DesignTokens.Text.PillName.size, DesignTokens.Text.PillName.weight))
+                        .foregroundStyle(Palette.brand)
+                }
+            }
+            .padding(.horizontal, DesignTokens.Space.screenInset)
+            .padding(.vertical, DesignTokens.Space.stackLarge)
+            .frame(maxWidth: .infinity, minHeight: DesignTokens.Size.disclosureRow, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("voice-dji-mic-device-\(device.id.uuidString)")
+    }
+
+    private var djiMicFooterText: String {
+        guard djiMic.isEnabled else {
+            return "Optional. Bluetooth stays off until enabled, and works with DJI Mic transmitters without pairing."
+        }
+        switch djiMic.effectiveConnectionState {
+        case .unauthorized:
+            return "To use a DJI Mic button, enable Bluetooth for herdrup in Settings."
+        case .poweredOff:
+            return "Turn on Bluetooth in iOS Settings or Control Center to connect your DJI Mic."
+        case .bluetoothUnavailable:
+            return "Bluetooth LE isn't available on this device."
+        case .idle, .scanning, .connecting, .connected, .reconnecting:
+            return "Optional. Bluetooth stays off when disabled, and works with DJI Mic transmitters without pairing."
+        }
     }
 
     private func sectionHeader(_ title: String) -> some View {

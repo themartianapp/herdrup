@@ -221,9 +221,9 @@ struct RootView: View {
                 openPairedMachine(nickname)
             }
         }
-        // An invite or a pairing code opened over a live pane covers its chat: added to what
-        // the home reports for its own presentations (`chatCoveredAbove`).
-        .transformEnvironment(\.chatCoveredAbove) { [covered = invites.pending != nil || pairing.pending != nil] in
+        // An invite, pairing code, or root browser/device approval sheet opened over a live pane
+        // covers its chat and blocks hardware dictation triggers (`chatCoveredAbove`).
+        .transformEnvironment(\.chatCoveredAbove) { [covered = rootCoveredByModal] in
             $0 = $0 || covered
         }
         .alert("Can't use this pairing code", isPresented: Binding(
@@ -299,6 +299,7 @@ struct RootView: View {
                 HerdrUpAccount.shared.foregrounded()
                 VoicePreferencesStore.shared.refreshFromKeychain()
             }
+            DJIMicController.shared.handleScenePhase(phase)
             // Browsers asking for approval are listed only in the foreground (no push, §5.9).
             webAccess.setActive(phase == .active)
             pairApprovals.setActive(phase == .active)
@@ -307,6 +308,15 @@ struct RootView: View {
         .webAccessApprovalSheet(webAccess, active: !herdrupAccount.screenVisible)
         // "Pair ‹device›?" likewise.
         .pairApprovalSheet(pairApprovals, active: !herdrupAccount.screenVisible)
+    }
+
+    private var rootCoveredByModal: Bool {
+        let rootAccountOverlaysActive = !herdrupAccount.screenVisible
+        return invites.isPresentingCover
+            || pairing.isPresentingCover
+            || herdrupAccount.isPresentingNotice(root: true)
+            || webAccess.isPresentingSheet(active: rootAccountOverlaysActive)
+            || pairApprovals.isPresentingSheet(active: rootAccountOverlaysActive)
     }
 
     @ViewBuilder
@@ -6738,6 +6748,9 @@ struct TerminalPaneContent: View {
     private var topicsColumnInset: CGFloat {
         topicsSizeClass == .regular && showingTopics && !topicsModel.columnHidden ? TopicsPane.columnWidth + 1 : 0
     }
+    private var paneCoveredBySheet: Bool {
+        chatCovered || chatCoveredAbove || showingPromptHistory || showReplyAttachSheet
+    }
     /// The owner sees this pane's chat: it is shown, the pane is in front, the app is active
     /// and nothing presented covers it, so prompt history reads the replies it shows
     /// (`PromptLogStore.chatShown`).
@@ -6746,7 +6759,7 @@ struct TerminalPaneContent: View {
                                      appActive: scenePhase == .active,
                                      // The iPhone topics panel is opaque over the Inbox: none of
                                      // its replies is seen under it.
-                                     covered: chatCovered || chatCoveredAbove || topicsPanelOverInbox)
+                                     covered: paneCoveredBySheet || topicsPanelOverInbox)
     }
     /// iPhone, a topic open: the topic is its own screen ("Topics · A, revised"), with its own
     /// "‹ Topics" header, so the page's header and switch step aside. The terminal is not
@@ -7041,6 +7054,7 @@ struct TerminalPaneContent: View {
                     if showingTopics, isForeground, scenePhase.mountsChat {
                         TopicsPane(client: client, model: topicsModel, viewer: .owner, eventsPaneID: paneID,
                                    isActive: isForeground, live: true,
+                                   isHardwareCovered: paneCoveredBySheet,
                                    inboxPreview: agent?.activityText,
                                    showsInbox: inboxBesideTopics,
                                    onOpenInbox: { openInboxFromTopics() },
@@ -8046,7 +8060,9 @@ struct TerminalPaneContent: View {
                     .disabled(sending || autoDelivering || loadingReplyAttachment)
                     .accessibilityIdentifier("terminal-attach-button")
                 MicButton(text: $reply,
-                          isActive: isForeground && !autoDelivering, recording: $replyDictating,
+                          isActive: isForeground && !autoDelivering,
+                          isHardwareCovered: paneCoveredBySheet || topicsPanelOverInbox,
+                          recording: $replyDictating,
                           context: VoiceContext(activeAgent: agent?.name ?? title),
                           onStart: { ctrlArmed = false })
                     .fixedSize()
@@ -9392,7 +9408,7 @@ struct SettingsView: View {
     /// model selection, and personal dictionary.
     private func voiceDetail(showBack: Bool) -> some View {
         detailScaffold(title: "Voice", subtitle: voicePreferences.configuration.summaryLabel, showBack: showBack) {
-            VoiceSettingsView(store: voicePreferences)
+            VoiceSettingsView(store: voicePreferences, djiMic: DJIMicController.shared)
         }
     }
 

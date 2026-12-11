@@ -752,6 +752,9 @@ struct TopicsPane: View {
     let isActive: Bool
     /// The agent can change its topics now (a guest's share is running).
     let live: Bool
+    /// True when a sheet outside `TopicChat` (e.g. pane-level Prompt History) covers the composer.
+    /// Gates DJI Mic hardware registration without affecting `isActive` or sheet lifetimes.
+    var isHardwareCovered: Bool = false
     /// The Inbox row's second line: what the agent is doing in its own conversation.
     let inboxPreview: String?
     /// The Inbox is the open conversation: the host draws it (the page's own chat and composer),
@@ -904,7 +907,9 @@ struct TopicsPane: View {
     private func chat(_ topic: AgentTopic, compact: Bool) -> some View {
         TopicChat(client: client, model: model, chat: model.chatModel(for: topic.id), topic: topic,
                   viewer: viewer, eventsPaneID: eventsPaneID,
-                  isActive: isActive && scenePhase.mountsChat, live: live, showsBack: compact,
+                  isActive: isActive && scenePhase.mountsChat, live: live,
+                  isHardwareCovered: isHardwareCovered,
+                  showsBack: compact,
                   onOpenInbox: onOpenInbox,
                   onShowColumn: !compact && model.columnHidden ? toggleColumn : nil,
                   onOpenTerminal: onOpenTerminal, draft: model.draft(for: topic.id))
@@ -1062,6 +1067,7 @@ private struct TopicsList: View {
                 await model.create(client: client, title: title, message: message)
             }
         }
+        .coversChat(composing || renaming != nil)
         .alert("Rename topic", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Title", text: $renameTitle)
                 .accessibilityIdentifier("topics-rename-field")
@@ -1363,6 +1369,7 @@ extension TopicsList {
                 .presentationCompactAdaptation(.sheet)
                 .presentationDetents([.medium, .large])
         }
+        .coversChat(showingAbout)
     }
 }
 
@@ -1525,6 +1532,7 @@ private struct TopicChat: View {
     let eventsPaneID: String?
     let isActive: Bool
     let live: Bool
+    var isHardwareCovered: Bool = false
     /// iPhone: the topic is its own screen, with "‹ Topics" back to the list.
     let showsBack: Bool
     /// iPad: "‹ Inbox" in the header opens the agent's own conversation (the Chat view).
@@ -1833,6 +1841,7 @@ private struct TopicChat: View {
                 MicButton(
                     text: $draft.reply,
                     isActive: isActive,
+                    isHardwareCovered: isHardwareCovered || showAttachSheet,
                     recording: $dictating,
                     context: VoiceContext(
                         activeAgent: model.agentName.isEmpty ? nil : model.agentName,

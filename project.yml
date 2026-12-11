@@ -61,6 +61,11 @@ packages:
   # still use CoreText at runtime — the shader is compiled but unused.
   SwiftTerm:
     path: Vendor/SwiftTerm
+  # Vendored BLE trigger package for DJI Mic transmitters (DJI Mic 3 verified).
+  # Added to the Herdr app target ONLY — never to Package.swift/HerdrKit, which
+  # must stay UIKit/CoreBluetooth-free and Linux-buildable.
+  DJIMicKit:
+    path: Vendor/DJIMicKit
 
 targets:
   Herdr:
@@ -112,6 +117,14 @@ targets:
       # depend on it so the Linux build/test of the protocol layer stays intact.
       - package: SwiftTerm
         product: SwiftTerm
+      # DJI Mic BLE button trigger (opt-in in Settings › Voice). Added to the APP target
+      # only so HerdrKit stays CoreBluetooth-free and Linux-buildable.
+      - package: DJIMicKit
+        product: DJIMicKit
+      # CoreBluetooth backs DJIMicKit (CBCentralManager/CBPeripheral, lazily created
+      # only when the user enables DJI Mic in Settings › Voice). Linked explicitly like
+      # the other Apple frameworks below.
+      - sdk: CoreBluetooth.framework
       # QuickLook backs the Gram page's file preview (`.quickLookPreview`). Linked
       # explicitly so the SwiftUI modifier resolves regardless of auto-linking.
       - sdk: QuickLook.framework
@@ -203,6 +216,10 @@ targets:
         # it requests the permission.
         NSMicrophoneUsageDescription: herdrup uses the microphone while you dictate to turn your speech into text in the message field. On-device dictation stays on your phone; if you enable OpenRouter in Settings › Voice with your own API key, recorded audio is sent to OpenRouter for transcription.
         NSSpeechRecognitionUsageDescription: herdrup transcribes your dictation into text on-device, so you can talk instead of type. Your speech is not sent anywhere.
+        # DJI Mic BLE trigger: optional hardware button in Settings › Voice. CoreBluetooth
+        # is never initialized unless the user turns the toggle on, so users who do not
+        # enable it never see this prompt.
+        NSBluetoothAlwaysUsageDescription: herdrup uses Bluetooth optionally to listen for a DJI Mic button press so you can start and stop voice dictation hands-free. You only need this if you turn on DJI Mic in Settings › Voice.
         # QR pairing (#126): the camera reads the code `herdr pair` prints on the
         # machine. REQUIRED — like the two strings above, the app crashes the first
         # time it asks for the permission if this is missing, and the crash would land

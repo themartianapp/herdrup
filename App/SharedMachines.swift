@@ -236,6 +236,11 @@ final class GuestInviteRouter: ObservableObject {
     @Published private(set) var retryText: String?
     private var resolving: Task<Void, Never>?
 
+    /// Whether `RootView` currently presents an invite cover or failure alert from this router.
+    var isPresentingCover: Bool {
+        pending != nil || failure != nil
+    }
+
     /// Reads `text` as an invite (fetching a short link's sealed invite from its relay) and
     /// presents it, or records why it isn't one. A newer link replaces one still resolving.
     func open(_ text: String) {

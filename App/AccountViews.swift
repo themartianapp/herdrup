@@ -708,7 +708,7 @@ extension View {
     /// the account page, which may sit in a sheet the root can't present over, shows them.
     func accountNoticeAlert(_ account: HerdrUpAccount, root: Bool = false) -> some View {
         alert(account.notice?.title ?? "", isPresented: Binding(
-            get: { account.notice != nil && !(root && account.screenVisible) },
+            get: { account.isPresentingNotice(root: root) },
             set: { if !$0 { account.notice = nil } }
         ), presenting: account.notice) { notice in
             if notice.action == .signOut {

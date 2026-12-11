@@ -551,6 +551,9 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(openRouter.exists(within: 10), "Voice page should offer OpenRouter engine")
         XCTAssertTrue(app.textViews["voice-dictionary-field"].exists || app.textFields["voice-dictionary-field"].exists,
                       "Voice page should offer the personal dictionary field")
+        let djiToggle = app.descendants(matching: .any)["voice-dji-mic-toggle"].firstMatch
+        XCTAssertTrue(djiToggle.exists(within: 5), "Voice page should offer the DJI Mic opt-in toggle")
+        XCTAssertEqual(djiToggle.value as? String, "0", "DJI Mic trigger must be off by default")
         attach(app, "settings-voice-on-device")
 
         openRouter.tap()
@@ -567,5 +570,95 @@ final class SettingsTests: XCTestCase {
 
         // Restore On-device so simulator UserDefaults stay clean for later tests.
         onDevice.tap()
+    }
+
+    /// Settings › Preferences › Voice DJI Mic section: off by default, toggling on reveals the
+    /// idle status and Scan action, tapping Scan discovers nearby transmitters, and selecting a
+    /// device connects and reveals Forget device. Captures receipts on both phone (`iphone-app`)
+    /// and wide (`ipad`).
+    func testVoiceSettingsDJIMicToggleOffAndOnShowsDevicePicker() {
+        let app = XCUIApplication.launched(
+            mock: "settings",
+            environment: ["HERDR_MOCK_DJI_MIC": "devices"]
+        )
+        let voiceRow = app.buttons["settings-voice"].firstMatch
+        XCTAssertTrue(voiceRow.exists(within: 10), "Settings › Preferences should include the Voice row")
+        var scrolls = 0
+        while !app.frame.contains(voiceRow.frame), scrolls < 8 {
+            app.swipeUp()
+            scrolls += 1
+        }
+        voiceRow.tap()
+
+        let djiToggle = app.descendants(matching: .any)["voice-dji-mic-toggle"].firstMatch
+        XCTAssertTrue(djiToggle.exists(within: 10), "Voice page should offer the DJI Mic opt-in toggle")
+        var toggleScrolls = 0
+        while !app.frame.contains(djiToggle.frame), toggleScrolls < 6 {
+            app.swipeUp()
+            toggleScrolls += 1
+        }
+        XCTAssertEqual(djiToggle.value as? String, "0", "DJI Mic trigger must start off")
+        djiToggle.waitForSettledFrame()
+        attach(app, "settings-voice-dji-off")
+
+        // Follow the real user flow: enable -> verify pre-scan state -> tap Scan for DJI Mic -> pick a discovered transmitter.
+        djiToggle.tap()
+        let statusRow = app.descendants(matching: .any)["voice-dji-mic-status"].firstMatch
+        XCTAssertTrue(statusRow.exists(within: 5), "Enabling DJI Mic should reveal the DJI Mic status row")
+        let preScanNotConnected = poll(5, every: 0.1) { statusRow.exists && statusRow.label.contains("Not connected") }
+        XCTAssertTrue(
+            preScanNotConnected,
+            "Enabling DJI Mic without scanning must show Not connected (got: \(statusRow.label))"
+        )
+        let scanButton = app.buttons["voice-dji-mic-scan"].firstMatch
+        XCTAssertTrue(scanButton.exists(within: 5), "Enabling DJI Mic should reveal the Scan for DJI Mic action")
+        XCTAssertEqual(
+            scanButton.label,
+            "Scan for DJI Mic",
+            "Before tapping Scan, the action button must read Scan for DJI Mic"
+        )
+        let firstDevice = app.buttons["voice-dji-mic-device-11111111-2222-3333-4444-555555555551"].firstMatch
+        XCTAssertFalse(
+            firstDevice.exists,
+            "Discovered DJI Mic devices must not appear before tapping Scan for DJI Mic"
+        )
+
+        var scanScrolls = 0
+        while !app.frame.contains(scanButton.frame), scanScrolls < 4 {
+            app.swipeUp()
+            scanScrolls += 1
+        }
+        XCTAssertTrue(scanButton.waitForHittable(timeout: 5), "Scan for DJI Mic button should become hittable")
+        scanButton.tap()
+
+        let secondDevice = app.buttons["voice-dji-mic-device-11111111-2222-3333-4444-555555555552"].firstMatch
+        XCTAssertTrue(firstDevice.exists(within: 5), "Tapping Scan for DJI Mic should reveal the first discovered device")
+        XCTAssertTrue(secondDevice.exists(within: 5), "Tapping Scan for DJI Mic should reveal the second discovered device")
+        var pickerScrolls = 0
+        while (!app.frame.contains(firstDevice.frame) || !app.frame.contains(secondDevice.frame)), pickerScrolls < 4 {
+            app.swipeUp()
+            pickerScrolls += 1
+        }
+        secondDevice.waitForSettledFrame()
+        attach(app, "settings-voice-dji-on")
+
+        firstDevice.tap()
+        XCTAssertTrue(statusRow.exists(within: 5), "DJI Mic status row should remain visible after selecting a device")
+        let connected = poll(5, every: 0.1) { statusRow.exists && statusRow.label.contains("Connected") }
+        XCTAssertTrue(connected, "Selecting a device should transition voice-dji-mic-status to Connected (got: \(statusRow.label))")
+        let forgetButton = app.buttons["voice-dji-mic-forget"].firstMatch
+        XCTAssertTrue(forgetButton.exists(within: 5), "Selecting a device should reveal Forget device")
+        XCTAssertTrue(forgetButton.waitForHittable(timeout: 5), "Forget device button should settle and become hittable")
+        statusRow.waitForSettledFrame()
+        attach(app, "settings-voice-dji-connected")
+
+        // Restore off & forget so simulator UserDefaults stay clean for later tests.
+        forgetButton.tap()
+        if !djiToggle.isHittableOnScreen {
+            app.swipeDown()
+        }
+        XCTAssertTrue(djiToggle.waitForHittable(timeout: 5), "DJI Mic toggle should be hittable for cleanup")
+        djiToggle.tap()
+        XCTAssertEqual(djiToggle.value as? String, "0", "DJI Mic toggle should restore to off")
     }
 }

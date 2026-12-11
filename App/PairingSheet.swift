@@ -43,6 +43,11 @@ final class PairingRouter: ObservableObject {
     /// Why the last link or paste could not be read, shown as an alert.
     @Published var failure: String?
 
+    /// Whether `RootView` currently presents a pairing sheet or failure alert from this router.
+    var isPresentingCover: Bool {
+        pending != nil || failure != nil
+    }
+
     /// Opens the scanner.
     func scan() { pending = PendingPairing(payload: nil) }
 
