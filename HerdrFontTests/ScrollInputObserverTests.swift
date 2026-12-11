@@ -25,7 +25,9 @@ final class ScrollInputObserverTests: XCTestCase {
 
     func testAWheelOrTrackpadScrollReachesTheObserver() throws {
         var inputs = 0
+        var ends = 0
         let (observer, scrollView, window) = attachedObserver(onScrollInput: { inputs += 1 })
+        observer.onScrollInputEnded = { ends += 1 }
         defer { observer.stop(); _ = window }
         let pan = try XCTUnwrap(observer.scrollInput, "the observer watches scroll events")
         XCTAssertTrue(pan.view === scrollView, "on the scroll view itself")
@@ -39,14 +41,20 @@ final class ScrollInputObserverTests: XCTestCase {
         pan.state = .possible
         observer.scrolled(pan)
         XCTAssertEqual(inputs, 0, "nothing until the scroll begins")
+        XCTAssertEqual(ends, 0)
         pan.state = .began
         observer.scrolled(pan)
         pan.state = .changed
         observer.scrolled(pan)
         XCTAssertEqual(inputs, 2, "a wheel or trackpad scroll is reader input from its first event")
+        XCTAssertEqual(ends, 0, "the gesture has not ended yet")
         pan.state = .ended
         observer.scrolled(pan)
         XCTAssertEqual(inputs, 2)
+        XCTAssertEqual(ends, 1, "its end settles the reader's takeover (#1242)")
+        pan.state = .cancelled
+        observer.scrolled(pan)
+        XCTAssertEqual(ends, 2, "a cancelled gesture settles it too")
 
         observer.stop()
         XCTAssertFalse(scrollView.gestureRecognizers?.contains(pan) ?? false, "stop() takes it off the scroll view")

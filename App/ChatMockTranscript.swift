@@ -785,6 +785,27 @@ struct ChatMockTransport: HerdrTransport {
     private static let olderDelay = ProcessInfo.processInfo.environment["HERDR_MOCK_CHAT_OLDER_DELAY"]
         .flatMap(Double.init) ?? 0
 
+    /// `HERDR_MOCK_CHAT_REFUSE_AFTER=<n>`: herdr-app's `agent.transcript` answers the
+    /// conversation n times, then `transcript_unsupported` from then on, as an agent whose
+    /// session went away: the app keeps the conversation it has, Chat is refused (recoverable),
+    /// and the prompt history shows its cached rows read-only.
+    private static let refusal = RefuseAfter(
+        ProcessInfo.processInfo.environment["HERDR_MOCK_CHAT_REFUSE_AFTER"].flatMap(Int.init))
+
+    private final class RefuseAfter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var remaining: Int?
+        init(_ answers: Int?) { remaining = answers }
+        /// Whether this call is refused; counts it as answered otherwise.
+        func refuses() -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            guard let left = remaining else { return false }
+            if left <= 0 { return true }
+            remaining = left - 1
+            return false
+        }
+    }
+
     private final class ScriptedCodes: @unchecked Sendable {
         private let lock = NSLock()
         private var codes: [String]
@@ -825,6 +846,9 @@ struct ChatMockTransport: HerdrTransport {
             }
             if let code = Self.startupErrors.next() {
                 return ChatMockConversation.error(id: id, code: code, message: "agent still starting")
+            }
+            if Self.refusal.refuses() {
+                return ChatMockConversation.error(id: id, code: "transcript_unsupported", message: "session closed")
             }
             if Self.olderDelay > 0, params["before"] is String {
                 try? await Task.sleep(for: .seconds(Self.olderDelay))
