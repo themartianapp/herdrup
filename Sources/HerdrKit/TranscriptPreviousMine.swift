@@ -149,17 +149,140 @@ public enum TranscriptPreviousMine {
         }
     }
 
+    /// Where a drawn prompt row sits relative to the chat viewport's top edge (`minY` in the
+    /// scroll coordinate space). Reported only on bucket crossings so smooth scrolling never
+    /// redraws the chat.
+    public enum PromptEdge: Equatable, Sendable {
+        /// Prompt top is strictly above the viewport top (`minY < aboveThreshold`).
+        case above
+        /// Prompt top is pinned at or near the viewport top (`aboveThreshold <= minY <= atTopMaxY`).
+        case atTop
+        /// Prompt top is strictly below the viewport top (`minY > atTopMaxY`).
+        case belowTop
+
+        public static let aboveThreshold: Double = -1
+        public static let atTopMaxY: Double = 12
+
+        public static func classify(minY: Double) -> PromptEdge {
+            if minY < aboveThreshold { return .above }
+            if minY <= atTopMaxY { return .atTop }
+            return .belowTop
+        }
+    }
+
+    /// The first drawn prompt whose top is at or below the viewport top, along with whether it
+    /// is already pinned at the viewport top (so `Down` steps strictly after it) or strictly
+    /// below the viewport top (so `Down` selects it instead of skipping it).
+    public struct ViewportBoundary: Equatable, Sendable {
+        public let turnID: String
+        public let isAtTop: Bool
+
+        public init(turnID: String, isAtTop: Bool) {
+            self.turnID = turnID
+            self.isAtTop = isAtTop
+        }
+    }
+
+    /// Unified prompt-navigation anchor distinguishing an explicit retained jump target from
+    /// the current viewport boundary after manual scrolling.
+    public enum Anchor: Equatable, Sendable {
+        /// Retained jump target while the chat is still where that jump left it (or in flight).
+        case selected(turnID: String)
+        /// Viewport boundary when no retained jump anchor holds: the first prompt at or below top.
+        case viewport(ViewportBoundary?)
+    }
+
+    /// Resolved Up and Down targets computed from ONE unified `Anchor` so rendering (button
+    /// visibility) and activation (Up/Down taps) never disagree.
+    public struct NavigationTargets: Equatable, Sendable {
+        public let anchor: Anchor
+        public let previous: Step
+        public let nextTurnID: String?
+
+        public init(anchor: Anchor, previous: Step, nextTurnID: String?) {
+            self.anchor = anchor
+            self.previous = previous
+            self.nextTurnID = nextTurnID
+        }
+    }
+
+    /// Resolves the active navigation anchor: `.selected(lastJump.turnID)` while `lastJump`
+    /// still holds at `offset` (or is still in flight) and exists in `turns`, otherwise
+    /// `.viewport(boundary)`.
+    public static func anchor(in turns: [TranscriptTurn], boundary: ViewportBoundary?,
+                              lastJump: LastJump?, offset: Double?) -> Anchor {
+        if let lastJump, lastJump.holds(at: offset),
+           turns.contains(where: { $0.id == lastJump.turnID }) {
+            return .selected(turnID: lastJump.turnID)
+        }
+        return .viewport(boundary)
+    }
+
+    /// Up target from `anchor`:
+    /// - `.selected(id)` -> strictly before `id`.
+    /// - `.viewport(boundary)` -> strictly before `boundary.turnID` (or last owner prompt if `nil`).
+    public static func previousStep(in turns: [TranscriptTurn], from anchor: Anchor,
+                                    hasOlder: Bool, honoursOrigin: Bool) -> Step {
+        switch anchor {
+        case .selected(let turnID):
+            return step(in: turns, above: turnID, hasOlder: hasOlder, honoursOrigin: honoursOrigin)
+        case .viewport(let boundary):
+            return step(in: turns, above: boundary?.turnID, hasOlder: hasOlder, honoursOrigin: honoursOrigin)
+        }
+    }
+
+    /// Down target from `anchor`:
+    /// - `.selected(id)` -> strictly after `id`.
+    /// - `.viewport(nil)` -> `nil` (no prompt at or below the viewport top).
+    /// - `.viewport(boundary)` -> if `boundary` is strictly below the viewport top (`!isAtTop`),
+    ///   select `boundary` itself (or the first stopping owner prompt at or after it) without
+    ///   skipping it; if `boundary` is already pinned at the viewport top (`isAtTop`), step
+    ///   strictly after it.
+    public static func nextTurnID(in turns: [TranscriptTurn], from anchor: Anchor,
+                                  honoursOrigin: Bool) -> String? {
+        switch anchor {
+        case .selected(let turnID):
+            return next(in: turns, after: turnID, honoursOrigin: honoursOrigin)
+        case .viewport(nil):
+            return nil
+        case .viewport(let boundary?):
+            if boundary.isAtTop {
+                return next(in: turns, after: boundary.turnID, honoursOrigin: honoursOrigin)
+            }
+            guard let startIndex = turns.firstIndex(where: { $0.id == boundary.turnID }) else {
+                return nil
+            }
+            return turns[startIndex...]
+                .first(where: { stops(at: $0, honoursOrigin: honoursOrigin) })?
+                .id
+        }
+    }
+
+    /// One unified calculation for both rendering (Up/Down button visibility) and activation.
+    public static func targets(in turns: [TranscriptTurn], boundary: ViewportBoundary?,
+                               lastJump: LastJump?, offset: Double?,
+                               hasOlder: Bool, honoursOrigin: Bool) -> NavigationTargets {
+        let resolved = anchor(in: turns, boundary: boundary, lastJump: lastJump, offset: offset)
+        return NavigationTargets(
+            anchor: resolved,
+            previous: previousStep(in: turns, from: resolved, hasOlder: hasOlder, honoursOrigin: honoursOrigin),
+            nextTurnID: nextTurnID(in: turns, from: resolved, honoursOrigin: honoursOrigin)
+        )
+    }
+
     /// The `above` a tap passes to `step`: the last jump's turn while the chat is still where
     /// that jump left it (or while the jump is still in flight), otherwise `boundary` (the
     /// oldest prompt currently on screen or below it). A jump the chat has moved away from is
     /// ignored: the reader is wherever the screen says.
     public static func searchStart(in turns: [TranscriptTurn], boundary: String?, lastJump: LastJump?,
                                    offset: Double?) -> String? {
-        if let lastJump, lastJump.holds(at: offset),
-           turns.contains(where: { $0.id == lastJump.turnID }) {
-            return lastJump.turnID
+        switch anchor(in: turns, boundary: boundary.map { ViewportBoundary(turnID: $0, isAtTop: true) },
+                      lastJump: lastJump, offset: offset) {
+        case .selected(let turnID):
+            return turnID
+        case .viewport(let boundary):
+            return boundary?.turnID
         }
-        return boundary
     }
 
     /// The `after` a forward-step tap passes to `next`: the last jump's turn while the chat is
@@ -167,11 +290,7 @@ public enum TranscriptPreviousMine {
     /// (the oldest prompt currently on screen or below it).
     public static func nextStart(in turns: [TranscriptTurn], boundary: String?, lastJump: LastJump?,
                                  offset: Double?) -> String? {
-        if let lastJump, lastJump.holds(at: offset),
-           turns.contains(where: { $0.id == lastJump.turnID }) {
-            return lastJump.turnID
-        }
-        return boundary
+        searchStart(in: turns, boundary: boundary, lastJump: lastJump, offset: offset)
     }
 
     /// Steps forward to the next (newer) owner prompt strictly after `after` in `turns`

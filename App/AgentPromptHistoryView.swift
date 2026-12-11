@@ -13,14 +13,13 @@ struct AgentPromptHistoryToolbarButton: View {
     /// (uses fixed 40 × 44).
     var inSectionBar = false
     var identifier = "pane-prompt-log-button"
+    @Binding var isPresented: Bool
     let onSelectPrompt: (String) -> Void
 
-    @State private var showing = false
-
     var body: some View {
-        Button { showing = true } label: {
+        Button { isPresented = true } label: {
             Image(systemName: "clock")
-                .font(.system(size: 15, weight: .medium))
+                .font(.system(size: DesignTokens.Text.Placeholder.size, weight: .medium))
                 .foregroundStyle(Palette.text)
                 .modifier(SlotModifier(inSectionBar: inSectionBar))
         }
@@ -29,22 +28,22 @@ struct AgentPromptHistoryToolbarButton: View {
         .accessibilityLabel("Prompt history")
         .accessibilityHint("Shows prompts sent to \(agentTitle)")
         .accessibilityIdentifier(identifier)
-        .popover(isPresented: $showing, arrowEdge: .top) {
+        .popover(isPresented: $isPresented, arrowEdge: .top) {
             AgentPromptHistorySheet(
                 chatModel: chatModel,
                 client: client,
                 agentTitle: agentTitle,
                 onSelect: { turnID in
-                    showing = false
+                    isPresented = false
                     onSelectPrompt(turnID)
                 },
-                onClose: { showing = false }
+                onClose: { isPresented = false }
             )
             .frame(idealWidth: 320, idealHeight: 520)
             .presentationCompactAdaptation(.sheet)
             .presentationDetents([.medium, .large])
         }
-        .coversChat(showing)
+        .coversChat(isPresented)
     }
 
     private struct SlotModifier: ViewModifier {
@@ -149,13 +148,14 @@ struct AgentPromptHistorySheet: View {
         HStack(spacing: DesignTokens.Space.stackLarge) {
             VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
                 Text("Prompts")
-                    .font(Typography.app(17, .semibold))
+                    .font(Typography.app(DesignTokens.Text.BarTitle.size, DesignTokens.Text.BarTitle.weight))
                     .foregroundStyle(Palette.text)
                     .lineLimit(1)
                     .accessibilityAddTraits(.isHeader)
                 if !agentTitle.isEmpty {
                     Text(count > 0 ? "\(agentTitle) · \(count)" : agentTitle)
-                        .font(Typography.app(12))
+                        .font(Typography.app(DesignTokens.Text.CardSubtitle.size,
+                                             DesignTokens.Text.CardSubtitle.weight))
                         .foregroundStyle(Palette.textFaint)
                         .lineLimit(1)
                         .monospacedDigit()
@@ -165,7 +165,7 @@ struct AgentPromptHistorySheet: View {
             if hSizeClass == .compact {
                 Button("Done") { onClose() }
                     .buttonStyle(.plain)
-                    .font(Typography.app(15, .semibold))
+                    .font(Typography.app(DesignTokens.Text.PillName.size, DesignTokens.Text.PillName.weight))
                     .foregroundStyle(Palette.text)
                     .accessibilityIdentifier("agent-prompt-history-done")
             }
@@ -179,7 +179,7 @@ struct AgentPromptHistorySheet: View {
             Spacer()
             Spinner().foregroundStyle(Palette.textDim)
             Text("Loading prompts…")
-                .font(Typography.app(14))
+                .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
                 .foregroundStyle(Palette.textDim)
             Spacer()
         }
@@ -191,7 +191,7 @@ struct AgentPromptHistorySheet: View {
         VStack(spacing: DesignTokens.Space.stackMedium) {
             Spacer()
             Text(message)
-                .font(Typography.app(14))
+                .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
                 .foregroundStyle(Palette.textDim)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, DesignTokens.Space.screenInset)
@@ -199,7 +199,7 @@ struct AgentPromptHistorySheet: View {
                 Task { await chatModel.refresh(client: client) }
             } label: {
                 Text("Retry")
-                    .font(Typography.app(14, .medium))
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size, .medium))
                     .foregroundStyle(Palette.brand)
                     .padding(.horizontal, DesignTokens.Space.screenInset)
                     .padding(.vertical, DesignTokens.Space.stackSmall)
@@ -217,7 +217,7 @@ struct AgentPromptHistorySheet: View {
         VStack(spacing: DesignTokens.Space.stackSmall) {
             Spacer()
             Text("No prompts yet")
-                .font(Typography.app(15, .medium))
+                .font(Typography.app(DesignTokens.Text.Placeholder.size, DesignTokens.Text.Placeholder.weight))
                 .foregroundStyle(Palette.textDim)
             if hasOlder {
                 loadOlderControl
@@ -255,7 +255,7 @@ struct AgentPromptHistorySheet: View {
                         Spinner().foregroundStyle(Palette.textDim)
                     }
                     Text(chatModel.loadingOlder ? "Loading earlier prompts…" : "Load earlier prompts")
-                        .font(Typography.app(13, .medium))
+                        .font(Typography.app(DesignTokens.Text.CountPill.size, .medium))
                         .foregroundStyle(chatModel.loadingOlder ? Palette.textDim : Palette.brand)
                 }
                 .padding(.horizontal, DesignTokens.Space.screenInset)
@@ -268,7 +268,8 @@ struct AgentPromptHistorySheet: View {
         case .failed(let message):
             VStack(spacing: DesignTokens.Space.stackTight) {
                 Text(message)
-                    .font(Typography.app(12))
+                    .font(Typography.app(DesignTokens.Text.CardSubtitle.size,
+                                         DesignTokens.Text.CardSubtitle.weight))
                     .foregroundStyle(Palette.textDim)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, DesignTokens.Space.screenInset)
@@ -276,7 +277,7 @@ struct AgentPromptHistorySheet: View {
                     Task { _ = await chatModel.loadOlder(client: client) }
                 } label: {
                     Text("Retry")
-                        .font(Typography.app(13, .medium))
+                        .font(Typography.app(DesignTokens.Text.CountPill.size, .medium))
                         .foregroundStyle(Palette.brand)
                         .padding(.horizontal, DesignTokens.Space.screenInset)
                         .padding(.vertical, DesignTokens.Space.stackTight)
@@ -319,14 +320,15 @@ private struct AgentPromptHistoryRow: View {
             VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
                 HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.stackMedium) {
                     Text(item.excerpt)
-                        .font(Typography.app(14, .medium))
+                        .font(Typography.app(DesignTokens.Text.PillDetail.size, .medium))
                         .foregroundStyle(Palette.text)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
                     Spacer(minLength: DesignTokens.Space.stackSmall)
                     if !ageText.isEmpty {
                         Text(ageText)
-                            .font(Typography.machine(12, .regular))
+                            .font(Typography.machine(DesignTokens.Text.CardSubtitle.size,
+                                                     DesignTokens.Text.CardSubtitle.weight))
                             .foregroundStyle(Palette.textFaint)
                             .monospacedDigit()
                             .fixedSize()
@@ -334,7 +336,7 @@ private struct AgentPromptHistoryRow: View {
                 }
                 if let subtitleLine {
                     Text(subtitleLine)
-                        .font(Typography.app(13))
+                        .font(Typography.app(DesignTokens.Text.CountPill.size, .regular))
                         .foregroundStyle(Palette.textDim)
                         .lineLimit(1)
                 }

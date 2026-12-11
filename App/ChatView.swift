@@ -754,6 +754,7 @@ final class ChatModel: ObservableObject {
             case .unsupported:
                 assign(\.unsupported, true)
                 assign(\.unsupportedRecoverable, true)
+                assign(\.failure, nil)
             case .agentNotFound:
                 assign(\.unsupported, false)
                 assign(\.unsupportedRecoverable, false)
@@ -1018,28 +1019,38 @@ private final class ChatSearchTextCache {
     }
 }
 
-/// Where the drawn prompts are against the top of the screen, for the up arrow (owner decision
-/// 2026-11-06). Rows write it as they cross the top; reading it redraws nothing.
+/// Where the drawn prompts sit against the top of the screen, for the Up/Down prompt arrows
+/// (owner decision 2026-11-06). Rows write it as they cross edges; reading it redraws nothing.
 private final class ChatPromptTops {
-    /// Turn id → its prompt's top is above the viewport. Only drawn rows report.
-    var above: [String: Bool] = [:]
-    /// The turn the up arrow last scrolled to, so a tap before the scroll has settled still
-    /// goes one further up. Valid only while the chat stays at the offset the jump left it at
-    /// (`TranscriptPreviousMine.LastJump`): a drag, search, Jump to latest or any other move
-    /// retires it.
+    /// Turn id → its prompt's top edge relative to the viewport (`.above`, `.atTop`, `.belowTop`).
+    /// Only drawn rows report.
+    var edges: [String: TranscriptPreviousMine.PromptEdge] = [:]
+    /// The turn the prompt arrows last scrolled to, so a tap before the scroll has settled still
+    /// steps cleanly from that target. Valid only while the chat stays at the offset the jump
+    /// left it at (`TranscriptPreviousMine.LastJump`): a drag, search, Jump to latest or any other
+    /// move retires it.
     var lastJump: TranscriptPreviousMine.LastJump?
     /// Coordinates active prompt jumps and `Up` older-page searches under one monotonic
     /// navigation generation, and suppresses competing tail-follow / top-sentinel paging.
     var jumpCoordinator = ChatPromptJumpCoordinator()
+    /// Generation whose `proxy.scrollTo` has already been dispatched, so the display link can
+    /// observe bottom-clamped arrival during the glide/settle window without misreading the
+    /// pre-jump scroll position.
+    var scrollIssuedGeneration: Int?
     /// The latest jump from the moment it was issued (`TranscriptPreviousMine.Settle`).
     var settle = TranscriptPreviousMine.Settle()
-    /// A deceleration was already under way when the latest jump was issued: that one is the
-    /// momentum of a drag from before the tap, and only a deceleration that starts later is
-    /// the reader taking the jump over.
-    var deceleratingAtIssue = false
     /// Single monotonic navigation generation shared across `Up`, `Down`, history jumps,
     /// `Jump to latest`, Find, reader input, and older-window restores.
     var navigation: Int { jumpCoordinator.generation }
+
+    func isAbove(_ turnID: String) -> Bool {
+        edges[turnID] == .above
+    }
+
+    func isAtOrBelowTop(_ turnID: String) -> Bool {
+        guard let edge = edges[turnID] else { return false }
+        return edge == .atTop || edge == .belowTop
+    }
     enum PendingOlderFollowUp: Int, Comparable {
         case none = 0
         case revealOnly = 1
@@ -1099,20 +1110,27 @@ private final class ChatPromptTops {
         return pending
     }
 
-    /// The reader moved the chat (a drag, a deceleration they started, a wheel or trackpad
-    /// scroll): the up arrow searches from where they are now, and any pending jump or `Up`
-    /// older-page search stops immediately (review of #649, F1).
-    func readerInput() {
-        guard lastJump != nil || jumpCoordinator.isJumping || jumpCoordinator.isSearchingPrevious else { return }
+    /// The reader moved the chat (a drag, a deceleration, a wheel or trackpad scroll): the prompt
+    /// arrows search from where they are now, and any pending jump or `Up` older-page search
+    /// stops immediately (review of #649, F1). Returns true when an active anchor/navigation was
+    /// retired so `ChatView` can refresh arrow visibility once.
+    @discardableResult
+    func readerInput() -> Bool {
+        guard lastJump != nil || jumpCoordinator.isJumping || jumpCoordinator.isSearchingPrevious else {
+            return false
+        }
         settle.readerInput()
         lastJump = nil
+        scrollIssuedGeneration = nil
         jumpCoordinator.cancel()
+        return true
     }
 
     /// Retires any issued prompt jump, in-flight `Up` older-page search, and paging anchor
     /// awaiting data under the shared monotonic generation.
     func cancelNavigation() {
         lastJump = nil
+        scrollIssuedGeneration = nil
         jumpCoordinator.cancel()
         restoringNavigation = nil
         pendingOlder = .none
@@ -1136,14 +1154,14 @@ private final class ChatFormReveal {
 private struct ChatPromptTopProbe: ViewModifier {
     let turnID: String?
     let space: String
-    let report: (String, Bool) -> Void
+    let report: (String, TranscriptPreviousMine.PromptEdge) -> Void
 
     func body(content: Content) -> some View {
         if let turnID {
-            content.onGeometryChange(for: Bool.self) { proxy in
-                proxy.frame(in: .named(space)).minY < -1
-            } action: { above in
-                report(turnID, above)
+            content.onGeometryChange(for: TranscriptPreviousMine.PromptEdge.self) { proxy in
+                TranscriptPreviousMine.PromptEdge.classify(minY: Double(proxy.frame(in: .named(space)).minY))
+            } action: { edge in
+                report(turnID, edge)
             }
         } else {
             content
@@ -1356,9 +1374,12 @@ struct ChatView: View {
     @State private var replyRows = ChatReplyRows()
     /// A form's review waiting to be shown from its top (`revealFormTop`).
     @State private var formReveal = ChatFormReveal()
-    /// The oldest drawn prompt on screen or below it: the up arrow searches above this turn.
+    /// The oldest drawn prompt on screen or below it (and whether it sits at the viewport top).
     /// Nil while every drawn prompt is above the screen.
-    @State private var mineBoundary: String?
+    @State private var mineBoundary: TranscriptPreviousMine.ViewportBoundary?
+    /// Bumped only when `promptTops.lastJump` is assigned or retired so Up/Down arrow visibility
+    /// re-evaluates without redrawing on every scroll frame.
+    @State private var promptAnchorVersion = 0
     /// The up arrow is loading older pages to find the owner's previous message.
     @State private var findingPreviousMine = false
     /// The host keeps turn origins (`turn_origin`): the up arrow skips turns marked "other".
@@ -1741,8 +1762,8 @@ struct ChatView: View {
                 chatRow(row, hits: hitsByRow[row.id] ?? [], actions: actions)
                     .equatable()
                     .modifier(ChatPromptTopProbe(turnID: probesPrompts ? row.promptTurnID : nil,
-                                                 space: Self.scrollSpace) { id, above in
-                        promptTopChanged(id, above: above)
+                                                 space: Self.scrollSpace) { id, edge in
+                        promptTopChanged(id, edge: edge)
                     })
                     .modifier(ChatReplySeenProbe(replyID: seenRevision == nil ? nil : row.replyEntryID,
                                                  revision: seenRevision ?? 0, space: Self.scrollSpace) { id, exposure in
@@ -1778,16 +1799,23 @@ struct ChatView: View {
                     if !userScrolling { userScrolling = true }
                     if followingLatest { followingLatest = false }
                 }
-                // The reader moved the chat: the up arrow searches from where they are now,
+                // The reader moved the chat: the prompt arrows search from where they are now,
                 // and a form's review stays where they put it.
-                if !view.isDecelerating { promptTops.deceleratingAtIssue = false }
-                if view.isDragging || view.isDecelerating { formReveal.pending = false }
-                if view.isDragging || (view.isDecelerating && !promptTops.deceleratingAtIssue) {
-                    promptTops.readerInput()
+                if view.isDragging || view.isDecelerating {
+                    formReveal.pending = false
+                    if promptTops.readerInput() { promptAnchorVersion &+= 1 }
                     if findingPreviousMine, !promptTops.jumpCoordinator.isSearchingPrevious {
                         findingPreviousMine = false
                     }
                     model.clearPendingPromptJump()
+                } else if case .jumping(let turnID, let landedAtBottom, _) = promptTops.jumpCoordinator.operation,
+                          !landedAtBottom,
+                          promptTops.scrollIssuedGeneration == promptTops.navigation,
+                          promptTops.isAtOrBelowTop(turnID),
+                          scrollPosition.isAtBottom {
+                    // Observe bottom-clamped arrival on an issued jump during its glide/settle
+                    // window so live output arriving before settle finishes still restores tail-follow.
+                    promptTops.jumpCoordinator.noteJumpLandedAtBottom(generation: promptTops.navigation)
                 }
                 if promptTops.jumpCoordinator.allowsAutoTailFollow(
                     loaded: model.loaded,
@@ -1807,7 +1835,7 @@ struct ChatView: View {
                 if atBottom != bottom { atBottom = bottom }
             }, onScrollInput: {
                 // A Mac wheel or trackpad: none of the flags above (see `onScrollInput`).
-                promptTops.readerInput()
+                if promptTops.readerInput() { promptAnchorVersion &+= 1 }
                 if findingPreviousMine, !promptTops.jumpCoordinator.isSearchingPrevious {
                     findingPreviousMine = false
                 }
@@ -2018,9 +2046,26 @@ struct ChatView: View {
 
     /// Retires any active prompt jump, `Up` older-page search, and paging anchor.
     private func cancelPromptNavigation(clearPending: Bool = true) {
+        let hadAnchor = promptTops.lastJump != nil
         promptTops.cancelNavigation()
+        if hadAnchor { promptAnchorVersion &+= 1 }
         if findingPreviousMine { findingPreviousMine = false }
         if clearPending { model.clearPendingPromptJump() }
+    }
+
+    /// Unified prompt navigation targets shared by BOTH rendering (`showsPreviousMine`,
+    /// `showsNextMine`) and activation (`jumpToPreviousMine`, `jumpToNextMine`).
+    private var promptNavigationTargets: TranscriptPreviousMine.NavigationTargets {
+        _ = mineBoundary
+        _ = promptAnchorVersion
+        return TranscriptPreviousMine.targets(
+            in: model.turns,
+            boundary: currentMineBoundary,
+            lastJump: promptTops.lastJump,
+            offset: scrollPosition.offset.map(Double.init),
+            hasOlder: model.hasOlder,
+            honoursOrigin: honoursTurnOrigin
+        )
     }
 
     /// A turn the up arrow stops at is loaded above the current prompt anchor (or viewport
@@ -2028,29 +2073,31 @@ struct ChatView: View {
     private var showsPreviousMine: Bool {
         guard offersPreviousMine else { return false }
         if findingPreviousMine { return true }
-        let start = TranscriptPreviousMine.searchStart(
-            in: model.turns,
-            boundary: mineBoundary,
-            lastJump: promptTops.lastJump,
-            offset: scrollPosition.offset.map(Double.init)
-        )
-        return TranscriptPreviousMine.step(in: model.turns, above: start, hasOlder: model.hasOlder,
-                                           honoursOrigin: honoursTurnOrigin) != .none
+        return promptNavigationTargets.previous != .none
     }
 
-    /// The oldest drawn prompt on screen or below it (`ChatPromptTops`); nil when every drawn
-    /// prompt is above the screen. Rows above the drawn window are above the screen too.
-    private var currentMineBoundary: String? {
+    /// The oldest drawn prompt on screen or below it (`ChatPromptTops`), along with whether it
+    /// is already pinned at the viewport top; nil when every drawn prompt is above the screen.
+    /// Rows above the drawn window are above the screen too.
+    private var currentMineBoundary: TranscriptPreviousMine.ViewportBoundary? {
         let rows = model.rows
         guard drawnStart < rows.count else { return nil }
         for row in rows[drawnStart...] {
-            if let id = row.promptTurnID, promptTops.above[id] == false { return id }
+            guard let id = row.promptTurnID, let edge = promptTops.edges[id] else { continue }
+            switch edge {
+            case .above:
+                continue
+            case .atTop:
+                return TranscriptPreviousMine.ViewportBoundary(turnID: id, isAtTop: true)
+            case .belowTop:
+                return TranscriptPreviousMine.ViewportBoundary(turnID: id, isAtTop: false)
+            }
         }
         return nil
     }
 
-    private func promptTopChanged(_ turnID: String, above: Bool) {
-        promptTops.above[turnID] = above
+    private func promptTopChanged(_ turnID: String, edge: TranscriptPreviousMine.PromptEdge) {
+        promptTops.edges[turnID] = edge
         let boundary = currentMineBoundary
         if mineBoundary != boundary { mineBoundary = boundary }
     }
@@ -2079,15 +2126,6 @@ struct ChatView: View {
         model.setSeenReplies(landed && isActive ? replyRows.onScreen : [:])
     }
 
-    /// Where a tap searches from: above the screen, and above the last jump while the chat is
-    /// still where that jump left it (its scroll may not have settled yet). Once anything else
-    /// moved the chat, the screen alone decides (`TranscriptPreviousMine.searchStart`).
-    private var previousMineSearchStart: String? {
-        TranscriptPreviousMine.searchStart(in: model.turns, boundary: currentMineBoundary,
-                                           lastJump: promptTops.lastJump,
-                                           offset: scrollPosition.offset.map(Double.init))
-    }
-
     /// Scrolls to the owner's previous message above the current prompt anchor / viewport,
     /// loading older pages until one turns up or the history ends. Uses the shared monotonic
     /// navigation generation so a later history pick, `Down`, `Jump to latest`, Find, drag,
@@ -2095,9 +2133,8 @@ struct ChatView: View {
     /// `turns`, but the stale search never scrolls over the newer navigation).
     private func jumpToPreviousMine(_ proxy: ScrollViewProxy) {
         guard !promptTops.jumpCoordinator.isSearchingPrevious else { return }
-        let start = previousMineSearchStart
-        switch TranscriptPreviousMine.step(in: model.turns, above: start, hasOlder: model.hasOlder,
-                                           honoursOrigin: honoursTurnOrigin) {
+        let nav = promptNavigationTargets
+        switch nav.previous {
         case .jump(let turnID):
             startPromptJump(turnID, proxy)
             return
@@ -2107,17 +2144,17 @@ struct ChatView: View {
             break
         }
         scrollPosition.stopDeceleration()
-        promptTops.deceleratingAtIssue = false
         let searchGen = promptTops.jumpCoordinator.beginPreviousSearch()
         findingPreviousMine = true
+        let anchor = nav.anchor
         Task { @MainActor in
             defer {
                 promptTops.jumpCoordinator.endPreviousSearch(generation: searchGen)
                 findingPreviousMine = promptTops.jumpCoordinator.isSearchingPrevious
             }
             while promptTops.jumpCoordinator.isCurrentSearch(generation: searchGen), !Task.isCancelled {
-                switch TranscriptPreviousMine.step(in: model.turns, above: start, hasOlder: model.hasOlder,
-                                                   honoursOrigin: honoursTurnOrigin) {
+                switch TranscriptPreviousMine.previousStep(in: model.turns, from: anchor, hasOlder: model.hasOlder,
+                                                           honoursOrigin: honoursTurnOrigin) {
                 case .jump(let turnID):
                     startPromptJump(turnID, proxy)
                     return
@@ -2136,33 +2173,14 @@ struct ChatView: View {
         }
     }
 
-    /// Where a forward-step tap searches from: the last jump's turn while the chat is still
-    /// where that jump left it (or while settling), otherwise the oldest prompt on screen.
-    private var nextMineSearchStart: String? {
-        TranscriptPreviousMine.nextStart(in: model.turns, boundary: mineBoundary,
-                                         lastJump: promptTops.lastJump,
-                                         offset: scrollPosition.offset.map(Double.init))
-    }
-
-    /// Next newer owner prompt strictly after the current position, or `nil` at the newest prompt.
-    private var nextMineTurnID: String? {
-        guard offersPreviousMine else { return nil }
-        return TranscriptPreviousMine.next(in: model.turns, after: nextMineSearchStart,
-                                           honoursOrigin: honoursTurnOrigin)
-    }
-
     /// Shown when the reader has scrolled/jumped above a newer owner prompt.
     private var showsNextMine: Bool {
-        offersPreviousMine && !atBottom && nextMineTurnID != nil
+        offersPreviousMine && !atBottom && promptNavigationTargets.nextTurnID != nil
     }
 
     /// Steps directly to the next newer owner prompt below the current position.
     private func jumpToNextMine(_ proxy: ScrollViewProxy) {
-        let start = TranscriptPreviousMine.nextStart(in: model.turns, boundary: currentMineBoundary,
-                                                     lastJump: promptTops.lastJump,
-                                                     offset: scrollPosition.offset.map(Double.init))
-        guard let targetID = TranscriptPreviousMine.next(in: model.turns, after: start,
-                                                         honoursOrigin: honoursTurnOrigin) else { return }
+        guard let targetID = promptNavigationTargets.nextTurnID else { return }
         startPromptJump(targetID, proxy)
     }
 
@@ -2172,7 +2190,7 @@ struct ChatView: View {
         if let jumpID = promptTops.lastJump?.turnID, let index = model.rowIndex["prompt:" + jumpID] {
             return index
         }
-        if let boundary = currentMineBoundary, let index = model.rowIndex["prompt:" + boundary] {
+        if let boundary = currentMineBoundary?.turnID, let index = model.rowIndex["prompt:" + boundary] {
             return index
         }
         return model.rows.isEmpty ? nil : model.rows.count - 1
@@ -2209,19 +2227,23 @@ struct ChatView: View {
                   reduceMotion: reduceMotion || !AppMotion.allowed
               ) else { return nil }
         let generation = promptTops.jumpCoordinator.beginJump(to: turnID)
+        if topVisible {
+            promptTops.jumpCoordinator.noteTopSentinelSuppressed()
+        }
+        promptTops.scrollIssuedGeneration = nil
         if findingPreviousMine { findingPreviousMine = false }
         promptTops.lastJump = TranscriptPreviousMine.LastJump(turnID: turnID)
+        promptAnchorVersion &+= 1
         // From here on, reader input takes the jump over (`ChatPromptTops.readerInput`).
         promptTops.settle = TranscriptPreviousMine.Settle()
         formReveal.pending = false
         scrollPosition.stopDeceleration()
-        promptTops.deceleratingAtIssue = false
         userScrolling = false
         followingLatest = false
         atBottom = false
         if plan.needsWindowWidening {
             // Undrawn, the row reports nothing: what it reported before it left the window is stale.
-            promptTops.above[turnID] = nil
+            promptTops.edges[turnID] = nil
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) {
@@ -2246,7 +2268,7 @@ struct ChatView: View {
                 guard isCurrentJump(turnID, generation) else { return }
                 let scrollReady = scrollPosition.view != nil
                 if plan.needsWindowWidening {
-                    let probeReady = offersPreviousMine ? (promptTops.above[turnID] != nil) : (attempt >= 1)
+                    let probeReady = offersPreviousMine ? (promptTops.edges[turnID] != nil) : (attempt >= 1)
                     if scrollReady && probeReady { break }
                 } else if scrollReady {
                     break
@@ -2264,6 +2286,7 @@ struct ChatView: View {
                 proxy.scrollTo(plan.targetRowID, anchor: .top)
             }
         }
+        promptTops.scrollIssuedGeneration = generation
         pulseArrival(rowID: plan.targetRowID)
         await settleJump(turnID, generation: generation, initialDelayMs: plan.settleInitialDelayMs, proxy)
     }
@@ -2287,8 +2310,10 @@ struct ChatView: View {
 
     /// Makes sure the jump arrived, then records the offset it settled at; from then on any
     /// other move of the chat (search, a drag, Jump to latest, an older page's anchor) retires
-    /// it. When the jump lands/settles clamped at the bottom (e.g. jumping to the latest
-    /// answered prompt), restores `followingLatest = true` so live replies keep following.
+    /// it. When the jump lands or settles clamped at the bottom (e.g. jumping to the latest
+    /// answered prompt), restores `followingLatest = true` so live replies keep following even if
+    /// live output arrived during settle. When a top-sentinel event was deferred during this jump
+    /// and the sentinel is still visible on settle, dispatches `showOlder` once.
     private func settleJump(_ turnID: String, generation: Int, initialDelayMs: UInt64,
                             _ proxy: ScrollViewProxy) async {
         var settledAtBottom = false
@@ -2296,24 +2321,40 @@ struct ChatView: View {
             let userInteracting = userScrolling
                 || (scrollPosition.view?.isDragging == true)
                 || (scrollPosition.view?.isDecelerating == true)
-            let restoreTailFollow = promptTops.jumpCoordinator.completeJump(
+            let completion = promptTops.jumpCoordinator.finishJump(
                 generation: generation,
                 settledAtBottom: settledAtBottom,
+                topSentinelVisible: topVisible,
                 finding: promptTops.finding || findRequest != nil,
                 userInteracting: userInteracting,
                 hasPendingJump: model.pendingPromptJumpTurnID != nil
             )
-            if restoreTailFollow {
+            if promptTops.scrollIssuedGeneration == generation {
+                promptTops.scrollIssuedGeneration = nil
+            }
+            if completion.restoreTailFollow {
                 followingLatest = true
-                atBottom = true
+                if scrollPosition.isAtBottom {
+                    atBottom = true
+                } else {
+                    scrollPosition.jumpToLatest()
+                    atBottom = scrollPosition.isAtBottom
+                }
+            }
+            if completion.shouldCheckOlder {
+                showOlder(proxy)
             }
         }
         try? await Task.sleep(nanoseconds: initialDelayMs * 1_000_000)
         while isCurrentJump(turnID, generation) {
+            let promptAbove = promptTops.isAbove(turnID)
             switch promptTops.settle.sample(offset: scrollPosition.offset.map(Double.init),
                                             contentHeight: scrollPosition.contentHeight.map(Double.init),
-                                            promptAbove: promptTops.above[turnID] == true) {
+                                            promptAbove: promptAbove) {
             case .wait:
+                if !promptAbove, scrollPosition.isAtBottom {
+                    promptTops.jumpCoordinator.noteJumpLandedAtBottom(generation: generation)
+                }
                 try? await Task.sleep(for: TranscriptPreviousMine.Settle.sampleInterval)
             case .correct:
                 var transaction = Transaction()
@@ -2324,13 +2365,23 @@ struct ChatView: View {
                 try? await Task.sleep(for: TranscriptPreviousMine.Settle.sampleInterval)
             case .settled(let offset):
                 promptTops.lastJump?.offset = offset
+                if !promptAbove, scrollPosition.isAtBottom {
+                    promptTops.jumpCoordinator.noteJumpLandedAtBottom(generation: generation)
+                }
                 settledAtBottom = scrollPosition.isAtBottom
                 return
             case .retire:
-                // The reader moved the chat: the up arrow searches from where they are now.
+                // The reader moved the chat: retire the jump so defer neither restores tail-follow
+                // nor replays a jump-owned top-sentinel check.
                 promptTops.lastJump = nil
+                promptTops.scrollIssuedGeneration = nil
+                promptTops.jumpCoordinator.cancel()
+                promptAnchorVersion &+= 1
                 return
             case .giveUp:
+                if !promptAbove, scrollPosition.isAtBottom {
+                    promptTops.jumpCoordinator.noteJumpLandedAtBottom(generation: generation)
+                }
                 settledAtBottom = scrollPosition.isAtBottom
                 return
             }
@@ -2479,7 +2530,11 @@ struct ChatView: View {
     /// older page. Either way the row that was on top stays where it was. `fetches` false: a
     /// window only, as when a revealed window still does not reach the screen's top.
     private func showOlder(_ proxy: ScrollViewProxy, fetches: Bool = true) {
-        guard landed, !promptTops.finding, !promptTops.jumpCoordinator.suppressesTopSentinelPaging else { return }
+        guard landed, !promptTops.finding else { return }
+        if promptTops.jumpCoordinator.suppressesTopSentinelPaging {
+            promptTops.jumpCoordinator.noteTopSentinelSuppressed()
+            return
+        }
         let start = drawnStart
         guard start > 0 else {
             if fetches { loadOlder(proxy) }
