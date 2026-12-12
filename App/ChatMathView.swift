@@ -40,7 +40,7 @@ enum ChatMathRenderer {
     }
 
     private static func draw(_ source: String, display: Bool, size: CGFloat) -> Rendered? {
-        var math = MathImage(latex: source, fontSize: size, textColor: UIColor.black,
+        var math = MathImage(latex: ChatMath.typesetSource(source), fontSize: size, textColor: UIColor.black,
                              labelMode: display ? .display : .text, textAlignment: .left)
         math.font = font
         let (error, image, layout) = math.asImage()

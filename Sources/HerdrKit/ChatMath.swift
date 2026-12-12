@@ -50,6 +50,14 @@ public enum ChatMath {
     /// markdown parser leaves it as one character and no LaTeX reaches it.
     public static let placeholder: Character = "\u{E000}"
 
+    /// The source as the native typesetter (SwiftMath) should see it. `8{,}760` is TeX's
+    /// idiom for a thousands comma without the punctuation space, which SwiftMath ignores
+    /// (it draws "8, 760"); an upright `\text{,}` keeps the digits together. The source the
+    /// reader copies or hears is unchanged.
+    public static func typesetSource(_ source: String) -> String {
+        source.replacingOccurrences(of: "{,}", with: "\\text{,}")
+    }
+
     /// The text cut into prose and formulas, in order; `segments.map(\.raw).joined()` is the
     /// text again. Text without a formula is one `.text` (none when empty).
     public static func segments(_ text: String) -> [ChatMathSegment] {
@@ -218,21 +226,27 @@ public enum ChatMath {
 
         /// A `$` directly followed by `[a-z_]` closes only a formula-like TeX, so
         /// `$dir/$file`, JSON `"$ref"` keys and `$foo$bar` stay prose while `$n$th`,
-        /// `$x$-axis` and `$\alpha$s` still close (the desktop chat's rule): the character
-        /// before it is `[A-Za-z})\]]`, and the TeX has no whitespace, does not start with a
-        /// digit and is not a bare identifier of two or more `[A-Za-z0-9_]`.
+        /// `$x$-axis`, `$\alpha$s` and the plurals `$x_i$s`, `$x^2$s` still close (the desktop
+        /// chat's rule): the TeX ends in `[A-Za-z})\]]` or a one-character sub- or superscript
+        /// (`[_^][A-Za-z0-9]`), has no whitespace, does not start with a digit, and is not a
+        /// bare identifier of two or more `[A-Za-z0-9_]` unless it is exactly
+        /// `[A-Za-z]_[A-Za-z0-9]`.
         func closesBeforeLowercase(open: Int, close: Int) -> Bool {
-            let before = s[close - 1]
-            guard isLetter(before) || before == "}" || before == ")" || before == "]" else { return false }
             let tex = (open + 1)..<close
             guard let first = tex.first, !isDigit(s[first]) else { return false }
+            let last = s[close - 1]
+            let endsLikeFormula = isLetter(last) || last == "}" || last == ")" || last == "]"
+            let endsInScript = tex.count >= 2 && (s[close - 2] == "_" || s[close - 2] == "^")
+                && (isLetter(last) || isDigit(last))
+            guard endsLikeFormula || endsInScript else { return false }
             var identifier = true
             for k in tex {
                 let c = s[k]
                 if isWhitespace(c) { return false }
                 if !(isLetter(c) || isDigit(c) || c == "_") { identifier = false }
             }
-            return !(identifier && tex.count >= 2)
+            guard identifier, tex.count >= 2 else { return true }
+            return tex.count == 3 && isLetter(s[first]) && s[first + 1] == "_" && (isLetter(last) || isDigit(last))
         }
 
         /// The index of the closing `$$` searched from `from`.
