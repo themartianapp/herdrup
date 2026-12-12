@@ -625,7 +625,7 @@ struct GuestHomeView: View {
                 let rows = deleted ? [] : AgentList(agents: listing.agents).rows
                 status = .liveFolder(rows, deleted: deleted)
                 inbox.updateFolderMembers(
-                    grantID: shareID, members: deleted ? [] : listing.agents.map(GuestFolderMember.init(agent:)))
+                    grantID: shareID, members: GuestFolderMember.roster(in: listing, deleted: deleted))
                 avatars.client = client
                 avatars.update(agents: deleted ? [] : listing.agents)
                 switch folderNav.rosterLanded(rows.map(\.info), askedFor: routeAskedFor, deleted: deleted) {

@@ -174,16 +174,9 @@ public struct GuestGramMerge: Sendable, Equatable {
     }
 
     /// A new message's default target: the grant of the newest incoming message, else the
-    /// first grant.
+    /// first grant. The composer follows it only until a draft begins (`GuestGramComposer`).
     public var defaultTarget: String? {
         items.last(where: \.message.isFromAgent)?.grant ?? grants.first
-    }
-
-    /// The composer's recipient: the reader's explicit pick while it is still one of this
-    /// merge's grants (a share whose owner turned Gram off has left them), else the default.
-    public func target(choosing explicit: String?) -> String? {
-        if let explicit, grants.contains(explicit) { return explicit }
-        return defaultTarget
     }
 }
 

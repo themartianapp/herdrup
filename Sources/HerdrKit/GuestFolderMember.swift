@@ -27,9 +27,11 @@ public struct GuestFolderMember: Equatable, Hashable, Sendable {
         }
     }
 
-    /// Whether `agent` is this member: the same terminal, whatever it is called now.
-    public func isListed(as agent: AgentInfo) -> Bool {
-        agent.terminalID == target || agent.paneID == target
+    /// The live members a folder share's `agent.list` reply lists, by terminal: none once the
+    /// folder is deleted (`deleted` adds what the guest already knows, for a reply without the
+    /// folder object).
+    public static func roster(in listing: AgentListing, deleted: Bool = false) -> [GuestFolderMember] {
+        (listing.folder?.deleted ?? deleted) ? [] : listing.agents.map(GuestFolderMember.init(agent:))
     }
 
     /// This member in a fresh roster, under the name the host lists it by now; nil when the
@@ -46,21 +48,24 @@ public enum GuestFolderRecipient: Equatable, Sendable {
     case member(GuestFolderMember)
     /// The guest's pick is no longer in the folder: shown as is, and Send waits for a new pick.
     case gone(GuestFolderMember)
+    /// The folder has live members but none is chosen: Send waits for the guest's pick.
+    case unchosen
     /// The folder has no live member to pick.
     case none
 
     /// The guest's pick, matched by terminal in the live roster (a renamed member keeps it,
-    /// a member that left stays shown as gone), else the newest live sender, else the first
-    /// live member.
-    public static func resolve(picked: GuestFolderMember?, live: [GuestFolderMember],
-                               latestSender: String?) -> GuestFolderRecipient {
+    /// a member that left stays shown as gone). With no pick, the folder's only live member;
+    /// with several, none until the guest picks. A name (a Gram's sender, a historical row) is
+    /// never matched against the roster: another terminal can carry it now.
+    public static func resolve(picked: GuestFolderMember?, live: [GuestFolderMember]) -> GuestFolderRecipient {
         if let picked {
             return picked.current(in: live).map(GuestFolderRecipient.member) ?? .gone(picked)
         }
-        if let latestSender, let sender = live.first(where: { $0.name == latestSender }) {
-            return .member(sender)
+        switch live.count {
+        case 0: return .none
+        case 1: return .member(live[0])
+        default: return .unchosen
         }
-        return live.first.map(GuestFolderRecipient.member) ?? .none
     }
 
     /// The recipient the guest saw, checked by terminal against a fresh roster. Never
@@ -85,7 +90,7 @@ public enum GuestFolderRecipient: Equatable, Sendable {
     public var shown: GuestFolderMember? {
         switch self {
         case .member(let member), .gone(let member): return member
-        case .none: return nil
+        case .unchosen, .none: return nil
         }
     }
 
@@ -95,6 +100,7 @@ public enum GuestFolderRecipient: Equatable, Sendable {
         case .member: return nil
         case .gone(let member):
             return GuestFolderRecipientError.left(member: member.name, folder: folder).errorDescription
+        case .unchosen: return GuestFolderRecipientError.unchosen(folder: folder).errorDescription
         case .none: return GuestFolderRecipientError.empty(folder: folder).errorDescription
         }
     }
@@ -122,8 +128,15 @@ public struct GuestFolderNavigation: Equatable, Sendable {
     /// The member whose pane is open; nil shows the folder list.
     public private(set) var open: GuestFolderMember?
     /// A tapped notification waiting for a roster asked for after it arrived.
-    public private(set) var pendingRoute: GuestPushRoute?
+    public private(set) var pendingRoute: PendingRoute?
     private var opens = 0
+    private var taps = 0
+
+    /// One tap of a notification: a later tap, even for the same route, is another.
+    public struct PendingRoute: Equatable, Sendable {
+        public let route: GuestPushRoute
+        fileprivate let tap: Int
+    }
 
     public enum Landing: Equatable, Sendable {
         /// The notified member's pane opened.
@@ -140,10 +153,12 @@ public struct GuestFolderNavigation: Equatable, Sendable {
         open.map { "\($0.target)#\(opens)" }
     }
 
-    /// The guest chose `member` in the folder list.
+    /// The guest chose `member` in the folder list. A notification still waiting for its
+    /// roster is dropped: the guest's newer choice stands.
     public mutating func open(_ member: GuestFolderMember) {
         open = member
         opens += 1
+        pendingRoute = nil
     }
 
     /// The pane closed (back, or another screen took over).
@@ -155,18 +170,19 @@ public struct GuestFolderNavigation: Equatable, Sendable {
     /// route waits for a roster fetched after the tap.
     public mutating func notificationTapped(_ route: GuestPushRoute) {
         open = nil
-        pendingRoute = route
+        taps += 1
+        pendingRoute = PendingRoute(route: route, tap: taps)
     }
 
     /// A roster landed that was asked for while `askedFor` was pending. Opens the notified
     /// member's pane by terminal, or shows the folder list when the roster does not list it
-    /// (or the folder was deleted). Nil, changing nothing, when no route was pending for this
-    /// roster (none was, or a newer tap replaced it).
-    public mutating func rosterLanded(_ agents: [AgentInfo], askedFor: GuestPushRoute?,
+    /// (or the folder was deleted). Nil, changing nothing, when no tap was pending for this
+    /// roster (none was, a newer tap replaced it, or the guest opened a member since).
+    public mutating func rosterLanded(_ agents: [AgentInfo], askedFor: PendingRoute?,
                                       deleted: Bool) -> Landing? {
         guard let askedFor, pendingRoute == askedFor else { return nil }
         pendingRoute = nil
-        guard !deleted, let matched = askedFor.folderMember(in: agents) else {
+        guard !deleted, let matched = askedFor.route.folderMember(in: agents) else {
             open = nil
             return .list
         }

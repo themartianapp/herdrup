@@ -47,7 +47,7 @@ final class GuestFolderReviewTests: XCTestCase {
     func testAComposerRecipientIsItsTerminalNotItsName() throws {
         let newAPI = GuestFolderMember(target: "t-new", name: "api")
         let live = [newAPI, Self.worker]
-        let shown = GuestFolderRecipient.resolve(picked: Self.api, live: live, latestSender: "api")
+        let shown = GuestFolderRecipient.resolve(picked: Self.api, live: live)
         XCTAssertEqual(shown, .gone(Self.api), "the composer keeps showing api, marked gone")
         XCTAssertNil(shown.sendable, "Send is off")
         XCTAssertEqual(shown.problem(folder: "Research"), "api is no longer in folder Research. Choose another agent.")
@@ -61,14 +61,13 @@ final class GuestFolderReviewTests: XCTestCase {
         XCTAssertEqual(posted, [], "no gram.post to t-new or worker")
 
         let renamed = GuestFolderMember(target: "t-api", name: "api-v2")
-        XCTAssertEqual(GuestFolderRecipient.resolve(picked: Self.api, live: [renamed, Self.worker],
-                                                    latestSender: nil).sendable, renamed)
+        XCTAssertEqual(GuestFolderRecipient.resolve(picked: Self.api, live: [renamed, Self.worker]).sendable, renamed)
         XCTAssertEqual(try GuestFolderRecipient.validate(Self.api, live: [renamed], folder: "Research").target, "t-api")
 
         XCTAssertThrowsError(try GuestFolderRecipient.validate(nil, live: live, folder: "Research")) { error in
             XCTAssertEqual(error as? GuestFolderRecipientError, .unchosen(folder: "Research"))
         }
-        let none = GuestFolderRecipient.resolve(picked: nil, live: [], latestSender: nil)
+        let none = GuestFolderRecipient.resolve(picked: nil, live: [])
         XCTAssertNil(none.sendable)
         XCTAssertEqual(none.problem(folder: "Research"), "There are no live agents in folder Research to send to.")
     }
@@ -115,16 +114,17 @@ final class GuestFolderReviewTests: XCTestCase {
         let warm = nav.paneIdentity
 
         nav.notificationTapped(route)
+        let asked = nav.pendingRoute
         XCTAssertNil(nav.open, "the worker pane closes at once")
         XCTAssertNil(nav.rosterLanded([workerAgent, apiAgent], askedFor: nil, deleted: false),
                      "a roster asked for before the tap decides nothing")
-        XCTAssertEqual(nav.rosterLanded([workerAgent, apiAgent], askedFor: route, deleted: false), .opened(Self.api))
+        XCTAssertEqual(nav.rosterLanded([workerAgent, apiAgent], askedFor: asked, deleted: false), .opened(Self.api))
         XCTAssertEqual(nav.open, Self.api)
         XCTAssertNotEqual(nav.paneIdentity, warm)
 
         let first = nav.paneIdentity
         nav.notificationTapped(route)
-        XCTAssertEqual(nav.rosterLanded([apiAgent], askedFor: route, deleted: false), .opened(Self.api))
+        XCTAssertEqual(nav.rosterLanded([apiAgent], askedFor: nav.pendingRoute, deleted: false), .opened(Self.api))
         XCTAssertNotEqual(nav.paneIdentity, first, "the same member reopens as a new pane")
     }
 
@@ -138,16 +138,42 @@ final class GuestFolderReviewTests: XCTestCase {
         var nav = GuestFolderNavigation()
         nav.open(Self.worker)
         nav.notificationTapped(route)
-        XCTAssertEqual(nav.rosterLanded([workerAgent, newAPI], askedFor: route, deleted: false), .list)
+        let asked = nav.pendingRoute
+        XCTAssertEqual(nav.rosterLanded([workerAgent, newAPI], askedFor: asked, deleted: false), .list)
         XCTAssertNil(nav.open)
         XCTAssertNil(nav.paneIdentity)
-        XCTAssertNil(nav.rosterLanded([workerAgent, newAPI], askedFor: route, deleted: false), "the route is spent")
+        XCTAssertNil(nav.rosterLanded([workerAgent, newAPI], askedFor: asked, deleted: false), "the route is spent")
 
         let apiAgent = try Self.agent(["terminal_id": "t-api", "name": "api"])
         nav.open(Self.worker)
         nav.notificationTapped(route)
-        XCTAssertEqual(nav.rosterLanded([apiAgent], askedFor: route, deleted: true), .list)
+        XCTAssertEqual(nav.rosterLanded([apiAgent], askedFor: nav.pendingRoute, deleted: true), .list)
         XCTAssertNil(nav.open)
+    }
+
+    /// PR #1258 review (G4): a roster asked for after a notification tap lands after the guest
+    /// opened worker by hand, or after a second tap for the same member: the guest's newer
+    /// choice stands and the older tap opens nothing.
+    func testANotificationNeverOverridesANewerSelection() throws {
+        let workerAgent = try Self.agent(["terminal_id": "t-worker", "name": "worker"])
+        let apiAgent = try Self.agent(["terminal_id": "t-api", "name": "api"])
+        let route = GuestPushRoute(hostID: "h", guestID: "g", kind: .status, folderID: "f-research",
+                                   target: "t-api", agentName: "api")
+        var nav = GuestFolderNavigation()
+        nav.notificationTapped(route)
+        let asked = nav.pendingRoute
+        nav.open(Self.worker)
+        XCTAssertNil(nav.rosterLanded([workerAgent, apiAgent], askedFor: asked, deleted: false))
+        XCTAssertEqual(nav.open, Self.worker, "the manual pick stays open")
+
+        nav.notificationTapped(route)
+        let first = nav.pendingRoute
+        nav.close()
+        nav.notificationTapped(route)
+        let second = nav.pendingRoute
+        XCTAssertNil(nav.rosterLanded([workerAgent, apiAgent], askedFor: first, deleted: false),
+                     "a roster asked for before the second tap decides nothing")
+        XCTAssertEqual(nav.rosterLanded([workerAgent, apiAgent], askedFor: second, deleted: false), .opened(Self.api))
     }
 
     // MARK: - F7: folder names with joined emoji

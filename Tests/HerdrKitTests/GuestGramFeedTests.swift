@@ -260,6 +260,16 @@ final class GuestGramFeedTests: XCTestCase {
     private static let api = GuestFolderMember(target: "t-api", name: "api")
     private static let worker = GuestFolderMember(target: "t-worker", name: "worker")
 
+    /// The folder's roster as its host lists it now, for every folder refresh.
+    @MainActor private final class Roster {
+        var members: [GuestFolderMember]
+        init(_ members: [GuestFolderMember]) { self.members = members }
+    }
+
+    private func folderFeed(_ roster: Roster) -> GuestGramFeed {
+        GuestGramFeed(folder: true, listFolderMembers: { _ in roster.members })
+    }
+
     /// PR #1258 review: a folder feed held an older page with api's Gram when api left the
     /// folder. Whatever refresh comes next (pull-to-refresh, a Gram push for the host, the
     /// refresh after a send), even before any roster poll noticed, shows only what the host
@@ -270,8 +280,7 @@ final class GuestGramFeedTests: XCTestCase {
         let refreshed = Self.gramPage([("m5", "worker", 1100), ("m4", "worker", 1000), ("m3", "worker", 990)],
                                       hasMore: true)
         let client = HerdrClient(transport: ScriptedHost([head, older, refreshed]))
-        let feed = GuestGramFeed(folder: true)
-        feed.applyFolderRoster([Self.api, Self.worker])
+        let feed = folderFeed(Roster([Self.api, Self.worker]))
         await feed.refresh(client: client)
         try await feed.loadMore(client: client)
         XCTAssertEqual(feed.messages.map(\.id), ["m4", "m3", "m2", "m1"])
@@ -288,11 +297,12 @@ final class GuestGramFeedTests: XCTestCase {
         let head = Self.gramPage([("m2", "api", 900), ("m1", "worker", 800)], hasMore: false)
         let failure = #"{"id":"$ID","error":{"code":"internal","message":"transient"}}"#
         let client = HerdrClient(transport: ScriptedHost([head, failure]))
-        let feed = GuestGramFeed(folder: true)
-        feed.applyFolderRoster([Self.api, Self.worker])
+        let roster = Roster([Self.api, Self.worker])
+        let feed = folderFeed(roster)
         await feed.refresh(client: client)
         XCTAssertEqual(feed.messages.map(\.id), ["m2", "m1"])
 
+        roster.members = [Self.worker]
         XCTAssertTrue(feed.applyFolderRoster([Self.worker]), "the member set changed")
         XCTAssertEqual(feed.messages, [], "rows read under the old scope go before any reload")
         XCTAssertEqual(feed.unreadCount, 0)
@@ -308,11 +318,12 @@ final class GuestGramFeedTests: XCTestCase {
         let fresh = Self.gramPage([("m3", "worker", 1000), ("m1", "worker", 800)], hasMore: false)
         let host = OutOfOrderHost(replies: [stale, fresh], held: [0])
         let client = HerdrClient(transport: host)
-        let feed = GuestGramFeed(folder: true)
-        feed.applyFolderRoster([Self.api, Self.worker])
+        let roster = Roster([Self.api, Self.worker])
+        let feed = folderFeed(roster)
 
         let older = Task { await feed.refresh(client: client) }
         await waitUntil(host, started: 1)
+        roster.members = [Self.worker]
         XCTAssertTrue(feed.applyFolderRoster([Self.worker]))
         host.release(0)
         let staleApplied = await older.value
@@ -330,12 +341,13 @@ final class GuestGramFeedTests: XCTestCase {
         let older = Self.gramPage([("m2", "api", 900), ("m1", "worker", 800)], hasMore: false)
         let host = OutOfOrderHost(replies: [head, older], held: [1])
         let client = HerdrClient(transport: host)
-        let feed = GuestGramFeed(folder: true)
-        feed.applyFolderRoster([Self.api, Self.worker])
+        let roster = Roster([Self.api, Self.worker])
+        let feed = folderFeed(roster)
         await feed.refresh(client: client)
 
         let paging = Task { try await feed.loadMore(client: client) }
         await waitUntil(host, started: 2)
+        roster.members = [Self.worker]
         feed.applyFolderRoster([Self.worker])
         host.release(1)
         try await paging.value
@@ -346,11 +358,12 @@ final class GuestGramFeedTests: XCTestCase {
     func testARenameKeepsRows() async {
         let head = Self.gramPage([("m1", "api", 900)], hasMore: false)
         let client = HerdrClient(transport: ScriptedHost([head]))
-        let feed = GuestGramFeed(folder: true)
-        XCTAssertTrue(feed.applyFolderRoster([Self.api]), "the first roster sets the scope")
+        let roster = Roster([Self.api])
+        let feed = folderFeed(roster)
         await feed.refresh(client: client)
 
         let renamed = GuestFolderMember(target: "t-api", name: "api-v2")
+        roster.members = [renamed]
         XCTAssertFalse(feed.applyFolderRoster([renamed]))
         XCTAssertEqual(feed.messages.map(\.id), ["m1"])
         XCTAssertEqual(feed.folderMembers, [renamed])

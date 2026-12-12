@@ -7,7 +7,7 @@ import {
   runInDurableObject,
 } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
-import { accountInvite, accountLink, addAccountLink, browserLink, browserRedeems, checkSignedIn, FOLDER_ELSEWHERE_LEAD, installHint, installTarget, invitePayload, inviteSummary, isRelay, landingActions, openShortInvite, REFRESH_LOCK, shortInvite, tintIndex, validInvite } from "../public/static/invite.js";
+import { accountInvite, accountLink, addAccountLink, browserLink, browserRedeems, checkSignedIn, FOLDER_ELSEWHERE_LEAD, installTarget, invitePayload, inviteSummary, isRelay, landingActions, openShortInvite, REFRESH_LOCK, shortInvite, tintIndex, validInvite } from "../public/static/invite.js";
 import { InviteBlob } from "../src/invite";
 
 // Everything here runs against the real Worker and Durable Object in workerd. Each test
@@ -1475,11 +1475,8 @@ describe("folder invite landing page", () => {
     // On the account origin, an acct folder invite still gets no sign-in or Add to account link.
     expect(accountInvite(folder, "https://guest.herdrup.app")).toBe(false);
     expect(accountInvite(single, "https://guest.herdrup.app")).toBe(true);
-    // The install hint never sends a folder guest to Open in browser.
-    for (const target of ["ios", "desktop", ""] as const) {
-      expect(installHint(target, false), target).not.toMatch(/browser/i);
-      expect(installHint(target, true), target).toMatch(/Open in browser/);
-    }
+    // The hint a folder guest sees (iOS only) never sends them to Open in browser.
+    expect(landingActions(folder, "ios").hint).not.toMatch(/browser/i);
   });
 
   it("offers a folder invite nothing to open or install off an iPhone or iPad", () => {
@@ -1494,10 +1491,23 @@ describe("folder invite landing page", () => {
 
   it("keeps Open in HerdrUp and the App Store for a folder invite on iOS, and every action for an agent invite", () => {
     const folder = { ...baseInvite, agent_name: null, folder_id: "f-backend", folder_name: "Backend" };
-    expect(landingActions(folder, "ios")).toEqual({ open: true, install: true, browser: false, lead: null, hint: installHint("ios", false) });
+    expect(landingActions(folder, "ios")).toEqual({
+      open: true, install: true, browser: false, lead: null,
+      hint: "No HerdrUp yet? Install it, then come back to this page and tap Open in HerdrUp.",
+    });
     const single = { ...baseInvite, agent_name: "claude" };
-    expect(landingActions(single, "desktop")).toEqual({ open: true, install: true, browser: true, lead: null, hint: installHint("desktop", true) });
-    expect(landingActions(single, "")).toEqual({ open: true, install: false, browser: true, lead: null, hint: installHint("", true) });
+    expect(landingActions(single, "ios")).toEqual({
+      open: true, install: true, browser: true, lead: null,
+      hint: "No HerdrUp yet? Tap Open in browser, or install it, then come back to this page and tap Open in HerdrUp.",
+    });
+    expect(landingActions(single, "desktop")).toEqual({
+      open: true, install: true, browser: true, lead: null,
+      hint: "No HerdrUp yet? Click Open in browser, or install HerdrUp for desktop, then come back to this page and click Open in HerdrUp.",
+    });
+    expect(landingActions(single, "")).toEqual({
+      open: true, install: false, browser: true, lead: null,
+      hint: "No HerdrUp for this device? Tap Open in browser.",
+    });
   });
 
   it("opens a sealed short link carrying a folder invite payload", async () => {

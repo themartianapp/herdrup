@@ -106,9 +106,11 @@ export function accountInvite(invite, origin) {
 
 /**
  * The install hint under the buttons for this device ("ios", "desktop" or "" as installTarget),
- * naming Open in browser only when the page offers it (browserRedeems).
+ * naming Open in browser only when the page offers it (browserRedeems). The page withholds
+ * Open in browser only for a folder invite, and offers a folder invite a hint only on iOS
+ * (landingActions); desktop and "" always offer it.
  * @param {"ios" | "desktop" | ""} target
- * @param {boolean} browser whether Open in browser is offered
+ * @param {boolean} browser whether Open in browser is offered (always, off iOS)
  * @returns {string}
  */
 export function installHint(target, browser) {
@@ -118,13 +120,9 @@ export function installHint(target, browser) {
       : "No HerdrUp yet? Install it, then come back to this page and tap Open in HerdrUp.";
   }
   if (target === "desktop") {
-    return browser
-      ? "No HerdrUp yet? Click Open in browser, or install HerdrUp for desktop, then come back to this page and click Open in HerdrUp."
-      : "No HerdrUp yet? Install HerdrUp for desktop, then come back to this page and click Open in HerdrUp.";
+    return "No HerdrUp yet? Click Open in browser, or install HerdrUp for desktop, then come back to this page and click Open in HerdrUp.";
   }
-  return browser
-    ? "No HerdrUp for this device? Tap Open in browser."
-    : "This invite opens only in the HerdrUp app on an iPhone, iPad or computer.";
+  return "No HerdrUp for this device? Tap Open in browser.";
 }
 
 /** What the landing says on a device that cannot open a folder invite. */
