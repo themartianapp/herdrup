@@ -1,8 +1,10 @@
 import Foundation
 
-/// One live agent of a shared folder as a guest addresses it: the terminal it sends to
-/// (`terminal_id`, else the pane on an older host) and the name it posts Grams to (the
-/// agent's name, else what the listing shows for it).
+/// One live agent of a shared folder as a guest addresses it. Its identity is `target`, the
+/// terminal it runs in (`terminal_id`, else the pane on an older host that lists none): every
+/// write to the member (prompt, attachment and Gram posts, retries) goes there, and the host
+/// accepts it in `gram.post`'s `to`. `name` is display only: the owner can rename the agent,
+/// or give its name to another terminal, without changing which member this is.
 public struct GuestFolderMember: Equatable, Hashable, Sendable {
     public let target: String
     public let name: String
@@ -25,109 +27,75 @@ public struct GuestFolderMember: Equatable, Hashable, Sendable {
         }
     }
 
-    /// The same member under a new host name (the owner renamed the agent).
-    public func renamed(_ name: String) -> GuestFolderMember {
-        GuestFolderMember(target: target, name: name)
+    /// Whether `agent` is this member: the same terminal, whatever it is called now.
+    public func isListed(as agent: AgentInfo) -> Bool {
+        agent.terminalID == target || agent.paneID == target
+    }
+
+    /// This member in a fresh roster, under the name the host lists it by now; nil when the
+    /// roster no longer lists its terminal. Never another member with the same name.
+    public func current(in roster: [GuestFolderMember]) -> GuestFolderMember? {
+        roster.first { $0.target == target }
     }
 }
 
-/// Which folder member a guest pane's composer content belongs to. A send goes to the
-/// member active when it starts, for every attachment post, the prompt, and a retry; the
-/// guest cannot switch members while a send is out or files are staged (they were picked
-/// for this member), and each member keeps its own unsent text.
-public struct GuestFolderComposerScope: Equatable, Sendable {
-    public private(set) var active: GuestFolderMember
-    /// The member the send in flight goes to.
-    public private(set) var sending: GuestFolderMember?
-    private var drafts: [String: String] = [:]
-
-    public enum Refusal: Equatable, Sendable {
-        /// A send to this member is out.
-        case sending(GuestFolderMember)
-        /// Files staged for this member wait to be sent or removed.
-        case stagedFiles(GuestFolderMember)
-
-        public var message: String {
-            switch self {
-            case .sending(let member): return "Sending to \(member.name)…"
-            case .stagedFiles(let member): return "Send or remove the files for \(member.name) first."
-            }
-        }
-    }
-
-    public init(active: GuestFolderMember) {
-        self.active = active
-    }
-
-    /// Why switching away from the active member is refused now, or nil.
-    public func refusal(stagedFiles: Int) -> Refusal? {
-        if let sending { return .sending(sending) }
-        if stagedFiles > 0 { return .stagedFiles(active) }
-        return nil
-    }
-
-    /// Makes `next` active, keeping `draft` as the current member's unsent text, and returns
-    /// `next`'s own unsent text. Nil, changing nothing, when `next` is already active or
-    /// switching is refused (`refusal`).
-    public mutating func switchTo(_ next: GuestFolderMember, draft: String, stagedFiles: Int) -> String? {
-        guard next.target != active.target, refusal(stagedFiles: stagedFiles) == nil else { return nil }
-        drafts[active.target] = draft.isEmpty ? nil : draft
-        active = next
-        return drafts.removeValue(forKey: next.target) ?? ""
-    }
-
-    /// Starts a send and returns its destination: the member active now.
-    public mutating func beginSend() -> GuestFolderMember {
-        sending = active
-        return active
-    }
-
-    public mutating func endSend() {
-        sending = nil
-    }
-
-    /// The host lists the active member under `name` now.
-    public mutating func renameActive(_ name: String) {
-        guard !name.isEmpty, name != active.name else { return }
-        if sending?.target == active.target { sending = sending?.renamed(name) }
-        active = active.renamed(name)
-    }
-}
-
-/// The member a folder share's Gram composer posts to.
+/// The member a folder share's Gram composer posts to: one value that drives the composer's
+/// label, its error line and whether Send is enabled.
 public enum GuestFolderRecipient: Equatable, Sendable {
-    /// A live member.
-    case member(String)
-    /// The guest's pick left the folder: shown as is until the guest picks again.
-    case gone(String)
-    /// The folder has no live member.
+    /// A live member, under its current name.
+    case member(GuestFolderMember)
+    /// The guest's pick is no longer in the folder: shown as is, and Send waits for a new pick.
+    case gone(GuestFolderMember)
+    /// The folder has no live member to pick.
     case none
 
-    /// The guest's pick (kept even after it leaves, so the composer never silently changes
-    /// recipient), else the newest live sender, else the first live member.
-    public static func resolve(picked: String?, live: [String], latestSender: String?) -> GuestFolderRecipient {
+    /// The guest's pick, matched by terminal in the live roster (a renamed member keeps it,
+    /// a member that left stays shown as gone), else the newest live sender, else the first
+    /// live member.
+    public static func resolve(picked: GuestFolderMember?, live: [GuestFolderMember],
+                               latestSender: String?) -> GuestFolderRecipient {
         if let picked {
-            return live.contains(picked) ? .member(picked) : .gone(picked)
+            return picked.current(in: live).map(GuestFolderRecipient.member) ?? .gone(picked)
         }
-        if let latestSender, live.contains(latestSender) { return .member(latestSender) }
+        if let latestSender, let sender = live.first(where: { $0.name == latestSender }) {
+            return .member(sender)
+        }
         return live.first.map(GuestFolderRecipient.member) ?? .none
     }
 
-    /// The recipient the guest saw, checked against a fresh listing. Never substitutes
-    /// another member: a recipient no longer live, or none at all, throws.
-    public static func validate(_ displayed: String?, live: [String], folder: String) throws -> String {
-        guard let displayed, !displayed.isEmpty else { throw GuestFolderRecipientError.unchosen(folder: folder) }
-        guard live.contains(displayed) else {
-            throw GuestFolderRecipientError.left(member: displayed, folder: folder)
+    /// The recipient the guest saw, checked by terminal against a fresh roster. Never
+    /// substitutes another member, even one now listed under the same name: a recipient no
+    /// longer listed, or none at all, throws and the caller keeps the draft.
+    public static func validate(_ displayed: GuestFolderMember?, live: [GuestFolderMember],
+                                folder: String) throws -> GuestFolderMember {
+        guard let displayed else { throw GuestFolderRecipientError.unchosen(folder: folder) }
+        guard let current = displayed.current(in: live) else {
+            throw GuestFolderRecipientError.left(member: displayed.name, folder: folder)
         }
-        return displayed
+        return current
     }
 
-    /// The member name, live or gone.
-    public var name: String? {
+    /// The live member Send posts to; nil when it is gone or there is none.
+    public var sendable: GuestFolderMember? {
+        if case .member(let member) = self { return member }
+        return nil
+    }
+
+    /// The member the composer names, live or gone.
+    public var shown: GuestFolderMember? {
         switch self {
-        case .member(let name), .gone(let name): return name
+        case .member(let member), .gone(let member): return member
         case .none: return nil
+        }
+    }
+
+    /// Why Send is unavailable, for the composer's error line; nil for a live member.
+    public func problem(folder: String) -> String? {
+        switch self {
+        case .member: return nil
+        case .gone(let member):
+            return GuestFolderRecipientError.left(member: member.name, folder: folder).errorDescription
+        case .none: return GuestFolderRecipientError.empty(folder: folder).errorDescription
         }
     }
 }
@@ -135,27 +103,86 @@ public enum GuestFolderRecipient: Equatable, Sendable {
 public enum GuestFolderRecipientError: LocalizedError, Equatable, Sendable {
     case left(member: String, folder: String)
     case unchosen(folder: String)
+    case empty(folder: String)
 
     public var errorDescription: String? {
         switch self {
         case .left(let member, let folder): return "\(member) is no longer in folder \(folder). Choose another agent."
         case .unchosen(let folder): return "Choose an agent in folder \(folder)."
+        case .empty(let folder): return "There are no live agents in folder \(folder) to send to."
         }
     }
 }
 
+/// Which folder member a guest's folder share shows, owned by the folder's home screen. A
+/// pane shows exactly one member for its whole life: choosing another member, or tapping a
+/// notification, closes it and opens a new pane (`paneIdentity` changes on every open), so
+/// nothing in an open pane can be retargeted to another terminal.
+public struct GuestFolderNavigation: Equatable, Sendable {
+    /// The member whose pane is open; nil shows the folder list.
+    public private(set) var open: GuestFolderMember?
+    /// A tapped notification waiting for a roster asked for after it arrived.
+    public private(set) var pendingRoute: GuestPushRoute?
+    private var opens = 0
+
+    public enum Landing: Equatable, Sendable {
+        /// The notified member's pane opened.
+        case opened(GuestFolderMember)
+        /// The roster does not list the notified member: the folder list shows.
+        case list
+    }
+
+    public init() {}
+
+    /// The open pane's view identity: a new one for every open, so SwiftUI never reuses a
+    /// pane (or any state in it) across members, or across two opens of the same member.
+    public var paneIdentity: String? {
+        open.map { "\($0.target)#\(opens)" }
+    }
+
+    /// The guest chose `member` in the folder list.
+    public mutating func open(_ member: GuestFolderMember) {
+        open = member
+        opens += 1
+    }
+
+    /// The pane closed (back, or another screen took over).
+    public mutating func close() {
+        open = nil
+    }
+
+    /// A notification for this folder was tapped: whatever pane is open closes now, and the
+    /// route waits for a roster fetched after the tap.
+    public mutating func notificationTapped(_ route: GuestPushRoute) {
+        open = nil
+        pendingRoute = route
+    }
+
+    /// A roster landed that was asked for while `askedFor` was pending. Opens the notified
+    /// member's pane by terminal, or shows the folder list when the roster does not list it
+    /// (or the folder was deleted). Nil, changing nothing, when no route was pending for this
+    /// roster (none was, or a newer tap replaced it).
+    public mutating func rosterLanded(_ agents: [AgentInfo], askedFor: GuestPushRoute?,
+                                      deleted: Bool) -> Landing? {
+        guard let askedFor, pendingRoute == askedFor else { return nil }
+        pendingRoute = nil
+        guard !deleted, let matched = askedFor.folderMember(in: agents) else {
+            open = nil
+            return .list
+        }
+        let member = GuestFolderMember(agent: matched)
+        open(member)
+        return .opened(member)
+    }
+}
+
 extension GuestPushRoute {
-    /// The folder member this push is about, in the live roster: by its target when the
-    /// push names one, else by its agent name. Nil when the roster does not list that
-    /// member (it left the folder, or has not appeared yet); never another member.
+    /// The folder member this push is about, in the live roster, by the terminal the push
+    /// names. Nil when the push names no terminal or the roster does not list it (it left the
+    /// folder, or has not appeared yet); never another member, even one with the push's name.
     public func folderMember(in agents: [AgentInfo]) -> AgentInfo? {
-        if let target, !target.isEmpty {
-            return agents.first { $0.terminalID == target || $0.paneID == target }
-        }
-        if let agentName, !agentName.isEmpty {
-            return agents.first { $0.name == agentName }
-        }
-        return nil
+        guard let target, !target.isEmpty else { return nil }
+        return agents.first { $0.terminalID == target || $0.paneID == target }
     }
 }
 

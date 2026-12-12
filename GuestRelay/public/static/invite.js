@@ -127,6 +127,27 @@ export function installHint(target, browser) {
     : "This invite opens only in the HerdrUp app on an iPhone, iPad or computer.";
 }
 
+/** What the landing says on a device that cannot open a folder invite. */
+export const FOLDER_ELSEWHERE_LEAD = "This folder invite opens in HerdrUp on an iPhone or iPad. Open this link there.";
+
+/**
+ * What the landing offers for a valid invite on this device ("ios", "desktop" or "" as
+ * installTarget). A folder invite opens only in HerdrUp on an iPhone or iPad: HerdrUp
+ * Desktop and the browser guest cannot hold a folder share, so anywhere else the page offers
+ * no Open in HerdrUp, no install and no browser, and its lead sends the guest to an iPhone or
+ * iPad (`lead`; null keeps the invite's own lead). `hint` is the install hint, null to hide it.
+ * @param {object} invite validated invite payload
+ * @param {"ios" | "desktop" | ""} target
+ * @returns {{ open: boolean, install: boolean, browser: boolean, lead: string | null, hint: string | null }}
+ */
+export function landingActions(invite, target) {
+  var browser = browserRedeems(invite);
+  if (!browser && target !== "ios") {
+    return { open: false, install: false, browser: false, lead: FOLDER_ELSEWHERE_LEAD, hint: null };
+  }
+  return { open: true, install: target !== "", browser: browser, lead: null, hint: installHint(target, browser) };
+}
+
 /**
  * The "Continue with Apple" / "Continue with Google" link: the browser guest with the invite,
  * `bind=1` and the provider in the fragment. The browser guest signs in with that provider when

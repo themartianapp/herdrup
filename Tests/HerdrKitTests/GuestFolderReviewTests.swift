@@ -14,64 +14,66 @@ final class GuestFolderReviewTests: XCTestCase {
         return try JSONDecoder().decode(AgentInfo.self, from: JSONSerialization.data(withJSONObject: object))
     }
 
-    // MARK: - F2: a send keeps the member it started with
-
-    /// Send to api with a file still uploading, then pick worker in the pane header before
-    /// delivery: the switch is refused, and every post of the batch still goes to api.
-    func testSwitchingMembersDuringASendIsRefusedAndTheSendKeepsItsMember() {
-        var scope = GuestFolderComposerScope(active: Self.api)
-        let destination = scope.beginSend()
-
-        XCTAssertNil(scope.switchTo(Self.worker, draft: "", stagedFiles: 1), "no switch while a send is out")
-        XCTAssertEqual(scope.refusal(stagedFiles: 1), .sending(Self.api))
-        XCTAssertEqual(scope.active, Self.api, "the pane still targets api")
-        XCTAssertEqual(destination, Self.api)
-        XCTAssertEqual(scope.sending, Self.api, "attachment posts, the prompt and a retry go to api")
-
-        scope.endSend()
-        XCTAssertNil(scope.sending)
-        XCTAssertNil(scope.switchTo(Self.worker, draft: "", stagedFiles: 1), "files staged for api hold the switch")
-        XCTAssertEqual(scope.refusal(stagedFiles: 1), .stagedFiles(Self.api))
-        XCTAssertEqual(scope.active, Self.api)
-        XCTAssertEqual(scope.switchTo(Self.worker, draft: "", stagedFiles: 0), "")
-        XCTAssertEqual(scope.active, Self.worker)
+    private static func folderShare() -> GuestAccess {
+        let endpoint = RelayEndpoint(relay: URL(string: "https://guest.herdrup.app")!,
+                                     hostID: "AAAAAAAAAAAAAAAAAAAAAA", hostPublicKey: Data(repeating: 1, count: 32))
+        return GuestAccess(guestID: "g1", guestName: "bob", machineLabel: "Studio", ownerName: "Jerry",
+                           agentName: "", agentTarget: "", endpoint: endpoint, acceptedAt: Date(timeIntervalSince1970: 0),
+                           folderID: "f-research", folderName: "Research")
     }
 
-    /// Unsent text belongs to the member it was typed for.
-    func testEachMemberKeepsItsOwnUnsentText() {
-        var scope = GuestFolderComposerScope(active: Self.api)
-        XCTAssertEqual(scope.switchTo(Self.worker, draft: "for api", stagedFiles: 0), "", "worker starts empty")
-        XCTAssertEqual(scope.switchTo(Self.api, draft: "for worker", stagedFiles: 0), "for api")
-        XCTAssertEqual(scope.switchTo(Self.worker, draft: "", stagedFiles: 0), "for worker")
-        XCTAssertNil(scope.switchTo(Self.worker, draft: "x", stagedFiles: 0), "already active: nothing changes")
+    // MARK: - A: a folder pane writes only to its terminal
+
+    /// The pane shows api (t-api). While a file uploads, the owner moves api out and names
+    /// another terminal "api": every attachment post and the prompt still name t-api, which
+    /// the host refuses (the draft and files stay), never the new "api".
+    func testAFolderPanePostsToItsTerminalWhenAnotherTerminalTakesItsName() throws {
+        let pane = Self.folderShare().forFolderMember(Self.api)
+        let impostor = try Self.agent(["terminal_id": "t-new", "name": "api"])
+        XCTAssertEqual(pane.gramPostRecipient(listed: impostor), "t-api", "attachment posts name the terminal")
+        XCTAssertEqual(pane.gramPostRecipient(listed: nil), "t-api")
+        XCTAssertFalse(pane.isSharedAgent(impostor), "the pane never adopts the new terminal")
+        XCTAssertEqual(pane.agentTarget, "t-api", "the prompt goes to the terminal")
+
+        let renamed = try Self.agent(["terminal_id": "t-api", "name": "api-v2"])
+        XCTAssertEqual(pane.gramPostRecipient(listed: renamed), "t-api", "a rename does not move the post")
     }
 
-    // MARK: - F3: the Gram recipient never changes silently
+    // MARK: - A: the Gram recipient is a terminal
 
-    /// The guest picked api; the owner moved api out while worker remains. Send must throw
-    /// `.left(api)` (the draft stays) rather than post to worker.
-    func testARecipientThatLeftThrowsInsteadOfPostingToAnotherMember() {
-        let live = ["worker"]
-        let shown = GuestFolderRecipient.resolve(picked: "api", live: live, latestSender: "worker")
-        XCTAssertEqual(shown, .gone("api"), "the composer keeps showing api, marked gone")
-        XCTAssertEqual(shown.name, "api")
+    /// The guest drafted to api (t-api); the owner moved api out and named another terminal
+    /// "api". The composer shows api gone with Send off, and a send throws `.left` rather than
+    /// post to the new "api" or to worker. A rename keeps the recipient.
+    func testAComposerRecipientIsItsTerminalNotItsName() throws {
+        let newAPI = GuestFolderMember(target: "t-new", name: "api")
+        let live = [newAPI, Self.worker]
+        let shown = GuestFolderRecipient.resolve(picked: Self.api, live: live, latestSender: "api")
+        XCTAssertEqual(shown, .gone(Self.api), "the composer keeps showing api, marked gone")
+        XCTAssertNil(shown.sendable, "Send is off")
+        XCTAssertEqual(shown.problem(folder: "Research"), "api is no longer in folder Research. Choose another agent.")
 
         var posted: [String] = []
         XCTAssertThrowsError(try {
-            let recipient = try GuestFolderRecipient.validate(shown.name, live: live, folder: "Research")
-            posted.append(recipient)
+            posted.append(try GuestFolderRecipient.validate(Self.api, live: live, folder: "Research").target)
         }()) { error in
             XCTAssertEqual(error as? GuestFolderRecipientError, .left(member: "api", folder: "Research"))
         }
-        XCTAssertEqual(posted, [], "no gram.post to worker")
+        XCTAssertEqual(posted, [], "no gram.post to t-new or worker")
+
+        let renamed = GuestFolderMember(target: "t-api", name: "api-v2")
+        XCTAssertEqual(GuestFolderRecipient.resolve(picked: Self.api, live: [renamed, Self.worker],
+                                                    latestSender: nil).sendable, renamed)
+        XCTAssertEqual(try GuestFolderRecipient.validate(Self.api, live: [renamed], folder: "Research").target, "t-api")
 
         XCTAssertThrowsError(try GuestFolderRecipient.validate(nil, live: live, folder: "Research")) { error in
             XCTAssertEqual(error as? GuestFolderRecipientError, .unchosen(folder: "Research"))
         }
-        XCTAssertEqual(try GuestFolderRecipient.validate("worker", live: live, folder: "Research"), "worker")
+        let none = GuestFolderRecipient.resolve(picked: nil, live: [], latestSender: nil)
+        XCTAssertNil(none.sendable)
+        XCTAssertEqual(none.problem(folder: "Research"), "There are no live agents in folder Research to send to.")
     }
 
-    // MARK: - F5: a push opens only the member it is about
+    // MARK: - C: a notification opens only the member it is about
 
     /// A status push for api after api left the folder: worker is never opened.
     func testAPushForAMemberThatLeftMatchesNoOtherMember() throws {
@@ -86,17 +88,66 @@ final class GuestFolderReviewTests: XCTestCase {
         XCTAssertNil(GuestPushRoute(hostID: "h", guestID: "g", kind: .status).folderMember(in: [worker]))
     }
 
-    /// The push's target decides; its name is used only when the push names no target.
-    func testAPushMatchesByTargetFirstThenByName() throws {
+    /// A push matches by terminal only: never a terminal that now carries its name.
+    func testAPushMatchesByTerminalOnly() throws {
         let worker = try Self.agent(["terminal_id": "t-worker", "name": "worker"])
         let renamed = try Self.agent(["terminal_id": "t-api", "name": "api-v2"])
         let otherAPI = try Self.agent(["terminal_id": "t-api-new", "name": "api"])
-        let route = GuestPushRoute(hostID: "h", guestID: "g", kind: .status, target: "t-api", agentName: "api")
+        let route = GuestPushRoute(hostID: "h", guestID: "g", kind: .status, folderID: "f-research",
+                                   target: "t-api", agentName: "api")
         XCTAssertEqual(route.folderMember(in: [worker, otherAPI, renamed])?.terminalID, "t-api")
         XCTAssertNil(route.folderMember(in: [worker, otherAPI]), "a supplied target is not traded for a name match")
+        let byName = GuestPushRoute(hostID: "h", guestID: "g", kind: .status, folderID: "f-research",
+                                    agentName: "api")
+        XCTAssertNil(byName.folderMember(in: [worker, otherAPI]), "a push without a terminal opens nothing")
+    }
 
-        let byName = GuestPushRoute(hostID: "h", guestID: "g", kind: .gram, agentName: "api")
-        XCTAssertEqual(byName.folderMember(in: [worker, otherAPI])?.terminalID, "t-api-new")
+    /// The guest is reading worker's pane when api's notification is tapped (warm app): the
+    /// worker pane closes at once, and api opens as a new pane once a roster asked for after
+    /// the tap lists t-api. A second tap for api opens another new pane.
+    func testANotificationReplacesTheWarmPaneWithTheNotifiedTerminal() throws {
+        let workerAgent = try Self.agent(["terminal_id": "t-worker", "name": "worker"])
+        let apiAgent = try Self.agent(["terminal_id": "t-api", "name": "api"])
+        let route = GuestPushRoute(hostID: "h", guestID: "g", kind: .status, folderID: "f-research",
+                                   target: "t-api", agentName: "api")
+        var nav = GuestFolderNavigation()
+        nav.open(Self.worker)
+        let warm = nav.paneIdentity
+
+        nav.notificationTapped(route)
+        XCTAssertNil(nav.open, "the worker pane closes at once")
+        XCTAssertNil(nav.rosterLanded([workerAgent, apiAgent], askedFor: nil, deleted: false),
+                     "a roster asked for before the tap decides nothing")
+        XCTAssertEqual(nav.rosterLanded([workerAgent, apiAgent], askedFor: route, deleted: false), .opened(Self.api))
+        XCTAssertEqual(nav.open, Self.api)
+        XCTAssertNotEqual(nav.paneIdentity, warm)
+
+        let first = nav.paneIdentity
+        nav.notificationTapped(route)
+        XCTAssertEqual(nav.rosterLanded([apiAgent], askedFor: route, deleted: false), .opened(Self.api))
+        XCTAssertNotEqual(nav.paneIdentity, first, "the same member reopens as a new pane")
+    }
+
+    /// api's notification is tapped while worker's pane is open, but api left (another
+    /// terminal now carries its name), or the folder was deleted: the folder list shows.
+    func testANotificationForAMemberNotListedShowsTheFolderList() throws {
+        let workerAgent = try Self.agent(["terminal_id": "t-worker", "name": "worker"])
+        let newAPI = try Self.agent(["terminal_id": "t-new", "name": "api"])
+        let route = GuestPushRoute(hostID: "h", guestID: "g", kind: .status, folderID: "f-research",
+                                   target: "t-api", agentName: "api")
+        var nav = GuestFolderNavigation()
+        nav.open(Self.worker)
+        nav.notificationTapped(route)
+        XCTAssertEqual(nav.rosterLanded([workerAgent, newAPI], askedFor: route, deleted: false), .list)
+        XCTAssertNil(nav.open)
+        XCTAssertNil(nav.paneIdentity)
+        XCTAssertNil(nav.rosterLanded([workerAgent, newAPI], askedFor: route, deleted: false), "the route is spent")
+
+        let apiAgent = try Self.agent(["terminal_id": "t-api", "name": "api"])
+        nav.open(Self.worker)
+        nav.notificationTapped(route)
+        XCTAssertEqual(nav.rosterLanded([apiAgent], askedFor: route, deleted: true), .list)
+        XCTAssertNil(nav.open)
     }
 
     // MARK: - F7: folder names with joined emoji

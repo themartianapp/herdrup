@@ -355,8 +355,12 @@ struct GuestShareSheet: View {
     private var expiryRow: some View {
         HStack(spacing: DesignTokens.Space.stackLarge) {
             VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
-                Text("Invite expires in").font(Typography.app(15, .semibold)).foregroundStyle(Palette.text)
-                Text("Link works once before it expires").font(Typography.app(14)).foregroundStyle(Palette.textFaint)
+                Text("Invite expires in")
+                    .font(Typography.app(DesignTokens.Text.PillName.size, DesignTokens.Text.PillName.weight))
+                    .foregroundStyle(Palette.text)
+                Text("Link works once before it expires")
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
+                    .foregroundStyle(Palette.textFaint)
             }
             Spacer(minLength: DesignTokens.Space.stackMedium)
             Menu {
@@ -373,9 +377,12 @@ struct GuestShareSheet: View {
                 }
             } label: {
                 HStack(spacing: DesignTokens.Space.stackSmall) {
-                    Text(expiry.label).font(Typography.app(14, .semibold)).foregroundStyle(Palette.text)
+                    Text(expiry.label)
+                        .font(Typography.app(DesignTokens.Text.PillName.size, DesignTokens.Text.PillName.weight))
+                        .foregroundStyle(Palette.text)
                     Image(systemName: "chevron.up.chevron.down")
-                        .font(Typography.app(11, .semibold)).foregroundStyle(Palette.textFaint)
+                        .font(Typography.app(DesignTokens.Text.MarkerPill.size, DesignTokens.Text.MarkerPill.weight))
+                        .foregroundStyle(Palette.textFaint)
                 }
                 .padding(.horizontal, DesignTokens.Space.stackLarge).padding(.vertical, DesignTokens.Space.stackSmall)
                 .background(Capsule().fill(Palette.surfaceRaised))

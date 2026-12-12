@@ -422,6 +422,13 @@ public enum PushTapTarget: Equatable, Sendable {
 /// fetch takes a token from `AgentRosterLoadGate` and applies only while it is still the
 /// newest, so an older answer can never hide a Gram a newer one showed. `onChange` fires
 /// after every change of state, for a view model to republish.
+///
+/// A folder share's feed is authorized by its member set, the member terminals the host
+/// lists now (`folderMembers`), and the host checks that set on every fetch. So for a folder
+/// every refresh, whoever starts it, replaces the list with the page the host returns and
+/// never keeps older pages across it; a member-set change retires every held row at once
+/// (even if no reload follows or the reload fails), and any answer asked for before the
+/// change is dropped.
 @MainActor
 public final class GuestGramFeed {
     public static let pageSize = 100
@@ -443,13 +450,18 @@ public final class GuestGramFeed {
     private var gate = AgentRosterLoadGate()
     private var loadingMore = false
     private var marks = GuestGramReadMarks()
-    /// Bumped when what the guest may read changes (`invalidateRetainedPages`).
+    /// A folder share's feed: refreshes never keep older pages (`applyFolderRoster`).
+    public private(set) var isFolder: Bool
+    /// The folder's live members as last listed; nil until the first roster (or for an agent
+    /// share). Their terminals are the feed's authorization scope; names are display only.
+    public private(set) var folderMembers: [GuestFolderMember]?
+    /// Bumped when the authorization scope changes; an answer asked under an older epoch is
+    /// dropped.
     private var scopeEpoch = 0
-    /// The `scopeEpoch` the held list was fetched under: older pages survive a refresh only
-    /// while it is still current.
-    private var heldEpoch = 0
 
-    public init() {}
+    public init(folder: Bool = false) {
+        isFolder = folder
+    }
 
     public var unreadCount: Int { messages.filter(\.isUnread).count }
 
@@ -460,15 +472,39 @@ public final class GuestGramFeed {
         }
     }
 
-    /// What the guest may read changed (a folder share's member set moved): older pages
-    /// already held were authorized under the old scope, so the next refresh keeps only the
-    /// newest page the host returns, and an older page asked before now is dropped.
-    public func invalidateRetainedPages() {
-        scopeEpoch += 1
+    /// Records a folder roster from a fresh listing. Returns true when the member set (by
+    /// terminal) changed, including the first roster after rows were fetched without one: every
+    /// held row is retired now and the caller reloads. A rename alone keeps the rows.
+    @discardableResult
+    public func applyFolderRoster(_ roster: [GuestFolderMember]) -> Bool {
+        isFolder = true
+        var seen = Set<String>()
+        let members = roster.filter { !$0.target.isEmpty && seen.insert($0.target).inserted }
+        let changed = folderMembers.map { Set($0.map(\.target)) } != seen
+        guard changed || folderMembers != members else { return false }
+        folderMembers = members
+        if changed {
+            retireHeldRows()
+        } else {
+            onChange?()
+        }
+        return changed
     }
 
-    /// Reloads the newest page, keeping older pages already scrolled in. Returns false when a
-    /// newer refresh overtook this one, which then applied nothing.
+    /// The scope changed: nothing held, or still out, was authorized under the new one.
+    private func retireHeldRows() {
+        scopeEpoch += 1
+        messages = []
+        hasMore = false
+        pageError = nil
+        lastError = nil
+        loaded = false
+        onChange?()
+    }
+
+    /// Reloads the newest page, keeping older pages already scrolled in (never for a folder:
+    /// see the type). Returns false when a newer refresh overtook this one, or the folder's
+    /// member set changed while it was out; either way it applied nothing.
     @discardableResult
     public func refresh(client: HerdrClient) async -> Bool {
         let token = gate.begin()
@@ -482,7 +518,7 @@ public final class GuestGramFeed {
         } catch {
             result = .failure(error)
         }
-        guard gate.accepts(token) else { return false }
+        guard gate.accepts(token), scopeEpoch == epoch else { return false }
         switch result {
         case .success(let page):
             let head = page.messages.map { message -> GuestGramMessage in
@@ -493,7 +529,7 @@ public final class GuestGramFeed {
             marks.settleConfirmedReads(askedAt: askedReadStamp)
             let headIDs = Set(head.map(\.id))
             let older: [GuestGramMessage]
-            if page.hasMore, heldEpoch == epoch, let cursor = head.last?.id,
+            if !isFolder, page.hasMore, let cursor = head.last?.id,
                let overlap = messages.firstIndex(where: { $0.id == cursor }) {
                 older = messages[(overlap + 1)...].filter { !headIDs.contains($0.id) }
             } else {
@@ -501,7 +537,6 @@ public final class GuestGramFeed {
             }
             let end = messages.last?.id
             messages = head + older
-            heldEpoch = epoch
             if older.isEmpty { hasMore = page.hasMore }
             lastError = nil
             // A successful list fetch proves the host is reachable, so clear any prior
@@ -536,12 +571,12 @@ public final class GuestGramFeed {
         do {
             page = try await client.guestGramList(limit: Self.pageSize, beforeID: cursor)
         } catch {
-            guard applies(cursor), !(error is CancellationError) else { return }
+            guard applies(cursor), scopeEpoch == epoch, !(error is CancellationError) else { return }
             pageError = error
             onChange?()
             throw error
         }
-        guard applies(cursor), heldEpoch == epoch, scopeEpoch == epoch else { return }
+        guard applies(cursor), scopeEpoch == epoch else { return }
         let known = Set(messages.map(\.id))
         messages += page.messages.compactMap { message -> GuestGramMessage? in
             guard !known.contains(message.id) else { return nil }

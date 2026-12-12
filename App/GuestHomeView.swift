@@ -103,8 +103,9 @@ struct GuestHomeView: View {
     @State private var status: Status = .loading
     /// Live folder metadata from `agent.list` for a dynamic folder share.
     @State private var liveFolder: GuestFolderInfo?
-    /// Selected member when opening `GuestPaneView` from a dynamic folder share.
-    @State private var selectedFolderAgent: GuestFolderMember?
+    /// Which folder member's pane is open, by terminal, and a tapped notification waiting for
+    /// its member (`GuestFolderNavigation`).
+    @State private var folderNav = GuestFolderNavigation()
     /// The shared agent's picture as the owner chose it (herdrup#538); read-only here.
     @State private var avatars = AgentAvatarDirectory()
     @State private var tab: Tab = .agents
@@ -114,8 +115,6 @@ struct GuestHomeView: View {
     @State private var confirmingRemove = false
     /// A tapped Gram push waiting for the inbox to learn this host shares Gram.
     @State private var pendingGram = false
-    /// A tapped non-Gram folder push waiting for the first `agent.list` to resolve its member.
-    @State private var pendingFolderPushRoute: GuestPushRoute?
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Observed so a Text size change re-renders at the new `Typography.scale`.
@@ -133,11 +132,6 @@ struct GuestHomeView: View {
 
     private var folderDeleted: Bool {
         liveFolder?.deleted ?? liveAccess.folderDeleted
-    }
-
-    private var folderLiveAgents: [AgentInfo] {
-        if case .liveFolder(let rows, _) = status { return rows.map(\.info) }
-        return []
     }
 
     init(access: GuestAccess, connect: @escaping () throws -> GuestConnection,
@@ -174,23 +168,22 @@ struct GuestHomeView: View {
     private func pane(_ connection: GuestConnection, close: @escaping () -> Void) -> some View {
         let base = liveAccess
         let current: GuestAccess
-        if base.isFolder, let member = selectedFolderAgent {
+        if base.isFolder, let member = folderNav.open {
             current = base.forFolderMember(member)
         } else {
             current = base.effective(with: connection.agentBinding.current ?? connection.agentBinding.latest)
         }
         return GuestPaneView(client: connection.client, access: current, features: connection.features,
                              agentBinding: connection.agentBinding,
-                             initialFolderSiblings: base.isFolder ? folderLiveAgents : [],
                              tab: $paneTab, gramUnread: inbox.unread(current.id),
                              onOpenGram: hasGram ? { openGram() } : nil,
                              // The machine home's probes cover the inline pane; a full-screen cover
                              // (embedded) hides them, so the pane draws its own there.
                              callProbes: embedded, onClose: close)
-            // Keyed to the share id (plus selected folder member when browsing a folder share)
-            // so a live single-agent target rebind preserves unsent drafts while switching folder
-            // members opens a clean pane for the newly selected agent.
-            .id(base.isFolder ? "\(current.id)|\(current.agentTarget)" : current.id)
+            // Keyed to the share id, so a live single-agent target rebind keeps unsent drafts;
+            // a folder pane is keyed to one open of one member, so another member (or a
+            // notification) always gets a new pane.
+            .id(base.isFolder ? "\(current.id)|\(folderNav.paneIdentity ?? "")" : current.id)
     }
 
     var body: some View {
@@ -254,14 +247,19 @@ struct GuestHomeView: View {
                 tab = .agents
                 paneTab = .terminal
                 if liveAccess.isFolder {
-                    // Matched against a listing fetched after the push arrived, never the
-                    // rows on screen: the notified member may have just joined or left.
-                    pendingFolderPushRoute = route
+                    // Any open pane closes now; the notified member opens once a listing
+                    // fetched after the tap lists it, else the folder list stays.
+                    folderNav.notificationTapped(route)
+                    showingPane = false
                     Task { await load() }
                 } else {
                     showingPane = true
                 }
             }
+        }
+        .onChange(of: showingPane) {
+            // Read now, not the changed value: a notification may already have reopened it.
+            if !showingPane { folderNav.close() }
         }
         .onChange(of: hasGram) { _, has in
             guard has, pendingGram else { return }
@@ -471,7 +469,7 @@ struct GuestHomeView: View {
                 ForEach(rows) { row in
                     Button {
                         AppHaptics.impact(.light)
-                        selectedFolderAgent = GuestFolderMember(agent: row.info)
+                        folderNav.open(GuestFolderMember(agent: row.info))
                         withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) { showingPane = true }
                     } label: {
                         agentRow(row, name: row.info.name ?? row.title)
@@ -615,7 +613,7 @@ struct GuestHomeView: View {
         let shareID = access.id
         // A notification waiting for its member is matched only against a listing asked for
         // after it arrived.
-        let routeAskedFor = pendingFolderPushRoute
+        let routeAskedFor = folderNav.pendingRoute
         do {
             if baseAccess.isFolder || connection.features.current?.folder == true {
                 let listing = try await client.agentListing()
@@ -626,18 +624,19 @@ struct GuestHomeView: View {
                 let deleted = listing.folder?.deleted ?? liveFolder?.deleted ?? baseAccess.folderDeleted
                 let rows = deleted ? [] : AgentList(agents: listing.agents).rows
                 status = .liveFolder(rows, deleted: deleted)
-                inbox.updateFolderMembers(grantID: shareID, members: deleted ? [] : listing.agents.compactMap(\.name))
+                inbox.updateFolderMembers(
+                    grantID: shareID, members: deleted ? [] : listing.agents.map(GuestFolderMember.init(agent:)))
                 avatars.client = client
                 avatars.update(agents: deleted ? [] : listing.agents)
-                if let route = routeAskedFor, pendingFolderPushRoute == route {
-                    pendingFolderPushRoute = nil
-                    // The notified member, or the folder list when it is not live there.
-                    if !deleted, let matched = route.folderMember(in: rows.map(\.info)) {
-                        tab = .agents
-                        paneTab = .terminal
-                        selectedFolderAgent = GuestFolderMember(agent: matched)
-                        showingPane = true
-                    }
+                switch folderNav.rosterLanded(rows.map(\.info), askedFor: routeAskedFor, deleted: deleted) {
+                case .opened?:
+                    tab = .agents
+                    paneTab = .terminal
+                    showingPane = true
+                case .list?:
+                    showingPane = false
+                case nil:
+                    break
                 }
                 return
             }
