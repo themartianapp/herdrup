@@ -52,7 +52,6 @@ final class AgentNameMatcherTests: XCTestCase {
         assertMatches("Noted", "noted")
         assertMatches("Fobos", "phobos")
         assertMatches("Phoebus", "phobos")
-        assertMatches("Aggie", "agy")
         assertMatches("a g y", "agy")
     }
 
@@ -109,6 +108,15 @@ final class AgentNameMatcherTests: XCTestCase {
         XCTAssertEqual(matcher.score("ax", agent: matcher.agents[0])?.score, 0)
         guard case .match(let match) = matcher.match("ox") else { return XCTFail() }
         XCTAssertEqual(match.agent.id, "x")
+    }
+
+    /// A three-letter name never matches by sound: "ago" and "Aggie" are not agy, so "tell ago
+    /// …" cannot reach it. An alias is how a user says such a name another way.
+    func testThreeLetterNamesNeverMatchBySound() {
+        for spoken in ["ago", "Aggie", "agee"] {
+            assertNoMatch(spoken)
+        }
+        assertMatches("Aggie", "agy", matcher(aliases: ["agy": ["aggie"]]))
     }
 
     func testUnrelatedWordsStayBelowThreshold() {

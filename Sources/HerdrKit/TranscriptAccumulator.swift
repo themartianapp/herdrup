@@ -29,8 +29,16 @@ public struct TranscriptAccumulator: Equatable, Sendable {
     private var done = ""
     /// Live segments in dictation order: the active one last, rolled ones before it.
     private var segments: [Segment] = []
+    /// Whether every word in `text` comes from a final result. A segment that ended without
+    /// its final (`end`), or a session finished while segments were live (`finish`), leaves
+    /// words the recognizer never settled; such a transcript must not authorize a send.
+    /// A segment that ends with no text loses nothing and keeps it true.
+    public private(set) var isComplete = true
 
     public init() {}
+
+    /// No segment still owes its final: every task has settled or ended.
+    public var isSettled: Bool { segments.isEmpty }
 
     /// The full transcript: finished text, then every live segment, single-spaced.
     public var text: String {
@@ -71,11 +79,13 @@ public struct TranscriptAccumulator: Equatable, Sendable {
     /// Segment `id`'s task ended without a final (an error or cancel): keep its text.
     public mutating func end(segment id: Int) {
         guard let i = segments.firstIndex(where: { $0.id == id }), !segments[i].finished else { return }
+        if !segments[i].utterances.isEmpty { isComplete = false }
         close(at: i)
     }
 
     /// The session stops: keep everything shown and ignore any later results.
     public mutating func finish() {
+        if segments.contains(where: { !$0.utterances.isEmpty }) { isComplete = false }
         done = text
         segments = []
     }
@@ -84,6 +94,7 @@ public struct TranscriptAccumulator: Equatable, Sendable {
     public mutating func reset() {
         done = ""
         segments = []
+        isComplete = true
     }
 
     /// Segment `i` is complete: later results for it are ignored. Finished segments at the

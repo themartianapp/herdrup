@@ -14,7 +14,8 @@ public enum DJIMicAppActivity: Equatable, Sendable {
 /// While merely inactive (Control Center or Notification Center over it, a system alert) HerdrUp
 /// is still on screen, so presses keep routing in the app: a running dictation must stay stoppable.
 /// Only the rising edge (`.started`) posts: the falling edge of a second press must not post again,
-/// and at most one notification goes out per ``minimumInterval``.
+/// and at most one notification goes out per ``minimumInterval``. Nothing posts unless the reader
+/// opted into keeping listening in the background.
 public enum DJIBackgroundPressPolicy {
     /// The shortest gap between two background notifications.
     public static let minimumInterval: TimeInterval = 5
@@ -33,15 +34,19 @@ public enum DJIBackgroundPressPolicy {
         case fallingEdge
         /// A notification went out less than ``DJIBackgroundPressPolicy/minimumInterval`` ago.
         case rateLimited
+        /// "Keep listening in background" is off: a background press does nothing.
+        case backgroundListeningOff
     }
 
     public static func decide(
         edge: DJIMicButtonEdge,
         activity: DJIMicAppActivity,
+        keepListening: Bool,
         lastPostedAt: Date?,
         now: Date
     ) -> Decision {
         guard activity == .background else { return .routeInApp }
+        guard keepListening else { return .skip(.backgroundListeningOff) }
         guard edge == .started else { return .skip(.fallingEdge) }
         if let lastPostedAt, now.timeIntervalSince(lastPostedAt) < minimumInterval {
             return .skip(.rateLimited)
@@ -84,9 +89,9 @@ public enum DJIMicLinkStatus: Equatable, Sendable {
 ///   (`CBCentralManager.connect`, which has no timeout and survives suspension), so a mic switched
 ///   on or back in range while the phone sits in StandBy reconnects and its presses arrive.
 ///   Re-armed at most once per ``rearmInterval`` so a connect that fails at once cannot spin.
-/// - Keep listening **off** (default): an existing connection is kept, so presses still arrive
-///   while it holds, but a lost link is not chased in the background: retries pause until HerdrUp
-///   is active again, where the foreground reconnect takes over.
+/// - Keep listening **off** (default): nothing of the mic stays live in the background. A
+///   connection, a pending connect and a retry are all dropped until HerdrUp is active again,
+///   where the foreground reconnect takes over, so the mic can neither wake the app nor post.
 public enum DJIMicBackgroundLinkPolicy {
     public static let rearmInterval: TimeInterval = 30
 
@@ -117,10 +122,22 @@ public enum DJIMicBackgroundLinkPolicy {
             }
         }
         switch link {
-        case .connected, .disconnected:
+        case .disconnected:
             return .none
-        case .connecting, .waitingToRetry:
+        case .connected, .connecting, .waitingToRetry:
             return .pauseUntilForeground
         }
+    }
+}
+
+/// CoreBluetooth state restoration for the DJI Mic: iOS relaunches an app in the background for a
+/// restored central, so only a reader who opted into background listening gets one.
+public enum DJIMicBluetoothRestoration {
+    /// Must stay stable across releases, or iOS cannot hand a relaunched app back its DJI Mic.
+    public static let identifier = "com.jerryfane.herdr.djimic"
+
+    /// The restore identifier the central manager is created with; nil opts out of restoration.
+    public static func identifier(for preferences: DJIMicPreferences) -> String? {
+        preferences.keepsListeningInBackground ? identifier : nil
     }
 }

@@ -7,16 +7,20 @@ import SwiftUI
 /// Two ways in:
 /// - **No composer on screen** (home, Settings, Gram list): a DJI Mic press that no composer takes
 ///   starts a command capture here, with a listening notice at the top of the window. The second
-///   press ends it (the same edge semantics as a composer, `DJIMicTogglePolicy`), then the transcript
-///   is resolved against the live agents. Anything that is not a command shows "Didn't catch a
-///   command" and is dropped: nothing is ever sent from here.
-/// - **A composer is dictating**: `MicButton` resolves its hardware-started transcript itself and
-///   hands open/tell/ambiguous results to ``perform(_:)``.
+///   press, Done on the notice, or invoking the Shortcut or Control Center control again ends it
+///   (the same edge semantics as a composer, `DJIMicTogglePolicy`), then the transcript is decided
+///   (`VoiceCommandDecider`) against the live agents. Anything that is not a command shows "Didn't
+///   catch a command" and is dropped: nothing is ever sent from here.
+/// - **A composer is dictating**: `MicButton` decides its hardware-started transcript itself and
+///   hands open/tell/picker/notice results to ``execute(_:)``.
+///
+/// Every capture is tied to the scope (machine and session) it started in: a scope change cancels
+/// it, and a result or a picked agent from another scope acts on nothing.
 ///
 /// `startCapture(source:)` is the single entry point: the DJI Mic, the "Tap to dictate"
 /// notification a background press posts, and the "Dictate to herdrup" App Intent. It needs no
 /// view; a request that launched the app waits (`VoiceCaptureRequestPolicy`) for HerdrUp to be
-/// active and the roster to load.
+/// active, uncovered, and the roster to load.
 @MainActor
 final class VoiceCommandCenter: ObservableObject {
     static let shared = VoiceCommandCenter()
@@ -31,48 +35,44 @@ final class VoiceCommandCenter: ObservableObject {
         /// A short non-blocking line that expires by itself.
         case message(id: UUID, text: String)
         /// Several agents fit: the reader picks one, or nothing happens.
-        case choose(id: UUID, heard: String, choices: [VoiceCommandChoice])
+        case choose(id: UUID, picker: VoiceCommandPicker)
 
         var id: UUID {
             switch self {
-            case .message(let id, _), .choose(let id, _, _): return id
+            case .message(let id, _), .choose(let id, _): return id
             }
         }
     }
 
-    /// Text a "tell" puts into an agent's composer once its pane is mounted.
+    /// Text a "tell" puts into an agent's composer once its pane takes it (`takeDraft(for:)`).
     struct ComposerDraft: Equatable {
-        let id = UUID()
-        let paneID: String
         let text: String
         let submit: Bool
-        let createdAt = Date()
-
-        /// A draft whose pane never mounted (the agent left) must not land in a later visit.
-        var isFresh: Bool { Date().timeIntervalSince(createdAt) < 15 }
+        let scope: VoiceCommandScope?
+        let createdAt: Date
     }
 
-    /// "open"/"tell" put the agent's page in Chat, also when that page is already on screen.
-    struct ChatRequest: Equatable {
-        let id = UUID()
-        let paneID: String
-    }
-
-    /// A start request waiting for HerdrUp to become active or the roster to load.
+    /// A start request waiting for HerdrUp to become active, uncovered, or the roster to load.
     private struct PendingRequest {
         let source: VoiceCaptureSource
         let requestedAt: Date
     }
 
+    /// How long a pane handoff waits for its pane: one that never mounted (the agent left) must
+    /// not land in a later visit.
+    private static let handoffLifetime: TimeInterval = 15
+
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var liveTranscript = ""
     @Published private(set) var feedback: Feedback?
-    @Published private(set) var pendingDraft: ComposerDraft?
-    @Published private(set) var chatRequest: ChatRequest?
+    /// The owner home's machine and session; nil before a home first reports.
+    @Published private(set) var scope: VoiceCommandScope?
     /// The connected host's live agents, with their aliases.
     @Published private(set) var agents: [VoiceAgent] = []
     @Published private(set) var aliases = VoiceAgentAliases()
-    @Published private(set) var hostKey = ""
+    /// The pane an "open"/"tell" just fronted; that pane takes its handoff (`takeChatRequest`,
+    /// `takeDraft`). A pane that mounts later takes it on appear.
+    let paneHandoff = PassthroughSubject<String, Never>()
 
     private let defaults: UserDefaults
     private var roster: [AgentInfo] = []
@@ -80,10 +80,15 @@ final class VoiceCommandCenter: ObservableObject {
     private var dictator: SpeechDictator?
     private var cancellables: Set<AnyCancellable> = []
     private var previousState: SpeechDictationState = .idle
-    /// True from `startCapture` until its transcript is resolved; a cancel clears it first, so the
-    /// idle that follows a cancel resolves nothing.
-    private var awaitingTranscript = false
-    private var source: VoiceCaptureSource?
+    /// From `startCapture` until its transcript is decided; a cancel clears it first, so the idle
+    /// that follows a cancel decides nothing.
+    private var capture: VoiceCapture?
+    private var captureSource: VoiceCaptureSource?
+    private var drafts: [String: ComposerDraft] = [:]
+    private var chatRequests: [String: Date] = [:]
+    /// Full-screen covers over the window (the guest invite, the fork notice): the HUD would sit
+    /// behind them, so no command capture runs while one shows.
+    private var fullScreenCovers: Set<String> = []
     private var noticeTask: Task<Void, Never>?
     private var pendingRequest: PendingRequest?
     private var pendingDeadline: Task<Void, Never>?
@@ -93,7 +98,7 @@ final class VoiceCommandCenter: ObservableObject {
     /// without the microphone (`beginMockCapture`). Its notices stay until dismissed or
     /// replaced, so a screenshot never races their expiry.
     private static let mockTranscript = ProcessInfo.processInfo.environment["HERDR_MOCK_VOICE_TRANSCRIPT"]
-    /// `HERDR_MOCK_VOICE_HOLD=1`: the mock capture keeps listening until Cancel.
+    /// `HERDR_MOCK_VOICE_HOLD=1`: the mock capture keeps listening until Done or Cancel.
     private static let mockHoldsListening = ProcessInfo.processInfo.environment["HERDR_MOCK_VOICE_HOLD"] == "1"
     private var mockRequested = false
     #endif
@@ -105,6 +110,9 @@ final class VoiceCommandCenter: ObservableObject {
     var isCapturing: Bool { phase != .idle }
     var matcher: AgentNameMatcher { AgentNameMatcher(agents: agents) }
 
+    /// The machine the aliases are stored under: the last home's, also while a cover hides it.
+    private var aliasHost: String { scope?.host ?? "" }
+
     /// `context` plus the agent names and aliases, for `contextualStrings` and the cloud prompt.
     func context(adding context: VoiceContext = .empty) -> VoiceContext {
         var context = context
@@ -114,11 +122,15 @@ final class VoiceCommandCenter: ObservableObject {
 
     // MARK: - Roster and aliases
 
-    /// The home view reports the displayed roster; an empty host key means not connected.
-    func updateRoster(_ roster: [AgentInfo], hostKey: String) {
-        if hostKey != self.hostKey {
-            self.hostKey = hostKey
-            aliases = VoiceAgentAliases.load(from: defaults, host: hostKey)
+    /// The owner home reports the displayed roster and its scope. A new scope ends whatever the
+    /// old one had in flight: the running capture, the picker, and handoffs no pane took.
+    func updateRoster(_ roster: [AgentInfo], scope: VoiceCommandScope) {
+        if scope != self.scope {
+            if self.scope != nil { leaveScope() }
+            if scope.host != self.scope?.host {
+                aliases = VoiceAgentAliases.load(from: defaults, host: scope.host)
+            }
+            self.scope = scope
         }
         self.roster = roster
         rebuildAgents()
@@ -134,17 +146,24 @@ final class VoiceCommandCenter: ObservableObject {
         servicePendingRequest(isAppActive: UIApplication.shared.applicationState == .active)
     }
 
+    /// The home left the screen: no agents to name until it reports again. The scope stays, so a
+    /// return to the same session keeps its handoffs.
+    func clearRoster() {
+        roster = []
+        rebuildAgents()
+    }
+
     @discardableResult
     func addAlias(_ alias: String, for agentName: String) -> Bool {
         guard aliases.add(alias, for: agentName) else { return false }
-        aliases.save(to: defaults, host: hostKey)
+        aliases.save(to: defaults, host: aliasHost)
         rebuildAgents()
         return true
     }
 
     func removeAlias(_ alias: String, for agentName: String) {
         aliases.remove(alias, for: agentName)
-        aliases.save(to: defaults, host: hostKey)
+        aliases.save(to: defaults, host: aliasHost)
         rebuildAgents()
     }
 
@@ -153,14 +172,46 @@ final class VoiceCommandCenter: ObservableObject {
         if rebuilt != agents { agents = rebuilt }
     }
 
+    private func leaveScope() {
+        drafts = [:]
+        chatRequests = [:]
+        let pickerUp: Bool
+        if case .choose = feedback { pickerUp = true } else { pickerUp = false }
+        guard capture != nil || pickerUp else { return }
+        cancelCapture()
+        show(.scopeChanged)
+    }
+
+    // MARK: - Full-screen covers
+
+    /// A full-screen cover appeared or left. One appearing cancels a running capture and closes
+    /// the picker (both would sit behind it); the last one leaving serves a held request.
+    func setFullScreenCover(_ id: String, presented: Bool) {
+        if presented {
+            guard fullScreenCovers.insert(id).inserted else { return }
+            if capture != nil { cancelCapture() }
+            if case .choose = feedback { dismissNotice() }
+        } else {
+            guard fullScreenCovers.remove(id) != nil else { return }
+            servicePendingRequest(isAppActive: UIApplication.shared.applicationState == .active)
+        }
+    }
+
     // MARK: - Capture
 
     /// Starts dictating. A composer on screen takes it as its own DJI Mic press (plain speech goes
-    /// into the field); otherwise a command capture with the listening notice starts. A request
-    /// that launched or foregrounded the app is held until HerdrUp is active and has agents.
+    /// into the field); otherwise a command capture with the listening notice starts. A Shortcut or
+    /// Control Center request while a command capture listens finishes it instead. A request that
+    /// launched or foregrounded the app is held until HerdrUp is active, uncovered, and has agents.
     func startCapture(source: VoiceCaptureSource) {
         pendingRequest = PendingRequest(source: source, requestedAt: Date())
         servicePendingRequest(isAppActive: UIApplication.shared.applicationState == .active)
+    }
+
+    private var activity: VoiceCaptureActivity {
+        if phase == .listening, capture != nil { return .commandCaptureListening }
+        if phase != .idle || capture != nil || dictator?.isBusy == true { return .busy }
+        return .none
     }
 
     private func servicePendingRequest(isAppActive: Bool) {
@@ -170,7 +221,8 @@ final class VoiceCommandCenter: ObservableObject {
             requestedAt: request.requestedAt,
             now: Date(),
             isAppActive: isAppActive,
-            isIdle: phase == .idle && dictator?.isBusy != true,
+            running: activity,
+            isObscured: !fullScreenCovers.isEmpty,
             hasActiveComposer: DJIMicController.shared.hasActiveComposer,
             hasAgents: !agents.isEmpty
         )
@@ -188,10 +240,13 @@ final class VoiceCommandCenter: ObservableObject {
             case .commandCapture:
                 beginCommandCapture(source: request.source)
             }
+        case .finishRunning:
+            clearPendingRequest()
+            stopCapture()
         case .drop(let reason):
             clearPendingRequest()
             switch reason {
-            case .busy, .notActive: break
+            case .busy, .notActive, .obscured: break
             case .noAgents: show("Connect to a machine to use voice commands")
             }
         }
@@ -215,54 +270,53 @@ final class VoiceCommandCenter: ObservableObject {
     }
 
     private func beginCommandCapture(source: VoiceCaptureSource) {
+        capture = VoiceCapture(scope: scope)
+        captureSource = source
+        feedback = nil
         #if DEBUG
         if let transcript = Self.mockTranscript {
-            beginMockCapture(source: source, transcript: transcript)
+            beginMockCapture(transcript: transcript)
             return
         }
         #endif
-        let dictator = ensureDictator()
-        self.source = source
-        feedback = nil
         liveTranscript = ""
-        awaitingTranscript = true
-        dictator.start(context: context())
+        ensureDictator().start(context: context())
     }
 
     #if DEBUG
     /// A command capture without the microphone: listening with `transcript` as the live text,
-    /// then resolved as when the second press ends a capture (unless `HERDR_MOCK_VOICE_HOLD`).
-    /// Cancel drops it like a real one.
-    private func beginMockCapture(source: VoiceCaptureSource, transcript: String) {
-        self.source = source
-        feedback = nil
+    /// then decided as when the second press ends a capture (unless `HERDR_MOCK_VOICE_HOLD`,
+    /// which waits for Done). Cancel drops it like a real one.
+    private func beginMockCapture(transcript: String) {
         liveTranscript = transcript
-        awaitingTranscript = true
         phase = .listening
-        guard !Self.mockHoldsListening else { return }
+        guard !Self.mockHoldsListening, let id = capture?.id else { return }
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: 800_000_000)
-            guard let self, self.awaitingTranscript else { return }
-            self.awaitingTranscript = false
-            self.source = nil
-            self.phase = .idle
-            self.finishCapture(transcript)
+            guard let self, self.capture?.id == id else { return }
+            self.decideCapture(transcript: transcript, isFinal: true)
         }
     }
     #endif
 
-    /// Ends the capture and resolves what was said.
+    /// Ends the capture and decides what was said (Done, the second press, a second invocation).
     func stopCapture() {
+        #if DEBUG
+        if let transcript = Self.mockTranscript {
+            if capture != nil { decideCapture(transcript: transcript, isFinal: true) }
+            return
+        }
+        #endif
         dictator?.stop()
     }
 
     /// Ends the capture and drops what was said.
     func cancelCapture() {
-        awaitingTranscript = false
+        capture = nil
+        captureSource = nil
         dictator?.cancel()
         phase = .idle
         liveTranscript = ""
-        source = nil
     }
 
     /// A DJI Mic press no composer took, or any press while a capture is running.
@@ -274,9 +328,9 @@ final class VoiceCommandCenter: ObservableObject {
         }
     }
 
-    /// The transmitter disconnected: a capture it started ends (and resolves), like a composer's.
+    /// The transmitter disconnected: a capture it started ends (and is decided), like a composer's.
     func handleHardwareLinkLost() {
-        guard source?.endsOnHardwareLinkLoss == true else { return }
+        guard captureSource?.endsOnHardwareLinkLoss == true else { return }
         if DJIMicTogglePolicy.disconnectAction(for: dictator?.state ?? .idle, startedByHardware: true) == .stop {
             stopCapture()
         }
@@ -313,64 +367,67 @@ final class VoiceCommandCenter: ObservableObject {
             phase = .transcribing
         case .idle:
             phase = .idle
-            guard wasBusy, awaitingTranscript else { return }
-            awaitingTranscript = false
-            source = nil
+            guard wasBusy, let id = capture?.id else { return }
             // `@Published` emits before the new value is stored; read the transcript after it lands.
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.finishCapture(self.dictator?.transcript ?? "")
+                guard let self, self.capture?.id == id, let dictator = self.dictator else { return }
+                self.decideCapture(transcript: dictator.transcript, isFinal: dictator.lastTranscriptIsFinal)
             }
         case .denied, .unavailable:
             phase = .idle
-            awaitingTranscript = false
-            source = nil
+            capture = nil
+            captureSource = nil
             DispatchQueue.main.async { [weak self] in
                 self?.show(self?.dictator?.note ?? "Dictation isn't available right now")
             }
         }
     }
 
-    private func finishCapture(_ transcript: String) {
-        let resolution = VoiceCommandResolver.resolve(transcript, matcher: matcher)
-        switch resolution {
-        case .open, .tell, .ambiguous:
-            perform(resolution)
-        case .cancel:
-            show("Cancelled")
-        case .dictation, .submit, .noAgent:
-            // No composer to take dictation: never send, never guess.
-            show("Didn't catch a command")
-        }
+    /// A command capture ended: decide what it heard, in the scope it started in.
+    private func decideCapture(transcript: String, isFinal: Bool) {
+        guard let capture else { return }
+        self.capture = nil
+        captureSource = nil
+        phase = .idle
+        execute(VoiceCommandDecider.decide(
+            capture: capture,
+            transcript: transcript,
+            transcriptIsFinal: isFinal,
+            matcher: matcher,
+            currentScope: scope,
+            surface: .commandCapture,
+            policy: .owner
+        ))
     }
 
     // MARK: - Acting
 
-    /// Carries out a resolved command. Only open, tell and ambiguous act here; the rest belong to a
-    /// composer and are ignored.
-    func perform(_ resolution: VoiceCommandResolution) {
-        switch resolution {
-        case .open(let match):
-            feedback = nil
-            open(match.agent)
-        case .tell(let match, let message, let submit):
-            feedback = nil
-            open(match.agent)
-            pendingDraft = ComposerDraft(paneID: match.agent.id, text: message, submit: submit)
-        case .ambiguous(let choices):
+    /// Carries out a decided command. Open, tell, the picker and notices act here; leaving text
+    /// in or sending it from a composer is that composer's (`MicButton`).
+    func execute(_ action: VoiceCommandAction) {
+        switch action {
+        case .open(let agent):
+            dismissNotice()
+            open(agent, draft: nil)
+        case .tell(let agent, let message, let send):
+            dismissNotice()
+            open(agent, draft: ComposerDraft(text: message, submit: send, scope: scope, createdAt: Date()))
+        case .picker(let picker):
             noticeTask?.cancel()
-            let heard = choices.first?.match.query ?? ""
-            feedback = .choose(id: UUID(), heard: heard, choices: choices)
+            feedback = .choose(id: UUID(), picker: picker)
             AppHaptics.notification(.warning)
             expireNotice(after: 10)
-        case .dictation, .submit, .cancel, .noAgent:
+        case .notice(let notice):
+            show(notice)
+        case .submitToActive, .draft, .unsent:
             break
         }
     }
 
-    /// The reader picked an agent from the ambiguity notice.
+    /// The reader picked an agent from the picker: still the capture's scope, still connected.
     func choose(_ choice: VoiceCommandChoice) {
-        perform(VoiceCommandResolver.apply(choice))
+        guard case .choose(_, let picker) = feedback else { return }
+        execute(VoiceCommandDecider.choose(choice, from: picker, matcher: matcher, currentScope: scope))
     }
 
     func dismissNotice() {
@@ -378,25 +435,36 @@ final class VoiceCommandCenter: ObservableObject {
         feedback = nil
     }
 
-    /// The pane `draft.paneID` took the draft.
-    func consumeDraft(_ id: UUID) {
-        if pendingDraft?.id == id { pendingDraft = nil }
+    /// The draft a "tell" left for `paneID`, once: only while fresh and in the current scope.
+    func takeDraft(for paneID: String) -> ComposerDraft? {
+        guard let draft = drafts.removeValue(forKey: paneID),
+              draft.scope == scope,
+              Date().timeIntervalSince(draft.createdAt) < Self.handoffLifetime else { return nil }
+        return draft
     }
 
-    /// The page `request.paneID` switched to Chat.
-    func consumeChatRequest(_ id: UUID) {
-        if chatRequest?.id == id { chatRequest = nil }
+    /// True once after an "open"/"tell" fronted `paneID`: the page shows Chat.
+    func takeChatRequest(for paneID: String) -> Bool {
+        guard let requestedAt = chatRequests.removeValue(forKey: paneID) else { return false }
+        return Date().timeIntervalSince(requestedAt) < Self.handoffLifetime
     }
 
     /// Fronts the agent's pane through the same path as a tapped notification (`applyDeepLink`):
     /// it waits for the roster and selects the Agents tab. The page opens in Chat (the session
-    /// choice a page reads when it mounts, and `chatRequest` for a page already on screen);
+    /// choice a page reads when it mounts, and `takeChatRequest` for a page already on screen);
     /// an agent without a transcript still falls back to its terminal (`ChatPreference.resolved`).
-    private func open(_ agent: VoiceAgent) {
+    /// An open without a message drops an older draft for the same pane.
+    private func open(_ agent: VoiceAgent, draft: ComposerDraft?) {
         AppHaptics.selection()
         ChatPreference.remember(paneID: agent.id, mode: .chat)
-        chatRequest = ChatRequest(paneID: agent.id)
+        chatRequests[agent.id] = Date()
+        drafts[agent.id] = draft
         PushCenter.shared.tapped(paneID: agent.id)
+        paneHandoff.send(agent.id)
+    }
+
+    func show(_ notice: VoiceCommandNotice) {
+        show(notice.text)
     }
 
     private func show(_ text: String) {
@@ -427,13 +495,19 @@ struct VoiceCommandHUD: View {
     var body: some View {
         ZStack {
             if center.phase != .idle {
+                // Done ends a listening capture and acts on it (a Shortcut or Control Center start
+                // has no button to press again); transcribing can only be cancelled.
+                let cancel = Notice.Action(title: "Cancel", identifier: "voice-command-cancel") {
+                    center.cancelCapture()
+                }
                 Notice(
                     listeningText,
                     mark: center.phase == .transcribing ? .working : .status(.working),
                     textIdentifier: "voice-command-listening",
-                    action: Notice.Action(title: "Cancel", identifier: "voice-command-cancel") {
-                        center.cancelCapture()
-                    }
+                    action: center.phase == .listening
+                        ? Notice.Action(title: "Done", identifier: "voice-command-done") { center.stopCapture() }
+                        : cancel,
+                    secondaryAction: center.phase == .listening ? cancel : nil
                 )
                 .transition(AppMotion.searchBarTransition(reduceMotion: reduceMotion))
             } else if let feedback = center.feedback {
@@ -441,8 +515,8 @@ struct VoiceCommandHUD: View {
                 case .message(_, let text):
                     Notice(text, textIdentifier: "voice-command-notice")
                         .transition(AppMotion.searchBarTransition(reduceMotion: reduceMotion))
-                case .choose(_, let heard, let choices):
-                    VoiceCommandPicker(heard: heard, choices: choices)
+                case .choose(_, let picker):
+                    VoiceCommandPickerView(picker: picker)
                         .transition(AppMotion.searchBarTransition(reduceMotion: reduceMotion))
                 }
             }
@@ -462,20 +536,19 @@ struct VoiceCommandHUD: View {
 }
 
 /// "Which agent?" with one capsule per candidate and Cancel; picking runs the command for it.
-private struct VoiceCommandPicker: View {
-    let heard: String
-    let choices: [VoiceCommandChoice]
+private struct VoiceCommandPickerView: View {
+    let picker: VoiceCommandPicker
     @ObservedObject private var center = VoiceCommandCenter.shared
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
         VStack(alignment: .leading, spacing: DesignTokens.Space.stackSmall) {
-            Text(heard.isEmpty ? "Which agent?" : "Which agent is \u{201C}\(heard)\u{201D}?")
+            Text(picker.heard.isEmpty ? "Which agent?" : "Which agent is \u{201C}\(picker.heard)\u{201D}?")
                 .font(Typography.app(DesignTokens.Text.PillDetail.size))
                 .foregroundStyle(Palette.text)
                 .lineLimit(2)
                 .accessibilityIdentifier("voice-command-picker-title")
-            ForEach(choices, id: \.self) { choice in
+            ForEach(picker.choices, id: \.self) { choice in
                 Button(choice.match.agent.name) { center.choose(choice) }
                     .buttonStyle(.capsule(.text, .compact))
                     .accessibilityIdentifier("voice-command-choice-\(choice.match.agent.name)")

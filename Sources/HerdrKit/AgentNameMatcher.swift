@@ -118,16 +118,14 @@ public struct AgentNameMatcher: Sendable {
     /// Similarity of two normalised names, 0...1.
     static func similarity(_ a: SpokenName, _ b: SpokenName) -> Double {
         if a.compact == b.compact { return 1 }
+        // Names of three letters or fewer must match exactly: "me" is not "mel", "ui" is not
+        // "ux", and "ago" is not agy. Common short words sound like short names too often for a
+        // phonetic match to be safe; a user alias ("Aggie" for agy) is the way to say them.
+        let shortest = min(a.compact.count, b.compact.count)
+        guard shortest > 3 else { return 0 }
         let longest = max(a.compact.count, b.compact.count)
         let distance = editDistance(a.compact, b.compact)
         let editScore = 1 - Double(distance) / Double(longest)
-        // Short names must match exactly: "me" is not "mel", "ui" is not "ux". A three-letter
-        // name may still match by sound ("Aggie" for agy), never by spelling alone.
-        let shortest = min(a.compact.count, b.compact.count)
-        guard shortest > 3 else {
-            guard shortest == 3, min(a.phonetic.count, b.phonetic.count) >= 2 else { return 0 }
-            return phoneticBoost(a, b, editScore: editScore) ?? 0
-        }
         guard distance <= maxEdits(forLength: shortest) else {
             return phoneticBoost(a, b, editScore: editScore) ?? 0
         }

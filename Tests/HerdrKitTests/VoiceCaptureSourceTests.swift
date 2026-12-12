@@ -9,13 +9,14 @@ final class VoiceCaptureSourceTests: XCTestCase {
         _ source: VoiceCaptureSource,
         after seconds: TimeInterval = 0,
         active: Bool = true,
-        idle: Bool = true,
+        running: VoiceCaptureActivity = .none,
+        obscured: Bool = false,
         composer: Bool = false,
         agents: Bool = true
     ) -> VoiceCaptureRequestPolicy.Decision {
         VoiceCaptureRequestPolicy.decide(source: source, requestedAt: requested,
                                          now: requested.addingTimeInterval(seconds),
-                                         isAppActive: active, isIdle: idle,
+                                         isAppActive: active, running: running, isObscured: obscured,
                                          hasActiveComposer: composer, hasAgents: agents)
     }
 
@@ -50,7 +51,33 @@ final class VoiceCaptureSourceTests: XCTestCase {
 
     func testARunningCaptureIsNeverReplaced() {
         for source in [VoiceCaptureSource.djiMic, .notification, .intent] {
-            XCTAssertEqual(decide(source, idle: false, composer: true), .drop(.busy))
+            XCTAssertEqual(decide(source, running: .busy, composer: true), .drop(.busy))
         }
+        XCTAssertEqual(decide(.djiMic, running: .commandCaptureListening), .drop(.busy))
+    }
+
+    /// A capture started from Shortcuts or Control Center has no transmitter to end it: invoking
+    /// it again (or tapping the notification) finishes the listening capture instead of being
+    /// dropped as busy. One already transcribing is left alone.
+    func testInvokingAgainFinishesAListeningCommandCapture() {
+        for source in [VoiceCaptureSource.intent, .notification] {
+            XCTAssertEqual(decide(source, running: .commandCaptureListening), .finishRunning)
+            XCTAssertEqual(decide(source, active: false, running: .commandCaptureListening, composer: true),
+                           .finishRunning)
+            XCTAssertEqual(decide(source, running: .busy), .drop(.busy))
+        }
+    }
+
+    /// Under a full-screen cover (a guest invite) the listening notice and the composers are
+    /// hidden: a launching request waits for the cover to go within its grace, and no request
+    /// starts a capture behind it.
+    func testAFullScreenCoverHoldsOrDropsTheRequest() {
+        for source in [VoiceCaptureSource.notification, .intent] {
+            let deadline = requested.addingTimeInterval(source.launchGrace)
+            XCTAssertEqual(decide(source, obscured: true), .wait(until: deadline))
+            XCTAssertEqual(decide(source, obscured: true, composer: true), .wait(until: deadline))
+            XCTAssertEqual(decide(source, after: source.launchGrace, obscured: true), .drop(.obscured))
+        }
+        XCTAssertEqual(decide(.djiMic, obscured: true, composer: true), .drop(.obscured))
     }
 }

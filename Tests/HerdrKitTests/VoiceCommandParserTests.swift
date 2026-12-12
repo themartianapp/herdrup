@@ -94,15 +94,32 @@ final class VoiceCommandResolverTests: XCTestCase {
         XCTAssertEqual(hello, "hello there")
     }
 
+    /// A word the matcher ignores after a name ("terminal", "chat", "now") belongs to the
+    /// message: "Jarvis terminal" names jarvis no better than "Jarvis" does.
+    func testTellKeepsIgnoredNameWordsInTheMessage() {
+        let cases = [
+            ("tell Jarvis terminal crashed again press enter", "terminal crashed again", true),
+            ("tell Jarvis chat is down press enter", "chat is down", true),
+            ("ask jarvis now what failed", "now what failed", false),
+        ]
+        for (transcript, expected, submit) in cases {
+            guard case .tell(let match, let message, let sends) = resolve(transcript) else {
+                XCTFail("\(transcript) -> \(resolve(transcript))"); continue
+            }
+            XCTAssertEqual(match.agent.id, "pane-jarvis", transcript)
+            XCTAssertEqual(message, expected, transcript)
+            XCTAssertEqual(sends, submit, transcript)
+        }
+    }
+
     func testNegativesStayDictation() {
-        XCTAssertEqual(resolve("tell me about the bug"), .noAgent(query: "me", fallback: .dictation("tell me about the bug")))
-        XCTAssertEqual(resolve("open the file"), .noAgent(query: "the file", fallback: .dictation("open the file")))
+        XCTAssertEqual(resolve("tell me about the bug"), .noAgent(query: "me"))
+        XCTAssertEqual(resolve("open the file"), .noAgent(query: "the file"))
         XCTAssertEqual(resolve("refactor the parser"), .dictation("refactor the parser"))
         XCTAssertEqual(resolve("refactor the parser press enter"), .submit("refactor the parser"))
         XCTAssertEqual(resolve("press enter"), .submit(""))
         XCTAssertEqual(resolve("clear"), .cancel)
-        guard case .noAgent(_, .submit(let text)) = resolve("tell me a joke press enter") else { return XCTFail() }
-        XCTAssertEqual(text, "tell me a joke")
+        XCTAssertEqual(resolve("tell me a joke press enter"), .noAgent(query: "me"))
     }
 
     func testAmbiguousNeverActs() {
@@ -114,7 +131,6 @@ final class VoiceCommandResolverTests: XCTestCase {
         for choice in choices {
             XCTAssertEqual(choice.intent, .tell(message: "fix it", submit: true))
         }
-        XCTAssertEqual(VoiceCommandResolver.apply(choices[0]), .tell(choices[0].match, message: "fix it", submit: true))
     }
 }
 

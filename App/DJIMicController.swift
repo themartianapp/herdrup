@@ -36,10 +36,6 @@ final class DJIMicController: ObservableObject {
     private var lastDictationNotificationAt: Date?
     private var lastBackgroundConnectArmedAt: Date?
 
-    /// CoreBluetooth restore identifier: must stay stable across releases, or iOS cannot hand a
-    /// relaunched app back its DJI Mic.
-    private static let bluetoothRestoreIdentifier = "com.jerryfane.herdr.djimic"
-
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.preferences = DJIMicPreferences.load(from: defaults)
@@ -149,20 +145,23 @@ final class DJIMicController: ObservableObject {
     /// the saved mic while HerdrUp is in the background, so a mic switched on or back in range
     /// reconnects and its presses post "Tap to dictate". Turning it on asks for notification
     /// permission (from the foreground, where the toggle lives) because that notification is the
-    /// only way a background press can reach the user.
+    /// only way a background press can reach the user. Off, iOS no longer restores the mic's
+    /// connection or relaunches HerdrUp for it (`DJIMicBluetoothRestoration`).
     func setBackgroundListening(_ on: Bool) {
         guard preferences.backgroundListening != on else { return }
         preferences.setBackgroundListening(on)
         preferences.save(to: defaults)
         lastBackgroundConnectArmedAt = nil
         if on { DJIBackgroundDictation.requestAuthorizationIfNeeded() }
+        rebuildMonitor()
     }
 
     /// iOS relaunched HerdrUp in the background for the saved DJI Mic (CoreBluetooth state
-    /// restoration). Recreates the monitor with the same restore identifier and reconnects, which
-    /// picks up the restored peripheral without a scan.
+    /// restoration, opted into with background listening). Recreates the monitor with the same
+    /// restore identifier and reconnects, which picks up the restored peripheral without a scan.
     func resumeAfterBluetoothRestoration() {
-        guard preferences.enabled, let saved = preferences.savedDevice else { return }
+        guard preferences.enabled, preferences.keepsListeningInBackground,
+              let saved = preferences.savedDevice else { return }
         ensureMonitor().connectSaved(uuid: saved.id, name: saved.name)
     }
 
@@ -262,10 +261,10 @@ final class DJIMicController: ObservableObject {
                 scanForAllServices: true
             )
         } else {
-            created = Self.makeRestorableMonitor()
+            created = Self.makeRestorableMonitor(preferences)
         }
         #else
-        created = Self.makeRestorableMonitor()
+        created = Self.makeRestorableMonitor(preferences)
         #endif
 
         created.onButtonToggle = { [weak self] isRecording in
@@ -296,12 +295,37 @@ final class DJIMicController: ObservableObject {
         return created
     }
 
-    private static func makeRestorableMonitor() -> DJIMicMonitor {
+    /// The restore identifier is fixed when the central manager is created, so it is chosen
+    /// from the background-listening preference here and a change rebuilds the monitor.
+    private static func makeRestorableMonitor(_ preferences: DJIMicPreferences) -> DJIMicMonitor {
         DJIMicMonitor(
-            transport: CoreBluetoothDJIMicTransport(restoreIdentifier: bluetoothRestoreIdentifier),
+            transport: CoreBluetoothDJIMicTransport(
+                restoreIdentifier: DJIMicBluetoothRestoration.identifier(for: preferences)
+            ),
             autoReconnect: true,
             scanForAllServices: true
         )
+    }
+
+    /// Replaces the monitor (and its central manager) after the restoration preference changed,
+    /// reconnecting the saved mic when monitoring is on.
+    private func rebuildMonitor() {
+        guard let old = monitor else { return }
+        cancellables.removeAll()
+        old.onButtonToggle = nil
+        old.disconnect()
+        old.setEnabled(false)
+        monitor = nil
+        wasConnected = false
+        lastButtonPressAt = nil
+        handleHardwareDisconnect()
+        guard preferences.enabled else { return }
+        let rebuilt = ensureMonitor()
+        if let saved = preferences.savedDevice {
+            rebuilt.connectSaved(uuid: saved.id, name: saved.name)
+        } else {
+            rebuilt.setEnabled(true)
+        }
     }
 
     private static var appActivity: DJIMicAppActivity {
@@ -377,6 +401,7 @@ final class DJIMicController: ObservableObject {
         let edge = DJIMicButtonEdge(isRecording: isRecording)
         let now = Date()
         switch DJIBackgroundPressPolicy.decide(edge: edge, activity: Self.appActivity,
+                                               keepListening: preferences.keepsListeningInBackground,
                                                lastPostedAt: lastDictationNotificationAt, now: now) {
         case .routeInApp:
             break

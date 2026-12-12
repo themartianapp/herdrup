@@ -823,6 +823,24 @@ final class SettingsTests: XCTestCase {
         XCTAssertFalse(app.otherElements["chat-view"].exists, "a cancelled tell opens no agent")
     }
 
+    /// A capture started without the DJI Mic (Shortcut, Control Center) has no button to press
+    /// again: Done on the listening notice ends it and acts on what it heard.
+    func testVoiceCommandDoneFinishesAHeldCapture() {
+        let app = launchVoiceCommand(mock: "chatview", transcript: "open herdr app",
+                                     ["HERDR_MOCK_VOICE_HOLD": "1", "HERDR_MOCK_STILL": "1",
+                                      "HERDR_STEADY_CARET": "1"])
+        let listening = app.staticTexts["voice-command-listening"].firstMatch
+        XCTAssertTrue(listening.exists(within: 15), "a command capture should show the listening notice")
+        let done = app.buttons["voice-command-done"].firstMatch
+        XCTAssertTrue(done.exists, "the listening notice should offer Done")
+        XCTAssertTrue(app.buttons["voice-command-cancel"].exists, "Cancel stays beside Done")
+
+        done.tap()
+        XCTAssertTrue(app.otherElements["chat-view"].firstMatch.exists(within: 15),
+                      "Done should act on \"open herdr app\" and open herdr-app's page in Chat")
+        XCTAssertTrue(listening.gone(within: 5), "Done should end the capture")
+    }
+
     /// `mock` with `HERDR_MOCK_VOICE_TRANSCRIPT`: once the home has its agents, a capture hears
     /// `transcript` without the microphone (App/VoiceCommandCenter.swift).
     private func launchVoiceCommand(mock: String, transcript: String,

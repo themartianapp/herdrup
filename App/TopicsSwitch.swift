@@ -136,8 +136,9 @@ struct TopicsSwitchBanner: View {
 }
 
 /// A non-blocking result or progress line (desktop `.toast`): a `surface` card with a hairline at
-/// `Radius.card`, one mark (a `StatusDot`, or the spinner while working), the words, and at most
-/// one action in brand text. The caller places it (a bottom safe-area inset, so lists end above
+/// `Radius.card`, one mark (a `StatusDot`, or the spinner while working), the words, and an action
+/// in brand text, with an optional secondary one before it (Cancel beside a running capture's
+/// Done). The caller places it (a bottom safe-area inset, so lists end above
 /// it) and owns how long it stays; VoiceOver hears each new text announced. Blocking errors stay
 /// alerts.
 struct Notice: View {
@@ -157,13 +158,17 @@ struct Notice: View {
     /// The text's accessibility identifier, for UI tests that read it.
     var textIdentifier: String?
     var action: Action?
+    /// Shown before `action`; only with one.
+    var secondaryAction: Action?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(_ text: String, mark: Mark? = nil, textIdentifier: String? = nil, action: Action? = nil) {
+    init(_ text: String, mark: Mark? = nil, textIdentifier: String? = nil, action: Action? = nil,
+         secondaryAction: Action? = nil) {
         self.text = text
         self.mark = mark
         self.textIdentifier = textIdentifier
         self.action = action
+        self.secondaryAction = secondaryAction
     }
 
     var body: some View {
@@ -191,6 +196,12 @@ struct Notice: View {
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier(textIdentifier ?? "")
+            if action != nil, let secondaryAction {
+                Button(secondaryAction.title, action: secondaryAction.run)
+                    .buttonStyle(.capsule(.text, .compact))
+                    .transition(AppMotion.opacityTransition)
+                    .accessibilityIdentifier(secondaryAction.identifier ?? "")
+            }
             if let action {
                 Button(action.title, action: action.run)
                     .buttonStyle(.capsule(.text, .compact))
@@ -199,6 +210,7 @@ struct Notice: View {
             }
         }
         .animation(AppMotion.fade(reduceMotion: reduceMotion), value: action != nil)
+        .animation(AppMotion.fade(reduceMotion: reduceMotion), value: secondaryAction != nil)
         .padding(.leading, DesignTokens.Space.rowTrail)
         .padding(.trailing, action == nil ? DesignTokens.Space.rowTrail : DesignTokens.Space.stackSmall)
         .padding(.vertical, DesignTokens.Space.stackLarge)

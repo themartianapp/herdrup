@@ -162,20 +162,17 @@ public enum VoiceCommandResolution: Equatable, Sendable {
     case tell(AgentNameMatch, message: String, submit: Bool)
     /// Several agents fit equally well: ask, never guess.
     case ambiguous([VoiceCommandChoice])
-    /// The utterance looked like a command but names no agent above threshold. `fallback` is the
-    /// whole utterance as dictation (or a submit when it ended with "press enter").
-    case noAgent(query: String, fallback: VoiceCommand)
+    /// The utterance looked like a command but names no agent above threshold. It never falls
+    /// back to the active composer: "tell me a joke press enter" must not send anything.
+    case noAgent(query: String)
 }
 
 /// Combines ``VoiceCommandParser`` and ``AgentNameMatcher``.
 public enum VoiceCommandResolver {
     public static func resolve(_ transcript: String, matcher: AgentNameMatcher) -> VoiceCommandResolution {
         let interpretations = VoiceCommandParser.interpretations(transcript)
-        let (spoken, submit) = VoiceCommandParser.strippingSubmitPhrase(VoiceCommandParser.tokens(transcript))
-        let plainText = VoiceCommandParser.text(spoken)
-        let fallback: VoiceCommand = submit ? .submit(plainText) : .dictation(plainText)
 
-        var candidates: [(choice: VoiceCommandChoice, queryWords: Int)] = []
+        var candidates: [Candidate] = []
         var firstQuery: String?
         for interpretation in interpretations {
             let query: String
@@ -192,26 +189,24 @@ public enum VoiceCommandResolver {
                 intent = .tell(message: message, submit: submit)
             }
             if firstQuery == nil { firstQuery = query }
-            let words = VoiceCommandParser.tokens(query).count
+            let matches: [AgentNameMatch]
             switch matcher.match(query) {
-            case .match(let match):
-                candidates.append((VoiceCommandChoice(match: match, intent: intent), words))
-            case .ambiguous(let matches):
-                candidates += matches.map { (VoiceCommandChoice(match: $0, intent: intent), words) }
-            case .none:
-                break
+            case .match(let match): matches = [match]
+            case .ambiguous(let close): matches = close
+            case .none: continue
+            }
+            let nameWords = SpokenName(query).words.count
+            let spokenWords = VoiceCommandParser.tokens(query).count
+            for match in matches {
+                candidates.append(Candidate(choice: VoiceCommandChoice(match: match, intent: intent),
+                                            nameWords: nameWords, spokenWords: spokenWords,
+                                            order: candidates.count))
             }
         }
 
-        // Best first; for equal scores the split that consumed more words names the agent fully
-        // ("tell agent two hello" is agent-2 with "hello", not agent-2 with "two hello").
-        let ranked = candidates.sorted { lhs, rhs in
-            lhs.choice.match.score != rhs.choice.match.score
-                ? lhs.choice.match.score > rhs.choice.match.score
-                : lhs.queryWords > rhs.queryWords
-        }
+        let ranked = candidates.sorted(by: Candidate.ranksBefore)
         guard let top = ranked.first else {
-            return .noAgent(query: firstQuery ?? "", fallback: fallback)
+            return .noAgent(query: firstQuery ?? "")
         }
         var seen: Set<String> = []
         let close = ranked
@@ -224,8 +219,32 @@ public enum VoiceCommandResolver {
         return apply(top.choice)
     }
 
-    /// The resolution a chosen candidate stands for (used when the reader picks from the picker).
-    public static func apply(_ choice: VoiceCommandChoice) -> VoiceCommandResolution {
+    /// One agent a split names, with what ranks it against the other splits.
+    private struct Candidate {
+        let choice: VoiceCommandChoice
+        /// Words of the name that count toward it ("jarvis terminal" is one: "terminal" is a
+        /// trailing filler the matcher ignores).
+        let nameWords: Int
+        /// Words the split took from the utterance for the name.
+        let spokenWords: Int
+        /// Position in the parser's order, which lists "to"/"that" splits first.
+        let order: Int
+
+        /// Best score first. For equal scores, the split whose name has more words that count
+        /// names the agent fully ("tell agent two hello" is agent-2 with "hello", not "two
+        /// hello"); then the split that took fewer words, so a filler the matcher ignores stays
+        /// in the message ("tell jarvis terminal crashed" keeps "terminal crashed"); then the
+        /// parser's order.
+        static func ranksBefore(_ lhs: Candidate, _ rhs: Candidate) -> Bool {
+            if lhs.choice.match.score != rhs.choice.match.score { return lhs.choice.match.score > rhs.choice.match.score }
+            if lhs.nameWords != rhs.nameWords { return lhs.nameWords > rhs.nameWords }
+            if lhs.spokenWords != rhs.spokenWords { return lhs.spokenWords < rhs.spokenWords }
+            return lhs.order < rhs.order
+        }
+    }
+
+    /// The resolution the one remaining candidate stands for.
+    private static func apply(_ choice: VoiceCommandChoice) -> VoiceCommandResolution {
         switch choice.intent {
         case .open: return .open(choice.match)
         case .tell(let message, let submit): return .tell(choice.match, message: message, submit: submit)
