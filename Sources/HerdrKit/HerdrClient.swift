@@ -2531,7 +2531,7 @@ public actor HerdrClient {
     /// Guests, invites and the relay link state of one machine (`guest.list`). Fingerprints only.
     /// Always passes `include_folders: true` so upgraded daemons return folder shares and invites.
     public func guestList(machine: String? = nil) async throws -> GuestListing {
-        try await call("guest.list", GuestListParams(machine: machine, includeFolders: true),
+        try await call("guest.list", GuestListParams(machine: machine),
                        as: GuestListing.self)
     }
 

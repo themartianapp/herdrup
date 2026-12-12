@@ -197,6 +197,32 @@ final class GuestSessionReuseTests: XCTestCase {
         XCTAssertEqual(heard.values, [GuestFeatures(gram: true, push: true)])
     }
 
+    /// PR #1257 review F6: a long-lived folder session; the owner renames Research to
+    /// Experiments and `agent.list` reports it. A later call on the same session must not
+    /// replay the hello's old folder snapshot over the newer name.
+    func testAReusedSessionDoesNotReplayItsHelloFolderInfo() async throws {
+        let host = multiRequestHost()
+        host.reply = ["ok": true, "guest_id": "g_1", "features": ["multi_request": true, "folder": true],
+                      "folder": ["id": "f-research", "name": "Research"]]
+        let connector = host.connector()
+        let folder = HeardFolders()
+        let transport = RelayTransport(guestID: "g_1", endpoint: host.endpoint, identity: identity,
+                                       connector: connector, onFolderInfo: { folder.heard($0) })
+
+        _ = try await transport.roundTrip(Self.request("1"))
+        XCTAssertEqual(folder.current?.name, "Research", "the fresh handshake seeds the folder")
+        folder.listed(GuestFolderInfo(id: "f-research", name: "Experiments", deleted: false))
+
+        _ = try await transport.roundTrip(Self.request("2", "gram.list"))
+        let inheriting = RelayTransport(guestID: "g_1", endpoint: host.endpoint, identity: identity,
+                                        connector: connector, onFolderInfo: { folder.heard($0) })
+        _ = try await inheriting.roundTrip(Self.request("3", "gram.list"))
+
+        XCTAssertEqual(host.hellos.count, 1, "one handshake: every later call reused it")
+        XCTAssertEqual(folder.current?.name, "Experiments", "the reused hello did not roll the name back")
+        XCTAssertEqual(folder.heardCount, 1, "folder metadata heard once, from the handshake")
+    }
+
     func testGuestPausedEndsTheSessionAndForbiddenDoesNot() async throws {
         let host = multiRequestHost()
         host.serve = { line in
@@ -428,5 +454,25 @@ private final class HeardFeatures: @unchecked Sendable {
 
     func append(_ features: GuestFeatures) {
         lock.withLock { heard.append(features) }
+    }
+}
+
+/// The folder metadata a guest share shows: the latest heard from a handshake or a listing.
+private final class HeardFolders: @unchecked Sendable {
+    private let lock = NSLock()
+    private var latest: GuestFolderInfo?
+    private var count = 0
+
+    var current: GuestFolderInfo? { lock.withLock { latest } }
+    var heardCount: Int { lock.withLock { count } }
+
+    /// `onFolderInfo`.
+    func heard(_ folder: GuestFolderInfo) {
+        lock.withLock { latest = folder; count += 1 }
+    }
+
+    /// `agent.list` reported the folder.
+    func listed(_ folder: GuestFolderInfo) {
+        lock.withLock { latest = folder }
     }
 }

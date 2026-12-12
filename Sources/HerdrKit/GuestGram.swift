@@ -443,6 +443,11 @@ public final class GuestGramFeed {
     private var gate = AgentRosterLoadGate()
     private var loadingMore = false
     private var marks = GuestGramReadMarks()
+    /// Bumped when what the guest may read changes (`invalidateRetainedPages`).
+    private var scopeEpoch = 0
+    /// The `scopeEpoch` the held list was fetched under: older pages survive a refresh only
+    /// while it is still current.
+    private var heldEpoch = 0
 
     public init() {}
 
@@ -455,11 +460,19 @@ public final class GuestGramFeed {
         }
     }
 
+    /// What the guest may read changed (a folder share's member set moved): older pages
+    /// already held were authorized under the old scope, so the next refresh keeps only the
+    /// newest page the host returns, and an older page asked before now is dropped.
+    public func invalidateRetainedPages() {
+        scopeEpoch += 1
+    }
+
     /// Reloads the newest page, keeping older pages already scrolled in. Returns false when a
     /// newer refresh overtook this one, which then applied nothing.
     @discardableResult
     public func refresh(client: HerdrClient) async -> Bool {
         let token = gate.begin()
+        let epoch = scopeEpoch
         let askedReadStamp = marks.readStamp
         let result: Result<GuestGramPage, Error>
         do {
@@ -480,7 +493,7 @@ public final class GuestGramFeed {
             marks.settleConfirmedReads(askedAt: askedReadStamp)
             let headIDs = Set(head.map(\.id))
             let older: [GuestGramMessage]
-            if page.hasMore, let cursor = head.last?.id,
+            if page.hasMore, heldEpoch == epoch, let cursor = head.last?.id,
                let overlap = messages.firstIndex(where: { $0.id == cursor }) {
                 older = messages[(overlap + 1)...].filter { !headIDs.contains($0.id) }
             } else {
@@ -488,6 +501,7 @@ public final class GuestGramFeed {
             }
             let end = messages.last?.id
             messages = head + older
+            heldEpoch = epoch
             if older.isEmpty { hasMore = page.hasMore }
             lastError = nil
             // A successful list fetch proves the host is reachable, so clear any prior
@@ -516,6 +530,7 @@ public final class GuestGramFeed {
         loadingMore = true
         defer { loadingMore = false }
         let cursor = last.id
+        let epoch = scopeEpoch
         let askedReadStamp = marks.readStamp
         let page: GuestGramPage
         do {
@@ -526,7 +541,7 @@ public final class GuestGramFeed {
             onChange?()
             throw error
         }
-        guard applies(cursor) else { return }
+        guard applies(cursor), heldEpoch == epoch, scopeEpoch == epoch else { return }
         let known = Set(messages.map(\.id))
         messages += page.messages.compactMap { message -> GuestGramMessage? in
             guard !known.contains(message.id) else { return nil }

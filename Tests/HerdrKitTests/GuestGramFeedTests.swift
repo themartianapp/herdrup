@@ -250,6 +250,51 @@ final class GuestGramFeedTests: XCTestCase {
         XCTAssertTrue(feed.hasMore)
     }
 
+    private static func gramPage(_ items: [(id: String, from: String, ms: Int)], hasMore: Bool) -> String {
+        let messages = items.map {
+            #"{"id":"\#($0.id)","direction":"agent_to_owner","from":"\#($0.from)","text":"\#($0.id)","created_unix_ms":\#($0.ms),"read":true}"#
+        }
+        return #"{"id":"$ID","result":{"type":"guest_gram_list","has_more":\#(hasMore),"messages":[\#(messages.joined(separator: ","))]}}"#
+    }
+
+    /// PR #1257 review F4: an older page held a Gram from api; api left the folder while
+    /// worker had a full newer page. The refresh after the member set changed shows only what
+    /// the host returns now, and pages older Grams again under the new scope.
+    func testARefreshAfterTheMemberSetChangedDropsOlderPagesFromTheOldScope() async throws {
+        let head = Self.gramPage([("m4", "worker", 1000), ("m3", "worker", 990)], hasMore: true)
+        let older = Self.gramPage([("m2", "api", 900), ("m1", "worker", 800)], hasMore: false)
+        let refreshed = Self.gramPage([("m5", "worker", 1100), ("m4", "worker", 1000), ("m3", "worker", 990)],
+                                      hasMore: true)
+        let client = HerdrClient(transport: ScriptedHost([head, older, refreshed]))
+        let feed = GuestGramFeed()
+        await feed.refresh(client: client)
+        try await feed.loadMore(client: client)
+        XCTAssertEqual(feed.messages.map(\.id), ["m4", "m3", "m2", "m1"])
+
+        feed.invalidateRetainedPages()
+        await feed.refresh(client: client)
+        XCTAssertEqual(feed.messages.map(\.id), ["m5", "m4", "m3"], "api's m2 is not kept from the old scope")
+        XCTAssertFalse(feed.messages.contains { $0.from == "api" })
+        XCTAssertTrue(feed.hasMore, "older Grams are paged again under the new scope")
+    }
+
+    /// F4: an older page asked before the member set changed is dropped when it lands.
+    func testAnOlderPageInFlightWhenTheMemberSetChangesIsDiscarded() async throws {
+        let head = Self.gramPage([("m4", "worker", 1000), ("m3", "worker", 990)], hasMore: true)
+        let older = Self.gramPage([("m2", "api", 900), ("m1", "worker", 800)], hasMore: false)
+        let host = OutOfOrderHost(replies: [head, older], held: [1])
+        let client = HerdrClient(transport: host)
+        let feed = GuestGramFeed()
+        await feed.refresh(client: client)
+
+        let paging = Task { try await feed.loadMore(client: client) }
+        await waitUntil(host, started: 2)
+        feed.invalidateRetainedPages()
+        host.release(1)
+        try await paging.value
+        XCTAssertEqual(feed.messages.map(\.id), ["m4", "m3"], "the page authorized under the old scope is not shown")
+    }
+
     /// A failed `gram.mark_read` rolls the row back to unread, suppresses retries during the
     /// backoff window, retries once the backoff elapses (or after a refresh recovers from a
     /// connection error), and succeeds without double-sending.

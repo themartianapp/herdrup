@@ -34,8 +34,8 @@ struct GuestPaneView: View {
         self.features = features
         self.agentBinding = agentBinding
         _targetModels = StateObject(wrappedValue: GuestTargetModels(target: initial.agentTarget))
-        _activeMemberTarget = State(initialValue: initial.agentTarget)
-        _activeMemberName = State(initialValue: initial.agentName)
+        _memberScope = State(initialValue: GuestFolderComposerScope(
+            active: GuestFolderMember(target: initial.agentTarget, name: initial.agentName)))
         _folderSiblings = State(initialValue: initialFolderSiblings)
         _tab = tab
         self.gramUnread = gramUnread
@@ -52,7 +52,7 @@ struct GuestPaneView: View {
             let base = SharedMachinesStore.shared.access(id: access.id) ?? access
             return GuestAccess(
                 guestID: base.guestID, guestName: base.guestName, machineLabel: base.machineLabel,
-                ownerName: base.ownerName, agentName: activeMemberName, agentTarget: activeMemberTarget,
+                ownerName: base.ownerName, agentName: memberScope.active.name, agentTarget: memberScope.active.target,
                 endpoint: base.endpoint, acceptedAt: base.acceptedAt, accountBound: base.accountBound,
                 folderID: base.folderID, folderName: base.folderName, folderDeleted: base.folderDeleted)
         }
@@ -107,9 +107,9 @@ struct GuestPaneView: View {
     static let maxPromptBytes = 32 * 1024
     private static let pollNanoseconds: UInt64 = 5_000_000_000
 
-    /// Selected member target & name when viewing an agent inside a dynamic folder share.
-    @State private var activeMemberTarget: String
-    @State private var activeMemberName: String
+    /// The member shown when viewing an agent inside a dynamic folder share, and the member
+    /// the composer's draft, staged files, and a send in flight belong to.
+    @State private var memberScope: GuestFolderComposerScope
     /// Other live agents currently in the same shared folder (for quick switching in the header).
     @State private var folderSiblings: [AgentInfo]
     @State private var folderRemovedReason: String?
@@ -539,19 +539,23 @@ struct GuestPaneView: View {
                     identifierPrefix: "guest-find")
                     .transition(AppMotion.opacityTransition)
             } else if displayAccess.isFolder && folderSiblings.count > 1 {
+                let refusal = memberSwitchRefusal
                 Menu {
+                    if let refusal {
+                        Text(refusal.message)
+                    }
                     ForEach(folderSiblings) { sibling in
-                        let siblingTarget = (sibling.terminalID?.isEmpty == false ? sibling.terminalID! : sibling.paneID)
-                        let siblingName = (sibling.name?.isEmpty == false ? sibling.name! : sibling.displayName)
+                        let member = GuestFolderMember(agent: sibling)
                         Button {
                             switchFolderMember(to: sibling)
                         } label: {
-                            if siblingTarget == activeMemberTarget {
-                                Label(siblingName, systemImage: "checkmark")
+                            if member.target == memberScope.active.target {
+                                Label(member.name, systemImage: "checkmark")
                             } else {
-                                Text(siblingName)
+                                Text(member.name)
                             }
                         }
+                        .disabled(refusal != nil && member.target != memberScope.active.target)
                     }
                 } label: {
                     HStack(spacing: 5) {
@@ -1104,17 +1108,24 @@ struct GuestPaneView: View {
         return true
     }
 
+    /// Why the header switcher can't move to another member now: a send is out, or files
+    /// staged for this member are waiting (a retry must reach the member the batch began with).
+    private var memberSwitchRefusal: GuestFolderComposerScope.Refusal? {
+        memberScope.refusal(stagedFiles: attachments.count + (loadingAttachment ? 1 : 0))
+    }
+
     private func switchFolderMember(to sibling: AgentInfo) {
-        let nextTarget = (sibling.terminalID?.isEmpty == false ? sibling.terminalID! : sibling.paneID)
-        let nextName = (sibling.name?.isEmpty == false ? sibling.name! : sibling.displayName)
-        guard nextTarget != activeMemberTarget else { return }
-        activeMemberTarget = nextTarget
-        activeMemberName = nextName
+        let next = GuestFolderMember(agent: sibling)
+        // Each member keeps its own unsent text; staged files and a send in flight pin the
+        // pane to the member they were meant for.
+        guard let draft = memberScope.switchTo(
+            next, draft: reply, stagedFiles: attachments.count + (loadingAttachment ? 1 : 0)) else { return }
+        reply = draft
         agent = sibling
         folderRemovedReason = nil
         availability = sibling.guestRunning != false ? .running : .paused
         streamGen += 1
-        rebindTargetModels(to: nextTarget)
+        rebindTargetModels(to: next.target)
     }
 
     private func refresh() async {
@@ -1139,15 +1150,13 @@ struct GuestPaneView: View {
                 folderSiblings = listing.agents
                 if let matched = current.selectSharedAgent(in: listing.agents) {
                     agent = matched
-                    if let name = matched.name, !name.isEmpty, name != activeMemberName {
-                        activeMemberName = name
-                    }
+                    if let name = matched.name { memberScope.renameActive(name) }
                     folderRemovedReason = nil
                     connectionNote = nil
                     setAvailability(matched.guestRunning != false ? .running : .paused)
                 } else {
                     agent = nil
-                    folderRemovedReason = "\(activeMemberName) is no longer in folder \(current.displayTitle)."
+                    folderRemovedReason = "\(memberScope.active.name) is no longer in folder \(current.displayTitle)."
                     connectionNote = nil
                     setAvailability(.removedFromFolder)
                 }
@@ -1211,7 +1220,9 @@ struct GuestPaneView: View {
     }
 
     /// Maps a failed call or stream onto the screen; returns true when it was handled as a
-    /// change of availability rather than a one-off failure.
+    /// change of availability rather than a one-off failure. Only classifies: the caller
+    /// decides whether to revalidate, so one refusal causes at most one roster refresh and a
+    /// failed refresh never schedules another.
     @discardableResult
     private func apply(_ error: Error) -> Bool {
         guard let guest = GuestError.classify(error) else { return false }
@@ -1219,10 +1230,8 @@ struct GuestPaneView: View {
             setAvailability(.lost)
         } else if guest == .forbidden, currentAccess.isFolder {
             // Mid-session removal of this agent from the shared folder (or folder deletion):
-            // drop cached listing and refresh immediately so the pane transitions cleanly
-            // without spinning.
+            // drop the cached listing so the caller's revalidation asks the host.
             client.noteAgentListChanged()
-            Task { await refresh() }
         } else if guest == .paused {
             setAvailability(.paused)
         } else if guest == .hostOffline {
@@ -1278,6 +1287,9 @@ struct GuestPaneView: View {
         }
         sending = true
         note = nil
+        // A folder share's batch goes to the member shown now, for every attachment post and
+        // the prompt, however long the uploads take.
+        let destination = access.isFolder ? memberScope.beginSend() : nil
         let batch = attachments
         let sendChatModel = chatModel
         // In Chat the bubble enters (and the chat follows it) on the send motion, and a
@@ -1292,7 +1304,10 @@ struct GuestPaneView: View {
         // relay connection and fails the send; this keeps it running for iOS's grace period.
         let background = BackgroundAssertion(name: "herdr.guest.send")
         Task {
-            defer { sending = false; sendingAttachmentID = nil; background.end() }
+            defer {
+                sending = false; sendingAttachmentID = nil; background.end()
+                if destination != nil { memberScope.endSend() }
+            }
             failedAttachmentID = nil
             var promptAttempted = false
             if let outgoingID, !(await sendChatModel.prepareOutgoing(outgoingID, client: client)) {
@@ -1302,14 +1317,13 @@ struct GuestPaneView: View {
             do {
                 var prompt = text
                 if !batch.isEmpty {
-                    let delivered = try await deliver(batch)
+                    let delivered = try await deliver(batch, to: destination)
                     prompt = GramAttachmentPrompt.text(text, delivered: delivered)
                 }
                 sendChatModel.updateOutgoing(outgoingID, state: .sending, wireText: prompt)
                 promptAttempted = true
-                let current = currentAccess
                 let receipt = try await client.prompt(
-                    pane: current.agentTarget, text: prompt,
+                    pane: destination?.target ?? currentAccess.agentTarget, text: prompt,
                     waitUntil: HerdrClient.anyAgentStatus, timeoutMs: 6000)
                 sendChatModel.updateOutgoing(outgoingID, state: receipt == .submitted ? .submitted : .unconfirmed)
                 // Each file's staged bytes went when its gram posted (the sender), and each
@@ -1349,16 +1363,23 @@ struct GuestPaneView: View {
         }
     }
 
-    /// Posts each staged file as a gram to the shared agent (`GramAttachmentSender`),
-    /// remembering each step so a retry after a failure resumes rather than re-sends. Each
-    /// file has been uploading since it was added (`uploader`): the ones that landed post at
-    /// once, the rest are awaited, and only one whose upload failed or the host lost
-    /// uploads here.
-    private func deliver(_ batch: [ComposerAttachment]) async throws -> [GramAttachmentPrompt.Delivered] {
+    /// Posts each staged file as a gram to the shared agent (`GramAttachmentSender`), or to
+    /// `member` of a folder share, remembering each step so a retry after a failure resumes
+    /// rather than re-sends. Each file has been uploading since it was added (`uploader`):
+    /// the ones that landed post at once, the rest are awaited, and only one whose upload
+    /// failed or the host lost uploads here.
+    private func deliver(_ batch: [ComposerAttachment],
+                         to member: GuestFolderMember?) async throws -> [GramAttachmentPrompt.Delivered] {
         let sender = uploader.sender(client: client, into: $attachments, post: { _, attachment in
             let current = currentAccess
-            let listed = agentBindingRevision == agentBinding.revision ? matchedAgent : nil
-            let target = current.liveAgentName(listed: listed)
+            let target: String
+            if let member {
+                // The batch's member, under the name the host lists it by now.
+                target = memberScope.sending.flatMap { $0.target == member.target ? $0 : nil }?.name ?? member.name
+            } else {
+                let listed = agentBindingRevision == agentBinding.revision ? matchedAgent : nil
+                target = current.liveAgentName(listed: listed)
+            }
             return try await client.guestGramPost(
                 text: "Attachment from \(current.guestName).", to: target,
                 attachment: attachment
@@ -1380,7 +1401,8 @@ struct GuestPaneView: View {
     private func failureNote(_ error: Error) -> String {
         let current = currentAccess
         if let guest = GuestError.classify(error) {
-            apply(error)
+            // A refused send in a folder share: revalidate membership once.
+            if apply(error), guest == .forbidden, current.isFolder { Task { await refresh() } }
             switch guest {
             case .paused: return "\(current.agentName) isn't running, so it wasn't sent."
             case .revoked: return "\(current.ownerName) revoked your access."

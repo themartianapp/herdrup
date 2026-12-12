@@ -187,7 +187,9 @@ final class GuestGramInbox: ObservableObject {
     /// Live member agent names currently in a dynamic folder share.
     func members(for id: GuestAccess.ID) -> [String] { folderMembers[id] ?? [] }
 
-    /// Records the live member names of a folder share from `agent.list`.
+    /// Records the live member names of a folder share from `agent.list`. A changed member
+    /// set changes what the guest may read, so the share's older Gram pages (authorized
+    /// under the old set) are dropped and its newest page reloads from the host.
     func updateFolderMembers(grantID: GuestAccess.ID, members: [String]) {
         var unique: [String] = []
         for name in members where !name.isEmpty && !unique.contains(name) {
@@ -196,6 +198,11 @@ final class GuestGramInbox: ObservableObject {
         guard folderMembers[grantID] != unique else { return }
         folderMembers[grantID] = unique
         revision += 1
+        guard let grant = grants[grantID] else { return }
+        grant.feed.invalidateRetainedPages()
+        if grant.gram {
+            Task { await grant.feed.refresh(client: grant.connection.client) }
+        }
     }
 
     private func refreshFolderMembers(for grant: Grant) async {
@@ -323,15 +330,9 @@ final class GuestGramInbox: ObservableObject {
             }
             let liveNames = listing.agents.compactMap(\.name).filter { !$0.isEmpty }
             updateFolderMembers(grantID: id, members: liveNames)
-            let recipient: String?
-            if let folderMember, liveNames.contains(folderMember) {
-                recipient = folderMember
-            } else if let latestSender = grant.feed.messages.first(where: { $0.isFromAgent && liveNames.contains($0.from) })?.from {
-                recipient = latestSender
-            } else {
-                recipient = liveNames.first
-            }
-            guard let recipient else { throw FolderGramError.empty(title) }
+            guard !liveNames.isEmpty else { throw FolderGramError.empty(title) }
+            // The recipient the composer showed, or nothing: never another member.
+            let recipient = try GuestFolderRecipient.validate(folderMember, live: liveNames, folder: title)
             try await client.guestGramPost(text: text, to: recipient)
             await grant.feed.refresh(client: client)
             return

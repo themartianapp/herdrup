@@ -7,7 +7,7 @@ import {
   runInDurableObject,
 } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
-import { accountInvite, accountLink, addAccountLink, browserLink, checkSignedIn, installTarget, invitePayload, inviteSummary, isRelay, openShortInvite, REFRESH_LOCK, shortInvite, tintIndex, validInvite } from "../public/static/invite.js";
+import { accountInvite, accountLink, addAccountLink, browserLink, browserRedeems, checkSignedIn, installHint, installTarget, invitePayload, inviteSummary, isRelay, openShortInvite, REFRESH_LOCK, shortInvite, tintIndex, validInvite } from "../public/static/invite.js";
 import { InviteBlob } from "../src/invite";
 
 // Everything here runs against the real Worker and Durable Object in workerd. Each test
@@ -1446,7 +1446,10 @@ describe("folder invite landing page", () => {
     expect(folder.isFolder).toBe(true);
     expect(folder.targetLabel).toBe("Folder");
     expect(folder.targetValue).toBe("Backend");
-    expect(folder.avatarText).toBe("B");
+    // A folder is not an agent: a neutral folder glyph, no initial and no agent gradient.
+    expect(folder.avatarGlyph).toBe("folder");
+    expect(folder.avatarText).toBe("");
+    expect(folder.avatarTint).toBeNull();
     expect(folder.pageTitle).toBe("Jerry shared folder Backend with you · HerdrUp");
     expect(folder.heading).toBe("Jerry shared folder Backend with you");
     expect(folder.noteTarget).toBe("agents in folder Backend");
@@ -1461,6 +1464,22 @@ describe("folder invite landing page", () => {
     expect(single.targetValue).toBe("claude");
     expect(single.heading).toBe("Jerry shared claude with you");
     expect(single.noteTarget).toBe("claude");
+  });
+
+  it("offers no browser or account action for a folder invite the browser guest cannot redeem", () => {
+    const folder = { ...baseInvite, agent_name: null, folder_id: "f-backend", folder_name: "Backend", acct: 1 };
+    const single = { ...baseInvite, agent_name: "claude", acct: 1 };
+    expect(browserRedeems(folder)).toBe(false);
+    expect(browserRedeems({ ...baseInvite, folder_id: "f-backend" })).toBe(false);
+    expect(browserRedeems(single)).toBe(true);
+    // On the account origin, an acct folder invite still gets no sign-in or Add to account link.
+    expect(accountInvite(folder, "https://guest.herdrup.app")).toBe(false);
+    expect(accountInvite(single, "https://guest.herdrup.app")).toBe(true);
+    // The install hint never sends a folder guest to Open in browser.
+    for (const target of ["ios", "desktop", ""] as const) {
+      expect(installHint(target, false), target).not.toMatch(/browser/i);
+      expect(installHint(target, true), target).toMatch(/Open in browser/);
+    }
   });
 
   it("opens a sealed short link carrying a folder invite payload", async () => {

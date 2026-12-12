@@ -482,7 +482,7 @@ final class GuestFolderShareTests: XCTestCase {
         let folder1 = try XCTUnwrap(listing1.folder)
         let renamedAccess = try XCTUnwrap(access.withFolder(folder1))
         XCTAssertEqual(renamedAccess.folderName, "Core Backend")
-        let memberAccess = renamedAccess.forFolderMember(listing1.agents[0])
+        let memberAccess = renamedAccess.forFolderMember(GuestFolderMember(agent: listing1.agents[0]))
         XCTAssertTrue(memberAccess.isFolder)
         XCTAssertEqual(memberAccess.agentTarget, "t-api")
         XCTAssertEqual(memberAccess.agentName, "api")

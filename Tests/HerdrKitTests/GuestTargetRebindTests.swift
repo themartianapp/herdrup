@@ -354,7 +354,7 @@ final class GuestTargetRebindTests: XCTestCase {
                 if let name = binding.name {
                     XCTAssertFalse(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     XCTAssertLessThanOrEqual(name.count, GuestInvite.maxLabelLength)
-                    XCTAssertFalse(name.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) })
+                    XCTAssertFalse(DisplayLabel.containsControl(name))
                 }
                 let effective = saved.effective(with: binding)
                 XCTAssertEqual(effective.agentTarget, binding.target)

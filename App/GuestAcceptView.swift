@@ -116,12 +116,12 @@ struct GuestAcceptView: View {
         VStack(spacing: 0) {
             if invite.isFolder {
                 Image(systemName: "folder.fill")
-                    .font(.system(size: 30, weight: .semibold))
+                    .font(Typography.app(24, .bold))
                     .foregroundStyle(Palette.text)
                     .frame(width: 72, height: 72)
                     .background(Circle().fill(Palette.surfaceRaised))
                     .overlay(Circle().stroke(Palette.hairline, lineWidth: 1))
-                    .padding(.bottom, 16)
+                    .padding(.bottom, DesignTokens.Space.screenInset)
                     .accessibilityHidden(true)
             } else {
                 // The invite carries no avatar, so the card shows the agent's initial tile (herdrup#538).

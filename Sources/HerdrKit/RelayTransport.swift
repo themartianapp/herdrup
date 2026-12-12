@@ -332,7 +332,9 @@ public struct RelayTransport: HerdrTransport {
     /// Hears each session's hello `agent` binding (`target` and optional `name`), before the
     /// session's request is answered.
     let onAgentBinding: (@Sendable (GuestAgentBinding) -> Void)?
-    /// Hears each session's hello `folder` metadata (`{ id, name, deleted }`) for folder shares.
+    /// Hears a fresh handshake's hello `folder` metadata (`{ id, name, deleted }`) for folder
+    /// shares, once per handshake: a seed. A reused (pooled) session never replays it, so an
+    /// old hello cannot overwrite a newer name or member set reported by `agent.list`.
     let onFolderInfo: (@Sendable (GuestFolderInfo) -> Void)?
 
     /// Whether every hello carries the account's statement, and where it comes from.
@@ -573,10 +575,11 @@ public struct RelayTransport: HerdrTransport {
         }
         // This transport did not run the session's handshake; its consumer hears
         // the features that handshake authenticated, as on a session of its own.
+        // The hello's folder metadata is NOT replayed: it is a seed, reported once by the
+        // handshake that produced it (openHoldingGate). A pooled session can be minutes old,
+        // and replaying its snapshot would roll back a newer name or member set that
+        // `agent.list` has reported since.
         onFeatures?(GuestFeatures(helloReply: reused.reply))
-        if let folder = GuestFolderInfo(helloReply: reused.reply) {
-            onFolderInfo?(folder)
-        }
         do {
             try await reused.sendLine(requestLine)
             return try await reply(on: reused)

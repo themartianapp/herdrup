@@ -103,8 +103,8 @@ struct GuestHomeView: View {
     @State private var status: Status = .loading
     /// Live folder metadata from `agent.list` for a dynamic folder share.
     @State private var liveFolder: GuestFolderInfo?
-    /// Selected member agent when opening `GuestPaneView` from a dynamic folder share.
-    @State private var selectedFolderAgent: AgentInfo?
+    /// Selected member when opening `GuestPaneView` from a dynamic folder share.
+    @State private var selectedFolderAgent: GuestFolderMember?
     /// The shared agent's picture as the owner chose it (herdrup#538); read-only here.
     @State private var avatars = AgentAvatarDirectory()
     @State private var tab: Tab = .agents
@@ -138,14 +138,6 @@ struct GuestHomeView: View {
     private var folderLiveAgents: [AgentInfo] {
         if case .liveFolder(let rows, _) = status { return rows.map(\.info) }
         return []
-    }
-
-    private func matchFolderAgent(for route: GuestPushRoute, in agents: [AgentInfo]) -> AgentInfo? {
-        agents.first { agent in
-            if let t = route.target, !t.isEmpty, agent.terminalID == t || agent.paneID == t { return true }
-            if let n = route.agentName, !n.isEmpty, agent.name == n { return true }
-            return false
-        } ?? agents.first
     }
 
     init(access: GuestAccess, connect: @escaping () throws -> GuestConnection,
@@ -262,12 +254,10 @@ struct GuestHomeView: View {
                 tab = .agents
                 paneTab = .terminal
                 if liveAccess.isFolder {
-                    if let matched = matchFolderAgent(for: route, in: folderLiveAgents) {
-                        selectedFolderAgent = matched
-                        showingPane = true
-                    } else {
-                        pendingFolderPushRoute = route
-                    }
+                    // Matched against a listing fetched after the push arrived, never the
+                    // rows on screen: the notified member may have just joined or left.
+                    pendingFolderPushRoute = route
+                    Task { await load() }
                 } else {
                     showingPane = true
                 }
@@ -481,7 +471,7 @@ struct GuestHomeView: View {
                 ForEach(rows) { row in
                     Button {
                         AppHaptics.impact(.light)
-                        selectedFolderAgent = row.info
+                        selectedFolderAgent = GuestFolderMember(agent: row.info)
                         withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) { showingPane = true }
                     } label: {
                         agentRow(row, name: row.info.name ?? row.title)
@@ -623,6 +613,9 @@ struct GuestHomeView: View {
         let bindingModel = connection.agentBinding
         let baseAccess = liveAccess
         let shareID = access.id
+        // A notification waiting for its member is matched only against a listing asked for
+        // after it arrived.
+        let routeAskedFor = pendingFolderPushRoute
         do {
             if baseAccess.isFolder || connection.features.current?.folder == true {
                 let listing = try await client.agentListing()
@@ -636,12 +629,13 @@ struct GuestHomeView: View {
                 inbox.updateFolderMembers(grantID: shareID, members: deleted ? [] : listing.agents.compactMap(\.name))
                 avatars.client = client
                 avatars.update(agents: deleted ? [] : listing.agents)
-                if let route = pendingFolderPushRoute {
+                if let route = routeAskedFor, pendingFolderPushRoute == route {
                     pendingFolderPushRoute = nil
-                    if !deleted, let matched = matchFolderAgent(for: route, in: rows.map(\.info)) {
+                    // The notified member, or the folder list when it is not live there.
+                    if !deleted, let matched = route.folderMember(in: rows.map(\.info)) {
                         tab = .agents
                         paneTab = .terminal
-                        selectedFolderAgent = matched
+                        selectedFolderAgent = GuestFolderMember(agent: matched)
                         showingPane = true
                     }
                 }

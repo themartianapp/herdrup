@@ -77,16 +77,54 @@ export var ACCOUNT_SERVICE = "https://accounts.herdrup.app";
 export var REFRESH_LOCK = "herdrup-account-refresh";
 
 /**
+ * Whether the vendored browser guest (/web/, built from herdrup-desktop) can redeem this
+ * invite. It parses single-agent invites only: its payload parser requires `agent_name`, so a
+ * folder invite opened there fails as "not a herdr guest invitation" before any socket opens.
+ * Every browser action on the landing page (Open in browser, Only this device, the account
+ * sign-in and Add to account links) goes through /web/ and is offered only when this holds;
+ * a folder invite keeps the native Open in HerdrUp path alone.
+ * @param {object} invite validated invite payload
+ * @returns {boolean}
+ */
+export function browserRedeems(invite) {
+  return invite.folder_id === undefined || invite.folder_id === null;
+}
+
+/**
  * Whether a decoded invite lets the guest keep the share in a HerdrUp account: the owner's
- * herdr sends `acct: 1` (guest access contract), and the page is served from the origin that
- * supports browser account sign-in. On legacy relay origins (e.g. guest.herdrup.themartian.app)
- * or invites without `acct: 1`, the landing keeps the plain this-device-only Open in browser flow.
+ * herdr sends `acct: 1` (guest access contract), the page is served from the origin that
+ * supports browser account sign-in, and the browser guest can redeem the invite at all
+ * (browserRedeems). On legacy relay origins (e.g. guest.herdrup.themartian.app) or invites
+ * without `acct: 1`, the landing keeps the plain this-device-only Open in browser flow.
  * @param {object} invite decoded invite payload
  * @param {string} origin location.origin
  * @returns {boolean}
  */
 export function accountInvite(invite, origin) {
-  return invite.acct === 1 && origin === ACCOUNT_ORIGIN;
+  return invite.acct === 1 && origin === ACCOUNT_ORIGIN && browserRedeems(invite);
+}
+
+/**
+ * The install hint under the buttons for this device ("ios", "desktop" or "" as installTarget),
+ * naming Open in browser only when the page offers it (browserRedeems).
+ * @param {"ios" | "desktop" | ""} target
+ * @param {boolean} browser whether Open in browser is offered
+ * @returns {string}
+ */
+export function installHint(target, browser) {
+  if (target === "ios") {
+    return browser
+      ? "No HerdrUp yet? Tap Open in browser, or install it, then come back to this page and tap Open in HerdrUp."
+      : "No HerdrUp yet? Install it, then come back to this page and tap Open in HerdrUp.";
+  }
+  if (target === "desktop") {
+    return browser
+      ? "No HerdrUp yet? Click Open in browser, or install HerdrUp for desktop, then come back to this page and click Open in HerdrUp."
+      : "No HerdrUp yet? Install HerdrUp for desktop, then come back to this page and click Open in HerdrUp.";
+  }
+  return browser
+    ? "No HerdrUp for this device? Tap Open in browser."
+    : "This invite opens only in the HerdrUp app on an iPhone, iPad or computer.";
 }
 
 /**
@@ -245,8 +283,11 @@ export function inviteSummary(invite, device) {
       isFolder: true,
       targetLabel: "Folder",
       targetValue: folderName,
-      avatarText: Array.from(folderName)[0].toUpperCase(),
-      avatarTint: tintIndex(folderName),
+      // A folder is not an agent: no initial and no agent gradient, a neutral folder glyph
+      // (as the app's accept hero) instead.
+      avatarText: "",
+      avatarTint: null,
+      avatarGlyph: "folder",
       pageTitle: invite.owner_name + " shared folder " + folderName + " with you · HerdrUp",
       heading: invite.owner_name + " shared folder " + folderName + " with you",
       lead: "You'll see every agent in this folder and send them messages and files from this " + device + ".",
@@ -259,6 +300,7 @@ export function inviteSummary(invite, device) {
     targetValue: invite.agent_name,
     avatarText: Array.from(invite.agent_name)[0].toUpperCase(),
     avatarTint: tintIndex(invite.agent_name),
+    avatarGlyph: null,
     pageTitle: invite.owner_name + " shared " + invite.agent_name + " with you · HerdrUp",
     heading: invite.owner_name + " shared " + invite.agent_name + " with you",
     lead: "You'll be able to watch it work and send it messages and files from this " + device + ".",

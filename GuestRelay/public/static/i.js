@@ -5,7 +5,7 @@
 // Every field is written with textContent, and only a b64url payload is ever placed in the
 // app link and the browser links (/web/#<payload>, and /web/#<payload>&bind=1&provider=… for an
 // account invite), which all carry it in the fragment, so no request ever sends it to a server.
-import { accountInvite, accountLink, addAccountLink, browserLink, checkSignedIn, installTarget, invitePayload, inviteSummary, openShortInvite, shortInvite, validInvite } from "./invite.js";
+import { accountInvite, accountLink, addAccountLink, browserLink, browserRedeems, checkSignedIn, installHint, installTarget, invitePayload, inviteSummary, openShortInvite, shortInvite, validInvite } from "./invite.js";
 
 (async function () {
   var APP_LINK = "herdrup://guest-invite#";
@@ -18,10 +18,10 @@ import { accountInvite, accountLink, addAccountLink, browserLink, checkSignedIn,
   var install = target === "ios" ? $("store") : target === "desktop" ? $("desktop") : null;
   if (target === "desktop") {
     $("lead").textContent = "Open this link on the computer or iPhone where HerdrUp is installed.";
-    $("hint").textContent = "No HerdrUp yet? Click Open in browser, or install HerdrUp for desktop, then come back to this page and click Open in HerdrUp.";
+    $("hint").textContent = installHint(target, true);
   } else if (target !== "ios") {
     $("lead").textContent = "Open this link on the iPhone or computer where HerdrUp is installed.";
-    $("hint").textContent = "No HerdrUp for this device? Tap Open in browser.";
+    $("hint").textContent = installHint(target, true);
   }
 
   // Where to get HerdrUp, chosen once the page knows what it shows (an invite, or a problem):
@@ -124,9 +124,20 @@ import { accountInvite, accountLink, addAccountLink, browserLink, checkSignedIn,
 
   var summary = inviteSummary(invite, device);
   document.title = summary.pageTitle;
-  $("avatar").textContent = summary.avatarText;
-  // The target's own gradient, as its avatar tile in the agent lists.
-  $("avatar").classList.add("tint-" + summary.avatarTint);
+  var avatar = $("avatar");
+  if (summary.avatarGlyph === "folder") {
+    // A folder: the neutral folder glyph, as the app's accept hero, not an agent gradient.
+    avatar.textContent = "";
+    var glyph = document.createElement("img");
+    glyph.src = "/static/folder.svg";
+    glyph.alt = "";
+    avatar.appendChild(glyph);
+    avatar.classList.add("folder");
+  } else {
+    avatar.textContent = summary.avatarText;
+    // The target's own gradient, as its avatar tile in the agent lists.
+    avatar.classList.add("tint-" + summary.avatarTint);
+  }
   $("title").textContent = summary.heading;
   $("lead").textContent = summary.lead;
   $("machine").textContent = invite.machine_label;
@@ -150,6 +161,10 @@ import { accountInvite, accountLink, addAccountLink, browserLink, checkSignedIn,
   // An account invite (acct: 1) checks if this browser is already signed in to HerdrUp. When
   // signed in, the primary button adds the agent directly to the signed-in account without
   // asking to sign in again; otherwise it offers Open in HerdrUp plus Apple/Google sign-in.
+  // A folder invite offers no browser action at all (browserRedeems): the browser guest cannot
+  // redeem it, so the page keeps Open in HerdrUp and an install hint without the browser.
+  var browserOK = browserRedeems(invite);
+  if (!browserOK) $("hint").textContent = installHint(target, false);
   var account = accountInvite(invite, location.origin);
   if (account) {
     var session = await checkSignedIn(fetch, navigator.locks, 2500);
@@ -174,7 +189,7 @@ import { accountInvite, accountLink, addAccountLink, browserLink, checkSignedIn,
     deviceOnly.hidden = false;
   } else {
     open.hidden = false;
-    browser.hidden = false;
+    browser.hidden = !browserOK;
   }
   offerInstall(account);
 })();

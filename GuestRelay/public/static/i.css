@@ -29,6 +29,9 @@ main{max-width:440px;min-height:100vh;min-height:100dvh;margin:0 auto;display:fl
 .ava.tint-1{background:var(--agent-gradient-claude)}
 .ava.tint-2{background:var(--agent-gradient-codex)}
 .ava.tint-3{background:var(--agent-gradient-gemini)}
+/* A folder invite: not an agent, so no gradient; the neutral raised ground, a hairline and the
+   folder glyph, as the app's accept hero (GuestAcceptView). */
+.ava.folder{background:var(--raised);border:1px solid var(--hair);border-radius:50%}
 .hero h1{font:700 24px var(--app);letter-spacing:-.01em;overflow-wrap:anywhere}
 .hero p{font:400 15px var(--app);color:var(--dim);margin-top:8px;line-height:1.5}
 

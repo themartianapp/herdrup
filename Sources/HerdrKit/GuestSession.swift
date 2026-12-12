@@ -145,15 +145,13 @@ public struct GuestAccess: Codable, Equatable, Hashable, Sendable, Identifiable 
                            folderID: folder.id, folderName: nextName, folderDeleted: folder.deleted)
     }
 
-    /// Returns a member-scoped view of this folder share targeting `agent` (for opening
+    /// Returns a member-scoped view of this folder share targeting `member` (for opening
     /// `GuestPaneView` on one live member of a shared folder).
-    public func forFolderMember(_ agent: AgentInfo) -> GuestAccess {
-        let target = (agent.terminalID?.isEmpty == false ? agent.terminalID! : agent.paneID)
-        let memberName = (agent.name?.isEmpty == false ? agent.name! : agent.displayName)
-        return GuestAccess(guestID: guestID, guestName: guestName, machineLabel: machineLabel,
-                           ownerName: ownerName, agentName: memberName, agentTarget: target,
-                           endpoint: endpoint, acceptedAt: acceptedAt, accountBound: accountBound,
-                           folderID: folderID, folderName: folderName, folderDeleted: folderDeleted)
+    public func forFolderMember(_ member: GuestFolderMember) -> GuestAccess {
+        GuestAccess(guestID: guestID, guestName: guestName, machineLabel: machineLabel,
+                    ownerName: ownerName, agentName: member.name, agentTarget: member.target,
+                    endpoint: endpoint, acceptedAt: acceptedAt, accountBound: accountBound,
+                    folderID: folderID, folderName: folderName, folderDeleted: folderDeleted)
     }
 
     /// This share updated with the host's hello `agent` binding (a recreated terminal's new
@@ -199,8 +197,9 @@ public struct GuestAccess: Codable, Equatable, Hashable, Sendable, Identifiable 
     /// share whose owner turned Gram on (or a host that learned guest push) shows it on
     /// the next call without a new accept. `onAgentBinding` hears the host's current
     /// `agent.target` (and optional `agent.name`) on every returning hello reply, so a
-    /// grant whose terminal was recreated rebinds automatically. `onFolderInfo` hears live
-    /// folder metadata (`folder: { id, name, deleted }`) for dynamic folder shares.
+    /// grant whose terminal was recreated rebinds automatically. `onFolderInfo` hears the
+    /// folder metadata (`folder: { id, name, deleted }`) of each fresh handshake for dynamic
+    /// folder shares, as a seed: a reused session never replays it (`agent.list` is newer).
     /// `statements` gives an account-bound share its statement for each hello; without one
     /// its calls fail with `.accountStatement(.signedOut)`.
     public func transport(
@@ -288,11 +287,7 @@ public struct GuestAgentBinding: Equatable, Hashable, Sendable {
 
     static func validName(_ value: Any?) -> String? {
         guard let string = value as? String else { return nil }
-        let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, string.count <= GuestInvite.maxLabelLength,
-              !string.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
-        else { return nil }
-        return trimmed
+        return DisplayLabel.validated(string, maxScalars: GuestInvite.maxLabelLength)
     }
 }
 

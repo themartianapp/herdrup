@@ -604,18 +604,10 @@ public struct GuestFolderInfo: Codable, Equatable, Hashable, Sendable {
     public init?(helloReply: [String: Any]) {
         guard let folder = helloReply["folder"] as? [String: Any],
               let rawID = folder["id"] as? String else { return nil }
-        let id = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !id.isEmpty, id.count <= GuestInvite.maxLabelLength,
-              !id.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
-        else { return nil }
-        let rawName = (folder["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let name: String
-        if rawName.count <= GuestInvite.maxLabelLength,
-           !rawName.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
-            name = rawName
-        } else {
-            name = ""
-        }
+        guard let id = DisplayLabel.validated(rawID, maxScalars: GuestInvite.maxLabelLength) else { return nil }
+        // A missing, blank or invalid name leaves the folder unnamed; the id still identifies it.
+        let name = (folder["name"] as? String)
+            .flatMap { DisplayLabel.validated($0, maxScalars: GuestInvite.maxLabelLength) } ?? ""
         let deleted = folder["deleted"] as? Bool ?? false
         self.init(id: id, name: name, deleted: deleted)
     }
