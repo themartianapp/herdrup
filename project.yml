@@ -66,6 +66,15 @@ packages:
   # must stay UIKit/CoreBluetooth-free and Linux-buildable.
   DJIMicKit:
     path: Vendor/DJIMicKit
+  # Native TeX typesetting for formulas in Chat replies ($…$, \(…\), $$…$$, \[…\]):
+  # mgriebling/SwiftMath (MIT; its bundled OpenType math fonts are OFL/GUST). CoreText,
+  # synchronous, no WebView, so an inline formula is drawn while the paragraph lays out
+  # (an image on the text's baseline) instead of popping in after a web render. APP
+  # target only: HerdrKit finds the delimiters (`ChatMath`) and stays dependency-free.
+  # Only the `latinmodern-math` face is used (`font.math` in design/tokens.json).
+  SwiftMath:
+    url: https://github.com/mgriebling/SwiftMath
+    exactVersion: 1.8.0
 
 targets:
   Herdr:
@@ -121,6 +130,9 @@ targets:
       # only so HerdrKit stays CoreBluetooth-free and Linux-buildable.
       - package: DJIMicKit
         product: DJIMicKit
+      # Chat formulas (`ChatMathRenderer`), see the package note above.
+      - package: SwiftMath
+        product: SwiftMath
       # CoreBluetooth backs DJIMicKit (CBCentralManager/CBPeripheral, lazily created
       # only when the user enables DJI Mic in Settings › Voice). Linked explicitly like
       # the other Apple frameworks below.

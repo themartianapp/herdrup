@@ -250,6 +250,8 @@ herdrup stands on:
   [swift-nio-ssh](https://github.com/apple/swift-nio-ssh), the pure-Swift SSH stack (through
   [a fork](https://github.com/jerryfane/swift-nio-ssh))
 - [Mermaid](https://github.com/mermaid-js/mermaid) (MIT), bundled for diagrams in chat
+- [SwiftMath](https://github.com/mgriebling/SwiftMath) (MIT) with Latin Modern Math (GUST Font
+  License), for formulas in chat
 - [Geist](https://github.com/vercel/geist-font) and [IBM Plex Mono](https://github.com/IBM/plex)
   (SIL OFL), plus symbols from [Nerd Fonts](https://github.com/ryanoasis/nerd-fonts)
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen)

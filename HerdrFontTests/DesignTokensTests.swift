@@ -215,6 +215,8 @@ final class DesignTokensTests: XCTestCase {
         XCTAssertEqual(CGFloat(DesignTokens.TypeRole.MicroLabel.size), T.MicroLabel.size)
         // San Francisco stays the system font (owner decision 2026-10-28).
         XCTAssertEqual(DesignTokens.Font.System.family, "system")
+        // Chat formulas: SwiftMath's Latin Modern Math (its `MathFont` raw value).
+        XCTAssertEqual(DesignTokens.Font.Math.swiftMath, "latinmodern-math")
     }
 
     /// Two colours are the same on screen when they resolve to the same components and opacity.

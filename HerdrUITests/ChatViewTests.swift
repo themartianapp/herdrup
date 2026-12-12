@@ -434,6 +434,41 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(chat.exists(within: 10), "the chat remounted under the sheet")
     }
 
+    /// `HERDR_MOCK_CHAT_MATH=1`: a reply's TeX is typeset, not shown as source. The display
+    /// formula is its own element read as its LaTeX; the owner's sentence (inline `$…$`) and
+    /// a table cell's formula are read with theirs; prices and `$HOME` stay prose.
+    func testRepliesDrawMathFormulas() {
+        let app = launch("chatview", ["HERDR_MOCK_CHAT_MATH": "1"])
+        openAgent("herdr-app", in: app)
+        let chat = app.descendants(matching: .any)["chat-view"].firstMatch
+        XCTAssertTrue(chat.exists(within: 10))
+        XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
+
+        let display = app.descendants(matching: .any)["chat-math"].firstMatch
+        XCTAssertTrue(display.exists(within: 8), app.debugDescription)
+        for _ in 0..<10 where !display.isHittable { chat.swipeDown(velocity: .slow) }
+        XCTAssertTrue(display.isHittable, "the display formula should come into view")
+        XCTAssertEqual(display.label,
+                       "\\text{CF} = \\frac{E_{\\text{year}}}{P_{\\text{rated}} \\times 8{,}760\\,\\text{h}}",
+                       "the display formula reads as its LaTeX")
+
+        let sentence = app.descendants(matching: .any)["chat-math-inline"].firstMatch
+        XCTAssertTrue(sentence.exists, "the owner's sentence holds an inline formula")
+        XCTAssertTrue(sentence.label.contains("\\frac{\\text{equivalent hours}}{8{,}760}"), sentence.label)
+        XCTAssertFalse(sentence.label.contains("$\\text{CF}"), "the formula is drawn, not shown with its dollars")
+
+        let table = app.descendants(matching: .any)["chat-markdown-table"].firstMatch
+        XCTAssertTrue(table.exists, "the reply's table is a table")
+        XCTAssertTrue(table.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "\\frac{2{,}978}{8{,}760}"))
+            .firstMatch.exists, "the cell's formula is in the cell")
+
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "between $5 and $10 per MWh"))
+            .firstMatch.exists, "prices stay prose")
+
+        display.waitForSettledFrame()
+        attach(app, "chat-math")
+    }
+
     /// The thought line and the steps line expand.
     func testThoughtAndStepsExpand() {
         let app = launch("chatview")
