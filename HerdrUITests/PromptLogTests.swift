@@ -51,4 +51,28 @@ final class PromptLogTests: XCTestCase {
         markAllRead.tap()
         XCTAssertTrue(markAllRead.gone(within: 4), "Mark all read should disappear once all replies are read")
     }
+
+    /// herdrup#1012: a prompt whose pane herdr no longer lists (trend-scout's w2:p1 is out of the
+    /// mock's live-pane census) reads Unavailable and offers no Open, the same answer the open
+    /// handler gives, instead of offering Open for a stopped pane.
+    func testAPromptOnAStoppedPaneSaysUnavailable() {
+        let app = XCUIApplication.launched(mock: "promptlog")
+
+        let clockButton = app.buttons["prompt-log-button"]
+        XCTAssertTrue(clockButton.exists(within: 12), "clock button should appear when prompt_log capability is advertised")
+        clockButton.tap()
+
+        let earlier = app.buttons["prompt-log-earlier"]
+        XCTAssertTrue(earlier.exists(within: 6), "Earlier disclosure row should exist")
+        earlier.tap()
+        let row = app.buttons["prompt-log-row-pl-stopped-1"]
+        // The last Earlier row: on a phone's half-height sheet the lazy list may not draw it yet.
+        let scroll = app.scrollViews["prompt-log-scroll"]
+        for _ in 0..<5 where !row.exists(within: 1) {
+            scroll.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(row.exists(within: 4), "the stopped pane's prompt should be listed under Earlier")
+        XCTAssertTrue(row.label.contains("trend-scout · Unavailable"),
+                      "a prompt on a pane missing from the live census says Unavailable; label: \(row.label)")
+    }
 }

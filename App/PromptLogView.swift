@@ -436,14 +436,28 @@ struct PromptHistoryClockButton<SheetContent: View>: View {
     }
 }
 
+/// How prompt history finds and opens a prompt's terminal: the whole board (archived agents
+/// included), the live-pane census and the open action, made once by the Agents home and handed
+/// to every prompt history button, so a row reads the same in Gram, a pane, Settings and Agents,
+/// and its status always agrees with its Open (herdrup #1012).
+struct PromptLogOpener {
+    let agents: [AgentInfo]
+    let livePaneIDs: Set<String>?
+    /// Called only for a `.live` target.
+    let open: (PromptLogItem, PromptLogTarget) -> Void
+
+    func target(_ item: PromptLogItem) -> PromptLogTarget {
+        item.target(in: agents, livePaneIDs: livePaneIDs)
+    }
+}
+
 /// Clock button with red open+unread count badge. Observes `PromptLogStore` itself so badge
 /// updates redraw only this button, not the surrounding section or tab host.
 /// Presents `PromptLogSheet` as a bottom sheet on iPhone and a popover on iPad/Mac.
 struct PromptLogToolbarButton: View {
     @ObservedObject var store: PromptLogStore
     let client: HerdrClient
-    let agents: [AgentInfo]
-    let onOpen: (PromptLogItem) -> Void
+    let opener: PromptLogOpener
     /// True inside a `SectionTopBar` (uses `.sectionBarSlot()`); false inside `PaneHeaderCapsule`
     /// or `GramView.headerTrailing` (uses fixed 40 × 44).
     var inSectionBar = true
@@ -462,10 +476,9 @@ struct PromptLogToolbarButton: View {
                 PromptLogSheet(
                     store: store,
                     client: client,
-                    agents: agents,
-                    onOpen: { item in
+                    opener: PromptLogOpener(agents: opener.agents, livePaneIDs: opener.livePaneIDs) { item, target in
                         showing = false
-                        onOpen(item)
+                        opener.open(item, target)
                     },
                     onClose: { showing = false }
                 )
@@ -479,8 +492,7 @@ struct PromptLogToolbarButton: View {
 struct PromptLogSheet: View {
     @ObservedObject var store: PromptLogStore
     let client: HerdrClient
-    let agents: [AgentInfo]
-    let onOpen: (PromptLogItem) -> Void
+    let opener: PromptLogOpener
     let onClose: () -> Void
 
     @Environment(\.horizontalSizeClass) private var hSizeClass
@@ -642,24 +654,27 @@ struct PromptLogSheet: View {
     }
 
     private func row(for item: PromptLogItem) -> some View {
-        PromptLogRow(
+        // One resolution for the row's status and its Open (`PromptLogItem.target`).
+        let target = opener.target(item)
+        return PromptLogRow(
             item: item,
-            agent: item.matchedAgent(in: agents),
+            target: target,
             swipes: rowSwipes,
             onMarkRead: { store.markRead(item, client: client) },
-            // A known terminal opens only its own live pane (`openPaneID`).
-            onOpen: item.openPaneID(in: agents) == nil ? nil : { onOpen(item) }
+            onOpen: target.paneID == nil ? nil : { opener.open(item, target) }
         )
     }
 }
 
 private struct PromptLogRow: View {
     let item: PromptLogItem
-    let agent: AgentInfo?
+    let target: PromptLogTarget
     let swipes: RowSwipeController
     let onMarkRead: () -> Void
-    /// Nil when the prompt's terminal is archived or gone: nothing to open.
+    /// Nil when the prompt's terminal is archived, stopped or gone: nothing to open.
     let onOpen: (() -> Void)?
+
+    private var agent: AgentInfo? { target.agent }
 
     @State private var hovered = false
 
@@ -674,8 +689,10 @@ private struct PromptLogRow: View {
         if entry.author == .guest, let guestName = entry.guest?.name, !guestName.isEmpty {
             prefix = "\(prefix) · \(guestName)"
         }
-        if onOpen == nil {
-            prefix = "\(prefix) · \(agent?.isArchived == true ? "Archived" : "Unavailable")"
+        switch target {
+        case .live: break
+        case .archived: prefix = "\(prefix) · Archived"
+        case .unavailable: prefix = "\(prefix) · Unavailable"
         }
         if let reply = entry.reply?.trimmingCharacters(in: .whitespacesAndNewlines), !reply.isEmpty {
             let singleLine = reply.replacingOccurrences(of: "\n", with: " ")

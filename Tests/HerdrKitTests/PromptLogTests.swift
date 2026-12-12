@@ -455,8 +455,8 @@ final class PromptLogTests: XCTestCase {
                                   state: .replied),
             machineAlias: nil, machineLabel: "")
         XCTAssertEqual(noTerminal.matchedAgent(in: [reused, moved])?.paneID, "w1:p1")
-        XCTAssertEqual(item.openPaneID(in: [reused, moved]), "w2:p5")
-        XCTAssertEqual(noTerminal.openPaneID(in: [reused, moved]), "w1:p1")
+        XCTAssertEqual(item.target(in: [reused, moved], livePaneIDs: nil).paneID, "w2:p5")
+        XCTAssertEqual(noTerminal.target(in: [reused, moved], livePaneIDs: nil).paneID, "w1:p1")
     }
 
     func testOpenNeverRoutesAKnownTerminalToAnotherPane() throws {
@@ -471,9 +471,31 @@ final class PromptLogTests: XCTestCase {
                                   state: .replied),
             machineAlias: nil, machineLabel: "")
         XCTAssertNil(item.matchedAgent(in: [reused]), "a closed terminal matches nobody")
-        XCTAssertNil(item.openPaneID(in: [reused]))
+        XCTAssertEqual(item.target(in: [reused], livePaneIDs: nil), .unavailable(nil))
         XCTAssertEqual(item.matchedAgent(in: [reused, archived])?.isArchived, true)
-        XCTAssertNil(item.openPaneID(in: [reused, archived]), "an archived terminal opens nothing")
+        XCTAssertEqual(item.target(in: [reused, archived], livePaneIDs: nil), .archived(archived),
+                       "an archived terminal opens nothing and keeps its metadata")
+    }
+
+    func testTargetOpensOnlyAPaneTheCensusStillLists() throws {
+        // #1012: t1 is on the board in w2:p5, but herdr no longer lists w2:p5 (stopped). Row
+        // status and Open read one answer: unavailable, keeping the agent for its name.
+        let stopped = try JSONDecoder().decode(AgentInfo.self, from: Data(
+            #"{"pane_id":"w2:p5","terminal_id":"t1"}"#.utf8))
+        let item = PromptLogItem(
+            entry: PromptLogEntry(id: "x", createdUnixMs: 1, paneID: "w1:p1", terminalID: "t1",
+                                  state: .replied),
+            machineAlias: nil, machineLabel: "")
+        XCTAssertEqual(item.target(in: [stopped], livePaneIDs: ["w9:p9"]), .unavailable(stopped))
+        XCTAssertEqual(item.target(in: [stopped], livePaneIDs: ["w2:p5"]),
+                       .live(paneID: "w2:p5", agent: stopped))
+        let noTerminal = PromptLogItem(
+            entry: PromptLogEntry(id: "y", createdUnixMs: 1, paneID: "w1:p1", terminalID: "",
+                                  state: .replied),
+            machineAlias: nil, machineLabel: "")
+        XCTAssertNil(noTerminal.target(in: [], livePaneIDs: ["w2:p5"]).paneID,
+                     "a pane id the census does not list opens nothing")
+        XCTAssertEqual(noTerminal.target(in: [], livePaneIDs: ["w1:p1"]).paneID, "w1:p1")
     }
 }
 

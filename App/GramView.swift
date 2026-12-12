@@ -54,9 +54,9 @@ struct GramView: View {
     /// The board's agents (live, local and federated), so the "@" list and the sheet offer
     /// every agent Gram can write to, not only those that wrote in the loaded messages.
     var roster: [AgentInfo] = []
-    /// Prompt history store and open handler for the compact Gram top bar.
+    /// Prompt history store and opener for the compact Gram top bar.
     var promptLog: PromptLogStore? = nil
-    var onOpenPromptLog: ((PromptLogItem) -> Void)? = nil
+    var promptLogOpener: PromptLogOpener? = nil
     /// Whether Gram is the active tab on screen. Tab-bar hosts pass `selectedTab == .gram`
     /// so leaving Gram unmounts the eager feed instead of keeping it in the hierarchy for
     /// background snapshots; standalone hosts keep the default `true`.
@@ -916,12 +916,11 @@ struct GramView: View {
     /// Search (when there is something to filter), prompt history (compact), and Inbox / Saved.
     private var headerTrailing: some View {
         HStack(spacing: 0) {
-            if hSizeClass != .regular, let promptLog, let onOpenPromptLog {
+            if hSizeClass != .regular, let promptLog, let promptLogOpener {
                 PromptLogToolbarButton(
                     store: promptLog,
                     client: client,
-                    agents: roster,
-                    onOpen: onOpenPromptLog,
+                    opener: promptLogOpener,
                     inSectionBar: false,
                     identifier: "gram-prompt-log-button"
                 )

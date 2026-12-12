@@ -45,7 +45,7 @@ struct PaneKeepAliveContainer: View {
     /// Optional prompt log store & navigation for the pane header capsule clock button.
     var promptLog: PromptLogStore? = nil
     var rosterAgents: [AgentInfo] = []
-    var onOpenPromptLog: ((PromptLogItem) -> Void)? = nil
+    var promptLogOpener: PromptLogOpener? = nil
 
     var body: some View {
         ZStack {
@@ -65,7 +65,7 @@ struct PaneKeepAliveContainer: View {
                     onClose: onClose,
                     promptLog: promptLog,
                     rosterAgents: rosterAgents,
-                    onOpenPromptLog: onOpenPromptLog)
+                    promptLogOpener: promptLogOpener)
                     // STABLE identity — the pane id, NEVER a swipe-varying `currentID`. So a
                     // swipe or an LRU reorder flips visibility without giving the subtree a new
                     // identity (which would dismantle it and re-stream from a cold handshake).
