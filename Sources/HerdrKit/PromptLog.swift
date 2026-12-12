@@ -591,14 +591,52 @@ public struct PromptLogItem: Equatable, Hashable, Identifiable, Sendable {
         return id.hasPrefix(prefix) ? String(id.dropFirst(prefix.count)) : id
     }
 
-    /// The pane Open shows: the live pane of the entry's terminal; nil when that terminal is
-    /// archived or no longer on the board, never whatever pane now holds its old pane id. Only
-    /// an entry without a terminal id opens its pane id.
-    public func openPaneID(in agents: [AgentInfo]) -> String? {
-        guard !entry.terminalID.isEmpty else { return qualifiedPaneID }
-        guard let agent = matchedAgent(in: agents), !agent.isArchived, !agent.paneID.isEmpty
-        else { return nil }
-        return agent.paneID
+    /// Where the prompt's terminal is now, the one answer for both a row's status and its Open
+    /// (herdrup #1012). `agents` is the whole board, archived agents included, so an archived
+    /// terminal keeps its name and avatar; `livePaneIDs` is the census of panes herdr still
+    /// lists (`nil`: no census, every pane counts as live, as `AgentList` reads it).
+    ///
+    /// A known terminal opens only its own live pane: never whatever pane now holds its old
+    /// pane id, and never a pane the census no longer lists. Only an entry without a terminal
+    /// id opens its pane id.
+    public func target(in agents: [AgentInfo], livePaneIDs: Set<String>?) -> PromptLogTarget {
+        let agent = matchedAgent(in: agents)
+        if let agent, agent.isArchived { return .archived(agent) }
+        let paneID: String
+        if entry.terminalID.isEmpty {
+            paneID = qualifiedPaneID
+        } else {
+            guard let agent else { return .unavailable(nil) }
+            paneID = agent.paneID
+        }
+        guard !paneID.isEmpty, livePaneIDs.map({ $0.contains(paneID) }) ?? true else {
+            return .unavailable(agent)
+        }
+        return .live(paneID: paneID, agent: agent)
+    }
+}
+
+/// Where a prompt history row's terminal is (`PromptLogItem.target(in:livePaneIDs:)`).
+public enum PromptLogTarget: Equatable, Sendable {
+    /// Open shows this pane; `agent` is the board's agent in it, when there is one.
+    case live(paneID: String, agent: AgentInfo?)
+    /// The terminal is archived: nothing opens, its board metadata still names it.
+    case archived(AgentInfo)
+    /// The terminal is no longer on the board, or its pane is not in the live census.
+    case unavailable(AgentInfo?)
+
+    /// The board's agent for the prompt's terminal, live, archived or stopped.
+    public var agent: AgentInfo? {
+        switch self {
+        case .live(_, let agent), .unavailable(let agent): return agent
+        case .archived(let agent): return agent
+        }
+    }
+
+    /// The pane Open shows; nil when nothing opens.
+    public var paneID: String? {
+        if case .live(let paneID, _) = self { return paneID }
+        return nil
     }
 }
 

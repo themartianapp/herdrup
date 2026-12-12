@@ -112,6 +112,24 @@ final class VoiceCommandResolverTests: XCTestCase {
         }
     }
 
+    /// The speaker's "to"/"that" draws the boundary: words before it belong to the name even when
+    /// a shorter prefix already names the agent.
+    func testTellMarkerSplitBeatsAShorterName() {
+        let cases = [
+            ("tell the jarvis agent to deploy press enter", "deploy", true),
+            ("tell jarvis's agent to check press enter", "check", true),
+            ("ask the jarvis agent that the build failed", "the build failed", false),
+        ]
+        for (transcript, expected, submit) in cases {
+            guard case .tell(let match, let message, let sends) = resolve(transcript) else {
+                XCTFail("\(transcript) -> \(resolve(transcript))"); continue
+            }
+            XCTAssertEqual(match.agent.id, "pane-jarvis", transcript)
+            XCTAssertEqual(message, expected, transcript)
+            XCTAssertEqual(sends, submit, transcript)
+        }
+    }
+
     func testNegativesStayDictation() {
         XCTAssertEqual(resolve("tell me about the bug"), .noAgent(query: "me"))
         XCTAssertEqual(resolve("open the file"), .noAgent(query: "the file"))

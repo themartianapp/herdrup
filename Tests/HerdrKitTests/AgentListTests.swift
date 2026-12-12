@@ -788,6 +788,14 @@ final class AgentListTests: XCTestCase {
         XCTAssertNil(statusAnchorUnixMs(statusSinceUnixMs: nil, lastCompletedUnixMs: nil))
     }
 
+    /// A decoded `status_since` past Int64's range is no real instant: it falls back like a
+    /// missing one instead of trapping the integer conversion (herdrup #1111).
+    func testAnOutOfRangeStatusSinceFallsBackInsteadOfTrapping() {
+        XCTAssertEqual(statusAnchorUnixMs(statusSinceUnixMs: .max, lastCompletedUnixMs: 42), 42)
+        XCTAssertNil(statusAnchorUnixMs(statusSinceUnixMs: UInt64(Int64.max) + 1, lastCompletedUnixMs: nil))
+        XCTAssertEqual(statusAnchorUnixMs(statusSinceUnixMs: UInt64(Int64.max), lastCompletedUnixMs: 42), .max)
+    }
+
     // MARK: - usage reset token (epoch AND iso; near vs far)
 
     /// The server sends epoch seconds AS A STRING. The app parsed ISO-8601 only, so every

@@ -64,6 +64,40 @@ struct AgentActivityRow: Codable, Hashable, Identifiable {
         unconfirmed = try c.decodeIfPresent(Bool.self, forKey: .unconfirmed) ?? false
         since = try c.decodeIfPresent(Double.self, forKey: .since)
     }
+
+    /// How long this row has been in its state, as the Lock Screen row shows it, or nil
+    /// when it shows no time: idle and stopped rows, a payload without `since`, and a
+    /// `since` that is not a plausible instant (non-finite, zero or negative; the decoder
+    /// accepts any finite Double, so `-1e30` reaches here).
+    ///
+    /// `since` is the host's clock. A start later than `now` (the host runs ahead) is
+    /// clamped to `now`, so the system timer never counts down to zero first.
+    ///
+    /// The day count is clamped in floating point BEFORE the integer conversion: an age
+    /// outside `Int`'s range must not trap the widget.
+    func age(now: Date) -> AgentActivityRowAge? {
+        guard status == .needsYou || status == .working,
+              let since, since.isFinite, since > 0 else { return nil }
+        let start = min(Date(timeIntervalSince1970: since), now)
+        let seconds = now.timeIntervalSince(start)
+        guard seconds >= 86_400 else { return .ticking(since: start) }
+        return .days(Int(min(seconds / 86_400, Double(AgentActivityRowAge.maxDays))))
+    }
+}
+
+/// A roster row's age, decided here rather than in the widget so it is testable on Linux.
+enum AgentActivityRowAge: Hashable {
+    /// Under a day: a system `.timer` counting up from `since`, which is never after now.
+    /// It keeps ticking between pushes, but stays at eight Plex Mono glyphs ("99:59:59",
+    /// 57.6 pt at 12 pt) until 100 hours without a push, far past any Live Activity's
+    /// lifetime, so the widget's 58 pt column holds every value it can show.
+    case ticking(since: Date)
+    /// A day or more: whole days, at most `maxDays`. It cannot tick, so the widget shows
+    /// it as a lower bound ("2d+") that stays true however long the card goes unpushed.
+    case days(Int)
+
+    /// Keeps the day label at five glyphs ("999d+") inside the same column.
+    static let maxDays = 999
 }
 
 struct AgentActivityState: Codable, Hashable {

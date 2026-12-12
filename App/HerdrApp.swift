@@ -206,10 +206,6 @@ struct RootView: View {
         .fullScreenCover(item: $invites.pending) { pending in
             inviteAccept(pending.invite)
         }
-        // The voice HUD sits under a full-screen cover: no command capture runs behind one.
-        .onChange(of: invites.isPresentingCover, initial: true) { _, presented in
-            VoiceCommandCenter.shared.setFullScreenCover("guest-invite", presented: presented)
-        }
         .alert("Can't open this invite", isPresented: Binding(
             get: { invites.failure != nil },
             set: { if !$0 { invites.failure = nil } }
@@ -3073,7 +3069,7 @@ struct TerminalHomeView: View {
                             onNavigate: { slot, delta in navigate(from: slot, delta: delta) },
                             promptLog: promptLog,
                             rosterAgents: agents,
-                            onOpenPromptLog: { openPromptLogItem($0) })
+                            promptLogOpener: promptLogOpener)
                             .opacity(frontID != nil ? 1 : 0)
                             .offset(x: frontID != nil || reduceMotion || !AppMotion.allowed ? 0 : 40)
                             .allowsHitTesting(frontID != nil)
@@ -3096,7 +3092,7 @@ struct TerminalHomeView: View {
                              newestToken: gramNewestToken,
                              roster: orderedSiblings,
                              promptLog: promptLog,
-                             onOpenPromptLog: { openPromptLogItem($0) },
+                             promptLogOpener: promptLogOpener,
                              isTabActive: selectedTab == .gram)
                         .safeAreaInset(edge: .bottom, spacing: 0) { phoneTopicsSwitchNotice }
                         .tag(HomeTab.gram)
@@ -3114,7 +3110,7 @@ struct TerminalHomeView: View {
                         detail: hSizeClass == .regular ? (settingsAnchor ?? .machines) : nil,
                         serverUpdate: serverUpdate,
                         promptLog: promptLog,
-                        onOpenPromptLog: { openPromptLogItem($0) })
+                        promptLogOpener: promptLogOpener)
                         .safeAreaInset(edge: .bottom, spacing: 0) { phoneTopicsSwitchNotice }
                         .tag(HomeTab.settings)
                         .badge(settingsBadge)
@@ -3737,8 +3733,6 @@ struct TerminalHomeView: View {
             applyDeepLink()
         }) {
             ForkNoticeView(onDismiss: { showForkNotice = false })
-                .onAppear { VoiceCommandCenter.shared.setFullScreenCover("fork-notice", presented: true) }
-                .onDisappear { VoiceCommandCenter.shared.setFullScreenCover("fork-notice", presented: false) }
         }
         .coversChat(activeCover != nil || showForkNotice)
         .onChange(of: agents, initial: true) { _, roster in
@@ -4195,11 +4189,18 @@ struct TerminalHomeView: View {
         PromptLogToolbarButton(
             store: promptLog,
             client: client,
-            agents: agents,
-            onOpen: { openPromptLogItem($0) },
+            opener: promptLogOpener,
             inSectionBar: true,
             identifier: identifier
         )
+    }
+
+    /// One prompt history opener for every clock button: the whole displayed board, archived
+    /// agents included, and the live-pane census (herdrup #1012).
+    private var promptLogOpener: PromptLogOpener {
+        PromptLogOpener(agents: displayedRoster.agents, livePaneIDs: livePaneIDs) { item, target in
+            openPromptLogItem(item, target: target)
+        }
     }
 
     private func promptLogMachines() -> [GuestMachine] {
@@ -4218,11 +4219,12 @@ struct TerminalHomeView: View {
         )
     }
 
-    /// Opens the prompt's own live pane; a prompt whose terminal is archived or gone opens
-    /// nothing (its row says so) rather than whatever pane now holds the old pane id.
-    private func openPromptLogItem(_ item: PromptLogItem) {
-        guard let targetPaneID = item.openPaneID(in: displayedRoster.agents) else { return }
-        let info = item.matchedAgent(in: displayedRoster.agents)
+    /// Opens the prompt's own live pane, resolved by the row the reader tapped
+    /// (`PromptLogOpener`); a prompt whose terminal is archived, stopped or gone opens nothing
+    /// (its row says so) rather than whatever pane now holds the old pane id.
+    private func openPromptLogItem(_ item: PromptLogItem, target: PromptLogTarget) {
+        guard let targetPaneID = target.paneID else { return }
+        let info = target.agent
         open(PaneSlot(
             paneID: targetPaneID,
             title: info?.displayName ?? item.entry.displayAgentName,
@@ -6712,7 +6714,7 @@ struct TerminalPaneContent: View {
     private let router = InputRouter()
     private let promptLog: PromptLogStore?
     private let rosterAgents: [AgentInfo]
-    private let onOpenPromptLog: ((PromptLogItem) -> Void)?
+    private let promptLogOpener: PromptLogOpener?
 
     /// `initialReply` pre-fills the reply box — used when opening a freshly-spawned
     /// agent's pane with the new-agent task ready to send. The agent is not
@@ -6724,7 +6726,7 @@ struct TerminalPaneContent: View {
          initialReply: String = "", isForeground: Bool = true,
          onNavigate: @escaping (Int) -> Void = { _ in }, onClose: @escaping () -> Void = {},
          promptLog: PromptLogStore? = nil, rosterAgents: [AgentInfo] = [],
-         onOpenPromptLog: ((PromptLogItem) -> Void)? = nil) {
+         promptLogOpener: PromptLogOpener? = nil) {
         self.client = client
         self.paneID = paneID
         self.title = title
@@ -6733,7 +6735,7 @@ struct TerminalPaneContent: View {
         self.onClose = onClose
         self.promptLog = promptLog
         self.rosterAgents = rosterAgents
-        self.onOpenPromptLog = onOpenPromptLog
+        self.promptLogOpener = promptLogOpener
         _agent = State(initialValue: agent)
         _reply = State(initialValue: initialReply)
         _pendingPrefill = State(initialValue: !initialReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -7526,12 +7528,11 @@ struct TerminalPaneContent: View {
                         if !showingChat || topicsPanelOverInbox { setMode(.chat) }
                         chatModel.requestPromptJump(turnID: turnID)
                     }
-                } else if let promptLog, let onOpenPromptLog {
+                } else if let promptLog, let promptLogOpener {
                     PromptLogToolbarButton(
                         store: promptLog,
                         client: client,
-                        agents: rosterAgents,
-                        onOpen: onOpenPromptLog,
+                        opener: promptLogOpener,
                         inSectionBar: false,
                         identifier: "pane-prompt-log-button"
                     )
@@ -9162,9 +9163,9 @@ struct SettingsView: View {
     /// suggestions, groups, inline pickers). Its page rows write the selection the detail
     /// column renders, and the selected row is filled `surfaceRaised`.
     var sidebarSelection: Binding<SettingsSection?>? = nil
-    /// Prompt history store and open handler for the compact Settings top bar.
+    /// Prompt history store and opener for the compact Settings top bar.
     var promptLog: PromptLogStore? = nil
-    var onOpenPromptLog: ((PromptLogItem) -> Void)? = nil
+    var promptLogOpener: PromptLogOpener? = nil
 
     @AppStorage("notify.needsInput") private var notifyNeedsInput = true
     @AppStorage("notify.dies") private var notifyDies = true
@@ -10221,12 +10222,11 @@ struct SettingsView: View {
     // modal presentation gets the close button, and swipe-down also dismisses it.
     private var header: some View {
         SectionTopBar(title: "Settings") {
-            if case .owner(let client) = mode, let promptLog, let onOpenPromptLog {
+            if case .owner(let client) = mode, let promptLog, let promptLogOpener {
                 PromptLogToolbarButton(
                     store: promptLog,
                     client: client,
-                    agents: agents,
-                    onOpen: onOpenPromptLog,
+                    opener: promptLogOpener,
                     inSectionBar: true,
                     identifier: "settings-prompt-log-button"
                 )

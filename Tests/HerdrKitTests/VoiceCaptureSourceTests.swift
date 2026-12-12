@@ -68,16 +68,23 @@ final class VoiceCaptureSourceTests: XCTestCase {
         }
     }
 
-    /// Under a full-screen cover (a guest invite) the listening notice and the composers are
-    /// hidden: a launching request waits for the cover to go within its grace, and no request
-    /// starts a capture behind it.
-    func testAFullScreenCoverHoldsOrDropsTheRequest() {
+    /// Under a presentation (a sheet, a full-screen cover, an alert) the listening notice is
+    /// hidden: a launching request waits for it to go within its grace, and no request starts a
+    /// command capture behind it.
+    func testAPresentationHoldsOrDropsACommandCapture() {
         for source in [VoiceCaptureSource.notification, .intent] {
             let deadline = requested.addingTimeInterval(source.launchGrace)
             XCTAssertEqual(decide(source, obscured: true), .wait(until: deadline))
-            XCTAssertEqual(decide(source, obscured: true, composer: true), .wait(until: deadline))
             XCTAssertEqual(decide(source, after: source.launchGrace, obscured: true), .drop(.obscured))
         }
-        XCTAssertEqual(decide(.djiMic, obscured: true, composer: true), .drop(.obscured))
+        XCTAssertEqual(decide(.djiMic, obscured: true), .drop(.obscured))
+    }
+
+    /// A composer that takes the hardware is on screen, inside the presentation if one is up
+    /// (a covered composer gives the hardware up): it dictates, as a direct transmitter press does.
+    func testAComposerOnAPresentationTakesTheRequest() {
+        for source in [VoiceCaptureSource.djiMic, .notification, .intent] {
+            XCTAssertEqual(decide(source, obscured: true, composer: true), .start(.composer), "\(source)")
+        }
     }
 }

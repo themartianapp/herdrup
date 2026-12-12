@@ -125,7 +125,7 @@ final class PromptLogAutoReadTests: XCTestCase {
         var federated = PromptLogAutoRead()
         XCTAssertEqual(ids(federated.next(chatOf("pi/w9:p1"), batches: batches, agents: agents)), ["pi|mine"])
         let onPi = PromptLogItem(entry: entry("mine"), machineAlias: "pi", machineLabel: "pi")
-        XCTAssertEqual(onPi.openPaneID(in: agents), "pi/w9:p1")
+        XCTAssertEqual(onPi.target(in: agents, livePaneIDs: nil).paneID, "pi/w9:p1")
         XCTAssertNil(PromptLogItem(entry: entry("mine"), machineAlias: "mac", machineLabel: "mac")
             .matchedAgent(in: agents))
     }

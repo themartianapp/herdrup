@@ -169,6 +169,24 @@ enum MockWireFixtures {
             "read": true,
             "needs_you": false,
         ],
+        // trend-scout's pane w2:p1 is out of `demoLivePaneIDs` (stopped): its row says
+        // Unavailable and offers no Open (herdrup#1012).
+        [
+            "id": "pl-stopped-1",
+            "created_unix_ms": 1_732_790_000_000,
+            "pane_id": "w2:p1",
+            "agent": "codex",
+            "agent_name": "trend-scout",
+            "author": "owner",
+            "via": "chat",
+            "text": "Re-run the scout on the new feed",
+            "text_truncated": false,
+            "state": "replied",
+            "replied_unix_ms": 1_732_790_120_000,
+            "reply": "Exited with code 1.",
+            "read": true,
+            "needs_you": false,
+        ],
     ]}
 
     static func promptLogGuestEntry() -> [String: Any] {[

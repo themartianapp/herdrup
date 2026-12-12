@@ -24,10 +24,22 @@ final class SpeechDictator: ObservableObject {
     @Published private(set) var transcript: String = ""
     /// A user-facing note (permission denied, unavailable, OpenRouter error), surfaced by `MicButton`.
     @Published private(set) var note: String?
-    /// Whether `transcript` is the recognizer's settled text: every kept word final (on-device)
-    /// or the cloud's whole result. Read when the state returns to idle; only a settled
-    /// transcript may send ("press enter").
-    private(set) var lastTranscriptIsFinal = false
+
+    /// How a session ended: what it heard and whether that is the recognizer's settled text
+    /// (every kept word final on-device, or the cloud's whole result). Only a settled transcript
+    /// may send ("press enter"). Text and settledness travel together, so no reader pairs a
+    /// transcript with another session's finality.
+    struct Outcome: Equatable {
+        /// Distinguishes two sessions that ended with the same text.
+        let id: Int
+        let transcript: String
+        let isFinal: Bool
+    }
+
+    /// Published once each time a session returns to idle (stopped, finished, cancelled, or
+    /// failed), after `state` is already `.idle`.
+    @Published private(set) var outcome: Outcome?
+    private var outcomeCount = 0
 
     /// Chosen when an on-device session starts (see `DictationLocale`), so a language the user
     /// sets up while the app is running is picked up without a relaunch.
@@ -105,7 +117,6 @@ final class SpeechDictator: ObservableObject {
         recovery = DictationRecovery()
         transcript = ""
         note = nil
-        lastTranscriptIsFinal = false
         generation &+= 1
         let attempt = generation
 
@@ -214,8 +225,14 @@ final class SpeechDictator: ObservableObject {
         finishTimeout = nil
         generation &+= 1   // invalidate any in-flight callbacks from this session
         finishAudio()
-        lastTranscriptIsFinal = accumulator.isComplete && !finishInterrupted
+        end(isFinal: accumulator.isComplete && !finishInterrupted)
+    }
+
+    /// The session is over: idle, then its outcome.
+    private func end(isFinal: Bool) {
         state = .idle
+        outcomeCount &+= 1
+        outcome = Outcome(id: outcomeCount, transcript: transcript, isFinal: isFinal)
     }
 
     /// Abort recording or an in-flight cloud transcription without delivering a transcript
@@ -226,13 +243,12 @@ final class SpeechDictator: ObservableObject {
         finishingOnDevice = false
         finishTimeout?.cancel()
         finishTimeout = nil
-        lastTranscriptIsFinal = false
         transcribeTask?.cancel()
         transcribeTask = nil
         finishAudio()
         pcmBuffer.reset()
         activeAPIKey = nil
-        state = .idle
+        end(isFinal: false)
     }
 
     // MARK: - internals
@@ -364,7 +380,7 @@ final class SpeechDictator: ObservableObject {
         finishAudio()
         pcmBuffer.reset()
         activeAPIKey = nil
-        state = .idle
+        end(isFinal: false)
         note = "Audio input changed during recording. Tap the mic to try again."
     }
 
@@ -375,19 +391,19 @@ final class SpeechDictator: ObservableObject {
         guard !interrupted else {
             pcmBuffer.reset()
             activeAPIKey = nil
-            state = .idle
+            end(isFinal: false)
             note = "Audio input changed during recording. Tap the mic to try again."
             return
         }
         let drained = pcmBuffer.drain()
         guard drained.samples.count >= VoiceWAVEncoder.minSampleCount else {
             activeAPIKey = nil
-            state = .idle
+            end(isFinal: false)
             note = OpenRouterVoiceError.audioTooShort.userMessage
             return
         }
         guard let apiKey = activeAPIKey, !apiKey.isEmpty else {
-            state = .idle
+            end(isFinal: false)
             note = OpenRouterVoiceError.missingAPIKey.userMessage
             return
         }
@@ -412,19 +428,18 @@ final class SpeechDictator: ObservableObject {
                 guard let self, self.state == .transcribing, self.generation == gen else { return }
                 self.transcribeTask = nil
                 self.transcript = cleaned
-                self.lastTranscriptIsFinal = true
-                self.state = .idle
+                self.end(isFinal: true)
             } catch let err as OpenRouterVoiceError {
                 guard let self, self.state == .transcribing, self.generation == gen else { return }
                 self.transcribeTask = nil
-                self.state = .idle
+                self.end(isFinal: false)
                 if err != .cancelled {
                     self.note = err.userMessage
                 }
             } catch {
                 guard let self, self.state == .transcribing, self.generation == gen else { return }
                 self.transcribeTask = nil
-                self.state = .idle
+                self.end(isFinal: false)
                 if !(error is CancellationError) {
                     self.note = "Couldn't transcribe audio: \(error.localizedDescription)"
                 }
@@ -791,19 +806,19 @@ struct MicButton: View {
         }
         // Mirror BUSY (requesting, recording, or transcribing), so the parent gates Send from the
         // moment the mic is tapped until transcription finishes.
-        .onChange(of: dictator.state) { old, state in
+        .onChange(of: dictator.state) { _, state in
             recording?.wrappedValue = dictator.isBusy
             if state == .recording { meter?.begin() } else { meter?.end() }
             if state != .recording && state != .requesting {
                 startedByHardware = false
             }
-            if state == .idle || state == .denied || state == .unavailable, let capture = hardwareCommandSession {
-                hardwareCommandSession = nil
-                let wasBusy = old == .recording || old == .requesting || old == .transcribing
-                if state == .idle, wasBusy {
-                    applyVoiceCommand(capture, transcript: dictator.transcript, isFinal: dictator.lastTranscriptIsFinal)
-                }
-            }
+            if state == .denied || state == .unavailable { hardwareCommandSession = nil }
+        }
+        // A hardware-started session decides what it heard once it ends.
+        .onChange(of: dictator.outcome) { _, outcome in
+            guard let outcome, let capture = hardwareCommandSession else { return }
+            hardwareCommandSession = nil
+            applyVoiceCommand(capture, transcript: outcome.transcript, isFinal: outcome.isFinal)
         }
         .onAppear { syncDJIMicTarget() }
         .onChange(of: isActive) { _, active in

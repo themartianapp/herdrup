@@ -765,7 +765,9 @@ public func accountDisplayLabel(accountID: String?, accounts: [CredentialAccount
 /// `status_since` — an approximate timer beats none, and on those servers both screens
 /// still agree because both land here.
 public func statusAnchorUnixMs(statusSinceUnixMs: UInt64?, lastCompletedUnixMs: Int64?) -> Int64? {
-    if let since = statusSinceUnixMs { return Int64(since) }
+    // `Int64(exactly:)`: a decoded `status_since` past Int64's range would trap `Int64(_:)`.
+    // It is not a real instant, so the completed-turn stamp stands in as for an older daemon.
+    if let since = statusSinceUnixMs, let anchor = Int64(exactly: since) { return anchor }
     return lastCompletedUnixMs
 }
 

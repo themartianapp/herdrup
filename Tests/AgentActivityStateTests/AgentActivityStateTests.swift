@@ -321,4 +321,50 @@ final class AgentActivityStateTests: XCTestCase {
         XCTAssertLessThan(data.count, 2048,
                           "encoded state with 5 max-length rows (\(data.count) bytes) must stay well under 2 KB (APNs cap is 4 KB)")
     }
+
+    // MARK: - row age (herdrup #1108, #1111)
+
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func row(_ status: AgentActivityStatus = .needsYou, since: Double?) -> AgentActivityRow {
+        AgentActivityRow(id: "p1", name: "worker", status: status, since: since)
+    }
+
+    /// A host clock ahead of the phone must not hand the system timer a future start, which
+    /// it would count DOWN to zero before counting up.
+    func testARowStartLaterThanNowTicksFromNow() {
+        XCTAssertEqual(row(since: now.timeIntervalSince1970 + 90).age(now: now), .ticking(since: now))
+        XCTAssertEqual(row(.working, since: now.timeIntervalSince1970 - 90).age(now: now),
+                       .ticking(since: now.addingTimeInterval(-90)))
+    }
+
+    /// From a day on, a capped day count, so the label never outgrows the timer column.
+    func testADayOrMoreIsABoundedDayCount() {
+        XCTAssertEqual(row(since: now.timeIntervalSince1970 - 86_399).age(now: now),
+                       .ticking(since: now.addingTimeInterval(-86_399)))
+        XCTAssertEqual(row(since: now.timeIntervalSince1970 - 86_400 * 3 - 5).age(now: now), .days(3))
+        XCTAssertEqual(row(since: 1).age(now: Date(timeIntervalSince1970: 1e300)),
+                       .days(AgentActivityRowAge.maxDays))
+    }
+
+    /// The decoder accepts any finite Double. A decoded `since` that is no real instant
+    /// shows no time and must not trap converting a day count to `Int`.
+    func testADecodedOutOfRangeSinceShowsNoTimeAndDoesNotTrap() throws {
+        let decoded = try JSONDecoder().decode(
+            AgentActivityRow.self,
+            from: Data(#"{"id":"p1","name":"worker","status":"needsYou","since":-1e30}"#.utf8))
+        XCTAssertNil(decoded.age(now: now))
+        XCTAssertNil(row(since: 0).age(now: now))
+        XCTAssertNil(row(since: .infinity).age(now: now))
+        XCTAssertNil(row(since: .nan).age(now: now))
+        XCTAssertEqual(row(since: 1e30).age(now: now), .ticking(since: now))
+    }
+
+    /// Idle and stopped rows show no time, and neither does a payload without `since`.
+    func testOnlyWaitingAndWorkingRowsShowAnAge() {
+        let since = now.timeIntervalSince1970 - 60
+        XCTAssertNil(row(.idle, since: since).age(now: now))
+        XCTAssertNil(row(.stopped, since: since).age(now: now))
+        XCTAssertNil(row(since: nil).age(now: now))
+    }
 }

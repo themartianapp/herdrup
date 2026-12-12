@@ -21,6 +21,11 @@ import SwiftUI
 /// notification a background press posts, and the "Dictate to herdrup" App Intent. It needs no
 /// view; a request that launched the app waits (`VoiceCaptureRequestPolicy`) for HerdrUp to be
 /// active, uncovered, and the roster to load.
+///
+/// "Uncovered" is read from the window (`windowIsCovered`), not reported by presenters: the HUD
+/// and the screen a result opens sit under anything presented over the root (a sheet, a
+/// full-screen cover, an alert, a system picker), so no command capture runs, decides, or offers
+/// its picker behind one, whichever view presented it.
 @MainActor
 final class VoiceCommandCenter: ObservableObject {
     static let shared = VoiceCommandCenter()
@@ -64,7 +69,9 @@ final class VoiceCommandCenter: ObservableObject {
 
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var liveTranscript = ""
-    @Published private(set) var feedback: Feedback?
+    @Published private(set) var feedback: Feedback? {
+        didSet { updateCoverWatch() }
+    }
     /// The owner home's machine and session; nil before a home first reports.
     @Published private(set) var scope: VoiceCommandScope?
     /// The connected host's live agents, with their aliases.
@@ -79,19 +86,21 @@ final class VoiceCommandCenter: ObservableObject {
     /// Created on the first capture, so launching the app never builds an audio engine.
     private var dictator: SpeechDictator?
     private var cancellables: Set<AnyCancellable> = []
-    private var previousState: SpeechDictationState = .idle
     /// From `startCapture` until its transcript is decided; a cancel clears it first, so the idle
     /// that follows a cancel decides nothing.
-    private var capture: VoiceCapture?
+    private var capture: VoiceCapture? {
+        didSet { updateCoverWatch() }
+    }
     private var captureSource: VoiceCaptureSource?
     private var drafts: [String: ComposerDraft] = [:]
     private var chatRequests: [String: Date] = [:]
-    /// Full-screen covers over the window (the guest invite, the fork notice): the HUD would sit
-    /// behind them, so no command capture runs while one shows.
-    private var fullScreenCovers: Set<String> = []
     private var noticeTask: Task<Void, Never>?
-    private var pendingRequest: PendingRequest?
+    private var pendingRequest: PendingRequest? {
+        didSet { updateCoverWatch() }
+    }
     private var pendingDeadline: Task<Void, Never>?
+    /// Watches the window for presentations while something here would sit behind one.
+    private var coverWatch: Task<Void, Never>?
     #if DEBUG
     /// `HERDR_MOCK_VOICE_TRANSCRIPT=<text>` (UI tests): the first roster report requests a
     /// capture, as a DJI Mic press's "Tap to dictate" notification does, that hears `<text>`
@@ -182,17 +191,49 @@ final class VoiceCommandCenter: ObservableObject {
         show(.scopeChanged)
     }
 
-    // MARK: - Full-screen covers
+    // MARK: - Presentations over the window
 
-    /// A full-screen cover appeared or left. One appearing cancels a running capture and closes
-    /// the picker (both would sit behind it); the last one leaving serves a held request.
-    func setFullScreenCover(_ id: String, presented: Bool) {
-        if presented {
-            guard fullScreenCovers.insert(id).inserted else { return }
+    /// Something is presented over the foreground window's root: every SwiftUI sheet,
+    /// full-screen cover, alert, and confirmation dialog, and every system picker, presents a
+    /// view controller there, so a new presenter cannot forget to count.
+    private var windowIsCovered: Bool {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .filter { $0.activationState == .foregroundActive }
+            .flatMap(\.windows)
+            .contains { $0.rootViewController?.presentedViewController != nil }
+    }
+
+    private var pickerIsUp: Bool {
+        if case .choose = feedback { return true }
+        return false
+    }
+
+    /// Watches the window while a capture runs, the picker shows, or a request is held: UIKit
+    /// announces no presentation, and these are short-lived, so a light poll stands in.
+    private func updateCoverWatch() {
+        guard capture != nil || pickerIsUp || pendingRequest != nil else {
+            coverWatch?.cancel()
+            coverWatch = nil
+            return
+        }
+        guard coverWatch == nil else { return }
+        coverWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard !Task.isCancelled, let self else { return }
+                self.checkCover()
+            }
+        }
+    }
+
+    /// A presentation appearing cancels a running capture and closes the picker (both would sit
+    /// behind it); once nothing covers the window a held request is served.
+    private func checkCover() {
+        if windowIsCovered {
             if capture != nil { cancelCapture() }
-            if case .choose = feedback { dismissNotice() }
-        } else {
-            guard fullScreenCovers.remove(id) != nil else { return }
+            if pickerIsUp { dismissNotice() }
+        } else if pendingRequest != nil {
             servicePendingRequest(isAppActive: UIApplication.shared.applicationState == .active)
         }
     }
@@ -222,7 +263,7 @@ final class VoiceCommandCenter: ObservableObject {
             now: Date(),
             isAppActive: isAppActive,
             running: activity,
-            isObscured: !fullScreenCovers.isEmpty,
+            isObscured: windowIsCovered,
             hasActiveComposer: DJIMicController.shared.hasActiveComposer,
             hasAgents: !agents.isEmpty
         )
@@ -354,12 +395,18 @@ final class VoiceCommandCenter: ObservableObject {
             .removeDuplicates()
             .sink { [weak self] state in self?.dictatorStateChanged(to: state) }
             .store(in: &cancellables)
+        // The command capture is decided from the session's outcome, which carries its own text
+        // and settledness. A cancel clears `capture` first, so its outcome decides nothing.
+        dictator.$outcome
+            .compactMap { $0 }
+            .sink { [weak self] outcome in
+                self?.decideCapture(transcript: outcome.transcript, isFinal: outcome.isFinal)
+            }
+            .store(in: &cancellables)
         return dictator
     }
 
     private func dictatorStateChanged(to state: SpeechDictationState) {
-        let wasBusy = previousState == .recording || previousState == .requesting || previousState == .transcribing
-        previousState = state
         switch state {
         case .requesting, .recording:
             phase = .listening
@@ -367,12 +414,6 @@ final class VoiceCommandCenter: ObservableObject {
             phase = .transcribing
         case .idle:
             phase = .idle
-            guard wasBusy, let id = capture?.id else { return }
-            // `@Published` emits before the new value is stored; read the transcript after it lands.
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.capture?.id == id, let dictator = self.dictator else { return }
-                self.decideCapture(transcript: dictator.transcript, isFinal: dictator.lastTranscriptIsFinal)
-            }
         case .denied, .unavailable:
             phase = .idle
             capture = nil
@@ -383,12 +424,14 @@ final class VoiceCommandCenter: ObservableObject {
         }
     }
 
-    /// A command capture ended: decide what it heard, in the scope it started in.
+    /// A command capture ended: decide what it heard, in the scope it started in. One that ends
+    /// under a presentation acts on nothing: its result would open a screen behind it.
     private func decideCapture(transcript: String, isFinal: Bool) {
         guard let capture else { return }
         self.capture = nil
         captureSource = nil
         phase = .idle
+        guard !windowIsCovered else { return }
         execute(VoiceCommandDecider.decide(
             capture: capture,
             transcript: transcript,

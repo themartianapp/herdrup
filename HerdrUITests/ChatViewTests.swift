@@ -1062,13 +1062,17 @@ final class ChatViewTests: XCTestCase {
 
     private static let promptRow = NSPredicate(format: "identifier BEGINSWITH %@", "agent-prompt-history-row-")
 
-    /// Opens herdr-app in Chat, waits for its newest page, then opens its prompt history.
-    private func openPromptHistory(_ environment: [String: String] = [:]) -> (XCUIApplication, XCUIElement) {
+    /// Opens herdr-app in Chat, waits for its newest page, runs `beforeOpening` on the landed
+    /// chat, then opens its prompt history.
+    private func openPromptHistory(_ environment: [String: String] = [:],
+                                   beforeOpening: (XCUIApplication, XCUIElement) -> Void = { _, _ in })
+        -> (XCUIApplication, XCUIElement) {
         let app = launch("chatview", environment)
         openAgent("herdr-app", in: app)
         let chat = app.otherElements["chat-view"].firstMatch
         XCTAssertTrue(chat.exists(within: 10), "an omp agent should open in Chat")
         XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
+        beforeOpening(app, chat)
         let clock = app.buttons["pane-prompt-log-button"].firstMatch
         XCTAssertTrue(clock.exists(within: 6), "a transcript-capable agent has its prompt history")
         clock.tap()
@@ -1077,9 +1081,30 @@ final class ChatViewTests: XCTestCase {
         return (app, sheet)
     }
 
-    /// With Chat available the rows are buttons, and picking one jumps there in Chat.
+    /// With Chat available the rows are buttons, and picking one jumps there in Chat: question
+    /// 38 (the fifth newest prompt, below the two mockup turns and questions 40 and 39) is
+    /// above the viewport once Chat lands at the bottom, and picking its row brings it in.
     func testPromptHistoryRowsAreSelectableWhileChatIsAvailable() {
-        let (app, sheet) = openPromptHistory()
+        let text = "Synthetic question 38: is check 38 green?"
+        var chat: XCUIElement!
+        var target: XCUIElement!
+        // On screen: in the chat, below the foot of the pane's floating header (#1114), which rows
+        // scroll under (as in testUpArrowJumpsToMyPreviousMessageAcrossAnOlderPage).
+        func onScreen(_ app: XCUIApplication) -> Bool {
+            let edge = app.descendants(matching: .any)["pane-header-edge"].firstMatch
+            let top = edge.exists ? max(chat.frame.minY, edge.frame.maxY) : chat.frame.minY
+            return target.exists && !target.frame.isEmpty
+                && chat.frame.contains(CGPoint(x: target.frame.midX, y: target.frame.minY + 1))
+                && target.frame.minY >= top - 1
+        }
+        let (app, sheet) = openPromptHistory { app, landedChat in
+            chat = landedChat
+            target = app.staticTexts[text].firstMatch
+            // Chat lands on the newest turn; the history opens only once it has.
+            XCTAssertTrue(app.buttons["chat-jump-latest"].firstMatch.waitForNotHittable(timeout: 8),
+                          "Chat should land at the newest turn")
+            XCTAssertFalse(onScreen(app), "question 38 starts above the viewport, so only a jump can bring it in")
+        }
         let rows = app.buttons.matching(Self.promptRow)
         XCTAssertTrue(rows.firstMatch.exists(within: 8), "the owner's prompts should list as selectable rows")
         XCTAssertFalse(app.descendants(matching: .any)["agent-prompt-history-unavailable-banner"].exists,
@@ -1087,9 +1112,86 @@ final class ChatViewTests: XCTestCase {
         rows.firstMatch.waitForSettledFrame()
         attach(app, "prompt-history-selectable")
 
-        rows.firstMatch.tap()
+        let row = rows.matching(NSPredicate(format: "label BEGINSWITH %@", text)).firstMatch
+        XCTAssertTrue(row.waitForHittable(timeout: 6), "question 38 should list as a selectable row")
+        row.tap()
         XCTAssertTrue(sheet.gone(within: 6), "picking a prompt closes the history")
-        XCTAssertTrue(app.otherElements["chat-view"].firstMatch.exists(within: 6), "and lands in Chat")
+        XCTAssertTrue(chat.exists(within: 6), "and lands in Chat")
+        XCTAssertTrue(poll(8, every: 0.3) { onScreen(app) },
+                      "picking question 38 jumps Chat to it (frame \(target.frame), chat \(chat.frame))")
+        attach(app, "prompt-history-jumped")
+    }
+
+    // MARK: Read once seen (#1131)
+
+    /// `HERDR_MOCK_PROMPT_LOG=1`: herdr logs question 37 to herdr-app, finished and unread, its
+    /// reply preview that turn's reply. A reply row lying wholly under the pane's floating header
+    /// (#1114) is in the scroll view's bounds but not seen: after the dwell it is still unread.
+    /// Scrolled below the header's foot it is seen, and the app marks it read on its own. The
+    /// probe (`chat-mock-prompt-log-marked`) lists what herdr was asked to mark.
+    func testAReplyUnderTheHeaderIsNotReadUntilItScrollsIntoView() {
+        let probe = { (app: XCUIApplication) in
+            app.descendants(matching: .any)["chat-mock-prompt-log-marked"].firstMatch
+        }
+        let (app, sheet) = openPromptHistory(["HERDR_MOCK_PROMPT_LOG": "1"]) { app, _ in
+            XCTAssertTrue(app.buttons["chat-jump-latest"].firstMatch.waitForNotHittable(timeout: 8),
+                          "Chat should land at the newest turn")
+            XCTAssertEqual(probe(app).label, "none", "precondition: question 37's reply is above the viewport, unread")
+        }
+        // Question 38 jumps to the top of the chat, below the header: question 37's reply, just
+        // above it, is under the header or above the screen.
+        let rows = app.buttons.matching(Self.promptRow)
+        let row = rows.matching(NSPredicate(format: "label BEGINSWITH %@",
+                                            "Synthetic question 38: is check 38 green?")).firstMatch
+        XCTAssertTrue(row.waitForHittable(timeout: 8), "question 38 should list as a selectable row")
+        row.tap()
+        XCTAssertTrue(sheet.gone(within: 6), "picking a prompt closes the history")
+        let chat = app.otherElements["chat-view"].firstMatch
+        XCTAssertTrue(chat.exists(within: 6))
+        let question = app.staticTexts["Synthetic question 38: is check 38 green?"].firstMatch
+        XCTAssertTrue(poll(8, every: 0.3) { question.exists && question.isHittable }, "Chat jumped to question 38")
+        question.waitForSettledFrame()
+
+        let edge = app.descendants(matching: .any)["pane-header-edge"].firstMatch
+        let headerTopProbe = app.descendants(matching: .any)["find-step-probe"].firstMatch
+        XCTAssertTrue(edge.exists, "the pane's floating header")
+        let reply = app.staticTexts["Check 37 is green."].firstMatch
+        // The reply's text clears the header's foot by 16 pt, room for its row's own padding.
+        let margin: CGFloat = 16
+        func underHeader() -> Bool {
+            let top = headerTopProbe.exists ? headerTopProbe.frame.minY : chat.frame.minY
+            return reply.exists && !reply.frame.isEmpty && reply.frame.minY >= top - 0.5
+                && reply.frame.maxY <= edge.frame.maxY - margin
+        }
+        // A slow drag held before it lifts moves the rows by about its length, with no fling.
+        func dragRows(down dy: CGFloat) {
+            let top = max(chat.frame.minY, edge.frame.maxY)
+            let start = chat.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: chat.frame.width / 2, dy: (top + chat.frame.maxY) / 2 - chat.frame.minY))
+            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: dy)),
+                        withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        // Bring the reply down from above in short steps, never past the header's foot.
+        for _ in 0..<10 where !underHeader() {
+            if reply.exists, reply.frame.maxY > edge.frame.maxY - margin { break }
+            dragRows(down: reply.exists ? max(4, (edge.frame.maxY - margin - 4 - reply.frame.maxY) * 0.8) : 16)
+            if reply.exists { reply.waitForSettledFrame() }
+        }
+        XCTAssertTrue(underHeader(),
+                      "precondition: question 37's reply lies wholly under the header (reply \(reply.frame), foot \(edge.frame))")
+        attach(app, "chat-reply-under-header")
+        XCTAssertFalse(poll(2.5, every: 0.25) { probe(app).label != "none" },
+                       "a reply under the header is not seen: nothing is marked after the dwell (\(probe(app).label))")
+        XCTAssertTrue(underHeader(), "and it stayed under the header throughout")
+
+        // Below the header's foot it shows, and once it has held for the dwell it is read.
+        dragRows(down: edge.frame.maxY - reply.frame.minY + 60)
+        reply.waitForSettledFrame()
+        XCTAssertTrue(reply.isHittable && reply.frame.minY >= edge.frame.maxY,
+                      "the reply scrolled into view (reply \(reply.frame), foot \(edge.frame))")
+        XCTAssertTrue(poll(6, every: 0.25) { probe(app).label == "pl-q37" },
+                      "a reply in view is marked read on its own (\(probe(app).label))")
+        attach(app, "chat-reply-in-view-read")
     }
 
     /// `HERDR_MOCK_CHAT_REFUSE_AFTER=1`: the first page loads, then the agent refuses its

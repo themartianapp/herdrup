@@ -49,25 +49,52 @@ final class StatusMotionTests: XCTestCase {
     private func moves(_ shape: XCUIElement) -> Bool {
         XCTAssertTrue(shape.exists(within: 10), "the status shape should be on screen")
         usleep(250_000)   // Kept: photos over time are the measurement of motion.
-        let frame = shape.frame
+        return changedPhotos(of: shape.frame, named: shape.identifier, expectingMotion: true) >= 2
+    }
+
+    /// How many of four photos of `frame`, 0.25 s apart, differ from a first one taken at once
+    /// (see `moves`); -1 (after failing the test) when `frame` is not on the screen. A shape
+    /// that holds still changes none. The first photo is attached when the count goes against
+    /// `expectingMotion` (fewer than two changed, or any did).
+    private func changedPhotos(of frame: CGRect, named name: String, expectingMotion: Bool) -> Int {
         let first = XCUIScreen.main.screenshot()
         guard let firstPixels = pixels(of: frame, in: first) else {
             XCTFail("the status shape's frame \(frame) is not on the screen")
-            return false
+            return -1
         }
         var changed = 0
         for _ in 0..<4 {
             usleep(250_000)   // Kept: the interval between photos.
             guard let photo = pixels(of: frame, in: XCUIScreen.main.screenshot()) else {
                 XCTFail("the status shape's frame \(frame) is not on the screen")
-                return false
+                return -1
             }
             if photo != firstPixels { changed += 1 }
         }
-        if changed >= 2 { return true }
         // Keep the whole first photo in the result bundle: it also shows what was in front.
-        attach(first, "\(shape.identifier) at \(frame) held still (\(changed)/4 photos changed)")
-        return false
+        if expectingMotion ? changed < 2 : changed > 0 {
+            attach(first, "\(name) at \(frame): \(changed)/4 photos changed")
+        }
+        return changed
+    }
+
+    /// The `StatusDot` of a chat card row (`ChatReviewRow`, `ChatCiCheckRow`, `ChatCiJobRowView`):
+    /// the dot is hidden from accessibility inside the row's one element, and sits alone in the
+    /// row's leading column, 12 pt wide (`Space.stackLarge`) before an 8 pt gap, the row's
+    /// full height. That column, and nothing else of the row (its ticking elapsed time), is
+    /// photographed. The row's frame is read once it has settled (a sheet slides in).
+    private func dotColumn(of row: XCUIElement) -> CGRect {
+        XCTAssertTrue(row.waitForHittable(timeout: 10), "the row should be on screen: \(row)")
+        row.waitForSettledFrame()
+        let frame = row.frame
+        return CGRect(x: frame.minX, y: frame.minY, width: 12, height: frame.height)
+    }
+
+    /// A chat card row by its identifier and the start of its accessibility label.
+    private func chatRow(_ app: XCUIApplication, _ identifier: String, _ label: String) -> XCUIElement {
+        app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@ AND label BEGINSWITH %@", identifier, label))
+            .firstMatch
     }
 
     /// The pixels of `frame` (points) in `shot`, PNG-encoded; nil when none of it is there.
@@ -122,6 +149,65 @@ final class StatusMotionTests: XCTestCase {
         sleep(1)   // Kept: as above, on Settings.
         app.buttons["Agents"].firstMatch.tap()
         XCTAssertTrue(moves(ring(app)), "back from Settings, the working row's ring turns again")
+        app.terminate()
+    }
+
+    /// Chat's running review and CI dots pulse on screen (herdrup#1227, #1235): motion on, the
+    /// `chatview` mock with its two gitmoot reviews (`HERDR_CHAT_UX_REVIEWS`) and two CI checks
+    /// (`HERDR_CHAT_UX_CI_CHECKS`). The running review's dot and the running check's dot change
+    /// opacity; so does the running job's in the check's sheet. Their finished neighbours, the
+    /// approved review and the passed `clippy` job, hold still with motion on.
+    /// `HERDR_MOCK_STILL` keeps the roster's ring and the chat's working dots out of the photos.
+    func testChatReviewAndCiDotsPulseOnlyWhileRunning() {
+        let app = XCUIApplication.launched(mock: "chatview", environment: [
+            "HERDR_STEADY_CARET": "1", "HERDR_MOCK_STILL": "1",
+            "HERDR_CHAT_UX_REVIEWS": "1", "HERDR_CHAT_UX_CI_CHECKS": "1",
+            // These tests photograph the shapes moving.
+            "HERDR_NO_ANIMATIONS": "0",
+        ])
+        // As ChatUXSmokeTests: a still herdr-app may sit in a folded Idle group.
+        let agent = app.staticTexts["herdr-app"].firstMatch
+        if !agent.exists(within: 5) {
+            let idle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch
+            if idle.exists(within: 5) { idle.tap() }
+        }
+        XCTAssertTrue(agent.exists(within: 15), "the home should list herdr-app")
+        agent.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["chat-view"].firstMatch.exists(within: 12))
+
+        let running = chatRow(app, "chat-gitmoot-review-row", "PR #697 · herdr,")
+        XCTAssertTrue(running.exists(within: 12), "the running review should list: \(app.debugDescription)")
+        XCTAssertGreaterThanOrEqual(changedPhotos(of: dotColumn(of: running), named: "running review dot",
+                                                  expectingMotion: true), 2,
+                                    "the running review's dot pulses on screen")
+        let check = chatRow(app, "chat-ci-check-row", "PR #748")
+        XCTAssertTrue(check.exists(within: 8), "the CI card should list the running check")
+        XCTAssertGreaterThanOrEqual(changedPhotos(of: dotColumn(of: check), named: "running CI check dot",
+                                                  expectingMotion: true), 2,
+                                    "the running CI check's dot pulses on screen")
+
+        let finished = app.buttons["chat-gitmoot-reviews-finished"]
+        XCTAssertTrue(finished.waitForHittable(timeout: 8), "the finished review folds under its disclosure")
+        finished.tap()
+        let approved = chatRow(app, "chat-gitmoot-review-row", "PR #1112 · herdrup,")
+        XCTAssertTrue(approved.exists(within: 6), "the approved review should unfold")
+        XCTAssertEqual(changedPhotos(of: dotColumn(of: approved), named: "approved review dot",
+                                     expectingMotion: false), 0,
+                       "a finished review's dot holds still")
+
+        check.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["chat-ci-check-sheet"].firstMatch.exists(within: 8),
+                      "the running check's runs should open")
+        let job = chatRow(app, "chat-ci-job-row", "cargo test (linux),")
+        XCTAssertTrue(job.exists(within: 8), "the running job should list: \(app.debugDescription)")
+        XCTAssertGreaterThanOrEqual(changedPhotos(of: dotColumn(of: job), named: "running CI job dot",
+                                                  expectingMotion: true), 2,
+                                    "the running CI job's dot pulses on screen")
+        let passed = chatRow(app, "chat-ci-job-row", "clippy,")
+        XCTAssertTrue(passed.exists(within: 4), "the passed job should list")
+        XCTAssertEqual(changedPhotos(of: dotColumn(of: passed), named: "passed CI job dot",
+                                     expectingMotion: false), 0,
+                       "a finished CI job's dot holds still")
         app.terminate()
     }
 

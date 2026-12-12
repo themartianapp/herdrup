@@ -454,13 +454,17 @@ public final class DJIMicMonitor {
         }
 
         let delaySeconds = min(1 << min(reconnectAttempt, 5), 30)
-        reconnectAttempt += 1
-        let preferScanFallback = reconnectAttempt.isMultiple(of: 2)
 
+        // The sleep is captured on its own: the monitor is resolved only once the delay is over,
+        // so a pending timer never keeps a released monitor alive or lets it reconnect.
+        let sleep = reconnectSleep
         reconnectTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            let completed = await self.reconnectSleep(delaySeconds)
-            guard completed, !Task.isCancelled else { return }
+            let completed = await sleep(delaySeconds)
+            guard completed, !Task.isCancelled, let self else { return }
+            // An attempt counts once its timer fires: a timer cancelled because the target was
+            // found neither lengthens the backoff nor shifts the direct/scan alternation.
+            self.reconnectAttempt += 1
+            let preferScanFallback = self.reconnectAttempt.isMultiple(of: 2)
             guard self.transport.availability == .poweredOn else {
                 return
             }
@@ -474,11 +478,16 @@ public final class DJIMicMonitor {
 
             switch effect {
             case .ignore:
-                break
+                return
             case .attemptDirectConnect(let currentTarget):
                 self.beginConnect(to: currentTarget, isReconnect: true, preservesUserScan: false)
             case .startReconnectScanFallback:
                 self.startBLEScan()
+            }
+            // A scan finds the target only if it advertises: keep the backoff running so the
+            // next attempt still comes when it never does.
+            if let waiting = self.coordinator.reconnectTargetAwaitingRetry(autoReconnect: self.autoReconnect) {
+                self.scheduleReconnect(for: waiting)
             }
         }
     }
@@ -691,7 +700,11 @@ extension DJIMicMonitor: DJIMicBLETransportDelegate {
     }
 
     public func transportDidReceiveNotification(_ data: Data, from peripheralID: UUID) {
-        guard peripheralID == activePeripheralID else { return }
+        // Only the subscribed link is a data source: a target still connecting, or deferred
+        // behind its own retiring link (same UUID), must not deliver that link's frames.
+        guard peripheralID == activePeripheralID,
+              coordinator.connectedDevice?.id == peripheralID,
+              !pendingCancellationIDs.contains(peripheralID) else { return }
 
         switch DUMLPacket.parse(data) {
         case .success(.telemetry(let telemetry)):

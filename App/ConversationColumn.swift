@@ -159,6 +159,11 @@ private struct ConversationColumnResizer: View {
     @State private var hovered: ConversationColumnWidth.Edge?
     @State private var dragging: ConversationColumnWidth.Edge?
     @State private var dragStartWidth: Double?
+    /// Whether a handle's drag is alive. Gesture state: SwiftUI resets it when the drag ends,
+    /// is cancelled or loses its handle, so `endDrag` runs on every ending, not only on a
+    /// completed `onEnded`, and no cancelled drag leaves its start width, active grip or
+    /// readout behind (herdrup #1127).
+    @GestureState private var dragAlive = false
     @State private var readoutShown = false
     @State private var hideReadout: Task<Void, Never>?
     /// A new readout per showing: see the overlay in `body`.
@@ -191,6 +196,9 @@ private struct ConversationColumnResizer: View {
             handle(.trailing).offset(x: reach)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: dragAlive) { _, alive in
+            if !alive { endDrag() }
+        }
         // Each showing inserts a NEW readout (`id`). Re-showing the one that is fading out
         // revived a view in its removal transition, and iOS 27 left it out for good: in CI
         // 40850683066 a drag began 59 ms into the 0.15 s fade and the readout never came back.
@@ -269,6 +277,7 @@ private struct ConversationColumnResizer: View {
     /// because the handle moves with the column while it is dragged.
     private func drag(_ edge: ConversationColumnWidth.Edge) -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .global)
+            .updating($dragAlive) { _, alive, _ in alive = true }
             .onChanged { value in
                 let start = dragStartWidth ?? width
                 if dragStartWidth == nil { dragStartWidth = start }
@@ -281,13 +290,15 @@ private struct ConversationColumnResizer: View {
                                                    edge: edge, available: availableWidth)
                 stored = ConversationColumnWidth.stored(for: next, available: availableWidth)
             }
-            .onEnded { _ in
-                dragStartWidth = nil
-                if dragging != nil {
-                    dragging = nil
-                    scheduleReadoutHide()
-                }
-            }
+            .onEnded { _ in endDrag() }
+    }
+
+    /// The drag is over, completed or cancelled: the next one starts from the width shown.
+    private func endDrag() {
+        dragStartWidth = nil
+        guard dragging != nil else { return }
+        dragging = nil
+        scheduleReadoutHide()
     }
 
     private func choose(_ next: Double) {

@@ -3162,27 +3162,31 @@ private struct ChatReviewRow: View, Equatable {
                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] }
                 .frame(width: 12)
             VStack(alignment: .leading, spacing: 2) {
-                Text(review.chatTitle)
-                    .font(Typography.app(14 * textScale, .semibold))
-                    .foregroundStyle(Palette.text)
-                    .lineLimit(1)
-                // Two lines: beside the verdict a phone has room for little more than the
-                // reviewer, and the host it runs on wraps under it rather than going to "fi…"
-                // (herdrup #1119). A host is one word, so it moves to the second line whole.
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(review.chatTitle)
+                        .font(Typography.app(14 * textScale, .semibold))
+                        .foregroundStyle(Palette.text)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    outcome
+                        .font(Typography.app(12.5 * textScale))
+                        .foregroundStyle(Palette.textFaint)
+                        .lineLimit(1)
+                    if opens {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(Palette.textFaint)
+                    }
+                }
+                // The place gets the row's full width, under the verdict too: beside a fixed
+                // verdict a phone had room for little more than the reviewer, and the host
+                // went to "fi…" (herdrup #1119), worse with a longer verdict. A host is one
+                // word, so when the line wraps it moves down whole.
                 place
                     .font(Typography.app(12.5 * textScale))
                     .foregroundStyle(Palette.textFaint)
-                    .lineLimit(2)
-            }
-            Spacer(minLength: 4)
-            outcome
-                .font(Typography.app(12.5 * textScale))
-                .foregroundStyle(Palette.textFaint)
-                .lineLimit(1)
-            if opens {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(Palette.textFaint)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -3237,7 +3241,7 @@ private struct ChatReviewRow: View, Equatable {
                     .fixedSize()
             }
         } else {
-            // The verdict keeps its width; the place line truncates first.
+            // The verdict keeps its width; the title beside it truncates first.
             Text(verdict).fixedSize()
         }
     }
