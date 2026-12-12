@@ -150,6 +150,48 @@ final class AgentFoldersTests: XCTestCase {
         attach(app, "agent-folder-avatars")
     }
 
+    /// A folder's background-work mark sums its members' running work except a working one's
+    /// (herdrup#1226, #1236). `HERDR_MOCK_BACKGROUND_WORK=1` on the folders mock: in Enyo, idle
+    /// enyo-scout runs 1 subagent and 2 reviews and working enyo 2 subagents, so Enyo shows 3;
+    /// Herdr's only work is working herdr-app's, so Herdr shows none. Opening Enyo keeps its
+    /// mark, and the members show theirs as agent rows do (none on the working row).
+    func testFolderSumsItsMembersBackgroundWork() {
+        let app = launch(["HERDR_MOCK_BACKGROUND_WORK": "1"])
+        let enyo = waitForFolders(app)
+        let herdr = folder(app, "herdr")
+        let enyoMark = element(app, "agent-folder-background-enyo").firstMatch
+        let expectedLabel = "Enyo, 4 agents, enyo-review needs you · enyo-efm stopped, "
+            + "3 running in background: 1 subagent, 2 reviews"
+
+        XCTAssertTrue(enyoMark.exists(within: 10), "a closed folder with idle background work shows its mark")
+        XCTAssertEqual(enyoMark.label, "3 running in background: 1 subagent, 2 reviews",
+                       "the mark counts the idle member's work, not the working member's")
+        XCTAssertTrue(enyo.frame.contains(CGPoint(x: enyoMark.frame.midX, y: enyoMark.frame.midY)),
+                      "the mark sits in Enyo's row")
+        XCTAssertTrue(poll(5, every: 0.1) { enyo.label == expectedLabel }, "got \(enyo.label)")
+        XCTAssertTrue(herdr.exists(within: 5))
+        XCTAssertFalse(element(app, "agent-folder-background-herdr").exists,
+                       "a folder whose only work is a working member's shows no mark")
+        XCTAssertFalse(herdr.label.contains("running in background"), "got \(herdr.label)")
+        enyo.waitForSettledFrame()
+        attach(enyo.screenshot(), "agent-folder-background-closed-row")
+
+        toggle(enyo, toExpanded: true)
+        XCTAssertTrue(enyoMark.exists, "an open folder keeps its mark")
+        XCTAssertEqual(enyoMark.label, "3 running in background: 1 subagent, 2 reviews")
+        XCTAssertEqual(enyo.label, expectedLabel, "an open folder keeps its background work in its label")
+        let scout = row(app, "w4:p1")
+        scrollTo(scout, in: app)
+        XCTAssertEqual(element(app, "agent-row-background-w4:p1").firstMatch.label, "3 running in background",
+                       "the idle member shows its own work")
+        XCTAssertTrue(row(app, "w2:p12").exists, "the working member is listed")
+        XCTAssertFalse(element(app, "agent-row-background-w2:p12").exists,
+                       "the working member's row shows no background-work mark")
+        XCTAssertFalse(element(app, "agent-row-background-w3:p1").exists,
+                       "all-zero background work shows no mark")
+        attach(app, "agent-folder-background-open")
+    }
+
     func testNeedsYouPillCountsAgentsInClosedFolders() {
         let app = launch()
         _ = waitForFolders(app)

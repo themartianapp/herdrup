@@ -232,11 +232,12 @@ final class TopicsTests: XCTestCase {
     }
 
     /// Widening the Agents sidebar past the column's fit lays an open topic out as on iPhone
-    /// without remounting its conversation: the composer keeps the keyboard and what was typed
-    /// (post-merge review of #1139; the transcript's place is the same view-local state).
+    /// without remounting its conversation: the composer keeps the keyboard and what was typed,
+    /// and a transcript scrolled back to its opening message still shows it (post-merge reviews
+    /// of #1139 and #1143: a width change reflows the rows, and must not move the reader).
     func testResizingTheSidebarKeepsTheOpenTopicsConversation() throws {
         guard isPad else { throw XCTSkip("the Agents sidebar and the topics column are iPad's") }
-        let app = launch("chatview")
+        let app = launch("chatview", ["HERDR_MOCK_TOPICS_LONG": "1"])
         // The drag below is saved (`ui.sidebarWidth`) and the `chatview` mock keeps it across
         // launches: start from the default and leave it there, so a retry or a later test
         // never starts with this test's wider sidebar.
@@ -250,15 +251,33 @@ final class TopicsTests: XCTestCase {
         _ = openTopics(app)
         row("t-diokan", in: app).tap()
         XCTAssertTrue(topicChatOpen("Diokan term sheet", in: app))
+        guard !app.buttons["topic-back"].exists else {
+            throw XCTSkip("this iPad's pane is too narrow for the topics column even at the default sidebar")
+        }
         let input = app.textViews["topic-composer-input"].firstMatch
         XCTAssertTrue(input.waitForHittable(timeout: 8), "the topic's composer")
+        // The opening message, between the topic's header and its composer, hittable.
+        let title = app.staticTexts["topic-chat-title"].firstMatch
+        let opening = app.staticTexts["Draft the term sheet comparison for Diokan."].firstMatch
+        let openingInView = {
+            opening.exists && opening.isHittable && opening.frame.minY >= title.frame.maxY
+                && opening.frame.maxY <= input.frame.minY
+        }
+        let latest = app.staticTexts["Clause 24 holds on the base case."].firstMatch
+        XCTAssertTrue(poll(10, every: 0.3) { latest.exists && latest.isHittable },
+                      "precondition: the topic opens on its newest reply")
+        XCTAssertFalse(openingInView(), "precondition: the opening message is out of view")
+        // Scroll back to the opening message (the oldest: swiping stops once it shows).
+        let transcript = app.descendants(matching: .any)["topic-chat"].firstMatch
+            .descendants(matching: .any)["chat-view"].firstMatch
+        for _ in 0..<12 where !openingInView() { transcript.swipeDown() }
+        XCTAssertTrue(poll(3, every: 0.2) { openingInView() }, "precondition: scrolled back to the opening message")
         input.tap()
         input.typeText("keep me")
         XCTAssertTrue(poll(5, every: 0.2) { input.value(forKey: "hasKeyboardFocus") as? Bool == true },
                       "precondition: the composer has the keyboard")
-        guard !app.buttons["topic-back"].exists else {
-            throw XCTSkip("this iPad's pane is too narrow for the topics column even at the default sidebar")
-        }
+        XCTAssertTrue(openingInView(), "precondition: the keyboard leaves the opening message in view")
+        attach(app, "topics-resize-scrolled-before")
         XCTAssertTrue(handle.exists, "the Agents sidebar's resize handle")
         // Widen the sidebar as far as it goes: whether that crosses the column's fit depends on
         // the window (post-merge review of #1143), so the pane it leaves decides what to expect.
@@ -275,6 +294,10 @@ final class TopicsTests: XCTestCase {
         XCTAssertTrue(poll(5, every: 0.2) { input.value(forKey: "hasKeyboardFocus") as? Bool == true },
                       "the same conversation: its composer still has the keyboard")
         XCTAssertEqual(input.value as? String, "keep me", "and what was typed")
+        XCTAssertTrue(poll(3, every: 0.2) { openingInView() },
+                      "the transcript keeps its place: the opening message is still in view")
+        XCTAssertFalse(latest.exists && latest.isHittable, "not thrown back to the newest reply")
+        attach(app, "topics-resize-scrolled-after")
     }
 
     /// New topic: a title and the first message start it, and it opens.
@@ -284,6 +307,7 @@ final class TopicsTests: XCTestCase {
         _ = openTopics(app)
         let new = app.buttons["topics-new"]
         XCTAssertTrue(new.exists(within: 8))
+        let column = topicsColumnShown(app)
         new.tap()
         let title = app.textFields["topics-new-title"]
         XCTAssertTrue(title.exists(within: 6), "New topic asks for a title")
@@ -301,7 +325,7 @@ final class TopicsTests: XCTestCase {
         XCTAssertTrue(topicChatOpen("Solar plan", in: app), "the new topic opens")
         XCTAssertTrue(app.staticTexts["Compare the two arsenic remediation quotes."].firstMatch.exists(within: 10),
                       "its first message is its conversation's first turn")
-        if !isPad { app.buttons["topic-back"].tap() }
+        if !column { app.buttons["topic-back"].tap() }
         XCTAssertTrue(row("t-new-1", in: app).exists(within: 8), "the list has the new topic")
     }
 
@@ -480,6 +504,7 @@ final class TopicsTests: XCTestCase {
         _ = openTopics(app)
         let diokan = row("t-diokan", in: app)
         XCTAssertTrue(diokan.exists(within: 8))
+        let column = topicsColumnShown(app)
         diokan.tap()
         XCTAssertTrue(topicChatOpen("Diokan term sheet", in: app))
         let field = app.textViews["topic-composer-input"]
@@ -487,7 +512,7 @@ final class TopicsTests: XCTestCase {
         field.tap()
         field.typeText("Late receipt check")
         app.buttons["topic-send-button"].tap()
-        if !isPad { app.buttons["topic-back"].tap() }
+        if !column { app.buttons["topic-back"].tap() }
         let board = row("t-board", in: app)
         XCTAssertTrue(board.exists(within: 6))
         board.tap()
@@ -495,7 +520,7 @@ final class TopicsTests: XCTestCase {
         // The Diokan receipt (queued, after 4 s) lands while Q4 board pack is open.
         let note = app.staticTexts["topic-send-note"].firstMatch
         XCTAssertFalse(note.exists(within: 8), "Diokan's note must not show under Q4 board pack")
-        if !isPad { app.buttons["topic-back"].tap() }
+        if !column { app.buttons["topic-back"].tap() }
         XCTAssertTrue(diokan.exists(within: 6))
         diokan.tap()
         XCTAssertTrue(topicChatOpen("Diokan term sheet", in: app))
@@ -590,6 +615,7 @@ final class TopicsTests: XCTestCase {
         _ = openTopics(app)
         let diokan = row("t-diokan", in: app)
         XCTAssertTrue(diokan.exists(within: 8))
+        let column = topicsColumnShown(app)
         diokan.tap()
         XCTAssertTrue(topicChatOpen("Diokan term sheet", in: app))
         let dots = app.descendants(matching: .any)["chat-working"].firstMatch
@@ -599,7 +625,7 @@ final class TopicsTests: XCTestCase {
         XCTAssertTrue(model.label.contains("mock-topic-model"), model.label)
         attach(app, "topics-working-dots")
 
-        if !isPad {
+        if !column {
             app.buttons["topic-back"].tap()
         }
         let board = row("t-board", in: app)

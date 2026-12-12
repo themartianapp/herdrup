@@ -135,6 +135,9 @@ final class TopicsMock: @unchecked Sendable {
     /// `HERDR_MOCK_TOPICS_RELAY=1`: Diokan's conversation ends with a long message the Inbox
     /// handed it (`relay`), as a herdr that recognises omp's handover wrapper sends it.
     private static let relays = ProcessInfo.processInfo.environment["HERDR_MOCK_TOPICS_RELAY"] != nil
+    /// `HERDR_MOCK_TOPICS_LONG=1`: Diokan's conversation goes on for 24 more exchanges after its
+    /// first, so its opening message scrolls out of a tall pane (a scrolled transcript's place).
+    private static let long = ProcessInfo.processInfo.environment["HERDR_MOCK_TOPICS_LONG"] != nil
     private static let relayText = """
     Nicola asked for the lender comparison before Friday. Please cover:
 
@@ -203,6 +206,13 @@ final class TopicsMock: @unchecked Sendable {
                   messages: [(.owner, "Track the Nippon data room.", now - 600 * hour),
                              (.agent, "41 of 57 items in; legal folder still empty.", now - 500 * hour)]),
         ]
+        if Self.long {
+            for index in 1...24 {
+                let ms = now - 28 * hour + UInt64(index) * hour
+                topics[0].messages.append((.owner, "Lender note \(index): check clause \(index).", ms))
+                topics[0].messages.append((.agent, "Clause \(index) holds on the base case.", ms + 60_000))
+            }
+        }
         if Self.relays { topics[0].messages.append((.inbox, Self.relayText, now - 2 * hour)) }
     }
 

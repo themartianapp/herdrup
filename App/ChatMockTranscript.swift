@@ -23,6 +23,87 @@ struct ChatViewMockHome: View {
                          livePaneIDs: [ChatMockTransport.paneID, "w9:p2", "w9:p3"])
             // `HERDR_SNAPSHOT_STRESS`: hours of use played over this home (`SnapshotStress`).
             .task { SnapshotStress.startIfRequested() }
+            .overlay(alignment: .topLeading) {
+                if ChatMockPromptLog.enabled { ChatMockPromptLogProbe() }
+            }
+    }
+}
+
+/// For the UI tests (`HERDR_MOCK_PROMPT_LOG`): the prompt log ids herdr was asked to mark read,
+/// in order, as a LABEL ("none" until the first), so a test can tell a mark the app sent on its
+/// own from none without opening prompt history over the chat.
+private struct ChatMockPromptLogProbe: View {
+    @State private var marked: [String] = []
+
+    var body: some View {
+        Color.clear.frame(width: 1, height: 1)
+            .allowsHitTesting(false)
+            .accessibilityElement()
+            .accessibilityIdentifier("chat-mock-prompt-log-marked")
+            .accessibilityLabel(marked.isEmpty ? "none" : marked.joined(separator: ","))
+            .onReceive(NotificationCenter.default.publisher(for: ChatMockPromptLog.markedNotification)) { _ in
+                marked = ChatMockPromptLog.shared.marked
+            }
+    }
+}
+
+/// `HERDR_MOCK_PROMPT_LOG=1`: the `chatview` mock's server advertises `prompt_log` and logs one
+/// finished, unread prompt to herdr-app: question 37 of the filler, whose reply preview is
+/// that turn's reply, so the chat drawing that reply on screen proves it seen
+/// (`PromptLogAutoRead`). `prompt_log.mark_read` records what it marks (the probe above).
+final class ChatMockPromptLog: @unchecked Sendable {
+    static let enabled = ProcessInfo.processInfo.environment["HERDR_MOCK_PROMPT_LOG"] == "1"
+    static let shared = ChatMockPromptLog()
+    static let markedNotification = Notification.Name("ChatMockPromptLog.marked")
+    /// The pong's capability, when enabled.
+    static var capability: String { enabled ? #","prompt_log":true"# : "" }
+    /// The logged prompt: question 37 of the filler.
+    static let question = 37
+
+    private let lock = NSLock()
+    private var read: [String] = []
+    private var revision: UInt64 = 1
+
+    /// The ids marked read so far, in order.
+    var marked: [String] { lock.withLock { read } }
+
+    /// `prompt_log.list`: the one entry, read once marked.
+    func list(id: String) -> String {
+        let n = Self.question
+        let asked = ChatMockConversation.fillerAt(n)
+        let entryID = "pl-q\(n)"
+        let (isRead, rev) = lock.withLock { (read.contains(entryID), revision) }
+        let entry: [String: Any] = [
+            "id": entryID, "created_unix_ms": asked, "pane_id": ChatMockTransport.paneID,
+            "agent": "omp", "agent_name": "herdr-app", "author": "owner", "via": "chat",
+            "text": "Synthetic question \(n): is check \(n) green?", "text_truncated": false,
+            "state": "replied", "replied_unix_ms": asked + 61_000, "reply": "Check \(n) is green.",
+            "read": isRead, "needs_you": false,
+        ]
+        return ChatMockConversation.encode(id: id, result: [
+            "entries": [entry], "open": 0, "unread": isRead ? 0 : 1, "revision": rev,
+        ])
+    }
+
+    /// `prompt_log.mark_read`: records the ids (or all) as read.
+    func markRead(id: String, params: [String: Any]) -> String {
+        let ids = params["all"] as? Bool == true ? ["pl-q\(Self.question)"] : params["ids"] as? [String] ?? []
+        let (count, rev) = lock.withLock { () -> (Int, UInt64) in
+            let fresh = ids.filter { !read.contains($0) }
+            read += fresh
+            revision += 1
+            return (fresh.count, revision)
+        }
+        DispatchQueue.main.async { NotificationCenter.default.post(name: Self.markedNotification, object: nil) }
+        return ChatMockConversation.encode(id: id, result: ["marked": count, "revision": rev])
+    }
+
+    /// `prompt_log.changed`: started, then open until cancelled.
+    func changes() -> AsyncThrowingStream<String, Error> {
+        AsyncThrowingStream { continuation in
+            continuation.yield(#"{"id":"mock","result":{"type":"subscription_started"}}"#)
+            continuation.onTermination = { _ in }
+        }
     }
 }
 
@@ -516,10 +597,9 @@ final class ChatMockConversation: @unchecked Sendable {
     /// Older filler turns first (so there is history to page in), then the mockup's turns,
     /// then what was appended since, in order. Also the indexes of the sent prompts' turns.
     private func buildTurns() -> (turns: [[[String: Any]]], sent: Set<Int>) {
-        let fillerCount = 40
-        var turns: [[[String: Any]]] = (0..<fillerCount).map { index in
-            let at = Self.daysAgo(fillerCount - index + 1, hour: 11, minute: 15)
+        var turns: [[[String: Any]]] = (0..<Self.fillerCount).map { index in
             let n = index + 1
+            let at = Self.fillerAt(n)
             return [
                 Self.entry("f\(n)u", at, ["kind": "user", "text": "Synthetic question \(n): is check \(n) green?",
                                          "author": "owner"]),
@@ -742,6 +822,11 @@ final class ChatMockConversation: @unchecked Sendable {
         return ms(Calendar.current.date(bySettingHour: hour, minute: minute, second: 0, of: now) ?? now)
     }
 
+    /// The filler turns before the mockup's: question `n` (1 through `fillerCount`, oldest
+    /// first) is asked at `fillerAt(n)`, a day apart, the newest two days ago.
+    static let fillerCount = 40
+    static func fillerAt(_ n: Int) -> UInt64 { daysAgo(fillerCount - n + 2, hour: 11, minute: 15) }
+
     private static func daysAgo(_ days: Int, hour: Int, minute: Int) -> UInt64 {
         let now = MockClock.pinned ?? Date()
         let day = Calendar.current.date(byAdding: .day, value: -days, to: now) ?? now
@@ -825,7 +910,11 @@ struct ChatMockTransport: HerdrTransport {
         case "ping":
             // A host that keeps turn origins whenever the conversation carries them.
             let turnOrigin = ChatMockConversation.origins == nil ? "" : #","turn_origin":true"#
-            return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_transcript":true,"agent_answer":true,"agent_avatar":true,"agent_transcript_review":true\#(turnOrigin)\#(ChatMockAskForm.capability)\#(TopicsMock.capability)}}}"#
+            return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_transcript":true,"agent_answer":true,"agent_avatar":true,"agent_transcript_review":true\#(turnOrigin)\#(ChatMockAskForm.capability)\#(TopicsMock.capability)\#(ChatMockPromptLog.capability)}}}"#
+        case "prompt_log.list" where ChatMockPromptLog.enabled:
+            return ChatMockPromptLog.shared.list(id: id)
+        case "prompt_log.mark_read" where ChatMockPromptLog.enabled:
+            return ChatMockPromptLog.shared.markRead(id: id, params: params)
         case "agent.list":
             return AgentAvatarMockServer.overlay(#"{"id":"\#(id)","result":{"type":"agent_list","agents":[\#(Self.agentsJSON)]}}"#)
         case "agent.get" where params["target"] as? String == Self.paneID || params["target"] as? String == "herdr-app":
@@ -877,6 +966,9 @@ struct ChatMockTransport: HerdrTransport {
         if requestLine.contains(#""id":"herdrkit:events.subscribe:agent-status""#),
            let stream = TopicsMock.owner.agentStatusStream(paneID: Self.paneID) {
             return stream
+        }
+        if ChatMockPromptLog.enabled, requestLine.contains("prompt_log.changed") {
+            return ChatMockPromptLog.shared.changes()
         }
         // `HERDR_MOCK_TOPICS_START_FAILS`: herdr-app's `agent.topics.changed` (start_failed).
         if TopicsMock.enabled, TopicsMock.startFailsAfter != nil,

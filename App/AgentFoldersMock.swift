@@ -13,12 +13,29 @@ import HerdrKit
 /// - Herdr: herdr-ios (waiting), herdr-app (working)
 /// and vetrina starred. Some agents wear a mascot (`mascots`), the way the owner's do, and the
 /// rest their initial tile, so a folder picture shows both.
+///
+/// `HERDR_MOCK_BACKGROUND_WORK=1` also advertises `agent_background_work`, with running
+/// background work (`backgroundWork`) on Enyo's working and idle members and Herdr's working one.
 struct AgentFoldersMockTransport: HerdrTransport {
     private let base = MockTransport()
 
     static var advertisesGroups: Bool {
         ProcessInfo.processInfo.environment["HERDR_MOCK_GROUPS"] != "off"
     }
+
+    static var advertisesBackgroundWork: Bool {
+        ProcessInfo.processInfo.environment["HERDR_MOCK_BACKGROUND_WORK"] == "1"
+    }
+
+    /// `background_work` by name, under `HERDR_MOCK_BACKGROUND_WORK=1`: enyo-scout (idle) runs
+    /// 1 subagent and 2 reviews; enyo and herdr-app (working) run work a folder does not count,
+    /// since a working row already spins; enyo-efm reports all zeros.
+    static let backgroundWork: [String: String] = [
+        "enyo-scout": #"{"subagents":1,"reviews":2,"ci_checks":0}"#,
+        "enyo": #"{"subagents":2,"reviews":0,"ci_checks":0}"#,
+        "herdr-app": #"{"subagents":0,"reviews":0,"ci_checks":1}"#,
+        "enyo-efm": #"{"subagents":0,"reviews":0,"ci_checks":0}"#,
+    ]
 
     /// (pane id, name, status); a status of "stopped" is a pane that is gone.
     static let roster: [(String, String, String)] = [
@@ -66,7 +83,8 @@ struct AgentFoldersMockTransport: HerdrTransport {
         let agents = roster.map { pane, name, status in
             let wire = status == "stopped" ? "idle" : status
             let avatar = mascots[name].map { #","avatar":{"style":"mascot","mascot":"\#($0)","sha256":null,"updated_unix_ms":1723041000000}"# } ?? ""
-            return #"{"pane_id":"\#(pane)","name":"\#(name)"\#(avatar),"agent":"claude","agent_status":"\#(wire)","cwd":"/root/\#(name)","terminal_title_stripped":"\#(status == "blocked" ? "asking to run tests" : "editing the build")"}"#
+            let work = advertisesBackgroundWork ? backgroundWork[name].map { #","background_work":\#($0)"# } ?? "" : ""
+            return #"{"pane_id":"\#(pane)","name":"\#(name)"\#(avatar)\#(work),"agent":"claude","agent_status":"\#(wire)","cwd":"/root/\#(name)","terminal_title_stripped":"\#(status == "blocked" ? "asking to run tests" : "editing the build")"}"#
         }
         return #"{"id":"mock","result":{"type":"agent_list","agents":[\#(agents.joined(separator: ","))]}}"#
     }()
@@ -84,7 +102,10 @@ struct AgentFoldersMockTransport: HerdrTransport {
         let id = request["id"] as? String ?? "mock"
         switch request["method"] as? String {
         case "ping":
-            let capabilities = Self.advertisesGroups ? #"{"agent_groups":true}"# : "{}"
+            var advertised: [String] = []
+            if Self.advertisesGroups { advertised.append(#""agent_groups":true"#) }
+            if Self.advertisesBackgroundWork { advertised.append(#""agent_background_work":true"#) }
+            let capabilities = "{\(advertised.joined(separator: ","))}"
             return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.5","protocol":22,"capabilities":\#(capabilities)}}"#
         case "agent.list":
             return Self.agentList
