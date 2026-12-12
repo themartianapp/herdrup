@@ -1682,7 +1682,11 @@ struct GramView: View {
                         isActive: isTabActive,
                         isHardwareCovered: isComposerCovered,
                         recording: $draftDictating,
-                        context: VoiceContext(knownTerms: roster.compactMap(\.name))
+                        context: VoiceContext(knownTerms: roster.compactMap(\.name)),
+                        onVoiceSubmit: { _ in
+                            guard canSend else { return }
+                            Task { await send() }
+                        }
                     )
                         .fixedSize()
                         .disabled(sending || loadingPhoto)

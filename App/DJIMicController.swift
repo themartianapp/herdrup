@@ -282,11 +282,21 @@ final class DJIMicController: ObservableObject {
     private func handleButtonToggle(isRecording: Bool) {
         guard preferences.enabled else { return }
         lastButtonPressAt = Date()
-        _ = router.dispatchButtonPress(DJIMicButtonEdge(isRecording: isRecording))
+        let edge = DJIMicButtonEdge(isRecording: isRecording)
+        let commands = VoiceCommandCenter.shared
+        // A running command capture owns both edges, even if a composer mounted meanwhile
+        // (the capture opened its agent); otherwise the active composer goes first and a press
+        // no composer takes starts a command capture, so the button works on every screen.
+        if commands.isCapturing {
+            commands.handleButtonPress(edge)
+        } else if !router.dispatchButtonPress(edge) {
+            commands.handleButtonPress(edge)
+        }
     }
 
     private func handleHardwareDisconnect() {
         _ = router.dispatchHardwareLinkLost()
+        VoiceCommandCenter.shared.handleHardwareLinkLost()
     }
 }
 

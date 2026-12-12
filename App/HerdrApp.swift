@@ -195,6 +195,8 @@ struct RootView: View {
             #endif
         }
         .uiTestMotion()
+        // Voice commands work on every screen: their listening line and results sit on top.
+        .overlay(alignment: .top) { VoiceCommandHUD() }
         .preferredColorScheme(.dark)
         .environment(\.gramDownloads, gramDownloads)
         // The HerdrUp account (#698): confirm the session, sync, and show what it has to say
@@ -281,6 +283,7 @@ struct RootView: View {
         // Going to the background, close the guest relay sessions kept open between
         // calls (a suspended socket dies with the network); the next call connects afresh.
         .onChange(of: scenePhase) { _, phase in
+            VoiceCommandCenter.shared.handleScenePhase(phase)
             if phase == .background { RelayTransport.closeReusedSessions() }
             guard phase == .active else { return }
             recoverTransportAfterLifecycleChange()
@@ -3663,6 +3666,13 @@ struct TerminalHomeView: View {
         // selected tab (open() selects Agents); the cold-launch / just-loaded case is
         // handled at the end of load().
         .onChange(of: push.pendingPaneID) { _, newValue in if newValue != nil { applyDeepLink() } }
+        // Voice commands name agents from what this home shows (Settings › Voice lists them too).
+        .onChange(of: displayedRoster.agents) { _, agents in
+            VoiceCommandCenter.shared.updateRoster(agents, hostKey: hostKey)
+        }
+        // Not connected, no agents to name; a cover that hid the home re-adds them on return.
+        .onAppear { VoiceCommandCenter.shared.updateRoster(displayedRoster.agents, hostKey: hostKey) }
+        .onDisappear { VoiceCommandCenter.shared.updateRoster([], hostKey: hostKey) }
         .onChange(of: push.pendingGram) { _, newValue in if newValue { openGramIfPending() } }
         // ONE item-based sheet, not two stacked isPresented presentations (stacked
         // presentation modifiers on a single view are historically fragile). A SHEET
@@ -7372,6 +7382,25 @@ struct TerminalPaneContent: View {
                 break
             }
         }
+        // "tell <agent> <message>": the message lands in this pane's composer, after anything
+        // already typed; with "press enter" it goes out at once through the Send path, which
+        // leaves a typed draft untouched. A send that cannot go now (one in flight, a pre-fill
+        // still delivering, attachments waiting for their own caption) keeps the message in the
+        // composer instead.
+        .onReceive(VoiceCommandCenter.shared.$pendingDraft) { draft in
+            guard let draft, draft.paneID == paneID else { return }
+            VoiceCommandCenter.shared.consumeDraft(draft.id)
+            guard draft.isFresh else { return }
+            let message = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !message.isEmpty else { return }
+            if draft.submit, !sending, !autoDelivering, !loadingReplyAttachment, !replyDictating,
+               replyAttachments.isEmpty {
+                ctrlArmed = false
+                sendTapped(message)
+            } else {
+                reply = reply.isEmpty ? message : reply + " " + message
+            }
+        }
         // This pane's reports are read above; the home's `panesCovered` takes only its own.
         .transformPreference(ChatCoveredKey.self) { $0 = false }
     }
@@ -8107,7 +8136,12 @@ struct TerminalPaneContent: View {
                           isHardwareCovered: paneCoveredBySheet || topicsPanelOverInbox,
                           recording: $replyDictating,
                           context: VoiceContext(activeAgent: agent?.name ?? title),
-                          onStart: { ctrlArmed = false })
+                          onStart: { ctrlArmed = false },
+                          onVoiceSubmit: { text in
+                              // The Send button's own gates; "press enter" is that button.
+                              guard !sending, !autoDelivering, !loadingReplyAttachment, !replyDictating else { return }
+                              sendTapped(text)
+                          })
                     .fixedSize()
                     .disabled(sending || autoDelivering)
                 // One slot for Send and Saved Prompts, so the Send press survives the swap

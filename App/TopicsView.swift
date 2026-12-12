@@ -1846,7 +1846,8 @@ private struct TopicChat: View {
                     context: VoiceContext(
                         activeAgent: model.agentName.isEmpty ? nil : model.agentName,
                         topicTitle: topic.title
-                    )
+                    ),
+                    onVoiceSubmit: { _ in send() }
                 )
                     .fixedSize()
                     .disabled(!canCompose || draft.sending)

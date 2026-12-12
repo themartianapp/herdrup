@@ -1,0 +1,370 @@
+import Combine
+import HerdrKit
+import SwiftUI
+
+/// App-wide voice commands ("open <agent>", "tell <agent> <message> [press enter]", "cancel").
+///
+/// Two ways in:
+/// - **No composer on screen** (home, Settings, Gram list): a DJI Mic press that no composer takes
+///   starts a command capture here, with a listening notice at the top of the window. The second
+///   press ends it (the same edge semantics as a composer, `DJIMicTogglePolicy`), then the transcript
+///   is resolved against the live agents. Anything that is not a command shows "Didn't catch a
+///   command" and is dropped: nothing is ever sent from here.
+/// - **A composer is dictating**: `MicButton` resolves its hardware-started transcript itself and
+///   hands open/tell/ambiguous results to ``perform(_:)``.
+///
+/// `startCapture(source:)` is the single entry point a later App Intent or notification action
+/// uses; it needs no view.
+@MainActor
+final class VoiceCommandCenter: ObservableObject {
+    static let shared = VoiceCommandCenter()
+
+    enum Source: Equatable {
+        case djiMic
+        case appIntent
+    }
+
+    enum Phase: Equatable {
+        case idle
+        case listening
+        case transcribing
+    }
+
+    enum Feedback: Equatable, Identifiable {
+        /// A short non-blocking line that expires by itself.
+        case message(id: UUID, text: String)
+        /// Several agents fit: the reader picks one, or nothing happens.
+        case choose(id: UUID, heard: String, choices: [VoiceCommandChoice])
+
+        var id: UUID {
+            switch self {
+            case .message(let id, _), .choose(let id, _, _): return id
+            }
+        }
+    }
+
+    /// Text a "tell" puts into an agent's composer once its pane is mounted.
+    struct ComposerDraft: Equatable {
+        let id = UUID()
+        let paneID: String
+        let text: String
+        let submit: Bool
+        let createdAt = Date()
+
+        /// A draft whose pane never mounted (the agent left) must not land in a later visit.
+        var isFresh: Bool { Date().timeIntervalSince(createdAt) < 15 }
+    }
+
+    @Published private(set) var phase: Phase = .idle
+    @Published private(set) var liveTranscript = ""
+    @Published private(set) var feedback: Feedback?
+    @Published private(set) var pendingDraft: ComposerDraft?
+    /// The connected host's live agents, with their aliases.
+    @Published private(set) var agents: [VoiceAgent] = []
+    @Published private(set) var aliases = VoiceAgentAliases()
+    @Published private(set) var hostKey = ""
+
+    private let defaults: UserDefaults
+    private var roster: [AgentInfo] = []
+    /// Created on the first capture, so launching the app never builds an audio engine.
+    private var dictator: SpeechDictator?
+    private var cancellables: Set<AnyCancellable> = []
+    private var previousState: SpeechDictationState = .idle
+    /// True from `startCapture` until its transcript is resolved; a cancel clears it first, so the
+    /// idle that follows a cancel resolves nothing.
+    private var awaitingTranscript = false
+    private var source: Source?
+    private var noticeTask: Task<Void, Never>?
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    var isCapturing: Bool { phase != .idle }
+    var matcher: AgentNameMatcher { AgentNameMatcher(agents: agents) }
+
+    /// `context` plus the agent names and aliases, for `contextualStrings` and the cloud prompt.
+    func context(adding context: VoiceContext = .empty) -> VoiceContext {
+        var context = context
+        context.knownTerms += VoiceAgentAliases.vocabulary(for: agents)
+        return context
+    }
+
+    // MARK: - Roster and aliases
+
+    /// The home view reports the displayed roster; an empty host key means not connected.
+    func updateRoster(_ roster: [AgentInfo], hostKey: String) {
+        if hostKey != self.hostKey {
+            self.hostKey = hostKey
+            aliases = VoiceAgentAliases.load(from: defaults, host: hostKey)
+        }
+        self.roster = roster
+        rebuildAgents()
+    }
+
+    @discardableResult
+    func addAlias(_ alias: String, for agentName: String) -> Bool {
+        guard aliases.add(alias, for: agentName) else { return false }
+        aliases.save(to: defaults, host: hostKey)
+        rebuildAgents()
+        return true
+    }
+
+    func removeAlias(_ alias: String, for agentName: String) {
+        aliases.remove(alias, for: agentName)
+        aliases.save(to: defaults, host: hostKey)
+        rebuildAgents()
+    }
+
+    private func rebuildAgents() {
+        let rebuilt = aliases.voiceAgents(from: roster)
+        if rebuilt != agents { agents = rebuilt }
+    }
+
+    // MARK: - Capture
+
+    /// Starts a command capture with the listening notice. The entry point for the DJI Mic with no
+    /// composer, and for a future App Intent or notification action.
+    func startCapture(source: Source) {
+        guard phase == .idle, dictator?.isBusy != true else { return }
+        guard !agents.isEmpty else {
+            show("Connect to a machine to use voice commands")
+            return
+        }
+        let dictator = ensureDictator()
+        self.source = source
+        feedback = nil
+        liveTranscript = ""
+        awaitingTranscript = true
+        dictator.start(context: context())
+    }
+
+    /// Ends the capture and resolves what was said.
+    func stopCapture() {
+        dictator?.stop()
+    }
+
+    /// Ends the capture and drops what was said.
+    func cancelCapture() {
+        awaitingTranscript = false
+        dictator?.cancel()
+        phase = .idle
+        liveTranscript = ""
+        source = nil
+    }
+
+    /// A DJI Mic press no composer took, or any press while a capture is running.
+    func handleButtonPress(_ edge: DJIMicButtonEdge) {
+        switch DJIMicTogglePolicy.action(for: dictator?.state ?? .idle, edge: edge) {
+        case .start: startCapture(source: .djiMic)
+        case .stop: stopCapture()
+        case .ignore: break
+        }
+    }
+
+    /// The transmitter disconnected: a capture it started ends (and resolves), like a composer's.
+    func handleHardwareLinkLost() {
+        guard source == .djiMic else { return }
+        if DJIMicTogglePolicy.disconnectAction(for: dictator?.state ?? .idle, startedByHardware: true) == .stop {
+            stopCapture()
+        }
+    }
+
+    /// Never listen in the background: leaving the foreground drops the capture.
+    func handleScenePhase(_ phase: ScenePhase) {
+        if phase != .active, isCapturing { cancelCapture() }
+    }
+
+    private func ensureDictator() -> SpeechDictator {
+        if let dictator { return dictator }
+        let dictator = SpeechDictator()
+        self.dictator = dictator
+        dictator.$transcript
+            .sink { [weak self] text in self?.liveTranscript = text }
+            .store(in: &cancellables)
+        dictator.$state
+            .removeDuplicates()
+            .sink { [weak self] state in self?.dictatorStateChanged(to: state) }
+            .store(in: &cancellables)
+        return dictator
+    }
+
+    private func dictatorStateChanged(to state: SpeechDictationState) {
+        let wasBusy = previousState == .recording || previousState == .requesting || previousState == .transcribing
+        previousState = state
+        switch state {
+        case .requesting, .recording:
+            phase = .listening
+        case .transcribing:
+            phase = .transcribing
+        case .idle:
+            phase = .idle
+            guard wasBusy, awaitingTranscript else { return }
+            awaitingTranscript = false
+            source = nil
+            // `@Published` emits before the new value is stored; read the transcript after it lands.
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.finishCapture(self.dictator?.transcript ?? "")
+            }
+        case .denied, .unavailable:
+            phase = .idle
+            awaitingTranscript = false
+            source = nil
+            DispatchQueue.main.async { [weak self] in
+                self?.show(self?.dictator?.note ?? "Dictation isn't available right now")
+            }
+        }
+    }
+
+    private func finishCapture(_ transcript: String) {
+        let resolution = VoiceCommandResolver.resolve(transcript, matcher: matcher)
+        switch resolution {
+        case .open, .tell, .ambiguous:
+            perform(resolution)
+        case .cancel:
+            show("Cancelled")
+        case .dictation, .submit, .noAgent:
+            // No composer to take dictation: never send, never guess.
+            show("Didn't catch a command")
+        }
+    }
+
+    // MARK: - Acting
+
+    /// Carries out a resolved command. Only open, tell and ambiguous act here; the rest belong to a
+    /// composer and are ignored.
+    func perform(_ resolution: VoiceCommandResolution) {
+        switch resolution {
+        case .open(let match):
+            feedback = nil
+            open(match.agent)
+        case .tell(let match, let message, let submit):
+            feedback = nil
+            open(match.agent)
+            pendingDraft = ComposerDraft(paneID: match.agent.id, text: message, submit: submit)
+        case .ambiguous(let choices):
+            noticeTask?.cancel()
+            let heard = choices.first?.match.query ?? ""
+            feedback = .choose(id: UUID(), heard: heard, choices: choices)
+            AppHaptics.notification(.warning)
+            expireNotice(after: 10)
+        case .dictation, .submit, .cancel, .noAgent:
+            break
+        }
+    }
+
+    /// The reader picked an agent from the ambiguity notice.
+    func choose(_ choice: VoiceCommandChoice) {
+        perform(VoiceCommandResolver.apply(choice))
+    }
+
+    func dismissNotice() {
+        noticeTask?.cancel()
+        feedback = nil
+    }
+
+    /// The pane `draft.paneID` took the draft.
+    func consumeDraft(_ id: UUID) {
+        if pendingDraft?.id == id { pendingDraft = nil }
+    }
+
+    /// Fronts the agent's pane through the same path as a tapped notification (`applyDeepLink`):
+    /// it waits for the roster, selects the Agents tab, and opens the reader's default view.
+    private func open(_ agent: VoiceAgent) {
+        AppHaptics.selection()
+        PushCenter.shared.tapped(paneID: agent.id)
+    }
+
+    private func show(_ text: String) {
+        noticeTask?.cancel()
+        feedback = .message(id: UUID(), text: text)
+        expireNotice(after: 2.5)
+    }
+
+    private func expireNotice(after seconds: Double) {
+        guard let id = feedback?.id else { return }
+        noticeTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            guard !Task.isCancelled, let self, self.feedback?.id == id else { return }
+            self.feedback = nil
+        }
+    }
+}
+
+/// The command capture's listening line, its result, and the ambiguity picker, at the top of the
+/// window above every screen. Built from `Notice` so it reads like the app's other toasts.
+struct VoiceCommandHUD: View {
+    @ObservedObject private var center = VoiceCommandCenter.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            if center.phase != .idle {
+                Notice(
+                    listeningText,
+                    mark: center.phase == .transcribing ? .working : .status(.working),
+                    textIdentifier: "voice-command-listening",
+                    action: Notice.Action(title: "Cancel", identifier: "voice-command-cancel") {
+                        center.cancelCapture()
+                    }
+                )
+                .transition(AppMotion.searchBarTransition(reduceMotion: reduceMotion))
+            } else if let feedback = center.feedback {
+                switch feedback {
+                case .message(_, let text):
+                    Notice(text, textIdentifier: "voice-command-notice")
+                        .transition(AppMotion.searchBarTransition(reduceMotion: reduceMotion))
+                case .choose(_, let heard, let choices):
+                    VoiceCommandPicker(heard: heard, choices: choices)
+                        .transition(AppMotion.searchBarTransition(reduceMotion: reduceMotion))
+                }
+            }
+        }
+        .padding(.top, DesignTokens.Space.stackSmall)
+        .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: center.phase)
+        .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: center.feedback)
+    }
+
+    private var listeningText: String {
+        let heard = center.liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch center.phase {
+        case .transcribing: return heard.isEmpty ? "Transcribing…" : heard
+        case .listening, .idle: return heard.isEmpty ? "Listening for a command…" : heard
+        }
+    }
+}
+
+/// "Which agent?" with one capsule per candidate and Cancel; picking runs the command for it.
+private struct VoiceCommandPicker: View {
+    let heard: String
+    let choices: [VoiceCommandChoice]
+    @ObservedObject private var center = VoiceCommandCenter.shared
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
+        VStack(alignment: .leading, spacing: DesignTokens.Space.stackSmall) {
+            Text(heard.isEmpty ? "Which agent?" : "Which agent is \u{201C}\(heard)\u{201D}?")
+                .font(Typography.app(DesignTokens.Text.PillDetail.size))
+                .foregroundStyle(Palette.text)
+                .lineLimit(2)
+                .accessibilityIdentifier("voice-command-picker-title")
+            ForEach(choices, id: \.self) { choice in
+                Button(choice.match.agent.name) { center.choose(choice) }
+                    .buttonStyle(.capsule(.text, .compact))
+                    .accessibilityIdentifier("voice-command-choice-\(choice.match.agent.name)")
+            }
+            Button("Cancel") { center.dismissNotice() }
+                .buttonStyle(.capsule(.text, .compact))
+                .accessibilityIdentifier("voice-command-picker-cancel")
+        }
+        .padding(.horizontal, DesignTokens.Space.rowTrail)
+        .padding(.vertical, DesignTokens.Space.stackLarge)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(shape.fill(Palette.surface))
+        .overlay(shape.strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
+        .padding(.horizontal, DesignTokens.Space.screenInset)
+        .accessibilityElement(children: .contain)
+        .onAppear { AccessibilityNotification.Announcement("Which agent?").post() }
+    }
+}

@@ -636,6 +636,13 @@ struct MicButton: View {
     var context: VoiceContext = .empty
     /// Called when a dictation session begins — e.g. to disarm a pending ctrl chord.
     var onStart: () -> Void = {}
+    /// Sends the composer: called with the composed text when a hardware-started dictation ends
+    /// with "press enter". Nil where the composer cannot send that way; the phrase is then just
+    /// dropped from the text.
+    var onVoiceSubmit: ((String) -> Void)? = nil
+    /// Whether a hardware-started dictation may run "open"/"tell"/"cancel" against this host's
+    /// agents (`VoiceCommandCenter`). Off where the agents are someone else's (a guest share).
+    var voiceCommands: Bool = true
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.isEnabled) private var isEnabled
@@ -652,6 +659,10 @@ struct MicButton: View {
     /// Tracks whether the active dictation session was started by DJI Mic hardware so
     /// BLE link loss stops hardware-started sessions without interrupting touch dictation.
     @State private var startedByHardware = false
+    /// The session was started by the DJI Mic and has not been cancelled or taken over by a tap:
+    /// its transcript is checked for voice commands when it ends. Unlike `startedByHardware`, it
+    /// survives the stop edge, which is exactly when the command is read.
+    @State private var hardwareCommandSession = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var isModalCovered: Bool {
@@ -678,9 +689,11 @@ struct MicButton: View {
         Button {
             if dictator.isRecording {
                 startedByHardware = false
+                hardwareCommandSession = false
                 dictator.stop()
             } else if dictator.state == .transcribing || dictator.state == .requesting {
                 startedByHardware = false
+                hardwareCommandSession = false
                 dictator.cancel()
             } else {
                 startDictation(startedByHardware: false)
@@ -722,23 +735,30 @@ struct MicButton: View {
         }
         // Mirror BUSY (requesting, recording, or transcribing), so the parent gates Send from the
         // moment the mic is tapped until transcription finishes.
-        .onChange(of: dictator.state) { _, state in
+        .onChange(of: dictator.state) { old, state in
             recording?.wrappedValue = dictator.isBusy
             if state == .recording { meter?.begin() } else { meter?.end() }
             if state != .recording && state != .requesting {
                 startedByHardware = false
+            }
+            if state == .idle || state == .denied || state == .unavailable, hardwareCommandSession {
+                hardwareCommandSession = false
+                let wasBusy = old == .recording || old == .requesting || old == .transcribing
+                if state == .idle, wasBusy { applyVoiceCommand(dictator.transcript) }
             }
         }
         .onAppear { syncDJIMicTarget() }
         .onChange(of: isActive) { _, active in
             if DJIMicTogglePolicy.shouldCancelDictation(isPaneActive: active, isSceneActive: scenePhase == .active) {
                 startedByHardware = false
+                hardwareCommandSession = false
                 dictator.cancel()
             }
         }
         .onChange(of: scenePhase) { _, phase in
             if DJIMicTogglePolicy.shouldCancelDictation(isPaneActive: isActive, isSceneActive: phase == .active) {
                 startedByHardware = false
+                hardwareCommandSession = false
                 dictator.cancel()
             }
         }
@@ -763,6 +783,7 @@ struct MicButton: View {
         }
         .onDisappear {
             startedByHardware = false
+            hardwareCommandSession = false
             dictator.cancel()
             DJIMicController.shared.unregisterTarget(id: djiMicTargetID)
         }
@@ -773,14 +794,47 @@ struct MicButton: View {
     }
 
     private func startDictation(startedByHardware: Bool) {
+        // One microphone: a command capture running elsewhere gives way to this composer.
+        if VoiceCommandCenter.shared.isCapturing { VoiceCommandCenter.shared.cancelCapture() }
         self.startedByHardware = startedByHardware
+        hardwareCommandSession = startedByHardware
         base = text
         onStart()
         let meter = meter
         dictator.levelHandler = { level in meter?.push(level) }
-        dictator.start(context: context)
+        // Agent names and aliases join the vocabulary so they are spelled right in the first place.
+        dictator.start(context: voiceCommands ? VoiceCommandCenter.shared.context(adding: context) : context)
         if dictator.state != .recording && dictator.state != .requesting {
             self.startedByHardware = false
+            hardwareCommandSession = false
+        }
+    }
+
+    /// Reads a finished hardware dictation for a voice command. The live transcript is already in
+    /// the field (`base` + transcript); plain dictation leaves it there, exactly as before.
+    private func applyVoiceCommand(_ transcript: String) {
+        let center = VoiceCommandCenter.shared
+        let matcher = voiceCommands ? center.matcher : AgentNameMatcher(agents: [])
+        let resolution = VoiceCommandResolver.resolve(transcript, matcher: matcher)
+        switch resolution {
+        case .dictation, .noAgent(_, .dictation):
+            return
+        case .submit(let message), .noAgent(_, .submit(let message)):
+            let composed = base.isEmpty ? message : (message.isEmpty ? base : base + " " + message)
+            text = composed
+            // "press enter" alone with nothing typed never sends an empty message.
+            guard let onVoiceSubmit,
+                  !composed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else { return }
+            // After this change has reached the parent (its `recording` binding gates Send).
+            DispatchQueue.main.async { onVoiceSubmit(composed) }
+        case .cancel:
+            text = base
+        case .open, .tell, .ambiguous:
+            text = base
+            center.perform(resolution)
+        case .noAgent:
+            return
         }
     }
 
