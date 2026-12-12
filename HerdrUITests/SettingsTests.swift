@@ -678,4 +678,167 @@ final class SettingsTests: XCTestCase {
         djiToggle.tap()
         XCTAssertEqual(djiToggle.value as? String, "0", "DJI Mic toggle should restore to off")
     }
+
+    // MARK: - Voice commands
+
+    /// Settings › Voice inside the home (`list` mock, so the connected machine's roster is
+    /// in): with the DJI Mic on, "Keep listening in background" shows and starts off, and
+    /// VOICE COMMANDS lists the machine's agents. jarvis takes the alias "travis", which shows
+    /// as a removable capsule and on the agent's row, then is removed again. Ends with the DJI
+    /// Mic off and no alias, the simulator defaults.
+    func testVoiceCommandsListTheMachinesAgentsAndEditTheirAliases() {
+        let app = XCUIApplication.launched(mock: "list", environment: ["HERDR_MOCK_DJI_MIC": "devices"])
+        let settingsTab = app.tabBars.buttons["Settings"].exists
+            ? app.tabBars.buttons["Settings"] : app.buttons["Settings"].firstMatch
+        XCTAssertTrue(settingsTab.exists(within: 15), "the home should offer Settings")
+        settingsTab.tap()
+        let voiceRow = app.buttons["settings-voice"].firstMatch
+        XCTAssertTrue(voiceRow.exists(within: 10), "Settings › Preferences should include the Voice row")
+        scrollIntoView(voiceRow, app)
+        voiceRow.tap()
+
+        let djiToggle = app.descendants(matching: .any)["voice-dji-mic-toggle"].firstMatch
+        XCTAssertTrue(djiToggle.exists(within: 10), "Voice page should offer the DJI Mic opt-in toggle")
+        scrollIntoView(djiToggle, app)
+        XCTAssertEqual(djiToggle.value as? String, "0", "DJI Mic trigger must start off")
+        XCTAssertTrue(djiToggle.waitForHittable(timeout: 5))
+        djiToggle.tap()
+
+        let background = app.descendants(matching: .any)["voice-dji-mic-background-toggle"].firstMatch
+        XCTAssertTrue(background.exists(within: 5), "Enabling DJI Mic should reveal Keep listening in background")
+        XCTAssertTrue(app.staticTexts["Keep listening in background"].firstMatch.exists)
+        XCTAssertEqual(background.value as? String, "0", "Keep listening in background must be off by default")
+        scrollIntoView(background, app)
+        background.waitForSettledFrame()
+        attach(app, "voice-commands-background-row")
+
+        let header = app.staticTexts["VOICE COMMANDS"].firstMatch
+        let jarvis = app.buttons["voice-alias-agent-jarvis"].firstMatch
+        XCTAssertTrue(jarvis.exists(within: 10), "VOICE COMMANDS should list the machine's agent jarvis")
+        scrollIntoView(jarvis, app)
+        XCTAssertTrue(header.exists, "Voice page should have the VOICE COMMANDS group")
+        XCTAssertLessThan(header.frame.minY, jarvis.frame.minY, "the agents sit under the VOICE COMMANDS header")
+        XCTAssertTrue(app.buttons["voice-alias-agent-vetrina"].firstMatch.exists,
+                      "VOICE COMMANDS should list every agent of the machine, vetrina too")
+        XCTAssertFalse(app.staticTexts["Connect to a machine to add aliases for its agents."].exists,
+                       "a connected machine's agents replace the not-connected line")
+        jarvis.waitForSettledFrame()
+        attach(app, "voice-commands-settings")
+
+        jarvis.tap()
+        let field = app.textFields["voice-alias-field"].firstMatch
+        XCTAssertTrue(field.exists(within: 5), "opening jarvis should offer the alias field")
+        let capsule = app.buttons["voice-alias-remove-travis"].firstMatch
+        // A run that failed before its cleanup left the alias behind: start from none.
+        if capsule.exists {
+            capsule.tap()
+            XCTAssertTrue(capsule.gone(within: 5))
+        }
+        scrollIntoView(field, app)
+        field.tap()
+        field.typeText("travis\n")
+        XCTAssertTrue(capsule.exists(within: 5), "the added alias should show as a capsule")
+        XCTAssertEqual(capsule.label, "Remove alias travis")
+        XCTAssertTrue(poll(5, every: 0.1) { jarvis.label.contains("travis") },
+                      "jarvis's row should show its alias (got \(jarvis.label))")
+        XCTAssertNotEqual(field.value as? String, "travis", "adding an alias clears the field")
+        scrollIntoView(capsule, app)
+        capsule.waitForSettledFrame()
+        attach(app, "voice-commands-aliases")
+
+        capsule.tap()
+        XCTAssertTrue(capsule.gone(within: 5), "tapping the capsule removes the alias")
+        XCTAssertTrue(poll(5, every: 0.1) { jarvis.label.contains("Add alias") },
+                      "without aliases jarvis's row offers Add alias (got \(jarvis.label))")
+
+        // Restore DJI Mic off so simulator UserDefaults stay clean for later tests.
+        scrollIntoView(djiToggle, app, up: false)
+        XCTAssertTrue(djiToggle.waitForHittable(timeout: 5), "DJI Mic toggle should be hittable for cleanup")
+        djiToggle.tap()
+        XCTAssertEqual(djiToggle.value as? String, "0", "DJI Mic toggle should restore to off")
+    }
+
+    /// "open herdr app" heard on the Agents home (`chatview` mock, where herdr-app is an omp
+    /// agent with a transcript) opens herdr-app's page in Chat. Only omp agents have Chat, and
+    /// every `jarvis` in the mocks is a Claude agent.
+    func testVoiceCommandOpenFromTheHomeOpensTheAgentInChat() {
+        let app = launchVoiceCommand(mock: "chatview", transcript: "open herdr app",
+                                     ["HERDR_MOCK_STILL": "1", "HERDR_STEADY_CARET": "1"])
+        let chat = app.otherElements["chat-view"].firstMatch
+        XCTAssertTrue(chat.exists(within: 15), "\"open herdr app\" should open herdr-app's page in Chat")
+        XCTAssertTrue(app.buttons["chat-switch-chat"].isSelected, "Chat should be the selected segment")
+        XCTAssertFalse(app.staticTexts["voice-command-notice"].exists, "an opened agent needs no notice")
+    }
+
+    /// A name two agents fit (`folders` mock: "herdr iop" is close to herdr-app and herdr-ios)
+    /// never acts: the picker asks which agent, offering both, and Cancel closes it.
+    func testVoiceCommandAmbiguousNameShowsThePicker() {
+        let app = launchVoiceCommand(mock: "folders", transcript: "open herdr iop")
+        let title = app.staticTexts["voice-command-picker-title"].firstMatch
+        XCTAssertTrue(title.exists(within: 15), "an ambiguous name should show the picker")
+        XCTAssertEqual(title.label, "Which agent is \u{201C}herdr iop\u{201D}?")
+        let herdrApp = app.buttons["voice-command-choice-herdr-app"].firstMatch
+        let herdrIOS = app.buttons["voice-command-choice-herdr-ios"].firstMatch
+        XCTAssertTrue(herdrApp.exists, "the picker should offer herdr-app")
+        XCTAssertTrue(herdrIOS.exists, "the picker should offer herdr-ios")
+        XCTAssertLessThan(herdrApp.frame.minY, herdrIOS.frame.minY, "the closer match leads")
+        let cancel = app.buttons["voice-command-picker-cancel"].firstMatch
+        XCTAssertTrue(cancel.exists)
+        cancel.waitForSettledFrame()
+        attach(app, "voice-command-picker")
+
+        cancel.tap()
+        XCTAssertTrue(title.gone(within: 5), "Cancel should close the picker")
+    }
+
+    /// Speech that is not a command, with no composer on screen (the Agents home), is dropped
+    /// with "Didn't catch a command": nothing opens, nothing is sent.
+    func testVoiceCommandThatIsNotACommandShowsDidntCatchACommand() {
+        let app = launchVoiceCommand(mock: "list", transcript: "good morning")
+        let notice = app.staticTexts["voice-command-notice"].firstMatch
+        XCTAssertTrue(notice.exists(within: 15), "a non-command should show a notice")
+        XCTAssertEqual(notice.label, "Didn't catch a command")
+        XCTAssertFalse(app.staticTexts["voice-command-picker-title"].exists)
+        notice.waitForSettledFrame()
+        attach(app, "voice-command-no-match")
+    }
+
+    /// While a command capture listens, the notice at the top shows what it hears with Cancel;
+    /// Cancel drops it without resolving (`HERDR_MOCK_VOICE_HOLD` keeps it listening).
+    func testVoiceCommandListeningShowsWhatItHearsAndCancels() {
+        let app = launchVoiceCommand(mock: "list", transcript: "tell jarvis to run the tests",
+                                     ["HERDR_MOCK_VOICE_HOLD": "1"])
+        let listening = app.staticTexts["voice-command-listening"].firstMatch
+        XCTAssertTrue(listening.exists(within: 15), "a command capture should show the listening notice")
+        XCTAssertEqual(listening.label, "tell jarvis to run the tests")
+        let cancel = app.buttons["voice-command-cancel"].firstMatch
+        XCTAssertTrue(cancel.exists, "the listening notice should offer Cancel")
+        listening.waitForSettledFrame()
+        attach(app, "voice-command-listening")
+
+        cancel.tap()
+        XCTAssertTrue(listening.gone(within: 5), "Cancel should end the capture")
+        XCTAssertFalse(app.staticTexts["voice-command-notice"].exists(within: 2),
+                       "a cancelled capture resolves nothing")
+        XCTAssertFalse(app.otherElements["chat-view"].exists, "a cancelled tell opens no agent")
+    }
+
+    /// `mock` with `HERDR_MOCK_VOICE_TRANSCRIPT`: once the home has its agents, a capture hears
+    /// `transcript` without the microphone (App/VoiceCommandCenter.swift).
+    private func launchVoiceCommand(mock: String, transcript: String,
+                                    _ environment: [String: String] = [:]) -> XCUIApplication {
+        XCUIApplication.launched(
+            mock: mock,
+            environment: environment.merging(["HERDR_MOCK_VOICE_TRANSCRIPT": transcript]) { _, new in new }
+        )
+    }
+
+    /// Swipes (up by default) until `element` is inside the app's frame, at most `maxSwipes` times.
+    private func scrollIntoView(_ element: XCUIElement, _ app: XCUIApplication, up: Bool = true, maxSwipes: Int = 8) {
+        var swipes = 0
+        while !(element.exists && app.frame.contains(element.frame)), swipes < maxSwipes {
+            if up { app.swipeUp() } else { app.swipeDown() }
+            swipes += 1
+        }
+    }
 }

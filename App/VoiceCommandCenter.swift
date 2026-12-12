@@ -87,6 +87,16 @@ final class VoiceCommandCenter: ObservableObject {
     private var noticeTask: Task<Void, Never>?
     private var pendingRequest: PendingRequest?
     private var pendingDeadline: Task<Void, Never>?
+    #if DEBUG
+    /// `HERDR_MOCK_VOICE_TRANSCRIPT=<text>` (UI tests): the first roster report requests a
+    /// capture, as a DJI Mic press's "Tap to dictate" notification does, that hears `<text>`
+    /// without the microphone (`beginMockCapture`). Its notices stay until dismissed or
+    /// replaced, so a screenshot never races their expiry.
+    private static let mockTranscript = ProcessInfo.processInfo.environment["HERDR_MOCK_VOICE_TRANSCRIPT"]
+    /// `HERDR_MOCK_VOICE_HOLD=1`: the mock capture keeps listening until Cancel.
+    private static let mockHoldsListening = ProcessInfo.processInfo.environment["HERDR_MOCK_VOICE_HOLD"] == "1"
+    private var mockRequested = false
+    #endif
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -112,6 +122,15 @@ final class VoiceCommandCenter: ObservableObject {
         }
         self.roster = roster
         rebuildAgents()
+        #if DEBUG
+        if Self.mockTranscript != nil, !mockRequested {
+            mockRequested = true
+            // The notification's launch grace holds the request until HerdrUp is active and
+            // the agents are in, as when a press launched the app.
+            startCapture(source: .notification)
+            return
+        }
+        #endif
         servicePendingRequest(isAppActive: UIApplication.shared.applicationState == .active)
     }
 
@@ -196,6 +215,12 @@ final class VoiceCommandCenter: ObservableObject {
     }
 
     private func beginCommandCapture(source: VoiceCaptureSource) {
+        #if DEBUG
+        if let transcript = Self.mockTranscript {
+            beginMockCapture(source: source, transcript: transcript)
+            return
+        }
+        #endif
         let dictator = ensureDictator()
         self.source = source
         feedback = nil
@@ -203,6 +228,28 @@ final class VoiceCommandCenter: ObservableObject {
         awaitingTranscript = true
         dictator.start(context: context())
     }
+
+    #if DEBUG
+    /// A command capture without the microphone: listening with `transcript` as the live text,
+    /// then resolved as when the second press ends a capture (unless `HERDR_MOCK_VOICE_HOLD`).
+    /// Cancel drops it like a real one.
+    private func beginMockCapture(source: VoiceCaptureSource, transcript: String) {
+        self.source = source
+        feedback = nil
+        liveTranscript = transcript
+        awaitingTranscript = true
+        phase = .listening
+        guard !Self.mockHoldsListening else { return }
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            guard let self, self.awaitingTranscript else { return }
+            self.awaitingTranscript = false
+            self.source = nil
+            self.phase = .idle
+            self.finishCapture(transcript)
+        }
+    }
+    #endif
 
     /// Ends the capture and resolves what was said.
     func stopCapture() {
@@ -359,6 +406,9 @@ final class VoiceCommandCenter: ObservableObject {
     }
 
     private func expireNotice(after seconds: Double) {
+        #if DEBUG
+        if Self.mockTranscript != nil { return }
+        #endif
         guard let id = feedback?.id else { return }
         noticeTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
