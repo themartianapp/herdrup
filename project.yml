@@ -72,9 +72,10 @@ packages:
   # (an image on the text's baseline) instead of popping in after a web render. APP
   # target only: HerdrKit finds the delimiters (`ChatMath`) and stays dependency-free.
   # Only the `latinmodern-math` face is used (`font.math` in design/tokens.json).
+  # Vendored (Vendor/SwiftMath/VENDORED.md): a remote app-only package would make Xcode
+  # and SwiftPM disagree over the root Package.resolved, and only one of its 13 fonts is used.
   SwiftMath:
-    url: https://github.com/mgriebling/SwiftMath
-    exactVersion: 1.8.0
+    path: Vendor/SwiftMath
 
 targets:
   Herdr:
