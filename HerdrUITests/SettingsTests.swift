@@ -133,13 +133,18 @@ final class SettingsTests: XCTestCase {
             .min { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height },
             "the open menu should be a collection view around Auto")
         let menuFrame = menu.frame
+        // Where the menu shows: its items' extent. The container reports its content height
+        // (874 pt for three items on an iPhone 18 Pro), so its own frame cannot say which side
+        // of the row the menu opened on.
+        let shown = menu.buttons.allElementsBoundByIndex.map(\.frame).reduce(CGRect.null) { $0.union($1) }
+        XCTAssertFalse(shown.isNull, "the open menu should show its items")
         // Close it without choosing: tap the backdrop beyond the menu, on the far side of the
         // row from it (a tap there reaches the dismissing backdrop, not the menu or the control
         // under it). Screen points, converted to the app's own coordinates.
         let screen = app.frame, picker = typing.frame
-        let y = menuFrame.midY > picker.midY
-            ? (screen.minY + min(picker.minY, menuFrame.minY)) / 2     // menu below the row: above both
-            : (max(picker.maxY, menuFrame.maxY) + screen.maxY) / 2     // menu above the row: below both
+        let y = shown.midY > picker.midY
+            ? (screen.minY + min(picker.minY, shown.minY)) / 2     // menu below the row: above both
+            : (max(picker.maxY, shown.maxY) + screen.maxY) / 2     // menu above the row: below both
         app.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: screen.midX - screen.minX, dy: y - screen.minY)).tap()
         XCTAssertTrue(poll(5, every: 0.2) {
