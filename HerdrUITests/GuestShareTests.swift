@@ -340,6 +340,9 @@ final class GuestShareTests: XCTestCase {
         element("guest-share-create").tap()
         XCTAssertTrue(element("guest-invite-qr").exists(within: Self.actionTimeout),
                       "the daemon took the folder invite")
+        // The invite replaces the sheet with a fade; shoot it once Send… is live and the fade is over.
+        XCTAssertTrue(element("guest-invite-send").waitForHittable(timeout: 5), "Send… is live")
+        _ = XCTWaiter.wait(for: [XCTestExpectation(description: "invite fade")], timeout: 0.8)
         shoot("guest-folder-owner-invite")
     }
 
