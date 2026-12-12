@@ -34,15 +34,24 @@ public struct AgentGroupsDocument: Codable, Equatable, Sendable {
         self.stars = stars
     }
 
-    /// The server's limit on ids, folder names and agent names, in Unicode characters.
+    /// The server's limit on ids, folder names and agent names, in Unicode scalars (Rust `char`s).
     public static let maxNameLength = 64
 
-    /// A folder name as the server accepts it: trimmed and at most 64 characters. Nil when
-    /// nothing is left.
+    /// A folder name as the server accepts it and every guest surface displays it
+    /// (`DisplayLabel`): control characters (Cc) dropped, trimmed, and cut on a character
+    /// boundary to at most 64 Unicode scalars, so a joined emoji such as "👩‍💻" is kept whole or
+    /// not at all. Nil when nothing is left.
     public static func folderName(_ raw: String) -> String? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        return String(trimmed.prefix(maxNameLength))
+        var cleaned = String.UnicodeScalarView()
+        cleaned.append(contentsOf: raw.unicodeScalars.lazy.filter { $0.properties.generalCategory != .control })
+        var name = ""
+        var scalars = 0
+        for character in String(cleaned).trimmingCharacters(in: .whitespacesAndNewlines) {
+            scalars += character.unicodeScalars.count
+            guard scalars <= maxNameLength else { break }
+            name.append(character)
+        }
+        return DisplayLabel.validated(name, maxScalars: maxNameLength)
     }
 
     public func isStarred(_ name: String) -> Bool { stars.contains(name) }

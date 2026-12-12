@@ -100,7 +100,9 @@ enum GuestAdminError {
 struct GuestShareSheet: View {
     enum ShareTarget {
         case agent(AgentInfo, fallbackTitle: String)
-        case folder(AgentFolder, liveMemberCount: Int)
+        /// The folder, and the member names a guest would see in it now
+        /// (`AgentFolder.guestVisibleMembers`).
+        case folder(AgentFolder, visibleMembers: [String])
     }
 
     private enum ExpiryChoice: CaseIterable, Identifiable {
@@ -132,9 +134,9 @@ struct GuestShareSheet: View {
         self.shareTarget = .agent(agent, fallbackTitle: fallbackTitle)
     }
 
-    init(client: HerdrClient, folder: AgentFolder, liveMemberCount: Int) {
+    init(client: HerdrClient, folder: AgentFolder, visibleMembers: [String]) {
         self.client = client
-        self.shareTarget = .folder(folder, liveMemberCount: liveMemberCount)
+        self.shareTarget = .folder(folder, visibleMembers: visibleMembers)
     }
 
     @AppStorage(GuestOwnerName.storageKey) private var ownerName = ""
@@ -172,15 +174,18 @@ struct GuestShareSheet: View {
         }
     }
 
+    /// What the guest will see: the live members, counted and named from one snapshot.
     private var folderSummaryLine: String? {
-        guard case .folder(let folder, _) = shareTarget else { return nil }
-        if folder.members.isEmpty {
-            return "Empty folder · agents you move into it will appear automatically."
+        guard case .folder(let folder, let visible) = shareTarget else { return nil }
+        if visible.isEmpty {
+            return folder.members.isEmpty
+                ? "Empty folder · agents you move into it will appear automatically."
+                : "No live agents in this folder now · they appear when they're running."
         }
-        let preview = folder.members.prefix(4).joined(separator: ", ")
-        let extra = folder.members.count > 4 ? " +\(folder.members.count - 4)" : ""
-        let noun = folder.members.count == 1 ? "agent" : "agents"
-        return "\(folder.members.count) \(noun) in folder: \(preview)\(extra)"
+        let preview = visible.prefix(4).joined(separator: ", ")
+        let extra = visible.count > 4 ? " +\(visible.count - 4)" : ""
+        let noun = visible.count == 1 ? "agent" : "agents"
+        return "\(visible.count) live \(noun) in folder: \(preview)\(extra)"
     }
 
     private var machineLabel: String {
@@ -230,7 +235,7 @@ struct GuestShareSheet: View {
                     GuestStyle.card {
                         HStack(spacing: DesignTokens.Space.stackLarge) {
                             Image(systemName: "folder")
-                                .font(.system(size: 14, weight: .semibold))
+                                .font(Typography.app(14))
                                 .foregroundStyle(Palette.textDim)
                             Text(folderSummaryLine)
                                 .font(Typography.app(13)).foregroundStyle(Palette.textDim)
@@ -348,12 +353,16 @@ struct GuestShareSheet: View {
     }
 
     private var expiryRow: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Invite expires in").font(Typography.app(15, .semibold)).foregroundStyle(Palette.text)
-                Text("Link works once before it expires").font(Typography.app(12.5)).foregroundStyle(Palette.textFaint)
+        HStack(spacing: DesignTokens.Space.stackLarge) {
+            VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
+                Text("Invite expires in")
+                    .font(Typography.app(DesignTokens.Text.PillName.size, DesignTokens.Text.PillName.weight))
+                    .foregroundStyle(Palette.text)
+                Text("Link works once before it expires")
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
+                    .foregroundStyle(Palette.textFaint)
             }
-            Spacer(minLength: 8)
+            Spacer(minLength: DesignTokens.Space.stackMedium)
             Menu {
                 ForEach(ExpiryChoice.allCases) { option in
                     Button {
@@ -368,16 +377,19 @@ struct GuestShareSheet: View {
                 }
             } label: {
                 HStack(spacing: DesignTokens.Space.stackSmall) {
-                    Text(expiry.label).font(Typography.app(14, .semibold)).foregroundStyle(Palette.text)
+                    Text(expiry.label)
+                        .font(Typography.app(DesignTokens.Text.PillName.size, DesignTokens.Text.PillName.weight))
+                        .foregroundStyle(Palette.text)
                     Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.textFaint)
+                        .font(Typography.app(DesignTokens.Text.MarkerPill.size, DesignTokens.Text.MarkerPill.weight))
+                        .foregroundStyle(Palette.textFaint)
                 }
                 .padding(.horizontal, DesignTokens.Space.stackLarge).padding(.vertical, DesignTokens.Space.stackSmall)
                 .background(Capsule().fill(Palette.surfaceRaised))
             }
             .accessibilityIdentifier("guest-share-expiry")
         }
-        .padding(.horizontal, 16).padding(.vertical, 12)
+        .padding(.horizontal, DesignTokens.Space.screenInset).padding(.vertical, DesignTokens.Space.stackLarge)
     }
 
     private func accessRow(_ title: String, detail: String?, on: Bool) -> some View {

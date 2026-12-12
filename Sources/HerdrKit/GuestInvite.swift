@@ -461,9 +461,7 @@ public struct GuestInvite: Equatable, Sendable {
         guard Base64URL.decode(wire.secret)?.count == 32 else { throw Failure.malformed("secret") }
         guard GuestName.isValid(wire.guestName) else { throw Failure.malformed("guest_name") }
         func isValidLabel(_ value: String) -> Bool {
-            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-            return !trimmed.isEmpty && value.count <= maxLabelLength
-                && !value.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+            DisplayLabel.validated(value, maxScalars: maxLabelLength) != nil
         }
         for (field, value) in [("machine_label", wire.machineLabel), ("owner_name", wire.ownerName)] {
             guard isValidLabel(value) else { throw Failure.malformed(field) }

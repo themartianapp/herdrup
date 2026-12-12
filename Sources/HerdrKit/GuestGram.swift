@@ -422,9 +422,22 @@ public enum PushTapTarget: Equatable, Sendable {
 /// fetch takes a token from `AgentRosterLoadGate` and applies only while it is still the
 /// newest, so an older answer can never hide a Gram a newer one showed. `onChange` fires
 /// after every change of state, for a view model to republish.
+///
+/// A folder share's feed is authorized by its member set, the member terminals the host
+/// lists now (`folderMembers`), and the host checks that set on every fetch. `refresh` is
+/// the only way to load a folder's rows, and it is scope first (`folderRefresh`): it lists
+/// the folder's agents, applies that member set, and only then asks for the newest page,
+/// which replaces the whole list. A refresh retires every reply asked before it (head or
+/// older page, whatever its cursor); a listing that fails retires every held row and
+/// leaves the error; a member-set change retires every held row at once (even if no reload
+/// follows or the reload fails). An empty roster is never final: the next refresh lists
+/// again.
 @MainActor
 public final class GuestGramFeed {
     public static let pageSize = 100
+
+    /// Lists a folder share's live members (`agent.list`), for every folder refresh.
+    public typealias FolderRosterSource = @MainActor (HerdrClient) async throws -> [GuestFolderMember]
 
     public private(set) var messages: [GuestGramMessage] = []
     public private(set) var hasMore = false
@@ -443,8 +456,23 @@ public final class GuestGramFeed {
     private var gate = AgentRosterLoadGate()
     private var loadingMore = false
     private var marks = GuestGramReadMarks()
+    /// A folder share's feed: every refresh lists its roster first (`folderRefresh`).
+    public private(set) var isFolder: Bool
+    /// The folder's live members as last listed; nil until the first roster (or for an agent
+    /// share). Their terminals are the feed's authorization scope; names are display only.
+    public private(set) var folderMembers: [GuestFolderMember]?
+    /// Bumped when the authorization scope changes and when a folder refresh starts; an
+    /// answer asked under an older epoch is dropped.
+    private var scopeEpoch = 0
+    private let listFolderMembers: FolderRosterSource
 
-    public init() {}
+    /// `listFolderMembers` defaults to the folder's `agent.list` (`GuestFolderMember.roster`).
+    public init(folder: Bool = false, listFolderMembers: FolderRosterSource? = nil) {
+        isFolder = folder
+        self.listFolderMembers = listFolderMembers ?? { client in
+            GuestFolderMember.roster(in: try await client.agentListing())
+        }
+    }
 
     public var unreadCount: Int { messages.filter(\.isUnread).count }
 
@@ -455,11 +483,57 @@ public final class GuestGramFeed {
         }
     }
 
-    /// Reloads the newest page, keeping older pages already scrolled in. Returns false when a
-    /// newer refresh overtook this one, which then applied nothing.
+    /// The host says this share is a folder (its hello): from now on every refresh is scope
+    /// first, and rows fetched without a roster go now.
+    public func scopeToFolder() {
+        guard !isFolder else { return }
+        isFolder = true
+        retireHeldRows()
+    }
+
+    /// Records a folder roster from a fresh listing. Returns true when the member set (by
+    /// terminal) changed, including the first roster after rows were fetched without one: every
+    /// held row is retired now and the caller reloads. A rename alone keeps the rows.
+    @discardableResult
+    public func applyFolderRoster(_ roster: [GuestFolderMember]) -> Bool {
+        isFolder = true
+        var seen = Set<String>()
+        let members = roster.filter { !$0.target.isEmpty && seen.insert($0.target).inserted }
+        let changed = folderMembers.map { Set($0.map(\.target)) } != seen
+        guard changed || folderMembers != members else { return false }
+        folderMembers = members
+        if changed {
+            retireHeldRows()
+        } else {
+            onChange?()
+        }
+        return changed
+    }
+
+    /// The scope changed: nothing held, or still out, was authorized under the new one.
+    private func retireHeldRows(error: Error? = nil) {
+        scopeEpoch += 1
+        messages = []
+        hasMore = false
+        pageError = nil
+        lastError = error
+        loaded = error != nil
+        onChange?()
+    }
+
+    /// Reloads the newest page. An agent share keeps older pages already scrolled in; a folder
+    /// share's refresh is `folderRefresh` (see the type). Returns false when a newer refresh
+    /// overtook this one, or the folder's scope changed while it was out; either way it
+    /// applied nothing.
     @discardableResult
     public func refresh(client: HerdrClient) async -> Bool {
+        if isFolder {
+            let list = listFolderMembers
+            return await folderRefresh(listAgents: { try await list(client) },
+                                       fetchHead: { try await client.guestGramList(limit: Self.pageSize) })
+        }
         let token = gate.begin()
+        let epoch = scopeEpoch
         let askedReadStamp = marks.readStamp
         let result: Result<GuestGramPage, Error>
         do {
@@ -469,15 +543,10 @@ public final class GuestGramFeed {
         } catch {
             result = .failure(error)
         }
-        guard gate.accepts(token) else { return false }
+        guard gate.accepts(token), scopeEpoch == epoch else { return false }
         switch result {
         case .success(let page):
-            let head = page.messages.map { message -> GuestGramMessage in
-                var message = message
-                if marks.preservesRead(message.id, askedAt: askedReadStamp) { message.read = true }
-                return message
-            }
-            marks.settleConfirmedReads(askedAt: askedReadStamp)
+            let head = readPreserved(page.messages, askedAt: askedReadStamp)
             let headIDs = Set(head.map(\.id))
             let older: [GuestGramMessage]
             if page.hasMore, let cursor = head.last?.id,
@@ -505,6 +574,68 @@ public final class GuestGramFeed {
         return true
     }
 
+    /// A folder refresh, scope before rows. Starting it retires every head or older-page
+    /// reply asked before it, whatever its cursor. Then `listAgents` (the folder's
+    /// `agent.list`) sets the member set: a listing that fails retires every held row and
+    /// records the error, and a changed set retires them too. Only then is the newest page
+    /// asked for, and it replaces the list, retiring any older page asked while the refresh
+    /// was out (older pages are paged again under this scope); if it fails, the rows the
+    /// fresh roster still authorizes stay, with the error.
+    private func folderRefresh(listAgents: @MainActor () async throws -> [GuestFolderMember],
+                               fetchHead: @MainActor () async throws -> GuestGramPage) async -> Bool {
+        let token = gate.begin()
+        scopeEpoch += 1
+        var epoch = scopeEpoch
+        let roster: [GuestFolderMember]
+        do {
+            roster = try await listAgents()
+        } catch is CancellationError {
+            return false
+        } catch {
+            guard gate.accepts(token), scopeEpoch == epoch else { return false }
+            retireHeldRows(error: error)
+            return true
+        }
+        guard gate.accepts(token), scopeEpoch == epoch else { return false }
+        applyFolderRoster(roster)
+        epoch = scopeEpoch
+        let askedReadStamp = marks.readStamp
+        let result: Result<GuestGramPage, Error>
+        do {
+            result = .success(try await fetchHead())
+        } catch is CancellationError {
+            return false
+        } catch {
+            result = .failure(error)
+        }
+        guard gate.accepts(token), scopeEpoch == epoch else { return false }
+        switch result {
+        case .success(let page):
+            scopeEpoch += 1
+            messages = readPreserved(page.messages, askedAt: askedReadStamp)
+            hasMore = page.hasMore
+            lastError = nil
+            pageError = nil
+            marks.resetBackoff()
+        case .failure(let error):
+            lastError = error
+        }
+        loaded = true
+        onChange?()
+        return true
+    }
+
+    /// A newest page as shown: a read confirmed after the page was asked for stays read.
+    private func readPreserved(_ page: [GuestGramMessage], askedAt askedReadStamp: Int) -> [GuestGramMessage] {
+        let head = page.map { message -> GuestGramMessage in
+            var message = message
+            if marks.preservesRead(message.id, askedAt: askedReadStamp) { message.read = true }
+            return message
+        }
+        marks.settleConfirmedReads(askedAt: askedReadStamp)
+        return head
+    }
+
     /// The next older page. Dropped if a refresh meanwhile replaced the message it was asked
     /// below (`applies`). A failure is
     /// THROWN rather than kept in `lastError`, for the caller to show where the reader asked
@@ -516,17 +647,18 @@ public final class GuestGramFeed {
         loadingMore = true
         defer { loadingMore = false }
         let cursor = last.id
+        let epoch = scopeEpoch
         let askedReadStamp = marks.readStamp
         let page: GuestGramPage
         do {
             page = try await client.guestGramList(limit: Self.pageSize, beforeID: cursor)
         } catch {
-            guard applies(cursor), !(error is CancellationError) else { return }
+            guard applies(cursor), scopeEpoch == epoch, !(error is CancellationError) else { return }
             pageError = error
             onChange?()
             throw error
         }
-        guard applies(cursor) else { return }
+        guard applies(cursor), scopeEpoch == epoch else { return }
         let known = Set(messages.map(\.id))
         messages += page.messages.compactMap { message -> GuestGramMessage? in
             guard !known.contains(message.id) else { return nil }

@@ -25,14 +25,18 @@ final class GuestGramInbox: ObservableObject {
     private final class Grant {
         var access: GuestAccess
         let connection: GuestConnection
-        let feed = GuestGramFeed()
+        let feed: GuestGramFeed
         var gram = false
         var watch: AnyCancellable?
         var bindingWatch: AnyCancellable?
 
-        init(access: GuestAccess, connection: GuestConnection) {
+        init(access: GuestAccess, connection: GuestConnection,
+             listFolderMembers: @escaping GuestGramFeed.FolderRosterSource) {
             self.access = access
             self.connection = connection
+            // A folder's feed lists its roster before every page (`GuestGramFeed`).
+            feed = GuestGramFeed(folder: access.isFolder || connection.features.current?.folder == true,
+                                 listFolderMembers: listFolderMembers)
         }
     }
 
@@ -45,12 +49,10 @@ final class GuestGramInbox: ObservableObject {
 
     enum FolderGramError: LocalizedError {
         case deleted(String)
-        case empty(String)
 
         var errorDescription: String? {
             switch self {
             case .deleted(let name): return "Folder \(name) was deleted."
-            case .empty(let name): return "There are no live agents in folder \(name) to send to."
             }
         }
     }
@@ -58,8 +60,6 @@ final class GuestGramInbox: ObservableObject {
     private let connect: (GuestAccess) throws -> GuestConnection
     private var grants: [GuestAccess.ID: Grant] = [:]
     private var order: [GuestAccess.ID] = []
-    /// Live member agent names for each dynamic folder grant, updated on `agent.list`.
-    private var folderMembers: [GuestAccess.ID: [String]] = [:]
 
     init(connect: @escaping (GuestAccess) throws -> GuestConnection) {
         self.connect = connect
@@ -89,24 +89,25 @@ final class GuestGramInbox: ObservableObject {
     func connection(for access: GuestAccess) throws -> GuestConnection {
         if let grant = grants[access.id] { return grant.connection }
         let connection = try connect(access)
-        let grant = Grant(access: access, connection: connection)
+        let id = access.id
+        let grant = Grant(access: access, connection: connection) { [weak self] client in
+            guard let self else { throw CancellationError() }
+            return try await self.listFolderMembers(id: id, client: client)
+        }
         grants[access.id] = grant
         grant.feed.onChange = { [weak self] in self?.revision += 1 }
         // The features model publishes on the main thread (`GuestFeaturesModel.sink`).
         grant.watch = connection.features.$current.sink { [weak self, weak grant] features in
             MainActor.assumeIsolated {
                 guard let self, let grant else { return }
+                if features?.folder == true { grant.feed.scopeToFolder() }
                 let gram = features?.gram == true
                 guard gram != grant.gram else { return }
                 grant.gram = gram
                 self.publishShares()
                 if gram {
-                    Task {
-                        await grant.feed.refresh(client: grant.connection.client)
-                        if grant.access.isFolder, (self.folderMembers[grant.access.id] ?? []).isEmpty {
-                            await self.refreshFolderMembers(for: grant)
-                        }
-                    }
+                    // A folder's refresh lists its roster first (`GuestGramFeed`).
+                    Task { await grant.feed.refresh(client: grant.connection.client) }
                 }
             }
         }
@@ -184,27 +185,28 @@ final class GuestGramInbox: ObservableObject {
     /// The share's agent (or folder) as its host names it now.
     func agentName(_ id: GuestAccess.ID) -> String { grants[id]?.access.displayTitle ?? "" }
 
-    /// Live member agent names currently in a dynamic folder share.
-    func members(for id: GuestAccess.ID) -> [String] { folderMembers[id] ?? [] }
+    /// The live members of a dynamic folder share (its feed's roster), by terminal.
+    func members(for id: GuestAccess.ID) -> [GuestFolderMember] { grants[id]?.feed.folderMembers ?? [] }
 
-    /// Records the live member names of a folder share from `agent.list`.
-    func updateFolderMembers(grantID: GuestAccess.ID, members: [String]) {
-        var unique: [String] = []
-        for name in members where !name.isEmpty && !unique.contains(name) {
-            unique.append(name)
-        }
-        guard folderMembers[grantID] != unique else { return }
-        folderMembers[grantID] = unique
-        revision += 1
+    /// Records a folder share's live members from an `agent.list` the Agents screen polled.
+    /// A changed member set retires the feed's rows and reloads it, roster first
+    /// (`GuestGramFeed`).
+    func updateFolderMembers(grantID: GuestAccess.ID, members: [GuestFolderMember]) {
+        guard let grant = grants[grantID], grant.feed.applyFolderRoster(members), grant.gram else { return }
+        Task { await grant.feed.refresh(client: grant.connection.client) }
     }
 
-    private func refreshFolderMembers(for grant: Grant) async {
-        guard let listing = try? await grant.connection.client.agentListing() else { return }
-        if let folder = listing.folder {
-            SharedMachinesStore.shared.updateFolder(id: grant.access.id, folder: folder)
+    /// A folder share's roster, for its feed's every refresh: the host's `agent.list`, its
+    /// folder metadata saved for every screen.
+    private func listFolderMembers(id: GuestAccess.ID, client: HerdrClient) async throws -> [GuestFolderMember] {
+        let listing = try await client.agentListing()
+        guard let grant = grants[id] else { throw CancellationError() }
+        if let folder = listing.folder,
+           let updated = SharedMachinesStore.shared.updateFolder(id: id, folder: folder) {
+            grant.access = updated
+            publishShares()
         }
-        let deleted = listing.folder?.deleted ?? grant.access.folderDeleted
-        updateFolderMembers(grantID: grant.access.id, members: deleted ? [] : listing.agents.compactMap(\.name))
+        return GuestFolderMember.roster(in: listing, deleted: grant.access.folderDeleted)
     }
 
     // MARK: Feeds
@@ -243,8 +245,9 @@ final class GuestGramInbox: ObservableObject {
         return grant.feed.unreadCount
     }
 
-    /// Reloads the newest page of every share with Gram, or those on `hostID` (a push). The
-    /// shares there without Gram are asked again too: a Gram push means their host shares it.
+    /// Reloads the newest page of every share with Gram, or those on `hostID` (a push); a
+    /// folder share lists its roster first (`GuestGramFeed`). The shares there without Gram
+    /// are asked again too: a Gram push means their host shares it.
     func refresh(hostID: String? = nil) async {
         for grant in order.compactMap({ grants[$0] }) where grant.gram {
             guard hostID == nil || grant.access.endpoint.hostID == hostID else { continue }
@@ -302,37 +305,31 @@ final class GuestGramInbox: ObservableObject {
         return GuestGramReadWork(grants: grants)
     }
 
-    /// Posts `text` to the share's agent (or a live member of a folder share) under the name
-    /// its host lists now (the guest posting contract; the share's saved name can lag a rename
-    /// on a machine whose Agents screen isn't open), saving the rename, then reloads that share.
-    func send(_ text: String, to id: GuestAccess.ID, folderMember: String? = nil) async throws {
+    /// Posts `text` to `destination`. An agent share posts under the name its host lists now
+    /// (the guest posting contract; the share's saved name can lag a rename on a machine whose
+    /// Agents screen isn't open), saving the rename. A folder share posts to the pinned member
+    /// by terminal, checked against a fresh roster of the pinned share
+    /// (`GuestFolderRecipient.validate`), or throws and posts nothing. Then reloads the share.
+    func send(_ text: String, to destination: GuestGramDestination) async throws {
+        let id = destination.grant
         guard let grant = grants[id] else { return }
         let client = grant.connection.client
-        if grant.access.isFolder {
-            let listing = try await client.agentListing()
-            if let folder = listing.folder {
-                if let updated = SharedMachinesStore.shared.updateFolder(id: id, folder: folder) {
-                    grant.access = updated
-                    publishShares()
-                }
-            }
+        if grant.access.isFolder || grant.feed.isFolder {
+            let roster = try await listFolderMembers(id: id, client: client)
+            guard grants[id] === grant else { return }
             let title = grant.access.displayTitle
-            if listing.folder?.deleted == true || grant.access.folderDeleted {
-                updateFolderMembers(grantID: id, members: [])
-                throw FolderGramError.deleted(title)
+            // A changed member set retired the feed's rows; this send reloads it, whatever
+            // becomes of the post.
+            grant.feed.applyFolderRoster(roster)
+            do {
+                if grant.access.folderDeleted { throw FolderGramError.deleted(title) }
+                if roster.isEmpty { throw GuestFolderRecipientError.empty(folder: title) }
+                let member = try GuestFolderRecipient.validate(destination.member, live: roster, folder: title)
+                try await client.guestGramPost(text: text, to: member.target)
+            } catch {
+                await grant.feed.refresh(client: client)
+                throw error
             }
-            let liveNames = listing.agents.compactMap(\.name).filter { !$0.isEmpty }
-            updateFolderMembers(grantID: id, members: liveNames)
-            let recipient: String?
-            if let folderMember, liveNames.contains(folderMember) {
-                recipient = folderMember
-            } else if let latestSender = grant.feed.messages.first(where: { $0.isFromAgent && liveNames.contains($0.from) })?.from {
-                recipient = latestSender
-            } else {
-                recipient = liveNames.first
-            }
-            guard let recipient else { throw FolderGramError.empty(title) }
-            try await client.guestGramPost(text: text, to: recipient)
             await grant.feed.refresh(client: client)
             return
         }

@@ -404,16 +404,26 @@ final class GuestGramMergeTests: XCTestCase {
     /// #731: an explicit recipient whose Gram was turned off has left the merge's grants;
     /// the composer falls back to the default instead of posting to the forbidden grant.
     func testAnExplicitRecipientNoLongerSharedFallsBackToTheDefault() {
+        func context(_ merge: GuestGramMerge) -> GuestGramComposerContext {
+            GuestGramComposerContext(grants: merge.grants, defaultGrant: merge.defaultTarget,
+                                     isFolder: { _ in false }, members: { _ in [] })
+        }
         let onlyB = GuestGramMerge(lanes: [GuestGramLane(grant: "b", messages: [Self.gram("x", 100)], hasMore: false)])
-        XCTAssertEqual(onlyB.target(choosing: "a"), "b", "A lost Gram: its pick is stale")
-        XCTAssertEqual(onlyB.target(choosing: "b"), "b")
-        XCTAssertEqual(onlyB.target(choosing: nil), "b")
         let both = GuestGramMerge(lanes: [
             GuestGramLane(grant: "a", messages: [], hasMore: false),
             GuestGramLane(grant: "b", messages: [Self.gram("x", 100)], hasMore: false),
         ])
-        XCTAssertEqual(both.target(choosing: "a"), "a", "a pick still shared stands over the default")
-        XCTAssertNil(GuestGramMerge(lanes: []).target(choosing: "a"), "no grant left: no recipient")
+        var composer = GuestGramComposer()
+        XCTAssertEqual(composer.recipient(context(onlyB)).destination, GuestGramDestination(grant: "b"))
+        composer.pickGrant("a", context(both))
+        XCTAssertEqual(composer.recipient(context(both)).destination, GuestGramDestination(grant: "a"),
+                       "a pick still shared stands over the default")
+        XCTAssertEqual(composer.recipient(context(onlyB)).destination, GuestGramDestination(grant: "b"),
+                       "A lost Gram: its pick is stale")
+        composer.sharesChanged(onlyB.grants)
+        XCTAssertEqual(composer.recipient(context(both)).destination, GuestGramDestination(grant: "b"),
+                       "the dropped pick does not come back with the share")
+        XCTAssertEqual(composer.recipient(context(GuestGramMerge(lanes: []))), .none, "no grant left: no recipient")
     }
 
     /// F5: `GuestGramMerge.shownUnreadByGrant(sources:)` must agree with a full

@@ -331,7 +331,7 @@ final class GuestShareTests: XCTestCase {
 
         XCTAssertTrue(app.staticTexts["Share folder Research"].exists(within: Self.actionTimeout),
                       "the sheet names the folder")
-        XCTAssertTrue(text(containing: "2 agents in folder: llm-opt, bench").exists,
+        XCTAssertTrue(text(containing: "2 live agents in folder: llm-opt, bench").exists,
                       "the sheet lists the folder's live agents")
         XCTAssertTrue(element("guest-share-folder-summary").exists)
         shoot("guest-folder-owner-share-sheet")
@@ -340,9 +340,9 @@ final class GuestShareTests: XCTestCase {
         element("guest-share-create").tap()
         XCTAssertTrue(element("guest-invite-qr").exists(within: Self.actionTimeout),
                       "the daemon took the folder invite")
-        // The invite replaces the sheet with a fade; shoot it once Send… is live and the fade is over.
+        // UI tests launch with animations off (UITestMotion), so the invite's fade is instant:
+        // once Send… is hittable the invite is on screen.
         XCTAssertTrue(element("guest-invite-send").waitForHittable(timeout: 5), "Send… is live")
-        _ = XCTWaiter.wait(for: [XCTestExpectation(description: "invite fade")], timeout: 0.8)
         shoot("guest-folder-owner-invite")
     }
 

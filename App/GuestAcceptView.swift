@@ -75,6 +75,8 @@ struct GuestAcceptView: View {
     /// Which button is redeeming: true for Add to my account.
     @State private var accepting: Bool?
     @State private var error: String?
+    /// The hero tile's side, the folder glyph's circle and the agent tile alike.
+    private static let heroSize: CGFloat = 72
 
     var body: some View {
         ZStack {
@@ -116,16 +118,16 @@ struct GuestAcceptView: View {
         VStack(spacing: 0) {
             if invite.isFolder {
                 Image(systemName: "folder.fill")
-                    .font(.system(size: 30, weight: .semibold))
+                    .font(Typography.app(DesignTokens.Text.MachineHeroTitle.size, DesignTokens.Text.MachineHeroTitle.weight))
                     .foregroundStyle(Palette.text)
-                    .frame(width: 72, height: 72)
+                    .frame(width: Self.heroSize, height: Self.heroSize)
                     .background(Circle().fill(Palette.surfaceRaised))
-                    .overlay(Circle().stroke(Palette.hairline, lineWidth: 1))
-                    .padding(.bottom, 16)
+                    .overlay(Circle().stroke(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
+                    .padding(.bottom, DesignTokens.Space.screenInset)
                     .accessibilityHidden(true)
             } else {
                 // The invite carries no avatar, so the card shows the agent's initial tile (herdrup#538).
-                AgentAvatarView(agent: nil, name: invite.displayTargetName, size: 72, glyphSize: 34)
+                AgentAvatarView(agent: nil, name: invite.displayTargetName, size: Self.heroSize, glyphSize: 34)
                     .padding(.bottom, 16)
             }
             Text(invite.isFolder

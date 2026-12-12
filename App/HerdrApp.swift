@@ -2262,7 +2262,7 @@ struct TerminalHomeView: View {
     @State private var moveCandidate: AgentRow?
     private struct ShareFolderTarget: Identifiable {
         let folder: AgentFolder
-        let liveMemberCount: Int
+        let visibleMembers: [String]
         var id: String { folder.id }
     }
     private enum FolderNaming: Equatable {
@@ -3979,7 +3979,7 @@ struct TerminalHomeView: View {
             }
             .coversChat(groups.error != nil)
             .sheet(item: $shareFolderCandidate) { target in
-                GuestShareSheet(client: client, folder: target.folder, liveMemberCount: target.liveMemberCount)
+                GuestShareSheet(client: client, folder: target.folder, visibleMembers: target.visibleMembers)
                     .presentationDetents([.fraction(0.8), .large])
                     .presentationDragIndicator(.visible)
                     .presentationBackground(Palette.ground)
@@ -5144,7 +5144,8 @@ struct TerminalHomeView: View {
                 let ordered = document.orderedFolders
                 if guestFolderShareSupported {
                     StableMenuItem("Share folder…", systemImage: "person.badge.plus") {
-                        shareFolderCandidate = ShareFolderTarget(folder: folder, liveMemberCount: summary.members.count)
+                        shareFolderCandidate = ShareFolderTarget(
+                            folder: folder, visibleMembers: folder.guestVisibleMembers(in: summary.members))
                     }
                 }
                 StableMenuItem("Rename", systemImage: "pencil") {

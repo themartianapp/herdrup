@@ -693,41 +693,34 @@ struct GuestInviteCreateParams: Encodable {
 }
 
 /// `guest.update`: change an accepted guest's grant options, or relabel `machine_label`
-/// host-wide (when neither `guestID` nor `inviteID` is set, `include_folders: true` is
-/// always passed so `GuestRelabeled` includes folder rows).
+/// host-wide (a relabel always passes `include_folders: true` so `GuestRelabeled` includes
+/// folder rows).
 struct GuestUpdateParams: Encodable {
     let guestID: String?
-    let inviteID: String?
     let shareGram: Bool?
     let machineLabel: String?
     let machineLabelRev: UInt64?
-    let includeFolders: Bool?
     let machine: String?
 
     init(guestID: String, shareGram: Bool, machine: String? = nil) {
         self.guestID = guestID
-        self.inviteID = nil
         self.shareGram = shareGram
         self.machineLabel = nil
         self.machineLabelRev = nil
-        self.includeFolders = nil
         self.machine = machine
     }
 
     init(machineLabel: String, machineLabelRev: UInt64? = nil, machine: String? = nil) {
         self.guestID = nil
-        self.inviteID = nil
         self.shareGram = nil
         self.machineLabel = machineLabel
         self.machineLabelRev = machineLabelRev
-        self.includeFolders = true
         self.machine = machine
     }
 
     enum CodingKeys: String, CodingKey {
         case machine
         case guestID = "guest_id"
-        case inviteID = "invite_id"
         case shareGram = "share_gram"
         case machineLabel = "machine_label"
         case machineLabelRev = "machine_label_rev"
@@ -737,11 +730,10 @@ struct GuestUpdateParams: Encodable {
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encodeIfPresent(guestID, forKey: .guestID)
-        try c.encodeIfPresent(inviteID, forKey: .inviteID)
         try c.encodeIfPresent(shareGram, forKey: .shareGram)
         try c.encodeIfPresent(machineLabel, forKey: .machineLabel)
         try c.encodeIfPresent(machineLabelRev, forKey: .machineLabelRev)
-        try c.encodeIfPresent(includeFolders, forKey: .includeFolders)
+        if machineLabel != nil { try c.encode(true, forKey: .includeFolders) }
         try c.encodeIfPresent(machine, forKey: .machine)
     }
 }
@@ -765,15 +757,10 @@ public struct GuestRelabeled: Decodable, Sendable, Equatable {
     }
 }
 
+/// `guest.list`, always with `include_folders: true` so upgraded daemons return folder
+/// grants and folder invites.
 struct GuestListParams: Encodable {
     let machine: String?
-    /// Must be `true` so upgraded daemons return folder grants and folder invites.
-    let includeFolders: Bool
-
-    init(machine: String? = nil, includeFolders: Bool = true) {
-        self.machine = machine
-        self.includeFolders = includeFolders
-    }
 
     enum CodingKeys: String, CodingKey {
         case machine
@@ -783,9 +770,7 @@ struct GuestListParams: Encodable {
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encodeIfPresent(machine, forKey: .machine)
-        if includeFolders {
-            try c.encode(true, forKey: .includeFolders)
-        }
+        try c.encode(true, forKey: .includeFolders)
     }
 }
 

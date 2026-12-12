@@ -5,7 +5,7 @@
 // Every field is written with textContent, and only a b64url payload is ever placed in the
 // app link and the browser links (/web/#<payload>, and /web/#<payload>&bind=1&provider=… for an
 // account invite), which all carry it in the fragment, so no request ever sends it to a server.
-import { accountInvite, accountLink, addAccountLink, browserLink, checkSignedIn, installTarget, invitePayload, inviteSummary, openShortInvite, shortInvite, validInvite } from "./invite.js";
+import { accountInvite, accountLink, addAccountLink, browserLink, checkSignedIn, installHint, installTarget, invitePayload, inviteSummary, landingActions, openShortInvite, shortInvite, validInvite } from "./invite.js";
 
 (async function () {
   var APP_LINK = "herdrup://guest-invite#";
@@ -18,18 +18,18 @@ import { accountInvite, accountLink, addAccountLink, browserLink, checkSignedIn,
   var install = target === "ios" ? $("store") : target === "desktop" ? $("desktop") : null;
   if (target === "desktop") {
     $("lead").textContent = "Open this link on the computer or iPhone where HerdrUp is installed.";
-    $("hint").textContent = "No HerdrUp yet? Click Open in browser, or install HerdrUp for desktop, then come back to this page and click Open in HerdrUp.";
+    $("hint").textContent = installHint(target, true);
   } else if (target !== "ios") {
     $("lead").textContent = "Open this link on the iPhone or computer where HerdrUp is installed.";
-    $("hint").textContent = "No HerdrUp for this device? Tap Open in browser.";
+    $("hint").textContent = installHint(target, true);
   }
 
   // Where to get HerdrUp, chosen once the page knows what it shows (an invite, or a problem):
   // under an account invite's choice, one line naming the install capsule's own link and words;
-  // anywhere else, the capsule and the hint.
-  function offerInstall(account) {
+  // anywhere else, the capsule and the hint (none where this device can't open the invite).
+  function offerInstall(account, installs) {
     if (!account) {
-      if (install !== null) install.hidden = false;
+      if (install !== null && installs) install.hidden = false;
       return;
     }
     $("hint").hidden = true;
@@ -52,7 +52,7 @@ import { accountInvite, accountLink, addAccountLink, browserLink, checkSignedIn,
     var el = $("problem");
     el.textContent = text;
     el.hidden = false;
-    offerInstall(false);
+    offerInstall(false, true);
   }
 
   function expiryText(expiresUnix) {
@@ -124,9 +124,21 @@ import { accountInvite, accountLink, addAccountLink, browserLink, checkSignedIn,
 
   var summary = inviteSummary(invite, device);
   document.title = summary.pageTitle;
-  $("avatar").textContent = summary.avatarText;
-  // The target's own gradient, as its avatar tile in the agent lists.
-  $("avatar").classList.add("tint-" + summary.avatarTint);
+  var avatar = $("avatar");
+  if (summary.avatarGlyph === "folder") {
+    // A folder: the neutral folder glyph (a CSS mask in the ink token, i.css), as the app's
+    // accept hero, not an agent gradient.
+    avatar.textContent = "";
+    var glyph = document.createElement("span");
+    glyph.className = "glyph";
+    glyph.setAttribute("aria-hidden", "true");
+    avatar.appendChild(glyph);
+    avatar.classList.add("folder");
+  } else {
+    avatar.textContent = summary.avatarText;
+    // The target's own gradient, as its avatar tile in the agent lists.
+    avatar.classList.add("tint-" + summary.avatarTint);
+  }
   $("title").textContent = summary.heading;
   $("lead").textContent = summary.lead;
   $("machine").textContent = invite.machine_label;
@@ -150,6 +162,13 @@ import { accountInvite, accountLink, addAccountLink, browserLink, checkSignedIn,
   // An account invite (acct: 1) checks if this browser is already signed in to HerdrUp. When
   // signed in, the primary button adds the agent directly to the signed-in account without
   // asking to sign in again; otherwise it offers Open in HerdrUp plus Apple/Google sign-in.
+  // A folder invite offers no browser action at all, and opens only in HerdrUp on an iPhone
+  // or iPad: anywhere else the page offers nothing to open or install and says so
+  // (landingActions).
+  var actions = landingActions(invite, target);
+  if (actions.lead !== null) $("lead").textContent = actions.lead;
+  if (actions.hint === null) $("hint").hidden = true;
+  else $("hint").textContent = actions.hint;
   var account = accountInvite(invite, location.origin);
   if (account) {
     var session = await checkSignedIn(fetch, navigator.locks, 2500);
@@ -173,8 +192,8 @@ import { accountInvite, accountLink, addAccountLink, browserLink, checkSignedIn,
     deviceOnly.href = browserLink(payload);
     deviceOnly.hidden = false;
   } else {
-    open.hidden = false;
-    browser.hidden = false;
+    open.hidden = !actions.open;
+    browser.hidden = !actions.browser;
   }
-  offerInstall(account);
+  offerInstall(account, actions.install);
 })();

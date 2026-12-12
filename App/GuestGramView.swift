@@ -189,10 +189,9 @@ struct GuestGramConversation: View {
     @State private var landed = false
     @State private var anchorID: String?
     @State private var expanded: [String: Set<Int>] = [:]
-    /// The composer's chosen agent; nil follows the merge's default.
-    @State private var target: GuestAccess.ID?
-    /// For a dynamic folder share, the chosen live folder member to address.
-    @State private var folderMemberTarget: String?
+    /// The composer's recipient, share and folder member, pinned while a draft is in
+    /// progress (`GuestGramComposer`).
+    @State private var composerState = GuestGramComposer()
     @State private var draft = ""
     @State private var sending = false
     @State private var sendError: String?
@@ -270,7 +269,7 @@ struct GuestGramConversation: View {
         // A pick whose Gram was turned off is dropped, not kept for when it comes back
         // (herdrup#731): the composer follows the default until the reader picks again.
         .onChange(of: inbox.shares.map(\.id)) { _, shared in
-            if let target, !shared.contains(target) { self.target = nil }
+            composerState.sharesChanged(shared)
         }
         // Observe the selection's shown-unread work and retry eligibility (not every unrelated
         // inbox revision, refresh error, or optimistic flip) so new arrivals, failed-mark
@@ -395,11 +394,10 @@ struct GuestGramConversation: View {
                 if open { expanded[row.id, default: []].insert(segment) } else { expanded[row.id]?.remove(segment) }
             },
             onReply: (selection == .all || inbox.access(grant)?.isFolder == true) ? {
-                target = grant
-                if inbox.access(grant)?.isFolder == true {
-                    let member = row.item.message.isFromAgent ? row.item.message.from : row.item.message.to
-                    if let member, !member.isEmpty { folderMemberTarget = member }
-                }
+                // A folder row names its member only by name, which another terminal may
+                // carry now: the guest chooses the member (`GuestGramComposer.reply`).
+                composerState.reply(to: grant, isFolder: inbox.access(grant)?.isFolder == true)
+                sendError = nil
                 composerFocused = true
             } : nil,
             startsGroup: row.entry.startsGroup,
@@ -517,87 +515,87 @@ struct GuestGramConversation: View {
 
     // MARK: Composer
 
-    /// The composer's agent: the reader's pick, else the merge's default (the newest
-    /// incoming Gram's agent, else the first share).
-    private func resolvedTarget(_ merge: GuestGramMerge) -> GuestAccess.ID? {
-        merge.target(choosing: target)
-    }
-
-    private func resolvedFolderMember(for grantID: GuestAccess.ID?, merge: GuestGramMerge) -> String? {
-        guard let grantID, inbox.access(grantID)?.isFolder == true else { return nil }
-        let liveMembers = inbox.members(for: grantID)
-        if let picked = folderMemberTarget, liveMembers.contains(picked) { return picked }
-        if let latest = merge.items.last(where: { $0.grant == grantID && $0.message.isFromAgent && liveMembers.contains($0.message.from) })?.message.from {
-            return latest
-        }
-        return liveMembers.first
+    private func composerContext(_ merge: GuestGramMerge) -> GuestGramComposerContext {
+        GuestGramComposerContext(
+            grants: merge.grants, defaultGrant: merge.defaultTarget,
+            isFolder: { inbox.access($0)?.isFolder == true },
+            members: { inbox.members(for: $0) })
     }
 
     private func composer(_ merge: GuestGramMerge) -> some View {
-        let to = resolvedTarget(merge)
-        let isFolderTarget = to.flatMap { inbox.access($0)?.isFolder } == true
+        let context = composerContext(merge)
+        let recipient = composerState.recipient(context)
+        let to = recipient.grant
+        let folderRecipient = recipient.folder
+        let isFolderTarget = folderRecipient != nil
         let liveMembers = to.map { inbox.members(for: $0) } ?? []
-        let folderMember = resolvedFolderMember(for: to, merge: merge)
-        let recipientDisplay = isFolderTarget ? (folderMember ?? to.map(inbox.label)) : to.map(inbox.label)
+        let shownMember = folderRecipient?.shown
+        let problem = to.flatMap { recipient.problem(label: inbox.label($0)) }
+        let recipientDisplay = isFolderTarget ? (shownMember?.name ?? to.map(inbox.label)) : to.map(inbox.label)
+        let destination = recipient.destination
+        let unavailable: Bool = if case .unavailable = recipient { true } else { false }
+        let sendable = destination != nil
+        let sendEnabled = canSend(destination)
         return VStack(alignment: .leading, spacing: 6) {
-            if let sendError {
+            if let problem {
+                FieldErrorLine(problem)
+                    .accessibilityIdentifier("guest-gram-member-gone")
+            } else if let sendError {
                 FieldErrorLine(sendError)
                     .accessibilityIdentifier("guest-gram-send-error")
             }
-            if (selection == .all && inbox.shares.count > 1) || (isFolderTarget && liveMembers.count > 1) {
+            if (selection == .all && inbox.shares.count > 1) || unavailable
+                || (isFolderTarget && (liveMembers.count > 1 || (!sendable && !liveMembers.isEmpty))) {
                 HStack(spacing: 8) {
-                    if selection == .all, inbox.shares.count > 1 {
+                    if (selection == .all && inbox.shares.count > 1) || unavailable {
                         Menu {
                             ForEach(inbox.shares) { share in
                                 Button(inbox.label(share.id)) {
-                                    target = share.id
-                                    folderMemberTarget = nil
+                                    composerState.pickGrant(share.id, context)
+                                    sendError = nil
                                 }
                             }
                         } label: {
-                            HStack(spacing: 6) {
+                            recipientPill {
                                 Text("To").foregroundStyle(Palette.textDim)
                                 if let to {
                                     if inbox.access(to)?.isFolder == true {
                                         Image(systemName: "folder.fill")
-                                            .font(.system(size: 11, weight: .semibold))
+                                            .font(Self.pillGlyph)
                                             .foregroundStyle(Palette.textDim)
                                     } else {
                                         GramAvatar(name: inbox.agentName(to), size: 18)
                                     }
                                 }
                                 Text(to.map(inbox.label) ?? "").foregroundStyle(Palette.text)
-                                Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(Palette.textFaint)
                             }
-                            .font(Typography.app(13, .semibold))
-                            .padding(.horizontal, 10).frame(height: 28)
-                            .background(Capsule().fill(Palette.surfaceRaised))
                         }
                         .accessibilityIdentifier("guest-gram-to")
                         .accessibilityValue(to.map(inbox.label) ?? "")
                     }
-                    if isFolderTarget, liveMembers.count > 1 {
+                    if isFolderTarget, liveMembers.count > 1 || (!sendable && !liveMembers.isEmpty) {
                         Menu {
-                            ForEach(liveMembers, id: \.self) { member in
-                                Button(member) { folderMemberTarget = member }
+                            ForEach(liveMembers, id: \.target) { member in
+                                Button(member.name) {
+                                    if let to { composerState.pickMember(member, in: to) }
+                                    sendError = nil
+                                }
                             }
                         } label: {
-                            HStack(spacing: 6) {
+                            recipientPill {
                                 if selection != .all || inbox.shares.count <= 1 {
                                     Text("To").foregroundStyle(Palette.textDim)
                                 }
-                                if let folderMember { GramAvatar(name: folderMember, size: 18) }
-                                Text(folderMember ?? "").foregroundStyle(Palette.text)
-                                Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(Palette.textFaint)
+                                if let shownMember {
+                                    GramAvatar(name: shownMember.name, size: 18)
+                                    Text(shownMember.name).foregroundStyle(Palette.text)
+                                } else {
+                                    Text("Choose agent").foregroundStyle(Palette.textDim)
+                                }
                             }
-                            .font(Typography.app(13, .semibold))
-                            .padding(.horizontal, 10).frame(height: 28)
-                            .background(Capsule().fill(Palette.surfaceRaised))
                         }
                         .accessibilityIdentifier("guest-gram-folder-member-to")
-                        .accessibilityValue(folderMember ?? "")
+                        .accessibilityValue(shownMember?.name ?? "")
                     }
                 }
             }
@@ -610,14 +608,20 @@ struct GuestGramConversation: View {
                     .padding(.horizontal, 14).padding(.vertical, 9)
                     .composerChrome(focused: composerFocused)
                     .accessibilityIdentifier("guest-gram-composer")
-                Button { send(to: to, folderMember: folderMember) } label: {
+                    // A draft belongs to the destination shown when it began: share and
+                    // member pinned, so an incoming Gram, a rename or a roster change never
+                    // retargets it (`GuestGramComposer`).
+                    .onChange(of: draft) { _, text in
+                        composerState.draftChanged(isEmpty: text.isEmpty, context)
+                    }
+                Button { send(to: destination) } label: {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 15, weight: .bold)).foregroundStyle(Palette.ground)
                         .frame(width: 36, height: 36)
-                        .background(Circle().fill(canSend(to) ? Palette.text : Palette.textFaint))
+                        .background(Circle().fill(sendEnabled ? Palette.text : Palette.textFaint))
                 }
                 .buttonStyle(.plain)
-                .disabled(!canSend(to))
+                .disabled(!sendEnabled)
                 .accessibilityLabel("Send")
                 .accessibilityIdentifier("guest-gram-send")
             }
@@ -626,22 +630,48 @@ struct GuestGramConversation: View {
         .background(Palette.ground)
     }
 
-    private func canSend(_ to: GuestAccess.ID?) -> Bool {
-        to != nil && !sending && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    /// A recipient pill's glyphs (text.markerPill).
+    private static var pillGlyph: Font {
+        Typography.app(DesignTokens.Text.MarkerPill.size, DesignTokens.Text.MarkerPill.weight)
     }
 
-    private func send(to: GuestAccess.ID?, folderMember: String?) {
+    /// A composer recipient menu's label: its content (text.pillDetail), then the menu
+    /// chevron, in a raised capsule (text.markerPill glyphs, token spacing).
+    private func recipientPill<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        HStack(spacing: DesignTokens.Space.stackSmall) {
+            content()
+            Image(systemName: "chevron.down")
+                .font(Self.pillGlyph)
+                .foregroundStyle(Palette.textFaint)
+        }
+        .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
+        .padding(.horizontal, DesignTokens.Space.stackLarge)
+        .padding(.vertical, DesignTokens.Space.stackSmall)
+        .background(Capsule().fill(Palette.surfaceRaised))
+    }
+
+    private func canSend(_ destination: GuestGramDestination?) -> Bool {
+        destination != nil && !sending && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Sends to the pinned destination: the share, and for a folder its member by terminal,
+    /// checked against a fresh roster (`GuestGramInbox.send`). Nil sends nothing, Send is off.
+    private func send(to destination: GuestGramDestination?) {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let to, !text.isEmpty, !sending else { return }
+        guard let destination, !text.isEmpty, !sending else { return }
         sending = true
         sendError = nil
         Task {
             defer { sending = false }
             do {
-                try await inbox.send(text, to: to, folderMember: folderMember)
+                try await inbox.send(text, to: destination)
                 if draft.trimmingCharacters(in: .whitespacesAndNewlines) == text { draft = "" }
+            } catch GuestFolderRecipientError.left {
+                // The draft keeps its pinned member, now shown gone; Send waits for a new pick.
+            } catch let error as GuestFolderRecipientError {
+                sendError = error.errorDescription
             } catch {
-                let agent = folderMember ?? inbox.label(to)
+                let agent = destination.member?.name ?? inbox.label(destination.grant)
                 sendError = GuestError.classify(error).map { "Couldn't send to \(agent): \($0.description)" }
                     ?? "Couldn't send to \(agent): \(error.localizedDescription)"
             }

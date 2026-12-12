@@ -11,6 +11,8 @@
   /* The agent identity gradients (DesignTokens.AgentGradient; herdrup-desktop style.css). */
   --agent-gradient-default:linear-gradient(135deg,#8b79f6,#5b44c9);--agent-gradient-claude:linear-gradient(135deg,#ce58a4,#a32e77);
   --agent-gradient-codex:linear-gradient(135deg,#e8923c,#c5622a);--agent-gradient-gemini:linear-gradient(135deg,#4c6ef5,#2e44c4);
+  /* The hero tile, its folder glyph and the hairline (DesignTokens.Size.hairline). */
+  --hero-size:72px;--hero-glyph:30px;--hairline:1px;
 }
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{min-height:100%;background:var(--ground);color:var(--ink);font-family:var(--app);-webkit-font-smoothing:antialiased}
@@ -22,13 +24,18 @@ main{max-width:440px;min-height:100vh;min-height:100dvh;margin:0 auto;display:fl
 
 .hero{margin:30px 24px 0;text-align:center}
 /* Before an invite renders (or without one), the default tile, as the desktop's tile for no agent. */
-.ava{width:72px;height:72px;border-radius:18px;margin:0 auto 16px;display:grid;place-items:center;
+.ava{width:var(--hero-size);height:var(--hero-size);border-radius:18px;margin:0 auto 16px;display:grid;place-items:center;
   font:700 34px var(--app);color:#fff;background:var(--agent-gradient-default)}
 /* An invite's agent: its own gradient (invite.js tintIndex), as in the agent lists. */
 .ava.tint-0{background:var(--agent-gradient-default)}
 .ava.tint-1{background:var(--agent-gradient-claude)}
 .ava.tint-2{background:var(--agent-gradient-codex)}
 .ava.tint-3{background:var(--agent-gradient-gemini)}
+/* A folder invite: not an agent, so no gradient; the neutral raised ground, a hairline and the
+   folder glyph in the ink token (folder.svg as a mask), as the app's accept hero (GuestAcceptView). */
+.ava.folder{background:var(--raised);border:var(--hairline) solid var(--hair);border-radius:50%}
+.ava.folder .glyph{width:var(--hero-glyph);height:var(--hero-glyph);background:var(--ink);
+  -webkit-mask:url(/static/folder.svg) center/contain no-repeat;mask:url(/static/folder.svg) center/contain no-repeat}
 .hero h1{font:700 24px var(--app);letter-spacing:-.01em;overflow-wrap:anywhere}
 .hero p{font:400 15px var(--app);color:var(--dim);margin-top:8px;line-height:1.5}
 
