@@ -127,41 +127,84 @@ class MacserveShardTests(unittest.TestCase):
 
     def test_settings_stack_checks_the_version_of_the_bundle_it_installs(self):
         # One source for the bundle (#1123 review): runs ui-shard.sh's settings-stack case with
-        # the simulator, build and plist steps stubbed, the Debug and Distribution bundles at
-        # distinct versions, and requires the built-version check to read the very bundle the
-        # Settings regression installs, whatever the variables are called.
+        # the Debug and Distribution bundles at distinct versions, and requires the built-version
+        # check to read the very bundle the Settings regression installs, whatever the variables
+        # are called. The shard's own bundle_short_version, prepare_round and install steps run
+        # (#1176 review): only the commands under them are fakes, PlistBuddy (which logs each
+        # version read) and xcrun (which logs each simctl install, then fails it so the round
+        # stops there), so a helper that reads or installs another bundle fails this too.
         case = re.search(r"(?ms)^  settings-stack\)$(.*?)^    ;;$", self.ui_shard)
         self.assertIsNotNone(case, "ui-shard.sh has no settings-stack case")
         apps = re.findall(r"(?m)^(?:SETTINGS_)?APP_UNDER_TEST=\S+$", self.ui_shard)
         self.assertEqual(len(apps), 2, "ui-shard.sh should set the Debug and the Settings app under test")
         version = re.search(r'(?m)^ +MARKETING_VERSION: "([^"]+)"$', self.project).group(1)
-        prelude = textwrap.dedent("""\
-            log="$1"
-            TIMEOUT_BIN=true
-            beautify() { cat >/dev/null; }
-            bounded() { return 0; }
-            bundle_short_version() {
-              echo "READ $1" >>"$log"
-              case "$1" in *Debug-iphonesimulator*) echo 0.0.1-debug ;; *) echo "%s" ;; esac
-            }
-            prepare_round() { echo "INSTALL $3" >>"$log"; return 1; }
-            watched_test_run() { return 0; }
-            accessibility_stopped() { return 1; }
-            swiftterm_api() { return 0; }
-            failed=0 IPAD_UDID=ipad IPHONE_UDID=iphone ready_devices=" ipad iphone "
-            """) % version
+        helpers = []
+        for name in ("bundle_identifier", "bundle_short_version", "simulator_is_dead",
+                     "prepare_round", "reprepare_round", "install_app_under_test", "settings_device_setup"):
+            body = re.search(r"(?ms)^%s\(\) \{\n.*?^\}\n" % name, self.ui_shard)
+            self.assertIsNotNone(body, "ui-shard.sh has no %s()" % name)
+            helpers.append(body.group(0))
+        helpers = "".join(helpers)
+        self.assertIn("/usr/libexec/PlistBuddy", helpers, "the bundle helpers no longer read with PlistBuddy")
         with tempfile.TemporaryDirectory() as work:
             work = pathlib.Path(work)
+            bin_dir = work / "bin"
+            bin_dir.mkdir()
+            log = work / "log"
+            fakes = {
+                "PlistBuddy": textwrap.dedent("""\
+                    #!/bin/bash
+                    app="${3%%/Info.plist}"
+                    case "$2" in
+                      *CFBundleShortVersionString*)
+                        echo "READ $app" >>"$FAKE_LOG"
+                        case "$app" in *Debug-iphonesimulator*) echo 0.0.1-debug ;; *) echo "%s" ;; esac ;;
+                      *CFBundleIdentifier*) echo com.jerryfane.herdr ;;
+                      *) exit 1 ;;
+                    esac
+                    """) % version,
+                "xcrun": textwrap.dedent("""\
+                    #!/bin/bash
+                    if [ "$1 $2" = "simctl install" ]; then echo "INSTALL $4" >>"$FAKE_LOG"; exit 1; fi
+                    exit 0
+                    """),
+                "xcodebuild": "#!/bin/bash\nexit 0\n",
+                # timeout's options and duration, then the command itself.
+                "timeout": textwrap.dedent("""\
+                    #!/bin/bash
+                    while [ "${1#-}" != "$1" ]; do shift; done
+                    shift
+                    exec "$@"
+                    """),
+            }
+            for name, text in fakes.items():
+                (bin_dir / name).write_text(text)
+                (bin_dir / name).chmod(0o755)
+            prelude = textwrap.dedent("""\
+                export FAKE_LOG="$1"
+                TIMEOUT_BIN=timeout
+                beautify() { cat >/dev/null; }
+                bounded() { shift; "$@"; }
+                boot_simulator() { return 0; }
+                recover_simulator() { return 1; }
+                watched_test_run() { return 0; }
+                accessibility_stopped() { return 1; }
+                swiftterm_api() { return 0; }
+                failed=0 IPAD_UDID=ipad IPHONE_UDID=iphone ready_devices=" ipad iphone " dead_simulators=" "
+                """)
             (work / "TestReceipts").mkdir()
             products = work / ".build-dd-settings-stack/Build/Products"
             products.mkdir(parents=True)
             (products / "Herdr_iphonesimulator.xctestrun").write_text("")
+            for line in apps:
+                (work / line.split("=", 1)[1]).mkdir(parents=True, exist_ok=True)
             (work / "project.yml").write_text(self.project)
             script = work / "case.sh"
-            script.write_text(prelude + "\n".join(apps) + "\n" + case.group(1))
-            log = work / "log"
+            script.write_text(prelude + helpers.replace("/usr/libexec/PlistBuddy", str(bin_dir / "PlistBuddy"))
+                              + "\n".join(apps) + "\n" + case.group(1))
+            env = dict(os.environ, PATH="%s:%s" % (bin_dir, os.environ.get("PATH", "")))
             run = subprocess.run(["bash", str(script), str(log)], cwd=work, capture_output=True,
-                                 text=True, timeout=30)
+                                 text=True, timeout=30, env=env)
             lines = log.read_text().splitlines() if log.exists() else []
         reads = [line[len("READ "):] for line in lines if line.startswith("READ ")]
         installs = [line[len("INSTALL "):] for line in lines if line.startswith("INSTALL ")]

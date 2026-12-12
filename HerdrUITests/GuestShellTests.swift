@@ -97,7 +97,7 @@ final class GuestShellTests: XCTestCase {
 
     /// A guest-only phone's Settings is the app's own: the share's card where the machine card
     /// sits, Your own machine, Preferences, Help and About, and nothing that needs a machine.
-    func testSettingsIsTheRealIndexWithoutOwnMachineSections() {
+    func testSettingsIsTheRealIndexWithoutOwnMachineSections() throws {
         let app = openGuestSettings()
         let card = app.buttons["guest-settings-agent-card"]
         XCTAssertTrue(card.exists(within: 10), "the share's card should lead Settings")
@@ -152,8 +152,15 @@ final class GuestShellTests: XCTestCase {
         XCTAssertTrue(poll(5, every: 0.2) { menus.count == 1 && menuItem("Terminal") != nil && menuItem("Chat") != nil },
                       "the menu should offer Chat and Terminal")
         attach(app, "guest-settings-omp-menu-open-index")
-        menuItem("Chat")?.tap()
-        XCTAssertTrue(poll(5, every: 0.2) { menus.count == 0 }, "choosing Chat should close the menu")
+        // The menu itself, by where it opened: once Chat is chosen no collection view may sit
+        // there any more (a menu still open with a changed item list would no longer match the
+        // query above, and pass for closed).
+        let menuFrame = menus.firstMatch.frame
+        let chat = try XCTUnwrap(menuItem("Chat"), "the menu's Chat should be hittable")
+        chat.tap()
+        XCTAssertTrue(poll(5, every: 0.2) {
+            !app.collectionViews.allElementsBoundByIndex.contains { $0.exists && $0.frame == menuFrame }
+        }, "choosing Chat should close the menu")
         XCTAssertEqual(picker.value as? String, "Chat", "choosing the checked item changes nothing")
     }
 
