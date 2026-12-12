@@ -31,12 +31,13 @@ struct ChatMarkdownView: View {
     private func blockView(_ block: ChatMarkdownBlock) -> some View {
         switch block {
         case .paragraph(let text):
-            Text(ChatInline.styled(text, size: 16 * textScale, dim: dim))
+            ChatInline.text(text, size: 16 * textScale, dim: dim)
                 .foregroundStyle(tone.ink)
                 .lineSpacing(3 * textScale)
                 .fixedSize(horizontal: false, vertical: true)
+                .chatMathIdentifier(ChatInline.hasMath(text))
         case .heading(let level, let text):
-            Text(ChatInline.styled(text, size: (level == 1 ? 23 : level == 2 ? 20 : 17) * textScale, weight: .semibold, dim: dim))
+            ChatInline.text(text, size: (level == 1 ? 23 : level == 2 ? 20 : 17) * textScale, weight: .semibold, dim: dim)
                 .foregroundStyle(dim ? tone.ink : Color(hex: ChatPalette.current.heading))
                 .lineSpacing(2)
                 .padding(.top, 4)
@@ -52,10 +53,12 @@ struct ChatMarkdownView: View {
             GramCodeBlock(code: code, language: language, textScale: textScale, syntax: .current)
         case .diagram(let kind, let source):
             ChatMermaidView(source: source, kind: kind)
+        case .math(let source):
+            ChatMathBlock(source: source, tone: tone)
         case .table(let header, let rows):
             ChatMarkdownTable(header: header, rows: rows, style: .chat(tone: tone, textScale: textScale))
         case .quote(let text):
-            Text(ChatInline.styled(text, size: 15.5 * textScale, dim: dim))
+            ChatInline.text(text, size: 15.5 * textScale, dim: dim)
                 .foregroundStyle(Palette.textDim)
                 .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
@@ -80,7 +83,7 @@ struct ChatMarkdownView: View {
             }
             .foregroundStyle(tone.marker)
             .frame(minWidth: 10, alignment: .leading)
-            Text(ChatInline.styled(item.text, size: 16 * textScale, dim: dim))
+            ChatInline.text(item.text, size: 16 * textScale, dim: dim)
                 .foregroundStyle(tone.ink)
                 .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
@@ -124,9 +127,9 @@ struct MarkdownTableStyle {
     let bodyInk: Color
     let gainInk: Color
     let accessibilityIdentifier: String
-    let headerText: @MainActor (String) -> AttributedString
-    let numberText: @MainActor (String) -> AttributedString
-    let bodyText: @MainActor (String) -> AttributedString
+    let headerText: @MainActor (String) -> Text
+    let numberText: @MainActor (String) -> Text
+    let bodyText: @MainActor (String) -> Text
 
     static func chat(tone: ChatMarkdownTone, textScale: CGFloat) -> MarkdownTableStyle {
         MarkdownTableStyle(
@@ -141,9 +144,9 @@ struct MarkdownTableStyle {
             bodyInk: tone.ink,
             gainInk: ChatStyle.ok,
             accessibilityIdentifier: "chat-markdown-table",
-            headerText: { ChatInline.styled($0, size: 13 * textScale, weight: .semibold, dim: tone.dim) },
-            numberText: { ChatInline.styled($0, size: 13.5 * textScale, dim: tone.dim) },
-            bodyText: { ChatInline.styled($0, size: 14.5 * textScale, dim: tone.dim) }
+            headerText: { ChatInline.text($0, size: 13 * textScale, weight: .semibold, dim: tone.dim) },
+            numberText: { ChatInline.text($0, size: 13.5 * textScale, dim: tone.dim) },
+            bodyText: { ChatInline.text($0, size: 14.5 * textScale, dim: tone.dim) }
         )
     }
 }
@@ -171,7 +174,7 @@ struct ChatMarkdownTable: View {
             Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
                 GridRow {
                     ForEach(0..<columns, id: \.self) { column in
-                        Text(style.headerText(column < header.count ? header[column] : ""))
+                        style.headerText(column < header.count ? header[column] : "")
                             .foregroundStyle(style.headerInk)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(width: innerWidth, alignment: .leading)
@@ -200,15 +203,16 @@ struct ChatMarkdownTable: View {
 
     private func cell(_ value: String, innerWidth: CGFloat) -> some View {
         let trimmed = value.trimmingCharacters(in: .whitespaces)
+        // A cell holding a formula (`$\frac{…}{…}$`) is text, not a price: body size, leading.
         let numeric = (trimmed.first.map { $0.isNumber || "+-−$".contains($0) } ?? false)
-            && trimmed.contains(where: \.isNumber)
+            && trimmed.contains(where: \.isNumber) && !ChatInline.hasMath(trimmed)
         return Group {
             if numeric {
-                Text(style.numberText(trimmed))
+                style.numberText(trimmed)
                     .monospacedDigit()
                     .foregroundStyle(trimmed.hasPrefix("+") ? style.gainInk : style.bodyInk)
             } else {
-                Text(style.bodyText(value))
+                style.bodyText(value)
                     .foregroundStyle(style.bodyInk)
             }
         }
@@ -280,6 +284,45 @@ enum ChatInline {
         let dim: Bool
     }
     private static var cache = ChatMarkdownCache.BoundedCache<Key, AttributedString>(limit: 2000)
+    private static var texts = ChatMarkdownCache.BoundedCache<Key, Text>(limit: 2000)
+    private static var mathByText = ChatMarkdownCache.BoundedCache<String, (text: String, spans: [ChatMathSpan])?>(limit: 2000)
+
+    /// The text's formulas (`ChatMath.protected`), found once per text.
+    private static func math(_ markdown: String) -> (text: String, spans: [ChatMathSpan])? {
+        mathByText.value(for: markdown) { ChatMath.protected(markdown) }
+    }
+
+    /// Whether the text holds a formula (`ChatMath`).
+    static func hasMath(_ markdown: String) -> Bool { math(markdown) != nil }
+
+    /// `styled` as a `Text`, with each TeX formula in it (`ChatMath`: `$…$`, `\(…\)`, and
+    /// `$$…$$`/`\[…\]` inside a line) drawn in place on the line's baseline at `size`
+    /// (`ChatMathRenderer`). The markdown is parsed with each formula as one placeholder, so
+    /// its LaTeX never reaches the markdown parser and emphasis around it still applies.
+    /// With a formula, VoiceOver reads the text with each formula's LaTeX. Kept per text,
+    /// size, weight and tone like `styled`.
+    static func text(_ markdown: String, size: CGFloat, weight: Font.Weight = .regular, dim: Bool = false) -> Text {
+        texts.value(for: Key(markdown: markdown, size: size, weight: weight, dim: dim)) {
+            guard let found = math(markdown),
+                  let pieces = ChatMathText.pieces(styled(found.text, size: size, weight: weight, dim: dim), spans: found.spans)
+            else { return Text(styled(markdown, size: size, weight: weight, dim: dim)) }
+            var result: Text?
+            var label = ""
+            for piece in pieces {
+                let next: Text
+                switch piece {
+                case .text(let run):
+                    next = Text(AttributedString(run))
+                    label += String(run.characters)
+                case .math(let span):
+                    next = ChatMathRenderer.inline(span, size: size, weight: weight)
+                    label += span.source
+                }
+                result = result.map { Text("\($0)\(next)") } ?? next
+            }
+            return (result ?? Text(verbatim: "")).accessibilityLabel(Text(verbatim: label))
+        }
+    }
 
     /// Inline markdown (bold, italic, `code`, links, strikethrough) as one attributed string
     /// in the app's fonts. Anything it cannot parse shows as the literal text. Kept per text,

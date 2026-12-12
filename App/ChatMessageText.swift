@@ -14,7 +14,9 @@ enum ChatMessageText {
     /// A rendered-markdown message (a reply or a thought) with its markdown syntax gone and
     /// its blocks kept as lines: headings and table headers strongly emphasised, list
     /// markers as drawn, code as code, table cells tab-separated. Inline bold, italic,
-    /// code and links stay as presentation intents and links.
+    /// code and links stay as presentation intents and links. TeX formulas stay as their
+    /// LaTeX source with their delimiters (`$…$`, `\(…\)`, a display one as `$$` lines), so
+    /// what is copied pastes back into a markdown or TeX editor as the same formula.
     static func readable(_ markdown: String) -> AttributedString {
         var out = AttributedString()
         for block in ChatMarkdown.blocks(markdown) {
@@ -41,6 +43,8 @@ enum ChatMessageText {
                     out += AttributedString("\n")
                     out += row(cells)
                 }
+            case .math(let source):
+                out += AttributedString("$$\n\(source)\n$$")
             case .rule:
                 out += AttributedString("———")
             }
@@ -75,7 +79,23 @@ enum ChatMessageText {
         return result
     }
 
+    /// Inline markdown with its syntax gone, but each formula kept exactly as written: the
+    /// markdown is parsed with formulas as placeholders (their `_`, `*` and `\` are LaTeX,
+    /// not markdown), then the source goes back in.
     private static func inline(_ markdown: String) -> AttributedString {
+        guard let math = ChatMath.protected(markdown) else { return parse(markdown) }
+        guard let pieces = ChatMathText.pieces(parse(math.text), spans: math.spans) else { return parse(markdown) }
+        var out = AttributedString()
+        for piece in pieces {
+            switch piece {
+            case .text(let run): out += AttributedString(run)
+            case .math(let span): out += AttributedString(span.raw)
+            }
+        }
+        return out
+    }
+
+    private static func parse(_ markdown: String) -> AttributedString {
         (try? AttributedString(markdown: markdown, options: inlineOptions)) ?? AttributedString(markdown)
     }
 

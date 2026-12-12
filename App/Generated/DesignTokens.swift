@@ -131,6 +131,12 @@ enum DesignTokens {
             static let family: String = "system"
             static let fallback: [String] = ["-apple-system", "BlinkMacSystemFont", "Segoe UI", "Inter", "system-ui", "sans-serif"]
         }
+        enum Math {
+            static let family: String = "Latin Modern Math"
+            static let postscript: String = "LatinModernMath-Regular"
+            static let swiftMath: String = "latinmodern-math"
+            static let fallback: [String] = ["KaTeX_Main", "Latin Modern Math", "STIX Two Math", "Cambria Math", "serif"]
+        }
     }
     enum TypeRole {
         enum MicroLabel {

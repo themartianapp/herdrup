@@ -15,6 +15,10 @@ public enum ChatMarkdownBlock: Equatable, Sendable {
     /// While the closing fence has not arrived (a reply still streaming) it stays `.code`,
     /// so a half-written diagram is never sent to the renderer.
     case diagram(kind: String, source: String)
+    /// A display formula: `$$…$$` or `\[…\]` on lines of its own (`ChatMath.displayBlock`),
+    /// its LaTeX. Only a CLOSED one: while the closing delimiter has not arrived it stays
+    /// paragraph text. Inline formulas stay in their block's text (`ChatMath.segments`).
+    case math(String)
     case table(header: [String], rows: [[String]])
     case quote(String)
     case rule
@@ -39,7 +43,9 @@ public struct ChatMarkdownListItem: Equatable, Sendable {
 }
 
 public enum ChatMarkdown {
-    public static func blocks(_ markdown: String, parseFences: Bool = true) -> [ChatMarkdownBlock] {
+    /// `parseMath: false` leaves display formulas as paragraph text (Gram, which does not
+    /// draw them).
+    public static func blocks(_ markdown: String, parseFences: Bool = true, parseMath: Bool = true) -> [ChatMarkdownBlock] {
         let lines = markdown
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
@@ -82,6 +88,13 @@ public enum ChatMarkdown {
                 } else {
                     blocks.append(.code(language: language.isEmpty ? nil : language, source))
                 }
+                continue
+            }
+
+            if parseMath, let (source, next) = ChatMath.displayBlock(lines, at: i) {
+                flushParagraph()
+                blocks.append(.math(source))
+                i = next
                 continue
             }
 

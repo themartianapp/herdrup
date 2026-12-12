@@ -14,7 +14,9 @@ use them. The look itself is pinned by the screenshots in [`reference/`](referen
   `text.rowPreview`), IBM Plex Mono (`font.machine`) for machine facts: hostnames, ids, paths, account
   labels. Use a `text.*` role, never a new size. Body is 400, names, titles and labels 600, and 700 only
   for count pills and the machine hero title; sizes run 10–17, with 20 and 24 kept for machine cards.
-  Hierarchy comes from weight and the three text colours, not from size jumps.
+  Hierarchy comes from weight and the three text colours, not from size jumps. TeX formulas in chat
+  replies use Latin Modern Math (`font.math`) at the size and in the ink of the text around them;
+  display formulas start at the column's leading edge and scroll sideways when wider than it.
 - **Contrast.** Dark only. Three grounds (`ground`, `surface`, `surfaceRaised`) and three text levels
   (`text`, `textDim`, `textFaint`); a quieter element steps down one level, never to a new grey.
   Violet (`brand`) is the one accent: tappable text actions and selection. Status colours mean agent

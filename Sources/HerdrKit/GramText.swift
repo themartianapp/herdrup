@@ -97,7 +97,7 @@ public enum GramText {
     /// `segments(_:)`) into prose-only Markdown blocks without re-parsing block fences, so inline
     /// triple-backtick spans (e.g. ```` ``` `42` ``` ````) and unclosed fences remain prose.
     public static func proseBlocks(_ text: String) -> [GramProseBlock] {
-        ChatMarkdown.blocks(text, parseFences: false).compactMap { block in
+        ChatMarkdown.blocks(text, parseFences: false, parseMath: false).compactMap { block in
             switch block {
             case .paragraph(let s): return .paragraph(s)
             case .heading(let level, let s): return .heading(level: level, s)
@@ -105,7 +105,7 @@ public enum GramText {
             case .table(let header, let rows): return .table(header: header, rows: rows)
             case .quote(let s): return .quote(s)
             case .rule: return .rule
-            case .code, .diagram: return nil
+            case .code, .diagram, .math: return nil
             }
         }
     }

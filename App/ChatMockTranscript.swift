@@ -132,6 +132,10 @@ final class ChatMockConversation: @unchecked Sendable {
     static let dismissable = ProcessInfo.processInfo.environment["HERDR_MOCK_CHAT_DISMISS"] == "1"
     /// `HERDR_MOCK_CHAT_DISMISS_ANSWER=<code>`: `agent.dismiss_ask` refuses with that code.
     static let dismissRefusal = ProcessInfo.processInfo.environment["HERDR_MOCK_CHAT_DISMISS_ANSWER"]
+    /// `HERDR_MOCK_CHAT_MATH=1` (owner): a finished turn between the CI turn and the scroll
+    /// turn whose reply holds TeX: the owner's sentence with an inline `$…$` formula, a table
+    /// cell formula, a display `$$…$$` block, and prices and `$HOME` that stay prose.
+    static let math = ProcessInfo.processInfo.environment["HERDR_MOCK_CHAT_MATH"] == "1"
     /// `HERDR_CHAT_UX_REVIEW_LATE_VERDICT=1`: herdr serves a finished review's last cached
     /// export first and the refreshed, final one from the next read on (its verdict reply).
     static let reviewLateVerdict = ProcessInfo.processInfo.environment["HERDR_CHAT_UX_REVIEW_LATE_VERDICT"] == "1"
@@ -725,6 +729,33 @@ final class ChatMockConversation: @unchecked Sendable {
         ]))
         first.append(Self.entry("o1e", ci + 126_000, ["kind": "turn_end", "status": "done"]))
 
+        let mathAt = Self.today(15, 20)
+        let math: [[String: Any]] = [
+            Self.entry("om1u", mathAt, ["kind": "user", "author": "owner",
+                                        "text": "What capacity factor do the two sites run at?"]),
+            Self.entry("om1r", mathAt + 40_000, [
+                "kind": "reply", "final": true,
+                "text": """
+                The capacity factor is the share of the year a site would need at full power to make what it made \
+                (since $\\text{CF} = \\frac{\\text{equivalent hours}}{8{,}760} = \\frac{\\text{yearly MWh}}{\\text{MW} \\times 8{,}760}$):
+
+                | Site | Capacity factor |
+                |---|---|
+                | Ridge | $\\frac{2{,}978}{8{,}760} \\approx 0.34$ |
+                | Valley | $\\frac{2{,}190}{8{,}760} = 0.25$ |
+
+                In full:
+
+                $$
+                \\text{CF} = \\frac{E_{\\text{year}}}{P_{\\text{rated}} \\times 8{,}760\\,\\text{h}}
+                $$
+
+                Prices stayed between $5 and $10 per MWh, and `$HOME` stayed untouched.
+                """,
+            ]),
+            Self.entry("om1e", mathAt + 41_000, ["kind": "turn_end", "status": "done"]),
+        ]
+
         let scroll = Self.today(16, 12)
         var second: [[String: Any]] = [
             Self.entry("o2u", scroll, ["kind": "user", "author": "owner",
@@ -763,7 +794,7 @@ final class ChatMockConversation: @unchecked Sendable {
                 "kind": "step", "tool": "bash", "intent": "Merging #305", "status": "running",
             ]))
         }
-        return [first, second]
+        return Self.math ? [first, math, second] : [first, second]
     }
 
     private func guestTurns() -> [[[String: Any]]] {

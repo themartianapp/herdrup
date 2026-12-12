@@ -1983,7 +1983,7 @@ struct ChatView: View {
            agentStatus != "working", !model.hasPendingSend {
             VStack(alignment: .leading, spacing: 8) {
                 Rectangle().fill(Palette.hairline).frame(height: 1).accessibilityHidden(true)
-                Text(ChatInline.styled(recap.text, size: 13 * textScale))
+                ChatInline.text(recap.text, size: 13 * textScale)
                     .foregroundStyle(Palette.textDim)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -4191,7 +4191,7 @@ private struct ChatRowView: View, Equatable {
                         Text("Thought").font(Typography.app(14 * textScale, .semibold)).foregroundStyle(Palette.textDim)
                             .fixedSize()
                         if !expanded.contains(thoughtKey) {
-                            Text(ChatInline.styled(ChatDay.firstSentence(thought), size: 14 * textScale))
+                            ChatInline.text(ChatDay.firstSentence(thought), size: 14 * textScale)
                                 .foregroundStyle(Palette.textFaint).lineLimit(1).truncationMode(.tail)
                         }
                     }
