@@ -46,7 +46,7 @@ final class SharedMachinesStore: ObservableObject {
         // home mocks start with their mock shares, which Leave then removes.
         if let mode = ScreenshotMock.mode {
             let seeded: [GuestAccess] = switch mode {
-            case .guest: [GuestMockTransport.access]
+            case .guest: [GuestMockTransport.homeAccess]
             case .guestMachine: GuestMockTransport.machineAccesses
             default: []
             }

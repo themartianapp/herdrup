@@ -228,7 +228,7 @@ struct GuestShareSheet: View {
                 .padding(.top, 22)
                 if let folderSummaryLine {
                     GuestStyle.card {
-                        HStack(spacing: 10) {
+                        HStack(spacing: DesignTokens.Space.stackLarge) {
                             Image(systemName: "folder")
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(Palette.textDim)
@@ -236,9 +236,10 @@ struct GuestShareSheet: View {
                                 .font(Typography.app(13)).foregroundStyle(Palette.textDim)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .padding(.horizontal, 14).padding(.vertical, 11)
+                        .padding(.horizontal, DesignTokens.Space.screenInset)
+                        .padding(.vertical, DesignTokens.Space.stackLarge)
                     }
-                    .padding(.top, 14)
+                    .padding(.top, DesignTokens.Space.stackLarge)
                     .accessibilityIdentifier("guest-share-folder-summary")
                 }
                 Spacer().frame(height: 18)
@@ -366,12 +367,12 @@ struct GuestShareSheet: View {
                     }
                 }
             } label: {
-                HStack(spacing: 4) {
+                HStack(spacing: DesignTokens.Space.stackSmall) {
                     Text(expiry.label).font(Typography.app(14, .semibold)).foregroundStyle(Palette.text)
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.textFaint)
                 }
-                .padding(.horizontal, 10).padding(.vertical, 6)
+                .padding(.horizontal, DesignTokens.Space.stackLarge).padding(.vertical, DesignTokens.Space.stackSmall)
                 .background(Capsule().fill(Palette.surfaceRaised))
             }
             .accessibilityIdentifier("guest-share-expiry")

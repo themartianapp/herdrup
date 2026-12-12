@@ -284,8 +284,8 @@ struct GuestPersonPage: View {
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(Palette.textDim)
                         .frame(width: 30, height: 30)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(Palette.surfaceRaised))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Palette.hairline, lineWidth: 1))
+                        .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.tile).fill(Palette.surfaceRaised))
+                        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.tile).stroke(Palette.hairline, lineWidth: 1))
                         .accessibilityHidden(true)
                 } else {
                     GramAvatar(name: title, size: 30)

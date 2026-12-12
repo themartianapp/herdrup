@@ -450,7 +450,7 @@ struct GuestHomeView: View {
     private func folderContent(rows: [AgentRow], deleted: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if embedded {
-                HStack(spacing: 8) {
+                HStack(spacing: DesignTokens.Space.stackMedium) {
                     Image(systemName: "folder")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Palette.textDim)
@@ -458,12 +458,13 @@ struct GuestHomeView: View {
                         .font(Typography.app(14, .semibold))
                         .foregroundStyle(Palette.text)
                         .lineLimit(1)
-                    Spacer(minLength: 6)
+                    Spacer(minLength: DesignTokens.Space.stackSmall)
                     Text(deleted ? "Deleted" : (rows.count == 1 ? "1 agent" : "\(rows.count) agents"))
-                        .font(Typography.machine(12, .medium))
+                        .font(Typography.machine(12))
                         .foregroundStyle(Palette.textFaint)
                 }
-                .padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 6)
+                .padding(.horizontal, DesignTokens.Space.rowLead).padding(.top, DesignTokens.Space.stackLarge)
+                .padding(.bottom, DesignTokens.Space.stackSmall)
                 .accessibilityIdentifier("guest-folder-header-\(liveAccess.folderID ?? "")")
             }
             if deleted {
