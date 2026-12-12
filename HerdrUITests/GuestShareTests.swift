@@ -318,8 +318,12 @@ final class GuestShareTests: XCTestCase {
     /// agents the guest will see; the invite it creates grants the folder.
     func testFolderShareSheetNamesTheFolderAndItsAgents() {
         launch("sharedaccesshome", environment: Self.folderShare)
+        // HERDR_MOCK_STILL keeps every agent idle, so Research sits in the shut Idle group.
+        let idle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch
+        XCTAssertTrue(idle.waitForHittable(timeout: 20), "the home shows the Idle group")
+        idle.tap()
         let folder = element("agent-folder-research")
-        XCTAssertTrue(folder.waitForHittable(timeout: 20), "the home lists the Research folder")
+        XCTAssertTrue(folder.waitForHittable(timeout: 10), "the home lists the Research folder")
         folder.press(forDuration: 1.0)
         let share = app.buttons["Share folder…"]
         XCTAssertTrue(share.waitForHittable(timeout: 5), "a folder's long-press offers Share folder…")
