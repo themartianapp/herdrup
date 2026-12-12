@@ -931,7 +931,8 @@ struct GuestPaneView: View {
                     text: $reply,
                     isHardwareCovered: isComposerCovered,
                     recording: $dictating,
-                    context: VoiceContext(activeAgent: liveAgentName)
+                    context: VoiceContext(activeAgent: liveAgentName),
+                    voicePolicy: .guest
                 )
                     .fixedSize()
                     .disabled(!canCompose || sending)

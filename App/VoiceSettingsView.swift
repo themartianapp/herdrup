@@ -55,6 +55,7 @@ struct SettingsMenuPicker<Value: Hashable>: View {
 struct VoiceSettingsView: View {
     @ObservedObject var store: VoicePreferencesStore
     @ObservedObject var djiMic: DJIMicController = .shared
+    @ObservedObject var commands: VoiceCommandCenter = .shared
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
 
@@ -69,6 +70,9 @@ struct VoiceSettingsView: View {
     @State private var verifyTask: Task<Void, Never>?
     @State private var keyOpGeneration = 0
     @State private var keyStatus: KeyStatus?
+    /// The agent whose aliases are open for editing in Voice Commands.
+    @State private var aliasAgent: String?
+    @State private var aliasDraft = ""
 
     private enum KeyStatus: Equatable {
         case verified(String)
@@ -141,7 +145,7 @@ struct VoiceSettingsView: View {
             .settingsGroup()
             .padding(.horizontal, DesignTokens.Space.screenInset)
 
-            Text("Comma or newline separated. Active agent and topic names are added automatically for both engines.")
+            Text("Comma or newline separated. Agent names, their aliases, and the active topic are added automatically for both engines.")
                 .font(Typography.app(DesignTokens.Text.CardSubtitle.size))
                 .foregroundStyle(Palette.textFaint)
                 .fixedSize(horizontal: false, vertical: true)
@@ -152,6 +156,8 @@ struct VoiceSettingsView: View {
             VStack(spacing: 0) {
                 djiMicToggleRow
                 if djiMic.isEnabled {
+                    rowDivider
+                    djiMicBackgroundToggleRow
                     rowDivider
                     djiMicStatusRow
                     rowDivider
@@ -167,6 +173,33 @@ struct VoiceSettingsView: View {
 
             Text(djiMicFooterText)
                 .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
+                .foregroundStyle(Palette.textFaint)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, DesignTokens.Space.rowLead)
+                .padding(.top, DesignTokens.Space.stackMedium)
+
+            sectionHeader("VOICE COMMANDS")
+            VStack(spacing: 0) {
+                if commands.agents.isEmpty {
+                    Text("Connect to a machine to add aliases for its agents.")
+                        .font(Typography.app(DesignTokens.Text.PillDetail.size))
+                        .foregroundStyle(Palette.textDim)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, DesignTokens.Space.screenInset)
+                        .padding(.vertical, DesignTokens.Space.stackLarge)
+                        .frame(maxWidth: .infinity, minHeight: DesignTokens.Size.disclosureRow, alignment: .leading)
+                } else {
+                    ForEach(Array(commands.agents.enumerated()), id: \.element.id) { index, agent in
+                        if index > 0 { rowDivider }
+                        aliasRow(agent)
+                    }
+                }
+            }
+            .settingsGroup()
+            .padding(.horizontal, DesignTokens.Space.screenInset)
+
+            Text("With the DJI Mic button, on any screen: \u{201C}open jarvis\u{201D}, or \u{201C}tell jarvis to run the tests\u{201D}. End a dictation with \u{201C}press enter\u{201D} to send it; say \u{201C}cancel\u{201D} to discard it. Aliases are other ways you say an agent\u{2019}s name, kept on this device for this machine.")
+                .font(Typography.app(DesignTokens.Text.CardSubtitle.size))
                 .foregroundStyle(Palette.textFaint)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, DesignTokens.Space.rowLead)
@@ -410,7 +443,7 @@ struct VoiceSettingsView: View {
                 Text("DJI Mic button")
                     .font(Typography.app(DesignTokens.Text.DisclosureTitle.size, DesignTokens.Text.DisclosureTitle.weight))
                     .foregroundStyle(Palette.text)
-                Text("Press the mic button to start or stop dictation.")
+                Text("Press the mic button to start or stop dictation, or to give a voice command.")
                     .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
                     .foregroundStyle(Palette.textDim)
                     .fixedSize(horizontal: false, vertical: true)
@@ -421,6 +454,31 @@ struct VoiceSettingsView: View {
         .padding(.vertical, DesignTokens.Space.stackLarge)
         .frame(maxWidth: .infinity, minHeight: DesignTokens.Size.disclosureRow, alignment: .leading)
         .accessibilityIdentifier("voice-dji-mic-toggle")
+    }
+
+    /// Opt-in, off by default, and only offered while DJI Mic is on.
+    private var djiMicBackgroundToggleRow: some View {
+        Toggle(
+            isOn: Binding(
+                get: { djiMic.preferences.backgroundListening },
+                set: { djiMic.setBackgroundListening($0) }
+            )
+        ) {
+            VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
+                Text("Keep listening in background")
+                    .font(Typography.app(DesignTokens.Text.DisclosureTitle.size, DesignTokens.Text.DisclosureTitle.weight))
+                    .foregroundStyle(Palette.text)
+                Text("Experimental. Reconnects to your DJI Mic while herdrup is in the background, so a press shows \u{201C}Tap to dictate\u{201D}. Uses more battery.")
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
+                    .foregroundStyle(Palette.textDim)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .toggleStyle(.herdrSwitch)
+        .padding(.horizontal, DesignTokens.Space.screenInset)
+        .padding(.vertical, DesignTokens.Space.stackLarge)
+        .frame(maxWidth: .infinity, minHeight: DesignTokens.Size.disclosureRow, alignment: .leading)
+        .accessibilityIdentifier("voice-dji-mic-background-toggle")
     }
 
     private var djiMicStatusRow: some View {
@@ -560,6 +618,63 @@ struct VoiceSettingsView: View {
         case .idle, .scanning, .connecting, .connected, .reconnecting:
             return "Optional. Bluetooth stays off when disabled, and works with DJI Mic transmitters without pairing."
         }
+    }
+
+    /// One agent: its name and aliases; tapping opens the aliases for removal and adding.
+    private func aliasRow(_ agent: VoiceAgent) -> some View {
+        let editing = aliasAgent == agent.name
+        return VStack(alignment: .leading, spacing: DesignTokens.Space.stackSmall) {
+            Button {
+                aliasDraft = ""
+                aliasAgent = editing ? nil : agent.name
+            } label: {
+                HStack(spacing: DesignTokens.Space.stackLarge) {
+                    Text(agent.name)
+                        .font(Typography.machine(DesignTokens.Text.DisclosureTitle.size))
+                        .foregroundStyle(Palette.text)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    Text(agent.aliases.isEmpty ? "Add alias" : agent.aliases.joined(separator: ", "))
+                        .font(Typography.app(DesignTokens.Text.PillDetail.size))
+                        .foregroundStyle(Palette.textDim)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, minHeight: DesignTokens.Size.disclosureRow, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("voice-alias-agent-\(agent.name)")
+            .accessibilityHint(editing ? "Closes aliases" : "Edits aliases")
+            if editing {
+                ForEach(agent.aliases, id: \.self) { alias in
+                    Button {
+                        commands.removeAlias(alias, for: agent.name)
+                    } label: {
+                        HStack(spacing: DesignTokens.Space.stackSmall) {
+                            Text(alias)
+                            Image(systemName: "xmark")
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .buttonStyle(.capsule(.secondary, .compact))
+                    .accessibilityLabel("Remove alias \(alias)")
+                    .accessibilityIdentifier("voice-alias-remove-\(alias)")
+                }
+                TextField("Another way you say \u{201C}\(agent.name)\u{201D}", text: $aliasDraft)
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size))
+                    .foregroundStyle(Palette.text)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
+                    .submitLabel(.done)
+                    .onSubmit {
+                        if commands.addAlias(aliasDraft, for: agent.name) { aliasDraft = "" }
+                    }
+                    .padding(.bottom, DesignTokens.Space.stackSmall)
+                    .accessibilityIdentifier("voice-alias-field")
+            }
+        }
+        .padding(.horizontal, DesignTokens.Space.screenInset)
+        .padding(.vertical, editing ? DesignTokens.Space.stackSmall : 0)
     }
 
     private func sectionHeader(_ title: String) -> some View {

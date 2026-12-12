@@ -195,6 +195,8 @@ struct RootView: View {
             #endif
         }
         .uiTestMotion()
+        // Voice commands work on every screen: their listening line and results sit on top.
+        .overlay(alignment: .top) { VoiceCommandHUD() }
         .preferredColorScheme(.dark)
         .environment(\.gramDownloads, gramDownloads)
         // The HerdrUp account (#698): confirm the session, sync, and show what it has to say
@@ -203,6 +205,10 @@ struct RootView: View {
         .accountNoticeAlert(herdrupAccount, root: true)
         .fullScreenCover(item: $invites.pending) { pending in
             inviteAccept(pending.invite)
+        }
+        // The voice HUD sits under a full-screen cover: no command capture runs behind one.
+        .onChange(of: invites.isPresentingCover, initial: true) { _, presented in
+            VoiceCommandCenter.shared.setFullScreenCover("guest-invite", presented: presented)
         }
         .alert("Can't open this invite", isPresented: Binding(
             get: { invites.failure != nil },
@@ -281,6 +287,7 @@ struct RootView: View {
         // Going to the background, close the guest relay sessions kept open between
         // calls (a suspended socket dies with the network); the next call connects afresh.
         .onChange(of: scenePhase) { _, phase in
+            VoiceCommandCenter.shared.handleScenePhase(phase)
             if phase == .background { RelayTransport.closeReusedSessions() }
             guard phase == .active else { return }
             recoverTransportAfterLifecycleChange()
@@ -2072,6 +2079,8 @@ struct TerminalHomeView: View {
     var hostKey: String = ""
     /// The herdr session this home shows (#347); nil is the default session.
     var session: String? = nil
+    /// Where this home's voice commands act (`VoiceCommandCenter`).
+    private var voiceScope: VoiceCommandScope { VoiceCommandScope(host: hostKey, session: session) }
     /// Switch the app to another herdr session on this machine (nil = default).
     var onSwitchSession: (String?) -> Void = { _ in }
     /// What the app last saw of each session on this machine (#386): this screen starts
@@ -3663,6 +3672,17 @@ struct TerminalHomeView: View {
         // selected tab (open() selects Agents); the cold-launch / just-loaded case is
         // handled at the end of load().
         .onChange(of: push.pendingPaneID) { _, newValue in if newValue != nil { applyDeepLink() } }
+        // Voice commands name agents from what this home shows (Settings › Voice lists them too).
+        // A capture acts only in the machine and session it started in (`voiceScope`).
+        .onChange(of: displayedRoster.agents) { _, agents in
+            VoiceCommandCenter.shared.updateRoster(agents, scope: voiceScope)
+        }
+        .onChange(of: voiceScope) { _, scope in
+            VoiceCommandCenter.shared.updateRoster(displayedRoster.agents, scope: scope)
+        }
+        // Not connected, no agents to name; a cover that hid the home re-adds them on return.
+        .onAppear { VoiceCommandCenter.shared.updateRoster(displayedRoster.agents, scope: voiceScope) }
+        .onDisappear { VoiceCommandCenter.shared.clearRoster() }
         .onChange(of: push.pendingGram) { _, newValue in if newValue { openGramIfPending() } }
         // ONE item-based sheet, not two stacked isPresented presentations (stacked
         // presentation modifiers on a single view are historically fragile). A SHEET
@@ -3717,6 +3737,8 @@ struct TerminalHomeView: View {
             applyDeepLink()
         }) {
             ForkNoticeView(onDismiss: { showForkNotice = false })
+                .onAppear { VoiceCommandCenter.shared.setFullScreenCover("fork-notice", presented: true) }
+                .onDisappear { VoiceCommandCenter.shared.setFullScreenCover("fork-notice", presented: false) }
         }
         .coversChat(activeCover != nil || showForkNotice)
         .onChange(of: agents, initial: true) { _, roster in
@@ -7372,6 +7394,12 @@ struct TerminalPaneContent: View {
                 break
             }
         }
+        // "open <agent>" / "tell <agent>": taken once, by the page already on screen when it
+        // fronts or by the page mounting for it.
+        .onAppear { takeVoiceHandoff() }
+        .onReceive(VoiceCommandCenter.shared.paneHandoff) { id in
+            if id == paneID { takeVoiceHandoff() }
+        }
         // This pane's reports are read above; the home's `panesCovered` takes only its own.
         .transformPreference(ChatCoveredKey.self) { $0 = false }
     }
@@ -8107,7 +8135,12 @@ struct TerminalPaneContent: View {
                           isHardwareCovered: paneCoveredBySheet || topicsPanelOverInbox,
                           recording: $replyDictating,
                           context: VoiceContext(activeAgent: agent?.name ?? title),
-                          onStart: { ctrlArmed = false })
+                          onStart: { ctrlArmed = false },
+                          onVoiceSubmit: { text in
+                              // The Send button's own gates; "press enter" is that button.
+                              guard !sending, !autoDelivering, !loadingReplyAttachment, !replyDictating else { return }
+                              sendTapped(text)
+                          })
                     .fixedSize()
                     .disabled(sending || autoDelivering)
                 // One slot for Send and Saved Prompts, so the Send press survives the swap
@@ -8401,7 +8434,9 @@ struct TerminalPaneContent: View {
 
     /// Routes a reader action through InputRouter, then executes the plan. A
     /// refusal is shown, never a silent no-op; a rejection surfaces a clear reason.
-    private func send(_ action: InputAction, recoveryEpoch: Int? = nil) {
+    /// `restoresUnsentText`: the text never sat in the composer (a "tell <agent> … press enter"
+    /// message), so a send that definitely did not land puts it there instead of losing it.
+    private func send(_ action: InputAction, recoveryEpoch: Int? = nil, restoresUnsentText: Bool = false) {
         if case .submitText(let text) = action, !replyAttachments.isEmpty {
             if !autoDelivering { userInputToken += 1 }
             sendPromptWithAttachments(text, attachments: replyAttachments)
@@ -8457,14 +8492,21 @@ struct TerminalPaneContent: View {
             clearedReply = text
             // In Chat a multi-line composer shrinks with the bubble; the text clears at once.
             ChatSendMotion.clearComposer(inChat: outgoingModel != nil) { reply = "" }
+        } else if restoresUnsentText, case .submitText(let text) = action, !text.isEmpty {
+            clearedReply = text
         } else {
             clearedReply = nil
         }
         // An attachment batch keeps its caption until every upload and its prompt
         // have completed; its separate path above owns the late clear.
         func restoreClearedReply() {
-            guard let clearedReply, reply.isEmpty else { return }
-            reply = clearedReply
+            guard let clearedReply else { return }
+            if reply.isEmpty {
+                reply = clearedReply
+            } else if restoresUnsentText {
+                // A dictated message never overwrites what was typed; it goes after it.
+                reply += " " + clearedReply
+            }
         }
         // Keep rapid taps responsive, but dispatch their writes in order. A failure
         // cancels keys already queued behind it rather than silently changing a chord.
@@ -8903,15 +8945,37 @@ struct TerminalPaneContent: View {
         }
     }
 
+    /// The page shows Chat, also when it was already open in the terminal (a page mounting now
+    /// reads the same choice from `ChatPreference`). A "tell" message lands in this pane's
+    /// composer, after anything already typed; with "press enter" it goes out at once through the
+    /// Send path, which leaves a typed draft untouched and hands the message back to the composer
+    /// when the send definitely did not land (refused, agent not ready). A send that cannot go
+    /// now (one in flight, a pre-fill still delivering, attachments waiting for their own
+    /// caption) keeps the message in the composer instead.
+    private func takeVoiceHandoff() {
+        let center = VoiceCommandCenter.shared
+        if center.takeChatRequest(for: paneID), mode != .chat { setMode(.chat) }
+        guard let draft = center.takeDraft(for: paneID) else { return }
+        let message = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !message.isEmpty else { return }
+        if draft.submit, !sending, !autoDelivering, !loadingReplyAttachment, !replyDictating,
+           replyAttachments.isEmpty {
+            ctrlArmed = false
+            sendTapped(message, restoresUnsentText: true)
+        } else {
+            reply = reply.isEmpty ? message : reply + " " + message
+        }
+    }
+
     /// The reply-bar send action. A pending pre-fill is delivered PROMPT-ONLY
     /// (never rawKeys, at any time); a normal reply uses the usual routing.
-    private func sendTapped(_ text: String? = nil) {
+    private func sendTapped(_ text: String? = nil, restoresUnsentText: Bool = false) {
         // An explicit Send ALWAYS takes over from any pending auto-deliver and goes
         // through the normal prompt path (`send` → agent.prompt, server-gated). It must
         // never be gated on the pre-fill delivery succeeding — that is exactly what could
         // trap the reader on a stuck pre-fill with the reply bar locked.
         pendingPrefill = false
-        send(.submitText(text ?? reply))
+        send(.submitText(text ?? reply), restoresUnsentText: restoresUnsentText)
     }
 
     /// A Chat send staged its bubble: the light impact and the Send press (none under

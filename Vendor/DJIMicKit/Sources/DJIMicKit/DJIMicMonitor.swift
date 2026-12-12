@@ -734,8 +734,15 @@ public final class CoreBluetoothDJIMicTransport: DJIMicBLETransport {
     private var activePeripheral: CBPeripheral?
     private var cancellingPeripheralIDs: Set<UUID> = []
     private var deferredConnectPeripheralID: UUID?
+    private let restoreIdentifier: String?
 
-    public init() {
+    /// - Parameter restoreIdentifier: When set, the central manager opts into CoreBluetooth state
+    ///   preservation and restoration (`CBCentralManagerOptionRestoreIdentifierKey`), so iOS can
+    ///   relaunch a terminated app in the background for its connected or pending peripheral. The
+    ///   app must then recreate the transport with the same identifier at launch. Requires the
+    ///   `bluetooth-central` background mode.
+    public init(restoreIdentifier: String? = nil) {
+        self.restoreIdentifier = restoreIdentifier
         self.delegateProxy.owner = self
     }
 
@@ -795,6 +802,17 @@ public final class CoreBluetoothDJIMicTransport: DJIMicBLETransport {
         }
         activePeripheral = peripheral
         peripheral.delegate = delegateProxy
+        guard peripheral.state != .connected else {
+            // A peripheral restored still connected (state restoration) reports no new
+            // `didConnect`; continue from there on the next turn, outside the caller's effect.
+            Task { @MainActor [weak self] in
+                guard let self, let central = self.centralManager,
+                      let active = self.activePeripheral, active.identifier == peripheralID,
+                      active.state == .connected else { return }
+                self.handleDidConnect(central, peripheral: active)
+            }
+            return
+        }
         central.connect(peripheral, options: nil)
     }
 
@@ -842,7 +860,8 @@ public final class CoreBluetoothDJIMicTransport: DJIMicBLETransport {
         if let centralManager {
             return centralManager
         }
-        let manager = CBCentralManager(delegate: delegateProxy, queue: .main)
+        let options: [String: Any]? = restoreIdentifier.map { [CBCentralManagerOptionRestoreIdentifierKey: $0] }
+        let manager = CBCentralManager(delegate: delegateProxy, queue: .main, options: options)
         self.centralManager = manager
         return manager
     }
@@ -868,6 +887,16 @@ public final class CoreBluetoothDJIMicTransport: DJIMicBLETransport {
     }
 
     // MARK: - Delegate handlers (main actor)
+
+    /// iOS relaunched the app for a peripheral this manager had connected or was connecting to.
+    /// Cache the handles so the monitor's saved-device connect finds them without a scan (which
+    /// would find nothing in the background, where scans need a service filter).
+    private func handleWillRestoreState(_ central: CBCentralManager, peripherals: [CBPeripheral]) {
+        guard central === centralManager else { return }
+        for peripheral in peripherals {
+            peripheralsByID[peripheral.identifier] = peripheral
+        }
+    }
 
     private func handleDidUpdateState(_ central: CBCentralManager) {
         guard central === centralManager else { return }
@@ -979,7 +1008,12 @@ public final class CoreBluetoothDJIMicTransport: DJIMicBLETransport {
         }
 
         if let notifyChar = characteristics.first(where: { $0.uuid == DJIMicUUIDs.notifyCharacteristicCBUUID }) {
-            peripheral.setNotifyValue(true, for: notifyChar)
+            if notifyChar.isNotifying {
+                // Still subscribed from before a state restoration: no new notification-state callback.
+                delegate?.transportDidSubscribe(peripheralID: peripheral.identifier, peripheralName: peripheral.name)
+            } else {
+                peripheral.setNotifyValue(true, for: notifyChar)
+            }
         } else {
             cancelPeripheralIfPoweredOn(peripheral)
         }
@@ -1029,6 +1063,14 @@ public final class CoreBluetoothDJIMicTransport: DJIMicBLETransport {
             let centralBox = MainQueueTransfer(central)
             MainActor.assumeIsolated {
                 owner?.handleDidUpdateState(centralBox.value)
+            }
+        }
+
+        func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
+            let centralBox = MainQueueTransfer(central)
+            let peripheralsBox = MainQueueTransfer(dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral] ?? [])
+            MainActor.assumeIsolated {
+                owner?.handleWillRestoreState(centralBox.value, peripherals: peripheralsBox.value)
             }
         }
 

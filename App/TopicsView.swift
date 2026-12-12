@@ -1846,7 +1846,10 @@ private struct TopicChat: View {
                     context: VoiceContext(
                         activeAgent: model.agentName.isEmpty ? nil : model.agentName,
                         topicTitle: topic.title
-                    )
+                    ),
+                    onVoiceSubmit: { _ in send() },
+                    // A guest's topic speech is never a command for the owner's agents.
+                    voicePolicy: viewer.isGuest ? .guest : .owner
                 )
                     .fixedSize()
                     .disabled(!canCompose || draft.sending)

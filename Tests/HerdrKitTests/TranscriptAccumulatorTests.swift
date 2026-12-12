@@ -277,6 +277,45 @@ final class TranscriptAccumulatorTests: XCTestCase {
         Words.normalized(text).reduce(into: [:]) { $0[$1, default: 0] += 1 }
     }
 
+    // MARK: - Settled and complete
+
+    /// A stop must wait until every task settles, and words kept from a task that never sent
+    /// its final (or cut off by `finish`) must not count as complete: they cannot authorize a send.
+    func testCompleteOnlyWhenEveryKeptWordWasFinal() {
+        var settled = TranscriptAccumulator()
+        settled.begin(segment: 1)
+        settled.result("tell jarvis", segment: 1, isFinal: false, audio: nil)
+        XCTAssertFalse(settled.isSettled, "a segment owing its final is not settled")
+        settled.begin(segment: 2)
+        settled.result("run the tests", segment: 2, isFinal: false, audio: nil)
+        settled.result("tell jarvis", segment: 1, isFinal: true, audio: nil)
+        settled.result("run the tests press enter", segment: 2, isFinal: true, audio: nil)
+        XCTAssertTrue(settled.isSettled)
+        XCTAssertTrue(settled.isComplete)
+        XCTAssertEqual(settled.text, "tell jarvis run the tests press enter")
+
+        var ended = TranscriptAccumulator()
+        ended.begin(segment: 1)
+        ended.result("tell jarvis run", segment: 1, isFinal: false, audio: nil)
+        ended.end(segment: 1)
+        XCTAssertTrue(ended.isSettled)
+        XCTAssertFalse(ended.isComplete, "a partial kept by end() was never settled")
+        ended.reset()
+        XCTAssertTrue(ended.isComplete, "a new session starts complete")
+
+        var empty = TranscriptAccumulator()
+        empty.begin(segment: 1)
+        empty.end(segment: 1)
+        XCTAssertTrue(empty.isComplete, "a segment that heard nothing loses nothing")
+
+        var cut = TranscriptAccumulator()
+        cut.begin(segment: 1)
+        cut.result("tell jarvis run the", segment: 1, isFinal: false, audio: nil)
+        cut.finish()
+        XCTAssertFalse(cut.isComplete, "finishing over a live partial keeps unsettled words")
+        XCTAssertEqual(cut.text, "tell jarvis run the")
+    }
+
     // MARK: - Audio from word timing
 
     func testAudioSpansFirstWordStartToLastWordEnd() {

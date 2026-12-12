@@ -104,7 +104,7 @@ let package = Package(
         .target(
             name: "AgentActivityState",
             path: "Shared",
-            exclude: ["AgentActivityAttributes.swift", "Assets.xcassets"],
+            exclude: ["AgentActivityAttributes.swift", "Assets.xcassets", "DictateToHerdrUpIntent.swift"],
             sources: ["AgentActivityState.swift"]),
         .testTarget(
             name: "AgentActivityStateTests",

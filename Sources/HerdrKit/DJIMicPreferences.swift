@@ -8,6 +8,8 @@ public enum DJIMicSettingsKeys {
     public static let enabled = "voice.djiMic.enabled"
     public static let savedDeviceID = "voice.djiMic.deviceID"
     public static let savedDeviceName = "voice.djiMic.deviceName"
+    /// Experimental "Keep listening for DJI Mic in background" (Settings › Voice). Off by default.
+    public static let backgroundListening = "voice.djiMic.backgroundListening"
 }
 
 /// A saved DJI Mic BLE peripheral identifier + display name.
@@ -35,17 +37,25 @@ public struct DJIMicSavedDevice: Equatable, Hashable, Sendable {
 public struct DJIMicPreferences: Equatable, Sendable {
     public var enabled: Bool
     public var savedDevice: DJIMicSavedDevice?
+    /// The user's "Keep listening for DJI Mic in background" choice, kept while DJI Mic is off so
+    /// re-enabling restores it. Read ``keepsListeningInBackground`` for whether it applies.
+    public var backgroundListening: Bool
 
-    public init(enabled: Bool = false, savedDevice: DJIMicSavedDevice? = nil) {
+    public init(enabled: Bool = false, savedDevice: DJIMicSavedDevice? = nil, backgroundListening: Bool = false) {
         self.enabled = enabled
         self.savedDevice = savedDevice
+        self.backgroundListening = backgroundListening
     }
+
+    /// Background listening applies only while DJI Mic itself is on.
+    public var keepsListeningInBackground: Bool { enabled && backgroundListening }
 
     /// Resolves preferences from raw stored values. Malformed UUIDs drop cleanly to `nil`.
     public static func resolve(
         enabled: Bool?,
         savedDeviceIDRaw: String?,
-        savedDeviceNameRaw: String?
+        savedDeviceNameRaw: String?,
+        backgroundListening: Bool? = nil
     ) -> DJIMicPreferences {
         let isEnabled = enabled ?? false
         let trimmedID = savedDeviceIDRaw?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -55,7 +65,7 @@ public struct DJIMicPreferences: Equatable, Sendable {
         } else {
             saved = nil
         }
-        return DJIMicPreferences(enabled: isEnabled, savedDevice: saved)
+        return DJIMicPreferences(enabled: isEnabled, savedDevice: saved, backgroundListening: backgroundListening ?? false)
     }
 
     /// Loads DJI Mic preferences from `UserDefaults` (defaults to `enabled == false`, `savedDevice == nil`).
@@ -64,13 +74,15 @@ public struct DJIMicPreferences: Equatable, Sendable {
         return resolve(
             enabled: enabledValue,
             savedDeviceIDRaw: defaults.string(forKey: DJIMicSettingsKeys.savedDeviceID),
-            savedDeviceNameRaw: defaults.string(forKey: DJIMicSettingsKeys.savedDeviceName)
+            savedDeviceNameRaw: defaults.string(forKey: DJIMicSettingsKeys.savedDeviceName),
+            backgroundListening: defaults.object(forKey: DJIMicSettingsKeys.backgroundListening) as? Bool
         )
     }
 
     /// Persists current DJI Mic preferences into `UserDefaults`.
     public func save(to defaults: UserDefaults) {
         defaults.set(enabled, forKey: DJIMicSettingsKeys.enabled)
+        defaults.set(backgroundListening, forKey: DJIMicSettingsKeys.backgroundListening)
         if let savedDevice {
             defaults.set(savedDevice.id.uuidString, forKey: DJIMicSettingsKeys.savedDeviceID)
             defaults.set(savedDevice.name, forKey: DJIMicSettingsKeys.savedDeviceName)
@@ -83,6 +95,11 @@ public struct DJIMicPreferences: Equatable, Sendable {
     /// Enables or disables the feature while preserving any remembered device for quick re-enabling.
     public mutating func setEnabled(_ enabled: Bool) {
         self.enabled = enabled
+    }
+
+    /// Turns the experimental background listening on or off; it stays inert while DJI Mic is off.
+    public mutating func setBackgroundListening(_ on: Bool) {
+        self.backgroundListening = on
     }
 
     /// Remembers the selected or connected DJI Mic peripheral.

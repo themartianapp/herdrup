@@ -24,6 +24,10 @@ final class SpeechDictator: ObservableObject {
     @Published private(set) var transcript: String = ""
     /// A user-facing note (permission denied, unavailable, OpenRouter error), surfaced by `MicButton`.
     @Published private(set) var note: String?
+    /// Whether `transcript` is the recognizer's settled text: every kept word final (on-device)
+    /// or the cloud's whole result. Read when the state returns to idle; only a settled
+    /// transcript may send ("press enter").
+    private(set) var lastTranscriptIsFinal = false
 
     /// Chosen when an on-device session starts (see `DictationLocale`), so a language the user
     /// sets up while the app is running is picked up without a relaunch.
@@ -61,6 +65,13 @@ final class SpeechDictator: ObservableObject {
     /// captures its generation and no-ops if it no longer matches, so a stale callback from a
     /// retired session can't touch a newer one.
     private var generation = 0
+    /// On-device stop waits (`.transcribing`) for the recognizer to finalize what it heard, at
+    /// most `finishSeconds`; whatever is still partial then is kept but not settled.
+    private var finishingOnDevice = false
+    /// The finish began because recognition gave up (`DictationRecovery` said stop), not Stop.
+    private var finishInterrupted = false
+    private var finishTimeout: Task<Void, Never>?
+    private let finishSeconds: Double = 3
     /// Receives the input level (RMS of each tapped buffer) on the main actor while
     /// recording, for the composer's waveform and glow. Measured in the tap that already
     /// feeds recognition, so it costs no second audio path.
@@ -94,6 +105,7 @@ final class SpeechDictator: ObservableObject {
         recovery = DictationRecovery()
         transcript = ""
         note = nil
+        lastTranscriptIsFinal = false
         generation &+= 1
         let attempt = generation
 
@@ -153,8 +165,9 @@ final class SpeechDictator: ObservableObject {
         }
     }
 
-    /// Stop the current session. For on-device dictation, finalizes immediately; for OpenRouter,
-    /// finishes recording and uploads the buffered WAV for transcription.
+    /// Stop the current session. For on-device dictation, stops listening and waits briefly for
+    /// the recognizer's final; for OpenRouter, finishes recording and uploads the buffered WAV
+    /// for transcription.
     func stop() {
         switch state {
         case .requesting:
@@ -165,13 +178,44 @@ final class SpeechDictator: ObservableObject {
             if activeEngine == .openRouter {
                 finishOpenRouterRecordingAndTranscribe()
             } else {
-                generation &+= 1   // invalidate any in-flight callbacks from this session
-                finishAudio()
-                state = .idle
+                beginOnDeviceFinish(interrupted: false)
             }
         case .idle, .denied, .unavailable:
             break
         }
+    }
+
+    /// Stops the microphone and ends the current request, so the recognizer finalizes it; the
+    /// segment callbacks settle the transcript (`completeOnDeviceFinish`), or the timeout does.
+    private func beginOnDeviceFinish(interrupted: Bool) {
+        rollTimer?.invalidate()
+        rollTimer = nil
+        engine.inputNode.removeTap(onBus: 0)
+        if engine.isRunning { engine.stop() }
+        box.set(nil)   // ends the current request: its task delivers a final
+        finishingOnDevice = true
+        finishInterrupted = interrupted
+        state = .transcribing
+        guard !accumulator.isSettled else {
+            completeOnDeviceFinish()
+            return
+        }
+        let gen = generation
+        finishTimeout = Task { [weak self, finishSeconds] in
+            try? await Task.sleep(nanoseconds: UInt64(finishSeconds * 1_000_000_000))
+            guard !Task.isCancelled, let self, self.finishingOnDevice, self.generation == gen else { return }
+            self.completeOnDeviceFinish()
+        }
+    }
+
+    private func completeOnDeviceFinish() {
+        finishingOnDevice = false
+        finishTimeout?.cancel()
+        finishTimeout = nil
+        generation &+= 1   // invalidate any in-flight callbacks from this session
+        finishAudio()
+        lastTranscriptIsFinal = accumulator.isComplete && !finishInterrupted
+        state = .idle
     }
 
     /// Abort recording or an in-flight cloud transcription without delivering a transcript
@@ -179,6 +223,10 @@ final class SpeechDictator: ObservableObject {
     func cancel() {
         guard state == .recording || state == .requesting || state == .transcribing else { return }
         generation &+= 1
+        finishingOnDevice = false
+        finishTimeout?.cancel()
+        finishTimeout = nil
+        lastTranscriptIsFinal = false
         transcribeTask?.cancel()
         transcribeTask = nil
         finishAudio()
@@ -364,6 +412,7 @@ final class SpeechDictator: ObservableObject {
                 guard let self, self.state == .transcribing, self.generation == gen else { return }
                 self.transcribeTask = nil
                 self.transcript = cleaned
+                self.lastTranscriptIsFinal = true
                 self.state = .idle
             } catch let err as OpenRouterVoiceError {
                 guard let self, self.state == .transcribing, self.generation == gen else { return }
@@ -440,7 +489,7 @@ final class SpeechDictator: ObservableObject {
             }
             let failed = error != nil
             Task { @MainActor in
-                guard let self, self.state == .recording else { return }
+                guard let self, self.state == .recording || self.finishingOnDevice else { return }
                 // Apply the result first: a callback can carry the last partial AND the error
                 // that ended the task.
                 if let text {
@@ -449,6 +498,11 @@ final class SpeechDictator: ObservableObject {
                 // A task that failed without a final keeps what it showed.
                 if failed { self.accumulator.end(segment: gen) }
                 self.transcript = self.accumulator.text
+                // Stopped: only waiting for finals, never listening on.
+                if self.finishingOnDevice {
+                    if self.accumulator.isSettled { self.completeOnDeviceFinish() }
+                    return
+                }
                 switch self.recovery.after(
                     activeSegment: gen == self.generation, hasResult: text != nil,
                     isFinal: isFinal, failed: failed
@@ -463,7 +517,7 @@ final class SpeechDictator: ObservableObject {
                     self.rollSegment()
                 case .stop:
                     self.note = "Dictation stopped. Tap the mic to start again."
-                    self.stop()
+                    self.beginOnDeviceFinish(interrupted: true)
                 }
             }
         }
@@ -636,6 +690,14 @@ struct MicButton: View {
     var context: VoiceContext = .empty
     /// Called when a dictation session begins — e.g. to disarm a pending ctrl chord.
     var onStart: () -> Void = {}
+    /// Sends the composer: called with the composed text when a hardware-started dictation ends
+    /// with "press enter". Nil where the composer cannot send that way; the phrase is then just
+    /// dropped from the text.
+    var onVoiceSubmit: ((String) -> Void)? = nil
+    /// What a hardware-started dictation may do (`VoiceCommandDecider`): `.owner` runs "open"/
+    /// "tell" against this host's agents (`VoiceCommandCenter`); `.guest` (someone else's share)
+    /// keeps speech as this composer's own text.
+    var voicePolicy: VoiceCommandPolicy = .owner
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.isEnabled) private var isEnabled
@@ -652,6 +714,11 @@ struct MicButton: View {
     /// Tracks whether the active dictation session was started by DJI Mic hardware so
     /// BLE link loss stops hardware-started sessions without interrupting touch dictation.
     @State private var startedByHardware = false
+    /// The session was started by the DJI Mic and has not been cancelled or taken over by a tap:
+    /// its transcript is checked for voice commands when it ends, in the scope it started in.
+    /// Unlike `startedByHardware`, it survives the stop edge, which is exactly when the command
+    /// is read.
+    @State private var hardwareCommandSession: VoiceCapture?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var isModalCovered: Bool {
@@ -678,9 +745,11 @@ struct MicButton: View {
         Button {
             if dictator.isRecording {
                 startedByHardware = false
+                hardwareCommandSession = nil
                 dictator.stop()
             } else if dictator.state == .transcribing || dictator.state == .requesting {
                 startedByHardware = false
+                hardwareCommandSession = nil
                 dictator.cancel()
             } else {
                 startDictation(startedByHardware: false)
@@ -722,23 +791,32 @@ struct MicButton: View {
         }
         // Mirror BUSY (requesting, recording, or transcribing), so the parent gates Send from the
         // moment the mic is tapped until transcription finishes.
-        .onChange(of: dictator.state) { _, state in
+        .onChange(of: dictator.state) { old, state in
             recording?.wrappedValue = dictator.isBusy
             if state == .recording { meter?.begin() } else { meter?.end() }
             if state != .recording && state != .requesting {
                 startedByHardware = false
+            }
+            if state == .idle || state == .denied || state == .unavailable, let capture = hardwareCommandSession {
+                hardwareCommandSession = nil
+                let wasBusy = old == .recording || old == .requesting || old == .transcribing
+                if state == .idle, wasBusy {
+                    applyVoiceCommand(capture, transcript: dictator.transcript, isFinal: dictator.lastTranscriptIsFinal)
+                }
             }
         }
         .onAppear { syncDJIMicTarget() }
         .onChange(of: isActive) { _, active in
             if DJIMicTogglePolicy.shouldCancelDictation(isPaneActive: active, isSceneActive: scenePhase == .active) {
                 startedByHardware = false
+                hardwareCommandSession = nil
                 dictator.cancel()
             }
         }
         .onChange(of: scenePhase) { _, phase in
             if DJIMicTogglePolicy.shouldCancelDictation(isPaneActive: isActive, isSceneActive: phase == .active) {
                 startedByHardware = false
+                hardwareCommandSession = nil
                 dictator.cancel()
             }
         }
@@ -763,6 +841,7 @@ struct MicButton: View {
         }
         .onDisappear {
             startedByHardware = false
+            hardwareCommandSession = nil
             dictator.cancel()
             DJIMicController.shared.unregisterTarget(id: djiMicTargetID)
         }
@@ -773,15 +852,66 @@ struct MicButton: View {
     }
 
     private func startDictation(startedByHardware: Bool) {
+        // One microphone: a command capture running elsewhere gives way to this composer.
+        let center = VoiceCommandCenter.shared
+        if center.isCapturing { center.cancelCapture() }
         self.startedByHardware = startedByHardware
+        hardwareCommandSession = startedByHardware ? VoiceCapture(scope: center.scope) : nil
         base = text
         onStart()
         let meter = meter
         dictator.levelHandler = { level in meter?.push(level) }
-        dictator.start(context: context)
+        // Agent names and aliases join the vocabulary so they are spelled right in the first place.
+        dictator.start(context: voicePolicy.allowsAgentCommands ? center.context(adding: context) : context)
         if dictator.state != .recording && dictator.state != .requesting {
             self.startedByHardware = false
+            hardwareCommandSession = nil
         }
+    }
+
+    /// Acts on a finished hardware dictation (`VoiceCommandDecider`). The live transcript is
+    /// already in the field (`base` + transcript); plain dictation leaves it there, exactly as
+    /// before. Only a settled transcript sends.
+    private func applyVoiceCommand(_ capture: VoiceCapture, transcript: String, isFinal: Bool) {
+        let center = VoiceCommandCenter.shared
+        let action = VoiceCommandDecider.decide(
+            capture: capture,
+            transcript: transcript,
+            transcriptIsFinal: isFinal,
+            matcher: center.matcher,
+            currentScope: center.scope,
+            surface: .composer,
+            policy: voicePolicy
+        )
+        switch action {
+        case .draft:
+            return
+        case .submitToActive(let message):
+            let composed = compose(message)
+            text = composed
+            // "press enter" alone with nothing typed never sends an empty message.
+            guard let onVoiceSubmit,
+                  !composed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else { return }
+            // After this change has reached the parent (its `recording` binding gates Send).
+            DispatchQueue.main.async { onVoiceSubmit(composed) }
+        case .unsent(let message):
+            text = compose(message)
+            center.show(.unsettled)
+        case .notice(.cancelled):
+            text = base
+        case .notice(let notice):
+            // The words stay in the field; nothing is sent or opened.
+            center.show(notice)
+        case .open, .tell, .picker:
+            text = base
+            center.execute(action)
+        }
+    }
+
+    /// `message` after what the field held when dictation started.
+    private func compose(_ message: String) -> String {
+        base.isEmpty ? message : (message.isEmpty ? base : base + " " + message)
     }
 
     private func syncDJIMicTarget() {
