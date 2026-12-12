@@ -13,16 +13,13 @@ import SwiftUI
 /// - **A composer is dictating**: `MicButton` resolves its hardware-started transcript itself and
 ///   hands open/tell/ambiguous results to ``perform(_:)``.
 ///
-/// `startCapture(source:)` is the single entry point a later App Intent or notification action
-/// uses; it needs no view.
+/// `startCapture(source:)` is the single entry point: the DJI Mic, the "Tap to dictate"
+/// notification a background press posts, and the "Dictate to herdrup" App Intent. It needs no
+/// view; a request that launched the app waits (`VoiceCaptureRequestPolicy`) for HerdrUp to be
+/// active and the roster to load.
 @MainActor
 final class VoiceCommandCenter: ObservableObject {
     static let shared = VoiceCommandCenter()
-
-    enum Source: Equatable {
-        case djiMic
-        case appIntent
-    }
 
     enum Phase: Equatable {
         case idle
@@ -55,10 +52,23 @@ final class VoiceCommandCenter: ObservableObject {
         var isFresh: Bool { Date().timeIntervalSince(createdAt) < 15 }
     }
 
+    /// "open"/"tell" put the agent's page in Chat, also when that page is already on screen.
+    struct ChatRequest: Equatable {
+        let id = UUID()
+        let paneID: String
+    }
+
+    /// A start request waiting for HerdrUp to become active or the roster to load.
+    private struct PendingRequest {
+        let source: VoiceCaptureSource
+        let requestedAt: Date
+    }
+
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var liveTranscript = ""
     @Published private(set) var feedback: Feedback?
     @Published private(set) var pendingDraft: ComposerDraft?
+    @Published private(set) var chatRequest: ChatRequest?
     /// The connected host's live agents, with their aliases.
     @Published private(set) var agents: [VoiceAgent] = []
     @Published private(set) var aliases = VoiceAgentAliases()
@@ -73,8 +83,10 @@ final class VoiceCommandCenter: ObservableObject {
     /// True from `startCapture` until its transcript is resolved; a cancel clears it first, so the
     /// idle that follows a cancel resolves nothing.
     private var awaitingTranscript = false
-    private var source: Source?
+    private var source: VoiceCaptureSource?
     private var noticeTask: Task<Void, Never>?
+    private var pendingRequest: PendingRequest?
+    private var pendingDeadline: Task<Void, Never>?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -100,6 +112,7 @@ final class VoiceCommandCenter: ObservableObject {
         }
         self.roster = roster
         rebuildAgents()
+        servicePendingRequest(isAppActive: UIApplication.shared.applicationState == .active)
     }
 
     @discardableResult
@@ -123,14 +136,66 @@ final class VoiceCommandCenter: ObservableObject {
 
     // MARK: - Capture
 
-    /// Starts a command capture with the listening notice. The entry point for the DJI Mic with no
-    /// composer, and for a future App Intent or notification action.
-    func startCapture(source: Source) {
-        guard phase == .idle, dictator?.isBusy != true else { return }
-        guard !agents.isEmpty else {
-            show("Connect to a machine to use voice commands")
+    /// Starts dictating. A composer on screen takes it as its own DJI Mic press (plain speech goes
+    /// into the field); otherwise a command capture with the listening notice starts. A request
+    /// that launched or foregrounded the app is held until HerdrUp is active and has agents.
+    func startCapture(source: VoiceCaptureSource) {
+        pendingRequest = PendingRequest(source: source, requestedAt: Date())
+        servicePendingRequest(isAppActive: UIApplication.shared.applicationState == .active)
+    }
+
+    private func servicePendingRequest(isAppActive: Bool) {
+        guard let request = pendingRequest else { return }
+        let decision = VoiceCaptureRequestPolicy.decide(
+            source: request.source,
+            requestedAt: request.requestedAt,
+            now: Date(),
+            isAppActive: isAppActive,
+            isIdle: phase == .idle && dictator?.isBusy != true,
+            hasActiveComposer: DJIMicController.shared.hasActiveComposer,
+            hasAgents: !agents.isEmpty
+        )
+        switch decision {
+        case .wait(let until):
+            scheduleDeadline(until)
             return
+        case .start(let route):
+            clearPendingRequest()
+            switch route {
+            case .composer:
+                if !DJIMicController.shared.dispatchStartToActiveComposer() {
+                    beginCommandCapture(source: request.source)
+                }
+            case .commandCapture:
+                beginCommandCapture(source: request.source)
+            }
+        case .drop(let reason):
+            clearPendingRequest()
+            switch reason {
+            case .busy, .notActive: break
+            case .noAgents: show("Connect to a machine to use voice commands")
+            }
         }
+    }
+
+    private func scheduleDeadline(_ deadline: Date) {
+        guard pendingDeadline == nil else { return }
+        let delay = max(0, deadline.timeIntervalSinceNow)
+        pendingDeadline = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            self.pendingDeadline = nil
+            self.servicePendingRequest(isAppActive: UIApplication.shared.applicationState == .active)
+        }
+    }
+
+    private func clearPendingRequest() {
+        pendingRequest = nil
+        pendingDeadline?.cancel()
+        pendingDeadline = nil
+    }
+
+    private func beginCommandCapture(source: VoiceCaptureSource) {
         let dictator = ensureDictator()
         self.source = source
         feedback = nil
@@ -164,15 +229,17 @@ final class VoiceCommandCenter: ObservableObject {
 
     /// The transmitter disconnected: a capture it started ends (and resolves), like a composer's.
     func handleHardwareLinkLost() {
-        guard source == .djiMic else { return }
+        guard source?.endsOnHardwareLinkLoss == true else { return }
         if DJIMicTogglePolicy.disconnectAction(for: dictator?.state ?? .idle, startedByHardware: true) == .stop {
             stopCapture()
         }
     }
 
-    /// Never listen in the background: leaving the foreground drops the capture.
+    /// Never listen in the background: leaving the foreground drops the capture. Becoming active
+    /// carries out a start request that launched the app.
     func handleScenePhase(_ phase: ScenePhase) {
         if phase != .active, isCapturing { cancelCapture() }
+        if phase == .active { servicePendingRequest(isAppActive: true) }
     }
 
     private func ensureDictator() -> SpeechDictator {
@@ -269,10 +336,19 @@ final class VoiceCommandCenter: ObservableObject {
         if pendingDraft?.id == id { pendingDraft = nil }
     }
 
+    /// The page `request.paneID` switched to Chat.
+    func consumeChatRequest(_ id: UUID) {
+        if chatRequest?.id == id { chatRequest = nil }
+    }
+
     /// Fronts the agent's pane through the same path as a tapped notification (`applyDeepLink`):
-    /// it waits for the roster, selects the Agents tab, and opens the reader's default view.
+    /// it waits for the roster and selects the Agents tab. The page opens in Chat (the session
+    /// choice a page reads when it mounts, and `chatRequest` for a page already on screen);
+    /// an agent without a transcript still falls back to its terminal (`ChatPreference.resolved`).
     private func open(_ agent: VoiceAgent) {
         AppHaptics.selection()
+        ChatPreference.remember(paneID: agent.id, mode: .chat)
+        chatRequest = ChatRequest(paneID: agent.id)
         PushCenter.shared.tapped(paneID: agent.id)
     }
 

@@ -3,6 +3,7 @@ import DJIMicKit
 import Foundation
 import HerdrKit
 import SwiftUI
+import UIKit
 
 /// App-level bridge between `DJIMicKit.DJIMicMonitor` and the currently active `MicButton`.
 ///
@@ -32,6 +33,12 @@ final class DJIMicController: ObservableObject {
     private var cancellables: Set<AnyCancellable> = []
     private var router = DJIMicTargetRouter<(DJIMicTargetEvent) -> Void>()
     private var wasConnected = false
+    private var lastDictationNotificationAt: Date?
+    private var lastBackgroundConnectArmedAt: Date?
+
+    /// CoreBluetooth restore identifier: must stay stable across releases, or iOS cannot hand a
+    /// relaunched app back its DJI Mic.
+    private static let bluetoothRestoreIdentifier = "com.jerryfane.herdr.djimic"
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -138,6 +145,27 @@ final class DJIMicController: ObservableObject {
         }
     }
 
+    /// Opt-in "Keep listening for DJI Mic in background": keeps a system connect request armed for
+    /// the saved mic while HerdrUp is in the background, so a mic switched on or back in range
+    /// reconnects and its presses post "Tap to dictate". Turning it on asks for notification
+    /// permission (from the foreground, where the toggle lives) because that notification is the
+    /// only way a background press can reach the user.
+    func setBackgroundListening(_ on: Bool) {
+        guard preferences.backgroundListening != on else { return }
+        preferences.setBackgroundListening(on)
+        preferences.save(to: defaults)
+        lastBackgroundConnectArmedAt = nil
+        if on { DJIBackgroundDictation.requestAuthorizationIfNeeded() }
+    }
+
+    /// iOS relaunched HerdrUp in the background for the saved DJI Mic (CoreBluetooth state
+    /// restoration). Recreates the monitor with the same restore identifier and reconnects, which
+    /// picks up the restored peripheral without a scan.
+    func resumeAfterBluetoothRestoration() {
+        guard preferences.enabled, let saved = preferences.savedDevice else { return }
+        ensureMonitor().connectSaved(uuid: saved.id, name: saved.name)
+    }
+
     /// Starts foreground BLE discovery for nearby DJI Mic transmitters without erasing reconnect intent.
     func startScanning() {
         guard preferences.enabled else { return }
@@ -180,6 +208,8 @@ final class DJIMicController: ObservableObject {
             case .idle, .scanning, .poweredOff, .unauthorized, .bluetoothUnavailable:
                 alreadyActive = false
             }
+            DJIBackgroundDictation.removeDelivered()
+            lastBackgroundConnectArmedAt = nil
             if let saved = preferences.foregroundDeviceToReconnect(isAlreadyConnectedOrConnecting: alreadyActive) {
                 ensureMonitor().connectSaved(uuid: saved.id, name: saved.name)
             }
@@ -187,6 +217,7 @@ final class DJIMicController: ObservableObject {
             if preferences.shouldStopScanningOnBackground(isScanning: isScanning) {
                 monitor?.stopScanning()
             }
+            applyBackgroundLinkPolicy(activity: .background)
         case .inactive:
             break
         @unknown default:
@@ -208,6 +239,15 @@ final class DJIMicController: ObservableObject {
         router.unregister(id: id)
     }
 
+    /// Hands a start request (notification tap, App Intent) to the composer on screen as a
+    /// button press. Returns `false` when no composer is registered.
+    @discardableResult
+    func dispatchStartToActiveComposer() -> Bool {
+        router.dispatchButtonPress(.started)
+    }
+
+    var hasActiveComposer: Bool { router.activeTargetID != nil }
+
     // MARK: - Internals
 
     private func ensureMonitor() -> DJIMicMonitor {
@@ -222,10 +262,10 @@ final class DJIMicController: ObservableObject {
                 scanForAllServices: true
             )
         } else {
-            created = DJIMicMonitor(autoReconnect: true, scanForAllServices: true)
+            created = Self.makeRestorableMonitor()
         }
         #else
-        created = DJIMicMonitor(autoReconnect: true, scanForAllServices: true)
+        created = Self.makeRestorableMonitor()
         #endif
 
         created.onButtonToggle = { [weak self] isRecording in
@@ -256,6 +296,54 @@ final class DJIMicController: ObservableObject {
         return created
     }
 
+    private static func makeRestorableMonitor() -> DJIMicMonitor {
+        DJIMicMonitor(
+            transport: CoreBluetoothDJIMicTransport(restoreIdentifier: bluetoothRestoreIdentifier),
+            autoReconnect: true,
+            scanForAllServices: true
+        )
+    }
+
+    private static var appActivity: DJIMicAppActivity {
+        switch UIApplication.shared.applicationState {
+        case .active: return .active
+        case .inactive: return .inactive
+        case .background: return .background
+        @unknown default: return .background
+        }
+    }
+
+    /// While in the background, keeps (keep-listening on) or pauses (off) reconnects to the saved
+    /// mic; the monitor's own backoff timer cannot fire while iOS keeps the app suspended.
+    private func applyBackgroundLinkPolicy(activity: DJIMicAppActivity) {
+        guard preferences.enabled, let monitor else { return }
+        let link: DJIMicLinkStatus
+        switch effectiveConnectionState {
+        case .connected: link = .connected
+        case .connecting: link = .connecting
+        case .reconnecting: link = .waitingToRetry
+        case .idle, .scanning, .poweredOff, .unauthorized, .bluetoothUnavailable: link = .disconnected
+        }
+        let now = Date()
+        switch DJIMicBackgroundLinkPolicy.action(
+            activity: activity,
+            keepListening: preferences.keepsListeningInBackground,
+            hasSavedDevice: preferences.savedDevice != nil,
+            link: link,
+            lastArmedAt: lastBackgroundConnectArmedAt,
+            now: now
+        ) {
+        case .none:
+            break
+        case .armPendingConnect:
+            guard let saved = preferences.savedDevice else { return }
+            lastBackgroundConnectArmedAt = now
+            monitor.connectSaved(uuid: saved.id, name: saved.name)
+        case .pauseUntilForeground:
+            monitor.disconnect()
+        }
+    }
+
     private func handleMonitorConnectionState(_ state: DJIMicConnectionState) {
         let previouslyConnected = wasConnected
         wasConnected = state.isConnected
@@ -265,6 +353,10 @@ final class DJIMicController: ObservableObject {
             if previouslyConnected {
                 handleHardwareDisconnect()
             }
+        }
+        let activity = Self.appActivity
+        if activity == .background {
+            applyBackgroundLinkPolicy(activity: activity)
         }
     }
 
@@ -283,6 +375,18 @@ final class DJIMicController: ObservableObject {
         guard preferences.enabled else { return }
         lastButtonPressAt = Date()
         let edge = DJIMicButtonEdge(isRecording: isRecording)
+        let now = Date()
+        switch DJIBackgroundPressPolicy.decide(edge: edge, activity: Self.appActivity,
+                                               lastPostedAt: lastDictationNotificationAt, now: now) {
+        case .routeInApp:
+            break
+        case .postNotification:
+            lastDictationNotificationAt = now
+            DJIBackgroundDictation.post()
+            return
+        case .skip:
+            return
+        }
         let commands = VoiceCommandCenter.shared
         // A running command capture owns both edges, even if a composer mounted meanwhile
         // (the capture opened its agent); otherwise the active composer goes first and a press

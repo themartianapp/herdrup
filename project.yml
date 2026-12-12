@@ -152,6 +152,9 @@ targets:
       # Network backs the typing-latency diagnostics' Wi-Fi/cellular label
       # (`TypingLatencyContext`, NWPathMonitor). Linked explicitly like the others.
       - sdk: Network.framework
+      # AppIntents backs "Dictate to herdrup" (Shared/DictateToHerdrUpIntent.swift) and its
+      # App Shortcut (App/DictateShortcuts.swift). Linked explicitly like the others.
+      - sdk: AppIntents.framework
       # The widget extension that renders the Live Activity. Declared as a dependency so
       # xcodegen embeds it in the app's PlugIns (ActivityKit needs the host app to carry
       # the extension). INERT for the buildbox sim build's signing (never signed); the
@@ -219,7 +222,7 @@ targets:
         # DJI Mic BLE trigger: optional hardware button in Settings › Voice. CoreBluetooth
         # is never initialized unless the user turns the toggle on, so users who do not
         # enable it never see this prompt.
-        NSBluetoothAlwaysUsageDescription: herdrup uses Bluetooth optionally to listen for a DJI Mic button press so you can start and stop voice dictation hands-free. You only need this if you turn on DJI Mic in Settings › Voice.
+        NSBluetoothAlwaysUsageDescription: herdrup uses Bluetooth optionally to listen for a DJI Mic button press so you can start and stop voice dictation hands-free, including a "Tap to dictate" reminder when herdrup is in the background. You only need this if you turn on DJI Mic in Settings › Voice.
         # QR pairing (#126): the camera reads the code `herdr pair` prints on the
         # machine. REQUIRED — like the two strings above, the app crashes the first
         # time it asks for the permission if this is missing, and the crash would land
@@ -273,10 +276,16 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        # NOTE: no UIBackgroundModes here. Our push is an ALERT the user taps (agent transition) —
-        # the system delivers alert pushes with no background mode, and `remote-notification` only
-        # matters for silent `content-available` wakes (which also require a fetch handler we don't
-        # implement). Declaring it unused is an App Store review flag, so it is deliberately omitted.
+        # `bluetooth-central` ONLY: a DJI Mic's button press keeps arriving over Bluetooth LE
+        # while HerdrUp is in the background, where it posts "Tap to dictate to herdrup"
+        # (DJIMicController / DJIBackgroundDictation), and CoreBluetooth state restoration
+        # relaunches the app for its mic. No `audio` mode: dictation only ever starts after the
+        # user taps into the foreground. No `remote-notification`: our push is an ALERT the user
+        # taps, delivered with no background mode, and that mode only matters for silent
+        # `content-available` wakes (which also need a fetch handler we don't implement).
+        # Declaring an unused mode is an App Store review flag.
+        UIBackgroundModes:
+          - bluetooth-central
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.jerryfane.herdr
@@ -414,6 +423,8 @@ targets:
       - sdk: WidgetKit.framework
       - sdk: SwiftUI.framework
       - sdk: ActivityKit.framework
+      # The "Dictate to herdrup" control's action (iOS 18 ControlWidgetButton).
+      - sdk: AppIntents.framework
     info:
       path: HerdrWidgets/Info.plist
       properties:
@@ -432,6 +443,9 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.jerryfane.herdr.widgets
+        # Shared/DictateToHerdrUpIntent.swift compiles here too (a control's action must be an
+        # intent the extension knows) but acts only in the app.
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) HERDR_WIDGET_EXTENSION"
         MARKETING_VERSION: "1.3.25"
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "5.9"

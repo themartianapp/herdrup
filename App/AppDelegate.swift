@@ -26,6 +26,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         // Opt-in crash reports: subscribe to MetricKit before anything else can crash, and send
         // what an earlier launch queued (gated on the usage-count switch inside).
         CrashReportsLaunch.start()
+        // iOS relaunched HerdrUp in the background for the DJI Mic it was connected or connecting to
+        // (CoreBluetooth state restoration): recreate the central manager with the same restore
+        // identifier right away, so the restored peripheral's events and button presses arrive.
+        if launchOptions?[.bluetoothCentrals] != nil {
+            DJIMicController.shared.resumeAfterBluetoothRestoration()
+        }
         #if DEBUG
         // Every UI test starts with the sidebar shown: the collapsed state is saved, and a
         // collapsed v3 sidebar is fully off screen, so one test that hid it would hide the roster
@@ -115,6 +121,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             await MainActor.run { PushCenter.shared.pendingPairRequest = id }
             return [.list]
         }
+        // "Tap to dictate" is only for a press made while HerdrUp was in the background; once it
+        // is in front the button dictates directly.
+        if PushTapTarget(userInfo: notification.request.content.userInfo) == .voiceDictation {
+            return []
+        }
         return [.banner, .list, .sound]
     }
 
@@ -138,12 +149,14 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     }
 
     /// Where a tapped notification leads, for `PushCenter` to hold until a view can open it.
+    @MainActor
     static func routeTap(userInfo: [AnyHashable: Any]) {
         switch PushTapTarget(userInfo: userInfo) {
         case .guest(let route): PushCenter.shared.tappedGuest(route)
         case .ownerGram: PushCenter.shared.tappedGram()
         case .ownerPane(let paneID): PushCenter.shared.tapped(paneID: paneID)
         case .pairRequest(let id): PushCenter.shared.pendingPairRequest = id
+        case .voiceDictation: VoiceCommandCenter.shared.startCapture(source: .notification)
         case .droppedGuest, .none: break
         }
     }

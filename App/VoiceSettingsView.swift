@@ -157,6 +157,8 @@ struct VoiceSettingsView: View {
                 djiMicToggleRow
                 if djiMic.isEnabled {
                     rowDivider
+                    djiMicBackgroundToggleRow
+                    rowDivider
                     djiMicStatusRow
                     rowDivider
                     djiMicActionsRow
@@ -452,6 +454,31 @@ struct VoiceSettingsView: View {
         .padding(.vertical, DesignTokens.Space.stackLarge)
         .frame(maxWidth: .infinity, minHeight: DesignTokens.Size.disclosureRow, alignment: .leading)
         .accessibilityIdentifier("voice-dji-mic-toggle")
+    }
+
+    /// Opt-in, off by default, and only offered while DJI Mic is on.
+    private var djiMicBackgroundToggleRow: some View {
+        Toggle(
+            isOn: Binding(
+                get: { djiMic.preferences.backgroundListening },
+                set: { djiMic.setBackgroundListening($0) }
+            )
+        ) {
+            VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
+                Text("Keep listening in background")
+                    .font(Typography.app(DesignTokens.Text.DisclosureTitle.size, DesignTokens.Text.DisclosureTitle.weight))
+                    .foregroundStyle(Palette.text)
+                Text("Experimental. Reconnects to your DJI Mic while herdrup is in the background, so a press shows \u{201C}Tap to dictate\u{201D}. Uses more battery.")
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
+                    .foregroundStyle(Palette.textDim)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .toggleStyle(.herdrSwitch)
+        .padding(.horizontal, DesignTokens.Space.screenInset)
+        .padding(.vertical, DesignTokens.Space.stackLarge)
+        .frame(maxWidth: .infinity, minHeight: DesignTokens.Size.disclosureRow, alignment: .leading)
+        .accessibilityIdentifier("voice-dji-mic-background-toggle")
     }
 
     private var djiMicStatusRow: some View {

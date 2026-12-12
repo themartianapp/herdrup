@@ -7382,6 +7382,13 @@ struct TerminalPaneContent: View {
                 break
             }
         }
+        // "open <agent>" / "tell <agent>": the page shows Chat, also when it was already open in
+        // the terminal (a page mounting now reads the same choice from `ChatPreference`).
+        .onReceive(VoiceCommandCenter.shared.$chatRequest) { request in
+            guard let request, request.paneID == paneID else { return }
+            VoiceCommandCenter.shared.consumeChatRequest(request.id)
+            if mode != .chat { setMode(.chat) }
+        }
         // "tell <agent> <message>": the message lands in this pane's composer, after anything
         // already typed; with "press enter" it goes out at once through the Send path, which
         // leaves a typed draft untouched. A send that cannot go now (one in flight, a pre-fill
