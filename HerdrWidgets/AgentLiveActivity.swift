@@ -394,30 +394,16 @@ private struct LockScreenRow: View {
         return text
     }
 
-    private enum Elapsed {
-        case ticking(Date)
-        case days(Int)
-    }
-
     /// A Live Activity is a snapshot between pushes, so a static "3m" would freeze; the
-    /// system `.timer` style is the one text that keeps counting on a locked phone. Idle and
-    /// stopped rows show no time, and Always-On drops it with the other secondary text.
-    private var elapsed: Elapsed? {
-        guard !isLuminanceReduced, row.status == .needsYou || row.status == .working,
-              let since = row.since, since > 0 else { return nil }
-        let now = Date()
-        // `since` is the host's clock; if it runs ahead of the phone's, a future start
-        // would make the system timer count down to zero first.
-        let start = min(Date(timeIntervalSince1970: since), now)
-        let seconds = now.timeIntervalSince(start)
-        // From one day on, a day count, which keeps the column under "100:00:00", the first
-        // timer value wider than 58 pt. It cannot tick, so it reads as a lower bound ("2d+")
-        // that stays true however long the card goes without a push.
-        if seconds >= 86_400 { return .days(Int(min(seconds / 86_400, 999))) }
-        return .ticking(start)
+    /// system `.timer` style is the one text that keeps counting on a locked phone. Which
+    /// rows show a time, the clamp of a host clock running ahead, and the day count are
+    /// `AgentActivityRow.age(now:)`'s, tested in Shared. Always-On drops the time with the
+    /// other secondary text.
+    private var elapsed: AgentActivityRowAge? {
+        isLuminanceReduced ? nil : row.age(now: Date())
     }
 
-    private func elapsedText(_ elapsed: Elapsed) -> Text {
+    private func elapsedText(_ elapsed: AgentActivityRowAge) -> Text {
         switch elapsed {
         case .ticking(let start): return Text(start, style: .timer)
         case .days(let days): return Text("\(days)d+")
@@ -445,12 +431,14 @@ private struct LockScreenRow: View {
             }
             if let elapsed {
                 // A `.timer` Text claims the widest value it could show; pin its width. Small
-                // digits on the system glass need more than the context ink to read over a
-                // bright wallpaper.
+                // digits on the system glass take the row name's full ink and a heavier
+                // stroke to read over a bright wallpaper: the context ink measured 1.85:1 and
+                // the harness ink 2.17:1 (herdrup #1122). Plex Mono keeps one advance across
+                // weights, so the Medium face fits the same 58 pt column.
                 elapsedText(elapsed)
-                    .font(WidgetFont.plex(12))
+                    .font(WidgetFont.plexMedium(12))
                     .monospacedDigit()
-                    .foregroundStyle(LockInk.harness)
+                    .foregroundStyle(LockInk.text)
                     .multilineTextAlignment(.trailing)
                     .frame(width: 58, alignment: .trailing)
             }
