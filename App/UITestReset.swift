@@ -214,7 +214,7 @@ struct UITestResetHost<Content: View>: View {
                     .accessibilityElement()
                     .accessibilityIdentifier("uitest-generation")
                     .accessibilityLabel(probeLabel(token: token))
-                    .accessibilityValue(reset.draining ? "draining" : "")
+                    .accessibilityValue(reset.draining ? UITestNotification.drainingReceipt : "")
                     .allowsHitTesting(false)
             }
         } else {

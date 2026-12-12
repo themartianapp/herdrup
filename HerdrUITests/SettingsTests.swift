@@ -102,7 +102,7 @@ final class SettingsTests: XCTestCase {
     /// the receipt for that checkmark (#1052 review). The argument domain only overrides the
     /// read for this launch, and the menu is closed without choosing (choosing Auto would run
     /// the real setter and could overwrite a stored preference), so nothing is left behind.
-    func testJavaScriptPreviewSwitchFlipsAndExplainsItself() {
+    func testJavaScriptPreviewSwitchFlipsAndExplainsItself() throws {
         let app = XCUIApplication.forUITest()
         app.launchEnvironment["HERDR_SCREENSHOT_MOCK"] = "settings"
         app.launchArguments += ["-predictiveEcho", "no-such-mode"]
@@ -126,14 +126,31 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(auto.waitForHittable(timeout: 5), "the menu should offer Auto")
         auto.waitForSettledFrame()
         attach(app, "settings-instant-typing-unknown-value-menu")
-        // Close it without choosing: tap the backdrop on the far side of the row from the menu
-        // (a tap there reaches the dismissing backdrop, not the control under it).
+        // The open menu's container: the smallest collection view holding that Auto (the
+        // Settings list is one too, and may hold it geometrically).
+        let menu = try XCTUnwrap(app.collectionViews.allElementsBoundByIndex
+            .filter { $0.frame.contains(auto.frame) }
+            .min { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height },
+            "the open menu should be a collection view around Auto")
+        let menuFrame = menu.frame
+        // Where the menu shows: its items' extent. The container reports its content height
+        // (874 pt for three items on an iPhone 18 Pro), so its own frame cannot say which side
+        // of the row the menu opened on.
+        let shown = menu.buttons.allElementsBoundByIndex.map(\.frame).reduce(CGRect.null) { $0.union($1) }
+        XCTAssertFalse(shown.isNull, "the open menu should show its items")
+        // Close it without choosing: tap the backdrop beyond the menu, on the far side of the
+        // row from it (a tap there reaches the dismissing backdrop, not the menu or the control
+        // under it). Screen points, converted to the app's own coordinates.
         let screen = app.frame, picker = typing.frame
-        let y = auto.frame.midY > picker.midY
-            ? (screen.minY + picker.minY) / 2       // the menu is below the row: tap above it
-            : (picker.maxY + screen.maxY) / 2       // the menu is above the row: tap below it
-        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: screen.midX, dy: y)).tap()
-        XCTAssertTrue(auto.waitForNotHittable(timeout: 5), "tapping outside should close the menu")
+        let y = shown.midY > picker.midY
+            ? (screen.minY + min(picker.minY, shown.minY)) / 2     // menu below the row: above both
+            : (max(picker.maxY, shown.maxY) + screen.maxY) / 2     // menu above the row: below both
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: screen.midX - screen.minX, dy: y - screen.minY)).tap()
+        XCTAssertTrue(poll(5, every: 0.2) {
+            !app.collectionViews.allElementsBoundByIndex.contains { $0.exists && $0.frame == menuFrame }
+        }, "tapping outside should close the menu")
+        XCTAssertTrue(auto.waitForNotHittable(timeout: 5), "the menu's Auto should be gone with it")
         XCTAssertEqual(typing.value as? String, "Auto", "closing the menu must not change the choice")
 
         let row = app.staticTexts["Run JavaScript in previews"]

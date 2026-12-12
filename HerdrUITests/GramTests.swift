@@ -497,7 +497,10 @@ final class GramTests: XCTestCase {
     /// jumps made during that motion were carried away by it, and it gave up "unsettled" with the
     /// reader on the new page (about three flicks in four on a simulator). Three fresh flicks,
     /// each in its own launch since a launch loads that older page once: all must settle.
-    func testOlderPageLandingMidGlideKeepsTheReadersPlace() {
+    /// iPhone only: the 12-row first page must need scrolling to reach the top, and an iPad or
+    /// Mac feed shows it whole, so it pages on opening, before any flick.
+    func testOlderPageLandingMidGlideKeepsTheReadersPlace() throws {
+        try XCTSkipIf(hasSidebar, "the first page fits the iPad screen: it pages on opening")
         var receipts: [String] = []
         for _ in 0..<3 {
             let app = launchGram(environment: ["HERDR_MOCK_GRAM_PAGED": "1", "HERDR_MOCK_GRAM_READ": "1"])

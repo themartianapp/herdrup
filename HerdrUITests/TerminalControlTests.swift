@@ -251,7 +251,9 @@ final class TerminalControlTests: TerminalInteractionTestCase {
             // (300 ms), so wait for its drain-start receipt (the probe's value) before timing.
             // Then the drain must wait for the held resize: the generation stays, neither the
             // next nor `:dirty`, for 1.5 s (the drain's bound is 5 s), then the gate opens.
-            drainStarted = poll(5, every: 0.1) { generation.exists && (generation.value as? String) == "draining" }
+            drainStarted = poll(5, every: 0.1) {
+                generation.exists && (generation.value as? String) == UITestNotification.drainingReceipt
+            }
             withheld = poll(1.5, every: 0.1) { !generation.exists || generation.label != current } == false
             XCUIApplication.holdResizes(.release, token: token)
         })

@@ -20,5 +20,9 @@ enum UITestNotification {
     static func gate(_ action: GateAction, token: String) -> String {
         "com.jerryfane.herdr.uitest-gate-\(action.rawValue).\(token)"
     }
+
+    /// The `uitest-generation` probe's value while a reset drains the terminal fixture
+    /// (UITestReset writes it, TerminalControlTests waits for it): one spelling for both sides.
+    static let drainingReceipt = "draining"
 }
 #endif

@@ -296,20 +296,21 @@ where Item.ID == String {
             // was already on its way can land meanwhile).
             visibility.newestHold = newestRequest
             let reached = await settleBottomScroll()
-            // Each re-tap releases only its own hold: a newer re-tap that took over holds its
-            // own, and the feed leaving clears it (onDisappear).
-            guard !Task.isCancelled else {
-                if visibility.newestHold == newestRequest { visibility.newestHold = nil }
-                return
-            }
-            visibility.newestHold = nil
+            // Each re-tap releases only its own hold, on every path: a newer re-tap that took
+            // over holds its own, and the feed leaving cleared it (onDisappear). Cancellation
+            // only stops the completion below.
+            let owned = visibility.newestHold == newestRequest
+            if owned { visibility.newestHold = nil }
+            guard owned, !Task.isCancelled else { return }
             if !reached, visibility.sentinelOnScreen {
                 // Could not get down, and the top is in view: the reader moved the feed back
                 // up (a feed that fits shows the bottom marker too). That is an arrival at the
                 // top; an off-screen report the hold swallowed meanwhile cannot have armed it,
-                // so arm here unless a page is pending or a restore still runs.
-                if !visibility.pageRequested, !visibility.restoring { visibility.pageArmed = true }
-                onSentinelArrival()
+                // so it is armed here and delivered, when paging is idle.
+                if visibility.pagingIdle {
+                    visibility.pageArmed = true
+                    onSentinelArrival()
+                }
             } else {
                 // The sentinel's off-screen report did not arm while paging waited, and it will
                 // not leave again at the newest.
@@ -404,6 +405,9 @@ where Item.ID == String {
             // sentinel in (see the page's `onChange(of: search)`).
             visibility.pageArmed = armedOnReturn()
             visibility.newestHold = nil
+            // The phase is reported on transitions only: a feed that left mid-glide must not
+            // come back still "moving".
+            visibility.scrollMoving = false
             visibility.shownSearch = nil
             visibility.shownNewestRequest = nil
             onLeave()
@@ -430,8 +434,9 @@ where Item.ID == String {
                 // the first jump read the row's placement from BEFORE the insert, which
                 // could end the restore without moving the feed. A page that lands while
                 // the feed still glides or bounces from the reader's flick has its jumps
-                // carried away by that motion, so tries spent while it moves do not count
-                // (up to 3 s of it) and the row has landed only once the feed is still.
+                // carried away by that motion, so the restore waits that motion out without
+                // jumping (up to 3 s of it), then jumps again; that jump is not a try, and
+                // the row has landed only once the feed is still.
                 // Bounded so a feed that cannot get there (it fits on screen) never spins.
                 var tries = 0, waits = 0
                 while tries < 10 {
@@ -443,7 +448,11 @@ where Item.ID == String {
                     try? await Task.sleep(nanoseconds: 60_000_000)
                     guard !Task.isCancelled else { return }
                     if visibility.scrollMoving, waits < 50 {
-                        waits += 1
+                        while visibility.scrollMoving, waits < 50 {
+                            waits += 1
+                            try? await Task.sleep(nanoseconds: 60_000_000)
+                            guard !Task.isCancelled else { return }
+                        }
                         continue
                     }
                     if visibility.rowsAtTop.contains(id) { break }
@@ -461,7 +470,7 @@ where Item.ID == String {
                 #endif
                 if !visibility.sentinelOnScreen {
                     visibility.rearmIfIdle()
-                } else if settled, !visibility.goingNewest, chainsAfterAnchor() {
+                } else if settled, visibility.pagingIdle, chainsAfterAnchor() {
                     // The reader's place is back and the top is STILL in view: the reader
                     // can see it, so this is an arrival at the top too.
                     visibility.pageArmed = true
@@ -477,8 +486,9 @@ where Item.ID == String {
     /// initial bottom landing and tab-bar re-tap. The bottom counts as reached once the marker
     /// stays on screen over two layout passes in a row: rows still growing (a re-tap just after
     /// an older page landed) pushed it off again after a single pass, and the feed stopped short
-    /// of the newest message. Returns `true` when the bottom marker is on screen and the task
-    /// was not cancelled.
+    /// of the newest message. Returns `true` only then (and not cancelled): a bounded loop that
+    /// ends without it did not reach the bottom, whatever its last pass showed. The bottom
+    /// marker's own report still calls `onBottomReached` when the feed gets there later.
     private func settleBottomScroll() async -> Bool {
         var held = 0
         for _ in 0..<12 {
@@ -488,7 +498,7 @@ where Item.ID == String {
             held = visibility.atBottom ? held + 1 : 0
             if held == 2 { return true }
         }
-        return !Task.isCancelled && visibility.atBottom
+        return false
     }
 
     /// The feed has landed where it opens (its bottom marker came on screen after the scroll
@@ -534,10 +544,13 @@ final class FeedVisibility {
     /// the sentinel's visibility flickers and must not arm or fetch. Each keeps its own hold,
     /// so paging resumes only once neither runs.
     var anchoring: Bool { restoring || goingNewest }
-    /// Gives the sentinel its arm back when it is off screen, no page is pending and nothing
-    /// holds paging: the one rule for its off-screen reports and the end of a hold.
+    /// Paging may arm: no page is pending and nothing holds it. The one rule for every arming
+    /// path; each caller adds its own geometry (sentinel off screen, or in view).
+    var pagingIdle: Bool { !pageRequested && !anchoring }
+    /// Gives the sentinel its arm back when it is off screen and paging is idle: the rule for
+    /// its off-screen reports and the end of a hold.
     func rearmIfIdle() {
-        if !sentinelOnScreen, !pageRequested, !anchoring { pageArmed = true }
+        if !sentinelOnScreen, pagingIdle { pageArmed = true }
     }
     /// The feed glides or bounces on its own after the reader's flick, or scrolls with an
     /// animation (iOS 18+; always false before): a jump made meanwhile is carried away.
