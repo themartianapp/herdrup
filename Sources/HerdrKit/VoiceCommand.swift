@@ -48,30 +48,44 @@ public enum VoiceCommandParser {
     /// between name and message several ways; the resolver scores each split against the roster.
     /// Never empty.
     public static func interpretations(_ transcript: String) -> [VoiceCommand] {
+        readings(transcript).map(\.command)
+    }
+
+    /// One interpretation, and whether a "to"/"that" marker drew its name/message boundary.
+    struct Reading {
+        let command: VoiceCommand
+        let marked: Bool
+    }
+
+    /// ``interpretations(_:)`` with each split's marker flag, for the resolver's ranking.
+    static func readings(_ transcript: String) -> [Reading] {
         let all = tokens(transcript)
         let (spoken, submit) = strippingSubmitPhrase(all)
-        let fallback: VoiceCommand = submit ? .submit(text(spoken)) : .dictation(text(spoken))
+        let fallback = Reading(command: submit ? .submit(text(spoken)) : .dictation(text(spoken)), marked: false)
 
         var core = spoken
         stripLeadingFiller(&core)
         while core.count > 1, core.last?.norm == "please" { core.removeLast() }
         // "cancel" wins even with a trailing "press enter": a cancel must never send anything.
         if cancelPhrases.contains(core.map(\.norm)) {
-            return [.cancel]
+            return [Reading(command: .cancel, marked: false)]
         }
         guard let verb = core.first?.norm else { return [fallback] }
 
         if openVerbs.contains(verb) || (openVerbsWithTo.contains(verb) && core.count > 1 && core[1].norm == "to") {
             let query = Array(core.dropFirst(openVerbs.contains(verb) ? 1 : 2))
             guard (1...maxAgentWords).contains(query.count) else { return [fallback] }
-            return [.open(agentQuery: text(query))]
+            return [Reading(command: .open(agentQuery: text(query)), marked: false)]
         }
 
         if tellVerbs.contains(verb) {
             let rest = Array(core.dropFirst())
             let splits = tellSplits(rest)
             guard !splits.isEmpty else { return [fallback] }
-            return splits.map { .tell(agentQuery: text($0.query), message: text($0.message), submit: submit) }
+            return splits.map {
+                Reading(command: .tell(agentQuery: text($0.query), message: text($0.message), submit: submit),
+                        marked: $0.marked)
+            }
         }
         return [fallback]
     }
@@ -122,15 +136,15 @@ public enum VoiceCommandParser {
 
     /// Name/message splits for the words after a tell verb: "to"/"that" markers first (shortest
     /// name first), then plain splits shortest name first. A split never leaves an empty message.
-    static func tellSplits(_ rest: [Token]) -> [(query: [Token], message: [Token])] {
+    static func tellSplits(_ rest: [Token]) -> [(query: [Token], message: [Token], marked: Bool)] {
         guard rest.count >= 2 else { return [] }
-        var splits: [(query: [Token], message: [Token])] = []
+        var splits: [(query: [Token], message: [Token], marked: Bool)] = []
         let limit = min(maxAgentWords, rest.count - 1)
         for i in 1...limit where i + 1 < rest.count && splitMarkers.contains(rest[i].norm) {
-            splits.append((Array(rest[..<i]), Array(rest[(i + 1)...])))
+            splits.append((Array(rest[..<i]), Array(rest[(i + 1)...]), true))
         }
         for k in 1...limit where !splitMarkers.contains(rest[k].norm) || k + 1 >= rest.count {
-            splits.append((Array(rest[..<k]), Array(rest[k...])))
+            splits.append((Array(rest[..<k]), Array(rest[k...]), false))
         }
         return splits.filter { !text($0.message).isEmpty && !text($0.query).isEmpty }
     }
@@ -170,14 +184,12 @@ public enum VoiceCommandResolution: Equatable, Sendable {
 /// Combines ``VoiceCommandParser`` and ``AgentNameMatcher``.
 public enum VoiceCommandResolver {
     public static func resolve(_ transcript: String, matcher: AgentNameMatcher) -> VoiceCommandResolution {
-        let interpretations = VoiceCommandParser.interpretations(transcript)
-
         var candidates: [Candidate] = []
         var firstQuery: String?
-        for interpretation in interpretations {
+        for reading in VoiceCommandParser.readings(transcript) {
             let query: String
             let intent: VoiceCommandIntent
-            switch interpretation {
+            switch reading.command {
             case .cancel: return .cancel
             case .dictation(let text): return .dictation(text)
             case .submit(let text): return .submit(text)
@@ -199,8 +211,8 @@ public enum VoiceCommandResolver {
             let spokenWords = VoiceCommandParser.tokens(query).count
             for match in matches {
                 candidates.append(Candidate(choice: VoiceCommandChoice(match: match, intent: intent),
-                                            nameWords: nameWords, spokenWords: spokenWords,
-                                            order: candidates.count))
+                                            nameWords: nameWords, marked: reading.marked,
+                                            spokenWords: spokenWords, order: candidates.count))
             }
         }
 
@@ -225,6 +237,8 @@ public enum VoiceCommandResolver {
         /// Words of the name that count toward it ("jarvis terminal" is one: "terminal" is a
         /// trailing filler the matcher ignores).
         let nameWords: Int
+        /// The speaker drew the boundary with "to"/"that".
+        let marked: Bool
         /// Words the split took from the utterance for the name.
         let spokenWords: Int
         /// Position in the parser's order, which lists "to"/"that" splits first.
@@ -232,12 +246,14 @@ public enum VoiceCommandResolver {
 
         /// Best score first. For equal scores, the split whose name has more words that count
         /// names the agent fully ("tell agent two hello" is agent-2 with "hello", not "two
-        /// hello"); then the split that took fewer words, so a filler the matcher ignores stays
-        /// in the message ("tell jarvis terminal crashed" keeps "terminal crashed"); then the
-        /// parser's order.
+        /// hello"); then a "to"/"that" split, whose boundary the speaker said ("tell the jarvis
+        /// agent to deploy" sends "deploy"); then, between plain splits, the one that took fewer
+        /// words, so a filler the matcher ignores stays in the message ("tell jarvis terminal
+        /// crashed" keeps "terminal crashed"); then the parser's order.
         static func ranksBefore(_ lhs: Candidate, _ rhs: Candidate) -> Bool {
             if lhs.choice.match.score != rhs.choice.match.score { return lhs.choice.match.score > rhs.choice.match.score }
             if lhs.nameWords != rhs.nameWords { return lhs.nameWords > rhs.nameWords }
+            if lhs.marked != rhs.marked { return lhs.marked }
             if lhs.spokenWords != rhs.spokenWords { return lhs.spokenWords < rhs.spokenWords }
             return lhs.order < rhs.order
         }

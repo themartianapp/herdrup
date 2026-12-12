@@ -206,10 +206,6 @@ struct RootView: View {
         .fullScreenCover(item: $invites.pending) { pending in
             inviteAccept(pending.invite)
         }
-        // The voice HUD sits under a full-screen cover: no command capture runs behind one.
-        .onChange(of: invites.isPresentingCover, initial: true) { _, presented in
-            VoiceCommandCenter.shared.setFullScreenCover("guest-invite", presented: presented)
-        }
         .alert("Can't open this invite", isPresented: Binding(
             get: { invites.failure != nil },
             set: { if !$0 { invites.failure = nil } }
@@ -3737,8 +3733,6 @@ struct TerminalHomeView: View {
             applyDeepLink()
         }) {
             ForkNoticeView(onDismiss: { showForkNotice = false })
-                .onAppear { VoiceCommandCenter.shared.setFullScreenCover("fork-notice", presented: true) }
-                .onDisappear { VoiceCommandCenter.shared.setFullScreenCover("fork-notice", presented: false) }
         }
         .coversChat(activeCover != nil || showForkNotice)
         .onChange(of: agents, initial: true) { _, roster in

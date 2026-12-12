@@ -65,8 +65,8 @@ public enum VoiceCaptureRequestPolicy {
         case busy
         /// HerdrUp did not become active in time; never listen in the background.
         case notActive
-        /// A full-screen cover hides the listening notice and the composers, and stayed up past
-        /// the grace: a capture the reader cannot see or stop never starts.
+        /// A presentation (a sheet, a full-screen cover, an alert) hides the listening notice and
+        /// stayed up past the grace: a command capture the reader cannot see or stop never starts.
         case obscured
         /// No composer and no agents to command: "Connect to a machine to use voice commands".
         case noAgents
@@ -90,8 +90,10 @@ public enum VoiceCaptureRequestPolicy {
         let deadline = requestedAt.addingTimeInterval(source.launchGrace)
         let withinGrace = now < deadline
         guard isAppActive else { return withinGrace ? .wait(until: deadline) : .drop(.notActive) }
-        guard !isObscured else { return withinGrace ? .wait(until: deadline) : .drop(.obscured) }
+        // A composer that holds the hardware is on screen (a covered one gives it up), inside the
+        // presentation if one is up: it dictates, as a direct transmitter press would.
         if hasActiveComposer { return .start(.composer) }
+        guard !isObscured else { return withinGrace ? .wait(until: deadline) : .drop(.obscured) }
         if hasAgents { return .start(.commandCapture) }
         return withinGrace ? .wait(until: deadline) : .drop(.noAgents)
     }
