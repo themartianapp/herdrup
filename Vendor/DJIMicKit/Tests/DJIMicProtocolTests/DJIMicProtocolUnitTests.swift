@@ -1088,31 +1088,8 @@ final class DJIMicProtocolUnitTests: XCTestCase {
                 emitAdvertisementsOnScan: false
             )
             let monitor = DJIMicMonitor(transport: transport, autoReconnect: true, scanForAllServices: true)
-
-            var recordedDelays: [Int] = []
-            var pendingSleepContinuation: CheckedContinuation<Bool, Never>?
-            var sleepEnteredContinuation: CheckedContinuation<Void, Never>?
-            monitor.reconnectSleep = { delay in
-                recordedDelays.append(delay)
-                return await withCheckedContinuation { cont in
-                    pendingSleepContinuation = cont
-                    sleepEnteredContinuation?.resume()
-                    sleepEnteredContinuation = nil
-                }
-            }
-
-            func fireScheduledReconnectTimer() async {
-                if pendingSleepContinuation == nil {
-                    await withCheckedContinuation { entered in
-                        sleepEnteredContinuation = entered
-                    }
-                }
-                let cont = pendingSleepContinuation
-                pendingSleepContinuation = nil
-                XCTAssertNotNil(cont, "Expected a scheduled reconnect timer to be waiting")
-                cont?.resume(returning: true)
-                try? await Task.sleep(for: .milliseconds(5))
-            }
+            let timer = ControlledReconnectSleep()
+            monitor.reconnectSleep = timer.sleep
 
             // Initial connection succeeds through GATT subscribe, then drops unexpectedly.
             monitor.connect(to: mic)
@@ -1121,40 +1098,160 @@ final class DJIMicProtocolUnitTests: XCTestCase {
 
             // Drop 1 -> schedules backoff attempt 0 (1s delay, direct connect).
             transport.emitDisconnect(peripheralID: mic.id)
-            await fireScheduledReconnectTimer()
-            XCTAssertEqual(recordedDelays, [1])
+            await timer.fire()
+            XCTAssertEqual(timer.delays, [1])
             XCTAssertEqual(transport.connectIDs.count, 2)
             XCTAssertEqual(transport.startScanCount, 0)
 
             // Retry 1 connects at BLE link layer (`didConnect`) but GATT setup fails (`didDisconnect` without subscribe)!
-            // Backoff MUST NOT reset — next delay must be 2s and trigger scan fallback!
+            // Backoff MUST NOT reset — next delay must be 2s and trigger scan fallback, which re-arms the next 4s attempt.
             transport.emitConnectOnly(peripheralID: mic.id, name: mic.name)
             transport.emitDisconnect(peripheralID: mic.id)
-            await fireScheduledReconnectTimer()
-            XCTAssertEqual(recordedDelays, [1, 2], "Raw didConnect without subscribe must NOT reset backoff to 1s")
+            await timer.fire()
+            XCTAssertEqual(timer.delays, [1, 2, 4], "Raw didConnect without subscribe must NOT reset backoff to 1s")
             XCTAssertEqual(transport.startScanCount, 1, "Second consecutive failure must trigger scan fallback")
 
-            // Scan fallback discovers mic, connects at BLE link layer, and GATT fails again -> next delay MUST be 4s!
+            // Scan fallback discovers mic (cancelling the re-armed timer), connects at BLE link layer,
+            // and GATT fails again -> next delay MUST still be 4s: the cancelled timer was not an attempt.
             transport.emitDiscovery(ad)
+            timer.cancel()
             XCTAssertEqual(transport.connectIDs.count, 3)
             transport.emitConnectOnly(peripheralID: mic.id, name: mic.name)
             transport.emitDisconnect(peripheralID: mic.id)
-            await fireScheduledReconnectTimer()
-            XCTAssertEqual(recordedDelays, [1, 2, 4], "Backoff must continue progressing exponentially until subscribe succeeds")
+            await timer.fire()
+            XCTAssertEqual(timer.delays, [1, 2, 4, 4], "Backoff must continue progressing exponentially until subscribe succeeds")
             XCTAssertEqual(transport.connectIDs.count, 4)
+            XCTAssertEqual(transport.startScanCount, 1, "The third attempt is a direct connect again")
 
             // Now subscription finally succeeds -> backoff MUST reset back to 1s on a later disconnect!
             transport.completeConnectAndSubscribe(peripheralID: mic.id, name: mic.name)
             XCTAssertEqual(monitor.connectedDevice?.id, mic.id)
             transport.emitDisconnect(peripheralID: mic.id)
-            await fireScheduledReconnectTimer()
-            XCTAssertEqual(recordedDelays, [1, 2, 4, 1], "Successful GATT subscribe must reset backoff counter to 1s")
+            await timer.fire()
+            XCTAssertEqual(timer.delays, [1, 2, 4, 4, 1], "Successful GATT subscribe must reset backoff counter to 1s")
 
             // Clean up any pending task before returning.
             monitor.disconnect()
-            pendingSleepContinuation?.resume(returning: false)
-            pendingSleepContinuation = nil
+            timer.cancel()
         }.value
+    }
+
+    /// Regression for #1251 (P2): a reconnect scan fallback that finds nothing (the mic is off or
+    /// not advertising) must not end the reconnect: the backoff keeps scheduling attempts.
+    func testMonitorKeepsReconnectingAfterAScanFallbackFindsNothing() async {
+        await Task { @MainActor in
+            let mic = DJIMicDevice(id: UUID(), name: "DJI Mic 3 TX-silent", rssi: -50)
+            let transport = RecordingDJIMicBLETransport(
+                initialAvailability: .poweredOn,
+                advertisements: [],
+                cachedIDs: [mic.id],
+                autoCompleteConnect: false,
+                emitAdvertisementsOnScan: false
+            )
+            let monitor = DJIMicMonitor(transport: transport, autoReconnect: true, scanForAllServices: true)
+            let timer = ControlledReconnectSleep()
+            monitor.reconnectSleep = timer.sleep
+
+            monitor.connect(to: mic)
+            transport.completeConnectAndSubscribe(peripheralID: mic.id, name: mic.name)
+            transport.emitDisconnect(peripheralID: mic.id)
+
+            // Attempt 1: direct connect, which fails.
+            await timer.fire()
+            XCTAssertEqual(transport.connectIDs.count, 2)
+            transport.emitDisconnect(peripheralID: mic.id)
+
+            // Attempt 2: scan fallback, which finds nothing.
+            await timer.fire()
+            XCTAssertEqual(transport.startScanCount, 1)
+            XCTAssertEqual(timer.delays, [1, 2, 4], "An empty scan fallback must schedule the next attempt")
+            guard timer.isWaiting else {
+                XCTFail("No reconnect timer is pending after the scan fallback")
+                monitor.disconnect()
+                return
+            }
+            XCTAssertEqual(monitor.connectionState, .reconnecting(DJIMicDevice(id: mic.id, name: mic.name)))
+
+            // Attempt 3 fires and connects directly while the scan has still found nothing.
+            await timer.fire()
+            XCTAssertEqual(transport.connectIDs.count, 3)
+            XCTAssertFalse(timer.isWaiting, "A pending direct connect does not need another timer")
+
+            monitor.disconnect()
+            timer.cancel()
+        }.value
+    }
+
+    /// Regression for #1252 (P2): a reconnect timer waiting out its backoff must neither keep a
+    /// released monitor alive nor reconnect for it.
+    func testReleasedMonitorPendingReconnectTimerNeitherRetainsNorReconnects() async {
+        await Task { @MainActor in
+            let mic = DJIMicDevice(id: UUID(), name: "DJI Mic 3 TX-released", rssi: -50)
+            let transport = RecordingDJIMicBLETransport(
+                initialAvailability: .poweredOn,
+                advertisements: [],
+                cachedIDs: [mic.id],
+                autoCompleteConnect: false
+            )
+            let timer = ControlledReconnectSleep()
+            var monitor: DJIMicMonitor? = DJIMicMonitor(transport: transport, autoReconnect: true, scanForAllServices: true)
+            weak var weakMonitor = monitor
+            monitor?.reconnectSleep = timer.sleep
+            monitor?.connect(to: mic)
+            transport.completeConnectAndSubscribe(peripheralID: mic.id, name: mic.name)
+            transport.emitDisconnect(peripheralID: mic.id)
+            await timer.waitUntilScheduled()
+
+            monitor = nil
+            XCTAssertNil(weakMonitor, "A pending reconnect timer must not keep the monitor alive")
+
+            await timer.fire()
+            XCTAssertEqual(transport.connectIDs, [mic.id], "A released monitor must not reconnect")
+        }.value
+    }
+
+    /// Regression for #1253 (P2): while a reselected mic waits for its own retiring link to finish
+    /// cancelling, that link's frames must not reach the button detector; the replacement's frames
+    /// count once it subscribes.
+    func testDeferredReconnectIgnoresButtonFramesUntilSubscribed() async {
+        await MainActor.run {
+            let mic = DJIMicDevice(id: UUID(), name: "DJI Mic 3 TX-A", rssi: -45)
+            let transport = RecordingDJIMicBLETransport(
+                initialAvailability: .poweredOn,
+                advertisements: [],
+                cachedIDs: [mic.id],
+                autoCompleteConnect: false,
+                deferCancelDisconnect: true
+            )
+            let monitor = DJIMicMonitor(transport: transport, autoReconnect: true, scanForAllServices: true)
+            var toggles: [Bool] = []
+            monitor.onButtonToggle = { toggles.append($0) }
+
+            monitor.connect(to: mic)
+            transport.completeConnectAndSubscribe(peripheralID: mic.id, name: mic.name)
+
+            // Disconnect, then reselect before the cancellation callback: the connect is deferred.
+            monitor.disconnect()
+            monitor.connect(to: mic)
+            XCTAssertEqual(transport.connectIDs, [mic.id])
+
+            // The retiring link still delivers a baseline frame and a button edge.
+            transport.emitNotification(Self.makeValidTelemetryData(sequence: 1, flags: 0x01), from: mic.id)
+            transport.emitNotification(Self.makeValidTelemetryData(sequence: 2, flags: 0x11), from: mic.id)
+            XCTAssertEqual(toggles, [], "A retiring link's button edge must not toggle recording")
+
+            // The cancellation lands, the deferred connect goes out, and frames still wait for subscribe.
+            transport.emitDisconnect(peripheralID: mic.id)
+            XCTAssertEqual(transport.connectIDs, [mic.id, mic.id])
+            transport.emitNotification(Self.makeValidTelemetryData(sequence: 3, flags: 0x01), from: mic.id)
+            transport.emitNotification(Self.makeValidTelemetryData(sequence: 4, flags: 0x11), from: mic.id)
+            XCTAssertEqual(toggles, [], "A link still connecting is not a data source")
+
+            transport.completeConnectAndSubscribe(peripheralID: mic.id, name: mic.name)
+            transport.emitNotification(Self.makeValidTelemetryData(sequence: 5, flags: 0x01), from: mic.id)
+            transport.emitNotification(Self.makeValidTelemetryData(sequence: 6, flags: 0x11), from: mic.id)
+            XCTAssertEqual(toggles, [true], "The subscribed replacement link delivers button edges")
+        }
     }
 
     /// Regression for #1249 (P2): explicit `connectSaved(uuid:)` for an uncached peripheral must
@@ -1248,6 +1345,50 @@ final class DJIMicProtocolUnitTests: XCTestCase {
 
         let event = DJIMicEvent.buttonToggled(isRecording: true, telemetry: telemetry)
         XCTAssertEqual(event, .buttonToggled(isRecording: true, telemetry: telemetry))
+    }
+}
+
+/// Drives `DJIMicMonitor.reconnectSleep` by hand: records each requested delay and holds the
+/// timer until the test fires it (`true`) or cancels it (`false`, as a cancelled `Task.sleep` returns).
+@MainActor
+private final class ControlledReconnectSleep {
+    private(set) var delays: [Int] = []
+    private var pending: CheckedContinuation<Bool, Never>?
+    private var entered: CheckedContinuation<Void, Never>?
+
+    var isWaiting: Bool { pending != nil }
+
+    var sleep: @MainActor (Int) async -> Bool {
+        { [self] delay in
+            delays.append(delay)
+            return await withCheckedContinuation { continuation in
+                pending = continuation
+                entered?.resume()
+                entered = nil
+            }
+        }
+    }
+
+    func waitUntilScheduled() async {
+        guard pending == nil else { return }
+        await withCheckedContinuation { entered = $0 }
+    }
+
+    /// Ends the pending delay and gives the timer task time to act on it.
+    func fire() async {
+        await waitUntilScheduled()
+        resume(returning: true)
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+
+    func cancel() {
+        resume(returning: false)
+    }
+
+    private func resume(returning completed: Bool) {
+        let continuation = pending
+        pending = nil
+        continuation?.resume(returning: completed)
     }
 }
 

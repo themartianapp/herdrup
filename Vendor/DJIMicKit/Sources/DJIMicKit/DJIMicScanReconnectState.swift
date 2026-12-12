@@ -317,6 +317,21 @@ public struct DJIMicScanReconnectState: Equatable, Sendable {
         return .attemptDirectConnect(target)
     }
 
+    /// The saved target while a reconnect waits with no connection attempt in flight: only a scan
+    /// can still find it, and a scan finds nothing that does not advertise, so the reconnect
+    /// backoff must keep running. `nil` once connected, connecting, disabled, or given up.
+    public func reconnectTargetAwaitingRetry(autoReconnect: Bool) -> DJIMicDevice? {
+        guard isEnabled,
+              autoReconnect,
+              connectedDevice == nil,
+              !hasActiveConnectionAttempt,
+              case .reconnecting = connectionState,
+              let target = reconnectTarget else {
+            return nil
+        }
+        return target
+    }
+
     /// Processes a discovered DJI Mic peripheral advertisement.
     public mutating func handleDiscovered(
         _ device: DJIMicDevice,
