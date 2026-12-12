@@ -34,9 +34,20 @@ final class ChatMathTests: XCTestCase {
         for text in [
             "$5 and $10", "It costs $3.50.", "Between $5 and $10 per MWh.", "echo $HOME", "$HOME and $PATH",
             "export PATH=$HOME/bin:$PATH", "$USER:$GROUP",
+            "cp $dir/$file $out", #"{"$ref": 1, "$id": 2}"#, "$foo$bar", "${HOME}/${dir}", "$a:$b", "$1$file",
             "$5-$10", "a $ b $ c", "$x $", "$ x$", "$x$5 total", #"\$x$"#, "US$20 or $30", "$1,200 vs $1,500",
         ] {
             XCTAssertEqual(ChatMath.segments(text), [.text(text)], text)
+        }
+    }
+
+    /// The desktop chat's rule for a closing `$` directly before a lowercase letter.
+    func testMathDirectlyFollowedByALowercaseSuffixStillCloses() {
+        for (text, source) in [
+            ("the $n$th term", "n"), ("on the $x$-axis", "x"), (#"two $\alpha$s"#, #"\alpha"#),
+            ("all $f(x)$s", "f(x)"), ("the $v_{i}$th", "v_{i}"), ("$x^{2}$s", "x^{2}"),
+        ] {
+            XCTAssertEqual(spans(text).map(\.source), [source], text)
         }
     }
 

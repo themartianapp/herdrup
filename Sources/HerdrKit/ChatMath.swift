@@ -36,10 +36,11 @@ public enum ChatMathSegment: Hashable, Sendable {
 /// Delimiters: `$…$` and `\(…\)` inline, `$$…$$` and `\[…\]` display. A single `$` follows
 /// pandoc's rule, so prices and shell variables stay prose: the opening `$` is not followed
 /// by whitespace, and the first unescaped `$` after it closes the formula only when it is
-/// not preceded by whitespace and not followed by a digit or a capital letter A–Z (the one
-/// guard beyond pandoc, shared with the desktop chat, so `$HOME/bin:$PATH` stays prose);
-/// otherwise the opening `$` is a literal dollar ("$5 and $10", "costs $3.50",
-/// "$HOME and $PATH"). `$n$th` and `$x$-axis` still close. `\$` is always a
+/// not preceded by whitespace, not followed by a digit, a capital letter A–Z or `{`, and,
+/// when followed by `[a-z_]`, only after formula-like TeX (`closesBeforeLowercase`). These
+/// guards beyond pandoc match the desktop chat, so `$HOME/bin:$PATH`, `$dir/$file` and JSON
+/// `"$ref"` keys stay prose; otherwise the opening `$` is a literal dollar ("$5 and $10",
+/// "costs $3.50", "$HOME and $PATH"). `$n$th` and `$x$-axis` still close. `\$` is always a
 /// literal dollar. A formula never contains a code span and never crosses a blank line:
 /// one that would is not a formula, so code stays untouched. Only CLOSED delimiters make a
 /// formula, so a reply still streaming its formula shows the text as it arrives instead of
@@ -200,13 +201,38 @@ public enum ChatMath {
                     j += 1
                 case "$":
                     if isWhitespace(s[j - 1]) { return nil }
-                    if j + 1 < n, isDigit(s[j + 1]) || isCapital(s[j + 1]) { return nil }
+                    if j + 1 < n {
+                        let next = s[j + 1]
+                        if isDigit(next) || isCapital(next) || next == "{" { return nil }
+                        if isLower(next) || next == "_", !closesBeforeLowercase(open: open, close: j) {
+                            return nil
+                        }
+                    }
                     return j
                 default:
                     j += 1
                 }
             }
             return nil
+        }
+
+        /// A `$` directly followed by `[a-z_]` closes only a formula-like TeX, so
+        /// `$dir/$file`, JSON `"$ref"` keys and `$foo$bar` stay prose while `$n$th`,
+        /// `$x$-axis` and `$\alpha$s` still close (the desktop chat's rule): the character
+        /// before it is `[A-Za-z})\]]`, and the TeX has no whitespace, does not start with a
+        /// digit and is not a bare identifier of two or more `[A-Za-z0-9_]`.
+        func closesBeforeLowercase(open: Int, close: Int) -> Bool {
+            let before = s[close - 1]
+            guard isLetter(before) || before == "}" || before == ")" || before == "]" else { return false }
+            let tex = (open + 1)..<close
+            guard let first = tex.first, !isDigit(s[first]) else { return false }
+            var identifier = true
+            for k in tex {
+                let c = s[k]
+                if isWhitespace(c) { return false }
+                if !(isLetter(c) || isDigit(c) || c == "_") { identifier = false }
+            }
+            return !(identifier && tex.count >= 2)
         }
 
         /// The index of the closing `$$` searched from `from`.
@@ -295,6 +321,8 @@ public enum ChatMath {
 
         func isDigit(_ c: Unicode.Scalar) -> Bool { ("0"..."9").contains(c) }
         func isCapital(_ c: Unicode.Scalar) -> Bool { ("A"..."Z").contains(c) }
+        func isLower(_ c: Unicode.Scalar) -> Bool { ("a"..."z").contains(c) }
+        func isLetter(_ c: Unicode.Scalar) -> Bool { isLower(c) || isCapital(c) }
 
         func string(_ range: Range<Int>) -> String {
             var view = String.UnicodeScalarView()
