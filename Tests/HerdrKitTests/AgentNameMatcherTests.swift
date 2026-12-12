@@ -91,6 +91,17 @@ final class AgentNameMatcherTests: XCTestCase {
             VoiceAgent(id: "local", name: "jarvis"), VoiceAgent(id: "remote", name: "studio/jarvis"),
         ])
         guard case .ambiguous = twins.match("jarvis") else { return XCTFail("twins must not guess") }
+
+        // A near tie, not an exact one: "herdr iop" is a little closer to one of them, still too
+        // close to pick.
+        let siblings = AgentNameMatcher(agents: [
+            VoiceAgent(id: "app", name: "herdr-app"), VoiceAgent(id: "ios", name: "herdr-ios"),
+        ])
+        guard case .ambiguous(let near) = siblings.match("herdr iop") else {
+            return XCTFail("a near tie must not guess, got \(siblings.match("herdr iop"))")
+        }
+        XCTAssertEqual(Set(near.map(\.agent.id)), ["app", "ios"])
+        XCTAssertNotEqual(near[0].score, near[1].score, "the case must be a near tie, not an exact one")
     }
 
     func testShortNamesNeedAnExactMatch() {
