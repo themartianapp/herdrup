@@ -7,7 +7,7 @@ import {
   runInDurableObject,
 } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
-import { accountInvite, accountLink, addAccountLink, browserLink, checkSignedIn, installTarget, invitePayload, isRelay, openShortInvite, REFRESH_LOCK, shortInvite, tintIndex } from "../public/static/invite.js";
+import { accountInvite, accountLink, addAccountLink, browserLink, checkSignedIn, installTarget, invitePayload, inviteSummary, isRelay, openShortInvite, REFRESH_LOCK, shortInvite, tintIndex, validInvite } from "../public/static/invite.js";
 import { InviteBlob } from "../src/invite";
 
 // Everything here runs against the real Worker and Durable Object in workerd. Each test
@@ -1409,5 +1409,70 @@ describe("logging", () => {
     await ping(JSON.stringify(validPing({ install })).padEnd(600, " "));
     await ping(validPing({ install }), freshIp(), "GET");
     expect(lines).toEqual([]);
+  });
+});
+
+describe("folder invite landing page", () => {
+  const baseInvite = {
+    v: 1,
+    relay: ORIGIN,
+    host_id: "AAECAwQFBgcICQoLDA0ODw",
+    host_pub: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    invite_id: "EBESExQVFhcYGRobHB0eHw",
+    secret: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+    machine_label: "Jerry's Mac Studio",
+    owner_name: "Jerry",
+    guest_name: "Luca",
+    expires_unix: 1_900_000_000,
+  };
+
+  it("validates single-agent and folder invites and rejects malformed combinations", () => {
+    expect(validInvite({ ...baseInvite, agent_name: "claude" })).toBe(true);
+    expect(validInvite({ ...baseInvite, agent_name: null, folder_id: "f-backend", folder_name: "Backend" })).toBe(true);
+    expect(validInvite({ ...baseInvite, folder_id: "f-backend", folder_name: "Backend" })).toBe(true);
+    expect(validInvite({ ...baseInvite, agent_name: null, folder_id: "f-backend" })).toBe(true);
+    expect(validInvite({ ...baseInvite, agent_name: null, folder_id: "f-backend", folder_name: null })).toBe(true);
+
+    // Mutually exclusive or missing target
+    expect(validInvite({ ...baseInvite })).toBe(false);
+    expect(validInvite({ ...baseInvite, agent_name: "claude", folder_id: "f-backend" })).toBe(false);
+    expect(validInvite({ ...baseInvite, agent_name: "claude", folder_name: "Backend" })).toBe(false);
+    expect(validInvite({ ...baseInvite, folder_id: "   ", folder_name: "Backend" })).toBe(false);
+    expect(validInvite({ ...baseInvite, folder_id: "f-backend", folder_name: "   " })).toBe(false);
+  });
+
+  it("renders folder invite copy cleanly and preserves single-agent copy", () => {
+    const folder = inviteSummary({ ...baseInvite, agent_name: null, folder_id: "f-backend", folder_name: "Backend" }, "phone");
+    expect(folder.isFolder).toBe(true);
+    expect(folder.targetLabel).toBe("Folder");
+    expect(folder.targetValue).toBe("Backend");
+    expect(folder.avatarText).toBe("B");
+    expect(folder.pageTitle).toBe("Jerry shared folder Backend with you · HerdrUp");
+    expect(folder.heading).toBe("Jerry shared folder Backend with you");
+    expect(folder.noteTarget).toBe("agents in folder Backend");
+
+    const fallback = inviteSummary({ ...baseInvite, agent_name: null, folder_id: "f-backend" }, "computer");
+    expect(fallback.targetValue).toBe("f-backend");
+    expect(fallback.heading).toBe("Jerry shared folder f-backend with you");
+
+    const single = inviteSummary({ ...baseInvite, agent_name: "claude" }, "phone");
+    expect(single.isFolder).toBe(false);
+    expect(single.targetLabel).toBe("Agent");
+    expect(single.targetValue).toBe("claude");
+    expect(single.heading).toBe("Jerry shared claude with you");
+    expect(single.noteTarget).toBe("claude");
+  });
+
+  it("opens a sealed short link carrying a folder invite payload", async () => {
+    const id = newInviteId();
+    const keyBytes = crypto.getRandomValues(new Uint8Array(16));
+    const key = b64url(keyBytes);
+    const plain = utf8(JSON.stringify({ ...baseInvite, agent_name: null, folder_id: "f-ops", folder_name: "Ops" }));
+    const blob = await seal(id, keyBytes, plain);
+    const payload = await openShortInvite({ id, key }, blob, ORIGIN);
+    const decoded = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(payload.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0))));
+    expect(validInvite(decoded)).toBe(true);
+    expect(decoded.folder_id).toBe("f-ops");
+    expect(decoded.folder_name).toBe("Ops");
   });
 });

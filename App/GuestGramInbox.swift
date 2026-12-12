@@ -43,9 +43,23 @@ final class GuestGramInbox: ObservableObject {
     /// Bumped on every feed change, so views re-read the merge.
     @Published private(set) var revision = 0
 
+    enum FolderGramError: LocalizedError {
+        case deleted(String)
+        case empty(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .deleted(let name): return "Folder \(name) was deleted."
+            case .empty(let name): return "There are no live agents in folder \(name) to send to."
+            }
+        }
+    }
+
     private let connect: (GuestAccess) throws -> GuestConnection
     private var grants: [GuestAccess.ID: Grant] = [:]
     private var order: [GuestAccess.ID] = []
+    /// Live member agent names for each dynamic folder grant, updated on `agent.list`.
+    private var folderMembers: [GuestAccess.ID: [String]] = [:]
 
     init(connect: @escaping (GuestAccess) throws -> GuestConnection) {
         self.connect = connect
@@ -86,7 +100,14 @@ final class GuestGramInbox: ObservableObject {
                 guard gram != grant.gram else { return }
                 grant.gram = gram
                 self.publishShares()
-                if gram { Task { await grant.feed.refresh(client: grant.connection.client) } }
+                if gram {
+                    Task {
+                        await grant.feed.refresh(client: grant.connection.client)
+                        if grant.access.isFolder, (self.folderMembers[grant.access.id] ?? []).isEmpty {
+                            await self.refreshFolderMembers(for: grant)
+                        }
+                    }
+                }
             }
         }
         grant.bindingWatch = connection.agentBinding.$current.sink { [weak self, weak grant] binding in
@@ -160,8 +181,31 @@ final class GuestGramInbox: ObservableObject {
     func access(_ id: GuestAccess.ID) -> GuestAccess? { grants[id]?.access }
     func client(_ id: GuestAccess.ID) -> HerdrClient? { grants[id]?.connection.client }
 
-    /// The share's agent as its host names it now.
-    func agentName(_ id: GuestAccess.ID) -> String { grants[id]?.access.agentName ?? "" }
+    /// The share's agent (or folder) as its host names it now.
+    func agentName(_ id: GuestAccess.ID) -> String { grants[id]?.access.displayTitle ?? "" }
+
+    /// Live member agent names currently in a dynamic folder share.
+    func members(for id: GuestAccess.ID) -> [String] { folderMembers[id] ?? [] }
+
+    /// Records the live member names of a folder share from `agent.list`.
+    func updateFolderMembers(grantID: GuestAccess.ID, members: [String]) {
+        var unique: [String] = []
+        for name in members where !name.isEmpty && !unique.contains(name) {
+            unique.append(name)
+        }
+        guard folderMembers[grantID] != unique else { return }
+        folderMembers[grantID] = unique
+        revision += 1
+    }
+
+    private func refreshFolderMembers(for grant: Grant) async {
+        guard let listing = try? await grant.connection.client.agentListing() else { return }
+        if let folder = listing.folder {
+            SharedMachinesStore.shared.updateFolder(id: grant.access.id, folder: folder)
+        }
+        let deleted = listing.folder?.deleted ?? grant.access.folderDeleted
+        updateFolderMembers(grantID: grant.access.id, members: deleted ? [] : listing.agents.compactMap(\.name))
+    }
 
     // MARK: Feeds
 
@@ -258,12 +302,40 @@ final class GuestGramInbox: ObservableObject {
         return GuestGramReadWork(grants: grants)
     }
 
-    /// Posts `text` to the share's agent under the name its host lists now (the guest posting
-    /// contract; the share's saved name can lag a rename on a machine whose Agents screen
-    /// isn't open), saving the rename, then reloads that share.
-    func send(_ text: String, to id: GuestAccess.ID) async throws {
+    /// Posts `text` to the share's agent (or a live member of a folder share) under the name
+    /// its host lists now (the guest posting contract; the share's saved name can lag a rename
+    /// on a machine whose Agents screen isn't open), saving the rename, then reloads that share.
+    func send(_ text: String, to id: GuestAccess.ID, folderMember: String? = nil) async throws {
         guard let grant = grants[id] else { return }
         let client = grant.connection.client
+        if grant.access.isFolder {
+            let listing = try await client.agentListing()
+            if let folder = listing.folder {
+                if let updated = SharedMachinesStore.shared.updateFolder(id: id, folder: folder) {
+                    grant.access = updated
+                    publishShares()
+                }
+            }
+            let title = grant.access.displayTitle
+            if listing.folder?.deleted == true || grant.access.folderDeleted {
+                updateFolderMembers(grantID: id, members: [])
+                throw FolderGramError.deleted(title)
+            }
+            let liveNames = listing.agents.compactMap(\.name).filter { !$0.isEmpty }
+            updateFolderMembers(grantID: id, members: liveNames)
+            let recipient: String?
+            if let folderMember, liveNames.contains(folderMember) {
+                recipient = folderMember
+            } else if let latestSender = grant.feed.messages.first(where: { $0.isFromAgent && liveNames.contains($0.from) })?.from {
+                recipient = latestSender
+            } else {
+                recipient = liveNames.first
+            }
+            guard let recipient else { throw FolderGramError.empty(title) }
+            try await client.guestGramPost(text: text, to: recipient)
+            await grant.feed.refresh(client: client)
+            return
+        }
         let bindingModel = grant.connection.agentBinding
         let fallbackAccess = grant.access
         let outcome = try await GuestAccess.fetchSharedAgentListing(
@@ -315,10 +387,11 @@ final class GuestGramInbox: ObservableObject {
     }
 
     func describe(_ error: Error, access: GuestAccess) -> String {
+        let name = access.displayTitle
         switch GuestError.classify(error) {
-        case .forbidden?: return "\(access.ownerName) doesn't share \(access.agentName)'s Gram with you."
-        case let guest?: return "\(access.agentName): \(guest.description)"
-        case nil: return "Couldn't load \(access.agentName)'s Gram: \(error.localizedDescription)"
+        case .forbidden?: return "\(access.ownerName) doesn't share \(name)'s Gram with you."
+        case let guest?: return "\(name): \(guest.description)"
+        case nil: return "Couldn't load \(name)'s Gram: \(error.localizedDescription)"
         }
     }
 }

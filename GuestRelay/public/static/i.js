@@ -5,7 +5,7 @@
 // Every field is written with textContent, and only a b64url payload is ever placed in the
 // app link and the browser links (/web/#<payload>, and /web/#<payload>&bind=1&provider=… for an
 // account invite), which all carry it in the fragment, so no request ever sends it to a server.
-import { accountInvite, accountLink, addAccountLink, browserLink, checkSignedIn, installTarget, invitePayload, openShortInvite, shortInvite, tintIndex } from "./invite.js";
+import { accountInvite, accountLink, addAccountLink, browserLink, checkSignedIn, installTarget, invitePayload, inviteSummary, openShortInvite, shortInvite, validInvite } from "./invite.js";
 
 (async function () {
   var APP_LINK = "herdrup://guest-invite#";
@@ -46,16 +46,6 @@ import { accountInvite, accountLink, addAccountLink, browserLink, checkSignedIn,
     var bytes = new Uint8Array(binary.length);
     for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
     return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-  }
-
-  function isText(value) {
-    return typeof value === "string" && value.length > 0 && value.length <= 200;
-  }
-
-  function validInvite(invite) {
-    return invite !== null && typeof invite === "object" && invite.v === 1 &&
-      isText(invite.machine_label) && isText(invite.owner_name) && isText(invite.agent_name) &&
-      isText(invite.guest_name) && typeof invite.expires_unix === "number";
   }
 
   function problem(text) {
@@ -132,16 +122,18 @@ import { accountInvite, accountLink, addAccountLink, browserLink, checkSignedIn,
     return;
   }
 
-  document.title = invite.owner_name + " shared " + invite.agent_name + " with you · HerdrUp";
-  $("avatar").textContent = Array.from(invite.agent_name)[0].toUpperCase();
-  // The agent's own gradient, as its avatar tile in the agent lists.
-  $("avatar").classList.add("tint-" + tintIndex(invite.agent_name));
-  $("title").textContent = invite.owner_name + " shared " + invite.agent_name + " with you";
-  $("lead").textContent = "You'll be able to watch it work and send it messages and files from this " + device + ".";
+  var summary = inviteSummary(invite, device);
+  document.title = summary.pageTitle;
+  $("avatar").textContent = summary.avatarText;
+  // The target's own gradient, as its avatar tile in the agent lists.
+  $("avatar").classList.add("tint-" + summary.avatarTint);
+  $("title").textContent = summary.heading;
+  $("lead").textContent = summary.lead;
   $("machine").textContent = invite.machine_label;
-  $("agent").textContent = invite.agent_name;
+  $("target-label").textContent = summary.targetLabel;
+  $("agent").textContent = summary.targetValue;
   $("guest").textContent = invite.guest_name;
-  $("note-agent").textContent = invite.agent_name;
+  $("note-agent").textContent = summary.noteTarget;
   $("note-prefix").textContent = invite.guest_name + " (via HerdrUp):";
   $("note-owner").textContent = invite.owner_name;
 

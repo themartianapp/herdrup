@@ -41,6 +41,8 @@ public struct GuestGramMessage: Decodable, Identifiable, Sendable, Equatable {
     public let direction: GramDirection
     /// The agent for its Grams; the guest's own name on the guest's posts.
     public let from: String
+    /// The target agent on the guest's own posts (notably in folder shares with multiple members).
+    public let to: String?
     public let text: String
     public let createdUnixMs: UInt64
     public let file: GuestGramFile?
@@ -51,12 +53,13 @@ public struct GuestGramMessage: Decodable, Identifiable, Sendable, Equatable {
     /// The guest has seen it. `var` for the optimistic flip after `gram.mark_read`.
     public var read: Bool
 
-    public init(id: String, direction: GramDirection, from: String, text: String,
+    public init(id: String, direction: GramDirection, from: String, to: String? = nil, text: String,
                 createdUnixMs: UInt64, file: GuestGramFile? = nil, expiredFile: GuestGramFile? = nil,
                 read: Bool) {
         self.id = id
         self.direction = direction
         self.from = from
+        self.to = to.flatMap { $0.isEmpty ? nil : $0 }
         self.text = text
         self.createdUnixMs = createdUnixMs
         self.file = file
@@ -65,7 +68,7 @@ public struct GuestGramMessage: Decodable, Identifiable, Sendable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, direction, from, text, file, read
+        case id, direction, from, to, text, file, read
         case expiredFile = "expired_file"
         case createdUnixMs = "created_unix_ms"
     }
@@ -75,6 +78,7 @@ public struct GuestGramMessage: Decodable, Identifiable, Sendable, Equatable {
         id = try c.decode(String.self, forKey: .id)
         direction = try c.decode(GramDirection.self, forKey: .direction)
         from = try c.decode(String.self, forKey: .from)
+        to = try c.decodeIfPresent(String.self, forKey: .to).flatMap { $0.isEmpty ? nil : $0 }
         text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
         createdUnixMs = try c.decode(UInt64.self, forKey: .createdUnixMs)
         file = try c.decodeIfPresent(GuestGramFile.self, forKey: .file)
@@ -89,14 +93,15 @@ public struct GuestGramMessage: Decodable, Identifiable, Sendable, Equatable {
     public var createdAt: Date { Date(timeIntervalSince1970: Double(createdUnixMs) / 1000.0) }
 
     /// This Gram as the owner's feed draws it (the app's `GramRow`): the agent's Grams come
-    /// from the agent, and the guest's own posts are addressed to `agent`, so they read
-    /// "Delivered to <agent>" under the bubble. The guest's read mark stands in for the
-    /// owner's; there is no queue claim or federated machine on a guest's projection.
-    /// `machineLabel`, when given, is what tells this agent apart from another share's of the
-    /// same name ("Jerry · Studio"): the sender line reads "name · <machineLabel>".
+    /// from the agent, and the guest's own posts are addressed to `self.to ?? agent`, so they
+    /// read "Delivered to <agent>" under the bubble (including per-member targets in folder
+    /// shares). The guest's read mark stands in for the owner's; there is no queue claim or
+    /// federated machine on a guest's projection. `machineLabel`, when given, is what tells
+    /// this agent apart from another share's of the same name ("Jerry · Studio"): the sender
+    /// line reads "name · <machineLabel>".
     public func gramMessage(agent: String, machineLabel: String? = nil) -> GramMessage {
         GramMessage(
-            id: id, direction: direction, from: from, to: isFromAgent ? nil : agent, text: text,
+            id: id, direction: direction, from: from, to: isFromAgent ? nil : (to ?? agent), text: text,
             createdUnixMs: createdUnixMs, readByOwner: read,
             file: file.map(\.gramFile), expiredFile: expiredFile.map(\.gramFile),
             machineLabel: isFromAgent ? machineLabel : nil)
@@ -333,12 +338,22 @@ public struct GuestPushRoute: Equatable, Sendable {
     public let guestID: String?
     public let kind: Kind
     public let gramID: String?
+    /// Present on folder-share guest pushes (`herdr_guest.folder_id`).
+    public let folderID: String?
+    /// Target terminal/pane id of the folder member that triggered the push (`herdr_guest.target`).
+    public let target: String?
+    /// Agent name of the folder member that triggered the push (`herdr_guest.agent_name`).
+    public let agentName: String?
 
-    public init(hostID: String, guestID: String?, kind: Kind, gramID: String? = nil) {
+    public init(hostID: String, guestID: String?, kind: Kind, gramID: String? = nil,
+                folderID: String? = nil, target: String? = nil, agentName: String? = nil) {
         self.hostID = hostID
         self.guestID = guestID
         self.kind = kind
         self.gramID = gramID
+        self.folderID = folderID
+        self.target = target
+        self.agentName = agentName
     }
 
     /// Nil when the payload is not a guest push (no `herdr_guest.host_id`).
@@ -348,8 +363,12 @@ public struct GuestPushRoute: Equatable, Sendable {
         else { return nil }
         let guestID = (guest["guest_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let gramID = (guest["gram_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let folderID = (guest["folder_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let target = (guest["target"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let agentName = (guest["agent_name"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         self.init(hostID: hostID, guestID: guestID,
-                  kind: guest["kind"] as? String == "gram" ? .gram : .status, gramID: gramID)
+                  kind: guest["kind"] as? String == "gram" ? .gram : .status, gramID: gramID,
+                  folderID: folderID, target: target, agentName: agentName)
     }
 
     /// The share this push is for: the one on its host held as its guest. Nil when the

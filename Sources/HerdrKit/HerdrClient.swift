@@ -195,7 +195,7 @@ public actor HerdrClient {
                                         guard listChange.latest.map({ $0 <= sentAt }) ?? true else { return }
                                         cache.recordAgentList(line, sentAt: sentAt)
                                     } })
-        if let poolRevBefore, result.agents.count == 1,
+        if let poolRevBefore, result.folder == nil, result.agents.count == 1,
            let listed = result.agents.first,
            let name = listed.name, !name.isEmpty {
             let target = (listed.terminalID?.isEmpty == false ? listed.terminalID : nil) ?? listed.paneID
@@ -204,7 +204,7 @@ public actor HerdrClient {
             }
         }
         return AgentListing(agents: result.agents, originCapabilities: result.originCapabilities,
-                            originMachineID: result.originMachineID)
+                            originMachineID: result.originMachineID, folder: result.folder)
     }
 
     private struct MachineStatusResult: Decodable {
@@ -2481,12 +2481,30 @@ public actor HerdrClient {
     /// Windows daemon answers `unsupported`.
     public func guestInviteCreate(
         target: String, name: String, ownerName: String, machineLabel: String,
-        ttlSecs: UInt64? = nil, machine: String? = nil, shareGram: Bool = false
+        ttlSecs: UInt64? = nil, machine: String? = nil, shareGram: Bool = false,
+        machineLabelRev: UInt64? = nil
     ) async throws -> GuestInviteCreated {
         try await call("guest.invite.create",
                        GuestInviteCreateParams(target: target, name: name, ownerName: ownerName,
                                                machineLabel: machineLabel, ttlSecs: ttlSecs,
-                                               machine: machine, shareGram: shareGram),
+                                               machine: machine, shareGram: shareGram,
+                                               machineLabelRev: machineLabelRev),
+                       as: GuestInviteCreated.self)
+    }
+
+    /// Create a one-use invite for an owner folder (`guest.invite.create` with `folder_id`,
+    /// never passing `target`). Access tracks live folder membership (`jerryfane/herdr#870`).
+    public func guestInviteCreate(
+        folderID: String, resolveFolderName: Bool = false, name: String, ownerName: String,
+        machineLabel: String, ttlSecs: UInt64? = nil, machine: String? = nil,
+        shareGram: Bool = false, machineLabelRev: UInt64? = nil
+    ) async throws -> GuestInviteCreated {
+        try await call("guest.invite.create",
+                       GuestInviteCreateParams(folderID: folderID, resolveFolderName: resolveFolderName,
+                                               name: name, ownerName: ownerName,
+                                               machineLabel: machineLabel, ttlSecs: ttlSecs,
+                                               machine: machine, shareGram: shareGram,
+                                               machineLabelRev: machineLabelRev),
                        as: GuestInviteCreated.self)
     }
 
@@ -2498,9 +2516,23 @@ public actor HerdrClient {
                            as: JSONNull.self)
     }
 
+    /// Host-wide `machine_label` relabel across all guests and invites on one machine
+    /// (`guest.update` with `include_folders: true` so `GuestRelabeled` includes folder rows).
+    @discardableResult
+    public func guestRelabelMachine(
+        machineLabel: String, machineLabelRev: UInt64? = nil, machine: String? = nil
+    ) async throws -> GuestRelabeled {
+        try await call("guest.update",
+                       GuestUpdateParams(machineLabel: machineLabel, machineLabelRev: machineLabelRev,
+                                         machine: machine),
+                       as: GuestRelabeled.self)
+    }
+
     /// Guests, invites and the relay link state of one machine (`guest.list`). Fingerprints only.
+    /// Always passes `include_folders: true` so upgraded daemons return folder shares and invites.
     public func guestList(machine: String? = nil) async throws -> GuestListing {
-        try await call("guest.list", GuestListParams(machine: machine), as: GuestListing.self)
+        try await call("guest.list", GuestListParams(machine: machine, includeFolders: true),
+                       as: GuestListing.self)
     }
 
     /// Revoke a guest (its live sessions close immediately), every share of one person, or

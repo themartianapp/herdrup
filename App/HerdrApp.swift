@@ -1251,7 +1251,7 @@ struct ConnectView: View {
                 if opened.failures.count == 1, opened.access == nil {
                     openSharedError = reasons[0]
                 } else {
-                    openSharedError = zip(opened.failures, reasons).map { "\($0.share.agentName): \($1)" }
+                    openSharedError = zip(opened.failures, reasons).map { "\($0.share.displayTitle): \($1)" }
                         .joined(separator: "\n")
                 }
                 openAfterError = opened.access
@@ -2254,8 +2254,17 @@ struct TerminalHomeView: View {
     /// The folder-name prompt (a new folder, or a rename) and its text.
     @State private var folderNaming: FolderNaming?
     @State private var folderNameText = ""
+    /// Whether this daemon supports sharing an owner folder dynamically with guests (`guest_folder_share`).
+    @State private var guestFolderShareSupported = false
+    /// The folder currently being shared via the Guest Invite sheet.
+    @State private var shareFolderCandidate: ShareFolderTarget?
     /// The agent whose "Move to folder" choices are showing, from its swipe action.
     @State private var moveCandidate: AgentRow?
+    private struct ShareFolderTarget: Identifiable {
+        let folder: AgentFolder
+        let liveMemberCount: Int
+        var id: String { folder.id }
+    }
     private enum FolderNaming: Equatable {
         /// A new folder, holding `member` (an agent name) when it was made from an agent row.
         case new(member: String?)
@@ -3969,6 +3978,14 @@ struct TerminalHomeView: View {
                 Text(message)
             }
             .coversChat(groups.error != nil)
+            .sheet(item: $shareFolderCandidate) { target in
+                GuestShareSheet(client: client, folder: target.folder, liveMemberCount: target.liveMemberCount)
+                    .presentationDetents([.fraction(0.8), .large])
+                    .presentationDragIndicator(.visible)
+                    .presentationBackground(Palette.ground)
+                    .presentationCornerRadius(30)
+            }
+            .coversChat(shareFolderCandidate != nil)
     }
 
     private var folderNamingTitle: String {
@@ -5125,6 +5142,11 @@ struct TerminalHomeView: View {
         .stableContextMenu {
             if let document = groups.document {
                 let ordered = document.orderedFolders
+                if guestFolderShareSupported {
+                    StableMenuItem("Share folder…", systemImage: "person.badge.plus") {
+                        shareFolderCandidate = ShareFolderTarget(folder: folder, liveMemberCount: summary.members.count)
+                    }
+                }
                 StableMenuItem("Rename", systemImage: "pencil") {
                     folderNameText = folder.name
                     folderNaming = .rename(folder)
@@ -5626,6 +5648,9 @@ struct TerminalHomeView: View {
                 if origin.agentBackgroundWork != backgroundWorkSupported {
                     backgroundWorkSupported = origin.agentBackgroundWork
                 }
+                if origin.guestFolderShare != guestFolderShareSupported {
+                    guestFolderShareSupported = origin.guestFolderShare
+                }
             }
             liveEvents.backstop.loadSucceeded(startedAt: startedAt)
             liveEvents.unlistedReloads.loadPublished(startedAt: startedAt)
@@ -5687,6 +5712,7 @@ struct TerminalHomeView: View {
                     topicsSwitchWhenIdleSupported = capabilities?.agentTopicsSwitchWhenIdle == true
                     avatars.canEdit = capabilities?.agentAvatar == true
                     groups.setSupported(capabilities?.agentGroups == true)
+                    guestFolderShareSupported = capabilities?.guestFolderShare == true
                     // PARSED HERE, IN THE SAME BLOCK THAT MARKS THE CHECK DONE.
                     //
                     // My first conflict resolution kept BOTH this gated probe and the
@@ -9730,7 +9756,7 @@ struct SettingsView: View {
             .background(isSelected(.sharedWithYou) ? Palette.surfaceRaised : Palette.surface, in: shape)
             .contentShape(shape)
         }
-        .accessibilityLabel(Text("Shared with you, \(access.agentName), shared by \(access.ownerName), \(access.machineLabel)"))
+        .accessibilityLabel(Text("Shared with you, \(access.displayTitle), shared by \(access.ownerName), \(access.machineLabel)"))
         .accessibilityIdentifier("guest-settings-agent-card")
         .padding(.horizontal, DesignTokens.Space.screenInset)
     }

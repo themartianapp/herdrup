@@ -26,11 +26,19 @@ struct GuestInitialTile: View {
 
 /// How a person reads in the PEOPLE row and on their page.
 enum GuestPeopleText {
-    /// Each agent once, in the order the person got them.
+    /// Label for one grant: the agent name, or "folder <name>" for a folder grant.
+    static func grantLabel(_ grant: GuestRecord) -> String {
+        if let g = grant.grant, g.isFolder {
+            return "folder \(g.displayTitle)"
+        }
+        return grant.grant?.agentName ?? "an agent"
+    }
+
+    /// Each shared target once, in the order the person got them.
     static func agentNames(_ person: GuestPerson) -> [String] {
         var names: [String] = []
         for grant in person.grants {
-            let name = grant.grant?.agentName ?? "an agent"
+            let name = grantLabel(grant)
             if !names.contains(name) { names.append(name) }
         }
         return names
@@ -171,7 +179,10 @@ struct GuestPersonPage: View {
                     .padding(.horizontal, 18).padding(.top, 12)
                     .accessibilityIdentifier("guest-person-stale")
             }
-            GuestStyle.sectionLabel("AGENTS", top: 22)
+            let hasFolders = person.grants.contains { $0.grant?.isFolder == true }
+            let hasAgents = person.grants.contains { $0.grant?.isFolder != true }
+            let sectionTitle = hasFolders && hasAgents ? "AGENTS & FOLDERS" : (hasFolders ? "FOLDERS" : "AGENTS")
+            GuestStyle.sectionLabel(sectionTitle, top: 22)
             GuestStyle.card {
                 ForEach(Array(person.grants.enumerated()), id: \.element.guestID) { index, grant in
                     if index > 0 { GuestStyle.divider }
@@ -241,26 +252,57 @@ struct GuestPersonPage: View {
     // MARK: Agents
 
     private func agentRow(_ grant: GuestRecord, item: GuestAccessModel.Person) -> some View {
-        let agent = grant.grant?.agentName ?? "An agent"
-        var detail = "on \(item.machine.label)"
-        if let created = grant.createdMs { detail += " · since \(GuestPresence.day(created))" }
-        if sharesGram(grant, on: item.machine) { detail += " · Gram shared" }
+        let isFolder = grant.grant?.isFolder == true
+        let title = grant.grant?.displayTitle ?? (isFolder ? "Folder" : "An agent")
+        var detailParts: [String] = []
+        if isFolder {
+            if grant.grant?.folderDeleted == true {
+                detailParts.append("Folder deleted")
+            } else if let members = grant.grant?.folderMembers {
+                if members.isEmpty {
+                    detailParts.append("Empty folder")
+                } else {
+                    let preview = members.prefix(3).joined(separator: ", ")
+                    let extra = members.count > 3 ? " +\(members.count - 3)" : ""
+                    detailParts.append("\(GuestPeopleText.count(members.count, "agent")): \(preview)\(extra)")
+                }
+            } else {
+                detailParts.append("Folder")
+            }
+        }
+        detailParts.append("on \(item.machine.label)")
+        if let created = grant.createdMs { detailParts.append("since \(GuestPresence.day(created))") }
+        if sharesGram(grant, on: item.machine) { detailParts.append("Gram shared") }
+        let detail = detailParts.joined(separator: " · ")
+        let gramDescription = isFolder
+            ? "\(item.person.name) sees what agents in \(title) send you, and is notified"
+            : "\(item.person.name) sees what \(title) sends you, and is notified"
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 12) {
-                GramAvatar(name: agent, size: 30)
+                if isFolder {
+                    Image(systemName: "folder")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Palette.textDim)
+                        .frame(width: 30, height: 30)
+                        .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.tile).fill(Palette.surfaceRaised))
+                        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.tile).stroke(Palette.hairline, lineWidth: 1))
+                        .accessibilityHidden(true)
+                } else {
+                    GramAvatar(name: title, size: 30)
+                }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(agent).font(Typography.app(16, .semibold)).foregroundStyle(Palette.text)
+                    Text(title).font(Typography.app(16, .semibold)).foregroundStyle(Palette.text)
                     Text(detail).font(Typography.app(13)).foregroundStyle(Palette.textDim)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("guest-agent-\(agent)")
+                .accessibilityIdentifier("guest-agent-\(title)")
                 Button("Remove") { confirming = .grant(grant) }
                     .buttonStyle(.capsule(.secondary, .compact))
                     .disabled(working)
-                    .accessibilityLabel("Remove \(agent)")
-                    .accessibilityIdentifier("guest-agent-remove-\(agent)")
+                    .accessibilityLabel("Remove \(isFolder ? "folder \(title)" : title)")
+                    .accessibilityIdentifier("guest-agent-remove-\(title)")
             }
             Toggle(isOn: Binding(
                 get: { sharesGram(grant, on: item.machine) },
@@ -268,14 +310,14 @@ struct GuestPersonPage: View {
             )) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Share Gram").font(Typography.app(14, .semibold)).foregroundStyle(Palette.text)
-                    Text("\(item.person.name) sees what \(agent) sends you, and is notified")
+                    Text(gramDescription)
                         .font(Typography.app(12)).foregroundStyle(Palette.textFaint)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .toggleStyle(.herdrSwitch)
             .padding(.leading, 42)
-            .accessibilityIdentifier("guest-share-gram-\(agent)")
+            .accessibilityIdentifier("guest-share-gram-\(title)")
         }
         .padding(.horizontal, 16).padding(.vertical, 14)
     }
@@ -414,12 +456,14 @@ struct GuestPersonPage: View {
     private func action(_ confirm: Confirmation, item: GuestAccessModel.Person) -> String {
         switch confirm {
         case .person: return "Remove \(item.person.name)"
-        case .grant(let grant): return "Remove \(grant.grant?.agentName ?? "this agent")"
+        case .grant(let grant):
+            if let g = grant.grant, g.isFolder { return "Remove folder \(g.displayTitle)" }
+            return "Remove \(grant.grant?.agentName ?? "this agent")"
         }
     }
 
-    /// Names what goes: the agents, the machine, and every device that loses them. One
-    /// agent's share may reach fewer devices than the person has, so it names its own.
+    /// Names what goes: the agents/folders, the machine, and every device that loses them. One
+    /// share may reach fewer devices than the person has, so it names its own.
     private func message(_ confirm: Confirmation, item: GuestAccessModel.Person) -> String {
         let person = item.person
         let reached: [GuestDeviceInfo]
@@ -436,7 +480,7 @@ struct GuestPersonPage: View {
             return "\(person.name) loses \(GuestPeopleText.agentList(person)) on \(item.machine.label) \(reach) right away, "
                 + "and open sessions close. To come back, \(person.name) needs a new invite."
         case .grant(let grant):
-            return "\(person.name) loses \(grant.grant?.agentName ?? "this agent") on \(item.machine.label) \(reach) "
+            return "\(person.name) loses \(GuestPeopleText.grantLabel(grant)) on \(item.machine.label) \(reach) "
                 + "right away, and open sessions close."
         }
     }

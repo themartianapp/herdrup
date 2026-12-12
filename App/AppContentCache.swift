@@ -21,9 +21,13 @@ enum AppContentCache {
         shared.scope(machine: SessionChoice.machineKey(creds), session: creds.session)
     }
 
-    /// The scope a guest share reads and records: that share, and only its one agent.
+    /// The scope a guest share reads and records: for a single-agent share, that share and
+    /// only its one agent; for a dynamic folder share, the folder's live agents.
     static func scope(for access: GuestAccess) -> ContentCacheScope {
-        shared.scope(share: access.id, sharedTarget: access.agentTarget, sharedName: access.agentName)
+        if access.isFolder {
+            return shared.scope(folderShare: access.id)
+        }
+        return shared.scope(share: access.id, sharedTarget: access.agentTarget, sharedName: access.agentName)
     }
 
     /// Forgets everything kept for a saved machine, every session of it.

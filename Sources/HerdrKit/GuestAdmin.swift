@@ -39,28 +39,86 @@ public struct GuestRoute: Equatable, Sendable {
     }
 }
 
-/// The agent a guest or invite is bound to (`grant` in guests.json). The grant's
+/// The agent or folder a guest or invite is bound to (`grant` in guests.json). The grant's
 /// `agent_session` (the daemon's own session identity) is not needed by the app and is
-/// deliberately not decoded.
+/// deliberately not decoded (so a folder grant whose `agent_session` is `null` or absent
+/// always decodes cleanly).
 public struct GuestGrant: Decodable, Sendable, Equatable {
+    /// Nil for an unnamed/folder grant (wire `""` is normalized to nil).
     public let terminalID: String?
-    /// Nil for an unnamed agent.
+    /// Nil for an unnamed agent or a folder grant.
     public let agentName: String?
+    /// Agent harness kind when reported; nil for folder grants or older daemons.
+    public let agentKind: String?
+    /// Present when this grant is a dynamic folder share (`jerryfane/herdr#870`).
+    public let folderID: String?
+    /// Live folder display name (or stored fallback if deleted).
+    public let folderName: String?
+    /// Current live member agent names in the folder when overlaid by `guest.list`.
+    public let folderMembers: [String]?
+    /// True when the owner deleted the folder referenced by `folderID`.
+    public let folderDeleted: Bool
 
-    public init(terminalID: String?, agentName: String?) {
-        self.terminalID = terminalID
-        self.agentName = agentName
+    /// Whether this grant targets a dynamic folder rather than a single agent.
+    public var isFolder: Bool { folderID != nil }
+
+    /// Human-readable title for this grant: the folder name (or id) for folder grants, else the agent name.
+    public var displayTitle: String {
+        if let folderID {
+            if let folderName, !folderName.isEmpty { return folderName }
+            return folderID
+        }
+        if let agentName, !agentName.isEmpty { return agentName }
+        return "An agent"
+    }
+
+    public init(terminalID: String?, agentName: String?, agentKind: String? = nil,
+                folderID: String? = nil, folderName: String? = nil,
+                folderMembers: [String]? = nil, folderDeleted: Bool = false) {
+        self.terminalID = terminalID.flatMap { $0.isEmpty ? nil : $0 }
+        self.agentName = agentName.flatMap { $0.isEmpty ? nil : $0 }
+        self.agentKind = agentKind.flatMap { $0.isEmpty ? nil : $0 }
+        self.folderID = folderID.flatMap { $0.isEmpty ? nil : $0 }
+        self.folderName = folderName.flatMap { $0.isEmpty ? nil : $0 }
+        self.folderMembers = folderMembers
+        self.folderDeleted = folderDeleted
     }
 
     enum CodingKeys: String, CodingKey {
         case terminalID = "terminal_id"
         case agentName = "agent_name"
+        case agentKind = "agent_kind"
+        case folderID = "folder_id"
+        case folderName = "folder_name"
+        case folderMembers = "folder_members"
+        case folderDeleted = "folder_deleted"
     }
 
-    /// Whether this grant is the given agent, by its daemon-local identity. The durable
-    /// terminal id decides when both sides have one; the agent name is the fallback for an
-    /// answer that lacks it.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rawTerminal = try c.decodeIfPresent(String.self, forKey: .terminalID)
+        let rawAgentName = try c.decodeIfPresent(String.self, forKey: .agentName)
+        let rawAgentKind = try c.decodeIfPresent(String.self, forKey: .agentKind)
+        let rawFolderID = try c.decodeIfPresent(String.self, forKey: .folderID)
+        let rawFolderName = try c.decodeIfPresent(String.self, forKey: .folderName)
+        terminalID = rawTerminal.flatMap { $0.isEmpty ? nil : $0 }
+        agentName = rawAgentName.flatMap { $0.isEmpty ? nil : $0 }
+        agentKind = rawAgentKind.flatMap { $0.isEmpty ? nil : $0 }
+        folderID = rawFolderID.flatMap { $0.isEmpty ? nil : $0 }
+        folderName = rawFolderName.flatMap { $0.isEmpty ? nil : $0 }
+        folderMembers = try c.decodeIfPresent([String].self, forKey: .folderMembers)
+        folderDeleted = try c.decodeIfPresent(Bool.self, forKey: .folderDeleted) ?? false
+    }
+
+    /// Whether this grant covers the given agent, by its daemon-local identity. For a folder
+    /// grant, matches live members while the folder is not deleted. For a single-agent grant,
+    /// the durable terminal id decides when both sides have one; the agent name is the fallback
+    /// for an answer that lacks it.
     public func matches(terminalID otherTerminal: String?, agentName otherName: String?) -> Bool {
+        if isFolder {
+            guard !folderDeleted, let otherName, !otherName.isEmpty, let folderMembers else { return false }
+            return folderMembers.contains(otherName)
+        }
         if let terminalID, let otherTerminal { return terminalID == otherTerminal }
         if let agentName, let otherName { return agentName == otherName }
         return false
@@ -483,10 +541,15 @@ public struct GuestAuditEntry: Decodable, Sendable, Equatable {
     public let method: String?
     public let text: String?
     public let file: GuestAuditFile?
+    /// Folder id for a folder-grant audit entry; nil for single-agent entries or older daemons.
+    public let folderID: String?
+    /// Resolved agent name for a folder-grant audit entry when available.
+    public let agentName: String?
 
     public init(tsMs: UInt64, guestID: String?, name: String?, fingerprint: String? = nil,
                 event: GuestAuditEvent, pane: String? = nil, method: String? = nil,
-                text: String? = nil, file: GuestAuditFile? = nil) {
+                text: String? = nil, file: GuestAuditFile? = nil,
+                folderID: String? = nil, agentName: String? = nil) {
         self.tsMs = tsMs
         self.guestID = guestID
         self.name = name
@@ -496,12 +559,16 @@ public struct GuestAuditEntry: Decodable, Sendable, Equatable {
         self.method = method
         self.text = text
         self.file = file
+        self.folderID = folderID
+        self.agentName = agentName
     }
 
     enum CodingKeys: String, CodingKey {
         case name, fingerprint, event, pane, method, text, file
         case tsMs = "ts_ms"
         case guestID = "guest_id"
+        case folderID = "folder_id"
+        case agentName = "agent_name"
     }
 
     public init(from decoder: Decoder) throws {
@@ -515,6 +582,8 @@ public struct GuestAuditEntry: Decodable, Sendable, Equatable {
         method = try c.decodeIfPresent(String.self, forKey: .method)
         text = try c.decodeIfPresent(String.self, forKey: .text)
         file = try c.decodeIfPresent(GuestAuditFile.self, forKey: .file)
+        folderID = try c.decodeIfPresent(String.self, forKey: .folderID).flatMap { $0.isEmpty ? nil : $0 }
+        agentName = try c.decodeIfPresent(String.self, forKey: .agentName).flatMap { $0.isEmpty ? nil : $0 }
     }
 }
 
@@ -554,62 +623,169 @@ public struct GuestMachine: Hashable, Sendable {
 // MARK: Request params
 
 struct GuestInviteCreateParams: Encodable {
-    let target: String
+    /// Single-agent target pane id, or nil for a folder invite (mutually exclusive with `folderID`).
+    let target: String?
+    /// Owner folder id from `agent.groups.get`, or nil for a single-agent invite (mutually exclusive with `target`).
+    let folderID: String?
+    /// Only valid with `folderID`; omitted unless true.
+    let resolveFolderName: Bool?
     let name: String
     let ownerName: String
     let machineLabel: String
     let ttlSecs: UInt64?
     let machine: String?
     let shareGram: Bool
+    let machineLabelRev: UInt64?
+
+    init(target: String, name: String, ownerName: String, machineLabel: String,
+         ttlSecs: UInt64?, machine: String?, shareGram: Bool, machineLabelRev: UInt64? = nil) {
+        self.target = target
+        self.folderID = nil
+        self.resolveFolderName = nil
+        self.name = name
+        self.ownerName = ownerName
+        self.machineLabel = machineLabel
+        self.ttlSecs = ttlSecs
+        self.machine = machine
+        self.shareGram = shareGram
+        self.machineLabelRev = machineLabelRev
+    }
+
+    init(folderID: String, resolveFolderName: Bool = false, name: String, ownerName: String,
+         machineLabel: String, ttlSecs: UInt64?, machine: String?, shareGram: Bool,
+         machineLabelRev: UInt64? = nil) {
+        self.target = nil
+        self.folderID = folderID
+        self.resolveFolderName = resolveFolderName ? true : nil
+        self.name = name
+        self.ownerName = ownerName
+        self.machineLabel = machineLabel
+        self.ttlSecs = ttlSecs
+        self.machine = machine
+        self.shareGram = shareGram
+        self.machineLabelRev = machineLabelRev
+    }
 
     enum CodingKeys: String, CodingKey {
         case target, name, machine
+        case folderID = "folder_id"
+        case resolveFolderName = "resolve_folder_name"
         case ownerName = "owner_name"
         case machineLabel = "machine_label"
         case ttlSecs = "ttl_secs"
         case shareGram = "share_gram"
+        case machineLabelRev = "machine_label_rev"
     }
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(target, forKey: .target)
+        try c.encodeIfPresent(target, forKey: .target)
+        try c.encodeIfPresent(folderID, forKey: .folderID)
+        try c.encodeIfPresent(resolveFolderName, forKey: .resolveFolderName)
         try c.encode(name, forKey: .name)
         try c.encode(ownerName, forKey: .ownerName)
         try c.encode(machineLabel, forKey: .machineLabel)
         try c.encodeIfPresent(ttlSecs, forKey: .ttlSecs)
         try c.encodeIfPresent(machine, forKey: .machine)
         try c.encode(shareGram, forKey: .shareGram)
+        try c.encodeIfPresent(machineLabelRev, forKey: .machineLabelRev)
     }
 }
 
-/// `guest.update`: change an accepted guest's grant options.
+/// `guest.update`: change an accepted guest's grant options, or relabel `machine_label`
+/// host-wide (when neither `guestID` nor `inviteID` is set, `include_folders: true` is
+/// always passed so `GuestRelabeled` includes folder rows).
 struct GuestUpdateParams: Encodable {
-    let guestID: String
-    let shareGram: Bool
+    let guestID: String?
+    let inviteID: String?
+    let shareGram: Bool?
+    let machineLabel: String?
+    let machineLabelRev: UInt64?
+    let includeFolders: Bool?
     let machine: String?
+
+    init(guestID: String, shareGram: Bool, machine: String? = nil) {
+        self.guestID = guestID
+        self.inviteID = nil
+        self.shareGram = shareGram
+        self.machineLabel = nil
+        self.machineLabelRev = nil
+        self.includeFolders = nil
+        self.machine = machine
+    }
+
+    init(machineLabel: String, machineLabelRev: UInt64? = nil, machine: String? = nil) {
+        self.guestID = nil
+        self.inviteID = nil
+        self.shareGram = nil
+        self.machineLabel = machineLabel
+        self.machineLabelRev = machineLabelRev
+        self.includeFolders = true
+        self.machine = machine
+    }
 
     enum CodingKeys: String, CodingKey {
         case machine
         case guestID = "guest_id"
+        case inviteID = "invite_id"
         case shareGram = "share_gram"
+        case machineLabel = "machine_label"
+        case machineLabelRev = "machine_label_rev"
+        case includeFolders = "include_folders"
     }
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(guestID, forKey: .guestID)
-        try c.encode(shareGram, forKey: .shareGram)
+        try c.encodeIfPresent(guestID, forKey: .guestID)
+        try c.encodeIfPresent(inviteID, forKey: .inviteID)
+        try c.encodeIfPresent(shareGram, forKey: .shareGram)
+        try c.encodeIfPresent(machineLabel, forKey: .machineLabel)
+        try c.encodeIfPresent(machineLabelRev, forKey: .machineLabelRev)
+        try c.encodeIfPresent(includeFolders, forKey: .includeFolders)
         try c.encodeIfPresent(machine, forKey: .machine)
+    }
+}
+
+/// Result of a host-wide `guest.update` machine relabel (`GuestRelabeled`).
+public struct GuestRelabeled: Decodable, Sendable, Equatable {
+    public let guests: [GuestRecord]
+    public let invites: [GuestInviteRecord]
+
+    public init(guests: [GuestRecord] = [], invites: [GuestInviteRecord] = []) {
+        self.guests = guests
+        self.invites = invites
+    }
+
+    enum CodingKeys: String, CodingKey { case guests, invites }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guests = try c.decodeIfPresent([GuestRecord].self, forKey: .guests) ?? []
+        invites = try c.decodeIfPresent([GuestInviteRecord].self, forKey: .invites) ?? []
     }
 }
 
 struct GuestListParams: Encodable {
     let machine: String?
+    /// Must be `true` so upgraded daemons return folder grants and folder invites.
+    let includeFolders: Bool
 
-    enum CodingKeys: String, CodingKey { case machine }
+    init(machine: String? = nil, includeFolders: Bool = true) {
+        self.machine = machine
+        self.includeFolders = includeFolders
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case machine
+        case includeFolders = "include_folders"
+    }
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encodeIfPresent(machine, forKey: .machine)
+        if includeFolders {
+            try c.encode(true, forKey: .includeFolders)
+        }
     }
 }
 

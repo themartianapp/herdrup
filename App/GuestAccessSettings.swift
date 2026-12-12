@@ -75,11 +75,24 @@ final class GuestAccessModel: ObservableObject {
         }
         var parts: [String] = []
         if !people.isEmpty {
-            let agents = Set(people.flatMap { item in
-                item.person.grants.map { "\(item.machine.alias ?? "")|\($0.grant?.terminalID ?? $0.grant?.agentName ?? $0.guestID)" }
+            let singleAgents = Set(people.flatMap { item in
+                item.person.grants.filter { $0.grant?.isFolder != true }.map {
+                    "\(item.machine.alias ?? "")|\($0.grant?.terminalID ?? $0.grant?.agentName ?? $0.guestID)"
+                }
+            })
+            let folders = Set(people.flatMap { item in
+                item.person.grants.compactMap { grant -> String? in
+                    guard let folderID = grant.grant?.folderID else { return nil }
+                    return "\(item.machine.alias ?? "")|folder:\(folderID)"
+                }
             })
             parts.append("\(people.count) \(people.count == 1 ? "person" : "people")")
-            parts.append("\(agents.count) agent\(agents.count == 1 ? "" : "s")")
+            if !singleAgents.isEmpty {
+                parts.append("\(singleAgents.count) agent\(singleAgents.count == 1 ? "" : "s")")
+            }
+            if !folders.isEmpty {
+                parts.append("\(folders.count) folder\(folders.count == 1 ? "" : "s")")
+            }
         }
         if !invites.isEmpty {
             parts.append("\(invites.count) invite\(invites.count == 1 ? "" : "s")")
@@ -158,7 +171,7 @@ final class GuestAccessModel: ObservableObject {
                 log.append(LogLine(
                     id: "\(result.machine.alias ?? "")|\(entry.tsMs)|\(index)",
                     entry: entry,
-                    agentName: guest?.grant?.agentName ?? entry.pane,
+                    agentName: entry.agentName ?? guest?.grant?.displayTitle ?? entry.pane,
                     device: guest.flatMap { Self.deviceName(entry.fingerprint, in: $0) }))
             }
         }
@@ -254,7 +267,7 @@ struct GuestAccessSection: View {
         Group {
             if model.people.isEmpty {
                 GuestStyle.card {
-                    Text(model.loaded ? "Nobody has access. Share an agent from its ••• menu."
+                    Text(model.loaded ? "Nobody has access. Share an agent from its ••• menu, or long-press a folder."
                                       : "Loading…")
                         .font(Typography.app(14)).foregroundStyle(Palette.textFaint)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -315,10 +328,16 @@ struct GuestAccessSection: View {
             ForEach(Array(model.invites.enumerated()), id: \.element.id) { index, item in
                 if index > 0 { GuestStyle.divider }
                 HStack(spacing: 12) {
+                    if item.invite.grant?.isFolder == true {
+                        Image(systemName: "folder")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(Palette.textDim)
+                            .frame(width: 24)
+                    }
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.invite.name).font(Typography.app(16, .semibold)).foregroundStyle(Palette.text)
                         Text(inviteDetail(item))
-                            .font(Typography.app(13)).foregroundStyle(Palette.textFaint).lineLimit(1)
+                            .font(Typography.app(13)).foregroundStyle(Palette.textFaint).lineLimit(2)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityElement(children: .combine)
@@ -335,8 +354,22 @@ struct GuestAccessSection: View {
     }
 
     private func inviteDetail(_ item: GuestAccessModel.Invite) -> String {
-        let agent = item.invite.grant?.agentName ?? "An agent"
-        var text = "\(agent) on \(item.machine.label)" + (item.invite.shareGram ? " · Gram shared" : "")
+        let target: String
+        if let grant = item.invite.grant, grant.isFolder {
+            let state: String
+            if grant.folderDeleted {
+                state = " · Folder deleted"
+            } else if let members = grant.folderMembers {
+                state = members.isEmpty ? " · Empty folder"
+                    : " · \(members.count) \(members.count == 1 ? "agent" : "agents")"
+            } else {
+                state = ""
+            }
+            target = "Folder \(grant.displayTitle)\(state)"
+        } else {
+            target = item.invite.grant?.agentName ?? "An agent"
+        }
+        var text = "\(target) on \(item.machine.label)" + (item.invite.shareGram ? " · Gram shared" : "")
         if let expires = item.invite.expiresMs {
             let remaining = Double(expires) / 1000 - Date().timeIntervalSince1970
             text += " · " + GuestPresence.remaining(remaining)

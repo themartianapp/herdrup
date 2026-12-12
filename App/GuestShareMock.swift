@@ -18,6 +18,9 @@ import SwiftUI
 /// - `HERDR_MOCK_ACCOUNT_PEOPLE=1`: the connected machine holds, instead of plotarmordev,
 ///   Nike (account-bound: llm-opt and orgstudio, on her iPhone, MacBook and a browser she
 ///   added today) and sam (a plain share on one iPhone), as in the account-shares design.
+/// - `HERDR_MOCK_FOLDER_SHARE=1`: the daemon offers folder sharing (`guest_folder_share`,
+///   with `agent_groups`): its Research folder holds llm-opt and bench, plotarmordev also
+///   holds Research next to llm-opt, and an invite made for a folder carries a folder grant.
 /// - `HERDR_MOCK_STILL=1`: llm-opt reads idle instead of working. The WORKING pill pulses
 ///   forever, which holds XCUITest's wait-for-idle for a minute per action; only the
 ///   screenshot capture keeps the design's WORKING state.
@@ -29,6 +32,12 @@ enum GuestShareMock {
     static let savedPeerAlias = "5b7e1d20c4a94f3e8d6b0a1c2e3f4a5b"
 
     static let agentStatus = ProcessInfo.processInfo.environment["HERDR_MOCK_STILL"] == "1" ? "idle" : "working"
+
+    /// `HERDR_MOCK_FOLDER_SHARE=1`, and the folder it shares.
+    static let folderShare = ProcessInfo.processInfo.environment["HERDR_MOCK_FOLDER_SHARE"] == "1"
+    static let folderID = "research"
+    static let folderName = "Research"
+    static let folderMembers = ["llm-opt", "bench"]
 
     static let agent: AgentInfo = decodeAgent(
         #"{"pane_id":"w1:p1","terminal_id":"t-llm","name":"llm-opt","agent":"omp","agent_status":"\#(agentStatus)","cwd":"/Users/jerry/repos"}"#)
@@ -109,6 +118,12 @@ final class GuestShareMockStore: @unchecked Sendable {
     private static let fingerprint = "SHA256:9f3a·e71c·04bd·c21e"
     private static let grant: [String: Any] = ["terminal_id": "t-llm", "agent_name": "llm-opt",
                                                "agent_session": ["source": "hook", "agent": "omp", "kind": "session_id", "value": "s1"]]
+    /// `HERDR_MOCK_FOLDER_SHARE=1`: a dynamic folder grant, as herdr's `guest.list` overlays
+    /// it with the folder's live name and members. It has no agent session.
+    private static let folderGrant: [String: Any] = [
+        "folder_id": GuestShareMock.folderID, "folder_name": GuestShareMock.folderName,
+        "folder_members": GuestShareMock.folderMembers, "folder_deleted": false,
+    ]
 
     private init() {
         let env = ProcessInfo.processInfo.environment
@@ -134,6 +149,14 @@ final class GuestShareMockStore: @unchecked Sendable {
             let people = Self.accountPeople(nowMs: nowMs)
             local.guests = people.guests
             local.audit = people.audit
+        }
+        if GuestShareMock.folderShare {
+            // The same device as plotarmordev's llm-opt share, so one person holds both.
+            local.guests.append([
+                "guest_id": "g-plot-research", "name": "plotarmordev", "fingerprint": Self.fingerprint,
+                "device": "iPhone", "grant": Self.folderGrant, "created_ms": today(11, 41),
+                "last_seen_ms": nowMs - 2 * 60 * 1000, "revoked": false,
+            ])
         }
         if env["HERDR_MOCK_GUEST_INVITE"] == "1" {
             local.invites.append(Self.invite(id: "inv-sam", name: "sam", createdMs: nowMs - 60_000))
@@ -208,10 +231,11 @@ final class GuestShareMockStore: @unchecked Sendable {
         return (guests, audit)
     }
 
-    private static func invite(id: String, name: String, createdMs: UInt64, shareGram: Bool = false) -> [String: Any] {
+    private static func invite(id: String, name: String, createdMs: UInt64, shareGram: Bool = false,
+                               grant: [String: Any] = GuestShareMockStore.grant, ttlSecs: UInt64 = 24 * 3600) -> [String: Any] {
         ["invite_id": id, "name": name, "grant": grant, "owner_name": "Jerry",
          "machine_label": GuestShareMock.machineLabel, "created_ms": createdMs,
-         "expires_ms": createdMs + 24 * 3600 * 1000, "used_by": NSNull(), "share_gram": shareGram]
+         "expires_ms": createdMs + ttlSecs * 1000, "used_by": NSNull(), "share_gram": shareGram]
     }
 
     func answer(method: String, params: [String: Any]) -> [String: Any] {
@@ -241,11 +265,20 @@ final class GuestShareMockStore: @unchecked Sendable {
             guard GuestName.isValid(name) else {
                 return ["error": ["code": "guest_invalid_name", "message": "invalid guest name"]]
             }
+            // A folder invite (`folder_id`, `HERDR_MOCK_FOLDER_SHARE=1`) grants the folder, not
+            // llm-opt, and may carry its own `ttl_secs`.
+            let folderID = params["folder_id"] as? String
+            if let folderID, !(GuestShareMock.folderShare && folderID == GuestShareMock.folderID) {
+                return ["error": ["code": "folder_not_found", "message": "no folder \(folderID)"]]
+            }
             inviteSeq += 1
             let invite = Self.invite(id: "inv-\(inviteSeq)", name: name, createdMs: Self.ms(Date()),
-                                     shareGram: params["share_gram"] as? Bool ?? false)
+                                     shareGram: params["share_gram"] as? Bool ?? false,
+                                     grant: folderID == nil ? Self.grant : Self.folderGrant,
+                                     ttlSecs: (params["ttl_secs"] as? NSNumber)?.uint64Value ?? 24 * 3600)
             machine.invites.append(invite)
-            let payload = Base64URLMock.encode(#"{"v":1,"invite_id":"inv-\#(inviteSeq)","guest_name":"\#(name)","agent_name":"llm-opt"}"#)
+            let subject = folderID.map { #""folder_id":"\#($0)""# } ?? #""agent_name":"llm-opt""#
+            let payload = Base64URLMock.encode(#"{"v":1,"invite_id":"inv-\#(inviteSeq)","guest_name":"\#(name)",\#(subject)}"#)
             // An older daemon's '#' web link, which the invite sheet shares in the path form.
             return ["type": "guest_invite", "invite": invite,
                     "url": "herdrup://guest-invite#\(payload)",
@@ -334,7 +367,9 @@ private enum Base64URLMock {
 }
 
 /// Answers `guest.*` from the store, `agent.list` with the share fixtures, and `pane.stream`
-/// with llm-opt's screen; everything else falls through to the shared screenshot mock.
+/// with llm-opt's screen; under `HERDR_MOCK_FOLDER_SHARE=1` also `ping` (folder sharing) and
+/// `agent.groups.get` (the Research folder). Everything else falls through to the shared
+/// screenshot mock.
 struct GuestShareMockTransport: HerdrTransport {
     private let base = MockTransport()
 
@@ -345,6 +380,8 @@ struct GuestShareMockTransport: HerdrTransport {
         }
         if method == "agent.list" { return Self.agentList }
         if method == "machine.status" { return Self.machineStatus }
+        if GuestShareMock.folderShare, method == "ping" { return Self.folderSharePong }
+        if GuestShareMock.folderShare, method == "agent.groups.get" { return Self.folderGroups }
         guard method.hasPrefix("guest.") else { return try await base.roundTrip(requestLine) }
         let params = object["params"] as? [String: Any] ?? [:]
         let answer = GuestShareMockStore.shared.answer(method: method, params: params)
@@ -382,9 +419,25 @@ struct GuestShareMockTransport: HerdrTransport {
     }}}
     """#
 
+    /// A daemon that shares folders: `agent_groups` draws the folders, `guest_folder_share`
+    /// offers Share folder… on a folder's long-press.
+    private static let folderSharePong =
+        #"{"id":"mock","result":{"type":"pong","version":"0.9.5","protocol":22,"capabilities":{"agent_groups":true,"guest_folder_share":true}}}"#
+
+    private static let folderGroups = #"""
+    {"id":"mock","result":{"type":"agent_groups","revision":1,"folders":[
+      {"id":"\#(GuestShareMock.folderID)","name":"\#(GuestShareMock.folderName)","order":0,"members":["llm-opt","bench"]}
+    ],"stars":[]}}
+    """#
+
+    /// bench, Research's second member, runs only under `HERDR_MOCK_FOLDER_SHARE=1`.
+    private static let benchAgent = GuestShareMock.folderShare
+        ? #"{"pane_id":"w1:p2","terminal_id":"t-bench","name":"bench","agent":"claude","agent_status":"idle","cwd":"/Users/jerry/repos/bench"},"#
+        : ""
+
     private static let agentList = #"""
     {"id":"mock","result":{"type":"agent_list","agents":[
-      {"pane_id":"w1:p1","terminal_id":"t-llm","name":"llm-opt","agent":"omp","agent_status":"\#(GuestShareMock.agentStatus)","cwd":"/Users/jerry/repos"},
+      {"pane_id":"w1:p1","terminal_id":"t-llm","name":"llm-opt","agent":"omp","agent_status":"\#(GuestShareMock.agentStatus)","cwd":"/Users/jerry/repos"},\#(benchAgent)
       {"pane_id":"2cc0ffe3a0753cafcf28f46a7bb29351/w1:p2","terminal_id":"2cc0ffe3a0753cafcf28f46a7bb29351/t-voice","name":"2cc0ffe3a0753cafcf28f46a7bb29351/voice","machine_id":"2cc0ffe3a0753cafcf28f46a7bb29351","machine_label":"pi-burj","agent":"claude","agent_status":"idle","cwd":"/home/pi/voice"}
     ]}}
     """#

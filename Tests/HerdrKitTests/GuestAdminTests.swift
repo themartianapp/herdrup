@@ -103,7 +103,8 @@ final class GuestAdminTests: XCTestCase {
 
         let (method, params) = try t.last()
         XCTAssertEqual(method, "guest.list")
-        XCTAssertTrue(params.isEmpty, "a local list sends no params, got \(params)")
+        XCTAssertEqual(params["include_folders"] as? Bool, true, "guest.list must request folder grants")
+        XCTAssertNil(params["machine"], "a local list must not name a machine, got \(params)")
 
         XCTAssertEqual(listing.guests.count, 3)
         XCTAssertFalse(listing.guests[2].revoked, "an absent revoked flag means not revoked")

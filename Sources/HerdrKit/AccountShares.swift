@@ -10,16 +10,31 @@ public struct AccountShare: Equatable, Hashable, Sendable, Identifiable {
     public let agentName: String
     public let ownerName: String
     public let machineLabel: String
+    public let folderID: String?
+    public let folderName: String?
 
     /// The item id, and the id of the `GuestAccess` it becomes: `<host_id>/<guest_id>`.
     public var id: String { "\(endpoint.hostID)/\(guestID)" }
 
-    public init(guestID: String, endpoint: RelayEndpoint, agentName: String, ownerName: String, machineLabel: String) {
+    public var isFolder: Bool { folderID != nil }
+
+    public var displayTitle: String {
+        if let folderID {
+            if let folderName, !folderName.isEmpty { return folderName }
+            return folderID
+        }
+        return agentName
+    }
+
+    public init(guestID: String, endpoint: RelayEndpoint, agentName: String, ownerName: String,
+                machineLabel: String, folderID: String? = nil, folderName: String? = nil) {
         self.guestID = guestID
         self.endpoint = endpoint
         self.agentName = agentName
         self.ownerName = ownerName
         self.machineLabel = machineLabel
+        self.folderID = folderID.flatMap { $0.isEmpty ? nil : $0 }
+        self.folderName = folderName.flatMap { $0.isEmpty ? nil : $0 }
     }
 
     /// The account's item as a share to list; nil when its relay or node key can't be used.
@@ -44,10 +59,15 @@ extension SyncShare {
     /// The item an account-bound share is saved as: where to reach it and what to show, from
     /// the allowlisted fields only. `relay` is the relay's canonical base (origin plus path,
     /// no trailing slash), never an invite link.
+    ///
+    /// For a dynamic folder share, `agentName` carries the folder's display title so the item
+    /// stays strictly within `AccountService`'s allowlisted `shares` schema across all clients;
+    /// when another device opens the share (`GuestSession.open`), the host's hello reply
+    /// supplies the authoritative `folder: { id, name, deleted }` and `features.folder: true`.
     public init(_ access: GuestAccess) {
         self.init(relay: Self.relayBase(access.endpoint.relay), hostID: access.endpoint.hostID,
                   nodePub: Base64URL.encode(access.endpoint.hostPublicKey), guestID: access.guestID,
-                  agentName: access.agentName, ownerName: access.ownerName, machineLabel: access.machineLabel)
+                  agentName: access.displayTitle, ownerName: access.ownerName, machineLabel: access.machineLabel)
     }
 
     static func relayBase(_ url: URL) -> String {
@@ -92,10 +112,11 @@ extension GuestSession {
 
 extension GuestSession.ExpectedGrant {
     /// A share opened from the account: its grant is selected, and only the host knows the
-    /// guest's name.
+    /// guest's name (and for a folder share, the authoritative `folder` object).
     init(_ share: AccountShare) {
         self.init(guestID: share.guestID, guestName: nil, machineLabel: share.machineLabel,
-                  ownerName: share.ownerName, agentName: share.agentName)
+                  ownerName: share.ownerName, agentName: share.agentName,
+                  folderID: share.folderID, folderName: share.folderName)
     }
 }
 

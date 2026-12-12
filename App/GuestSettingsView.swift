@@ -34,7 +34,7 @@ struct SharedWithYouContent: View {
                 GuestShellStyle.divider
                 GuestShellStyle.keyValue("Shared by") { value(access.ownerName) }
                 GuestShellStyle.divider
-                GuestShellStyle.keyValue("Agent") { mono(access.agentName, Palette.text) }
+                GuestShellStyle.keyValue(access.isFolder ? "Folder" : "Agent") { mono(access.displayTitle, Palette.text) }
                 GuestShellStyle.divider
                 GuestShellStyle.keyValue("You appear as") { mono(access.guestName, GuestShellStyle.label) }
             }
@@ -63,9 +63,10 @@ struct SharedWithYouContent: View {
                 .buttonStyle(.capsule(.secondary, .large, fullWidth: true))
                 .padding(.horizontal, 16).padding(.top, 30)
                 .accessibilityIdentifier("guest-leave")
+            let target = access.isFolder ? "folder \(access.displayTitle)" : access.displayTitle
             Text(access.accountBound
-                 ? "You stop seeing \(access.agentName) on all your devices. To come back, \(access.ownerName) has to send a new invite."
-                 : "You stop seeing \(access.agentName). To come back, \(access.ownerName) has to send a new invite.")
+                 ? "You stop seeing \(target) on all your devices. To come back, \(access.ownerName) has to send a new invite."
+                 : "You stop seeing \(target). To come back, \(access.ownerName) has to send a new invite.")
                 .font(Typography.app(13)).foregroundStyle(Palette.textFaint)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 30).padding(.top, 10)
@@ -82,11 +83,12 @@ struct SharedWithYouContent: View {
     /// Signed out, a share in the account leaves this device now and the account at the next
     /// sign-in to it (the ledger keeps the leave).
     private var leaveMessage: String {
-        guard access.accountBound else { return "\(access.agentName) disappears from this phone." }
+        let target = access.isFolder ? "Folder \(access.displayTitle)" : access.displayTitle
+        guard access.accountBound else { return "\(target) disappears from this phone." }
         guard HerdrUpAccount.shared.signedIn else {
-            return "\(access.agentName) disappears from this phone now, and from your other devices when you sign in to HerdrUp here again."
+            return "\(target) disappears from this phone now, and from your other devices when you sign in to HerdrUp here again."
         }
-        return "\(access.agentName) disappears from every device of your HerdrUp account."
+        return "\(target) disappears from every device of your HerdrUp account."
     }
 
     private func value(_ text: String) -> some View {
@@ -108,15 +110,25 @@ struct GuestShareCardLabel: View {
     var body: some View {
         let title = DesignTokens.Text.MachineCardTitle.self
         let size = DesignTokens.Size.machineCardAvatar
-        let first = access.agentName.prefix(1).uppercased()
+        let first = access.displayTitle.prefix(1).uppercased()
         HStack(spacing: 14) {
-            Text(first.isEmpty ? "?" : first)
-                .font(Typography.app(size * 0.43, .bold)).foregroundStyle(.white)
-                .frame(width: size, height: size)
-                .background(Circle().fill(AgentIdentity.gradient(for: nil)))
-                .accessibilityHidden(true)
+            if access.isFolder {
+                Image(systemName: "folder.fill")
+                    .font(.system(size: size * 0.42, weight: .semibold))
+                    .foregroundStyle(Palette.text)
+                    .frame(width: size, height: size)
+                    .background(Circle().fill(Palette.surfaceRaised))
+                    .overlay(Circle().stroke(Palette.hairline, lineWidth: 1))
+                    .accessibilityHidden(true)
+            } else {
+                Text(first.isEmpty ? "?" : first)
+                    .font(Typography.app(size * 0.43, .bold)).foregroundStyle(.white)
+                    .frame(width: size, height: size)
+                    .background(Circle().fill(AgentIdentity.gradient(for: nil)))
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 0) {
-                Text(access.agentName)
+                Text(access.displayTitle)
                     .font(Typography.app(title.size, title.weight)).foregroundStyle(Palette.text)
                     .lineLimit(1)
                 Text("Shared by \(access.ownerName)")
@@ -224,6 +236,7 @@ struct GuestNotificationsControl: View {
 
     private func detail(_ status: GuestPushPolicy.Status) -> String {
         let gram = push.hostFeatures[access.id]?.gram == true
+        let subject = access.isFolder ? "an agent in \(access.displayTitle)" : access.displayTitle
         let kinds = gram ? "needs \(access.ownerName), finishes or stops, and when it sends a Gram"
                          : "needs \(access.ownerName), finishes or stops"
         switch status {
@@ -231,8 +244,8 @@ struct GuestNotificationsControl: View {
             return push.hostFeatures[access.id] == nil
                 ? "Waiting for \(access.machineLabel)."
                 : "\(access.machineLabel) can't send notifications to guests yet."
-        case .on: return "You hear when \(access.agentName) \(kinds)."
-        case .off: return "Turn on to hear when \(access.agentName) \(kinds)."
+        case .on: return "You hear when \(subject) \(kinds)."
+        case .off: return "Turn on to hear when \(subject) \(kinds)."
         case .denied: return "iOS doesn't let HerdrUp notify you. Turn on Allow Notifications in Settings."
         case .failed(let reason): return reason
         }

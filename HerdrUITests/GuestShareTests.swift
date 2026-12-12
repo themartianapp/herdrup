@@ -308,6 +308,60 @@ final class GuestShareTests: XCTestCase {
         shoot("guest-gram-owner-guest-toggle")
     }
 
+    // MARK: Folder sharing (#1257)
+
+    /// `HERDR_MOCK_FOLDER_SHARE=1`: the daemon shares folders, Research holds llm-opt and
+    /// bench, and plotarmordev holds Research next to llm-opt.
+    private static let folderShare = ["HERDR_MOCK_FOLDER_SHARE": "1"]
+
+    /// Research's long-press offers Share folder…, whose sheet names the folder and the live
+    /// agents the guest will see; the invite it creates grants the folder.
+    func testFolderShareSheetNamesTheFolderAndItsAgents() {
+        launch("sharedaccesshome", environment: Self.folderShare)
+        // HERDR_MOCK_STILL keeps every agent idle, so Research sits in the shut Idle group.
+        let idle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch
+        XCTAssertTrue(idle.waitForHittable(timeout: 20), "the home shows the Idle group")
+        idle.tap()
+        let folder = element("agent-folder-research")
+        XCTAssertTrue(folder.waitForHittable(timeout: 10), "the home lists the Research folder")
+        folder.press(forDuration: 1.0)
+        let share = app.buttons["Share folder…"]
+        XCTAssertTrue(share.waitForHittable(timeout: 5), "a folder's long-press offers Share folder…")
+        share.tap()
+
+        XCTAssertTrue(app.staticTexts["Share folder Research"].exists(within: Self.actionTimeout),
+                      "the sheet names the folder")
+        XCTAssertTrue(text(containing: "2 agents in folder: llm-opt, bench").exists,
+                      "the sheet lists the folder's live agents")
+        XCTAssertTrue(element("guest-share-folder-summary").exists)
+        shoot("guest-folder-owner-share-sheet")
+
+        typeGuestName("sam\n")
+        element("guest-share-create").tap()
+        XCTAssertTrue(element("guest-invite-qr").exists(within: Self.actionTimeout),
+                      "the daemon took the folder invite")
+        // The invite replaces the sheet with a fade; shoot it once Send… is live and the fade is over.
+        XCTAssertTrue(element("guest-invite-send").waitForHittable(timeout: 5), "Send… is live")
+        _ = XCTWaiter.wait(for: [XCTestExpectation(description: "invite fade")], timeout: 0.8)
+        shoot("guest-folder-owner-invite")
+    }
+
+    /// One person holding a folder and an agent: the page titles the section for both and
+    /// the folder row lists its live agents, with its own Remove.
+    func testPersonPageListsAFolderNextToAnAgent() {
+        launch("sharedaccess", environment: Self.folderShare)
+        openSharedAccess()
+        openPerson("plotarmordev")
+        XCTAssertTrue(text(containing: "AGENTS & FOLDERS").exists(within: Self.actionTimeout),
+                      "a person with a folder and an agent gets one section for both")
+        let folder = element("guest-agent-Research")
+        XCTAssertTrue(folder.exists, "the folder grant is listed")
+        XCTAssertTrue(folder.label.contains("2 agents: llm-opt, bench"), "the row lists Research's agents: \(folder.label)")
+        XCTAssertTrue(element("guest-agent-llm-opt").exists, "the agent grant is listed beside it")
+        XCTAssertTrue(element("guest-agent-remove-Research").exists, "the folder can be removed on its own")
+        shoot("guest-folder-owner-person")
+    }
+
     // MARK: People with a HerdrUp account (account-linked shares, frames o1-o3)
 
     /// The account-shares design's people (`HERDR_MOCK_ACCOUNT_PEOPLE=1`): Nike holds llm-opt

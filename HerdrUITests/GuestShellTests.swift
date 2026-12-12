@@ -43,6 +43,21 @@ final class GuestShellTests: XCTestCase {
         attach(app, "guest-home")
     }
 
+    /// A dynamic folder share (#1257) lists exactly the folder's live agents the host sends,
+    /// under a subtitle naming the folder.
+    func testFolderShareHomeListsTheFoldersLiveAgents() {
+        let app = XCUIApplication.launched(mock: "guest",
+                                           environment: ["HERDR_MOCK_GUEST_FOLDER": "1", "HERDR_MOCK_STILL": "1"])
+
+        let llm = app.buttons["guest-folder-agent-llm-opt"]
+        XCTAssertTrue(llm.exists(within: 10), "the folder's llm-opt should render")
+        XCTAssertTrue(app.buttons["guest-folder-agent-enyo-ui"].exists, "the folder's enyo-ui should render")
+        XCTAssertTrue(app.staticTexts["Shared by Jerry · Folder Research · 2 agents"].exists,
+                      "the subtitle should name the folder and count its live agents")
+        XCTAssertFalse(app.staticTexts["jarvis"].exists, "an agent outside the folder must not render")
+        attach(app, "guest-folder-home")
+    }
+
     func testLeaveRemovesTheShare() {
         let app = XCUIApplication.launched(mock: "guest")
         XCTAssertTrue(app.buttons["guest-agent-row"].exists(within: 10))

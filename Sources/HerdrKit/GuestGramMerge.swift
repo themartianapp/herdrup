@@ -241,13 +241,14 @@ extension GuestAccess {
     /// first 6 characters, then the grant's guest id.
     public static func recipientLabels(_ shares: [GuestAccess]) -> [GuestAccess.ID: String] {
         func label(_ share: GuestAccess, level: Int) -> String {
-            let parts = [share.agentName, share.ownerName, share.machineLabel, share.agentTarget,
+            let scopeID = share.folderID ?? share.agentTarget
+            let parts = [share.displayTitle, share.ownerName, share.machineLabel, scopeID,
                          String(share.endpoint.hostID.prefix(6)), share.guestID]
             let count = [1, 3, 4, 5, 6][min(level, 4)]
             return parts.prefix(count).joined(separator: " · ")
         }
         var labels: [GuestAccess.ID: String] = [:]
-        for (_, group) in Dictionary(grouping: shares, by: \.agentName) {
+        for (_, group) in Dictionary(grouping: shares, by: \.displayTitle) {
             var levels = [GuestAccess.ID: Int](uniqueKeysWithValues: group.map { ($0.id, 0) })
             for _ in 0..<5 {
                 let current = group.map { ($0, label($0, level: levels[$0.id] ?? 0)) }

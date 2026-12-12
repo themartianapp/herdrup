@@ -576,6 +576,51 @@ public struct AgentInfo: Decodable, Equatable, Sendable, Identifiable {
     }
 }
 
+/// Live folder metadata returned by `agent.list` and the guest `hello` reply for a dynamic
+/// folder share (`jerryfane/herdr#870`).
+public struct GuestFolderInfo: Codable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let name: String
+    public let deleted: Bool
+
+    public init(id: String, name: String, deleted: Bool = false) {
+        self.id = id
+        self.name = name
+        self.deleted = deleted
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, deleted
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        deleted = try c.decodeIfPresent(Bool.self, forKey: .deleted) ?? false
+    }
+
+    /// Reads `folder` from a decoded guest hello reply; returns nil when absent or missing an id.
+    public init?(helloReply: [String: Any]) {
+        guard let folder = helloReply["folder"] as? [String: Any],
+              let rawID = folder["id"] as? String else { return nil }
+        let id = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty, id.count <= GuestInvite.maxLabelLength,
+              !id.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+        else { return nil }
+        let rawName = (folder["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let name: String
+        if rawName.count <= GuestInvite.maxLabelLength,
+           !rawName.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
+            name = rawName
+        } else {
+            name = ""
+        }
+        let deleted = folder["deleted"] as? Bool ?? false
+        self.init(id: id, name: name, deleted: deleted)
+    }
+}
+
 struct AgentListResult: Decodable {
     let agents: [AgentInfo]
     /// The answering daemon's own `ping` capabilities. Absent on daemons that
@@ -583,9 +628,11 @@ struct AgentListResult: Decodable {
     let originCapabilities: ServerCapabilities?
     /// The answering daemon's install id. Absent on daemons that predate the field.
     let originMachineID: String?
+    /// Present on guest `agent.list` replies for a dynamic folder share.
+    let folder: GuestFolderInfo?
 
     enum CodingKeys: String, CodingKey {
-        case agents
+        case agents, folder
         case originCapabilities = "origin_capabilities"
         case originMachineID = "origin_machine_id"
     }
@@ -599,11 +646,15 @@ public struct AgentListing: Sendable, Equatable {
     public let agents: [AgentInfo]
     public let originCapabilities: ServerCapabilities?
     public let originMachineID: String?
+    /// Present on guest `agent.list` replies for a dynamic folder share.
+    public let folder: GuestFolderInfo?
 
-    public init(agents: [AgentInfo], originCapabilities: ServerCapabilities?, originMachineID: String? = nil) {
+    public init(agents: [AgentInfo], originCapabilities: ServerCapabilities?,
+                originMachineID: String? = nil, folder: GuestFolderInfo? = nil) {
         self.agents = agents
         self.originCapabilities = originCapabilities
         self.originMachineID = originMachineID
+        self.folder = folder
     }
 }
 
@@ -1344,6 +1395,9 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
     /// `AgentInfo.background_work` and the `agent.background_work_changed` event: counts of
     /// running subagents, gitmoot reviews, and CI checks for omp and agy agents.
     public let agentBackgroundWork: Bool
+    /// `guest.invite.create` accepts `folder_id` for dynamic folder sharing with guests
+    /// (`jerryfane/herdr#870`). False on older daemons, where clients hide "Share folder…".
+    public let guestFolderShare: Bool
 
     enum CodingKeys: String, CodingKey {
         case liveHandoff = "live_handoff"
@@ -1375,6 +1429,7 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         case transcriptMaxBytes = "transcript_max_bytes"
         case gramReply = "gram_reply"
         case agentBackgroundWork = "agent_background_work"
+        case guestFolderShare = "guest_folder_share"
     }
 
     public init(from decoder: Decoder) throws {
@@ -1411,6 +1466,7 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         transcriptMaxBytes = try c.decodeIfPresent(Bool.self, forKey: .transcriptMaxBytes) ?? false
         gramReply = try c.decodeIfPresent(Bool.self, forKey: .gramReply) ?? false
         agentBackgroundWork = try c.decodeIfPresent(Bool.self, forKey: .agentBackgroundWork) ?? false
+        guestFolderShare = try c.decodeIfPresent(Bool.self, forKey: .guestFolderShare) ?? false
     }
 }
 

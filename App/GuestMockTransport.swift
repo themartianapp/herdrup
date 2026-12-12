@@ -16,7 +16,7 @@ struct GuestMockTransport: HerdrTransport {
 
     let scenario: Scenario
     /// The grant this connection authenticates as; `agent.list` answers what the host
-    /// lists to it (`listedAgentsJSON`).
+    /// lists to it (`listedAgentsJSON`), with the folder for a folder grant.
     let share: GuestAccess
     /// Hears each call's hello features, like `RelayTransport`'s.
     let onFeatures: (@Sendable (GuestFeatures) -> Void)?
@@ -86,6 +86,17 @@ struct GuestMockTransport: HerdrTransport {
             hostID: "AAECAwQFBgcICQoLDA0ODw",
             hostPublicKey: Data(repeating: 7, count: 32)),
         acceptedAt: Date(timeIntervalSince1970: 1_790_000_000))
+
+    /// `HERDR_MOCK_GUEST_FOLDER=1`: the guest holds a dynamic folder share (Research) instead,
+    /// whose live members are llm-opt and enyo-ui.
+    static let folderAccess = GuestAccess(
+        guestID: "g-research", guestName: access.guestName, machineLabel: access.machineLabel,
+        ownerName: access.ownerName, agentName: "", agentTarget: "", endpoint: access.endpoint,
+        acceptedAt: access.acceptedAt, folderID: "research", folderName: "Research")
+
+    /// The share the `guest` screenshot mode seeds: Research under `HERDR_MOCK_GUEST_FOLDER=1`.
+    static let homeAccess = ProcessInfo.processInfo.environment["HERDR_MOCK_GUEST_FOLDER"] == "1"
+        ? folderAccess : access
 
     /// `HERDR_MOCK_GUEST_ACCT=1`: the host takes HerdrUp accounts (`"acct": 1`), so Accept
     /// offers 2A (Add to my account / Only this device).
@@ -265,7 +276,10 @@ struct GuestMockTransport: HerdrTransport {
             let reply = await TopicsMock.guest.reply(method: method, id: id, params: params)
             return reply ?? Self.errorLine(id: id, code: "guest_forbidden", message: "guests can't call \(method)")
         case "agent.list":
-            return #"{"id":"\#(id)","result":{"type":"agent_list","agents":[\#(listedAgentsJSON)]}}"#
+            let folder = share.folderID.map {
+                #","folder":{"id":"\#($0)","name":"\#(share.folderName ?? "")","deleted":false}"#
+            } ?? ""
+            return #"{"id":"\#(id)","result":{"type":"agent_list","agents":[\#(listedAgentsJSON)]\#(folder)}}"#
         case "agent.get":
             return #"{"id":"\#(id)","result":{"type":"agent_info","agent":\#(sharedAgentJSON)}}"#
         case "agent.answer":
@@ -460,8 +474,10 @@ struct GuestMockTransport: HerdrTransport {
         #"{"terminal_id":"w2-4","pane_id":"w2-4","name":"enyo-ui","agent":"omp","display_agent":"omp","agent_status":"idle","guest_running":true}"#
 
     /// What the host lists to `share`: its agent, plus one that was not shared (which the
-    /// UI must drop). A grant whose agent's terminal is gone gets only the unshared one.
+    /// UI must drop). A grant whose agent's terminal is gone gets only the unshared one. A
+    /// folder grant gets exactly the folder's live members, llm-opt and enyo-ui.
     private var listedAgentsJSON: String {
+        if share.isFolder { return [sharedAgentJSON, Self.enyoAgentJSON].joined(separator: ",") }
         let shared: String? = switch share.agentTarget {
         case Self.access.agentTarget: sharedAgentJSON
         case "w2-4": Self.enyoAgentJSON

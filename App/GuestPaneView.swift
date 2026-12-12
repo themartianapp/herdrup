@@ -25,14 +25,18 @@ struct GuestPaneView: View {
 
     init(client: HerdrClient, access: GuestAccess, features: GuestFeaturesModel,
          agentBinding: GuestAgentBindingModel = GuestAgentBindingModel(),
+         initialFolderSiblings: [AgentInfo] = [],
          tab: Binding<GuestPaneTab>, gramUnread: Int = 0, onOpenGram: (() -> Void)? = nil,
          callProbes: Bool = true, onClose: @escaping () -> Void) {
-        let initial = access.effective(with: agentBinding.latest)
+        let initial = access.isFolder ? access : access.effective(with: agentBinding.latest)
         self.client = client
         self.access = initial
         self.features = features
         self.agentBinding = agentBinding
         _targetModels = StateObject(wrappedValue: GuestTargetModels(target: initial.agentTarget))
+        _activeMemberTarget = State(initialValue: initial.agentTarget)
+        _activeMemberName = State(initialValue: initial.agentName)
+        _folderSiblings = State(initialValue: initialFolderSiblings)
         _tab = tab
         self.gramUnread = gramUnread
         self.onOpenGram = onOpenGram
@@ -41,14 +45,25 @@ struct GuestPaneView: View {
     }
 
     /// Live share for SwiftUI body rendering (tracks both parent updates and live rebinds).
+    /// For a folder share, preserves the selected member's target and name while pulling live
+    /// folder metadata (rename/deleted) from `SharedMachinesStore`.
     private var displayAccess: GuestAccess {
-        access.effective(with: agentBinding.current ?? agentBinding.latest)
+        if access.isFolder {
+            let base = SharedMachinesStore.shared.access(id: access.id) ?? access
+            return GuestAccess(
+                guestID: base.guestID, guestName: base.guestName, machineLabel: base.machineLabel,
+                ownerName: base.ownerName, agentName: activeMemberName, agentTarget: activeMemberTarget,
+                endpoint: base.endpoint, acceptedAt: base.acceptedAt, accountBound: base.accountBound,
+                folderID: base.folderID, folderName: base.folderName, folderDeleted: base.folderDeleted)
+        }
+        return access.effective(with: agentBinding.current ?? agentBinding.latest)
     }
 
     /// Live share for long-running tasks (`pollLoop` / `refresh` / `send`) whose captured
     /// `self.access` predates a rebind or rename.
     private var currentAccess: GuestAccess {
-        (SharedMachinesStore.shared.access(id: access.id) ?? access)
+        if access.isFolder { return displayAccess }
+        return (SharedMachinesStore.shared.access(id: access.id) ?? access)
             .effective(with: agentBinding.latest)
     }
 
@@ -81,6 +96,8 @@ struct GuestPaneView: View {
         case running
         /// The agent isn't the pane's foreground program; the host refuses guests until it is.
         case paused
+        /// Folder share: this agent was removed from the shared folder or the folder was deleted.
+        case removedFromFolder
         case offline
         /// Revoked or otherwise gone for good.
         case lost
@@ -90,6 +107,12 @@ struct GuestPaneView: View {
     static let maxPromptBytes = 32 * 1024
     private static let pollNanoseconds: UInt64 = 5_000_000_000
 
+    /// Selected member target & name when viewing an agent inside a dynamic folder share.
+    @State private var activeMemberTarget: String
+    @State private var activeMemberName: String
+    /// Other live agents currently in the same shared folder (for quick switching in the header).
+    @State private var folderSiblings: [AgentInfo]
+    @State private var folderRemovedReason: String?
     @State private var agent: AgentInfo?
     /// `agentBinding.revision` when `agent` was last listed, so a rebind/rename immediately
     /// invalidates stale cached agent metadata or name.
@@ -171,6 +194,7 @@ struct GuestPaneView: View {
     /// so a rebind/rename never pairs an old listed name with a new target.
     private var liveAgentName: String {
         let current = displayAccess
+        if current.isFolder { return current.liveAgentName(listed: matchedAgent) }
         guard agentBindingRevision == agentBinding.revision else { return current.agentName }
         return current.liveAgentName(listed: matchedAgent)
     }
@@ -281,7 +305,8 @@ struct GuestPaneView: View {
                 }
                 if guestPush.asking == displayAccess.id, let current = features.current {
                     GuestPushPrompt(
-                        agentName: displayAccess.agentName, ownerName: displayAccess.ownerName, gram: current.gram,
+                        agentName: displayAccess.isFolder ? "folder \(displayAccess.displayTitle)" : displayAccess.agentName,
+                        ownerName: displayAccess.ownerName, gram: current.gram,
                         onEnable: {
                             Task { await guestPush.turnOn(displayAccess, client: client) }
                         },
@@ -513,6 +538,33 @@ struct GuestPaneView: View {
                     onNext: { stepFind(.forward) }, onPrevious: { stepFind(.backward) },
                     identifierPrefix: "guest-find")
                     .transition(AppMotion.opacityTransition)
+            } else if displayAccess.isFolder && folderSiblings.count > 1 {
+                Menu {
+                    ForEach(folderSiblings) { sibling in
+                        let siblingTarget = (sibling.terminalID?.isEmpty == false ? sibling.terminalID! : sibling.paneID)
+                        let siblingName = (sibling.name?.isEmpty == false ? sibling.name! : sibling.displayName)
+                        Button {
+                            switchFolderMember(to: sibling)
+                        } label: {
+                            if siblingTarget == activeMemberTarget {
+                                Label(siblingName, systemImage: "checkmark")
+                            } else {
+                                Text(siblingName)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(heading).font(Typography.app(16, .semibold))
+                            .foregroundStyle(Palette.text).lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Palette.textFaint)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .accessibilityIdentifier("guest-folder-switcher")
+                .transition(AppMotion.opacityTransition)
             } else {
                 Text(heading).font(Typography.app(16, .semibold))
                     .foregroundStyle(Palette.text).lineLimit(1)
@@ -614,7 +666,9 @@ struct GuestPaneView: View {
     private var statusRow: some View {
         HStack(spacing: 8) {
             statusPill
-            SharedByChip(owner: access.ownerName)
+            SharedByChip(owner: displayAccess.isFolder
+                         ? "\(displayAccess.ownerName) · \(displayAccess.displayTitle)"
+                         : displayAccess.ownerName)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 16)
@@ -626,8 +680,14 @@ struct GuestPaneView: View {
         case .connecting:
             GuestStatusPill(label: "CONNECTING", color: Palette.textDim, dot: .idle,
                             fill: Palette.surfaceRaised, working: false)
-        case .paused, .offline, .lost:
-            GuestStatusPill(label: availability == .offline ? "OFFLINE" : availability == .lost ? "ACCESS REMOVED" : "NOT RUNNING",
+        case .paused, .removedFromFolder, .offline, .lost:
+            let label = switch availability {
+            case .offline: "OFFLINE"
+            case .lost: "ACCESS REMOVED"
+            case .removedFromFolder: "REMOVED"
+            default: "NOT RUNNING"
+            }
+            GuestStatusPill(label: label,
                             color: Palette.textDim, dot: .idle, fill: Palette.surfaceRaised,
                             working: false)
         case .running:
@@ -738,12 +798,17 @@ struct GuestPaneView: View {
         case .paused:
             return ("pause.fill", "\(displayAccess.agentName) isn't running",
                     "The shared agent isn't available in this terminal. Your messages and files so far are still in the transcript.")
+        case .removedFromFolder:
+            let title = displayAccess.folderDeleted ? "Folder deleted" : "Removed from folder"
+            let detail = folderRemovedReason
+                ?? "\(displayAccess.agentName) is no longer in folder \(displayAccess.displayTitle). Go back to see the remaining agents."
+            return ("folder.badge.minus", title, detail)
         case .offline:
             return ("wifi.slash", "\(displayAccess.machineLabel) is offline",
                     "HerdrUp will reconnect when \(displayAccess.ownerName)'s machine is back online.")
         case .lost:
-            return ("lock.fill", "Your access to \(displayAccess.agentName) has ended",
-                    "\(displayAccess.ownerName) removed your access. Ask \(displayAccess.ownerName) for a new invite to talk to \(displayAccess.agentName) again.")
+            return ("lock.fill", "Your access to \(displayAccess.isFolder ? "folder \(displayAccess.displayTitle)" : displayAccess.agentName) has ended",
+                    "\(displayAccess.ownerName) removed your access. Ask \(displayAccess.ownerName) for a new invite to talk to \(displayAccess.isFolder ? "folder \(displayAccess.displayTitle)" : displayAccess.agentName) again.")
         case .connecting, .running:
             return nil
         }
@@ -830,6 +895,7 @@ struct GuestPaneView: View {
         switch availability {
         case .connecting: return Text("Connecting…")
         case .paused: return Text("Agent unavailable")
+        case .removedFromFolder: return Text("Removed from folder")
         case .offline: return Text("Machine offline")
         case .lost: return Text("Access removed")
         case .running: break
@@ -1038,11 +1104,55 @@ struct GuestPaneView: View {
         return true
     }
 
+    private func switchFolderMember(to sibling: AgentInfo) {
+        let nextTarget = (sibling.terminalID?.isEmpty == false ? sibling.terminalID! : sibling.paneID)
+        let nextName = (sibling.name?.isEmpty == false ? sibling.name! : sibling.displayName)
+        guard nextTarget != activeMemberTarget else { return }
+        activeMemberTarget = nextTarget
+        activeMemberName = nextName
+        agent = sibling
+        folderRemovedReason = nil
+        availability = sibling.guestRunning != false ? .running : .paused
+        streamGen += 1
+        rebindTargetModels(to: nextTarget)
+    }
+
     private func refresh() async {
         let baseAccess = access
         let shareID = access.id
         let bindingModel = agentBinding
         do {
+            if baseAccess.isFolder {
+                let listing = try await client.agentListing()
+                if let folder = listing.folder {
+                    SharedMachinesStore.shared.updateFolder(id: shareID, folder: folder)
+                }
+                let current = currentAccess
+                if listing.folder?.deleted == true || current.folderDeleted {
+                    folderSiblings = []
+                    agent = nil
+                    folderRemovedReason = "\(current.ownerName) deleted the \(current.displayTitle) folder."
+                    connectionNote = nil
+                    setAvailability(.removedFromFolder)
+                    return
+                }
+                folderSiblings = listing.agents
+                if let matched = current.selectSharedAgent(in: listing.agents) {
+                    agent = matched
+                    if let name = matched.name, !name.isEmpty, name != activeMemberName {
+                        activeMemberName = name
+                    }
+                    folderRemovedReason = nil
+                    connectionNote = nil
+                    setAvailability(matched.guestRunning != false ? .running : .paused)
+                } else {
+                    agent = nil
+                    folderRemovedReason = "\(activeMemberName) is no longer in folder \(current.displayTitle)."
+                    connectionNote = nil
+                    setAvailability(.removedFromFolder)
+                }
+                return
+            }
             let outcome = try await GuestAccess.fetchSharedAgentListing(
                 client: client,
                 bindingState: bindingModel.state,
@@ -1107,6 +1217,12 @@ struct GuestPaneView: View {
         guard let guest = GuestError.classify(error) else { return false }
         if guest.isAccessLost || guest == .revoked {
             setAvailability(.lost)
+        } else if guest == .forbidden, currentAccess.isFolder {
+            // Mid-session removal of this agent from the shared folder (or folder deletion):
+            // drop cached listing and refresh immediately so the pane transitions cleanly
+            // without spinning.
+            client.noteAgentListChanged()
+            Task { await refresh() }
         } else if guest == .paused {
             setAvailability(.paused)
         } else if guest == .hostOffline {

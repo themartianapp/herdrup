@@ -62,7 +62,7 @@ struct GuestGramTab: View {
                     let newest = merge.items.last
                     return GramConversationRow(
                         title: "All agents",
-                        avatarNames: inbox.shares.map(\.agentName),
+                        avatarNames: inbox.shares.map(\.displayTitle),
                         systemImage: inbox.shares.isEmpty ? "bubble.left.and.bubble.right.fill" : nil,
                         preview: newest.map { preview($0.message, agent: inbox.agentName($0.grant)) }
                             ?? AttributedString("\(inbox.shares.count) shared agents"),
@@ -81,14 +81,15 @@ struct GuestGramTab: View {
                     }
                     ForEach(group.shares) { share in
                         let key = GuestGramSelectionKey.grant(share.id)
-                        row(key, identifier: "guest-gram-agent-\(share.agentTarget)", selected: selected == key) {
+                        let rowID = share.folderID ?? share.agentTarget
+                        row(key, identifier: "guest-gram-agent-\(rowID)", selected: selected == key) {
                             let newest = inbox.merge(key).items.last
                             let unread = inbox.unread(share.id)
                             return GramConversationRow(
                                 title: inbox.label(share.id),
-                                avatarNames: [share.agentName],
-                                systemImage: nil,
-                                preview: newest.map { preview($0.message, agent: share.agentName) }
+                                avatarNames: share.isFolder ? [] : [share.displayTitle],
+                                systemImage: share.isFolder ? "folder.fill" : nil,
+                                preview: newest.map { preview($0.message, agent: share.displayTitle) }
                                     ?? AttributedString("No Grams yet"),
                                 time: newest?.message.createdAt,
                                 unread: unread > 0,
@@ -190,6 +191,8 @@ struct GuestGramConversation: View {
     @State private var expanded: [String: Set<Int>] = [:]
     /// The composer's chosen agent; nil follows the merge's default.
     @State private var target: GuestAccess.ID?
+    /// For a dynamic folder share, the chosen live folder member to address.
+    @State private var folderMemberTarget: String?
     @State private var draft = ""
     @State private var sending = false
     @State private var sendError: String?
@@ -391,8 +394,12 @@ struct GuestGramConversation: View {
             onSetExpanded: { segment, open in
                 if open { expanded[row.id, default: []].insert(segment) } else { expanded[row.id]?.remove(segment) }
             },
-            onReply: selection == .all ? {
+            onReply: (selection == .all || inbox.access(grant)?.isFolder == true) ? {
                 target = grant
+                if inbox.access(grant)?.isFolder == true {
+                    let member = row.item.message.isFromAgent ? row.item.message.from : row.item.message.to
+                    if let member, !member.isEmpty { folderMemberTarget = member }
+                }
                 composerFocused = true
             } : nil,
             startsGroup: row.entry.startsGroup,
@@ -516,35 +523,86 @@ struct GuestGramConversation: View {
         merge.target(choosing: target)
     }
 
+    private func resolvedFolderMember(for grantID: GuestAccess.ID?, merge: GuestGramMerge) -> String? {
+        guard let grantID, inbox.access(grantID)?.isFolder == true else { return nil }
+        let liveMembers = inbox.members(for: grantID)
+        if let picked = folderMemberTarget, liveMembers.contains(picked) { return picked }
+        if let latest = merge.items.last(where: { $0.grant == grantID && $0.message.isFromAgent && liveMembers.contains($0.message.from) })?.message.from {
+            return latest
+        }
+        return liveMembers.first
+    }
+
     private func composer(_ merge: GuestGramMerge) -> some View {
         let to = resolvedTarget(merge)
+        let isFolderTarget = to.flatMap { inbox.access($0)?.isFolder } == true
+        let liveMembers = to.map { inbox.members(for: $0) } ?? []
+        let folderMember = resolvedFolderMember(for: to, merge: merge)
+        let recipientDisplay = isFolderTarget ? (folderMember ?? to.map(inbox.label)) : to.map(inbox.label)
         return VStack(alignment: .leading, spacing: 6) {
             if let sendError {
                 FieldErrorLine(sendError)
                     .accessibilityIdentifier("guest-gram-send-error")
             }
-            if selection == .all, inbox.shares.count > 1 {
-                Menu {
-                    ForEach(inbox.shares) { share in
-                        Button(inbox.label(share.id)) { target = share.id }
+            if (selection == .all && inbox.shares.count > 1) || (isFolderTarget && liveMembers.count > 1) {
+                HStack(spacing: 8) {
+                    if selection == .all, inbox.shares.count > 1 {
+                        Menu {
+                            ForEach(inbox.shares) { share in
+                                Button(inbox.label(share.id)) {
+                                    target = share.id
+                                    folderMemberTarget = nil
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text("To").foregroundStyle(Palette.textDim)
+                                if let to {
+                                    if inbox.access(to)?.isFolder == true {
+                                        Image(systemName: "folder.fill")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(Palette.textDim)
+                                    } else {
+                                        GramAvatar(name: inbox.agentName(to), size: 18)
+                                    }
+                                }
+                                Text(to.map(inbox.label) ?? "").foregroundStyle(Palette.text)
+                                Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(Palette.textFaint)
+                            }
+                            .font(Typography.app(13, .semibold))
+                            .padding(.horizontal, 10).frame(height: 28)
+                            .background(Capsule().fill(Palette.surfaceRaised))
+                        }
+                        .accessibilityIdentifier("guest-gram-to")
+                        .accessibilityValue(to.map(inbox.label) ?? "")
                     }
-                } label: {
-                    HStack(spacing: 6) {
-                        Text("To").foregroundStyle(Palette.textDim)
-                        if let to { GramAvatar(name: inbox.agentName(to), size: 18) }
-                        Text(to.map(inbox.label) ?? "").foregroundStyle(Palette.text)
-                        Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(Palette.textFaint)
+                    if isFolderTarget, liveMembers.count > 1 {
+                        Menu {
+                            ForEach(liveMembers, id: \.self) { member in
+                                Button(member) { folderMemberTarget = member }
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if selection != .all || inbox.shares.count <= 1 {
+                                    Text("To").foregroundStyle(Palette.textDim)
+                                }
+                                if let folderMember { GramAvatar(name: folderMember, size: 18) }
+                                Text(folderMember ?? "").foregroundStyle(Palette.text)
+                                Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(Palette.textFaint)
+                            }
+                            .font(Typography.app(13, .semibold))
+                            .padding(.horizontal, 10).frame(height: 28)
+                            .background(Capsule().fill(Palette.surfaceRaised))
+                        }
+                        .accessibilityIdentifier("guest-gram-folder-member-to")
+                        .accessibilityValue(folderMember ?? "")
                     }
-                    .font(Typography.app(13, .semibold))
-                    .padding(.horizontal, 10).frame(height: 28)
-                    .background(Capsule().fill(Palette.surfaceRaised))
                 }
-                .accessibilityIdentifier("guest-gram-to")
-                .accessibilityValue(to.map(inbox.label) ?? "")
             }
             HStack(alignment: .bottom, spacing: 8) {
-                TextField(to.map { "Message \(inbox.label($0))" } ?? "Message", text: $draft, axis: .vertical)
+                TextField(recipientDisplay.map { "Message \($0)" } ?? "Message", text: $draft, axis: .vertical)
                     .font(Typography.app(15))
                     .tint(Palette.brand)
                     .lineLimit(1...5)
@@ -552,7 +610,7 @@ struct GuestGramConversation: View {
                     .padding(.horizontal, 14).padding(.vertical, 9)
                     .composerChrome(focused: composerFocused)
                     .accessibilityIdentifier("guest-gram-composer")
-                Button { send(to: to) } label: {
+                Button { send(to: to, folderMember: folderMember) } label: {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 15, weight: .bold)).foregroundStyle(Palette.ground)
                         .frame(width: 36, height: 36)
@@ -572,7 +630,7 @@ struct GuestGramConversation: View {
         to != nil && !sending && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private func send(to: GuestAccess.ID?) {
+    private func send(to: GuestAccess.ID?, folderMember: String?) {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let to, !text.isEmpty, !sending else { return }
         sending = true
@@ -580,10 +638,10 @@ struct GuestGramConversation: View {
         Task {
             defer { sending = false }
             do {
-                try await inbox.send(text, to: to)
+                try await inbox.send(text, to: to, folderMember: folderMember)
                 if draft.trimmingCharacters(in: .whitespacesAndNewlines) == text { draft = "" }
             } catch {
-                let agent = inbox.label(to)
+                let agent = folderMember ?? inbox.label(to)
                 sendError = GuestError.classify(error).map { "Couldn't send to \(agent): \($0.description)" }
                     ?? "Couldn't send to \(agent): \(error.localizedDescription)"
             }
@@ -622,6 +680,9 @@ struct GuestGramConversation: View {
             return "What the agents shared with you send from now on shows here, with its files."
         case .grant(let id):
             let access = inbox.access(id)
+            if let access, access.isFolder {
+                return "What agents in \(access.displayTitle) send \(access.ownerName) from now on shows here, with its files."
+            }
             return "What \(access?.agentName ?? "this agent") sends \(access?.ownerName ?? "its owner") from now on shows here, with its files."
         }
     }
