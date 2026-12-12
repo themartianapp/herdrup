@@ -52,10 +52,10 @@ public enum ChatMath {
 
     /// The source as the native typesetter (SwiftMath) should see it. `8{,}760` is TeX's
     /// idiom for a thousands comma without the punctuation space, which SwiftMath ignores
-    /// (it draws "8, 760"); an upright `\text{,}` keeps the digits together. The source the
-    /// reader copies or hears is unchanged.
+    /// (it draws "8, 760"); `\mathord{,}` makes the comma an ordinary atom, so the digits
+    /// stay together. The source the reader copies or hears is unchanged.
     public static func typesetSource(_ source: String) -> String {
-        source.replacingOccurrences(of: "{,}", with: "\\text{,}")
+        source.replacingOccurrences(of: "{,}", with: "\\mathord{,}")
     }
 
     /// The text cut into prose and formulas, in order; `segments.map(\.raw).joined()` is the

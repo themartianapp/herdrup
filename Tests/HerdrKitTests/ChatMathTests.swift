@@ -55,7 +55,7 @@ final class ChatMathTests: XCTestCase {
     }
 
     func testThousandsCommaIdiomKeepsTheDigitsTogether() {
-        XCTAssertEqual(ChatMath.typesetSource(#"\frac{a}{8{,}760}"#), #"\frac{a}{8\text{,}760}"#)
+        XCTAssertEqual(ChatMath.typesetSource(#"\frac{a}{8{,}760}"#), #"\frac{a}{8\mathord{,}760}"#)
         XCTAssertEqual(ChatMath.typesetSource("f(a, b)"), "f(a, b)")
     }
 
