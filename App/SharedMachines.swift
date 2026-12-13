@@ -50,6 +50,10 @@ final class SharedMachinesStore: ObservableObject {
             case .guestMachine: GuestMockTransport.machineAccesses
             default: []
             }
+            // Every launch starts with the mock's folder shares closed.
+            for access in seeded {
+                UserDefaults.standard.removeObject(forKey: GuestHomeView.folderOpenKey(access.id))
+            }
             return SharedMachinesStore(defaults: nil, machines: seeded, firstOpen: GuestMockTransport.firstOpen)
         }
         #endif
@@ -218,6 +222,7 @@ final class SharedMachinesStore: ObservableObject {
         for access in accesses {
             GuestPushCenter.shared.leaving(access)
             AppContentCache.wipe(share: access)
+            UserDefaults.standard.removeObject(forKey: GuestHomeView.folderOpenKey(access.id))
         }
         let ids = Set(accesses.map(\.id))
         machines.removeAll { ids.contains($0.id) }
