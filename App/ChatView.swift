@@ -2053,13 +2053,14 @@ struct ChatView: View {
             suggestionProblem = model.suggestionProblem?.suggestionID == id ? model.suggestionProblem?.message : nil
         }
         var replyImageContext: ChatReplyImageContext?
-        if case .item(.reply) = row {
+        if case .item(.reply(let replyID, _, _)) = row {
             replyImageContext = ChatReplyImageContext(
                 client: client,
                 target: model.target,
                 topic: model.topic,
                 subagent: model.subagent,
                 review: model.review,
+                replyID: replyID,
                 supported: model.imagesSupported
             )
         }

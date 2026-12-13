@@ -78,7 +78,7 @@ struct ChatMarkdownView: View {
     }
 
     private func listRow(_ item: ChatMarkdownListItem) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
+        HStack(alignment: item.text.isEmpty && !item.images.isEmpty ? .top : .firstTextBaseline, spacing: 10) {
             Group {
                 if let checked = item.checked {
                     Image(systemName: checked ? "checkmark.square" : "square")
@@ -89,10 +89,17 @@ struct ChatMarkdownView: View {
             }
             .foregroundStyle(tone.marker)
             .frame(minWidth: 10, alignment: .leading)
-            ChatInline.text(item.text, size: 16 * textScale, dim: dim)
-                .foregroundStyle(tone.ink)
-                .lineSpacing(3)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 6) {
+                if !item.text.isEmpty {
+                    ChatInline.text(item.text, size: 16 * textScale, dim: dim)
+                        .foregroundStyle(tone.ink)
+                        .lineSpacing(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                ForEach(Array(item.images.enumerated()), id: \.offset) { _, image in
+                    ChatReplyImageView(path: image.path, alt: image.alt)
+                }
+            }
         }
         .padding(.leading, CGFloat(item.depth) * 18 + 20)
     }

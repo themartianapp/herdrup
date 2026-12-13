@@ -12,6 +12,7 @@ struct ChatReplyImageContext: Equatable, Sendable {
     let topic: String?
     let subagent: String?
     let review: String?
+    let replyID: String
     /// `nil` while capabilities are still being probed; `true` when the server advertises
     /// `transcript_images`; `false` on older daemons.
     let supported: Bool?
@@ -22,6 +23,7 @@ struct ChatReplyImageContext: Equatable, Sendable {
             && lhs.topic == rhs.topic
             && lhs.subagent == rhs.subagent
             && lhs.review == rhs.review
+            && lhs.replyID == rhs.replyID
             && lhs.supported == rhs.supported
     }
 }
@@ -62,11 +64,12 @@ enum ChatReplyImageStore {
 
     static func lookupKey(context: ChatReplyImageContext, path: String) -> TranscriptImageLookupKey {
         TranscriptImageLookupKey(
-            connection: String(UInt(bitPattern: ObjectIdentifier(context.client))),
+            connection: context.client.connectionID,
             target: context.target,
             topic: context.topic,
             subagent: context.subagent,
             review: context.review,
+            replyID: context.replyID,
             path: path
         )
     }
@@ -85,12 +88,14 @@ enum ChatReplyImageStore {
 
     /// Loads an inline preview for `path` (thumbnail first, automatic full-download fallback
     /// on `thumbnail_unavailable` for GIF/WebP), caching both metadata and decoded `UIImage`.
+    /// When `forceRefresh` is true (user-initiated Retry), skips the cache and fetches fresh bytes.
     static func loadPreview(
         context: ChatReplyImageContext,
-        path: String
+        path: String,
+        forceRefresh: Bool = false
     ) async throws -> (image: UIImage, meta: CachedTranscriptImageThumbnail) {
         let key = lookupKey(context: context, path: path)
-        if let meta = cache.cachedThumbnail(for: key) {
+        if !forceRefresh, let meta = cache.cachedThumbnail(for: key) {
             if let hit = decodedThumbnails.object(forKey: meta.sha256 as NSString) {
                 return (hit, meta)
             }
@@ -167,10 +172,11 @@ enum ChatReplyImageStore {
         onProgress: @escaping @Sendable (Int, Int) -> Void
     ) async throws -> GramPreview {
         let key = lookupKey(context: context, path: path)
-        if let sha = knownSHA256, let hit = cache.cachedFullFile(sha256: sha) {
-            return try GramPreviewRouter.preview(data: nil, name: hit.name, mime: hit.mime, cachedAt: hit.url)
-        }
-        if let hit = cache.cachedFullFile(for: key) {
+        if let sha = knownSHA256 {
+            if let hit = cache.cachedFullFile(sha256: sha) {
+                return try GramPreviewRouter.preview(data: nil, name: hit.name, mime: hit.mime, cachedAt: hit.url)
+            }
+        } else if let hit = cache.cachedFullFile(for: key) {
             return try GramPreviewRouter.preview(data: nil, name: hit.name, mime: hit.mime, cachedAt: hit.url)
         }
 
@@ -280,7 +286,7 @@ struct ChatReplyImageView: View {
     /// immediately without flashing the loading placeholder.
     private var shown: (image: UIImage, meta: CachedTranscriptImageThumbnail)? {
         if let loaded { return loaded }
-        guard let context, context.supported == true else { return nil }
+        guard retryNonce == 0, let context, context.supported == true else { return nil }
         return ChatReplyImageStore.cachedPreview(context: context, path: path)
     }
 
@@ -441,14 +447,19 @@ struct ChatReplyImageView: View {
 
     private func loadInlinePreview() async {
         guard let context, context.supported == true else { return }
-        if let hit = ChatReplyImageStore.cachedPreview(context: context, path: path) {
+        let forceRefresh = retryNonce > 0
+        if !forceRefresh, let hit = ChatReplyImageStore.cachedPreview(context: context, path: path) {
             loaded = hit
             failure = nil
             return
         }
         failure = nil
         do {
-            let result = try await ChatReplyImageStore.loadPreview(context: context, path: path)
+            let result = try await ChatReplyImageStore.loadPreview(
+                context: context,
+                path: path,
+                forceRefresh: forceRefresh
+            )
             guard !Task.isCancelled else { return }
             loaded = result
             failure = nil
@@ -491,24 +502,26 @@ struct ChatReplyImageView: View {
 
     private static func describe(_ error: Error) -> Failure {
         if let imageError = error as? TranscriptImageError {
+            let reason: String
             switch imageError {
             case .unsupported:
-                return Failure(reason: "Update herdr to view inline images", retryable: false)
+                reason = "Update herdr to view inline images"
             case .notFound:
-                return Failure(reason: "Image file not found", retryable: false)
+                reason = "Image file not found"
             case .imageTooLarge:
-                return Failure(reason: "Image exceeds 25 MB limit", retryable: false)
+                reason = "Image exceeds 25 MB limit"
             case .invalidImage:
-                return Failure(reason: "Unsupported or unreadable image", retryable: false)
+                reason = "Unsupported or unreadable image"
             case .notReferenced:
-                return Failure(reason: "Image not referenced in transcript", retryable: false)
+                reason = "Image not referenced in transcript"
             case .busy:
-                return Failure(reason: "Server busy rendering images", retryable: true)
+                reason = "Server busy rendering images"
             case .thumbnailUnavailable, .invalidData:
-                return Failure(reason: "Couldn't decode image", retryable: true)
+                reason = "Couldn't decode image"
             case .refused(let api):
-                return Failure(reason: api.message.isEmpty ? "Couldn't load image" : api.message, retryable: false)
+                reason = api.message.isEmpty ? "Couldn't load image" : api.message
             }
+            return Failure(reason: reason, retryable: imageError.isRetryable)
         }
         return Failure(reason: "Couldn't load image", retryable: true)
     }

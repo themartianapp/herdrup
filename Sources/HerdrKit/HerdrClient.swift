@@ -44,6 +44,11 @@ public actor HerdrClient {
     /// The value herdr reads as "a HerdrUp client acting for the owner".
     public static let appInputSource = "app"
 
+    /// Stable per-client connection identifier used to scope in-memory caches (e.g. inline
+    /// reply images) without relying on object pointer identity (`ObjectIdentifier`), which
+    /// can be reused after deallocation.
+    public nonisolated let connectionID: String = UUID().uuidString
+
     /// Where this client records the replies a cold start paints from (the agent list, each
     /// agent's newest chat page, the Gram inbox's first page), and where the views read
     /// them back. Nil keeps nothing (mocks, the bench's no-cache run, one-off clients).
@@ -2364,7 +2369,6 @@ public actor HerdrClient {
         topic: String? = nil,
         subagent: String? = nil,
         review: String? = nil,
-        expectedSHA256: String? = nil,
         busyRetryDelaysNs: [UInt64] = HerdrClient.transcriptImageBusyRetryDelaysNs,
         onProgress: (@Sendable (Int, Int) -> Void)? = nil
     ) async throws -> TranscriptImageData {
@@ -2372,12 +2376,6 @@ public actor HerdrClient {
             throw TranscriptImageError.unsupported
         }
         var lockedSHA256: String?
-        if let expectedSHA256 {
-            guard let normalized = TranscriptImageDigest.normalizedSHA256(expectedSHA256) else {
-                throw TranscriptImageError.invalidData
-            }
-            lockedSHA256 = normalized
-        }
 
         let maxEncoded = (Self.transcriptImageMaxChunkBytes + 2) / 3 * 4
         var expectedSize: UInt64?

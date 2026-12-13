@@ -394,8 +394,8 @@ final class TranscriptImageTests: XCTestCase {
             maxFullBytes: 40
         )
 
-        let keyA = TranscriptImageLookupKey(connection: "conn-1", target: "w1:p1", path: "/tmp/shot.png")
-        let keyB = TranscriptImageLookupKey(connection: "conn-2", target: "w1:p1", path: "/tmp/shot.png")
+        let keyA = TranscriptImageLookupKey(connection: "conn-1", target: "w1:p1", replyID: "r1", path: "/tmp/shot.png")
+        let keyB = TranscriptImageLookupKey(connection: "conn-2", target: "w1:p1", replyID: "r1", path: "/tmp/shot.png")
 
         let data1 = Data(repeating: 0x11, count: 24)
         let sha1 = Self.sha256(data1)
@@ -419,7 +419,7 @@ final class TranscriptImageTests: XCTestCase {
         _ = cache.cachedThumbnail(for: keyA)
         let data3 = Data(repeating: 0x33, count: 24)
         let sha3 = Self.sha256(data3)
-        let keyC = TranscriptImageLookupKey(connection: "conn-1", target: "w1:p1", path: "/tmp/other.png")
+        let keyC = TranscriptImageLookupKey(connection: "conn-1", target: "w1:p1", replyID: "r1", path: "/tmp/other.png")
         let thumb3 = CachedTranscriptImageThumbnail(
             name: "other.png", mime: "image/png", size: 24, sha256: sha3, width: 10, height: 10, data: data3
         )
@@ -464,6 +464,70 @@ final class TranscriptImageTests: XCTestCase {
         cache.storeThumbnail(thumb1, for: keyA, epoch: staleEpoch)
         XCTAssertNil(cache.cachedThumbnail(for: keyA))
         XCTAssertNil(cache.storeFullImage(full1, for: keyA, epoch: staleEpoch))
+    }
+
+    func testTranscriptImageCacheIsolatesOverwrittenPathsAcrossReplies() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("herdr-transcript-img-replies-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let cache = TranscriptImageCache(root: root)
+        let keyR1 = TranscriptImageLookupKey(connection: "conn-1", target: "w1:p1", replyID: "r1", path: "/tmp/shot.png")
+        let keyR2 = TranscriptImageLookupKey(connection: "conn-1", target: "w1:p1", replyID: "r2", path: "/tmp/shot.png")
+
+        let data1 = Data(repeating: 0x11, count: 32)
+        let sha1 = Self.sha256(data1)
+        let data2 = Data(repeating: 0x22, count: 32)
+        let sha2 = Self.sha256(data2)
+
+        let thumb1 = CachedTranscriptImageThumbnail(
+            name: "shot.png", mime: "image/png", size: 32, sha256: sha1, width: 10, height: 10, data: data1
+        )
+        let thumb2 = CachedTranscriptImageThumbnail(
+            name: "shot.png", mime: "image/png", size: 32, sha256: sha2, width: 10, height: 10, data: data2
+        )
+
+        // Storing sha1 for reply r1 must leave reply r2 as a cache miss.
+        cache.storeThumbnail(thumb1, for: keyR1)
+        XCTAssertEqual(cache.cachedThumbnail(for: keyR1)?.sha256, sha1)
+        XCTAssertNil(cache.cachedThumbnail(for: keyR2))
+
+        // Storing sha2 for reply r2 returns sha2 for r2 while keeping sha1 for r1.
+        cache.storeThumbnail(thumb2, for: keyR2)
+        XCTAssertEqual(cache.cachedThumbnail(for: keyR1)?.sha256, sha1)
+        XCTAssertEqual(cache.cachedThumbnail(for: keyR2)?.sha256, sha2)
+
+        // Full file cached under sha1 for r1 must never be returned when requesting sha2.
+        let full1 = TranscriptImageData(name: "shot.png", mime: "image/png", size: 32, sha256: sha1, data: data1)
+        _ = try XCTUnwrap(cache.storeFullImage(full1, for: keyR1))
+        XCTAssertEqual(cache.cachedFullFile(sha256: sha1)?.sha256, sha1)
+        XCTAssertNil(cache.cachedFullFile(sha256: sha2))
+        XCTAssertNil(cache.cachedFullFile(for: keyR2))
+
+        let full2 = TranscriptImageData(name: "shot.png", mime: "image/png", size: 32, sha256: sha2, data: data2)
+        _ = try XCTUnwrap(cache.storeFullImage(full2, for: keyR2))
+        XCTAssertEqual(cache.cachedFullFile(sha256: sha2)?.sha256, sha2)
+        XCTAssertEqual(cache.cachedFullFile(sha256: sha1)?.sha256, sha1)
+    }
+
+    func testHerdrClientConnectionIDsAreUnique() {
+        let clientA = HerdrClient(transport: RecordingTransport(reply: Self.pongWithImages))
+        let clientB = HerdrClient(transport: RecordingTransport(reply: Self.pongWithImages))
+        XCTAssertFalse(clientA.connectionID.isEmpty)
+        XCTAssertFalse(clientB.connectionID.isEmpty)
+        XCTAssertNotEqual(clientA.connectionID, clientB.connectionID)
+    }
+
+    func testTranscriptImageErrorRetryability() {
+        XCTAssertTrue(TranscriptImageError.busy.isRetryable)
+        XCTAssertTrue(TranscriptImageError.thumbnailUnavailable.isRetryable)
+        XCTAssertTrue(TranscriptImageError.invalidData.isRetryable)
+        XCTAssertFalse(TranscriptImageError.unsupported.isRetryable)
+        XCTAssertFalse(TranscriptImageError.notFound.isRetryable)
+        XCTAssertFalse(TranscriptImageError.invalidImage.isRetryable)
+        XCTAssertFalse(TranscriptImageError.imageTooLarge.isRetryable)
+        XCTAssertFalse(TranscriptImageError.notReferenced.isRetryable)
+        XCTAssertFalse(TranscriptImageError.refused(APIError(code: "guest_forbidden", message: "denied")).isRetryable)
     }
 
     // MARK: - Helpers

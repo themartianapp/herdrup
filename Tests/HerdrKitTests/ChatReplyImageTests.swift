@@ -188,6 +188,98 @@ final class ChatReplyImageTests: XCTestCase {
         ])
     }
 
+    func testParseImagesExtractsFromListItemsAndBlockquotesAndSkipsCodeAndComments() {
+        let md = """
+        - ![e](/tmp/e.png)
+        - Caption ![e](/tmp/e.png)
+        - Keep `![code](/tmp/in-code.png)` and ![remote](https://example.com/r.png)
+        - <!-- ![hidden-item](/tmp/hidden-item.png) --> visible ![ok](/tmp/ok.png)
+
+        > ![f](/tmp/f.png)
+
+        > Quoted before ![g](/tmp/g.png) after
+
+        > `![quoted-code](/tmp/quoted-code.png)`
+        > <!-- ![quoted-comment](/tmp/quoted-comment.png) -->
+
+        > ```
+        > ![quoted-fence](/tmp/quoted-fence.png)
+        > ```
+        """
+
+        // parseImages: false leaves lists and quotes completely literal.
+        let literal = ChatMarkdown.blocks(md, parseImages: false)
+        if case .list(_, _, let literalItems) = literal.first {
+            XCTAssertEqual(literalItems.map(\.text), [
+                "![e](/tmp/e.png)",
+                "Caption ![e](/tmp/e.png)",
+                "Keep `![code](/tmp/in-code.png)` and ![remote](https://example.com/r.png)",
+                "<!-- ![hidden-item](/tmp/hidden-item.png) --> visible ![ok](/tmp/ok.png)",
+            ])
+            XCTAssertTrue(literalItems.allSatisfy(\.images.isEmpty))
+        } else {
+            XCTFail("expected list block first")
+        }
+        XCTAssertTrue(literal.contains(.quote("![f](/tmp/f.png)")))
+
+        // parseImages: true extracts local images from list items and blockquotes.
+        let parsed = ChatMarkdown.blocks(md, parseImages: true)
+        XCTAssertEqual(parsed, [
+            .list(ordered: false, start: 1, items: [
+                ChatMarkdownListItem(
+                    text: "",
+                    images: [ChatReplyImage.Reference(path: "/tmp/e.png", alt: "e")]
+                ),
+                ChatMarkdownListItem(
+                    text: "Caption",
+                    images: [ChatReplyImage.Reference(path: "/tmp/e.png", alt: "e")]
+                ),
+                ChatMarkdownListItem(
+                    text: "Keep `![code](/tmp/in-code.png)` and ![remote](https://example.com/r.png)"
+                ),
+                ChatMarkdownListItem(
+                    text: "<!-- ![hidden-item](/tmp/hidden-item.png) --> visible",
+                    images: [ChatReplyImage.Reference(path: "/tmp/ok.png", alt: "ok")]
+                ),
+            ]),
+            .image(path: "/tmp/f.png", alt: "f"),
+            .quote("Quoted before"),
+            .image(path: "/tmp/g.png", alt: "g"),
+            .quote("after"),
+            .quote("`![quoted-code](/tmp/quoted-code.png)`\n<!-- ![quoted-comment](/tmp/quoted-comment.png) -->"),
+            .quote("```\n![quoted-fence](/tmp/quoted-fence.png)\n```"),
+        ])
+    }
+
+    func testHTMLCommentStateTrackedAcrossHeadingsTablesListsAndQuotes() {
+        let md = """
+        # Heading <!-- start comment
+
+        - ![hidden-in-list](/tmp/hidden-list.png)
+
+        > ![hidden-in-quote](/tmp/hidden-quote.png)
+
+        | Col | Val |
+        | --- | --- |
+        | end | --> |
+
+        ![visible-after](/tmp/visible-after.png)
+        """
+        let blocks = ChatMarkdown.blocks(md, parseImages: true)
+        var foundPaths: [String] = []
+        for block in blocks {
+            switch block {
+            case .image(let path, _):
+                foundPaths.append(path)
+            case .list(_, _, let items):
+                foundPaths.append(contentsOf: items.flatMap { $0.images.map(\.path) })
+            default:
+                break
+            }
+        }
+        XCTAssertEqual(foundPaths, ["/tmp/visible-after.png"])
+    }
+
     // MARK: - Seeded deterministic property/fuzz test (400 randomized + adversarial linear-time cases)
 
     func testSeededFuzzParserAndNormalizerInvariantsAndLinearRuntime() {
@@ -222,9 +314,15 @@ final class ChatReplyImageTests: XCTestCase {
 
             let extracted = ChatReplyImage.extractLocalImagePaths(input)
             let blocks = ChatMarkdown.blocks(input, parseImages: true)
-            let blockPaths = blocks.compactMap { block -> String? in
-                if case .image(let path, _) = block { return path }
-                return nil
+            let blockPaths = blocks.flatMap { block -> [String] in
+                switch block {
+                case .image(let path, _):
+                    return [path]
+                case .list(_, _, let items):
+                    return items.flatMap { $0.images.map(\.path) }
+                default:
+                    return []
+                }
             }
 
             for path in extracted + blockPaths {
@@ -271,5 +369,27 @@ final class ChatReplyImageTests: XCTestCase {
 
         let elapsed = ContinuousClock.now - started
         XCTAssertLessThan(elapsed, .seconds(5), "parser took too long: \(elapsed)")
+    }
+
+    func testAdversarialLargeInputsCompleteInLinearTime() {
+        let cases: [(name: String, input: String, expectedPaths: [String])] = [
+            ("repeated_md_open_1mb", String(repeating: "![a](", count: 200_000) + ")", []),
+            ("repeated_md_slash_1mb", String(repeating: "![a](/x", count: 140_000) + ")", ["/x"]),
+            ("repeated_md_nested_paren_1mb", String(repeating: "![a](/x(", count: 120_000) + ")", []),
+            ("repeated_md_title_open_1mb", String(repeating: "![a](/x \"", count: 100_000) + "\")", ["/x"]),
+            ("repeated_html_img_1mb", String(repeating: "<img src=", count: 100_000) + ">", []),
+        ]
+        for entry in cases {
+            let started = ContinuousClock.now
+            XCTAssertEqual(ChatReplyImage.extractLocalImagePaths(entry.input), entry.expectedPaths, entry.name)
+            let blocks = ChatMarkdown.blocks(entry.input, parseImages: true)
+            let blockPaths = blocks.compactMap { block -> String? in
+                if case .image(let path, _) = block { return path }
+                return nil
+            }
+            XCTAssertEqual(blockPaths, entry.expectedPaths, entry.name)
+            let elapsed = ContinuousClock.now - started
+            XCTAssertLessThan(elapsed, .seconds(2), "\(entry.name) took too long: \(elapsed)")
+        }
     }
 }

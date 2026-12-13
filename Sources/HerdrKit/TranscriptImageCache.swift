@@ -1,14 +1,15 @@
 import Foundation
 
-/// Lookup key scoping an inline reply image reference to one connection and conversation
-/// (`(connection, target, topic, subagent, review, path)`), so two machines or agents that
-/// happen to reference `/tmp/shot.png` never collide.
+/// Lookup key scoping an inline reply image reference to one connection, conversation, and
+/// reply (`(connection, target, topic, subagent, review, replyID, path)`), so two machines,
+/// agents, or replies referencing an overwritten `/tmp/shot.png` never collide.
 public struct TranscriptImageLookupKey: Hashable, Sendable {
     public let connection: String
     public let target: String
     public let topic: String?
     public let subagent: String?
     public let review: String?
+    public let replyID: String
     public let path: String
 
     public init(
@@ -17,6 +18,7 @@ public struct TranscriptImageLookupKey: Hashable, Sendable {
         topic: String? = nil,
         subagent: String? = nil,
         review: String? = nil,
+        replyID: String,
         path: String
     ) {
         self.connection = connection
@@ -24,6 +26,7 @@ public struct TranscriptImageLookupKey: Hashable, Sendable {
         self.topic = topic
         self.subagent = subagent
         self.review = review
+        self.replyID = replyID
         self.path = path
     }
 }
@@ -82,7 +85,7 @@ public struct CachedTranscriptImageFile: Equatable, Sendable {
 
 /// Thread-safe, bounded two-tier cache for inline reply images:
 ///
-/// 1. **In-memory bounded LRU** mapping `(connection, target, topic, subagent, review, path)`
+/// 1. **In-memory bounded LRU** mapping `(connection, target, topic, subagent, review, replyID, path)`
 ///    to `sha256` and storing decoded preview thumbnail bytes by `sha256`. Eliminates repeat
 ///    RPCs while scrolling or switching between Chat and Terminal.
 /// 2. **On-disk bounded LRU** keyed by verified content `sha256` under `<root>/full/<sha256>/`
@@ -164,18 +167,6 @@ public final class TranscriptImageCache: @unchecked Sendable {
             box.touchedSeq = sequence
             lookupToSHA[key] = mapping
             thumbnailsBySHA[mapping.sha256] = box
-            return box.entry
-        }
-    }
-
-    /// Looks up a cached thumbnail directly by content `sha256`.
-    public func cachedThumbnail(sha256: String) -> CachedTranscriptImageThumbnail? {
-        guard let normalized = TranscriptImageDigest.normalizedSHA256(sha256) else { return nil }
-        return lock.withLock {
-            guard var box = thumbnailsBySHA[normalized] else { return nil }
-            sequence &+= 1
-            box.touchedSeq = sequence
-            thumbnailsBySHA[normalized] = box
             return box.entry
         }
     }
@@ -327,12 +318,12 @@ public final class TranscriptImageCache: @unchecked Sendable {
     }
 
     /// Total bytes currently held on disk across cached full-resolution images.
-    public func totalFullBytes() -> Int {
+    func totalFullBytes() -> Int {
         fullDiskEntries().reduce(0) { $0 + $1.size }
     }
 
     /// Total bytes currently held in memory across cached thumbnails.
-    public var totalThumbnailBytes: Int {
+    var totalThumbnailBytes: Int {
         lock.withLock { thumbnailBytesTotal }
     }
 
@@ -354,7 +345,7 @@ public final class TranscriptImageCache: @unchecked Sendable {
         root.appendingPathComponent(Self.fullDirName, isDirectory: true)
     }
 
-    public func fullEntryDirectory(forSHA256 sha256: String) -> URL {
+    func fullEntryDirectory(forSHA256 sha256: String) -> URL {
         fullRoot.appendingPathComponent(sha256, isDirectory: true)
     }
 

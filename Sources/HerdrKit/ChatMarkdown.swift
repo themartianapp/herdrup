@@ -37,19 +37,29 @@ public struct ChatMarkdownListItem: Equatable, Sendable {
     /// Resolved display marker (`"•"`, `"1."`, `"6."`, …), computed once during block parsing so
     /// every view renders the item directly without duplicating run-restart bookkeeping.
     public let marker: String
+    /// Validated local images extracted from this list item when `parseImages: true`.
+    public let images: [ChatReplyImage.Reference]
 
-    public init(text: String, depth: Int = 0, checked: Bool? = nil, marker: String = "•") {
+    public init(
+        text: String,
+        depth: Int = 0,
+        checked: Bool? = nil,
+        marker: String = "•",
+        images: [ChatReplyImage.Reference] = []
+    ) {
         self.text = text
         self.depth = depth
         self.checked = checked
         self.marker = marker
+        self.images = images
     }
 }
 
 public enum ChatMarkdown {
     /// `parseMath: false` leaves display formulas as paragraph text (Gram, which does not
     /// draw them). `parseImages: true` extracts validated local image references (`![alt](/path)`
-    /// and `<img src="/path">`) into `.image` blocks — enabled ONLY for assistant replies.
+    /// and `<img src="/path">`) in paragraphs, list items, and blockquotes — enabled ONLY for
+    /// assistant replies. Headings and tables keep their text verbatim.
     public static func blocks(
         _ markdown: String,
         parseFences: Bool = true,
@@ -66,16 +76,43 @@ public enum ChatMarkdown {
         var paragraph: [String] = []
         var i = 0
 
+        func hasLaterCommentClose(from nextLineIndex: Int) -> Bool {
+            lastCommentCloseLine.map { nextLineIndex <= $0 } ?? false
+        }
+
+        func updateCommentState(for line: String, nextLineIndex: Int) {
+            guard parseImages else { return }
+            let hasLaterClose = hasLaterCommentClose(from: nextLineIndex)
+            var rest = line[...]
+            while !rest.isEmpty {
+                if inHTMLComment {
+                    guard let closeRange = rest.range(of: "-->") else { return }
+                    inHTMLComment = false
+                    rest = rest[closeRange.upperBound...]
+                } else {
+                    guard let openRange = rest.range(of: "<!--") else { return }
+                    let afterOpen = rest[openRange.upperBound...]
+                    if let closeRange = afterOpen.range(of: "-->") {
+                        rest = afterOpen[closeRange.upperBound...]
+                    } else {
+                        if hasLaterClose {
+                            inHTMLComment = true
+                        }
+                        return
+                    }
+                }
+            }
+        }
+
         func flushParagraph(at lineIndex: Int) {
             guard !paragraph.isEmpty else { return }
             let joined = paragraph.joined(separator: "\n")
             paragraph = []
             if parseImages {
-                let hasLaterClose = lastCommentCloseLine.map { lineIndex <= $0 } ?? false
                 blocks.append(contentsOf: ChatReplyImage.splitParagraph(
                     joined,
                     inHTMLComment: &inHTMLComment,
-                    hasLaterCommentClose: hasLaterClose
+                    hasLaterCommentClose: hasLaterCommentClose(from: lineIndex)
                 ))
             } else {
                 blocks.append(.paragraph(joined))
@@ -122,6 +159,7 @@ public enum ChatMarkdown {
 
             if isRule(trimmed) {
                 flushParagraph(at: i)
+                updateCommentState(for: trimmed, nextLineIndex: i + 1)
                 blocks.append(.rule)
                 i += 1
                 continue
@@ -129,7 +167,7 @@ public enum ChatMarkdown {
 
             if let (level, text) = heading(trimmed) {
                 flushParagraph(at: i)
-                if parseImages, inHTMLComment, trimmed.contains("-->") { inHTMLComment = false }
+                updateCommentState(for: trimmed, nextLineIndex: i + 1)
                 blocks.append(.heading(level: level, text))
                 i += 1
                 continue
@@ -137,13 +175,13 @@ public enum ChatMarkdown {
 
             if let header = tableHeader(trimmed, separator: i + 1 < lines.count ? lines[i + 1] : nil) {
                 flushParagraph(at: i)
-                if parseImages, inHTMLComment, trimmed.contains("-->") { inHTMLComment = false }
+                updateCommentState(for: trimmed, nextLineIndex: i + 1)
                 var rows: [[String]] = []
                 i += 2
                 while i < lines.count {
                     let row = lines[i].trimmingCharacters(in: .whitespaces)
                     guard !row.isEmpty, hasPipe(row) else { break }
-                    if parseImages, inHTMLComment, row.contains("-->") { inHTMLComment = false }
+                    updateCommentState(for: row, nextLineIndex: i + 1)
                     var cells = cells(row)
                     // Pad or cut to the header's width so the grid stays rectangular.
                     if cells.count < header.count { cells += Array(repeating: "", count: header.count - cells.count) }
@@ -160,17 +198,35 @@ public enum ChatMarkdown {
                 while i < lines.count {
                     let q = lines[i].trimmingCharacters(in: .whitespaces)
                     guard q.hasPrefix(">") else { break }
-                    if parseImages, inHTMLComment, q.contains("-->") { inHTMLComment = false }
                     quoted.append(String(q.dropFirst()).trimmingCharacters(in: .whitespaces))
                     i += 1
                 }
-                blocks.append(.quote(quoted.joined(separator: "\n")))
+                let joined = quoted.joined(separator: "\n")
+                if parseImages && !joined.isEmpty {
+                    let parts = ChatReplyImage.splitParagraph(
+                        joined,
+                        handleFences: parseFences,
+                        inHTMLComment: &inHTMLComment,
+                        hasLaterCommentClose: hasLaterCommentClose(from: i)
+                    )
+                    for part in parts {
+                        switch part {
+                        case .paragraph(let text):
+                            blocks.append(.quote(text))
+                        case .image(let path, let alt):
+                            blocks.append(.image(path: path, alt: alt))
+                        default:
+                            blocks.append(part)
+                        }
+                    }
+                } else {
+                    blocks.append(.quote(joined))
+                }
                 continue
             }
 
             if let first = listItem(line) {
                 flushParagraph(at: i)
-                if parseImages, inHTMLComment, trimmed.contains("-->") { inHTMLComment = false }
                 var nextByDepth: [Int: Int] = [:]
                 var previousDepth = first.item.depth
                 func resolveMarker(ordered: Bool, depth: Int, number: Int) -> String {
@@ -192,6 +248,7 @@ public enum ChatMarkdown {
                 var items = [ChatMarkdownListItem(
                     text: first.item.text, depth: first.item.depth, checked: first.item.checked, marker: firstMarker
                 )]
+                var itemEndLines = [i + 1]
                 var parentColumns: [(depth: Int, contentColumn: Int)] = [(first.item.depth, first.contentColumn)]
                 i += 1
                 while i < lines.count {
@@ -225,6 +282,7 @@ public enum ChatMarkdown {
                         items.append(ChatMarkdownListItem(
                             text: item.item.text, depth: item.item.depth, checked: item.item.checked, marker: marker
                         ))
+                        itemEndLines.append(i + 1)
                         while let lastParent = parentColumns.last, lastParent.depth >= item.item.depth {
                             parentColumns.removeLast()
                         }
@@ -254,10 +312,27 @@ public enum ChatMarkdown {
                         items.append(ChatMarkdownListItem(
                             text: last.text + "\n" + nextTrimmed,
                             depth: last.depth, checked: last.checked, marker: last.marker))
+                        itemEndLines[itemEndLines.count - 1] = i + 1
                         i += 1
                         continue
                     }
                     break
+                }
+                if parseImages {
+                    items = zip(items, itemEndLines).map { item, endLine in
+                        let extracted = ChatReplyImage.extractInlineImages(
+                            item.text,
+                            inHTMLComment: &inHTMLComment,
+                            hasLaterCommentClose: hasLaterCommentClose(from: endLine)
+                        )
+                        return ChatMarkdownListItem(
+                            text: extracted.text,
+                            depth: item.depth,
+                            checked: item.checked,
+                            marker: item.marker,
+                            images: extracted.images
+                        )
+                    }
                 }
                 blocks.append(.list(ordered: first.ordered, start: first.number, items: items))
                 continue

@@ -14,6 +14,10 @@ public enum ChatReplyImage {
 
     private static let maxAltScanBytes = 2048
     private static let maxHTMLTagBytes = 8192
+    private static let maxTitleScanBytes = 1024
+    private static let maxBracketDepth = 8
+    private static let maxParenDepth = 8
+    private static let fileSchemePrefix: [UInt8] = [0x66, 0x69, 0x6C, 0x65, 0x3A, 0x2F, 0x2F] // "file://"
 
     /// A parsed local image reference found inside reply text.
     public struct Reference: Equatable, Sendable {
@@ -84,131 +88,49 @@ public enum ChatReplyImage {
     public static func extractLocalImagePaths(_ markdown: String) -> [String] {
         let bytes = Array(markdown.utf8)
         guard mayContainImage(bytes) else { return [] }
-        let len = bytes.count
-        var out: [String] = []
-        var i = 0
-
-        var fence: (ch: UInt8, len: Int)? = nil
-        var missingTickRuns: UInt64 = 0
-        var missingCommentEnd = false
-        var nextCloseBracket = ForwardByteCursor(byte: 0x5D) // ']'
-        var nextCloseParen = ForwardByteCursor(byte: 0x29)   // ')'
-        var nextCloseGt = ForwardByteCursor(byte: 0x3E)      // '>'
-
-        while i < len {
-            let atLineStart = i == 0 || bytes[i - 1] == 0x0A
-            if atLineStart {
-                if let active = fence {
-                    let lineEnd = nextLineEnd(bytes, from: i)
-                    if isClosingFence(bytes[i..<lineEnd], fenceCh: active.ch, minLen: active.len) {
-                        fence = nil
-                    }
-                    i = advancePastNewline(bytes, lineEnd: lineEnd)
-                    continue
-                }
-                let lineEnd = nextLineEnd(bytes, from: i)
-                if let opened = openingFence(bytes[i..<lineEnd]) {
-                    fence = opened
-                    i = advancePastNewline(bytes, lineEnd: lineEnd)
-                    continue
-                }
-            }
-
-            switch bytes[i] {
-            case 0x60: // '`'
-                let runLen = countByteRun(bytes, from: i, needle: 0x60)
-                let afterOpen = i + runLen
-                let cachedMiss = runLen < 64 && (missingTickRuns & (UInt64(1) << runLen)) != 0
-                if !cachedMiss {
-                    if let closeEnd = findClosingBacktickRun(bytes, from: afterOpen, targetLen: runLen) {
-                        i = closeEnd
-                        continue
-                    }
-                    if runLen < 64 {
-                        missingTickRuns |= UInt64(1) << runLen
-                    }
-                }
-                i = afterOpen
-
-            case 0x21 where i + 1 < len && bytes[i + 1] == 0x5B && !isEscaped(bytes, at: i): // "!["
-                if let bracket = nextCloseBracket.next(in: bytes, from: i + 2),
-                   bracket - (i + 2) < maxAltScanBytes,
-                   nextCloseParen.next(in: bytes, from: bracket + 1) != nil
-                {
-                    if case .found(_, let dest, let next) = parseMarkdownImage(bytes, bangPos: i) {
-                        if let path = normalizeLocalImagePath(dest) {
-                            out.append(path)
-                        }
-                        i = next
-                        continue
-                    }
-                }
-                i += 1
-
-            case 0x3C where !isEscaped(bytes, at: i): // '<'
-                if startsWith(bytes, at: i, needle: htmlCommentOpen) {
-                    if !missingCommentEnd {
-                        if let rel = findSubslice(bytes[(i + 4)...], needle: htmlCommentClose) {
-                            i = i + 4 + rel + 3
-                            continue
-                        }
-                        missingCommentEnd = true
-                    }
-                    i += 4
-                    continue
-                }
-                if isImgTagStart(bytes, at: i),
-                   let gt = nextCloseGt.next(in: bytes, from: i + 4),
-                   gt - i < maxHTMLTagBytes
-                {
-                    if case .found(let src, _, let next) = parseHTMLImgTag(bytes, ltPos: i) {
-                        if let src, let path = normalizeLocalImagePath(src) {
-                            out.append(path)
-                        }
-                        i = next
-                        continue
-                    }
-                }
-                i += 1
-
-            default:
-                i += 1
-            }
-        }
-
-        return out
+        var inHTMLComment = false
+        return scanMatches(
+            bytes,
+            handleFences: true,
+            inHTMLComment: &inHTMLComment,
+            hasLaterCommentClose: false
+        ).map(\.reference.path)
     }
 
-    /// Splits a paragraph's text into `.paragraph` and `.image(path:alt:)` blocks while
-    /// skipping inline backtick code spans and HTML comments. Non-local or invalid image
-    /// references stay in the surrounding paragraph text verbatim.
+    /// Splits a paragraph (or blockquote) text into `.paragraph` and `.image(path:alt:)` blocks
+    /// while skipping inline backtick code spans, HTML comments, and (when `handleFences` is
+    /// true) fenced code blocks. Non-local or invalid image references stay verbatim.
     ///
-    /// `inHTMLComment` propagates multi-paragraph `<!-- ... -->` comments across paragraph
-    /// boundaries; `hasLaterCommentClose` ensures an unclosed `<!--` with no closing `-->`
-    /// anywhere later in the reply does not suppress subsequent images (matching `herdr`).
+    /// `inHTMLComment` propagates multi-block `<!-- ... -->` comments across block boundaries;
+    /// `hasLaterCommentClose` ensures an unclosed `<!--` with no closing `-->` anywhere later
+    /// in the reply does not suppress subsequent images (matching `herdr`).
     static func splitParagraph(
         _ text: String,
+        handleFences: Bool = false,
         inHTMLComment: inout Bool,
         hasLaterCommentClose: Bool
     ) -> [ChatMarkdownBlock] {
         let bytes = Array(text.utf8)
-        let len = bytes.count
-        guard len > 0 else { return [] }
+        guard !bytes.isEmpty else { return [] }
 
         // Fast path: neither inside a comment, nor opening a comment, nor mentioning an image.
-        let hasCommentOpen = findSubslice(bytes[...], needle: htmlCommentOpen) != nil
-        if !inHTMLComment && !hasCommentOpen && !mayContainImage(bytes) {
+        if !inHTMLComment && !mayContainImage(bytes) && findSubslice(bytes[...], needle: htmlCommentOpen) == nil {
+            return [.paragraph(text)]
+        }
+
+        let matches = scanMatches(
+            bytes,
+            handleFences: handleFences,
+            inHTMLComment: &inHTMLComment,
+            hasLaterCommentClose: hasLaterCommentClose
+        )
+        if matches.isEmpty {
             return [.paragraph(text)]
         }
 
         var blocks: [ChatMarkdownBlock] = []
+        blocks.reserveCapacity(matches.count * 2 + 1)
         var textStart = 0
-        var i = 0
-        var missingTickRuns: UInt64 = 0
-        var missingCommentEnd = false
-        var nextCloseBracket = ForwardByteCursor(byte: 0x5D) // ']'
-        var nextCloseParen = ForwardByteCursor(byte: 0x29)   // ')'
-        var nextCloseGt = ForwardByteCursor(byte: 0x3E)      // '>'
 
         func flushText(upTo end: Int) {
             guard end > textStart else { return }
@@ -219,17 +141,139 @@ public enum ChatReplyImage {
             }
         }
 
+        for match in matches {
+            flushText(upTo: match.range.lowerBound)
+            blocks.append(.image(path: match.reference.path, alt: match.reference.alt))
+            textStart = match.range.upperBound
+        }
+        flushText(upTo: bytes.count)
+        return blocks
+    }
+
+    /// Extracts validated local image references from inline text (such as a list item),
+    /// removing matched references from the returned text while skipping inline backtick code
+    /// spans and HTML comments. Non-local or invalid image references stay verbatim in `text`.
+    static func extractInlineImages(
+        _ text: String,
+        inHTMLComment: inout Bool,
+        hasLaterCommentClose: Bool
+    ) -> (text: String, images: [Reference]) {
+        let bytes = Array(text.utf8)
+        guard !bytes.isEmpty else { return (text, []) }
+
+        if !inHTMLComment && !mayContainImage(bytes) && findSubslice(bytes[...], needle: htmlCommentOpen) == nil {
+            return (text, [])
+        }
+
+        let matches = scanMatches(
+            bytes,
+            handleFences: false,
+            inHTMLComment: &inHTMLComment,
+            hasLaterCommentClose: hasLaterCommentClose
+        )
+        if matches.isEmpty {
+            return (text, [])
+        }
+
+        var remaining = ""
+        var cursor = 0
+        for match in matches {
+            if match.range.lowerBound > cursor {
+                appendTextGap(String(decoding: bytes[cursor..<match.range.lowerBound], as: UTF8.self), to: &remaining)
+            }
+            cursor = match.range.upperBound
+        }
+        if cursor < bytes.count {
+            appendTextGap(String(decoding: bytes[cursor..<bytes.count], as: UTF8.self), to: &remaining)
+        }
+        return (remaining.trimmingCharacters(in: .whitespacesAndNewlines), matches.map(\.reference))
+    }
+
+    private static func appendTextGap(_ gap: String, to result: inout String) {
+        guard !gap.isEmpty else { return }
+        if result.isEmpty {
+            result = gap
+            return
+        }
+        if result.last?.isWhitespace == true && gap.first?.isWhitespace == true {
+            var hasNewline = false
+            while let last = result.last, last.isWhitespace {
+                if last.isNewline { hasNewline = true }
+                result.removeLast()
+            }
+            var idx = gap.startIndex
+            while idx < gap.endIndex, gap[idx].isWhitespace {
+                if gap[idx].isNewline { hasNewline = true }
+                idx = gap.index(after: idx)
+            }
+            result.append(hasNewline ? "\n" : " ")
+            result.append(contentsOf: gap[idx...])
+        } else {
+            result.append(gap)
+        }
+    }
+
+    // MARK: - Single O(N) core scanner
+
+    private struct Match {
+        let range: Range<Int>
+        let reference: Reference
+    }
+
+    private struct ScanCursors {
+        var nextCloseBracket = ForwardByteCursor(byte: 0x5D) // ']'
+        var nextCloseParen = ForwardByteCursor(byte: 0x29)   // ')'
+        var nextCloseGt = ForwardByteCursor(byte: 0x3E)      // '>'
+        var nextDoubleQuote = ForwardByteCursor(byte: 0x22)  // '"'
+        var nextSingleQuote = ForwardByteCursor(byte: 0x27)  // '\''
+        var nextUnangledDestEnd = ForwardUnangledDestEndCursor()
+    }
+
+    private static func scanMatches(
+        _ bytes: [UInt8],
+        handleFences: Bool,
+        inHTMLComment: inout Bool,
+        hasLaterCommentClose: Bool
+    ) -> [Match] {
+        let len = bytes.count
+        var matches: [Match] = []
+        var i = 0
+
         if inHTMLComment {
             if let rel = findSubslice(bytes[...], needle: htmlCommentClose) {
                 inHTMLComment = false
                 i = rel + 3
             } else {
-                // Still inside an HTML comment that closes in a later paragraph.
-                return [.paragraph(text)]
+                return []
             }
         }
 
+        var fence: (ch: UInt8, len: Int)? = nil
+        var missingTickRuns: UInt64 = 0
+        var missingCommentEnd = false
+        var cursors = ScanCursors()
+
         while i < len {
+            if handleFences {
+                let atLineStart = i == 0 || bytes[i - 1] == 0x0A
+                if atLineStart {
+                    if let active = fence {
+                        let lineEnd = nextLineEnd(bytes, from: i)
+                        if isClosingFence(bytes[i..<lineEnd], fenceCh: active.ch, minLen: active.len) {
+                            fence = nil
+                        }
+                        i = advancePastNewline(bytes, lineEnd: lineEnd)
+                        continue
+                    }
+                    let lineEnd = nextLineEnd(bytes, from: i)
+                    if let opened = openingFence(bytes[i..<lineEnd]) {
+                        fence = opened
+                        i = advancePastNewline(bytes, lineEnd: lineEnd)
+                        continue
+                    }
+                }
+            }
+
             switch bytes[i] {
             case 0x60: // '`'
                 let runLen = countByteRun(bytes, from: i, needle: 0x60)
@@ -247,17 +291,18 @@ public enum ChatReplyImage {
                 i = afterOpen
 
             case 0x21 where i + 1 < len && bytes[i + 1] == 0x5B && !isEscaped(bytes, at: i): // "!["
-                if let bracket = nextCloseBracket.next(in: bytes, from: i + 2),
+                if let bracket = cursors.nextCloseBracket.next(in: bytes, from: i + 2),
                    bracket - (i + 2) < maxAltScanBytes,
-                   nextCloseParen.next(in: bytes, from: bracket + 1) != nil
+                   cursors.nextCloseParen.next(in: bytes, from: bracket + 1) != nil
                 {
-                    if case .found(let alt, let dest, let next) = parseMarkdownImage(bytes, bangPos: i) {
-                        if let path = normalizeLocalImagePath(dest) {
-                            flushText(upTo: i)
-                            blocks.append(.image(path: path, alt: alt))
-                            textStart = next
+                    if let parsed = parseMarkdownImage(bytes, bangPos: i, cursors: &cursors) {
+                        if let path = normalizeLocalImagePath(parsed.dest) {
+                            matches.append(Match(
+                                range: i..<parsed.next,
+                                reference: Reference(path: path, alt: parsed.alt)
+                            ))
                         }
-                        i = next
+                        i = parsed.next
                         continue
                     }
                 }
@@ -273,24 +318,24 @@ public enum ChatReplyImage {
                         missingCommentEnd = true
                         if hasLaterCommentClose {
                             inHTMLComment = true
-                            i = len
-                            continue
+                            return matches
                         }
                     }
                     i += 4
                     continue
                 }
                 if isImgTagStart(bytes, at: i),
-                   let gt = nextCloseGt.next(in: bytes, from: i + 4),
+                   let gt = cursors.nextCloseGt.next(in: bytes, from: i + 4),
                    gt - i < maxHTMLTagBytes
                 {
-                    if case .found(let src, let alt, let next) = parseHTMLImgTag(bytes, ltPos: i) {
-                        if let src, let path = normalizeLocalImagePath(src) {
-                            flushText(upTo: i)
-                            blocks.append(.image(path: path, alt: alt ?? ""))
-                            textStart = next
+                    if let parsed = parseHTMLImgTag(bytes, ltPos: i) {
+                        if let src = parsed.src, let path = normalizeLocalImagePath(src) {
+                            matches.append(Match(
+                                range: i..<parsed.next,
+                                reference: Reference(path: path, alt: parsed.alt ?? "")
+                            ))
                         }
-                        i = next
+                        i = parsed.next
                         continue
                     }
                 }
@@ -301,18 +346,14 @@ public enum ChatReplyImage {
             }
         }
 
-        if blocks.isEmpty {
-            return [.paragraph(text)]
-        }
-        flushText(upTo: len)
-        return blocks
+        return matches
     }
 
     // MARK: - Monotonic O(N) lookahead & byte-level Markdown/HTML scanners
 
     /// Amortized O(1) forward cursor for finding the next occurrence of a single delimiter byte
-    /// (`]`, `)`, `>`). Its internal scan position only ever advances forward, guaranteeing O(N)
-    /// total work across the entire input even on adversarial repeated unclosed prefixes.
+    /// (`]`, `)`, `>`, `"`, `'`). Its internal scan position only ever advances forward,
+    /// guaranteeing O(N) total work across the entire input even on adversarial repeated prefixes.
     private struct ForwardByteCursor {
         let byte: UInt8
         private var scannedTo: Int = 0
@@ -340,27 +381,78 @@ public enum ChatReplyImage {
         }
     }
 
+    /// Amortized O(1) forward cursor for finding the next byte that can end an un-angled
+    /// Markdown image destination: `)` (`0x29`), space/tab/newline/control (`<= 0x20`), or DEL
+    /// (`0x7F`). Rejects unclosed repeated prefixes like `"![a](/x" * 140_000 + ")"` in O(1).
+    private struct ForwardUnangledDestEndCursor {
+        private var scannedTo: Int = 0
+        private var nextPos: Int? = nil
+        private var exhausted: Bool = false
+
+        mutating func next(in bytes: [UInt8], from start: Int) -> Int? {
+            if exhausted { return nil }
+            if let pos = nextPos, pos >= start { return pos }
+            var idx = max(start, scannedTo)
+            while idx < bytes.count {
+                let b = bytes[idx]
+                if b == 0x29 || b <= 0x20 || b == 0x7F {
+                    scannedTo = idx + 1
+                    nextPos = idx
+                    return idx
+                }
+                idx += 1
+            }
+            scannedTo = bytes.count
+            nextPos = nil
+            exhausted = true
+            return nil
+        }
+    }
+
+    private static func hasPlausibleLocalPathPrefix(_ bytes: [UInt8], at pos: Int) -> Bool {
+        guard pos < bytes.count else { return false }
+        let first = bytes[pos]
+        if first == 0x2F { return true } // '/'
+        if first == 0x5C, pos + 1 < bytes.count, bytes[pos + 1] == 0x2F { return true } // '\/'
+        if (first == 0x66 || first == 0x46), pos + fileSchemePrefix.count <= bytes.count {
+            return equalsASCIICaseInsensitive(bytes[pos..<(pos + fileSchemePrefix.count)], fileSchemePrefix)
+        }
+        return false
+    }
+
     private static func mayContainImage(_ bytes: [UInt8]) -> Bool {
-        findSubslice(bytes[...], needle: [0x21, 0x5B]) != nil
-            || containsASCIICaseInsensitive(bytes, needle: [0x3C, 0x69, 0x6D, 0x67])
+        let len = bytes.count
+        var i = 0
+        while i < len {
+            let b = bytes[i]
+            if b == 0x21, i + 1 < len, bytes[i + 1] == 0x5B { // "!["
+                return true
+            }
+            if b == 0x3C, i + 3 < len,
+               (bytes[i + 1] == 0x69 || bytes[i + 1] == 0x49), // 'i'/'I'
+               (bytes[i + 2] == 0x6D || bytes[i + 2] == 0x4D), // 'm'/'M'
+               (bytes[i + 3] == 0x67 || bytes[i + 3] == 0x47)  // 'g'/'G'
+            {
+                return true
+            }
+            i += 1
+        }
+        return false
     }
 
     private static let htmlCommentOpen: [UInt8] = [0x3C, 0x21, 0x2D, 0x2D] // "<!--"
     private static let htmlCommentClose: [UInt8] = [0x2D, 0x2D, 0x3E]      // "-->"
 
-    private enum MDImageParse {
-        case found(alt: String, dest: String, next: Int)
-        case notImage
-        case noBracketInRest
-    }
-
-    private static func parseMarkdownImage(_ bytes: [UInt8], bangPos: Int) -> MDImageParse {
+    private static func parseMarkdownImage(
+        _ bytes: [UInt8],
+        bangPos: Int,
+        cursors: inout ScanCursors
+    ) -> (alt: String, dest: String, next: Int)? {
         let len = bytes.count
         var i = bangPos + 2
         let altStart = i
         let scanLimit = min(len, i + maxAltScanBytes)
         var bracketDepth = 1
-        var sawAnyClose = false
 
         while i < scanLimit {
             switch bytes[i] {
@@ -368,39 +460,38 @@ public enum ChatReplyImage {
                 i += 2
             case 0x5B: // '['
                 bracketDepth += 1
+                if bracketDepth > maxBracketDepth { return nil }
                 i += 1
             case 0x5D: // ']'
-                sawAnyClose = true
                 bracketDepth -= 1
                 if bracketDepth == 0 {
                     break
                 }
                 i += 1
             case 0x0A where i + 1 < len && bytes[i + 1] == 0x0A:
-                return .notImage
+                return nil
             default:
                 i += 1
             }
             if bracketDepth == 0 { break }
         }
-        if bracketDepth != 0 {
-            if i >= len && !sawAnyClose {
-                return .noBracketInRest
-            }
-            return .notImage
-        }
+        guard bracketDepth == 0 else { return nil }
         let altEnd = i
         let openParen = i + 1
-        guard openParen < len, bytes[openParen] == 0x28 else { return .notImage } // '('
+        guard openParen < len, bytes[openParen] == 0x28 else { return nil } // '('
 
         var p = skipSpacesAndOneNewline(bytes, from: openParen + 1)
-        guard p < len else { return .notImage }
+        guard p < len else { return nil }
 
         let rawDestSlice: ArraySlice<UInt8>
         let afterDest: Int
-        let destScanLimit = min(len, p + maxPathBytes + 2)
         if bytes[p] == 0x3C { // '<'
             let start = p + 1
+            guard hasPlausibleLocalPathPrefix(bytes, at: start) else { return nil }
+            guard let gt = cursors.nextCloseGt.next(in: bytes, from: start),
+                  gt - start <= maxPathBytes
+            else { return nil }
+            let destScanLimit = min(len, start + maxPathBytes + 1)
             var j = start
             var foundEnd: Int?
             while j < destScanLimit {
@@ -410,17 +501,22 @@ public enum ChatReplyImage {
                 case 0x3E: // '>'
                     foundEnd = j
                 case 0x0A, 0x0D, 0x3C:
-                    return .notImage
+                    return nil
                 default:
                     j += 1
                 }
                 if foundEnd != nil { break }
             }
-            guard let end = foundEnd else { return .notImage }
+            guard let end = foundEnd else { return nil }
             rawDestSlice = bytes[start..<end]
             afterDest = end + 1
         } else {
             let start = p
+            guard hasPlausibleLocalPathPrefix(bytes, at: start) else { return nil }
+            guard let term = cursors.nextUnangledDestEnd.next(in: bytes, from: start),
+                  term - start <= maxPathBytes
+            else { return nil }
+            let destScanLimit = min(len, start + maxPathBytes + 1)
             var j = start
             var parenDepth = 0
             while j < destScanLimit {
@@ -429,6 +525,7 @@ public enum ChatReplyImage {
                     j += 2
                 } else if b == 0x28 { // '('
                     parenDepth += 1
+                    if parenDepth > maxParenDepth { return nil }
                     j += 1
                 } else if b == 0x29 { // ')'
                     if parenDepth == 0 { break }
@@ -437,31 +534,42 @@ public enum ChatReplyImage {
                 } else if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D {
                     break
                 } else if b < 0x20 || b == 0x7F {
-                    return .notImage
+                    return nil
                 } else {
                     j += 1
                 }
             }
-            guard parenDepth == 0, j > start else { return .notImage }
+            guard parenDepth == 0, j > start, j < destScanLimit else { return nil }
             rawDestSlice = bytes[start..<j]
             afterDest = j
         }
 
         // Optional whitespace + optional title ("...", '...', (...)) + ')'.
         p = skipSpacesAndOneNewline(bytes, from: afterDest)
-        guard p < len else { return .notImage }
+        guard p < len else { return nil }
         if bytes[p] != 0x29 { // ')'
-            guard p > afterDest else { return .notImage }
+            guard p > afterDest else { return nil }
             let closeDelim: UInt8
             switch bytes[p] {
             case 0x22: closeDelim = 0x22 // '"'
             case 0x27: closeDelim = 0x27 // '\''
             case 0x28: closeDelim = 0x29 // '(' -> ')'
-            default: return .notImage
+            default: return nil
             }
             p += 1
+            let titleLimit = min(len, p + maxTitleScanBytes)
+            let hasTitleCloser: Bool
+            switch closeDelim {
+            case 0x22:
+                hasTitleCloser = cursors.nextDoubleQuote.next(in: bytes, from: p).map { $0 < titleLimit } ?? false
+            case 0x27:
+                hasTitleCloser = cursors.nextSingleQuote.next(in: bytes, from: p).map { $0 < titleLimit } ?? false
+            default:
+                hasTitleCloser = cursors.nextCloseParen.next(in: bytes, from: p).map { $0 < titleLimit } ?? false
+            }
+            guard hasTitleCloser else { return nil }
             var closed = false
-            while p < len {
+            while p < titleLimit {
                 if bytes[p] == 0x5C, p + 1 < len {
                     p += 2
                     continue
@@ -472,25 +580,19 @@ public enum ChatReplyImage {
                     break
                 }
                 if bytes[p] == 0x0A, p + 1 < len, bytes[p + 1] == 0x0A {
-                    return .notImage
+                    return nil
                 }
                 p += 1
             }
-            guard closed else { return .notImage }
+            guard closed else { return nil }
             p = skipSpacesAndOneNewline(bytes, from: p)
-            guard p < len, bytes[p] == 0x29 else { return .notImage }
+            guard p < len, bytes[p] == 0x29 else { return nil }
         }
 
         let rawDest = String(decoding: rawDestSlice, as: UTF8.self)
         let rawAlt = String(decoding: bytes[altStart..<altEnd], as: UTF8.self)
         let alt = unescapeMarkdownPunctuation(rawAlt).trimmingCharacters(in: .whitespacesAndNewlines)
-        return .found(alt: alt, dest: unescapeMarkdownPunctuation(rawDest), next: p + 1)
-    }
-
-    private enum HTMLImgParse {
-        case found(src: String?, alt: String?, next: Int)
-        case notTag
-        case noGtInRest
+        return (alt: alt, dest: unescapeMarkdownPunctuation(rawDest), next: p + 1)
     }
 
     private static func isImgTagStart(_ bytes: [UInt8], at pos: Int) -> Bool {
@@ -500,13 +602,12 @@ public enum ChatReplyImage {
         return b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D || b == 0x2F || b == 0x3E
     }
 
-    private static func parseHTMLImgTag(_ bytes: [UInt8], ltPos: Int) -> HTMLImgParse {
+    private static func parseHTMLImgTag(_ bytes: [UInt8], ltPos: Int) -> (src: String?, alt: String?, next: Int)? {
         let len = bytes.count
         let scanLimit = min(len, ltPos + maxHTMLTagBytes)
         var i = ltPos + 4
         var src: String?
         var alt: String?
-        var sawGt = false
 
         while i < scanLimit {
             while i < scanLimit {
@@ -519,14 +620,17 @@ public enum ChatReplyImage {
             }
             guard i < scanLimit else { break }
             if bytes[i] == 0x3E { // '>'
-                return .found(src: src, alt: alt, next: i + 1)
+                return (src: src, alt: alt, next: i + 1)
+            }
+            if bytes[i] == 0x3C { // '<' cannot appear outside quotes in an HTML tag
+                return nil
             }
 
             let nameStart = i
             while i < scanLimit {
                 let b = bytes[i]
                 if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D
-                    || b == 0x3D || b == 0x3E || b == 0x2F || b == 0x22 || b == 0x27
+                    || b == 0x3D || b == 0x3E || b == 0x3C || b == 0x2F || b == 0x22 || b == 0x27
                 {
                     break
                 }
@@ -534,6 +638,7 @@ public enum ChatReplyImage {
             }
             let attrName = bytes[nameStart..<i]
             if attrName.isEmpty {
+                if i < scanLimit, bytes[i] == 0x3C { return nil }
                 i += 1
                 continue
             }
@@ -558,21 +663,21 @@ public enum ChatReplyImage {
                 let valStart = i + 1
                 var k = valStart
                 while k < scanLimit, bytes[k] != quote {
-                    if bytes[k] == 0x3E { sawGt = true }
                     if bytes[k] == 0x0A, k + 1 < len, bytes[k + 1] == 0x0A {
-                        return .notTag
+                        return nil
                     }
                     k += 1
                 }
-                if k >= scanLimit {
-                    return (k >= len && !sawGt) ? .noGtInRest : .notTag
-                }
+                guard k < scanLimit else { return nil }
                 i = k + 1
                 rawValSlice = bytes[valStart..<k]
             } else {
                 let valStart = i
                 while i < scanLimit {
                     let b = bytes[i]
+                    if b == 0x3C { // '<' forbidden in unquoted attribute values (CommonMark §6.6)
+                        return nil
+                    }
                     if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D || b == 0x3E {
                         break
                     }
@@ -589,7 +694,7 @@ public enum ChatReplyImage {
             }
         }
 
-        return (i >= len && !sawGt) ? .noGtInRest : .notTag
+        return nil
     }
 
     // MARK: - String & Byte Helpers

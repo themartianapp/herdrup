@@ -217,11 +217,14 @@ public enum TranscriptImageError: Error, Equatable, Sendable {
         }
     }
 
-    /// True when retrying later may succeed (transient server busy state).
+    /// True when retrying later may succeed (transient server busy state or
+    /// corrupt/undecodable transfer).
     public var isRetryable: Bool {
         switch self {
-        case .busy: return true
-        default: return false
+        case .busy, .thumbnailUnavailable, .invalidData:
+            return true
+        case .unsupported, .notFound, .invalidImage, .imageTooLarge, .notReferenced, .refused:
+            return false
         }
     }
 }
