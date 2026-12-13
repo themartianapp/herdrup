@@ -263,7 +263,7 @@ struct GuestMockTransport: HerdrTransport {
         switch method {
         case "ping":
             if Self.chat {
-                return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_transcript":true\#(ChatMockAskForm.capability)\#(TopicsMock.capability)}}}"#
+                return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_transcript":true\#(ChatMockAskForm.capability)\#(TopicsMock.capability)\#(ChatMockConversation.imagesCapability)}}}"#
             }
             return #"{"id":"\#(id)","result":{"type":"pong"}}"#
         case "agent.transcript":
@@ -272,6 +272,12 @@ struct GuestMockTransport: HerdrTransport {
                                                    relayEntries: params["relay_entries"] as? Bool == true)
             }
             return ChatMockConversation.guest.transcript(id: id, params: params)
+        case "agent.transcript.image":
+            guard params["subagent"] == nil, params["review"] == nil else {
+                Self.recorder.append(method)
+                return Self.errorLine(id: id, code: "guest_forbidden", message: "guests cannot read subagent or review images")
+            }
+            return ChatMockReplyImages.handle(id: id, params: params)
         case _ where method.hasPrefix("agent.topics."):
             let reply = await TopicsMock.guest.reply(method: method, id: id, params: params)
             return reply ?? Self.errorLine(id: id, code: "guest_forbidden", message: "guests can't call \(method)")

@@ -469,6 +469,34 @@ final class ChatViewTests: XCTestCase {
         attach(app, "chat-math")
     }
 
+    /// `HERDR_MOCK_CHAT_IMAGES=1`: inline reply images render thumbnails (including GIF fallback
+    /// on `thumbnail_unavailable`), show a neutral fallback chip on `not_found`, and never render
+    /// image syntax inside fenced code blocks.
+    func testRepliesDrawInlineImagesAndFallbacks() {
+        let app = launch("chatview", ["HERDR_MOCK_CHAT_IMAGES": "1"])
+        openAgent("herdr-app", in: app)
+        let chat = app.descendants(matching: .any)["chat-view"].firstMatch
+        XCTAssertTrue(chat.exists(within: 10))
+        XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
+
+        let firstImage = app.descendants(matching: .any)["chat-reply-image-open"].firstMatch
+        for _ in 0..<10 where !firstImage.exists { chat.swipeDown(velocity: .slow) }
+        XCTAssertTrue(firstImage.exists(within: 8), app.debugDescription)
+        XCTAssertEqual(app.buttons.matching(identifier: "chat-reply-image-open").count, 2,
+                       "both the PNG thumbnail and the GIF chunk-fallback image should load")
+
+        let fallback = app.descendants(matching: .any)["chat-reply-image-fallback"].firstMatch
+        XCTAssertTrue(fallback.exists(within: 5), "missing image should show neutral fallback chip")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Image file not found"))
+            .firstMatch.exists, "fallback chip should explain missing file")
+
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "mock-in-code.png"))
+            .matching(identifier: "chat-reply-image-caption").firstMatch.exists,
+                       "fenced code block image must never render as an inline image")
+
+        attach(app, "chat-inline-images")
+    }
+
     /// The thought line and the steps line expand.
     func testThoughtAndStepsExpand() {
         let app = launch("chatview")

@@ -136,6 +136,13 @@ final class ChatMockConversation: @unchecked Sendable {
     /// turn whose reply holds TeX: the owner's sentence with an inline `$…$` formula, a table
     /// cell formula, a display `$$…$$` block, and prices and `$HOME` that stay prose.
     static let math = ProcessInfo.processInfo.environment["HERDR_MOCK_CHAT_MATH"] == "1"
+    /// `HERDR_MOCK_CHAT_IMAGES=1` (or `unsupported`): adds a finished reply turn with inline
+    /// Markdown + HTML local images (PNG thumbnail, GIF `thumbnail_unavailable` fallback,
+    /// `not_found` fallback chip, and a fenced code block that must not render as an image).
+    /// `1` advertises `transcript_images`; `unsupported` omits it to test the legacy fallback.
+    static let imagesMode = ProcessInfo.processInfo.environment["HERDR_MOCK_CHAT_IMAGES"]
+    static var images: Bool { imagesMode == "1" || imagesMode == "unsupported" }
+    static var imagesCapability: String { imagesMode == "1" ? #","transcript_images":true"# : "" }
     /// `HERDR_CHAT_UX_REVIEW_LATE_VERDICT=1`: herdr serves a finished review's last cached
     /// export first and the refreshed, final one from the next read on (its verdict reply).
     static let reviewLateVerdict = ProcessInfo.processInfo.environment["HERDR_CHAT_UX_REVIEW_LATE_VERDICT"] == "1"
@@ -794,7 +801,39 @@ final class ChatMockConversation: @unchecked Sendable {
                 "kind": "step", "tool": "bash", "intent": "Merging #305", "status": "running",
             ]))
         }
-        return Self.math ? [first, math, second] : [first, second]
+        var result: [[[String: Any]]] = [first]
+        if Self.math { result.append(math) }
+        if Self.images { result.append(Self.imagesTurn(at: Self.today(15, 45), author: "owner", authorName: nil)) }
+        result.append(second)
+        return result
+    }
+
+    private static func imagesTurn(at ts: UInt64, author: String, authorName: String?) -> [[String: Any]] {
+        var userFields: [String: Any] = [
+            "kind": "user", "author": author,
+            "text": "Share the benchmark visuals from the last run.",
+        ]
+        if let authorName { userFields["author_name"] = authorName }
+        return [
+            Self.entry("img1u", ts, userFields),
+            Self.entry("img1r", ts + 30_000, [
+                "kind": "reply", "final": true,
+                "text": """
+                Here are the latest benchmark visuals:
+
+                ![Latency chart](/tmp/mock-chart.png)
+
+                <img src="/tmp/mock-diagram.gif" alt="Animated flow" />
+
+                ![Deleted screenshot](/tmp/mock-missing.png)
+
+                ```markdown
+                ![Inside code fence](/tmp/mock-in-code.png)
+                ```
+                """,
+            ]),
+            Self.entry("img1e", ts + 31_000, ["kind": "turn_end", "status": "done"]),
+        ]
     }
 
     private func guestTurns() -> [[[String: Any]]] {
@@ -836,7 +875,12 @@ final class ChatMockConversation: @unchecked Sendable {
                 "kind": "step", "tool": "bash", "intent": "Posting to the bench sheet", "status": "running",
             ]))
         }
-        return [first, second]
+        var result = [first]
+        if Self.images {
+            result.append(Self.imagesTurn(at: Self.today(9, 45), author: "guest", authorName: "plotarmordev"))
+        }
+        result.append(second)
+        return result
     }
 
     // MARK: Helpers
@@ -941,7 +985,7 @@ struct ChatMockTransport: HerdrTransport {
         case "ping":
             // A host that keeps turn origins whenever the conversation carries them.
             let turnOrigin = ChatMockConversation.origins == nil ? "" : #","turn_origin":true"#
-            return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_transcript":true,"agent_answer":true,"agent_avatar":true,"agent_transcript_review":true\#(turnOrigin)\#(ChatMockAskForm.capability)\#(TopicsMock.capability)\#(ChatMockPromptLog.capability)}}}"#
+            return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_transcript":true,"agent_answer":true,"agent_avatar":true,"agent_transcript_review":true\#(turnOrigin)\#(ChatMockAskForm.capability)\#(TopicsMock.capability)\#(ChatMockPromptLog.capability)\#(ChatMockConversation.imagesCapability)}}}"#
         case "prompt_log.list" where ChatMockPromptLog.enabled:
             return ChatMockPromptLog.shared.list(id: id)
         case "prompt_log.mark_read" where ChatMockPromptLog.enabled:
@@ -974,6 +1018,8 @@ struct ChatMockTransport: HerdrTransport {
                 try? await Task.sleep(for: .seconds(Self.olderDelay))
             }
             return ChatMockConversation.owner.transcript(id: id, params: params)
+        case "agent.transcript.image":
+            return ChatMockReplyImages.handle(id: id, params: params)
         case "agent.answer":
             return ChatMockConversation.owner.answer(id: id, params: params)
         case "agent.answer_form":
@@ -1031,6 +1077,79 @@ struct ChatMockTransport: HerdrTransport {
         // choice (idle once a held switch was applied).
         let status = TopicsMock.owner.switchAgentStatus ?? (ChatMockConversation.owner.isAnswered ? working : "blocked")
         return #"{"pane_id":"\#(paneID)","name":"herdr-app","agent":"omp","agent_status":"\#(status)","cwd":"/root/herdr","terminal_title_stripped":"Merge #305 and update the servers?"\#(TopicsMock.owner.topicsEnabledJSON)\#(TopicsMock.owner.topicSessionsJSON)}"#
+    }
+}
+
+/// Mock `agent.transcript.image` responder shared by `ChatMockTransport` (owner) and
+/// `GuestMockTransport` (guest) when `HERDR_MOCK_CHAT_IMAGES=1`.
+enum ChatMockReplyImages {
+    /// 1x1 PNG (68 bytes).
+    private static let pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRX0AAAAASUVORK5CYII="
+    private static let pngSHA256 = "2167a608027c09f449c86b1f12352c8941f6f3ee20e2fcbfe4c52472b6b2639e"
+    private static let pngSize = 68
+
+    /// 1x1 GIF89a (42 bytes).
+    private static let gifBase64 = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+    private static let gifSHA256 = "ef1955ae757c8b966c83248350331bd3a30f658ced11f387f8ebf05ab3368629"
+    private static let gifSize = 42
+
+    static func handle(id: String, params: [String: Any]) -> String {
+        guard ChatMockConversation.imagesMode == "1" else {
+            return ChatMockConversation.error(id: id, code: "transcript_images_unsupported",
+                                              message: "inline reply images are not enabled")
+        }
+        guard let rawPath = params["path"] as? String,
+              let path = ChatReplyImage.normalizeLocalImagePath(rawPath)
+        else {
+            return ChatMockConversation.error(id: id, code: "image_not_referenced",
+                                              message: "image path is not referenced")
+        }
+        let wantsThumbnail = params["thumbnail"] != nil
+        switch path {
+        case "/tmp/mock-chart.png":
+            if wantsThumbnail {
+                return ChatMockConversation.encode(id: id, result: [
+                    "type": "transcript_image_thumbnail",
+                    "name": "mock-chart.png",
+                    "mime": "image/png",
+                    "size": pngSize,
+                    "sha256": pngSHA256,
+                    "width": 320,
+                    "height": 180,
+                    "thumbnail_size": pngSize,
+                    "data_base64": pngBase64,
+                ])
+            }
+            return ChatMockConversation.encode(id: id, result: [
+                "type": "transcript_image_chunk",
+                "name": "mock-chart.png",
+                "mime": "image/png",
+                "size": pngSize,
+                "sha256": pngSHA256,
+                "offset": 0,
+                "data_base64": pngBase64,
+            ])
+        case "/tmp/mock-diagram.gif":
+            if wantsThumbnail {
+                return ChatMockConversation.error(id: id, code: "thumbnail_unavailable",
+                                                  message: "only JPEG and PNG images have thumbnails")
+            }
+            return ChatMockConversation.encode(id: id, result: [
+                "type": "transcript_image_chunk",
+                "name": "mock-diagram.gif",
+                "mime": "image/gif",
+                "size": gifSize,
+                "sha256": gifSHA256,
+                "offset": 0,
+                "data_base64": gifBase64,
+            ])
+        case "/tmp/mock-missing.png":
+            return ChatMockConversation.error(id: id, code: "not_found",
+                                              message: "referenced image file was not found")
+        default:
+            return ChatMockConversation.error(id: id, code: "image_not_referenced",
+                                              message: "image is not referenced in assistant replies")
+        }
     }
 }
 #endif

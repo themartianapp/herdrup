@@ -45,6 +45,9 @@ enum ChatMessageText {
                 }
             case .math(let source):
                 out += AttributedString("$$\n\(source)\n$$")
+            case .image(let path, let alt):
+                let label = alt.isEmpty ? URL(fileURLWithPath: path).lastPathComponent : alt
+                out += AttributedString(label)
             case .rule:
                 out += AttributedString("———")
             }

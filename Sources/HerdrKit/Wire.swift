@@ -1390,6 +1390,10 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
     /// `guest.invite.create` accepts `folder_id` for dynamic folder sharing with guests
     /// (`jerryfane/herdr#870`). False on older daemons, where clients hide "Share folder…".
     public let guestFolderShare: Bool
+    /// `agent.transcript.image` serves bounded JPEG thumbnails and 512 KiB chunks of local
+    /// raster images referenced in assistant replies (`jerryfane/herdr#896`). Advertised to
+    /// both owner and guest connections; false on older daemons.
+    public let transcriptImages: Bool
 
     enum CodingKeys: String, CodingKey {
         case liveHandoff = "live_handoff"
@@ -1422,6 +1426,7 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         case gramReply = "gram_reply"
         case agentBackgroundWork = "agent_background_work"
         case guestFolderShare = "guest_folder_share"
+        case transcriptImages = "transcript_images"
     }
 
     public init(from decoder: Decoder) throws {
@@ -1459,6 +1464,7 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         gramReply = try c.decodeIfPresent(Bool.self, forKey: .gramReply) ?? false
         agentBackgroundWork = try c.decodeIfPresent(Bool.self, forKey: .agentBackgroundWork) ?? false
         guestFolderShare = try c.decodeIfPresent(Bool.self, forKey: .guestFolderShare) ?? false
+        transcriptImages = try c.decodeIfPresent(Bool.self, forKey: .transcriptImages) ?? false
     }
 }
 

@@ -3134,6 +3134,7 @@ struct GramView: View {
             lock.withLock { epoch += 1 }
             GramFileCache.removeAll(in: root)
             GramThumbnails.removeAll()
+            ChatReplyImageStore.invalidate()
         }
 
         /// Whether `url` is a cache entry, so the page's temp-file cleanup leaves it

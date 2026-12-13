@@ -10,13 +10,17 @@ struct ChatMarkdownView: View {
     /// `.thought` draws an expanded thought: the same blocks, a step smaller and dimmer;
     /// `.context` draws an ask form's context, smaller again to sit inside the form card.
     var tone: ChatMarkdownTone = .reply
+    /// When true (ONLY on assistant `Reply` rows), validated local image references emit
+    /// `.image(path:alt:)` blocks drawn by `ChatReplyImageView`.
+    var parseImages: Bool = false
 
     @Environment(\.chatTextScale) private var chatTextScale
     private var textScale: CGFloat { chatTextScale * tone.scale }
     private var dim: Bool { tone.dim }
-    /// Parsed once per text (`ChatMarkdownCache`): a redraw of the same reply, or the same
-    /// reply drawn again after it scrolled out of the drawn window, does not parse it again.
-    private var blocks: [ChatMarkdownBlock] { ChatMarkdownCache.blocks(markdown) }
+    /// Parsed once per `(text, parseImages)` (`ChatMarkdownCache`): a redraw of the same reply,
+    /// or the same reply drawn again after it scrolled out of the drawn window, does not parse
+    /// it again.
+    private var blocks: [ChatMarkdownBlock] { ChatMarkdownCache.blocks(markdown, parseImages: parseImages) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -55,6 +59,8 @@ struct ChatMarkdownView: View {
             ChatMermaidView(source: source, kind: kind)
         case .math(let source):
             ChatMathBlock(source: source, tone: tone)
+        case .image(let path, let alt):
+            ChatReplyImageView(path: path, alt: alt)
         case .table(let header, let rows):
             ChatMarkdownTable(header: header, rows: rows, style: .chat(tone: tone, textScale: textScale))
         case .quote(let text):
@@ -231,11 +237,17 @@ struct ChatMarkdownTable: View {
 /// grow it without end.
 @MainActor
 enum ChatMarkdownCache {
-    private static var blocksByText = BoundedCache<String, [ChatMarkdownBlock]>(limit: 400)
+    private struct BlocksKey: Hashable {
+        let markdown: String
+        let parseImages: Bool
+    }
+    private static var blocksByText = BoundedCache<BlocksKey, [ChatMarkdownBlock]>(limit: 400)
     private static var gramBlocksByText = BoundedCache<String, [GramProseBlock]>(limit: 400)
 
-    static func blocks(_ markdown: String) -> [ChatMarkdownBlock] {
-        blocksByText.value(for: markdown) { ChatMarkdown.blocks(markdown) }
+    static func blocks(_ markdown: String, parseImages: Bool = false) -> [ChatMarkdownBlock] {
+        blocksByText.value(for: BlocksKey(markdown: markdown, parseImages: parseImages)) {
+            ChatMarkdown.blocks(markdown, parseImages: parseImages)
+        }
     }
 
     static func gramProseBlocks(_ markdown: String) -> [GramProseBlock] {

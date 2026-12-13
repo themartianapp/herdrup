@@ -126,7 +126,7 @@ enum GramPreviewRouter {
     /// the cache entry itself; deleting it would re-download on the next open and quietly undo
     /// the cache. Only paths outside that root are unlinked.
     static func discard(_ url: URL) {
-        guard !GramView.Downloads.isCached(url) else { return }
+        guard !GramView.Downloads.isCached(url), !ChatReplyImageStore.isCached(url) else { return }
         let dir = url.deletingLastPathComponent()
         try? FileManager.default.removeItem(at: dir.lastPathComponent.hasPrefix(tempPrefix) ? dir : url)
     }
