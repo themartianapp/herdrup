@@ -1226,7 +1226,18 @@ final class ChatViewTests: XCTestCase {
         let edge = app.descendants(matching: .any)["pane-header-edge"].firstMatch
         let headerTopProbe = app.descendants(matching: .any)["find-step-probe"].firstMatch
         XCTAssertTrue(edge.exists, "the pane's floating header")
-        let reply = app.staticTexts["Check 37 is green."].firstMatch
+        // The accessibility tree can also hold a stale copy of the row far below the screen
+        // (y 1812 in macserve runs j_3750ff15, j_f886d20f, while the screenshot showed the reply
+        // under the header); the reply is the copy nearest the screen.
+        let replies = app.staticTexts.matching(NSPredicate(format: "label == %@", "Check 37 is green."))
+        var reply: XCUIElement {
+            let screen = app.frame
+            func distance(_ element: XCUIElement) -> CGFloat {
+                let frame = element.frame
+                return max(0, screen.minY - frame.maxY, frame.minY - screen.maxY)
+            }
+            return replies.allElementsBoundByIndex.min { distance($0) < distance($1) } ?? replies.firstMatch
+        }
         // The reply's text clears the header's foot by 16 pt, room for its row's own padding.
         let margin: CGFloat = 16
         func underHeader() -> Bool {
@@ -1249,7 +1260,7 @@ final class ChatViewTests: XCTestCase {
             if reply.exists { reply.waitForSettledFrame() }
         }
         XCTAssertTrue(underHeader(),
-                      "precondition: question 37's reply lies wholly under the header (reply \(reply.frame), foot \(edge.frame))")
+                      "precondition: question 37's reply lies wholly under the header (reply \(reply.frame), foot \(edge.frame), copies \(replies.allElementsBoundByIndex.map(\.frame)))")
         attach(app, "chat-reply-under-header")
         XCTAssertFalse(poll(2.5, every: 0.25) { probe(app).label != "none" },
                        "a reply under the header is not seen: nothing is marked after the dwell (\(probe(app).label))")
