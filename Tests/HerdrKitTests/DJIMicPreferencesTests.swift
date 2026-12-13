@@ -107,57 +107,45 @@ final class DJIMicPreferencesTests: XCTestCase {
         XCTAssertFalse(prefs.shouldStopScanningOnBackground(isScanning: false))
     }
 
-    func testRisingEdgeTogglePolicyStateMachine() {
-        XCTAssertEqual(DJIMicButtonEdge(isRecording: true), .started)
-        XCTAssertEqual(DJIMicButtonEdge(isRecording: false), .stopped)
+    func testPressTogglePolicyStateMachine() {
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: .idle), .start)
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: .denied), .start)
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: .unavailable), .start)
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: .recording), .stop)
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: .requesting), .stop)
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: .transcribing), .ignore)
 
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: .idle, edge: .started), .start)
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: .denied, edge: .started), .start)
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: .unavailable, edge: .started), .start)
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: .recording, edge: .started), .stop)
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: .requesting, edge: .started), .ignore)
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: .transcribing, edge: .started), .ignore)
-
-        // Disabled composer ignores start on rising edge, but still allows stopping a hot mic.
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: .idle, edge: .started, composerEnabled: false), .ignore)
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: .denied, edge: .started, composerEnabled: false), .ignore)
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: .unavailable, edge: .started, composerEnabled: false), .ignore)
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: .requesting, edge: .started, composerEnabled: false), .ignore)
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: .transcribing, edge: .started, composerEnabled: false), .ignore)
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: .recording, edge: .started, composerEnabled: false), .stop)
+        // A disabled composer never starts, but a press still stops a hot mic.
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: .idle, composerEnabled: false), .ignore)
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: .denied, composerEnabled: false), .ignore)
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: .unavailable, composerEnabled: false), .ignore)
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: .transcribing, composerEnabled: false), .ignore)
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: .recording, composerEnabled: false), .stop)
+        XCTAssertEqual(DJIMicTogglePolicy.action(for: .requesting, composerEnabled: false), .stop)
     }
 
-    /// Regression for P1 [1]: stopping the transmitter (1 -> 0 falling edge) stops an active recording
-    /// and is a strict no-op when the composer is idle (e.g. after manual app-stop or OpenRouter 2-min cap).
-    func testFallingEdgeStopsActiveRecordingAndNeverStartsDictationWhenIdle() {
-        // Active recording or permission request stops on falling edge (even if composer is disabled).
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: .recording, edge: .stopped), .stop)
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: .recording, edge: .stopped, composerEnabled: false), .stop)
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: .requesting, edge: .stopped), .stop)
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: .requesting, edge: .stopped, composerEnabled: false), .stop)
+    /// The owner's report (2026-12-13): after a session HerdrUp ended without the transmitter, the
+    /// next press only vibrated the mic. Its recording bit was still set, so that press arrived as
+    /// a falling edge, which used to be ignored while idle. Each press now toggles.
+    func testPressAfterASessionHerdrUpEndedStartsDictation() {
+        var state: SpeechDictationState = .idle
+        func press() -> DJIMicToggleAction {
+            DJIMicTogglePolicy.resolve(event: .buttonPressed, state: state, startedByHardware: true)
+        }
 
-        // Idle, transcribing, denied, and unavailable MUST ignore falling edge — never start a new dictation!
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: .idle, edge: .stopped), .ignore)
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: .transcribing, edge: .stopped), .ignore)
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: .denied, edge: .stopped), .ignore)
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: .unavailable, edge: .stopped), .ignore)
+        // Case A: a press starts (bit 0 -> 1), the reader taps Stop on screen, then presses (1 -> 0).
+        XCTAssertEqual(press(), .start)
+        state = .recording
+        state = .idle
+        XCTAssertEqual(press(), .start)
+        state = .recording
+        XCTAssertEqual(press(), .stop)
 
-        // End-to-end simulation:
-        // Case A: Hardware starts recording (0 -> 1), user stops in app (-> .idle), then stops transmitter (1 -> 0).
-        var dictationState: SpeechDictationState = .idle
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: dictationState, edge: .started), .start)
-        dictationState = .recording
-        // User taps Stop on screen:
-        dictationState = .idle
-        // User now presses DJI Mic button to stop transmitter recording (1 -> 0 falling edge):
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: dictationState, edge: .stopped), .ignore)
-        XCTAssertEqual(dictationState, .idle)
-
-        // Case B: OpenRouter hits 2-minute cap -> .transcribing -> .idle, then transmitter stops (1 -> 0).
-        dictationState = .transcribing
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: dictationState, edge: .stopped), .ignore)
-        dictationState = .idle
-        XCTAssertEqual(DJIMicTogglePolicy.action(for: dictationState, edge: .stopped), .ignore)
+        // Case B: the 2-minute cap ends the session (.transcribing -> .idle) with the bit still set.
+        state = .transcribing
+        XCTAssertEqual(press(), .ignore)
+        state = .idle
+        XCTAssertEqual(press(), .start)
     }
 
     /// Regression for P1 [2]: hardware link loss stops ONLY hardware-started dictation and
@@ -194,8 +182,8 @@ final class DJIMicPreferencesTests: XCTestCase {
 
         router.register(id: hwComposerID) { event in
             switch event {
-            case .buttonPressed(let edge):
-                switch DJIMicTogglePolicy.action(for: hwState, edge: edge) {
+            case .buttonPressed:
+                switch DJIMicTogglePolicy.action(for: hwState) {
                 case .start:
                     hwStartedByHardware = true
                     hwState = .recording
@@ -213,8 +201,8 @@ final class DJIMicPreferencesTests: XCTestCase {
             }
         }
 
-        // Start Composer A via DJI Mic rising edge.
-        XCTAssertTrue(router.dispatchButtonPress(.started))
+        // Start Composer A via a DJI Mic press.
+        XCTAssertTrue(router.dispatchButtonPress())
         XCTAssertEqual(hwState, .recording)
         XCTAssertTrue(hwStartedByHardware)
 
@@ -237,7 +225,7 @@ final class DJIMicPreferencesTests: XCTestCase {
     func testTargetRouterPrecedenceFallbackAndNoOpWhenEmpty() {
         var router = DJIMicTargetRouter<(DJIMicTargetEvent) -> Void>()
         XCTAssertNil(router.activeTargetID)
-        XCTAssertFalse(router.dispatchButtonPress(.started))
+        XCTAssertFalse(router.dispatchButtonPress())
         XCTAssertEqual(router.dispatchHardwareLinkLost(), 0)
 
         let chatID = UUID()
@@ -247,20 +235,20 @@ final class DJIMicPreferencesTests: XCTestCase {
 
         router.register(id: chatID) { event in hits.append("chat-v1:\(event)") }
         XCTAssertEqual(router.activeTargetID, chatID)
-        XCTAssertTrue(router.dispatchButtonPress(.started))
-        XCTAssertEqual(hits, ["chat-v1:buttonPressed(HerdrKit.DJIMicButtonEdge.started)"])
+        XCTAssertTrue(router.dispatchButtonPress())
+        XCTAssertEqual(hits, ["chat-v1:buttonPressed"])
 
         // New active composer takes precedence.
         router.register(id: gramID) { event in hits.append("gram:\(event)") }
         XCTAssertEqual(router.activeTargetID, gramID)
-        XCTAssertTrue(router.dispatchButtonPress(.stopped))
+        XCTAssertTrue(router.dispatchButtonPress())
         XCTAssertEqual(hits.count, 2)
         XCTAssertTrue(hits[1].hasPrefix("gram:buttonPressed"))
 
         // Updating an older composer's handler does not steal precedence.
         router.updateHandler(id: chatID) { event in hits.append("chat-v2:\(event)") }
         XCTAssertEqual(router.activeTargetID, gramID)
-        XCTAssertTrue(router.dispatchButtonPress(.started))
+        XCTAssertTrue(router.dispatchButtonPress())
         XCTAssertEqual(hits.count, 3)
         XCTAssertTrue(hits[2].hasPrefix("gram:buttonPressed"))
 
@@ -268,17 +256,17 @@ final class DJIMicPreferencesTests: XCTestCase {
         router.register(id: chatID) { event in hits.append("chat-v3:\(event)") }
         XCTAssertEqual(router.activeTargetID, chatID)
         XCTAssertEqual(router.count, 2)
-        XCTAssertTrue(router.dispatchButtonPress(.started))
+        XCTAssertTrue(router.dispatchButtonPress())
         XCTAssertTrue(hits.last?.hasPrefix("chat-v3:buttonPressed") == true)
 
         // Topic opens over chat, then disappears -> falls back cleanly to chat.
         router.register(id: topicID) { event in hits.append("topic:\(event)") }
         XCTAssertEqual(router.activeTargetID, topicID)
-        XCTAssertTrue(router.dispatchButtonPress(.started))
+        XCTAssertTrue(router.dispatchButtonPress())
         XCTAssertTrue(hits.last?.hasPrefix("topic:buttonPressed") == true)
         router.unregister(id: topicID)
         XCTAssertEqual(router.activeTargetID, chatID)
-        XCTAssertTrue(router.dispatchButtonPress(.stopped))
+        XCTAssertTrue(router.dispatchButtonPress())
         XCTAssertTrue(hits.last?.hasPrefix("chat-v3:buttonPressed") == true)
 
         // Unregistering remaining composers returns to clean no-op.
@@ -287,7 +275,7 @@ final class DJIMicPreferencesTests: XCTestCase {
         router.unregister(id: gramID)
         XCTAssertNil(router.activeTargetID)
         XCTAssertEqual(router.count, 0)
-        XCTAssertFalse(router.dispatchButtonPress(.started))
+        XCTAssertFalse(router.dispatchButtonPress())
         XCTAssertEqual(router.dispatchHardwareLinkLost(), 0)
     }
 
@@ -351,22 +339,22 @@ final class DJIMicPreferencesTests: XCTestCase {
         }
 
         // 2. Policy truth table for `resolve(..., isCoveredByModal: true)`:
-        // Rising edge never starts behind a modal; falling edge & link-loss still stop active dictation.
+        // A press never starts behind a modal; a press and link loss still stop active dictation.
         for startable in [SpeechDictationState.idle, .denied, .unavailable] {
             XCTAssertEqual(
                 DJIMicTogglePolicy.resolve(
-                    event: .buttonPressed(.started),
+                    event: .buttonPressed,
                     state: startable,
                     startedByHardware: false,
                     isCoveredByModal: true
                 ),
                 .ignore,
-                "Rising edge behind a modal must never start dictation from \(startable)"
+                "A press behind a modal must never start dictation from \(startable)"
             )
         }
         XCTAssertEqual(
             DJIMicTogglePolicy.resolve(
-                event: .buttonPressed(.stopped),
+                event: .buttonPressed,
                 state: .recording,
                 startedByHardware: true,
                 isCoveredByModal: true
@@ -375,17 +363,8 @@ final class DJIMicPreferencesTests: XCTestCase {
         )
         XCTAssertEqual(
             DJIMicTogglePolicy.resolve(
-                event: .buttonPressed(.stopped),
+                event: .buttonPressed,
                 state: .requesting,
-                startedByHardware: true,
-                isCoveredByModal: true
-            ),
-            .stop
-        )
-        XCTAssertEqual(
-            DJIMicTogglePolicy.resolve(
-                event: .buttonPressed(.started),
-                state: .recording,
                 startedByHardware: true,
                 isCoveredByModal: true
             ),
@@ -476,14 +455,14 @@ final class DJIMicPreferencesTests: XCTestCase {
         isCoveredByModal = true
         syncRegistration()
         XCTAssertNil(router.activeTargetID)
-        XCTAssertFalse(router.dispatchButtonPress(.started))
+        XCTAssertFalse(router.dispatchButtonPress())
         XCTAssertEqual(startCount, 0)
 
         // Dismiss modal -> registers and starts hardware dictation.
         isCoveredByModal = false
         syncRegistration()
         XCTAssertEqual(router.activeTargetID, composerID)
-        XCTAssertTrue(router.dispatchButtonPress(.started))
+        XCTAssertTrue(router.dispatchButtonPress())
         XCTAssertEqual(dictationState, .recording)
         XCTAssertTrue(startedByHardware)
         XCTAssertEqual(startCount, 1)
@@ -497,13 +476,13 @@ final class DJIMicPreferencesTests: XCTestCase {
         XCTAssertFalse(DJIMicTogglePolicy.shouldCancelDictation(isPaneActive: isPaneActive, isSceneActive: isSceneActive))
         syncRegistration()
         XCTAssertEqual(router.activeTargetID, composerID, "Active recording must stay registered behind a modal cover")
-        XCTAssertTrue(router.dispatchButtonPress(.stopped))
+        XCTAssertTrue(router.dispatchButtonPress())
         XCTAssertEqual(stopCount, 1)
         XCTAssertEqual(dictationState, .idle)
         XCTAssertFalse(startedByHardware)
         syncRegistration()
         XCTAssertNil(router.activeTargetID, "Once stopped while still covered, composer must unregister immediately")
-        XCTAssertFalse(router.dispatchButtonPress(.started), "Subsequent rising edge while still covered must not start")
+        XCTAssertFalse(router.dispatchButtonPress(), "A later press while still covered must not start")
         XCTAssertEqual(startCount, 1)
 
         // Case C: Hardware dictation in `.requesting` when modal opens + `.hardwareLinkLost` stops cleanly.
@@ -529,7 +508,7 @@ final class DJIMicPreferencesTests: XCTestCase {
         XCTAssertEqual(router.activeTargetID, composerID)
         XCTAssertEqual(router.dispatchHardwareLinkLost(), 1)
         XCTAssertEqual(dictationState, .recording, "Touch-started dictation must survive BLE link loss behind modal")
-        XCTAssertTrue(router.dispatchButtonPress(.stopped))
+        XCTAssertTrue(router.dispatchButtonPress())
         XCTAssertEqual(dictationState, .idle)
         syncRegistration()
         XCTAssertNil(router.activeTargetID)
@@ -547,7 +526,7 @@ final class DJIMicPreferencesTests: XCTestCase {
         XCTAssertNil(router.activeTargetID)
     }
 
-    /// Regression for #1244 (P1): MicButton's own Dictation alert (`showNote`) must block rising-edge
+    /// Regression for #1244 (P1): MicButton's own Dictation alert (`showNote`) must block a press
     /// hardware starts while presented, and stop blocking immediately once dismissed even though
     /// `dictator.note` retains its previous string until the next dictation starts.
     func testDictationAlertCoverBlocksRisingEdgeUntilDismissedDespiteLingeringNote() {
@@ -626,10 +605,10 @@ final class DJIMicPreferencesTests: XCTestCase {
             }
         }
 
-        // Initial uncovered state registers and accepts rising-edge Start.
+        // Initial uncovered state registers and accepts a press to start.
         syncRegistration()
         XCTAssertEqual(router.activeTargetID, composerID)
-        XCTAssertTrue(router.dispatchButtonPress(.started))
+        XCTAssertTrue(router.dispatchButtonPress())
         XCTAssertEqual(startCount, 1)
         XCTAssertEqual(dictationState, .recording)
 
@@ -641,13 +620,13 @@ final class DJIMicPreferencesTests: XCTestCase {
         syncRegistration()
 
         XCTAssertNil(router.activeTargetID, "Idle composer with open Dictation alert must unregister")
-        XCTAssertFalse(router.dispatchButtonPress(.started), "Rising edge while Dictation alert is open must not start")
+        XCTAssertFalse(router.dispatchButtonPress(), "A press while the Dictation alert is open must not start")
         XCTAssertEqual(startCount, 1)
 
-        // Even if resolved directly against the policy while `showNote == true`, rising edge is ignored.
+        // Even if resolved directly against the policy while `showNote == true`, a press is ignored.
         XCTAssertEqual(
             DJIMicTogglePolicy.resolve(
-                event: .buttonPressed(.started),
+                event: .buttonPressed,
                 state: .idle,
                 startedByHardware: false,
                 composerEnabled: true,
@@ -659,7 +638,7 @@ final class DJIMicPreferencesTests: XCTestCase {
         // If dictation were active while `showNote == true`, Stop and link loss still work.
         XCTAssertEqual(
             DJIMicTogglePolicy.resolve(
-                event: .buttonPressed(.stopped),
+                event: .buttonPressed,
                 state: .recording,
                 startedByHardware: true,
                 composerEnabled: true,
@@ -683,7 +662,7 @@ final class DJIMicPreferencesTests: XCTestCase {
         XCTAssertNotNil(note, "Lingering dictator.note must not keep the composer blocked after alert dismissal")
         syncRegistration()
         XCTAssertEqual(router.activeTargetID, composerID)
-        XCTAssertTrue(router.dispatchButtonPress(.started))
+        XCTAssertTrue(router.dispatchButtonPress())
         XCTAssertEqual(startCount, 2)
         XCTAssertEqual(dictationState, .recording)
         XCTAssertEqual(stopCount, 0)

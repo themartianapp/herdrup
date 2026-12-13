@@ -87,4 +87,22 @@ final class VoiceCaptureSourceTests: XCTestCase {
             XCTAssertEqual(decide(source, obscured: true, composer: true), .start(.composer), "\(source)")
         }
     }
+
+    /// The owner's report (2026-12-13): a start that failed twice the same way left the capture
+    /// record behind with its engine idle, and every later press was dropped as "busy". What runs
+    /// is the engine's state; a leftover record runs nothing, so the next press starts.
+    func testWhatRunsComesFromTheEngineNotALeftoverCapture() {
+        for engine in [SpeechDictationState.idle, .denied, .unavailable] {
+            XCTAssertEqual(VoiceCaptureActivity(engine: engine, hasCapture: true), .none, "\(engine)")
+            XCTAssertEqual(VoiceCaptureActivity(engine: engine, hasCapture: false), .none, "\(engine)")
+            XCTAssertEqual(decide(.djiMic, running: VoiceCaptureActivity(engine: engine, hasCapture: true)),
+                           .start(.commandCapture), "\(engine)")
+        }
+        for engine in [SpeechDictationState.requesting, .recording] {
+            XCTAssertEqual(VoiceCaptureActivity(engine: engine, hasCapture: true), .commandCaptureListening)
+            XCTAssertEqual(VoiceCaptureActivity(engine: engine, hasCapture: false), .busy)
+        }
+        XCTAssertEqual(VoiceCaptureActivity(engine: .transcribing, hasCapture: true), .busy)
+        XCTAssertEqual(VoiceCaptureActivity(engine: .transcribing, hasCapture: false), .busy)
+    }
 }

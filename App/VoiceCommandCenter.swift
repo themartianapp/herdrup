@@ -250,19 +250,29 @@ final class VoiceCommandCenter: ObservableObject {
     }
 
     private var activity: VoiceCaptureActivity {
-        if phase == .listening, capture != nil { return .commandCaptureListening }
-        if phase != .idle || capture != nil || dictator?.isBusy == true { return .busy }
-        return .none
+        var engine = dictator?.state ?? .idle
+        #if DEBUG
+        // The mock capture listens without the engine.
+        if Self.mockTranscript != nil, phase == .listening { engine = .recording }
+        #endif
+        return VoiceCaptureActivity(engine: engine, hasCapture: capture != nil)
     }
 
     private func servicePendingRequest(isAppActive: Bool) {
         guard let request = pendingRequest else { return }
+        let running = activity
+        // A capture whose engine stopped without deciding it would otherwise read as running.
+        if running == .none, capture != nil {
+            capture = nil
+            captureSource = nil
+            phase = .idle
+        }
         let decision = VoiceCaptureRequestPolicy.decide(
             source: request.source,
             requestedAt: request.requestedAt,
             now: Date(),
             isAppActive: isAppActive,
-            running: activity,
+            running: running,
             isObscured: windowIsCovered,
             hasActiveComposer: DJIMicController.shared.hasActiveComposer,
             hasAgents: !agents.isEmpty
@@ -361,8 +371,8 @@ final class VoiceCommandCenter: ObservableObject {
     }
 
     /// A DJI Mic press no composer took, or any press while a capture is running.
-    func handleButtonPress(_ edge: DJIMicButtonEdge) {
-        switch DJIMicTogglePolicy.action(for: dictator?.state ?? .idle, edge: edge) {
+    func handleButtonPress() {
+        switch DJIMicTogglePolicy.action(for: dictator?.state ?? .idle) {
         case .start: startCapture(source: .djiMic)
         case .stop: stopCapture()
         case .ignore: break
@@ -391,8 +401,9 @@ final class VoiceCommandCenter: ObservableObject {
         dictator.$transcript
             .sink { [weak self] text in self?.liveTranscript = text }
             .store(in: &cancellables)
+        // Every assignment, repeats included: a start that fails the same way as the last one
+        // (`.unavailable` again) must still end its capture and say why.
         dictator.$state
-            .removeDuplicates()
             .sink { [weak self] state in self?.dictatorStateChanged(to: state) }
             .store(in: &cancellables)
         // The command capture is decided from the session's outcome, which carries its own text

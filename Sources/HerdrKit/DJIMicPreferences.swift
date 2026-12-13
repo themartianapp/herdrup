@@ -138,22 +138,13 @@ public enum SpeechDictationState: Equatable, Hashable, Sendable {
     case unavailable
 }
 
-/// Edge direction of a DJI Mic transmitter recording-state transition (`0 -> 1` vs `1 -> 0`).
-public enum DJIMicButtonEdge: Equatable, Hashable, Sendable {
-    /// Transmitter transitioned `0 -> 1` (started recording).
-    case started
-    /// Transmitter transitioned `1 -> 0` (stopped recording).
-    case stopped
-
-    public init(isRecording: Bool) {
-        self = isRecording ? .started : .stopped
-    }
-}
-
 /// Hardware event routed from `DJIMicController` to mounted voice composers.
 public enum DJIMicTargetEvent: Equatable, Hashable, Sendable {
-    /// Transmitter button transitioned (`0 -> 1` `.started` or `1 -> 0` `.stopped`).
-    case buttonPressed(DJIMicButtonEdge)
+    /// The transmitter's button was pressed: either edge of its recording bit. Each press toggles
+    /// HerdrUp's dictation; the bit is the transmitter's own recording, which HerdrUp's sessions
+    /// end without (on-screen Stop, Done, the 2-minute cap), so its direction says nothing about
+    /// what the press should do here.
+    case buttonPressed
     /// BLE link dropped, DJI Mic was disabled, or the saved device was forgotten.
     case hardwareLinkLost
 }
@@ -167,14 +158,10 @@ public enum DJIMicToggleAction: Equatable, Sendable {
 
 /// Pure state-transition policy mapping DJI Mic hardware events + current dictation state to an action.
 ///
-/// Button transitions:
-/// - Rising edge (`.started`, `0 -> 1`):
-///   - `.idle` / `.denied` / `.unavailable` (when composer is enabled and not covered by a modal) -> `.start`
-///   - `.recording` -> `.stop`
-///   - `.requesting` / `.transcribing` -> `.ignore`
-/// - Falling edge (`.stopped`, `1 -> 0`):
-///   - `.recording` / `.requesting` -> `.stop`
-///   - `.idle` / `.denied` / `.unavailable` / `.transcribing` -> `.ignore` (never starts a new dictation)
+/// A button press (either edge):
+/// - `.idle` / `.denied` / `.unavailable` (when the composer is enabled and not covered by a modal) -> `.start`
+/// - `.recording` / `.requesting` -> `.stop`
+/// - `.transcribing` -> `.ignore` (what was said is already on its way)
 ///
 /// Hardware link loss:
 /// - Stops ONLY a session started by DJI Mic hardware (`startedByHardware == true`) while `.recording` or `.requesting`.
@@ -182,27 +169,16 @@ public enum DJIMicToggleAction: Equatable, Sendable {
 public enum DJIMicTogglePolicy {
     public static func action(
         for state: SpeechDictationState,
-        edge: DJIMicButtonEdge,
         composerEnabled: Bool = true,
         isCoveredByModal: Bool = false
     ) -> DJIMicToggleAction {
-        switch edge {
-        case .started:
-            switch state {
-            case .recording:
-                return .stop
-            case .requesting, .transcribing:
-                return .ignore
-            case .idle, .denied, .unavailable:
-                return (composerEnabled && !isCoveredByModal) ? .start : .ignore
-            }
-        case .stopped:
-            switch state {
-            case .recording, .requesting:
-                return .stop
-            case .idle, .denied, .unavailable, .transcribing:
-                return .ignore
-            }
+        switch state {
+        case .recording, .requesting:
+            return .stop
+        case .transcribing:
+            return .ignore
+        case .idle, .denied, .unavailable:
+            return (composerEnabled && !isCoveredByModal) ? .start : .ignore
         }
     }
 
@@ -222,8 +198,8 @@ public enum DJIMicTogglePolicy {
     /// Resolves any ``DJIMicTargetEvent`` against current dictation, hardware-ownership,
     /// composer-enabled, and modal-cover state.
     ///
-    /// While `isCoveredByModal == true`, rising edges never start a new dictation session, while
-    /// falling edges (`.stopped`) and `.hardwareLinkLost` still stop an in-flight session.
+    /// While `isCoveredByModal == true`, a press never starts a new dictation session, while a
+    /// press and `.hardwareLinkLost` still stop an in-flight session.
     public static func resolve(
         event: DJIMicTargetEvent,
         state: SpeechDictationState,
@@ -232,10 +208,9 @@ public enum DJIMicTogglePolicy {
         isCoveredByModal: Bool = false
     ) -> DJIMicToggleAction {
         switch event {
-        case .buttonPressed(let edge):
+        case .buttonPressed:
             return action(
                 for: state,
-                edge: edge,
                 composerEnabled: composerEnabled,
                 isCoveredByModal: isCoveredByModal
             )
@@ -354,9 +329,9 @@ extension DJIMicTargetRouter where Handler == (DJIMicTargetEvent) -> Void {
     /// Invokes the active composer's handler with a button edge event if one is registered.
     /// Returns `true` when dispatched, `false` when no composer is active (clean no-op).
     @discardableResult
-    public func dispatchButtonPress(_ edge: DJIMicButtonEdge) -> Bool {
+    public func dispatchButtonPress() -> Bool {
         guard let handler = activeHandler() else { return false }
-        handler(.buttonPressed(edge))
+        handler(.buttonPressed)
         return true
     }
 
