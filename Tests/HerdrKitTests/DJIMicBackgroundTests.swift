@@ -5,52 +5,45 @@ import XCTest
 final class DJIMicBackgroundPressPolicyTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
-    func testOnScreenAppRoutesEveryEdgeInAppSoARunningDictationStaysStoppable() {
+    func testOnScreenAppRoutesEveryPressInAppSoARunningDictationStaysStoppable() {
         for activity in [DJIMicAppActivity.active, .inactive] {
-            for edge in [DJIMicButtonEdge.started, .stopped] {
-                XCTAssertEqual(
-                    DJIBackgroundPressPolicy.decide(edge: edge, activity: activity, keepListening: false,
-                                                    lastPostedAt: nil, now: now),
-                    .routeInApp
-                )
-            }
+            XCTAssertEqual(
+                DJIBackgroundPressPolicy.decide(activity: activity, keepListening: false,
+                                                lastPostedAt: nil, now: now),
+                .routeInApp
+            )
         }
     }
 
-    func testRisingEdgeInTheBackgroundPostsAndFallingEdgeNeverDoes() {
+    /// The transmitter's own recording bit says nothing about HerdrUp's state, so a press in the
+    /// background posts whichever way it moved the bit.
+    func testAPressInTheBackgroundPosts() {
         XCTAssertEqual(
-            DJIBackgroundPressPolicy.decide(edge: .started, activity: .background, keepListening: true,
+            DJIBackgroundPressPolicy.decide(activity: .background, keepListening: true,
                                             lastPostedAt: nil, now: now),
             .postNotification
-        )
-        XCTAssertEqual(
-            DJIBackgroundPressPolicy.decide(edge: .stopped, activity: .background, keepListening: true,
-                                            lastPostedAt: nil, now: now),
-            .skip(.fallingEdge)
         )
     }
 
     /// Without "Keep listening in background" a press that reaches a backgrounded app never posts.
     func testBackgroundPressesNeverPostWhenKeepListeningIsOff() {
-        for edge in [DJIMicButtonEdge.started, .stopped] {
-            XCTAssertEqual(
-                DJIBackgroundPressPolicy.decide(edge: edge, activity: .background, keepListening: false,
-                                                lastPostedAt: nil, now: now),
-                .skip(.backgroundListeningOff)
-            )
-        }
+        XCTAssertEqual(
+            DJIBackgroundPressPolicy.decide(activity: .background, keepListening: false,
+                                            lastPostedAt: nil, now: now),
+            .skip(.backgroundListeningOff)
+        )
     }
 
     func testAtMostOneNotificationPerFiveSeconds() {
         let justUnder = now.addingTimeInterval(-4.9)
         let exactly = now.addingTimeInterval(-5)
         XCTAssertEqual(
-            DJIBackgroundPressPolicy.decide(edge: .started, activity: .background, keepListening: true,
+            DJIBackgroundPressPolicy.decide(activity: .background, keepListening: true,
                                             lastPostedAt: justUnder, now: now),
             .skip(.rateLimited)
         )
         XCTAssertEqual(
-            DJIBackgroundPressPolicy.decide(edge: .started, activity: .background, keepListening: true,
+            DJIBackgroundPressPolicy.decide(activity: .background, keepListening: true,
                                             lastPostedAt: exactly, now: now),
             .postNotification
         )

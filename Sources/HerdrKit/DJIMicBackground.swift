@@ -7,15 +7,15 @@ public enum DJIMicAppActivity: Equatable, Sendable {
     case background
 }
 
-/// What a DJI Mic button edge does, given whether HerdrUp is in front.
+/// What a DJI Mic button press does, given whether HerdrUp is in front.
 ///
 /// iOS never lets an app bring itself to the foreground, so a press that arrives while HerdrUp is
 /// in the background can only post a local notification the user taps ("Tap to dictate to herdrup").
 /// While merely inactive (Control Center or Notification Center over it, a system alert) HerdrUp
 /// is still on screen, so presses keep routing in the app: a running dictation must stay stoppable.
-/// Only the rising edge (`.started`) posts: the falling edge of a second press must not post again,
-/// and at most one notification goes out per ``minimumInterval``. Nothing posts unless the reader
-/// opted into keeping listening in the background.
+/// Every press posts, whichever way it moved the transmitter's own recording bit (that bit says
+/// nothing about HerdrUp's state), but at most one notification goes out per ``minimumInterval``.
+/// Nothing posts unless the reader opted into keeping listening in the background.
 public enum DJIBackgroundPressPolicy {
     /// The shortest gap between two background notifications.
     public static let minimumInterval: TimeInterval = 5
@@ -30,8 +30,6 @@ public enum DJIBackgroundPressPolicy {
     }
 
     public enum SkipReason: Equatable, Sendable {
-        /// A falling edge in the background: the press that started it already posted.
-        case fallingEdge
         /// A notification went out less than ``DJIBackgroundPressPolicy/minimumInterval`` ago.
         case rateLimited
         /// "Keep listening in background" is off: a background press does nothing.
@@ -39,7 +37,6 @@ public enum DJIBackgroundPressPolicy {
     }
 
     public static func decide(
-        edge: DJIMicButtonEdge,
         activity: DJIMicAppActivity,
         keepListening: Bool,
         lastPostedAt: Date?,
@@ -47,7 +44,6 @@ public enum DJIBackgroundPressPolicy {
     ) -> Decision {
         guard activity == .background else { return .routeInApp }
         guard keepListening else { return .skip(.backgroundListeningOff) }
-        guard edge == .started else { return .skip(.fallingEdge) }
         if let lastPostedAt, now.timeIntervalSince(lastPostedAt) < minimumInterval {
             return .skip(.rateLimited)
         }

@@ -45,6 +45,20 @@ public enum VoiceCaptureActivity: Equatable, Sendable {
     /// Dictation that a request must not touch: a command capture asking for permission or
     /// transcribing what it heard, or the app's own dictation engine otherwise busy.
     case busy
+
+    /// What runs, read from the command capture's dictation engine rather than from its own
+    /// bookkeeping: a capture record whose engine is not busy is left over from a session that
+    /// ended without deciding, and it must not hold off every later request as "busy".
+    public init(engine: SpeechDictationState, hasCapture: Bool) {
+        switch engine {
+        case .requesting, .recording:
+            self = hasCapture ? .commandCaptureListening : .busy
+        case .transcribing:
+            self = .busy
+        case .idle, .denied, .unavailable:
+            self = .none
+        }
+    }
 }
 
 /// Decides when a start request is carried out, held, or dropped.

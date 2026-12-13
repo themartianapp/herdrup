@@ -10,8 +10,9 @@ import UIKit
 /// Design invariants:
 /// - **Off by default / lazy Bluetooth:** `DJIMicMonitor` is never created and `CBCentralManager`
 ///   is never initialized unless the user explicitly enables DJI Mic in Settings › Voice.
-/// - **Edge-aware toggle routing:** forwards `.buttonToggled` transitions with their edge direction
-///   (`0 -> 1` `.started` vs `1 -> 0` `.stopped`, never baseline connect) to the active voice composer.
+/// - **Press routing:** each `.buttonToggled` transition (never the baseline on connect) is one press,
+///   whichever way the transmitter's own recording bit moved: on screen it toggles dictation in the
+///   active voice composer or the command capture; in the background it posts "Tap to dictate".
 /// - **Disconnect safety:** broadcasts `.hardwareLinkLost` on BLE disconnect, disable, or forget so
 ///   only hardware-started dictation sessions stop without interrupting touch-started sessions.
 /// - **Orthogonal discovery vs reconnect:** tracks user-initiated discovery (`isScanning`) directly
@@ -242,7 +243,7 @@ final class DJIMicController: ObservableObject {
     /// button press. Returns `false` when no composer is registered.
     @discardableResult
     func dispatchStartToActiveComposer() -> Bool {
-        router.dispatchButtonPress(.started)
+        router.dispatchButtonPress()
     }
 
     var hasActiveComposer: Bool { router.activeTargetID != nil }
@@ -267,8 +268,8 @@ final class DJIMicController: ObservableObject {
         created = Self.makeRestorableMonitor(preferences)
         #endif
 
-        created.onButtonToggle = { [weak self] isRecording in
-            self?.handleButtonToggle(isRecording: isRecording)
+        created.onButtonToggle = { [weak self] _ in
+            self?.handleButtonPress()
         }
         created.$isScanningForDevices
             .sink { [weak self] scanning in
@@ -395,12 +396,11 @@ final class DJIMicController: ObservableObject {
         }
     }
 
-    private func handleButtonToggle(isRecording: Bool) {
+    private func handleButtonPress() {
         guard preferences.enabled else { return }
         lastButtonPressAt = Date()
-        let edge = DJIMicButtonEdge(isRecording: isRecording)
         let now = Date()
-        switch DJIBackgroundPressPolicy.decide(edge: edge, activity: Self.appActivity,
+        switch DJIBackgroundPressPolicy.decide(activity: Self.appActivity,
                                                keepListening: preferences.keepsListeningInBackground,
                                                lastPostedAt: lastDictationNotificationAt, now: now) {
         case .routeInApp:
@@ -413,13 +413,13 @@ final class DJIMicController: ObservableObject {
             return
         }
         let commands = VoiceCommandCenter.shared
-        // A running command capture owns both edges, even if a composer mounted meanwhile
-        // (the capture opened its agent); otherwise the active composer goes first and a press
-        // no composer takes starts a command capture, so the button works on every screen.
+        // A running command capture owns the press, even if a composer mounted meanwhile (the
+        // capture opened its agent); otherwise the active composer goes first and a press no
+        // composer takes starts a command capture, so the button works on every screen.
         if commands.isCapturing {
-            commands.handleButtonPress(edge)
-        } else if !router.dispatchButtonPress(edge) {
-            commands.handleButtonPress(edge)
+            commands.handleButtonPress()
+        } else if !router.dispatchButtonPress() {
+            commands.handleButtonPress()
         }
     }
 
