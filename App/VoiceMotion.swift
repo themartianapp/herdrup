@@ -76,6 +76,19 @@ final class VoiceLevelMeter {
         history.append(level)
         if history.count > Self.historyLength { history.removeFirst(history.count - Self.historyLength) }
     }
+
+    #if DEBUG
+    /// UI tests (a capture without the microphone): a fixed speech-like history, the same on
+    /// every run, so a screenshot shows a waveform without a level stream to wait out.
+    func seedForUITests() {
+        var seed: UInt64 = 7
+        history = (0..<Self.historyLength).map { _ in
+            seed = (seed * 16807) % 2_147_483_647
+            return 0.25 + 0.75 * CGFloat(seed - 1) / 2_147_483_646
+        }
+        level = history.last ?? 0
+    }
+    #endif
 }
 
 /// While recording: a red dot, the scrolling waveform of the input level, and a timer.

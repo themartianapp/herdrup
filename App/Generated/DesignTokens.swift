@@ -25,6 +25,7 @@ enum DesignTokens {
             static let highlight: UInt32 = 0x2E3358  // {color.dark.hairline}
             static let scrim: UInt32 = 0x0B0D1C  // {color.dark.groundMachine}
             static let scrimOpacity: Double = 0.72
+            static let island: UInt32 = 0x000000
         }
     }
     enum Status {
