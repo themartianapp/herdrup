@@ -312,8 +312,6 @@ struct ChatReplyImageView: View {
         }
         .gramFileViewer($preview)
         .onDisappear { openTask?.cancel() }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("chat-reply-image")
     }
 
     // MARK: - Subviews
@@ -401,6 +399,8 @@ struct ChatReplyImageView: View {
                     .accessibilityIdentifier("chat-reply-image-open-error")
             }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat-reply-image")
     }
 
     private func fallbackChip(reason: String, retryable: Bool) -> some View {

@@ -486,6 +486,7 @@ final class ChatViewTests: XCTestCase {
                        "both the PNG thumbnail and the GIF chunk-fallback image should load")
 
         let fallback = app.descendants(matching: .any)["chat-reply-image-fallback"].firstMatch
+        for _ in 0..<4 where !fallback.exists { chat.swipeUp(velocity: .slow) }
         XCTAssertTrue(fallback.exists(within: 5), "missing image should show neutral fallback chip")
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Image file not found"))
             .firstMatch.exists, "fallback chip should explain missing file")

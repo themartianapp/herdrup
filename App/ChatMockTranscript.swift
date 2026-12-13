@@ -1083,15 +1083,15 @@ struct ChatMockTransport: HerdrTransport {
 /// Mock `agent.transcript.image` responder shared by `ChatMockTransport` (owner) and
 /// `GuestMockTransport` (guest) when `HERDR_MOCK_CHAT_IMAGES=1`.
 enum ChatMockReplyImages {
-    /// 1x1 PNG (68 bytes).
-    private static let pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRX0AAAAASUVORK5CYII="
-    private static let pngSHA256 = "2167a608027c09f449c86b1f12352c8941f6f3ee20e2fcbfe4c52472b6b2639e"
-    private static let pngSize = 68
+    /// 320x160 dark benchmark chart PNG (728 bytes).
+    private static let pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAUAAAACgCAIAAADywSLLAAACn0lEQVR42u3dMU4CQRiAUTEeAEJCOAMnMEQbKgorE2O0pfACdNR2XIDCVmJIrCiobDTGo9DBESylWzO7zM6w7/X+DLP5srPRrK1ub3AG5OncFoCAAQEDAgYBAwIGBAwIGAQMCBgQMAgYEDAgYEDAIGBAwICAAQGDgAEBAwIGAQMCBgQMCBgEDAgYEDAgYBAwIGBAwCBgQMDAcV2U+eF2p28Hobz9bltDwMGfCjhCg4CBZj4DQ1JuXu6qHbierBL/yq1ub+DCI91MM3aEBs/AcKK33wjzBQzuwICAAQEDxfweOHUN/N0mApZuwVgZO0IDAibi7TfafAQMCBgEDAgYEDAgYBAwIGBAwCBgQMCAgAEBg4ABAQMChqbzSp0/4+ePagduZiO7ioDzS/dwrIxxhAYEHPH2G20+jtCB2p2+Hcx3o1y+dPZqv9vWEHDwpzZNmhvl8p3AXjlCg2dgILtnYBrr6eG72oGL5dCuCpj80j0cK2NHaBAwRLz9RpsvYEDAgIBBwICAAQEDAgYBAwIGBAwIGAQMCBgQMAgYEDAgYEDAcNrqeamddxpClgF7pyE4QgPRA/ZOQ3AHBgQMAgYEDAgYBAzkotQfcrQ7/dS+T4JLsiqrKrTfbWsIOPhTE9wIq7Kq7FblCA2egQEBAwIGAQMCBgQMCBgEDAgYEDAIGBAwIGBAwCBgQMCAgAEBg4ABAQMCBgEDAgYEDAgYBAwIGMg54MVymOD8zWx01FWFzV9PVkddVdj8NK9gmnvlDgwUaHV7g+AfDv6nqffj92q/xtvmtvyQy+lrtav6mT+WH3I1v652VV/Tz/JD0ryCae7VfwT/+9JSAQOO0ICAQcCAgAEBAwIGAQMCBgQMCBgEDAgYEDAIGBAwIGBAwCBgIB2/qMp/0WExPM0AAAAASUVORK5CYII="
+    private static let pngSHA256 = "d9017e2f421c0a5a3331ffc8da8d2ddfb2c3f7acbdcef5defe80f68fb25af24e"
+    private static let pngSize = 728
 
-    /// 1x1 GIF89a (42 bytes).
-    private static let gifBase64 = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
-    private static let gifSHA256 = "ef1955ae757c8b966c83248350331bd3a30f658ced11f387f8ebf05ab3368629"
-    private static let gifSize = 42
+    /// 320x120 dark flow diagram GIF89a (1115 bytes).
+    private static let gifBase64 = "R0lGODdhQAF4AIIAABMWKh0gOC4zWHpv8F+zfwAAAAAAAAAAACwAAAAAQAF4AEAI/wABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzg5DhgQoKfPn0CDCh1KtKhRnzs3ChBwtKnTp0+XbiRAAKrVq1epvtyJtatXokk1Lv1KtqxUjVTLqu2q1SXXtXCfhs04Nq5do2czpr3LV2jblm/7Cu45F2PdwYLzYtyLuO9floEb3y188bBku4ovMr4c9/HKyJzXUrZoObTazBY3my7rOafr17Bjy55Nu7bt27hz697Nu7fv38CDCx9OvLjx48iTK1/OvLnz5wx3Sp9Ovbr169iza7+udKn37+DDi/8fT768efFTqapfz769+/fw48t3v5XnatEDut9fi7qi6v1sEVAfgGWNVlFpBF7VH0X/JQhVaymB5iBU21VIHVMTYiXAfByylyFWEKIk4YdHGUgRgiTiJUB6KT4ooFv2tdiUiROhKKNQC07U4I1BhXiShUAGKaR23Z1n5JFIJrkiWh026eST8UEn5ZRUVmnllVhmqeWWXHbp5ZdghinmmGSWaeaZaKap5ppstunmm3DGKeecdNZpJ0Ij8ggUjRLZqKdPOUq04589+WhSnoQGwGdEfhIaaESDEmpoSYgSuihEjf75KESR/jkpSZX+eelDmeq56UOd6vnpSKHqOapDpfL/eKpDqfK4qkit8vhqQ7HeOGtDtd54a0i53rgrQ73K+CtDwco4LEjFynjsQsm2uOxCzbb47EfRtjitQtWmeK1C2aa4rUfdpvhtQuGSOG5C5ZJ4bkfpkrguQu1++C5C8X44r04xJrpnfmJhKDBQ+x7Ub4b/3unwwxBHLPHEFFds8cUYZ6zxxhx37PHHIIcs8sgkl2zyySinrPLKLLfs8sswxyzzzDTXbPPNOOes88489+zzz0AHLfTQ0A5p9NFAFqnk0kwnmR6UUEfd4YAHD6xf1T8lbNDCEzasUb0f3ntQvhlqXRDXDnqdEdgZim0Q2ROaTRDaCaqNEdsTul0Q3A7K/z0Q3QTafRHeDupNEN8J+i0Q4AAKbhHhCRo+EOIEKg4A4/s5XhHkBEouEOUAWo75fZpTxDmAngMA+n6iV4W1T6VPdPp+qa9+X+uvw/4iYAFjXbvBr+OeewCxSzT7fb8PH4DwuRcf0fGrIY0d8FhvKPV7yjsPEfSmJT88869r/xD3oXmfO/hYi+8Q+ZyZH/ySerne/O6Q9V61+9XDv5j84dP/mf0Hw1/V0Fc19TWEfZcR4MEIeDADRgeAAlOgwBgoMAcuBIGSkWCiKJgoCyoEg43RoKP0pxn+pc9/KgEhYkSoKRKmxoQFRGGEpEfDGkpHaU3LoQ7D87Tr+fCHMiSaECiHSMQiGvGISEyiEpfIxCY68YlQjKIUp0jFKlrxiljMoha3yMUuFiQgADs="
+    private static let gifSHA256 = "75eaa0cc9e548cb8ab56bedc07fb81c2e91cbe455dd517d7688d7f9ad92e9c36"
+    private static let gifSize = 1115
 
     static func handle(id: String, params: [String: Any]) -> String {
         guard ChatMockConversation.imagesMode == "1" else {
@@ -1115,7 +1115,7 @@ enum ChatMockReplyImages {
                     "size": pngSize,
                     "sha256": pngSHA256,
                     "width": 320,
-                    "height": 180,
+                    "height": 160,
                     "thumbnail_size": pngSize,
                     "data_base64": pngBase64,
                 ])

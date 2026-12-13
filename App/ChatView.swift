@@ -2053,7 +2053,8 @@ struct ChatView: View {
             suggestionProblem = model.suggestionProblem?.suggestionID == id ? model.suggestionProblem?.message : nil
         }
         var replyImageContext: ChatReplyImageContext?
-        if case .item(.reply(let replyID, _, _)) = row {
+        if case .item(.reply(let replyID, let text, _)) = row,
+           ChatReplyImage.mayContainImage(text) {
             replyImageContext = ChatReplyImageContext(
                 client: client,
                 target: model.target,
