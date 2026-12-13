@@ -187,6 +187,8 @@ public enum TranscriptImageError: Error, Equatable, Sendable {
     case imageTooLarge
     /// Path is not referenced in an assistant reply of this transcript (`image_not_referenced`).
     case notReferenced
+    /// Referenced file changed on disk since this reply's preview was fetched.
+    case imageChanged
     /// Malformed response, invalid base64, chunk mismatch, size overflow, or SHA-256 mismatch.
     case invalidData
     /// Any other daemon refusal (`guest_forbidden`, `agent_not_found`, etc.).
@@ -223,7 +225,7 @@ public enum TranscriptImageError: Error, Equatable, Sendable {
         switch self {
         case .busy, .thumbnailUnavailable, .invalidData:
             return true
-        case .unsupported, .notFound, .invalidImage, .imageTooLarge, .notReferenced, .refused:
+        case .unsupported, .notFound, .invalidImage, .imageTooLarge, .notReferenced, .imageChanged, .refused:
             return false
         }
     }

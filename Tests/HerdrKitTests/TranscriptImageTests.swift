@@ -430,11 +430,11 @@ final class TranscriptImageTests: XCTestCase {
 
         // Full disk cache rejects mismatched sha256.
         let badFull = TranscriptImageData(name: "bad.png", mime: "image/png", size: 24, sha256: sha2, data: data1)
-        XCTAssertNil(cache.storeFullImage(badFull, for: keyA))
+        XCTAssertNil(cache.storeFullImage(badFull))
 
         // Full disk cache stores verified bytes, checks containsCachedURL, and evicts over maxFullBytes (40).
         let full1 = TranscriptImageData(name: "one.png", mime: "image/png", size: 24, sha256: sha1, data: data1)
-        let stored1 = try XCTUnwrap(cache.storeFullImage(full1, for: keyA))
+        let stored1 = try XCTUnwrap(cache.storeFullImage(full1))
         XCTAssertTrue(cache.containsCachedURL(stored1.url))
         let sibling = root.deletingLastPathComponent().appendingPathComponent(root.lastPathComponent + "-evil/a.png")
         XCTAssertFalse(cache.containsCachedURL(sibling), "sibling prefix must not match containsCachedURL")
@@ -444,14 +444,14 @@ final class TranscriptImageTests: XCTestCase {
         XCTAssertNil(cache.cachedFullFile(sha256: sha1))
 
         // Restore valid full1 and store full2 (24 + 24 > 40) -> full1 evicted by LRU.
-        _ = try XCTUnwrap(cache.storeFullImage(full1, for: keyA))
+        _ = try XCTUnwrap(cache.storeFullImage(full1))
         let oldDate = Date(timeIntervalSinceNow: -60)
         try FileManager.default.setAttributes(
             [.modificationDate: oldDate],
             ofItemAtPath: cache.fullEntryDirectory(forSHA256: sha1).path
         )
         let full2 = TranscriptImageData(name: "two.png", mime: "image/png", size: 24, sha256: sha2, data: data2)
-        _ = try XCTUnwrap(cache.storeFullImage(full2, for: keyB))
+        _ = try XCTUnwrap(cache.storeFullImage(full2))
         XCTAssertNil(cache.cachedFullFile(sha256: sha1))
         XCTAssertNotNil(cache.cachedFullFile(sha256: sha2))
 
@@ -463,7 +463,7 @@ final class TranscriptImageTests: XCTestCase {
         XCTAssertNil(cache.cachedFullFile(sha256: sha2))
         cache.storeThumbnail(thumb1, for: keyA, epoch: staleEpoch)
         XCTAssertNil(cache.cachedThumbnail(for: keyA))
-        XCTAssertNil(cache.storeFullImage(full1, for: keyA, epoch: staleEpoch))
+        XCTAssertNil(cache.storeFullImage(full1, epoch: staleEpoch))
     }
 
     func testTranscriptImageCacheIsolatesOverwrittenPathsAcrossReplies() throws {
@@ -497,17 +497,49 @@ final class TranscriptImageTests: XCTestCase {
         XCTAssertEqual(cache.cachedThumbnail(for: keyR1)?.sha256, sha1)
         XCTAssertEqual(cache.cachedThumbnail(for: keyR2)?.sha256, sha2)
 
-        // Full file cached under sha1 for r1 must never be returned when requesting sha2.
+        // Full file cached under sha1 must never be returned when requesting sha2,
+        // and storing full2 must never rebind reply r1's thumbnail mapping from sha1 to sha2.
         let full1 = TranscriptImageData(name: "shot.png", mime: "image/png", size: 32, sha256: sha1, data: data1)
-        _ = try XCTUnwrap(cache.storeFullImage(full1, for: keyR1))
+        _ = try XCTUnwrap(cache.storeFullImage(full1))
         XCTAssertEqual(cache.cachedFullFile(sha256: sha1)?.sha256, sha1)
         XCTAssertNil(cache.cachedFullFile(sha256: sha2))
-        XCTAssertNil(cache.cachedFullFile(for: keyR2))
 
         let full2 = TranscriptImageData(name: "shot.png", mime: "image/png", size: 32, sha256: sha2, data: data2)
-        _ = try XCTUnwrap(cache.storeFullImage(full2, for: keyR2))
+        _ = try XCTUnwrap(cache.storeFullImage(full2))
         XCTAssertEqual(cache.cachedFullFile(sha256: sha2)?.sha256, sha2)
         XCTAssertEqual(cache.cachedFullFile(sha256: sha1)?.sha256, sha1)
+        XCTAssertEqual(cache.cachedThumbnail(for: keyR1)?.sha256, sha1)
+        XCTAssertEqual(cache.cachedThumbnail(for: keyR2)?.sha256, sha2)
+    }
+
+    func testTranscriptImageDownloadThrowsImageChangedWhenOverwrittenAfterPreview() async {
+        let v1SHA = Self.sha256(Data(repeating: 0x11, count: 16))
+        let v2Data = Data(repeating: 0x22, count: 16)
+        let v2SHA = Self.sha256(v2Data)
+        let transport = RecordingTransport { method, _ in
+            if method == "ping" { return Self.pongWithImages }
+            return Self.encodeResult([
+                "type": "transcript_image_chunk",
+                "name": "shot.png",
+                "mime": "image/png",
+                "size": v2Data.count,
+                "sha256": v2SHA,
+                "offset": 0,
+                "data_base64": v2Data.base64EncodedString(),
+            ])
+        }
+        do {
+            _ = try await HerdrClient(transport: transport).transcriptImageDownload(
+                target: "w1:p1",
+                path: "/tmp/shot.png",
+                expectedSHA256: v1SHA
+            )
+            XCTFail("expected imageChanged when server file sha256 differs from preview expectedSHA256")
+        } catch let error as TranscriptImageError {
+            XCTAssertEqual(error, .imageChanged)
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
     }
 
     func testHerdrClientConnectionIDsAreUnique() {
@@ -527,6 +559,7 @@ final class TranscriptImageTests: XCTestCase {
         XCTAssertFalse(TranscriptImageError.invalidImage.isRetryable)
         XCTAssertFalse(TranscriptImageError.imageTooLarge.isRetryable)
         XCTAssertFalse(TranscriptImageError.notReferenced.isRetryable)
+        XCTAssertFalse(TranscriptImageError.imageChanged.isRetryable)
         XCTAssertFalse(TranscriptImageError.refused(APIError(code: "guest_forbidden", message: "denied")).isRetryable)
     }
 

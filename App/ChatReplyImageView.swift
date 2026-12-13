@@ -88,14 +88,12 @@ enum ChatReplyImageStore {
 
     /// Loads an inline preview for `path` (thumbnail first, automatic full-download fallback
     /// on `thumbnail_unavailable` for GIF/WebP), caching both metadata and decoded `UIImage`.
-    /// When `forceRefresh` is true (user-initiated Retry), skips the cache and fetches fresh bytes.
     static func loadPreview(
         context: ChatReplyImageContext,
-        path: String,
-        forceRefresh: Bool = false
+        path: String
     ) async throws -> (image: UIImage, meta: CachedTranscriptImageThumbnail) {
         let key = lookupKey(context: context, path: path)
-        if !forceRefresh, let meta = cache.cachedThumbnail(for: key) {
+        if let meta = cache.cachedThumbnail(for: key) {
             if let hit = decodedThumbnails.object(forKey: meta.sha256 as NSString) {
                 return (hit, meta)
             }
@@ -153,7 +151,7 @@ enum ChatReplyImageStore {
                 data: full.data,
                 isFullFallback: true
             )
-            cache.storeFullImage(full, for: key, epoch: epoch)
+            cache.storeFullImage(full, epoch: epoch)
             cache.storeThumbnail(meta, for: key, epoch: epoch)
         }
 
@@ -164,19 +162,15 @@ enum ChatReplyImageStore {
     }
 
     /// Loads the full-resolution image for `GramFileViewer` (QuickLook): instant hit when
-    /// already cached on disk under `sha256`, otherwise downloads in 512 KiB chunks and stores.
+    /// already cached on disk under `expectedSHA256`, otherwise downloads in 512 KiB chunks,
+    /// verifies the digest still matches `expectedSHA256`, and stores by content hash only.
     static func loadFullPreview(
         context: ChatReplyImageContext,
         path: String,
-        knownSHA256: String?,
+        expectedSHA256: String,
         onProgress: @escaping @Sendable (Int, Int) -> Void
     ) async throws -> GramPreview {
-        let key = lookupKey(context: context, path: path)
-        if let sha = knownSHA256 {
-            if let hit = cache.cachedFullFile(sha256: sha) {
-                return try GramPreviewRouter.preview(data: nil, name: hit.name, mime: hit.mime, cachedAt: hit.url)
-            }
-        } else if let hit = cache.cachedFullFile(for: key) {
+        if let hit = cache.cachedFullFile(sha256: expectedSHA256) {
             return try GramPreviewRouter.preview(data: nil, name: hit.name, mime: hit.mime, cachedAt: hit.url)
         }
 
@@ -187,11 +181,12 @@ enum ChatReplyImageStore {
             topic: context.topic,
             subagent: context.subagent,
             review: context.review,
+            expectedSHA256: expectedSHA256,
             onProgress: onProgress
         )
         try Task.checkCancellation()
 
-        let stored = cache.storeFullImage(full, for: key, epoch: epoch)
+        let stored = cache.storeFullImage(full, epoch: epoch)
         return try GramPreviewRouter.preview(
             data: stored == nil ? full.data : nil,
             name: stored?.name ?? full.name,
@@ -286,7 +281,7 @@ struct ChatReplyImageView: View {
     /// immediately without flashing the loading placeholder.
     private var shown: (image: UIImage, meta: CachedTranscriptImageThumbnail)? {
         if let loaded { return loaded }
-        guard retryNonce == 0, let context, context.supported == true else { return nil }
+        guard let context, context.supported == true else { return nil }
         return ChatReplyImageStore.cachedPreview(context: context, path: path)
     }
 
@@ -447,19 +442,14 @@ struct ChatReplyImageView: View {
 
     private func loadInlinePreview() async {
         guard let context, context.supported == true else { return }
-        let forceRefresh = retryNonce > 0
-        if !forceRefresh, let hit = ChatReplyImageStore.cachedPreview(context: context, path: path) {
+        if let hit = ChatReplyImageStore.cachedPreview(context: context, path: path) {
             loaded = hit
             failure = nil
             return
         }
         failure = nil
         do {
-            let result = try await ChatReplyImageStore.loadPreview(
-                context: context,
-                path: path,
-                forceRefresh: forceRefresh
-            )
+            let result = try await ChatReplyImageStore.loadPreview(context: context, path: path)
             guard !Task.isCancelled else { return }
             loaded = result
             failure = nil
@@ -484,7 +474,7 @@ struct ChatReplyImageView: View {
                 let nextPreview = try await ChatReplyImageStore.loadFullPreview(
                     context: context,
                     path: path,
-                    knownSHA256: meta.sha256,
+                    expectedSHA256: meta.sha256,
                     onProgress: { received, total in
                         Task { @MainActor in
                             openProgress = (received, total)
@@ -514,6 +504,8 @@ struct ChatReplyImageView: View {
                 reason = "Unsupported or unreadable image"
             case .notReferenced:
                 reason = "Image not referenced in transcript"
+            case .imageChanged:
+                reason = "Image file changed since this reply"
             case .busy:
                 reason = "Server busy rendering images"
             case .thumbnailUnavailable, .invalidData:

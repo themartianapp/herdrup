@@ -2361,19 +2361,31 @@ public actor HerdrClient {
     /// Downloads the full-resolution bytes of a local raster image referenced in an assistant
     /// reply in bounded 512 KiB chunks (`agent.transcript.image` without `thumbnail`).
     /// Enforces the 25 MiB cap, verifies exact chunk offsets, verifies `sha256` consistency
-    /// across every chunk, and verifies the SHA-256 digest of the assembled bytes before
-    /// returning. Works for both owner and guest connections.
+    /// across every chunk (and against `expectedSHA256` when provided, throwing
+    /// `TranscriptImageError.imageChanged` if the file was overwritten since the preview),
+    /// and verifies the SHA-256 digest of the assembled bytes before returning.
+    /// Works for both owner and guest connections.
     public func transcriptImageDownload(
         target: String,
         path: String,
         topic: String? = nil,
         subagent: String? = nil,
         review: String? = nil,
+        expectedSHA256: String? = nil,
         busyRetryDelaysNs: [UInt64] = HerdrClient.transcriptImageBusyRetryDelaysNs,
         onProgress: (@Sendable (Int, Int) -> Void)? = nil
     ) async throws -> TranscriptImageData {
         guard await supports(\.transcriptImages) else {
             throw TranscriptImageError.unsupported
+        }
+        let normalizedExpectedSHA256: String?
+        if let expectedSHA256 {
+            guard let normalized = TranscriptImageDigest.normalizedSHA256(expectedSHA256) else {
+                throw TranscriptImageError.invalidData
+            }
+            normalizedExpectedSHA256 = normalized
+        } else {
+            normalizedExpectedSHA256 = nil
         }
         var lockedSHA256: String?
 
@@ -2407,9 +2419,14 @@ public actor HerdrClient {
                   expectedSize == nil || chunk.size == expectedSize,
                   chunk.offset == UInt64(data.count),
                   let chunkSHA = TranscriptImageDigest.normalizedSHA256(chunk.sha256),
-                  lockedSHA256 == nil || chunkSHA == lockedSHA256,
                   chunk.dataBase64.utf8.count <= maxEncoded
             else {
+                throw TranscriptImageError.invalidData
+            }
+            if expectedSize == nil, let expected = normalizedExpectedSHA256, chunkSHA != expected {
+                throw TranscriptImageError.imageChanged
+            }
+            if let locked = lockedSHA256, chunkSHA != locked {
                 throw TranscriptImageError.invalidData
             }
             let total = Int(chunk.size)

@@ -171,17 +171,6 @@ public final class TranscriptImageCache: @unchecked Sendable {
         }
     }
 
-    /// The `sha256` last observed for `key`, if still in the lookup index.
-    public func knownSHA256(for key: TranscriptImageLookupKey) -> String? {
-        lock.withLock {
-            guard var mapping = lookupToSHA[key] else { return nil }
-            sequence &+= 1
-            mapping.touchedSeq = sequence
-            lookupToSHA[key] = mapping
-            return mapping.sha256
-        }
-    }
-
     /// Stores a thumbnail in memory under both `key` and its content `sha256`, evicting LRU
     /// entries when over budget. Ignored if `storeEpoch` no longer matches `currentEpoch`.
     public func storeThumbnail(
@@ -218,12 +207,6 @@ public final class TranscriptImageCache: @unchecked Sendable {
         }
     }
 
-    /// Looks up a cached full-resolution image on disk by `key` (via its recorded `sha256`).
-    public func cachedFullFile(for key: TranscriptImageLookupKey) -> CachedTranscriptImageFile? {
-        guard let sha = knownSHA256(for: key) else { return nil }
-        return cachedFullFile(sha256: sha)
-    }
-
     /// Looks up a cached full-resolution image on disk by content `sha256`.
     /// Verifies metadata and file size match before returning; touches directory mtime for LRU.
     public func cachedFullFile(sha256: String) -> CachedTranscriptImageFile? {
@@ -250,13 +233,12 @@ public final class TranscriptImageCache: @unchecked Sendable {
         )
     }
 
-    /// Stores verified full-resolution image bytes on disk keyed by `image.sha256` and links
-    /// `key` to that digest. Returns nil if the bytes fail SHA-256 verification, exceed
-    /// `maxFullBytes`, the epoch changed, or disk I/O fails.
+    /// Stores verified full-resolution image bytes on disk keyed strictly by `image.sha256`
+    /// without modifying reply-scoped lookup mappings. Returns nil if the bytes fail SHA-256
+    /// verification, exceed `maxFullBytes`, the epoch changed, or disk I/O fails.
     @discardableResult
     public func storeFullImage(
         _ image: TranscriptImageData,
-        for key: TranscriptImageLookupKey? = nil,
         epoch storeEpoch: Int? = nil
     ) -> CachedTranscriptImageFile? {
         guard !image.data.isEmpty,
@@ -284,14 +266,6 @@ public final class TranscriptImageCache: @unchecked Sendable {
             if let storeEpoch, currentEpoch != storeEpoch {
                 try? FileManager.default.removeItem(at: dir)
                 return nil
-            }
-            if let key {
-                lock.withLock {
-                    if let storeEpoch, storeEpoch != epoch { return }
-                    sequence &+= 1
-                    lookupToSHA[key] = LookupBox(sha256: sha, touchedSeq: sequence)
-                    trimLookupLocked()
-                }
             }
             evictFullFiles()
             return CachedTranscriptImageFile(
