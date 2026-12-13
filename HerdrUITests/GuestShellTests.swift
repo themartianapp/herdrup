@@ -432,4 +432,32 @@ final class GuestShellTests: XCTestCase {
         XCTAssertTrue(poll(10, every: 0.25) { rows(app).count == 2 }, "the removed share's row should go")
         XCTAssertFalse(llm.exists, "llm-opt is the share removed")
     }
+
+    /// On a machine with several shares, a folder share is a closed folder row like a folder
+    /// in the owner's list: its members show only once a tap opens it, and each opens its
+    /// own pane.
+    func testMachineHomeShowsAFolderShareAsAFolderRow() {
+        let app = XCUIApplication.launched(mock: "guestmachine",
+                                           environment: ["HERDR_MOCK_STILL": "1", "HERDR_MOCK_GUEST_FOLDER": "1"])
+        let folder = app.buttons["guest-folder-header-research"]
+        XCTAssertTrue(folder.exists(within: 15), "the folder share should render as a folder row")
+        XCTAssertTrue(poll(10, every: 0.25) { folder.label.contains("Research, 2 agents") },
+                      "the row should name the folder and count its live agents, got \(folder.label)")
+        XCTAssertTrue((folder.value as? String)?.hasPrefix("collapsed") == true,
+                      "the folder share starts closed, got \(String(describing: folder.value))")
+        let llm = app.buttons["guest-folder-agent-llm-opt"]
+        XCTAssertFalse(llm.exists, "a closed folder hides its members")
+        attach(app, "guest-machine-folders")
+
+        folder.tap()
+        XCTAssertTrue(llm.exists(within: 5), "opening the folder should list its llm-opt")
+        XCTAssertTrue(app.buttons["guest-folder-agent-enyo-ui"].exists, "opening the folder should list its enyo-ui")
+        XCTAssertTrue(poll(5, every: 0.25) { (folder.value as? String)?.hasPrefix("expanded") == true },
+                      "the folder row should read expanded once open")
+        attach(app, "guest-machine-folder-open")
+
+        llm.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["guest-actions"].exists(within: 10),
+                      "a member of the open folder should open its pane")
+    }
 }

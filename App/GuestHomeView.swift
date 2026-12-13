@@ -106,6 +106,11 @@ struct GuestHomeView: View {
     /// Which folder member's pane is open, by terminal, and a tapped notification waiting for
     /// its member (`GuestFolderNavigation`).
     @State private var folderNav = GuestFolderNavigation()
+    /// On the machine home, whether this folder share's row is open, as the owner's folders
+    /// are: kept on this device, per share (`folderOpenKey`).
+    @AppStorage private var folderOpen: Bool
+    /// The folder a tap is opening now reveals its rows (`AgentFolderMotion.memberTransition`).
+    @State private var folderReveal = false
     /// The shared agent's picture as the owner chose it (herdrup#538); read-only here.
     @State private var avatars = AgentAvatarDirectory()
     @State private var tab: Tab = .agents
@@ -149,7 +154,11 @@ struct GuestHomeView: View {
         self.onConnectOwnMachine = onConnectOwnMachine
         self.onLeave = onLeave
         self.statusBoard = statusBoard
+        _folderOpen = AppStorage(wrappedValue: false, Self.folderOpenKey(access.id))
     }
+
+    /// Where this device keeps whether the folder share `id`'s row is open on the machine home.
+    static func folderOpenKey(_ id: GuestAccess.ID) -> String { "guestFolders.open.\(id)" }
 
     /// This agent's Gram is in the inbox: the agent page offers its Gram button.
     private var hasGram: Bool { inbox.shares.contains { $0.id == access.id } }
@@ -388,7 +397,8 @@ struct GuestHomeView: View {
             } else {
                 switch status {
                 case .loading:
-                    AgentRowsSkeleton(sidebar: false, rows: liveAccess.isFolder ? 2 : 1)
+                    // The machine home draws a folder share as one folder row.
+                    AgentRowsSkeleton(sidebar: false, rows: liveAccess.isFolder && !embedded ? 2 : 1)
                         .transition(AppMotion.opacityTransition)
                 case .live(let row):
                     HStack(spacing: 0) {
@@ -434,54 +444,84 @@ struct GuestHomeView: View {
         .animation(AppMotion.fade(reduceMotion: reduceMotion), value: connectError != nil)
     }
 
+    /// A folder share's listing. On the machine home it is one folder row, as a folder is in
+    /// the owner's list, whose members open underneath it; on the share's own home its
+    /// members are the list. A deleted folder has no row to open: its notice shows at once.
     @ViewBuilder
     private func folderContent(rows: [AgentRow], deleted: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            if embedded {
-                HStack(spacing: DesignTokens.Space.stackMedium) {
-                    Image(systemName: "folder")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Palette.textDim)
-                    Text(folderTitle)
-                        .font(Typography.app(14, .semibold))
-                        .foregroundStyle(Palette.text)
-                        .lineLimit(1)
-                    Spacer(minLength: DesignTokens.Space.stackSmall)
-                    Text(deleted ? "Deleted" : (rows.count == 1 ? "1 agent" : "\(rows.count) agents"))
-                        .font(Typography.machine(12))
-                        .foregroundStyle(Palette.textFaint)
-                }
-                .padding(.horizontal, DesignTokens.Space.rowLead).padding(.top, DesignTokens.Space.stackLarge)
-                .padding(.bottom, DesignTokens.Space.stackSmall)
-                .accessibilityIdentifier("guest-folder-header-\(liveAccess.folderID ?? "")")
-            }
             if deleted {
                 message(icon: "folder.badge.minus", title: "Folder deleted",
                         body: "\(liveAccess.ownerName) deleted the \(folderTitle) folder.") {
                     removeShareButton.padding(.top, 6)
                 }
                 .accessibilityIdentifier("guest-folder-deleted")
-            } else if rows.isEmpty {
-                message(icon: "folder", title: "No agents in this folder yet",
-                        body: "Agents \(liveAccess.ownerName) moves into \(folderTitle) will appear here automatically.")
-                    .accessibilityIdentifier("guest-folder-empty")
-            } else {
-                ForEach(rows) { row in
-                    Button {
-                        AppHaptics.impact(.light)
-                        folderNav.open(GuestFolderMember(agent: row.info))
-                        withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) { showingPane = true }
-                    } label: {
-                        agentRow(row, name: row.info.name ?? row.title)
-                    }
-                    .buttonStyle(.listRow)
-                    .accessibilityIdentifier("guest-folder-agent-\(row.info.name ?? row.id)")
-                    .overlay(alignment: .bottom) {
-                        Rectangle().fill(Palette.hairline).frame(height: 1 / displayScale)
-                            .padding(.leading, 20 + DesignTokens.Size.avatarPhone + 12)
-                            .padding(.trailing, 16)
-                    }
+            } else if embedded {
+                folderShareRow(rows)
+                if folderOpen {
+                    folderMembers(rows, indented: true)
                 }
+            } else {
+                folderMembers(rows, indented: false)
+            }
+        }
+    }
+
+    /// The folder share as the owner's folder row (`AgentFolderRow`): tap opens or closes it
+    /// in place, kept on this device, with the owner's folder motion.
+    private func folderShareRow(_ rows: [AgentRow]) -> some View {
+        let summary = AgentFolderSummary.guestFolderShare(id: liveAccess.folderID ?? access.id, name: folderTitle,
+                                                          members: rows, isOpen: folderOpen)
+        return Button {
+            // Saved in this frame; the animation only draws the change.
+            let opening = !folderOpen
+            withAnimation(AgentFolderMotion.toggle(opening: opening, reduceMotion: reduceMotion),
+                          completionCriteria: .logicallyComplete) {
+                folderReveal = opening && AgentFolderMotion.reveals
+                folderOpen = opening
+            } completion: {
+                folderReveal = false
+            }
+        } label: {
+            AgentFolderRow(summary: summary, sidebar: false, separator: true)
+        }
+        .buttonStyle(.listRow)
+        .accessibilityIdentifier("guest-folder-header-\(liveAccess.folderID ?? "")")
+        .accessibilityLabel(summary.accessibilityLabel(includeBackgroundWork: false))
+        .accessibilityValue("\(folderOpen ? "expanded" : "collapsed"), \(summary.waitingCount) waiting, \(summary.stoppedCount) stopped")
+    }
+
+    /// The folder's live members, each opening its own pane; `indented` under the machine
+    /// home's folder row, where a tap opening the folder reveals them one after another.
+    @ViewBuilder
+    private func folderMembers(_ rows: [AgentRow], indented: Bool) -> some View {
+        if rows.isEmpty {
+            message(icon: "folder", title: "No agents in this folder yet",
+                    body: "Agents \(liveAccess.ownerName) moves into \(folderTitle) will appear here automatically.")
+                .accessibilityIdentifier("guest-folder-empty")
+                .transition(indented ? AgentFolderMotion.memberTransition(revealPosition: folderReveal ? 0 : nil,
+                                                                          reduceMotion: reduceMotion)
+                                     : .opacity)
+        } else {
+            let lead = indented ? DesignTokens.Space.rowLeadIndented : DesignTokens.Space.rowLead
+            ForEach(Array(rows.enumerated()), id: \.element.id) { position, row in
+                Button {
+                    AppHaptics.impact(.light)
+                    folderNav.open(GuestFolderMember(agent: row.info))
+                    withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) { showingPane = true }
+                } label: {
+                    agentRow(row, name: row.info.name ?? row.title, lead: lead)
+                }
+                .buttonStyle(.listRow)
+                .accessibilityIdentifier("guest-folder-agent-\(row.info.name ?? row.id)")
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(Palette.hairline).frame(height: 1 / displayScale)
+                        .padding(.leading, lead + DesignTokens.Size.avatarPhone + DesignTokens.Space.avatarGap)
+                        .padding(.trailing, DesignTokens.Space.rowTrail)
+                }
+                .transition(indented ? AgentFolderMotion.memberTransition(revealPosition: folderReveal ? position : nil,
+                                                                          reduceMotion: reduceMotion)
+                                     : .opacity)
             }
         }
     }
@@ -518,11 +558,11 @@ struct GuestHomeView: View {
     /// on the ground, the round avatar with its status badge, the name over the preview (the
     /// caller draws the inset divider). With no listed agent, or one the host reports as not
     /// the pane's foreground program, it reads "Agent unavailable" with a dimmed avatar.
-    private func agentRow(_ row: AgentRow?, name: String) -> some View {
+    private func agentRow(_ row: AgentRow?, name: String, lead: CGFloat = DesignTokens.Space.rowLead) -> some View {
         let running = Self.isRunning(row)
         let group = running ? row?.group : nil
         return HStack(alignment: .center, spacing: 0) {
-            Color.clear.frame(width: 20, height: 1)
+            Color.clear.frame(width: lead, height: 1)
             AgentAvatar(name: name,
                         badge: group.map(AgentAvatarBadge.init) ?? .none,
                         badgeLabel: group?.label ?? "Agent unavailable",
@@ -622,7 +662,7 @@ struct GuestHomeView: View {
                     SharedMachinesStore.shared.updateFolder(id: shareID, folder: folder)
                 }
                 let deleted = listing.folder?.deleted ?? liveFolder?.deleted ?? baseAccess.folderDeleted
-                let rows = deleted ? [] : AgentList(agents: listing.agents).rows
+                let rows = deleted ? [] : AgentFolderSummary.guestFolderRows(listing.agents)
                 status = .liveFolder(rows, deleted: deleted)
                 inbox.updateFolderMembers(
                     grantID: shareID, members: GuestFolderMember.roster(in: listing, deleted: deleted))

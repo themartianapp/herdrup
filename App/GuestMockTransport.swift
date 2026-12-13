@@ -134,8 +134,10 @@ struct GuestMockTransport: HerdrTransport {
 
     /// The `guestmachine` mock's three grants on one machine: llm-opt, then two agents both
     /// named enyo-ui. The first enyo-ui is listed and idle; the second's terminal is gone, so
-    /// its row reads "Agent unavailable" while the share itself still exists.
+    /// its row reads "Agent unavailable" while the share itself still exists. Under
+    /// `HERDR_MOCK_GUEST_FOLDER=1` the folder share Research (llm-opt and enyo-ui) follows.
     static let machineAccesses = [access, share("g-enyo-a", target: "w2-4"), share("g-enyo-b", target: "w2-9")]
+        + (ProcessInfo.processInfo.environment["HERDR_MOCK_GUEST_FOLDER"] == "1" ? [folderAccess] : [])
 
     private static func share(_ guestID: String, target: String) -> GuestAccess {
         GuestAccess(guestID: guestID, guestName: access.guestName, machineLabel: access.machineLabel,
