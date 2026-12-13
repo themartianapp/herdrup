@@ -44,6 +44,11 @@ public actor HerdrClient {
     /// The value herdr reads as "a HerdrUp client acting for the owner".
     public static let appInputSource = "app"
 
+    /// Stable per-client connection identifier used to scope in-memory caches (e.g. inline
+    /// reply images) without relying on object pointer identity (`ObjectIdentifier`), which
+    /// can be reused after deallocation.
+    public nonisolated let connectionID: String = UUID().uuidString
+
     /// Where this client records the replies a cold start paints from (the agent list, each
     /// agent's newest chat page, the Gram inbox's first page), and where the views read
     /// them back. Nil keeps nothing (mocks, the bench's no-cache run, one-off clients).
@@ -340,6 +345,12 @@ public actor HerdrClient {
     /// capability cache.
     public func advertisesAskForm() async -> Bool {
         await supports(\.askForm)
+    }
+
+    /// herdr serves inline reply images (`agent.transcript.image`, `transcript_images`).
+    /// Works for both owner and guest connections. From the per-client capability cache.
+    public func advertisesTranscriptImages() async -> Bool {
+        await supports(\.transcriptImages)
     }
 
     struct AccountsCreateParams: Encodable {
@@ -2268,6 +2279,247 @@ public actor HerdrClient {
                     && error.message.contains("agent.transcript"):
                 throw AgentTranscriptError.unsupported
             default: throw error
+            }
+        }
+    }
+
+    // MARK: - Inline reply images (agent.transcript.image)
+
+    /// Server bounds for `agent.transcript.image` (`jerryfane/herdr#896`): at most 512 KiB
+    /// decoded per chunk, 25 MiB per file, and 16...1024 px for thumbnails.
+    public static let transcriptImageMaxChunkBytes = 512 * 1024
+    public static let transcriptImageMaxFileBytes = 25 * 1024 * 1024
+    public static let transcriptImageMinMaxPx: UInt32 = 16
+    public static let transcriptImageMaxMaxPx: UInt32 = 1024
+    public static let transcriptImageDefaultThumbnailMaxPx: UInt32 = 1024
+    /// Brief backoff schedule when `herdr`'s thumbnail admission queue answers `busy`.
+    public static let transcriptImageBusyRetryDelaysNs: [UInt64] = [
+        150_000_000,
+        350_000_000,
+        750_000_000,
+    ]
+
+    /// Fetches a JPEG thumbnail of a local raster image referenced in an assistant reply
+    /// (`agent.transcript.image` with `thumbnail: { max_px }`). Works for both owner and
+    /// guest connections. Retries `busy` with brief backoff; throws `.thumbnailUnavailable`
+    /// for formats without server-side thumbnails (e.g. GIF/WebP) so the caller can fall back
+    /// to `transcriptImageDownload`.
+    public func transcriptImageThumbnail(
+        target: String,
+        path: String,
+        topic: String? = nil,
+        subagent: String? = nil,
+        review: String? = nil,
+        maxPx: UInt32 = HerdrClient.transcriptImageDefaultThumbnailMaxPx,
+        busyRetryDelaysNs: [UInt64] = HerdrClient.transcriptImageBusyRetryDelaysNs
+    ) async throws -> TranscriptImageThumbnail {
+        guard await supports(\.transcriptImages) else {
+            throw TranscriptImageError.unsupported
+        }
+        let clampedPx = min(max(maxPx, Self.transcriptImageMinMaxPx), Self.transcriptImageMaxMaxPx)
+        let params = AgentTranscriptImageParams(
+            target: target,
+            path: path,
+            topic: topic,
+            subagent: subagent,
+            review: review,
+            thumbnail: TranscriptImageThumbnailParams(maxPx: clampedPx),
+            offset: nil
+        )
+        let result = try await transcriptImageCall(
+            params,
+            as: TranscriptImageThumbnailResult.self,
+            busyRetryDelaysNs: busyRetryDelaysNs
+        )
+        if let kind = result.type, kind != "transcript_image_thumbnail" {
+            throw TranscriptImageError.invalidData
+        }
+        guard result.size > 0,
+              result.size <= UInt64(Self.transcriptImageMaxFileBytes),
+              result.width > 0,
+              result.height > 0,
+              result.thumbnailSize > 0,
+              result.thumbnailSize <= UInt64(Self.transcriptImageMaxFileBytes),
+              let sha256 = TranscriptImageDigest.normalizedSHA256(result.sha256),
+              let data = Data(base64Encoded: result.dataBase64),
+              !data.isEmpty,
+              UInt64(data.count) == result.thumbnailSize
+        else {
+            throw TranscriptImageError.invalidData
+        }
+        return TranscriptImageThumbnail(
+            name: result.name,
+            mime: result.mime,
+            size: result.size,
+            sha256: sha256,
+            width: result.width,
+            height: result.height,
+            data: data
+        )
+    }
+
+    /// Downloads the full-resolution bytes of a local raster image referenced in an assistant
+    /// reply in bounded 512 KiB chunks (`agent.transcript.image` without `thumbnail`).
+    /// Enforces the 25 MiB cap, verifies exact chunk offsets, verifies `sha256` consistency
+    /// across every chunk (and against `expectedSHA256` when provided, throwing
+    /// `TranscriptImageError.imageChanged` if the file was overwritten since the preview),
+    /// and verifies the SHA-256 digest of the assembled bytes before returning.
+    /// Works for both owner and guest connections.
+    public func transcriptImageDownload(
+        target: String,
+        path: String,
+        topic: String? = nil,
+        subagent: String? = nil,
+        review: String? = nil,
+        expectedSHA256: String? = nil,
+        busyRetryDelaysNs: [UInt64] = HerdrClient.transcriptImageBusyRetryDelaysNs,
+        onProgress: (@Sendable (Int, Int) -> Void)? = nil
+    ) async throws -> TranscriptImageData {
+        guard await supports(\.transcriptImages) else {
+            throw TranscriptImageError.unsupported
+        }
+        let normalizedExpectedSHA256: String?
+        if let expectedSHA256 {
+            guard let normalized = TranscriptImageDigest.normalizedSHA256(expectedSHA256) else {
+                throw TranscriptImageError.invalidData
+            }
+            normalizedExpectedSHA256 = normalized
+        } else {
+            normalizedExpectedSHA256 = nil
+        }
+        var lockedSHA256: String?
+
+        let maxEncoded = (Self.transcriptImageMaxChunkBytes + 2) / 3 * 4
+        var expectedSize: UInt64?
+        var lockedName: String?
+        var lockedMime: String?
+        var data = Data()
+
+        while true {
+            try Task.checkCancellation()
+            let params = AgentTranscriptImageParams(
+                target: target,
+                path: path,
+                topic: topic,
+                subagent: subagent,
+                review: review,
+                thumbnail: nil,
+                offset: UInt64(data.count)
+            )
+            let chunk = try await transcriptImageCall(
+                params,
+                as: TranscriptImageChunkResult.self,
+                busyRetryDelaysNs: busyRetryDelaysNs
+            )
+            if let kind = chunk.type, kind != "transcript_image_chunk" {
+                throw TranscriptImageError.invalidData
+            }
+            guard chunk.size > 0,
+                  chunk.size <= UInt64(Self.transcriptImageMaxFileBytes),
+                  expectedSize == nil || chunk.size == expectedSize,
+                  chunk.offset == UInt64(data.count),
+                  let chunkSHA = TranscriptImageDigest.normalizedSHA256(chunk.sha256),
+                  chunk.dataBase64.utf8.count <= maxEncoded
+            else {
+                throw TranscriptImageError.invalidData
+            }
+            if expectedSize == nil, let expected = normalizedExpectedSHA256, chunkSHA != expected {
+                throw TranscriptImageError.imageChanged
+            }
+            if let locked = lockedSHA256, chunkSHA != locked {
+                throw TranscriptImageError.invalidData
+            }
+            let total = Int(chunk.size)
+            guard let bytes = Data(base64Encoded: chunk.dataBase64),
+                  !bytes.isEmpty,
+                  bytes.count <= Self.transcriptImageMaxChunkBytes,
+                  bytes.count <= total - data.count
+            else {
+                throw TranscriptImageError.invalidData
+            }
+            if expectedSize == nil {
+                expectedSize = chunk.size
+                lockedSHA256 = chunkSHA
+                lockedName = chunk.name
+                lockedMime = chunk.mime
+                data.reserveCapacity(total)
+            }
+            data.append(bytes)
+            onProgress?(data.count, total)
+            if data.count == total {
+                guard let expectedDigest = lockedSHA256,
+                      TranscriptImageDigest.sha256Hex(data) == expectedDigest
+                else {
+                    throw TranscriptImageError.invalidData
+                }
+                return TranscriptImageData(
+                    name: lockedName ?? chunk.name,
+                    mime: lockedMime ?? chunk.mime,
+                    size: chunk.size,
+                    sha256: expectedDigest,
+                    data: data
+                )
+            }
+        }
+    }
+
+    /// Fetches an inline reply image preview: asks for a JPEG thumbnail first, and
+    /// automatically falls back to `transcriptImageDownload` when the server answers
+    /// `thumbnail_unavailable` (e.g. GIF or WebP).
+    public func transcriptImagePreview(
+        target: String,
+        path: String,
+        topic: String? = nil,
+        subagent: String? = nil,
+        review: String? = nil,
+        maxPx: UInt32 = HerdrClient.transcriptImageDefaultThumbnailMaxPx,
+        busyRetryDelaysNs: [UInt64] = HerdrClient.transcriptImageBusyRetryDelaysNs
+    ) async throws -> TranscriptImagePreview {
+        do {
+            let thumb = try await transcriptImageThumbnail(
+                target: target,
+                path: path,
+                topic: topic,
+                subagent: subagent,
+                review: review,
+                maxPx: maxPx,
+                busyRetryDelaysNs: busyRetryDelaysNs
+            )
+            return .thumbnail(thumb)
+        } catch TranscriptImageError.thumbnailUnavailable {
+            let full = try await transcriptImageDownload(
+                target: target,
+                path: path,
+                topic: topic,
+                subagent: subagent,
+                review: review,
+                busyRetryDelaysNs: busyRetryDelaysNs
+            )
+            return .full(full)
+        }
+    }
+
+    private func transcriptImageCall<R: Decodable>(
+        _ params: AgentTranscriptImageParams,
+        as type: R.Type,
+        busyRetryDelaysNs: [UInt64]
+    ) async throws -> R {
+        var attempt = 0
+        while true {
+            do {
+                return try await call("agent.transcript.image", params, as: type)
+            } catch let error as APIError {
+                let mapped = TranscriptImageError(error)
+                if mapped == .busy, attempt < busyRetryDelaysNs.count {
+                    let delay = busyRetryDelaysNs[attempt]
+                    attempt += 1
+                    try Task.checkCancellation()
+                    if delay > 0 {
+                        try await Task.sleep(nanoseconds: delay)
+                    }
+                    continue
+                }
+                throw mapped
             }
         }
     }

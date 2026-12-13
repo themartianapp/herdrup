@@ -147,6 +147,8 @@ final class ChatModel: ObservableObject {
     @Published private(set) var answersRefused = false
     /// The server reads and answers omp's HTML-form asks (`ask_form`); nil until its ping answered.
     @Published private(set) var formsSupported: Bool?
+    /// The server serves inline reply images (`transcript_images`); nil until its ping answered.
+    @Published private(set) var imagesSupported: Bool?
     /// The pending forms' answers in progress, by ask id: in memory, for as long as the ask is
     /// pending, so scrolling and reloading the view keep them.
     private var formDrafts: [String: AskFormDraft] = [:]
@@ -191,6 +193,9 @@ final class ChatModel: ObservableObject {
     var answersQuestions: Bool { !store.pagesSideConversation && store.topic == nil }
 
     var target: String { store.target }
+    var topic: String? { store.topic }
+    var subagent: String? { store.subagent }
+    var review: String? { store.review }
 
     func stageOutgoing(text: String, author: TranscriptAuthor, files: [ComposerAttachment] = []) -> String {
         stagedAt = CACurrentMediaTime()
@@ -391,6 +396,11 @@ final class ChatModel: ObservableObject {
     func probeFormSupport(client: HerdrClient) async {
         let supported = await client.advertisesAskForm()
         if formsSupported != supported { formsSupported = supported }
+    }
+
+    func probeImageSupport(client: HerdrClient) async {
+        let supported = await client.advertisesTranscriptImages()
+        if imagesSupported != supported { imagesSupported = supported }
     }
 
     /// Answers omp's pending form with the fields the person changed (`agent.answer_form`).
@@ -1653,6 +1663,7 @@ struct ChatView: View {
         .task(id: isActive) {
             guard isActive else { return }
             await model.probeFormSupport(client: client)
+            await model.probeImageSupport(client: client)
         }
         .environment(\.chatTextScale, textScale)
         .environment(\.chatSearchQuery, findRequest?.term ?? "")
@@ -2041,6 +2052,19 @@ struct ChatView: View {
             suggestionBusy = model.suggestionBusyID == id
             suggestionProblem = model.suggestionProblem?.suggestionID == id ? model.suggestionProblem?.message : nil
         }
+        var replyImageContext: ChatReplyImageContext?
+        if case .item(.reply(let replyID, let text, _)) = row,
+           ChatReplyImage.mayContainImage(text) {
+            replyImageContext = ChatReplyImageContext(
+                client: client,
+                target: model.target,
+                topic: model.topic,
+                subagent: model.subagent,
+                review: model.review,
+                replyID: replyID,
+                supported: model.imagesSupported
+            )
+        }
         return ChatRowView(
             row: row, viewer: viewer, client: client, live: live, expanded: keys, recorded: recorded,
             answering: askID != nil && model.answeringAskID == askID,
@@ -2048,6 +2072,7 @@ struct ChatView: View {
             answersRefused: model.answersRefused,
             suggestionBusy: suggestionBusy, suggestionProblem: suggestionProblem,
             formsSupported: model.formsSupported, formDraft: formDraft,
+            replyImageContext: replyImageContext,
             hits: hits, query: hits.isEmpty ? "" : searchKey.query,
             selectedHitID: hits.isEmpty ? nil : selectedSearchHit,
             highlighted: highlightedRowID == row.id,
@@ -3898,6 +3923,8 @@ private struct ChatRowView: View, Equatable {
     /// The server's `ask_form` (nil until known), and a pending form's draft.
     let formsSupported: Bool?
     let formDraft: AskFormDraft?
+    /// Inline reply image context — populated ONLY on assistant `.reply` rows.
+    let replyImageContext: ChatReplyImageContext?
     /// The search's excerpts under the row. Without a hit the query and selection are left
     /// out too, so a search touches only the rows it finds.
     let hits: [TranscriptSearchHit]
@@ -3926,6 +3953,7 @@ private struct ChatRowView: View, Equatable {
             && lhs.suggestionProblem == rhs.suggestionProblem
             && lhs.formsSupported == rhs.formsSupported
             && lhs.formDraft === rhs.formDraft
+            && lhs.replyImageContext == rhs.replyImageContext
             && lhs.hits == rhs.hits
             && lhs.query == rhs.query
             && lhs.selectedHitID == rhs.selectedHitID
@@ -3984,7 +4012,8 @@ private struct ChatRowView: View, Equatable {
         case .work(let work):
             workView(work)
         case .reply(_, let text, _):
-            ChatMarkdownView(markdown: text)
+            ChatMarkdownView(markdown: text, parseImages: replyImageContext != nil)
+                .environment(\.chatReplyImageContext, replyImageContext)
                 .stableContextMenu { messageMenu(text, markdown: true, offersMarkdown: true) }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("chat-reply")
