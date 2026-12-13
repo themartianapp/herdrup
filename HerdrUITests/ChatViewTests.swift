@@ -480,22 +480,29 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
 
         let firstImage = app.descendants(matching: .any)["chat-reply-image-open"].firstMatch
-        for _ in 0..<10 where !firstImage.exists { chat.swipeDown(velocity: .slow) }
         XCTAssertTrue(firstImage.exists(within: 8), app.debugDescription)
+        for _ in 0..<10 where !firstImage.isHittable { chat.swipeDown(velocity: .slow) }
+        XCTAssertTrue(firstImage.isHittable, "the inline reply image should come into view")
         XCTAssertEqual(app.buttons.matching(identifier: "chat-reply-image-open").count, 2,
                        "both the PNG thumbnail and the GIF chunk-fallback image should load")
 
+        firstImage.waitForSettledFrame()
+        attach(app, "chat-inline-images")
+
         let fallback = app.descendants(matching: .any)["chat-reply-image-fallback"].firstMatch
-        for _ in 0..<4 where !fallback.exists { chat.swipeUp(velocity: .slow) }
         XCTAssertTrue(fallback.exists(within: 5), "missing image should show neutral fallback chip")
+        if !fallback.isHittable {
+            for _ in 0..<6 where !fallback.isHittable { chat.swipeUp(velocity: .slow) }
+            fallback.waitForSettledFrame()
+            attach(app, "chat-inline-images-fallback")
+        }
+        XCTAssertTrue(fallback.isHittable, "the fallback chip should come into view")
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Image file not found"))
             .firstMatch.exists, "fallback chip should explain missing file")
 
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "mock-in-code.png"))
             .matching(identifier: "chat-reply-image-caption").firstMatch.exists,
                        "fenced code block image must never render as an inline image")
-
-        attach(app, "chat-inline-images")
     }
 
     /// The thought line and the steps line expand.
