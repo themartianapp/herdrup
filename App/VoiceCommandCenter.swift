@@ -6,9 +6,10 @@ import SwiftUI
 ///
 /// Two ways in:
 /// - **No composer on screen** (home, Settings, Gram list): a DJI Mic press that no composer takes
-///   starts a command capture here, with a listening notice at the top of the window. The second
-///   press, Done on the notice, or invoking the Shortcut or Control Center control again ends it
-///   (the same edge semantics as a composer, `DJIMicTogglePolicy`), then the transcript is decided
+///   starts a command capture here, with the voice island at the top of the window
+///   (`VoiceIslandHUD`). The second press, Done on the island, or invoking the Shortcut or
+///   Control Center control again ends it
+///   (the same toggle as a composer, `DJIMicTogglePolicy`), then the transcript is decided
 ///   (`VoiceCommandDecider`) against the live agents. Anything that is not a command shows "Didn't
 ///   catch a command" and is dropped: nothing is ever sent from here.
 /// - **A composer is dictating**: `MicButton` decides its hardware-started transcript itself and
@@ -77,6 +78,9 @@ final class VoiceCommandCenter: ObservableObject {
     /// The connected host's live agents, with their aliases.
     @Published private(set) var agents: [VoiceAgent] = []
     @Published private(set) var aliases = VoiceAgentAliases()
+    /// The command capture's input level and timer, for the island's waveform and glow
+    /// (`VoiceIslandHUD`), fed from the dictator's `levelHandler` as a composer's meter is.
+    let meter = VoiceLevelMeter()
     /// The pane an "open"/"tell" just fronted; that pane takes its handoff (`takeChatRequest`,
     /// `takeDraft`). A pane that mounts later takes it on appear.
     let paneHandoff = PassthroughSubject<String, Never>()
@@ -91,7 +95,8 @@ final class VoiceCommandCenter: ObservableObject {
     private var capture: VoiceCapture? {
         didSet { updateCoverWatch() }
     }
-    private var captureSource: VoiceCaptureSource?
+    /// What started the running capture; the island names the DJI Mic when it was the transmitter.
+    @Published private(set) var captureSource: VoiceCaptureSource?
     private var drafts: [String: ComposerDraft] = [:]
     private var chatRequests: [String: Date] = [:]
     private var noticeTask: Task<Void, Never>?
@@ -174,6 +179,11 @@ final class VoiceCommandCenter: ObservableObject {
         aliases.remove(alias, for: agentName)
         aliases.save(to: defaults, host: aliasHost)
         rebuildAgents()
+    }
+
+    /// The roster row behind a voice agent: the picker's avatar and machine.
+    func rosterAgent(for agent: VoiceAgent) -> AgentInfo? {
+        roster.first { $0.paneID == agent.id }
     }
 
     private func rebuildAgents() {
@@ -324,8 +334,10 @@ final class VoiceCommandCenter: ObservableObject {
         capture = VoiceCapture(scope: scope)
         captureSource = source
         feedback = nil
+        meter.begin()
         #if DEBUG
         if let transcript = Self.mockTranscript {
+            meter.seedForUITests()
             beginMockCapture(transcript: transcript)
             return
         }
@@ -398,6 +410,20 @@ final class VoiceCommandCenter: ObservableObject {
         if let dictator { return dictator }
         let dictator = SpeechDictator()
         self.dictator = dictator
+        let meter = meter
+        dictator.levelHandler = { level in meter.push(level) }
+        // The timer runs from the start through transcribing; a session that ends stops it.
+        // The current state (idle, while `beginCommandCapture` has just begun the meter) is skipped.
+        dictator.$state
+            .dropFirst()
+            .removeDuplicates()
+            .sink { state in
+                switch state {
+                case .idle, .denied, .unavailable: meter.end()
+                case .requesting, .recording, .transcribing: break
+                }
+            }
+            .store(in: &cancellables)
         dictator.$transcript
             .sink { [weak self] text in self?.liveTranscript = text }
             .store(in: &cancellables)
@@ -540,84 +566,26 @@ final class VoiceCommandCenter: ObservableObject {
     }
 }
 
-/// The command capture's listening line, its result, and the ambiguity picker, at the top of the
-/// window above every screen. Built from `Notice` so it reads like the app's other toasts.
+/// The command capture's listening state, its result, and the ambiguity picker, at the top of the
+/// window above every screen: the black island (`VoiceIslandHUD`).
 struct VoiceCommandHUD: View {
     @ObservedObject private var center = VoiceCommandCenter.shared
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        ZStack {
-            if center.phase != .idle {
-                // Done ends a listening capture and acts on it (a Shortcut or Control Center start
-                // has no button to press again); transcribing can only be cancelled.
-                let cancel = Notice.Action(title: "Cancel", identifier: "voice-command-cancel") {
-                    center.cancelCapture()
-                }
-                Notice(
-                    listeningText,
-                    mark: center.phase == .transcribing ? .working : .status(.working),
-                    textIdentifier: "voice-command-listening",
-                    action: center.phase == .listening
-                        ? Notice.Action(title: "Done", identifier: "voice-command-done") { center.stopCapture() }
-                        : cancel,
-                    secondaryAction: center.phase == .listening ? cancel : nil
-                )
-                .transition(AppMotion.searchBarTransition(reduceMotion: reduceMotion))
-            } else if let feedback = center.feedback {
-                switch feedback {
-                case .message(_, let text):
-                    Notice(text, textIdentifier: "voice-command-notice")
-                        .transition(AppMotion.searchBarTransition(reduceMotion: reduceMotion))
-                case .choose(_, let picker):
-                    VoiceCommandPickerView(picker: picker)
-                        .transition(AppMotion.searchBarTransition(reduceMotion: reduceMotion))
-                }
-            }
-        }
-        .padding(.top, DesignTokens.Space.stackSmall)
-        .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: center.phase)
-        .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: center.feedback)
+        VoiceIslandHUD(content: content, center: center)
     }
 
-    private var listeningText: String {
+    private var content: VoiceIslandHUD.Content? {
         let heard = center.liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
         switch center.phase {
-        case .transcribing: return heard.isEmpty ? "Transcribing…" : heard
-        case .listening, .idle: return heard.isEmpty ? "Listening for a command…" : heard
-        }
-    }
-}
-
-/// "Which agent?" with one capsule per candidate and Cancel; picking runs the command for it.
-private struct VoiceCommandPickerView: View {
-    let picker: VoiceCommandPicker
-    @ObservedObject private var center = VoiceCommandCenter.shared
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
-        VStack(alignment: .leading, spacing: DesignTokens.Space.stackSmall) {
-            Text(picker.heard.isEmpty ? "Which agent?" : "Which agent is \u{201C}\(picker.heard)\u{201D}?")
-                .font(Typography.app(DesignTokens.Text.PillDetail.size))
-                .foregroundStyle(Palette.text)
-                .lineLimit(2)
-                .accessibilityIdentifier("voice-command-picker-title")
-            ForEach(picker.choices, id: \.self) { choice in
-                Button(choice.match.agent.name) { center.choose(choice) }
-                    .buttonStyle(.capsule(.text, .compact))
-                    .accessibilityIdentifier("voice-command-choice-\(choice.match.agent.name)")
+        case .listening: return heard.isEmpty ? .waiting : .hearing(heard)
+        case .transcribing: return .transcribing(heard)
+        case .idle:
+            switch center.feedback {
+            case .message(_, let text): return .message(text)
+            case .choose(_, let picker): return .picker(picker)
+            case nil: return nil
             }
-            Button("Cancel") { center.dismissNotice() }
-                .buttonStyle(.capsule(.text, .compact))
-                .accessibilityIdentifier("voice-command-picker-cancel")
         }
-        .padding(.horizontal, DesignTokens.Space.rowTrail)
-        .padding(.vertical, DesignTokens.Space.stackLarge)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(shape.fill(Palette.surface))
-        .overlay(shape.strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
-        .padding(.horizontal, DesignTokens.Space.screenInset)
-        .accessibilityElement(children: .contain)
-        .onAppear { AccessibilityNotification.Announcement("Which agent?").post() }
     }
 }

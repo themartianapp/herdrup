@@ -841,6 +841,39 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(listening.gone(within: 5), "Done should end the capture")
     }
 
+    /// The island while it hears words: it hangs from the top of the screen with the words, Cancel
+    /// and Done, over an agent's Chat as in the approved mockup ("A · Island").
+    func testVoiceIslandHearingScreenshot() {
+        let app = launchVoiceCommand(mock: "chatview", transcript: "tell herdr app to rerun the failing tests",
+                                     ["HERDR_MOCK_VOICE_HOLD": "1", "HERDR_MOCK_STILL": "1",
+                                      "HERDR_STEADY_CARET": "1"])
+        let listening = app.staticTexts["voice-command-listening"].firstMatch
+        XCTAssertTrue(listening.exists(within: 15), "a command capture should show the island")
+        XCTAssertEqual(listening.label, "tell herdr app to rerun the failing tests")
+        let done = app.buttons["voice-command-done"].firstMatch
+        let cancel = app.buttons["voice-command-cancel"].firstMatch
+        XCTAssertTrue(done.exists, "the island should offer Done")
+        XCTAssertTrue(cancel.exists, "the island should offer Cancel")
+        XCTAssertLessThan(cancel.frame.maxX, done.frame.minX, "Cancel sits before Done")
+        XCTAssertLessThan(done.frame.maxY, app.frame.height / 3, "the island hangs from the top of the screen")
+        done.waitForSettledFrame()
+        attach(app, "voice-island-hearing")
+    }
+
+    /// The picker inside the island: the question, one row per agent, Cancel.
+    func testVoiceIslandPickerScreenshot() {
+        let app = launchVoiceCommand(mock: "folders", transcript: "open herdr iop")
+        let title = app.staticTexts["voice-command-picker-title"].firstMatch
+        XCTAssertTrue(title.exists(within: 15), "an ambiguous name should show the picker")
+        let herdrApp = app.buttons["voice-command-choice-herdr-app"].firstMatch
+        let cancel = app.buttons["voice-command-picker-cancel"].firstMatch
+        XCTAssertTrue(herdrApp.exists, "the picker should offer herdr-app")
+        XCTAssertLessThan(title.frame.maxY, herdrApp.frame.minY, "the rows follow the question")
+        XCTAssertLessThan(herdrApp.frame.maxY, cancel.frame.minY, "Cancel follows the rows")
+        cancel.waitForSettledFrame()
+        attach(app, "voice-island-picker")
+    }
+
     /// `mock` with `HERDR_MOCK_VOICE_TRANSCRIPT`: once the home has its agents, a capture hears
     /// `transcript` without the microphone (App/VoiceCommandCenter.swift).
     private func launchVoiceCommand(mock: String, transcript: String,

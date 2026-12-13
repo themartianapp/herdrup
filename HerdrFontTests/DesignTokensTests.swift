@@ -29,6 +29,7 @@ final class DesignTokensTests: XCTestCase {
             ("done", Palette.done, Color(hex: 0x5FB37F)),
             ("highlight", Palette.highlight, Color(hex: 0x2E3358)),
             ("scrim", Palette.scrim, Color(hex: 0x0B0D1C).opacity(0.72)),
+            ("island", Palette.island, Color(hex: 0x000000)),
         ]
         for (name, now, was) in before {
             assertSameColour(now, was, "Palette.\(name)")

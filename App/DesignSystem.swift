@@ -49,6 +49,9 @@ enum Palette {
     static let highlight = Color(hex: Dark.highlight)
     /// The dim layer under a modal panel: `groundMachine` ink at its token opacity.
     static let scrim = Color(hex: Dark.scrim).opacity(Dark.scrimOpacity)
+    /// Pure black, ONLY for the voice-command island (`VoiceIslandHUD`): it grows out of the
+    /// Dynamic Island and must merge with the hardware. Never a ground or a surface.
+    static let island = Color(hex: Dark.island)
 
     // Status = meaning. The ONLY palette that carries colour.
     static let waiting = Color(hex: Status.waiting)             // amber — an agent is asking you
