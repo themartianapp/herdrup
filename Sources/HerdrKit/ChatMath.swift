@@ -66,15 +66,15 @@ public enum ChatMath {
     /// scaled down in proportion (a formula's width follows its font size), rounded down to a
     /// quarter point. An inline formula is an image inside a wrapping `Text`, which can neither
     /// wrap nor scroll it, so one wider than its column or table cell would be cut off. Never
-    /// below `minimumInlineFontSize`: smaller is unreadable, so a formula still wider overflows
-    /// instead, and a table widens its columns for it and scrolls.
-    public static func inlineFontSize(_ size: Double, width: Double, maxWidth: Double) -> Double {
+    /// below `minimum`: a table cell passes `minimumInlineFontSize`, since its table widens its
+    /// columns for a formula still wider and scrolls; a paragraph cannot, so it passes none.
+    public static func inlineFontSize(_ size: Double, width: Double, maxWidth: Double, minimum: Double = 0) -> Double {
         guard width > maxWidth, maxWidth > 0 else { return size }
-        return max(minimumInlineFontSize(size), (size * maxWidth / width * 4).rounded(.down) / 4)
+        return max(minimum, (size * maxWidth / width * 4).rounded(.down) / 4)
     }
 
-    /// The smallest size `inlineFontSize` draws a formula at in text of `size` points: 70% of
-    /// it, rounded up to a quarter point.
+    /// The smallest readable size for a formula in text of `size` points, where the text can
+    /// scroll instead (a table cell): 70% of it, rounded up to a quarter point.
     public static func minimumInlineFontSize(_ size: Double) -> Double {
         (size * 0.7 * 4).rounded(.up) / 4
     }
@@ -217,33 +217,29 @@ public enum ChatMath {
         /// Whether the content of an inline `\(…\)` or `\[…\]` is TeX rather than prose between
         /// markdown-escaped brackets or parentheses. Anything other than ASCII letters, digits,
         /// whitespace and sentence punctuation (an operator, a brace, a TeX command, a non-ASCII
-        /// symbol) makes it TeX. Otherwise it is prose only when it is clearly prose: no letter at
-        /// all (`\[1\]`, `\(2\)`, `\[1, 2\]`), a word of three or more letters (`\(optional\)`,
-        /// `\[WIP\]`, `\[see above\]`), or, in `\[…\]`, one lone letter, an escaped checkbox
-        /// (`\[x\]`). Short variables stay TeX: `\(2n\)`, `\(xy\)`, `\(n!\)`, `\(i, j\)`.
+        /// symbol) makes it TeX. Without one, `\[…\]` is prose (`\[x\]`, `\[OK\]`, `\[v2\]`,
+        /// `\[TL;DR\]`). `\(…\)` is TeX for a short variable (`\(x\)`, `\(2n\)`, `\(xy\)`,
+        /// `\(n!\)`, `\(i, j\)`) and prose when clearly prose: no letter (`\(2\)`), a word of three
+        /// or more letters (`\(optional\)`), or an abbreviation, a letter followed by a period
+        /// (`\(e.g.\)`, `\(i.e.\)`).
         func bracketHoldsFormula(_ content: Range<Int>, display: Bool) -> Bool {
             var letters = 0
-            var others = 0
             var run = 0
-            var hasWord = false
+            var prose = false
             for k in content {
                 let c = s[k]
                 if isLetter(c) {
                     letters += 1
                     run += 1
-                    if run >= 3 { hasWord = true }
+                    if run >= 3 { prose = true }
                     continue
                 }
+                if c == "." && run > 0 { prose = true }
                 run = 0
-                if isWhitespace(c) { continue }
-                if isDigit(c) || Self.sentencePunctuation.contains(c) {
-                    others += 1
-                } else {
-                    return true
-                }
+                if isWhitespace(c) || isDigit(c) || Self.sentencePunctuation.contains(c) { continue }
+                return true
             }
-            if letters == 0 || hasWord { return false }
-            return !(display && letters == 1 && others == 0)
+            return !display && letters > 0 && !prose
         }
 
         static let sentencePunctuation: Set<Unicode.Scalar> = [".", ",", ";", ":", "!", "?", "'", "\""]

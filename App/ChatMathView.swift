@@ -60,7 +60,10 @@ enum ChatMathRenderer {
     /// parse, its source exactly as written in the text's font. Wider than `maxWidth` (the
     /// text's own width, when known), it is drawn smaller until it fits
     /// (`ChatMath.inlineFontSize`): an image inside a `Text` can neither wrap nor scroll.
-    static func inline(_ span: ChatMathSpan, size: CGFloat, weight: Font.Weight, maxWidth: CGFloat? = nil) -> Text {
+    /// `scrolls` (a table cell, whose table widens its columns and scrolls instead) stops at
+    /// the readable floor, `ChatMath.minimumInlineFontSize`.
+    static func inline(_ span: ChatMathSpan, size: CGFloat, weight: Font.Weight, maxWidth: CGFloat? = nil,
+                       scrolls: Bool = false) -> Text {
         guard var drawn = rendered(span.source, display: span.display, size: size) else {
             return Text(verbatim: span.raw).font(Typography.app(size, weight))
         }
@@ -68,11 +71,10 @@ enum ChatMathRenderer {
             var fitted = size
             // The width follows the size only roughly (side bearings, rounding): a second pass
             // closes what the first left over.
-            // Never below the readable floor of the text's own size (`minimumInlineFontSize`).
-            let floor = CGFloat(ChatMath.minimumInlineFontSize(Double(size)))
+            let floor = scrolls ? CGFloat(ChatMath.minimumInlineFontSize(Double(size))) : 0
             for _ in 0..<2 where drawn.width > maxWidth && fitted > floor {
-                fitted = max(floor, CGFloat(ChatMath.inlineFontSize(Double(fitted), width: Double(drawn.width),
-                                                                    maxWidth: Double(maxWidth))))
+                fitted = CGFloat(ChatMath.inlineFontSize(Double(fitted), width: Double(drawn.width),
+                                                         maxWidth: Double(maxWidth), minimum: Double(floor)))
                 guard let smaller = rendered(span.source, display: span.display, size: fitted) else { break }
                 drawn = smaller
             }
