@@ -19,6 +19,8 @@ enum ChatMathRenderer {
         let image: Image
         /// Distance from the image's bottom edge up to the formula's baseline.
         let baseline: CGFloat
+        /// The image's width in points.
+        let width: CGFloat
     }
 
     private struct Key: Hashable {
@@ -51,16 +53,34 @@ enum ChatMathRenderer {
         let baseline = (image.size.height - inked) / 2 + layout.descent
         let drawn = Image(cgImage, scale: image.scale, orientation: .up, label: Text(verbatim: source))
             .renderingMode(.template)
-        return Rendered(image: drawn, baseline: baseline)
+        return Rendered(image: drawn, baseline: baseline, width: image.size.width)
     }
 
     /// A formula inside a line of text: its image on the line's baseline, or, if it does not
-    /// parse, its source exactly as written in the text's font.
-    static func inline(_ span: ChatMathSpan, size: CGFloat, weight: Font.Weight) -> Text {
-        guard let rendered = rendered(span.source, display: span.display, size: size) else {
+    /// parse, its source exactly as written in the text's font. Wider than `maxWidth` (the
+    /// text's own width, when known), it is drawn smaller until it fits
+    /// (`ChatMath.inlineFontSize`): an image inside a `Text` can neither wrap nor scroll.
+    static func inline(_ span: ChatMathSpan, size: CGFloat, weight: Font.Weight, maxWidth: CGFloat? = nil) -> Text {
+        guard var drawn = rendered(span.source, display: span.display, size: size) else {
             return Text(verbatim: span.raw).font(Typography.app(size, weight))
         }
-        return Text(rendered.image).baselineOffset(-rendered.baseline)
+        if let maxWidth {
+            var fitted = size
+            // The width follows the size only roughly (side bearings, rounding): a second pass
+            // closes what the first left over.
+            for _ in 0..<2 where drawn.width > maxWidth {
+                fitted = CGFloat(ChatMath.inlineFontSize(Double(fitted), width: Double(drawn.width),
+                                                         maxWidth: Double(maxWidth)))
+                guard let smaller = rendered(span.source, display: span.display, size: fitted) else { break }
+                drawn = smaller
+            }
+        }
+        return Text(drawn.image).baselineOffset(-drawn.baseline)
+    }
+
+    /// Whether `span` is wider than `maxWidth` at `size` (so `inline` draws it smaller).
+    static func overflows(_ span: ChatMathSpan, size: CGFloat, maxWidth: CGFloat) -> Bool {
+        (rendered(span.source, display: span.display, size: size)?.width ?? 0) > maxWidth
     }
 }
 
@@ -100,7 +120,8 @@ enum ChatMathText {
 /// scrolls sideways instead of being cut or widening the transcript. If SwiftMath cannot
 /// parse it, its source in the body font, unchanged.
 ///
-/// VoiceOver and the UI tests read it as one image labelled with its LaTeX (`chat-math`).
+/// VoiceOver and the UI tests read it as one image labelled with its LaTeX: `chat-math` when
+/// typeset, `chat-math-source` when it shows its source, so a test can tell the two apart.
 struct ChatMathBlock: View {
     let source: String
     var tone: ChatMarkdownTone = .reply
@@ -110,9 +131,10 @@ struct ChatMathBlock: View {
 
     var body: some View {
         let size = 16 * chatTextScale * tone.scale
+        let rendered = ChatMathRenderer.rendered(source, display: true, size: size)
         ScrollView(.horizontal) {
             Group {
-                if let rendered = ChatMathRenderer.rendered(source, display: true, size: size) {
+                if let rendered {
                     rendered.image
                 } else {
                     Text(verbatim: source)
@@ -131,16 +153,17 @@ struct ChatMathBlock: View {
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isImage)
         .accessibilityLabel(Text(verbatim: source))
-        .accessibilityIdentifier("chat-math")
+        .accessibilityIdentifier(rendered == nil ? "chat-math-source" : "chat-math")
     }
 }
 
 extension View {
-    /// `chat-math-inline` on a text that holds a formula, for the UI tests; other texts keep
-    /// no identifier, as before.
+    /// `chat-math-inline` on a text whose formulas are all typeset (`ChatInline.typesetsMath`),
+    /// for the UI tests: the accessibility label reads each formula's LaTeX either way, so only
+    /// this tells a drawn formula from its source. Other texts keep no identifier, as before.
     @ViewBuilder
-    func chatMathIdentifier(_ hasMath: Bool) -> some View {
-        if hasMath {
+    func chatMathIdentifier(_ typeset: Bool) -> some View {
+        if typeset {
             accessibilityIdentifier("chat-math-inline")
         } else {
             self

@@ -30,9 +30,11 @@ public enum ChatReplyImage {
         }
     }
 
-    /// Quick prefilter before running the full scanner on a reply or paragraph.
+    /// Quick prefilter before running the full scanner on a reply or paragraph: the scanner's own
+    /// byte-level gate, so it never misses an image the scanner finds (a Character-level
+    /// `contains("![")` does when a combining mark or ZWJ joins the `[`).
     public static func mayContainImage(_ text: String) -> Bool {
-        text.contains("![") || containsASCIICaseInsensitive(Array(text.utf8), needle: [0x3C, 0x69, 0x6D, 0x67]) // "<img"
+        mayContainImage(text.utf8)
     }
 
     /// Normalizes a raw Markdown/HTML image destination or `file://` URI into a canonical
@@ -420,25 +422,25 @@ public enum ChatReplyImage {
         return false
     }
 
-    private static func mayContainImage(_ bytes: [UInt8]) -> Bool {
-        let len = bytes.count
-        var i = 0
-        while i < len {
-            let b = bytes[i]
-            if b == 0x21, i + 1 < len, bytes[i + 1] == 0x5B { // "!["
-                return true
+    /// Whether `bytes` hold `![` or a case-insensitive `<img`, in one pass without copying.
+    private static func mayContainImage<Bytes: Sequence>(_ bytes: Bytes) -> Bool where Bytes.Element == UInt8 {
+        var previous: UInt8 = 0
+        var imgMatched = 0 // bytes of "<img" matched so far; '<' occurs only first, so a mismatch restarts there
+        for b in bytes {
+            if previous == 0x21, b == 0x5B { return true } // "!["
+            let lower = toLowerASCII(b)
+            if lower == imgTagOpen[imgMatched] {
+                imgMatched += 1
+                if imgMatched == imgTagOpen.count { return true }
+            } else {
+                imgMatched = lower == 0x3C ? 1 : 0
             }
-            if b == 0x3C, i + 3 < len,
-               (bytes[i + 1] == 0x69 || bytes[i + 1] == 0x49), // 'i'/'I'
-               (bytes[i + 2] == 0x6D || bytes[i + 2] == 0x4D), // 'm'/'M'
-               (bytes[i + 3] == 0x67 || bytes[i + 3] == 0x47)  // 'g'/'G'
-            {
-                return true
-            }
-            i += 1
+            previous = b
         }
         return false
     }
+
+    private static let imgTagOpen: [UInt8] = [0x3C, 0x69, 0x6D, 0x67] // "<img"
 
     private static let htmlCommentOpen: [UInt8] = [0x3C, 0x21, 0x2D, 0x2D] // "<!--"
     private static let htmlCommentClose: [UInt8] = [0x2D, 0x2D, 0x3E]      // "-->"
@@ -843,23 +845,6 @@ public enum ChatReplyImage {
             if toLowerASCII(bytes[i]) != lowerTarget[i] { return false }
         }
         return true
-    }
-
-    private static func containsASCIICaseInsensitive(_ haystack: [UInt8], needle lowerTarget: [UInt8]) -> Bool {
-        let n = lowerTarget.count
-        guard n > 0, haystack.count >= n else { return false }
-        let limit = haystack.count - n
-        for i in 0...limit {
-            var matched = true
-            for j in 0..<n {
-                if toLowerASCII(haystack[i + j]) != lowerTarget[j] {
-                    matched = false
-                    break
-                }
-            }
-            if matched { return true }
-        }
-        return false
     }
 
     private static func startsWith(_ bytes: [UInt8], at pos: Int, needle: [UInt8]) -> Bool {

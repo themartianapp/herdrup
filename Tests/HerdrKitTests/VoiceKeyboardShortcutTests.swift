@@ -47,6 +47,18 @@ final class VoiceKeyboardShortcutTests: XCTestCase {
         XCTAssertNotNil(shortcut(.space, .option))
     }
 
+    /// A Ctrl chord the voice shortcut takes never reaches a pane, so the shell's own job-control
+    /// chords stay out of reach; other Ctrl chords (⌃V) and ⌃ with a further modifier stay free.
+    func testShellControlChordsAreRefused() {
+        for character: Character in ["c", "d", "z", "\\"] {
+            XCTAssertEqual(VoiceKeyboardShortcut.make(key: .character(character), modifiers: .control),
+                           .failure(.reserved), "⌃\(character)")
+        }
+        XCTAssertNil(VoiceKeyboardShortcut.decode("ctrl+c"), "a saved ⌃C no longer loads")
+        XCTAssertNotNil(shortcut(.character("v"), .control))
+        XCTAssertNotNil(shortcut(.character("c"), [.control, .option]))
+    }
+
     func testDisplayListsControlOptionShiftCommandThenTheKey() {
         XCTAssertEqual(shortcut(.character("v"), [.shift, .control, .option, .command])?.displayString, "⌃⌥⇧⌘V")
         XCTAssertEqual(shortcut(.space, .option)?.displayString, "⌥Space")

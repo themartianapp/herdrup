@@ -436,7 +436,10 @@ final class ChatViewTests: XCTestCase {
 
     /// `HERDR_MOCK_CHAT_MATH=1`: a reply's TeX is typeset, not shown as source. The display
     /// formula is its own element read as its LaTeX; the owner's sentence (inline `$…$`) and
-    /// a table cell's formula are read with theirs; prices and `$HOME` stay prose.
+    /// a table cell's formula are read with theirs; prices and `$HOME` stay prose. The labels
+    /// read the LaTeX whether or not SwiftMath drew it, so each formula is found by the
+    /// identifier only the typeset branch sets (`chat-math`, `chat-math-inline`), and none is
+    /// left showing its source (`chat-math-source`).
     func testRepliesDrawMathFormulas() {
         let app = launch("chatview", ["HERDR_MOCK_CHAT_MATH": "1"])
         openAgent("herdr-app", in: app)
@@ -452,21 +455,60 @@ final class ChatViewTests: XCTestCase {
                        "\\text{CF} = \\frac{E_{\\text{year}}}{P_{\\text{rated}} \\times 8{,}760\\,\\text{h}}",
                        "the display formula reads as its LaTeX")
 
-        let sentence = app.descendants(matching: .any)["chat-math-inline"].firstMatch
-        XCTAssertTrue(sentence.exists, "the owner's sentence holds an inline formula")
-        XCTAssertTrue(sentence.label.contains("\\frac{\\text{equivalent hours}}{8{,}760}"), sentence.label)
+        XCTAssertFalse(app.descendants(matching: .any)["chat-math-source"].exists,
+                       "the display formula is typeset, not shown as its source")
+
+        let sentence = app.descendants(matching: .any).matching(identifier: "chat-math-inline")
+            .matching(NSPredicate(format: "label CONTAINS %@", "\\frac{\\text{equivalent hours}}{8{,}760}")).firstMatch
+        XCTAssertTrue(sentence.exists, "the owner's sentence holds a typeset inline formula")
         XCTAssertFalse(sentence.label.contains("$\\text{CF}"), "the formula is drawn, not shown with its dollars")
 
         let table = app.descendants(matching: .any)["chat-markdown-table"].firstMatch
         XCTAssertTrue(table.exists, "the reply's table is a table")
-        XCTAssertTrue(table.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "\\frac{2{,}978}{8{,}760}"))
-            .firstMatch.exists, "the cell's formula is in the cell")
+        XCTAssertTrue(table.descendants(matching: .any).matching(identifier: "chat-math-inline")
+            .matching(NSPredicate(format: "label CONTAINS %@", "\\frac{2{,}978}{8{,}760}")).firstMatch.exists,
+                      "the cell's formula is typeset in the cell")
 
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "between $5 and $10 per MWh"))
             .firstMatch.exists, "prices stay prose")
 
         display.waitForSettledFrame()
         attach(app, "chat-math")
+    }
+
+    /// At the largest Chat text size (24 pt) the owner's inline formula is wider than an
+    /// iPhone's column at its natural size: it is drawn smaller, inside the column, and the
+    /// table cell's formula inside its table, instead of running past the edge.
+    func testInlineFormulasFitTheirColumnAtTheLargestTextSize() {
+        let app = XCUIApplication.forUITest()
+        app.launchArguments += ["-chat.fontSize", "24"]
+        app.launchEnvironment.merge(["HERDR_STEADY_CARET": "1", "HERDR_MOCK_STILL": "1", "HERDR_MOCK_CHAT_MATH": "1",
+                                     "HERDR_SCREENSHOT_MOCK": "chatview"]) { _, new in new }
+        app.launch()
+        if UIDevice.current.userInterfaceIdiom == .pad, app.windows.firstMatch.exists(within: 10), !app.isFullScreen {
+            app.restoreFullScreen()
+        }
+        openAgent("herdr-app", in: app)
+        let chat = app.descendants(matching: .any)["chat-view"].firstMatch
+        XCTAssertTrue(chat.exists(within: 10))
+        XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
+
+        let sentence = app.descendants(matching: .any).matching(identifier: "chat-math-inline")
+            .matching(NSPredicate(format: "label CONTAINS %@", "\\frac{\\text{equivalent hours}}{8{,}760}")).firstMatch
+        XCTAssertTrue(sentence.exists(within: 8), app.debugDescription)
+        for _ in 0..<10 where !sentence.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
+        XCTAssertTrue(sentence.waitForHittable(timeout: 2), "the owner's sentence should come into view")
+        sentence.waitForSettledFrame()
+        XCTAssertLessThanOrEqual(sentence.frame.maxX, chat.frame.maxX + 0.5,
+                                 "the inline formula stays inside the column: \(sentence.frame) in \(chat.frame)")
+
+        let table = app.descendants(matching: .any)["chat-markdown-table"].firstMatch
+        let cell = table.descendants(matching: .any).matching(identifier: "chat-math-inline")
+            .matching(NSPredicate(format: "label CONTAINS %@", "\\frac{2{,}978}{8{,}760}")).firstMatch
+        XCTAssertTrue(cell.exists, "the table cell's formula is typeset")
+        XCTAssertLessThanOrEqual(cell.frame.width, table.frame.width,
+                                 "the cell's formula fits its table: \(cell.frame) in \(table.frame)")
+        attach(app, "chat-math-largest-text")
     }
 
     /// `HERDR_MOCK_CHAT_IMAGES=1`: inline reply images render thumbnails (including GIF fallback
@@ -481,8 +523,8 @@ final class ChatViewTests: XCTestCase {
 
         let firstImage = app.descendants(matching: .any)["chat-reply-image-open"].firstMatch
         XCTAssertTrue(firstImage.exists(within: 8), app.debugDescription)
-        for _ in 0..<10 where !firstImage.isHittable { chat.swipeDown(velocity: .slow) }
-        XCTAssertTrue(firstImage.isHittable, "the inline reply image should come into view")
+        for _ in 0..<10 where !firstImage.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
+        XCTAssertTrue(firstImage.waitForHittable(timeout: 2), "the inline reply image should come into view")
         XCTAssertEqual(app.buttons.matching(identifier: "chat-reply-image-open").count, 2,
                        "both the PNG thumbnail and the GIF chunk-fallback image should load")
 
@@ -491,12 +533,11 @@ final class ChatViewTests: XCTestCase {
 
         let fallback = app.descendants(matching: .any)["chat-reply-image-fallback"].firstMatch
         XCTAssertTrue(fallback.exists(within: 5), "missing image should show neutral fallback chip")
-        if !fallback.isHittable {
-            for _ in 0..<6 where !fallback.isHittable { chat.swipeUp(velocity: .slow) }
-            fallback.waitForSettledFrame()
-            attach(app, "chat-inline-images-fallback")
-        }
-        XCTAssertTrue(fallback.isHittable, "the fallback chip should come into view")
+        for _ in 0..<6 where !fallback.isHittableOnScreen { chat.swipeUp(velocity: .slow) }
+        XCTAssertTrue(fallback.waitForHittable(timeout: 2), "the fallback chip should come into view")
+        // Always taken, so every device's attachment list is the same whatever its height.
+        fallback.waitForSettledFrame()
+        attach(app, "chat-inline-images-fallback")
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Image file not found"))
             .firstMatch.exists, "fallback chip should explain missing file")
 

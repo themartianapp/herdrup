@@ -114,6 +114,20 @@ final class ChatReplyImageTests: XCTestCase {
         XCTAssertEqual(ChatReplyImage.extractLocalImagePaths(md), ["/tmp/ok1.png", "/tmp/ok2.png"])
     }
 
+    /// The public gate the Chat view checks before parsing agrees with the scanner byte for byte:
+    /// alt text opening with a combining mark or a ZWJ joins `[` into one Character, which a
+    /// Character-level `contains("![")` misses although the scanner finds the image.
+    func testPrefilterMatchesBytesNotCharacters() {
+        for text in ["![\u{301}diagram](/tmp/a.png)", "![\u{200D}x](/tmp/b.png)", "see <IMG src=\"/tmp/c.png\">"] {
+            XCTAssertFalse(ChatReplyImage.extractLocalImagePaths(text).isEmpty, text)
+            XCTAssertTrue(ChatReplyImage.mayContainImage(text), text)
+        }
+        for text in ["", "!", "[!", "! [x](/tmp/a.png)", "<im", "<i mg", "plain prose"] {
+            XCTAssertFalse(ChatReplyImage.mayContainImage(text), text)
+        }
+        XCTAssertTrue(ChatReplyImage.mayContainImage("<<img"))
+    }
+
     // MARK: - ChatMarkdown.blocks integration
 
     func testParseImagesDefaultsFalseAndProtectsNonRepliesAndGram() {

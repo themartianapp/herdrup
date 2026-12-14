@@ -62,6 +62,14 @@ public enum DynamicIslandGeometry {
         public let expandedWidth: Double
         /// True when the shapes grow out of the hardware island (they sit in the status bar).
         public let attachedToIsland: Bool
+
+        /// Whether the status bar hides while the island shows: only the open card attached to the
+        /// hardware island covers the status bar's row, as a system island does. A floating card
+        /// sits under the top safe area, which hiding the status bar would shrink (to 0 on an iPad
+        /// or a Home-button iPhone), shifting the screen and the card itself while it is open.
+        public func hidesStatusBar(expanded: Bool) -> Bool {
+            expanded && attachedToIsland
+        }
     }
 
     /// With an `island`, the pill wraps it and the card starts above it. Without one, both float

@@ -671,9 +671,10 @@ private struct GramFoldingMarkdown: View {
             bodyInk: isMine ? Palette.onAccent : Palette.text,
             gainInk: isMine ? Palette.onAccent : ChatStyle.ok,
             accessibilityIdentifier: "gram-markdown-table",
-            headerText: { Text(GramInline.styled($0, size: 12.5, weight: .semibold, mine: isMine)) },
-            numberText: { Text(GramInline.styled($0, size: 13, mine: isMine)) },
-            bodyText: { Text(GramInline.styled($0, size: 13.5, mine: isMine)) }
+            headerText: { text, _ in Text(GramInline.styled(text, size: 12.5, weight: .semibold, mine: isMine)) },
+            numberText: { text, _ in Text(GramInline.styled(text, size: 13, mine: isMine)) },
+            bodyText: { text, _ in Text(GramInline.styled(text, size: 13.5, mine: isMine)) },
+            bodyTypesetsMath: { _ in false }
         )
     }
 

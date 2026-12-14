@@ -834,6 +834,16 @@ final class SettingsTests: XCTestCase {
         XCTAssertFalse(app.otherElements["chat-view"].exists, "a cancelled tell opens no agent")
     }
 
+    /// Before any words, the waiting pill is one static text "Listening for a command…", not a
+    /// container: a second accessibility element call on the pill would relabel it.
+    func testVoiceCommandWaitingPillReadsAsListening() {
+        let app = launchVoiceCommand(mock: "list", transcript: "", ["HERDR_MOCK_VOICE_HOLD": "1"])
+        let listening = app.staticTexts["voice-command-listening"].firstMatch
+        XCTAssertTrue(listening.exists(within: 15), "a capture with nothing heard should show the waiting pill")
+        XCTAssertEqual(listening.label, "Listening for a command…")
+        XCTAssertFalse(app.buttons["voice-command-done"].exists, "the pill is not yet the open card")
+    }
+
     /// A capture started without the DJI Mic (Shortcut, Control Center) has no button to press
     /// again: Done on the listening notice ends it and acts on what it heard.
     func testVoiceCommandDoneFinishesAHeldCapture() {

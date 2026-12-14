@@ -35,13 +35,14 @@ struct ChatMarkdownView: View {
     private func blockView(_ block: ChatMarkdownBlock) -> some View {
         switch block {
         case .paragraph(let text):
-            ChatInline.text(text, size: 16 * textScale, dim: dim)
+            ChatInlineText(markdown: text, size: 16 * textScale, dim: dim)
                 .foregroundStyle(tone.ink)
                 .lineSpacing(3 * textScale)
                 .fixedSize(horizontal: false, vertical: true)
-                .chatMathIdentifier(ChatInline.hasMath(text))
+                .chatMathIdentifier(ChatInline.typesetsMath(text, size: 16 * textScale, dim: dim))
         case .heading(let level, let text):
-            ChatInline.text(text, size: (level == 1 ? 23 : level == 2 ? 20 : 17) * textScale, weight: .semibold, dim: dim)
+            ChatInlineText(markdown: text, size: (level == 1 ? 23 : level == 2 ? 20 : 17) * textScale,
+                           weight: .semibold, dim: dim)
                 .foregroundStyle(dim ? tone.ink : Color(hex: ChatPalette.current.heading))
                 .lineSpacing(2)
                 .padding(.top, 4)
@@ -64,7 +65,7 @@ struct ChatMarkdownView: View {
         case .table(let header, let rows):
             ChatMarkdownTable(header: header, rows: rows, style: .chat(tone: tone, textScale: textScale))
         case .quote(let text):
-            ChatInline.text(text, size: 15.5 * textScale, dim: dim)
+            ChatInlineText(markdown: text, size: 15.5 * textScale, dim: dim)
                 .foregroundStyle(Palette.textDim)
                 .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
@@ -91,7 +92,7 @@ struct ChatMarkdownView: View {
             .frame(minWidth: 10, alignment: .leading)
             VStack(alignment: .leading, spacing: 6) {
                 if !item.text.isEmpty {
-                    ChatInline.text(item.text, size: 16 * textScale, dim: dim)
+                    ChatInlineText(markdown: item.text, size: 16 * textScale, dim: dim)
                         .foregroundStyle(tone.ink)
                         .lineSpacing(3)
                         .fixedSize(horizontal: false, vertical: true)
@@ -140,9 +141,12 @@ struct MarkdownTableStyle {
     let bodyInk: Color
     let gainInk: Color
     let accessibilityIdentifier: String
-    let headerText: @MainActor (String) -> Text
-    let numberText: @MainActor (String) -> Text
-    let bodyText: @MainActor (String) -> Text
+    /// A cell's text drawn at most the given width (its column's, padding excluded).
+    let headerText: @MainActor (String, CGFloat) -> Text
+    let numberText: @MainActor (String, CGFloat) -> Text
+    let bodyText: @MainActor (String, CGFloat) -> Text
+    /// Whether a body cell's formulas are all typeset (`chatMathIdentifier`).
+    let bodyTypesetsMath: @MainActor (String) -> Bool
 
     static func chat(tone: ChatMarkdownTone, textScale: CGFloat) -> MarkdownTableStyle {
         MarkdownTableStyle(
@@ -157,9 +161,10 @@ struct MarkdownTableStyle {
             bodyInk: tone.ink,
             gainInk: ChatStyle.ok,
             accessibilityIdentifier: "chat-markdown-table",
-            headerText: { ChatInline.text($0, size: 13 * textScale, weight: .semibold, dim: tone.dim) },
-            numberText: { ChatInline.text($0, size: 13.5 * textScale, dim: tone.dim) },
-            bodyText: { ChatInline.text($0, size: 14.5 * textScale, dim: tone.dim) }
+            headerText: { ChatInline.text($0, size: 13 * textScale, weight: .semibold, dim: tone.dim, maxWidth: $1) },
+            numberText: { ChatInline.text($0, size: 13.5 * textScale, dim: tone.dim, maxWidth: $1) },
+            bodyText: { ChatInline.text($0, size: 14.5 * textScale, dim: tone.dim, maxWidth: $1) },
+            bodyTypesetsMath: { ChatInline.typesetsMath($0, size: 14.5 * textScale, dim: tone.dim) }
         )
     }
 }
@@ -187,7 +192,7 @@ struct ChatMarkdownTable: View {
             Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
                 GridRow {
                     ForEach(0..<columns, id: \.self) { column in
-                        style.headerText(column < header.count ? header[column] : "")
+                        style.headerText(column < header.count ? header[column] : "", innerWidth)
                             .foregroundStyle(style.headerInk)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(width: innerWidth, alignment: .leading)
@@ -221,12 +226,13 @@ struct ChatMarkdownTable: View {
             && trimmed.contains(where: \.isNumber) && !ChatInline.hasMath(trimmed)
         return Group {
             if numeric {
-                style.numberText(trimmed)
+                style.numberText(trimmed, innerWidth)
                     .monospacedDigit()
                     .foregroundStyle(trimmed.hasPrefix("+") ? style.gainInk : style.bodyInk)
             } else {
-                style.bodyText(value)
+                style.bodyText(value, innerWidth)
                     .foregroundStyle(style.bodyInk)
+                    .chatMathIdentifier(style.bodyTypesetsMath(value))
             }
         }
         .multilineTextAlignment(numeric ? .trailing : .leading)
@@ -302,8 +308,13 @@ enum ChatInline {
         let weight: Font.Weight
         let dim: Bool
     }
+    private struct TextKey: Hashable {
+        let style: Key
+        /// Set only when a formula in the text is wider than it (`ChatMathRenderer.inline`).
+        let maxWidth: CGFloat?
+    }
     private static var cache = ChatMarkdownCache.BoundedCache<Key, AttributedString>(limit: 2000)
-    private static var texts = ChatMarkdownCache.BoundedCache<Key, Text>(limit: 2000)
+    private static var texts = ChatMarkdownCache.BoundedCache<TextKey, Text>(limit: 2000)
     private static var mathByText = ChatMarkdownCache.BoundedCache<String, (text: String, spans: [ChatMathSpan])?>(limit: 2000)
 
     /// The text's formulas (`ChatMath.protected`), found once per text.
@@ -314,15 +325,31 @@ enum ChatInline {
     /// Whether the text holds a formula (`ChatMath`).
     static func hasMath(_ markdown: String) -> Bool { math(markdown) != nil }
 
+    /// Whether the text holds a formula and `text` draws every one typeset rather than as its
+    /// source (SwiftMath parsed it and the markdown kept its place).
+    static func typesetsMath(_ markdown: String, size: CGFloat, weight: Font.Weight = .regular, dim: Bool = false) -> Bool {
+        guard let found = math(markdown),
+              ChatMathText.pieces(styled(found.text, size: size, weight: weight, dim: dim), spans: found.spans) != nil
+        else { return false }
+        return found.spans.allSatisfy { ChatMathRenderer.rendered($0.source, display: $0.display, size: size) != nil }
+    }
+
     /// `styled` as a `Text`, with each TeX formula in it (`ChatMath`: `$…$`, `\(…\)`, and
     /// `$$…$$`/`\[…\]` inside a line) drawn in place on the line's baseline at `size`
     /// (`ChatMathRenderer`). The markdown is parsed with each formula as one placeholder, so
     /// its LaTeX never reaches the markdown parser and emphasis around it still applies.
-    /// With a formula, VoiceOver reads the text with each formula's LaTeX. Kept per text,
-    /// size, weight and tone like `styled`.
-    static func text(_ markdown: String, size: CGFloat, weight: Font.Weight = .regular, dim: Bool = false) -> Text {
-        texts.value(for: Key(markdown: markdown, size: size, weight: weight, dim: dim)) {
-            guard let found = math(markdown),
+    /// With a formula, VoiceOver reads the text with each formula's LaTeX. A formula wider
+    /// than `maxWidth`, the width the text is laid out in, is drawn smaller to fit. Kept per
+    /// text, size, weight and tone like `styled`, and per width only when a formula overflows.
+    static func text(_ markdown: String, size: CGFloat, weight: Font.Weight = .regular, dim: Bool = false,
+                     maxWidth: CGFloat? = nil) -> Text {
+        let found = math(markdown)
+        let fitWidth = maxWidth.flatMap { width in
+            found?.spans.contains { ChatMathRenderer.overflows($0, size: size, maxWidth: width) } == true ? width : nil
+        }
+        let style = Key(markdown: markdown, size: size, weight: weight, dim: dim)
+        return texts.value(for: TextKey(style: style, maxWidth: fitWidth)) {
+            guard let found,
                   let pieces = ChatMathText.pieces(styled(found.text, size: size, weight: weight, dim: dim), spans: found.spans)
             else { return Text(styled(markdown, size: size, weight: weight, dim: dim)) }
             var result: Text?
@@ -334,7 +361,7 @@ enum ChatInline {
                     next = Text(AttributedString(run))
                     label += String(run.characters)
                 case .math(let span):
-                    next = ChatMathRenderer.inline(span, size: size, weight: weight)
+                    next = ChatMathRenderer.inline(span, size: size, weight: weight, maxWidth: fitWidth)
                     label += span.source
                 }
                 result = result.map { Text("\($0)\(next)") } ?? next
@@ -385,5 +412,29 @@ enum ChatInline {
             }
         }
         return styled
+    }
+}
+
+/// `ChatInline.text` laid out at the width it is offered, so an inline formula wider than that
+/// is drawn smaller to fit instead of running past the column. Only a text holding a formula
+/// is measured; any other is the plain `ChatInline.text`.
+struct ChatInlineText: View {
+    let markdown: String
+    let size: CGFloat
+    var weight: Font.Weight = .regular
+    var dim: Bool = false
+
+    @State private var width: CGFloat?
+
+    var body: some View {
+        if ChatInline.hasMath(markdown) {
+            ChatInline.text(markdown, size: size, weight: weight, dim: dim, maxWidth: width)
+                // The frame takes the offered width whatever the text's own, so the measure
+                // never feeds back on a formula that is still too wide.
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        } else {
+            ChatInline.text(markdown, size: size, weight: weight, dim: dim)
+        }
     }
 }
