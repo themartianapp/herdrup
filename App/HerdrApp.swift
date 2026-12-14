@@ -11648,7 +11648,9 @@ struct HtmlPreviewHarness: View {
     <!doctype html><meta charset="utf-8">
     <body style="font:17px -apple-system;padding:24px">
     <p id="out">script did not run</p>
-    <script>document.getElementById("out").textContent = "script ran";</script>
+    <p id="secure">secure context unknown</p>
+    <script>document.getElementById("out").textContent = "script ran";
+    document.getElementById("secure").textContent = "secure context " + self.isSecureContext;</script>
     <iframe style="border:1px solid;width:100%;height:80px" srcdoc="<p id='f' style='font:17px -apple-system'>frame script did not run</p><script>document.getElementById('f').textContent = 'frame script ran';</script>"></iframe>
     </body>
     """
