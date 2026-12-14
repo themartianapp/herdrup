@@ -146,12 +146,14 @@ struct VoiceKeyboardBindings: View {
                 Button("Voice command") { store.toggleCapture() }
                     .keyboardShortcut(shortcut.key.keyEquivalent, modifiers: shortcut.modifiers.eventModifiers)
             }
-            if center.isCapturing || center.feedback != nil {
-                Button("Cancel voice command") {
-                    if center.isCapturing { center.cancelCapture() } else { center.dismissNotice() }
-                }
-                .keyboardShortcut(.escape, modifiers: [])
+            // Mounted all the time and only enabled while the island shows: a shortcut
+            // button mounted when the island appeared never received Esc (macserve
+            // j_b12e1af1).
+            Button("Cancel voice command") {
+                if center.isCapturing { center.cancelCapture() } else { center.dismissNotice() }
             }
+            .keyboardShortcut(.escape, modifiers: [])
+            .disabled(!(center.isCapturing || center.feedback != nil))
         }
         .frame(width: 0, height: 0)
         .opacity(0)

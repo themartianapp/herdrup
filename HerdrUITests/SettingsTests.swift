@@ -671,8 +671,11 @@ final class SettingsTests: XCTestCase {
 
         // Restore off & forget so simulator UserDefaults stay clean for later tests.
         forgetButton.tap()
-        if !djiToggle.isHittableOnScreen {
+        // The scan list and the keyboard section can push the toggle more than one swipe up.
+        var cleanupScrolls = 0
+        while !djiToggle.isHittableOnScreen, cleanupScrolls < 4 {
             app.swipeDown()
+            cleanupScrolls += 1
         }
         XCTAssertTrue(djiToggle.waitForHittable(timeout: 5), "DJI Mic toggle should be hittable for cleanup")
         djiToggle.tap()
@@ -753,6 +756,12 @@ final class SettingsTests: XCTestCase {
 
         // Restore DJI Mic off so simulator UserDefaults stay clean for later tests.
         scrollIntoView(djiToggle, app, up: false)
+        // In the frame can still mean under the top bar: scroll on until it can be tapped.
+        var cleanupScrolls = 0
+        while !djiToggle.isHittableOnScreen, cleanupScrolls < 3 {
+            app.swipeDown()
+            cleanupScrolls += 1
+        }
         XCTAssertTrue(djiToggle.waitForHittable(timeout: 5), "DJI Mic toggle should be hittable for cleanup")
         djiToggle.tap()
         XCTAssertEqual(djiToggle.value as? String, "0", "DJI Mic toggle should restore to off")
