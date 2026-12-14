@@ -674,7 +674,8 @@ private struct GramFoldingMarkdown: View {
             headerText: { text, _ in Text(GramInline.styled(text, size: 12.5, weight: .semibold, mine: isMine)) },
             numberText: { text, _ in Text(GramInline.styled(text, size: 13, mine: isMine)) },
             bodyText: { text, _ in Text(GramInline.styled(text, size: 13.5, mine: isMine)) },
-            bodyTypesetsMath: { _ in false }
+            bodyTypesetsMath: { _ in false },
+            minimumTextWidth: { _ in 0 }
         )
     }
 

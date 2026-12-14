@@ -55,6 +55,8 @@ final class ChatMathTests: XCTestCase {
         for (text, source) in [
             (#"for \(x\) here"#, "x"), (#"\(n - 1\)"#, "n - 1"), (#"\(\alpha\)"#, #"\alpha"#),
             (#"\(f(x)\)"#, "f(x)"), (#"\[a = b\]"#, "a = b"), (#"\(α\)"#, "α"),
+            (#"the array has \(2n\) elements"#, "2n"), (#"\(xy\)"#, "xy"), (#"\(n!\)"#, "n!"),
+            (#"\(dx\)"#, "dx"), (#"\(i, j\)"#, "i, j"), (#"\(3x\)"#, "3x"), (#"\[xy\]"#, "xy"),
         ] {
             XCTAssertEqual(spans(text).map(\.source), [source], text)
         }
@@ -80,9 +82,11 @@ final class ChatMathTests: XCTestCase {
         let column = ChatMath.inlineFontSize(24, width: 403.5, maxWidth: 368)
         XCTAssertEqual(column, 21.75)
         XCTAssertLessThanOrEqual(403.5 * column / 24, 368)
-        let cell = ChatMath.inlineFontSize(14.5, width: 244, maxWidth: 72)
-        XCTAssertEqual(cell, 4.25)
-        XCTAssertLessThanOrEqual(244 * cell / 14.5, 72)
+        // Far too wide for its cell: drawn at the readable floor (70%), not at 4.25 pt; the
+        // table widens the column and scrolls instead.
+        XCTAssertEqual(ChatMath.inlineFontSize(14.5, width: 244, maxWidth: 72), 10.25)
+        XCTAssertEqual(ChatMath.minimumInlineFontSize(14.5), 10.25)
+        XCTAssertEqual(ChatMath.inlineFontSize(16, width: 400, maxWidth: 360), 14.25, "above the floor: fitted")
         XCTAssertEqual(ChatMath.inlineFontSize(16, width: 269, maxWidth: 0), 16, "no width measured yet")
     }
 
