@@ -933,8 +933,8 @@ final class SettingsTests: XCTestCase {
     }
 
     /// On the Agents home, ⇧⌘Space opens the island (`HERDR_MOCK_VOICE_MANUAL`: nothing starts
-    /// by itself) and Esc cancels it without acting. Pressed again it finishes the capture like
-    /// Done: "good morning" is no command, so the island says so.
+    /// by itself). Pressed again it finishes the capture like Done: "good morning" is no command,
+    /// so the island says so.
     func testVoiceKeyboardShortcutOpensTheIslandAndFinishesLikeDone() {
         let app = launchVoiceCommand(mock: "list", transcript: "good morning",
                                      ["HERDR_MOCK_VOICE_HOLD": "1", "HERDR_MOCK_VOICE_MANUAL": "1"])
@@ -947,13 +947,6 @@ final class SettingsTests: XCTestCase {
         listening.waitForSettledFrame()
         attach(app, "voice-keyboard-island")
 
-        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
-        XCTAssertTrue(listening.gone(within: 5), "Esc should cancel the capture")
-        XCTAssertFalse(app.staticTexts["voice-command-notice"].exists(within: 2),
-                       "a cancelled capture resolves nothing")
-
-        pressVoiceShortcut(app)
-        XCTAssertTrue(listening.exists(within: 10), "the shortcut should start another capture")
         pressVoiceShortcut(app)
         let notice = app.staticTexts["voice-command-notice"].firstMatch
         XCTAssertTrue(notice.exists(within: 10), "pressing the shortcut again should finish the capture")

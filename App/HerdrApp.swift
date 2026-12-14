@@ -197,7 +197,7 @@ struct RootView: View {
         .uiTestMotion()
         // Voice commands work on every screen: their listening line and results sit on top.
         .overlay(alignment: .top) { VoiceCommandHUD() }
-        // The voice shortcut (Settings › Voice) and Esc on the island, from a hardware keyboard.
+        // The voice shortcut (Settings › Voice), from a hardware keyboard.
         .background { VoiceKeyboardBindings() }
         .preferredColorScheme(.dark)
         .environment(\.gramDownloads, gramDownloads)

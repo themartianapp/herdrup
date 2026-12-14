@@ -133,12 +133,12 @@ extension VoiceKeyboardShortcut.Modifiers {
     }
 }
 
-/// The window's voice keys: the shortcut on every screen, carried by a hidden zero-size button
-/// like the split view's ⌘K (`keyboardShortcuts` in HerdrApp), and Esc while the island shows,
-/// which cancels a capture or closes its notice or picker (`VoiceEscapeKeyCommand`).
+/// The window's voice shortcut on every screen, carried by a hidden zero-size button like the
+/// split view's ⌘K (`keyboardShortcuts` in HerdrApp). No Esc for the island: neither a SwiftUI
+/// escape shortcut nor a priority UIKit key command on the root view controller received it in
+/// the simulator (macserve j_f266c8f5, j_27f17a8f); the island's ✕ and the shortcut end a capture.
 struct VoiceKeyboardBindings: View {
     @ObservedObject private var store = VoiceKeyboardShortcutStore.shared
-    @ObservedObject private var center = VoiceCommandCenter.shared
 
     var body: some View {
         ZStack {
@@ -146,65 +146,11 @@ struct VoiceKeyboardBindings: View {
                 Button("Voice command") { store.toggleCapture() }
                     .keyboardShortcut(shortcut.key.keyEquivalent, modifiers: shortcut.modifiers.eventModifiers)
             }
-            VoiceEscapeKeyCommand(active: center.isCapturing || center.feedback != nil)
         }
         .frame(width: 0, height: 0)
         .opacity(0)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-    }
-}
-
-/// Esc for the island as a UIKit key command that wants priority over system behavior, added to
-/// the window's root view controller only while `active`, so Esc stays the terminal's and the
-/// composer's otherwise. A SwiftUI `.keyboardShortcut(.escape)` button never received Esc here,
-/// mounted with the island or kept mounted and disabled (macserve j_b12e1af1, j_f266c8f5).
-private struct VoiceEscapeKeyCommand: UIViewRepresentable {
-    let active: Bool
-
-    func makeUIView(context: Context) -> HostView { HostView() }
-
-    func updateUIView(_ view: HostView, context: Context) { view.setActive(active) }
-
-    static func dismantleUIView(_ view: HostView, coordinator: ()) { view.setActive(false) }
-
-    final class HostView: UIView {
-        private let command: UIKeyCommand = {
-            let command = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [],
-                                       action: #selector(UIApplication.herdrCancelVoiceIsland(_:)))
-            command.wantsPriorityOverSystemBehavior = true
-            return command
-        }()
-        private var active = false
-        /// The controller the command is on, nil while it is on none.
-        private weak var owner: UIViewController?
-
-        func setActive(_ active: Bool) {
-            self.active = active
-            sync()
-        }
-
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            sync()
-        }
-
-        private func sync() {
-            let target = active ? window?.rootViewController : nil
-            guard target !== owner else { return }
-            owner?.removeKeyCommand(command)
-            target?.addKeyCommand(command)
-            owner = target
-        }
-    }
-}
-
-extension UIApplication {
-    /// The island's Esc (`VoiceEscapeKeyCommand`). The root view controller has no such action;
-    /// UIKit finds it here, further up the same responder chain.
-    @objc fileprivate func herdrCancelVoiceIsland(_ sender: UIKeyCommand) {
-        let center = VoiceCommandCenter.shared
-        if center.isCapturing { center.cancelCapture() } else { center.dismissNotice() }
     }
 }
 
