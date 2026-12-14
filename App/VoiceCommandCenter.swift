@@ -19,7 +19,8 @@ import SwiftUI
 /// it, and a result or a picked agent from another scope acts on nothing.
 ///
 /// `startCapture(source:)` is the single entry point: the DJI Mic, the "Tap to dictate"
-/// notification a background press posts, and the "Dictate to herdrup" App Intent. It needs no
+/// notification a background press posts, the "Dictate to herdrup" App Intent, and the voice
+/// shortcut on a hardware keyboard (`VoiceKeyboardShortcutStore`). It needs no
 /// view; a request that launched the app waits (`VoiceCaptureRequestPolicy`) for HerdrUp to be
 /// active, uncovered, and the roster to load.
 ///
@@ -114,6 +115,9 @@ final class VoiceCommandCenter: ObservableObject {
     private static let mockTranscript = ProcessInfo.processInfo.environment["HERDR_MOCK_VOICE_TRANSCRIPT"]
     /// `HERDR_MOCK_VOICE_HOLD=1`: the mock capture keeps listening until Done or Cancel.
     private static let mockHoldsListening = ProcessInfo.processInfo.environment["HERDR_MOCK_VOICE_HOLD"] == "1"
+    /// `HERDR_MOCK_VOICE_MANUAL=1`: no capture is requested by itself; a real trigger (the
+    /// keyboard shortcut) starts one, which then hears the mock transcript.
+    private static let mockWaitsForTrigger = ProcessInfo.processInfo.environment["HERDR_MOCK_VOICE_MANUAL"] == "1"
     private var mockRequested = false
     #endif
 
@@ -149,7 +153,7 @@ final class VoiceCommandCenter: ObservableObject {
         self.roster = roster
         rebuildAgents()
         #if DEBUG
-        if Self.mockTranscript != nil, !mockRequested {
+        if Self.mockTranscript != nil, !Self.mockWaitsForTrigger, !mockRequested {
             mockRequested = true
             // The notification's launch grace holds the request until HerdrUp is active and
             // the agents are in, as when a press launched the app.

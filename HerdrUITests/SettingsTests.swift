@@ -875,6 +875,87 @@ final class SettingsTests: XCTestCase {
         attach(app, "voice-island-picker")
     }
 
+    // MARK: - Voice keyboard shortcut
+
+    /// Settings › Voice › Keyboard shortcut starts at ⇧⌘Space. Tapping it records: Shift+V is
+    /// typing and is refused with the reason, ⌥⌘V is saved and shown on the row. Turn off shows
+    /// Off; recording ⇧⌘Space again restores the default, the simulator's starting state.
+    func testVoiceKeyboardShortcutRecordsANewCombination() {
+        let app = XCUIApplication.launched(mock: "settings")
+        let voiceRow = app.buttons["settings-voice"].firstMatch
+        XCTAssertTrue(voiceRow.exists(within: 10), "Settings › Preferences should include the Voice row")
+        scrollIntoView(voiceRow, app)
+        voiceRow.tap()
+
+        let row = app.buttons["voice-keyboard-shortcut"].firstMatch
+        XCTAssertTrue(row.exists(within: 10), "Voice page should offer the keyboard shortcut row")
+        scrollIntoView(row, app)
+        XCTAssertEqual(row.value as? String, "⇧⌘Space", "the shortcut starts at ⇧⌘Space")
+
+        row.tap()
+        XCTAssertTrue(poll(5, every: 0.1) { row.value as? String == "Press keys…" },
+                      "tapping the row should record (got \(String(describing: row.value)))")
+        let hint = app.staticTexts["voice-keyboard-shortcut-hint"].firstMatch
+        XCTAssertTrue(hint.exists(within: 5), "recording should say what to press")
+        app.typeKey("v", modifierFlags: .shift)
+        XCTAssertTrue(poll(5, every: 0.1) { hint.label.hasPrefix("Include") },
+                      "a combination without ⌘, ⌥ or ⌃ should be refused (got \(hint.label))")
+        XCTAssertEqual(row.value as? String, "Press keys…", "a refused combination keeps recording")
+
+        app.typeKey("v", modifierFlags: [.command, .option])
+        XCTAssertTrue(poll(5, every: 0.1) { row.value as? String == "⌥⌘V" },
+                      "the recorded combination should show on the row (got \(String(describing: row.value)))")
+        XCTAssertTrue(hint.gone(within: 5), "a saved combination ends recording")
+        row.waitForSettledFrame()
+        attach(app, "voice-keyboard-shortcut-setting")
+
+        row.tap()
+        let off = app.buttons["voice-keyboard-shortcut-off"].firstMatch
+        XCTAssertTrue(off.exists(within: 5), "recording should offer Turn off")
+        off.tap()
+        XCTAssertTrue(poll(5, every: 0.1) { row.value as? String == "Off" }, "Turn off should show Off")
+
+        // Restore the default so simulator UserDefaults stay clean for later tests.
+        row.tap()
+        XCTAssertTrue(hint.exists(within: 5))
+        app.typeKey(XCUIKeyboardKey.space.rawValue, modifierFlags: [.command, .shift])
+        XCTAssertTrue(poll(5, every: 0.1) { row.value as? String == "⇧⌘Space" },
+                      "recording ⇧⌘Space should restore the default")
+    }
+
+    /// On the Agents home, ⇧⌘Space opens the island (`HERDR_MOCK_VOICE_MANUAL`: nothing starts
+    /// by itself) and Esc cancels it without acting. Pressed again it finishes the capture like
+    /// Done: "good morning" is no command, so the island says so.
+    func testVoiceKeyboardShortcutOpensTheIslandAndFinishesLikeDone() {
+        let app = launchVoiceCommand(mock: "list", transcript: "good morning",
+                                     ["HERDR_MOCK_VOICE_HOLD": "1", "HERDR_MOCK_VOICE_MANUAL": "1"])
+        let listening = app.staticTexts["voice-command-listening"].firstMatch
+        XCTAssertTrue(app.staticTexts["jarvis"].firstMatch.exists(within: 15), "the home should list its agents")
+        XCTAssertFalse(listening.exists(within: 2), "no capture starts without the shortcut")
+
+        pressVoiceShortcut(app)
+        XCTAssertTrue(listening.exists(within: 10), "⇧⌘Space should open the island")
+        listening.waitForSettledFrame()
+        attach(app, "voice-keyboard-island")
+
+        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        XCTAssertTrue(listening.gone(within: 5), "Esc should cancel the capture")
+        XCTAssertFalse(app.staticTexts["voice-command-notice"].exists(within: 2),
+                       "a cancelled capture resolves nothing")
+
+        pressVoiceShortcut(app)
+        XCTAssertTrue(listening.exists(within: 10), "the shortcut should start another capture")
+        pressVoiceShortcut(app)
+        let notice = app.staticTexts["voice-command-notice"].firstMatch
+        XCTAssertTrue(notice.exists(within: 10), "pressing the shortcut again should finish the capture")
+        XCTAssertEqual(notice.label, "Didn't catch a command")
+        XCTAssertTrue(listening.gone(within: 5), "the finished capture stops listening")
+    }
+
+    private func pressVoiceShortcut(_ app: XCUIApplication) {
+        app.typeKey(XCUIKeyboardKey.space.rawValue, modifierFlags: [.command, .shift])
+    }
+
     /// `mock` with `HERDR_MOCK_VOICE_TRANSCRIPT`: once the home has its agents, a capture hears
     /// `transcript` without the microphone (App/VoiceCommandCenter.swift).
     private func launchVoiceCommand(mock: String, transcript: String,

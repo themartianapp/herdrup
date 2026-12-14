@@ -127,6 +127,8 @@ final class UITestReset: ObservableObject {
         }
         // No prompts sent and no star card answered, unless `HERDR_MOCK_STAR_PROMPT=keep`.
         GitHubStarPrompt.resetForMockLaunch(ProcessInfo.processInfo.environment, in: .standard)
+        // The default voice shortcut (⇧⌘Space), so a recorded one can't leak into the next test.
+        VoiceKeyboardShortcutStore.shared.resetForMockLaunch()
     }
 
     /// Every holder that outlives the view tree and that a test can change. A fresh process

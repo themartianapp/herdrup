@@ -8,12 +8,14 @@ public enum VoiceCaptureSource: Equatable, Hashable, Sendable {
     case notification
     /// The "Dictate to herdrup" App Intent (Shortcuts, Action Button, Back Tap, Control Center).
     case intent
+    /// The voice shortcut on a hardware keyboard (Settings › Voice, `VoiceKeyboardShortcut`).
+    case keyboard
 
     /// The request launches or foregrounds the app, so it may wait for HerdrUp to become active
-    /// and for the agent roster to load. A DJI Mic press in the app never waits.
+    /// and for the agent roster to load. A press in the app (DJI Mic or keyboard) never waits.
     public var launchGrace: TimeInterval {
         switch self {
-        case .djiMic: return 0
+        case .djiMic, .keyboard: return 0
         case .notification, .intent: return 20
         }
     }
@@ -23,7 +25,7 @@ public enum VoiceCaptureSource: Equatable, Hashable, Sendable {
     public var endsOnHardwareLinkLoss: Bool {
         switch self {
         case .djiMic, .notification: return true
-        case .intent: return false
+        case .intent, .keyboard: return false
         }
     }
 }
@@ -66,8 +68,8 @@ public enum VoiceCaptureRequestPolicy {
     public enum Decision: Equatable, Sendable {
         case start(VoiceCaptureRoute)
         /// Finish the listening command capture and resolve what it heard: invoking "Dictate to
-        /// herdrup" again (or tapping the notification) is how a capture started without the
-        /// transmitter ends without it.
+        /// herdrup" again (tapping the notification, pressing the keyboard shortcut again) is how a
+        /// capture started without the transmitter ends without it.
         case finishRunning
         /// Hold the request and decide again when something changes, or at `until`.
         case wait(until: Date)

@@ -197,6 +197,8 @@ struct RootView: View {
         .uiTestMotion()
         // Voice commands work on every screen: their listening line and results sit on top.
         .overlay(alignment: .top) { VoiceCommandHUD() }
+        // The voice shortcut (Settings › Voice) and Esc on the island, from a hardware keyboard.
+        .background { VoiceKeyboardBindings() }
         .preferredColorScheme(.dark)
         .environment(\.gramDownloads, gramDownloads)
         // The HerdrUp account (#698): confirm the session, sync, and show what it has to say
@@ -6288,6 +6290,11 @@ struct ComposerTextField: UIViewRepresentable {
 
         override var keyCommands: [UIKeyCommand]? {
             var commands = super.keyCommands ?? []
+            // The voice shortcut, ahead of the text system: an ⌥ or ⌃ combination would
+            // otherwise type a character or switch the input source here.
+            if let voice = VoiceKeyboardShortcutStore.shared.keyCommand(action: #selector(voiceShortcut)) {
+                commands.append(voice)
+            }
             if onCommandReturn != nil { commands.append(sendKeyCommand) }
             if let listKeys {
                 if listKeys.up != nil { commands += listMoveCommands }
@@ -6298,6 +6305,7 @@ struct ComposerTextField: UIViewRepresentable {
         }
 
         @objc private func commandReturn() { onCommandReturn?() }
+        @objc private func voiceShortcut() { VoiceKeyboardShortcutStore.shared.toggleCapture() }
         @objc private func listUp() { listKeys?.up?() }
         @objc private func listDown() { listKeys?.down?() }
         @objc private func listPick() { listKeys?.pick() }
@@ -9035,15 +9043,22 @@ enum SettingsSection: Hashable, CaseIterable {
 /// A compact reference of the iPad hardware-keyboard shortcuts, shown by ⌘/.
 struct ShortcutsSheet: View {
     var onClose: () -> Void = {}
+    @ObservedObject private var voiceShortcut = VoiceKeyboardShortcutStore.shared
 
-    private let rows: [(keys: String, label: String)] = [
-        ("⌘ K", "Show or hide the sidebar"),
-        ("⌘ /", "This shortcut list"),
-        ("⌘ F", "Search Gram (in Gram)"),
-        ("⌘ +", "Increase terminal font size"),
-        ("⌘ −", "Decrease terminal font size"),
-        ("⌘ 0", "Reset terminal font size"),
-    ]
+    private var rows: [(keys: String, label: String)] {
+        var rows: [(keys: String, label: String)] = [
+            ("⌘ K", "Show or hide the sidebar"),
+            ("⌘ /", "This shortcut list"),
+            ("⌘ F", "Search Gram (in Gram)"),
+            ("⌘ +", "Increase terminal font size"),
+            ("⌘ −", "Decrease terminal font size"),
+            ("⌘ 0", "Reset terminal font size"),
+        ]
+        if let shortcut = voiceShortcut.shortcut {
+            rows.append((shortcut.displayString, "Start or finish a voice command (Settings › Voice)"))
+        }
+        return rows
+    }
 
     var body: some View {
         ZStack {
