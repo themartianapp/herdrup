@@ -33,6 +33,8 @@ final class WebViewPolicyTests: XCTestCase {
         let trigger = try XCTUnwrap(last["trigger"] as? [String: Any])
         XCTAssertEqual(trigger["resource-type"] as? [String], ["document"],
                        "fetches, images, scripts and the rest stay blocked")
+        XCTAssertEqual(trigger["load-context"] as? [String], ["top-frame"],
+                       "a frame loading the address stays blocked by the rules too")
         let filter = try XCTUnwrap(trigger["url-filter"] as? String)
 
         let base = WebViewPolicy.documentBaseURL.absoluteString

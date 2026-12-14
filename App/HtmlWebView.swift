@@ -129,6 +129,16 @@ struct HtmlWebView: UIViewRepresentable {
             decisionHandler(.deny)
         }
 
+        /// The same for motion and orientation, which a secure context may also ask for.
+        func webView(
+            _ webView: WKWebView,
+            requestDeviceOrientationAndMotionPermissionFor origin: WKSecurityOrigin,
+            initiatedByFrame frame: WKFrameInfo,
+            decisionHandler: @escaping (WKPermissionDecision) -> Void
+        ) {
+            decisionHandler(.deny)
+        }
+
         /// True once the initial programmatic main-frame load has been allowed through.
         private var didStartInitialLoad = false
 
