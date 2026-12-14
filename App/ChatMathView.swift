@@ -68,9 +68,11 @@ enum ChatMathRenderer {
             var fitted = size
             // The width follows the size only roughly (side bearings, rounding): a second pass
             // closes what the first left over.
-            for _ in 0..<2 where drawn.width > maxWidth {
-                fitted = CGFloat(ChatMath.inlineFontSize(Double(fitted), width: Double(drawn.width),
-                                                         maxWidth: Double(maxWidth)))
+            // Never below the readable floor of the text's own size (`minimumInlineFontSize`).
+            let floor = CGFloat(ChatMath.minimumInlineFontSize(Double(size)))
+            for _ in 0..<2 where drawn.width > maxWidth && fitted > floor {
+                fitted = max(floor, CGFloat(ChatMath.inlineFontSize(Double(fitted), width: Double(drawn.width),
+                                                                    maxWidth: Double(maxWidth))))
                 guard let smaller = rendered(span.source, display: span.display, size: fitted) else { break }
                 drawn = smaller
             }

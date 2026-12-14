@@ -147,6 +147,9 @@ struct MarkdownTableStyle {
     let bodyText: @MainActor (String, CGFloat) -> Text
     /// Whether a body cell's formulas are all typeset (`chatMathIdentifier`).
     let bodyTypesetsMath: @MainActor (String) -> Bool
+    /// The narrowest a cell's text fits in with its formulas at their readable floor
+    /// (`ChatInline.minimumWidth`); 0 without formulas.
+    let minimumTextWidth: @MainActor (String) -> CGFloat
 
     static func chat(tone: ChatMarkdownTone, textScale: CGFloat) -> MarkdownTableStyle {
         MarkdownTableStyle(
@@ -164,7 +167,8 @@ struct MarkdownTableStyle {
             headerText: { ChatInline.text($0, size: 13 * textScale, weight: .semibold, dim: tone.dim, maxWidth: $1) },
             numberText: { ChatInline.text($0, size: 13.5 * textScale, dim: tone.dim, maxWidth: $1) },
             bodyText: { ChatInline.text($0, size: 14.5 * textScale, dim: tone.dim, maxWidth: $1) },
-            bodyTypesetsMath: { ChatInline.typesetsMath($0, size: 14.5 * textScale, dim: tone.dim) }
+            bodyTypesetsMath: { ChatInline.typesetsMath($0, size: 14.5 * textScale, dim: tone.dim) },
+            minimumTextWidth: { ChatInline.minimumWidth($0, size: 14.5 * textScale) }
         )
     }
 }
@@ -185,7 +189,13 @@ struct ChatMarkdownTable: View {
     }
 
     var body: some View {
-        let cellWidth = max(style.minColumnWidth, floor(viewportWidth / CGFloat(columns)))
+        // A formula too wide even at its readable floor widens every column, so the table
+        // scrolls instead of drawing it unreadably small.
+        let formulaWidth = rows.joined().reduce(header.map(style.minimumTextWidth).max() ?? 0) {
+            max($0, style.minimumTextWidth($1))
+        }
+        let cellWidth = max(style.minColumnWidth, floor(viewportWidth / CGFloat(columns)),
+                            ceil(formulaWidth) + style.horizontalPadding * 2)
         let innerWidth = max(1, cellWidth - style.horizontalPadding * 2)
         let shape = RoundedRectangle(cornerRadius: style.cornerRadius, style: .continuous)
         ScrollView(.horizontal) {
@@ -324,6 +334,16 @@ enum ChatInline {
 
     /// Whether the text holds a formula (`ChatMath`).
     static func hasMath(_ markdown: String) -> Bool { math(markdown) != nil }
+
+    /// The narrowest width `markdown` fits in with no formula drawn below its readable floor
+    /// (`ChatMath.minimumInlineFontSize` of `size`): its widest formula at that size, 0 without one.
+    static func minimumWidth(_ markdown: String, size: CGFloat) -> CGFloat {
+        guard let found = math(markdown) else { return 0 }
+        let floor = CGFloat(ChatMath.minimumInlineFontSize(Double(size)))
+        return found.spans.reduce(0) {
+            max($0, ChatMathRenderer.rendered($1.source, display: $1.display, size: floor)?.width ?? 0)
+        }
+    }
 
     /// Whether the text holds a formula and `text` draws every one typeset rather than as its
     /// source (SwiftMath parsed it and the markdown kept its place).
