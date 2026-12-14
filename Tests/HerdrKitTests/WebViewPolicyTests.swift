@@ -4,20 +4,53 @@ import XCTest
 
 final class WebViewPolicyTests: XCTestCase {
 
-    /// The rule list must be a JSON array of well-formed block rules; a malformed
-    /// list fails to compile at runtime and the viewer would silently lose its
-    /// network protection.
+    /// The rule list must be a JSON array of well-formed block rules, then the one
+    /// exception for the viewer's own document; a malformed list fails to compile at
+    /// runtime and the viewer would silently lose its network protection.
     func testRuleListIsValidJSONArrayOfBlockRules() throws {
-        let data = Data(WebViewPolicy.blockNetworkRuleListJSON.utf8)
-        let obj = try JSONSerialization.jsonObject(with: data)
-        let rules = try XCTUnwrap(obj as? [[String: Any]])
-        XCTAssertFalse(rules.isEmpty, "rule list must not be empty")
-        for rule in rules {
+        let rules = try ruleList()
+        XCTAssertGreaterThan(rules.count, 1, "block rules and the document exception")
+        for rule in rules.dropLast() {
             let trigger = try XCTUnwrap(rule["trigger"] as? [String: Any])
             XCTAssertNotNil(trigger["url-filter"] as? String, "each rule needs a url-filter")
             let action = try XCTUnwrap(rule["action"] as? [String: Any])
-            XCTAssertEqual(action["type"] as? String, "block", "each rule must block")
+            XCTAssertEqual(action["type"] as? String, "block", "each rule before the exception must block")
         }
+    }
+
+    /// THE EXCEPTION IS ONE LOAD WIDE. The viewer loads the file at `documentBaseURL`
+    /// (https, so the page is a secure context and WebGPU exists); the last rule lets
+    /// exactly that URL load, and only as a document. Anything wider would let a file
+    /// fetch or embed from the network again.
+    func testOnlyTheViewersOwnDocumentLoadIsExempt() throws {
+        let rules = try ruleList()
+        let exemptions = rules.filter { ($0["action"] as? [String: Any])?["type"] as? String != "block" }
+        XCTAssertEqual(exemptions.count, 1, "one exception, no more")
+        let last = try XCTUnwrap(rules.last)
+        let action = try XCTUnwrap(last["action"] as? [String: Any])
+        XCTAssertEqual(action["type"] as? String, "ignore-previous-rules",
+                       "the exception comes last, so it lifts the block rules above it")
+        let trigger = try XCTUnwrap(last["trigger"] as? [String: Any])
+        XCTAssertEqual(trigger["resource-type"] as? [String], ["document"],
+                       "fetches, images, scripts and the rest stay blocked")
+        XCTAssertEqual(trigger["load-context"] as? [String], ["top-frame"],
+                       "a frame loading the address stays blocked by the rules too")
+        let filter = try XCTUnwrap(trigger["url-filter"] as? String)
+
+        let base = WebViewPolicy.documentBaseURL.absoluteString
+        XCTAssertEqual(WebViewPolicy.documentBaseURL.scheme, "https", "a secure context needs https")
+        XCTAssertTrue(WebViewPolicy.documentBaseURL.host?.hasSuffix(".invalid") == true,
+                      "the address must never resolve (RFC 6761)")
+        XCTAssertTrue(Self.filterMatches(filter, base), "the viewer's own load must not be blocked")
+        for other in ["https://gram-preview.invalid/x", "https://gram-preview.invalid/?q",
+                      "https://gram-previewXinvalid/", "https://evil.example/",
+                      "https://evil.example/https://gram-preview.invalid/",
+                      "http://gram-preview.invalid/"] {
+            XCTAssertFalse(Self.filterMatches(filter, other), "\(other) must stay blocked")
+        }
+        let filters = try urlFilters()
+        XCTAssertTrue(filters.contains { Self.filterMatches($0, base) },
+                      "the base URL is blocked as anything other than the document")
     }
 
     /// SCRIPT IS OFF UNTIL ASKED FOR. A reader who has never opened Settings has no
@@ -93,11 +126,16 @@ final class WebViewPolicyTests: XCTestCase {
         XCTAssertFalse(WebViewPolicy.allowsInlineFrameLoad(nil), "a load with no URL must stay frozen")
     }
 
-    private func urlFilters() throws -> [String] {
+    private func ruleList() throws -> [[String: Any]] {
         let data = Data(WebViewPolicy.blockNetworkRuleListJSON.utf8)
-        let rules = try XCTUnwrap(
-            (try JSONSerialization.jsonObject(with: data)) as? [[String: Any]])
-        return rules.compactMap { ($0["trigger"] as? [String: Any])?["url-filter"] as? String }
+        return try XCTUnwrap((try JSONSerialization.jsonObject(with: data)) as? [[String: Any]])
+    }
+
+    /// The BLOCK rules' filters (the document exception is checked on its own).
+    private func urlFilters() throws -> [String] {
+        try ruleList()
+            .filter { ($0["action"] as? [String: Any])?["type"] as? String == "block" }
+            .compactMap { ($0["trigger"] as? [String: Any])?["url-filter"] as? String }
     }
 
     /// A content-blocker url-filter is a regex over the URL that WebKit matches

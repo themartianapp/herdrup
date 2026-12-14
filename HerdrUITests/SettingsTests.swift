@@ -207,6 +207,8 @@ final class SettingsTests: XCTestCase {
                       "turning the switch on must let the document's script run")
         XCTAssertTrue(app.webViews.staticTexts["frame script ran"].exists(within: 10),
                       "and the script in its srcdoc frame")
+        XCTAssertTrue(app.webViews.staticTexts["secure context true"].exists(within: 10),
+                      "the document must be a secure context, or WebGPU and other modern APIs are missing")
     }
 
     private func launchPreview(javaScript: Bool) -> XCUIApplication {

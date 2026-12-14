@@ -5,8 +5,10 @@ import WebKit
 /// Renders a RECEIVED HTML / SVG document safely in-app.
 ///
 /// The document is loaded DIRECTLY into a `WKWebView` (no srcdoc iframe — that path
-/// rendered a blank white screen in QuickLook, issue #92). Three protections make an
-/// untrusted file safe to display:
+/// rendered a blank white screen in QuickLook, issue #92), at
+/// `WebViewPolicy.documentBaseURL` so it is a secure context (WebGPU needs one), in a
+/// website data store that is not kept, and with camera and microphone requests
+/// refused. Three protections make an untrusted file safe to display:
 ///
 ///   * **JavaScript is disabled** (`allowsContentJavaScript = false`), so no script
 ///     in the file runs — unless the reader turns "Run JavaScript" on in Settings,
@@ -26,8 +28,9 @@ import WebKit
 /// With script ON the first protection narrows to what it literally is — a rule over
 /// URL LOADS. Egress that never presents a URL to the loader (`RTCPeerConnection`
 /// ICE gathering is the known one) is outside it, so a determined document may signal
-/// that it was opened. It still has no base URL, hence no access to app data, other
-/// origins or cookies: the leak is a read receipt, not the reader's data.
+/// that it was opened. Its origin is an address that exists nowhere, with no stored
+/// data, hence no access to app data, other origins or cookies: the leak is a read
+/// receipt, not the reader's data.
 ///
 /// The webview keeps WKWebView's default OPAQUE white base: an unstyled document then
 /// renders black-on-white (readable in both light and dark), and our reports, which
@@ -57,9 +60,13 @@ struct HtmlWebView: UIViewRepresentable {
         // repaint but cannot fetch, load a subresource or navigate. It is not a
         // hermetic seal — see the type doc on egress that carries no URL.
         config.defaultWebpagePreferences.allowsContentJavaScript = allowsJavaScript
+        // The document has a real (https) origin now; nothing it stores may outlive the
+        // preview or reach the next file's.
+        config.websiteDataStore = .nonPersistent()
 
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = context.coordinator
+        web.uiDelegate = context.coordinator
         #if DEBUG
         SnapshotStress.track(web)
         #endif
@@ -86,7 +93,7 @@ struct HtmlWebView: UIViewRepresentable {
                 return
             }
             web.configuration.userContentController.add(list)
-            web.loadHTMLString(html, baseURL: nil)
+            web.loadHTMLString(html, baseURL: WebViewPolicy.documentBaseURL)
         }
         return web
     }
@@ -108,12 +115,35 @@ struct HtmlWebView: UIViewRepresentable {
     <p>This file couldn't be displayed safely, so it wasn't shown. You can still share it to open it in another app.</p>
     """
 
-    final class Coordinator: NSObject, WKNavigationDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+        /// A secure context may ask for the camera or microphone; a received file never
+        /// gets them (without this, WebKit would put the system prompt in front of the
+        /// reader on the file's behalf).
+        func webView(
+            _ webView: WKWebView,
+            requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+            initiatedByFrame frame: WKFrameInfo,
+            type: WKMediaCaptureType,
+            decisionHandler: @escaping (WKPermissionDecision) -> Void
+        ) {
+            decisionHandler(.deny)
+        }
+
+        /// The same for motion and orientation, which a secure context may also ask for.
+        func webView(
+            _ webView: WKWebView,
+            requestDeviceOrientationAndMotionPermissionFor origin: WKSecurityOrigin,
+            initiatedByFrame frame: WKFrameInfo,
+            decisionHandler: @escaping (WKPermissionDecision) -> Void
+        ) {
+            decisionHandler(.deny)
+        }
+
         /// True once the initial programmatic main-frame load has been allowed through.
         private var didStartInitialLoad = false
 
         /// Freeze the viewer on the document it was handed: allow the first MAIN-FRAME
-        /// load (our `loadHTMLString`, an `about:blank` navigation), and cancel every
+        /// load (our `loadHTMLString` at `documentBaseURL`), and cancel every
         /// main-frame navigation after it — link taps (`.linkActivated`), form submits
         /// (`.formSubmitted`) and `<meta http-equiv=refresh>` (`.other`) alike — and every
         /// targetless one (a new window). This closes the navigation-egress routes a
