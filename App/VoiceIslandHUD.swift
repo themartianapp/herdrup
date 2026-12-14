@@ -51,16 +51,21 @@ struct VoiceIslandHUD: View {
         ZStack {
             if let content {
                 GeometryReader { proxy in
-                    island(content, layout: Self.layout(for: proxy))
+                    let layout = Self.layout(for: proxy)
+                    island(content, layout: layout)
                         .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
+                        // The open card attached to the hardware island covers the status bar's
+                        // row (its header sits level with the island), as a system island does;
+                        // the waiting pill fits between the clock and the icons. A floating card
+                        // keeps the status bar: hiding it would drop the top inset on Home-button
+                        // iPhones and full-screen iPads and jolt the screen beneath. Decided here
+                        // from the same layout, with no state, so it cannot lag the card.
+                        .statusBarHidden(!isCompact(content) && layout.attachedToIsland)
                 }
                 .ignoresSafeArea(.container, edges: .top)
                 .transition(appearTransition)
             }
         }
-        // The open card covers the status bar's row (its header sits level with the island), as a
-        // system island does; the waiting pill fits between the clock and the icons.
-        .statusBarHidden(content.map { !isCompact($0) } ?? false)
         .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: content?.step)
         .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: opened)
         .onChange(of: content?.step) { _, step in
