@@ -7,10 +7,11 @@ import UIKit
 ///
 /// - **Waiting** (listening, nothing heard yet): a pill hugging the island, a live four-bar
 ///   waveform in the left ear and the elapsed time in the right. It stays clear of the status
-///   bar's clock and icons. A tap opens it to the full card (Done and Cancel).
+///   bar's clock and icons. A tap opens it to the full card (send and close).
 /// - **Hearing**, **transcribing**, the **picker** and a **message**: the island opens downward
 ///   into a card: a header level with the island (recording dot or spinner, a micro label, the
-///   timer), then the words, the waveform and the actions.
+///   timer, a small round close button), then the words, and the waveform with one round brand
+///   send button that finishes the capture (owner pick "C · One send button", 2026-12-14).
 ///
 /// Without a Dynamic Island (iPad, Mac, notch and Home-button iPhones, landscape) the same shapes
 /// float under the top safe area (`DynamicIslandGeometry`).
@@ -39,7 +40,7 @@ struct VoiceIslandHUD: View {
     let content: Content?
     @ObservedObject var center: VoiceCommandCenter
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// The waiting pill was tapped open: the card with Done and Cancel before any words.
+    /// The waiting pill was tapped open: the card with send and close before any words.
     @State private var opened = false
     /// When the capture stopped listening: the transcribing timer holds still there.
     @State private var stoppedAt: Date?
@@ -166,18 +167,15 @@ struct VoiceIslandHUD: View {
             case .waiting:
                 header(recording: true)
                 spoken(Self.listeningLabel, settled: false)
-                waveform(still: false)
-                actions(listening: true)
+                waveform(listening: true)
             case .hearing(let heard):
                 header(recording: true)
                 spoken(heard, settled: true)
-                waveform(still: false)
-                actions(listening: true)
+                waveform(listening: true)
             case .transcribing(let heard):
                 header(recording: false)
                 spoken(heard.isEmpty ? "Transcribing…" : heard, settled: false)
-                waveform(still: true)
-                actions(listening: false)
+                waveform(listening: false)
             case .message(let text):
                 Text(text)
                     .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
@@ -210,6 +208,8 @@ struct VoiceIslandHUD: View {
             IslandMicroLabel(recording ? micLabel : "Transcribing")
             Spacer(minLength: 0)
             IslandTimer(size: IslandMetrics.timerSize, stoppedAt: recording ? nil : stoppedAt)
+            // Cancel: a listening capture is dropped, a transcribing one stops waiting.
+            IslandCloseButton(identifier: "voice-command-cancel") { center.cancelCapture() }
         }
         .frame(height: IslandMetrics.headerHeight)
     }
@@ -235,28 +235,20 @@ struct VoiceIslandHUD: View {
             .accessibilityIdentifier("voice-command-listening")
     }
 
-    private func waveform(still: Bool) -> some View {
-        IslandWaveform(bars: still ? .flat : .strip)
-            .frame(height: IslandMetrics.waveformHeight)
-            .frame(maxWidth: .infinity)
-            .padding(.top, DesignTokens.Space.stackLarge)
-            .accessibilityHidden(true)
-    }
-
-    /// Done ends a listening capture and acts on it (a Shortcut or Control Center start has no
-    /// button to press again); transcribing can only be cancelled.
-    private func actions(listening: Bool) -> some View {
-        HStack(spacing: DesignTokens.Space.stackMedium) {
-            Spacer(minLength: 0)
-            Button("Cancel") { center.cancelCapture() }
-                .buttonStyle(.capsule(.secondary, .regular))
-                .accessibilityIdentifier("voice-command-cancel")
+    /// The waveform, and while listening the send button beside it: it ends the capture and acts
+    /// on it (a Shortcut or Control Center start has no button to press again). Transcribing, the
+    /// waveform lies flat and only the header's close button remains.
+    private func waveform(listening: Bool) -> some View {
+        HStack(spacing: DesignTokens.Space.stackLarge) {
+            IslandWaveform(bars: listening ? .strip : .flat)
+                .frame(height: IslandMetrics.waveformHeight)
+                .frame(maxWidth: .infinity)
+                .accessibilityHidden(true)
             if listening {
-                Button("Done") { center.stopCapture() }
-                    .buttonStyle(.capsule(.filled, .regular))
-                    .accessibilityIdentifier("voice-command-done")
+                IslandSendButton { center.stopCapture() }
             }
         }
+        .frame(minHeight: IslandMetrics.sendDiameter)
         .padding(.top, DesignTokens.Space.stackLarge)
     }
 
@@ -299,6 +291,13 @@ private enum IslandMetrics {
     static let waveformHeight: CGFloat = 22
     static let spinner: CGFloat = 12
     static let spinnerStroke: CGFloat = 1.5
+    /// The send button: a large control's height (`CapsuleSize.large`).
+    static let sendDiameter = DesignTokens.Size.control + DesignTokens.Space.stackMedium
+    /// The header's close button: a compact control's height (`CapsuleSize.compact`), so it fits
+    /// the island's ear beside the timer.
+    static let closeDiameter = DesignTokens.Size.control - DesignTokens.Space.stackMedium
+    static let sendGlyph: CGFloat = 18
+    static let closeGlyph: CGFloat = 12
     /// One picker row.
     static let choiceHeight: CGFloat = 52
     static let chevronSize: CGFloat = 12
@@ -319,6 +318,46 @@ private struct IslandGlow<S: Shape>: View {
         shape.fill(Palette.island)
             .shadow(color: Palette.brand.opacity(lit ? 0.12 + 0.35 * level : 0), radius: 8 + 24 * level)
             .accessibilityHidden(true)
+    }
+}
+
+/// The one round `brand` button that finishes a listening capture ("Done").
+private struct IslandSendButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "arrow.up")
+                .font(.system(size: IslandMetrics.sendGlyph, weight: .semibold))
+                .foregroundStyle(Palette.onAccent)
+                .frame(width: IslandMetrics.sendDiameter, height: IslandMetrics.sendDiameter)
+                .background(Circle().fill(Palette.brand))
+                .contentShape(Circle())
+        }
+        .buttonStyle(ComposerIconButtonStyle())
+        .accessibilityLabel("Done")
+        .accessibilityIdentifier("voice-command-done")
+    }
+}
+
+/// The small round close button in the island's header ("Cancel"). Touchable over 44 pt.
+private struct IslandCloseButton: View {
+    let identifier: String
+    let action: () -> Void
+
+    var body: some View {
+        let outset = max(0, (44 - IslandMetrics.closeDiameter) / 2)
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: IslandMetrics.closeGlyph, weight: .semibold))
+                .foregroundStyle(Palette.textDim)
+                .frame(width: IslandMetrics.closeDiameter, height: IslandMetrics.closeDiameter)
+                .background(Circle().fill(Palette.surfaceRaised))
+                .contentShape(.interaction, TouchTarget(dx: outset, dy: outset))
+        }
+        .buttonStyle(ComposerIconButtonStyle())
+        .accessibilityLabel("Cancel")
+        .accessibilityIdentifier(identifier)
     }
 }
 
@@ -410,8 +449,8 @@ private struct IslandWaveform: View {
     }
 }
 
-/// "Which agent is “…”?": one row per candidate (avatar, name, machine, chevron) and Cancel;
-/// picking runs the command for it.
+/// "Which agent is “…”?": one row per candidate (avatar, name, machine, chevron), and the header's
+/// close button; picking runs the command for it.
 private struct VoiceIslandPicker: View {
     let picker: VoiceCommandPicker
     @ObservedObject var center: VoiceCommandCenter
@@ -421,6 +460,7 @@ private struct VoiceIslandPicker: View {
             HStack {
                 IslandMicroLabel("Which agent?")
                 Spacer(minLength: 0)
+                IslandCloseButton(identifier: "voice-command-picker-cancel") { center.dismissNotice() }
             }
             .frame(height: IslandMetrics.headerHeight)
             Text(picker.heard.isEmpty ? "Which agent?" : "Which agent is \u{201C}\(picker.heard)\u{201D}?")
@@ -433,13 +473,6 @@ private struct VoiceIslandPicker: View {
             ForEach(picker.choices, id: \.self) { choice in
                 row(choice)
             }
-            HStack {
-                Spacer(minLength: 0)
-                Button("Cancel") { center.dismissNotice() }
-                    .buttonStyle(.capsule(.secondary, .regular))
-                    .accessibilityIdentifier("voice-command-picker-cancel")
-            }
-            .padding(.top, DesignTokens.Space.stackLarge)
         }
     }
 
