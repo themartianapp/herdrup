@@ -833,7 +833,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(listening.exists(within: 15), "a command capture should show the listening notice")
         let done = app.buttons["voice-command-done"].firstMatch
         XCTAssertTrue(done.exists, "the listening notice should offer Done")
-        XCTAssertTrue(app.buttons["voice-command-cancel"].exists, "Cancel stays beside Done")
+        XCTAssertTrue(app.buttons["voice-command-cancel"].exists, "Cancel stays with Done")
 
         done.tap()
         XCTAssertTrue(app.otherElements["chat-view"].firstMatch.exists(within: 15),
@@ -841,8 +841,9 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(listening.gone(within: 5), "Done should end the capture")
     }
 
-    /// The island while it hears words: it hangs from the top of the screen with the words, Cancel
-    /// and Done, over an agent's Chat as in the approved mockup ("A · Island").
+    /// The island while it hears words: it hangs from the top of the screen with the words, the
+    /// close button in its header and the send button beside the waveform, over an agent's Chat
+    /// ("A · Island" with "C · One send button").
     func testVoiceIslandHearingScreenshot() {
         let app = launchVoiceCommand(mock: "chatview", transcript: "tell herdr app to rerun the failing tests",
                                      ["HERDR_MOCK_VOICE_HOLD": "1", "HERDR_MOCK_STILL": "1",
@@ -854,7 +855,7 @@ final class SettingsTests: XCTestCase {
         let cancel = app.buttons["voice-command-cancel"].firstMatch
         XCTAssertTrue(done.exists, "the island should offer Done")
         XCTAssertTrue(cancel.exists, "the island should offer Cancel")
-        XCTAssertLessThan(cancel.frame.maxX, done.frame.minX, "Cancel sits before Done")
+        XCTAssertLessThan(cancel.frame.maxY, done.frame.minY, "Cancel sits in the header, above Done")
         XCTAssertLessThan(done.frame.maxY, app.frame.height / 3, "the island hangs from the top of the screen")
         done.waitForSettledFrame()
         attach(app, "voice-island-hearing")
