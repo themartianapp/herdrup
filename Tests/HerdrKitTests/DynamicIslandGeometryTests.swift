@@ -78,18 +78,4 @@ final class DynamicIslandGeometryTests: XCTestCase {
         XCTAssertEqual(se.expandedX, 16)
         XCTAssertEqual(se.compact.y, 26)
     }
-
-    /// Only the open card grown out of the island hides the status bar; a floating card keeps it,
-    /// so the top safe area it sits under does not collapse while it is open.
-    func testOnlyTheOpenAttachedCardHidesTheStatusBar() {
-        let attached = Geometry.layout(island: island(top: 62, width: 402), screenWidth: 402,
-                                       topSafeAreaInset: 62, screenInset: 16, floatingGap: 6)
-        XCTAssertTrue(attached.hidesStatusBar(expanded: true))
-        XCTAssertFalse(attached.hidesStatusBar(expanded: false), "the pill fits between the clock and the icons")
-
-        let floating = Geometry.layout(island: nil, screenWidth: 1024, topSafeAreaInset: 24,
-                                       screenInset: 16, floatingGap: 6)
-        XCTAssertFalse(floating.hidesStatusBar(expanded: true))
-        XCTAssertFalse(floating.hidesStatusBar(expanded: false))
-    }
 }

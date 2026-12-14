@@ -44,9 +44,6 @@ struct VoiceIslandHUD: View {
     @State private var opened = false
     /// When the capture stopped listening: the transcribing timer holds still there.
     @State private var stoppedAt: Date?
-    /// The window's current layout, read inside the geometry reader, for the status bar decision
-    /// made outside it.
-    @State private var layout: DynamicIslandGeometry.Layout?
 
     var body: some View {
         // The window-wide reader exists only while the island shows. Mounted all the time it kept
@@ -54,19 +51,16 @@ struct VoiceIslandHUD: View {
         ZStack {
             if let content {
                 GeometryReader { proxy in
-                    let layout = Self.layout(for: proxy)
-                    island(content, layout: layout)
+                    island(content, layout: Self.layout(for: proxy))
                         .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
-                        .onChange(of: layout, initial: true) { _, new in self.layout = new }
                 }
                 .ignoresSafeArea(.container, edges: .top)
                 .transition(appearTransition)
             }
         }
-        // The open card attached to the island covers the status bar's row (its header sits level
-        // with the island), as a system island does; the waiting pill fits between the clock and
-        // the icons, and a floating card keeps the status bar (`hidesStatusBar`).
-        .statusBarHidden(content.flatMap { content in layout?.hidesStatusBar(expanded: !isCompact(content)) } ?? false)
+        // The open card covers the status bar's row (its header sits level with the island), as a
+        // system island does; the waiting pill fits between the clock and the icons.
+        .statusBarHidden(content.map { !isCompact($0) } ?? false)
         .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: content?.step)
         .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: opened)
         .onChange(of: content?.step) { _, step in
