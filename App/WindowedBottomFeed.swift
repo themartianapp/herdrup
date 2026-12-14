@@ -434,9 +434,9 @@ where Item.ID == String {
                 // the first jump read the row's placement from BEFORE the insert, which
                 // could end the restore without moving the feed. A page that lands while
                 // the feed still glides or bounces from the reader's flick has its jumps
-                // carried away by that motion, so the restore waits that motion out without
-                // jumping (up to 3 s of it), then jumps again; that jump is not a try, and
-                // the row has landed only once the feed is still.
+                // carried away by that motion, so the restore waits that motion out before
+                // jumping (up to 3 s of it in all): a jump made while it moves is not a try,
+                // and the row has landed only once the feed is still.
                 // Bounded so a feed that cannot get there (it fits on screen) never spins.
                 var tries = 0, waits = 0
                 while tries < 10 {
@@ -444,17 +444,16 @@ where Item.ID == String {
                     // before the first jump: that owner already took over the paging; no more
                     // jumps.
                     guard !Task.isCancelled else { return }
+                    while visibility.scrollMoving, waits < 50 {
+                        waits += 1
+                        try? await Task.sleep(nanoseconds: 60_000_000)
+                        guard !Task.isCancelled else { return }
+                    }
                     feed.scrollTo(id, anchor: .top)
                     try? await Task.sleep(nanoseconds: 60_000_000)
                     guard !Task.isCancelled else { return }
-                    if visibility.scrollMoving, waits < 50 {
-                        while visibility.scrollMoving, waits < 50 {
-                            waits += 1
-                            try? await Task.sleep(nanoseconds: 60_000_000)
-                            guard !Task.isCancelled else { return }
-                        }
-                        continue
-                    }
+                    // The feed moved again after the jump: wait that out and jump again.
+                    if visibility.scrollMoving, waits < 50 { continue }
                     if visibility.rowsAtTop.contains(id) { break }
                     tries += 1
                 }

@@ -117,7 +117,9 @@ final class SettingsTests: XCTestCase {
         for _ in 0..<8 where !typing.isHittableOnScreen { app.swipeUp() }
         XCTAssertTrue(typing.waitForHittable(timeout: 5), "Preferences should offer Instant typing")
         XCTAssertEqual(typing.value as? String, "Auto", "an unknown stored value must read as the default")
+        let menuContainer = MenuContainer(app)
         typing.tap()
+        XCTAssertTrue(menuContainer.waitForOpen(), "Instant typing should open a menu")
         // The menu's Auto, found as testAgentFinishesOffersOnlyMyRequestsWithAFallbackNote finds
         // its items: not the picker, not a static text.
         let auto = app.descendants(matching: .any).matching(NSPredicate(
@@ -132,7 +134,6 @@ final class SettingsTests: XCTestCase {
             .filter { $0.frame.contains(auto.frame) }
             .min { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height },
             "the open menu should be a collection view around Auto")
-        let menuFrame = menu.frame
         // Where the menu shows: its items' extent. The container reports its content height
         // (874 pt for three items on an iPhone 18 Pro), so its own frame cannot say which side
         // of the row the menu opened on.
@@ -147,9 +148,7 @@ final class SettingsTests: XCTestCase {
             : (max(picker.maxY, shown.maxY) + screen.maxY) / 2     // menu above the row: below both
         app.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: screen.midX - screen.minX, dy: y - screen.minY)).tap()
-        XCTAssertTrue(poll(5, every: 0.2) {
-            !app.collectionViews.allElementsBoundByIndex.contains { $0.exists && $0.frame == menuFrame }
-        }, "tapping outside should close the menu")
+        XCTAssertTrue(menuContainer.waitForClosed(), "tapping outside should close the menu")
         XCTAssertTrue(auto.waitForNotHittable(timeout: 5), "the menu's Auto should be gone with it")
         XCTAssertEqual(typing.value as? String, "Auto", "closing the menu must not change the choice")
 

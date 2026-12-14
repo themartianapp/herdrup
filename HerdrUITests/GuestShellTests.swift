@@ -148,19 +148,17 @@ final class GuestShellTests: XCTestCase {
                 .allElementsBoundByIndex.first { $0.isHittableOnScreen }
         }
         XCTAssertEqual(menus.count, 0, "nothing should offer Chat and Terminal before the menu opens")
+        // The menu itself, not its items: a menu still open with a changed item list would no
+        // longer match the query above, and pass for closed.
+        let menu = MenuContainer(app)
         picker.tap()
+        XCTAssertTrue(menu.waitForOpen(), "the omp picker should open a menu")
         XCTAssertTrue(poll(5, every: 0.2) { menus.count == 1 && menuItem("Terminal") != nil && menuItem("Chat") != nil },
                       "the menu should offer Chat and Terminal")
         attach(app, "guest-settings-omp-menu-open-index")
-        // The menu itself, by where it opened: once Chat is chosen no collection view may sit
-        // there any more (a menu still open with a changed item list would no longer match the
-        // query above, and pass for closed).
-        let menuFrame = menus.firstMatch.frame
         let chat = try XCTUnwrap(menuItem("Chat"), "the menu's Chat should be hittable")
         chat.tap()
-        XCTAssertTrue(poll(5, every: 0.2) {
-            !app.collectionViews.allElementsBoundByIndex.contains { $0.exists && $0.frame == menuFrame }
-        }, "choosing Chat should close the menu")
+        XCTAssertTrue(menu.waitForClosed(), "choosing Chat should close the menu")
         XCTAssertEqual(picker.value as? String, "Chat", "choosing the checked item changes nothing")
     }
 
