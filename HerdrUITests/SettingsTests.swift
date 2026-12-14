@@ -861,7 +861,7 @@ final class SettingsTests: XCTestCase {
         attach(app, "voice-island-hearing")
     }
 
-    /// The picker inside the island: the question, one row per agent, Cancel.
+    /// The picker inside the island: the close button in the header, the question, one row per agent.
     func testVoiceIslandPickerScreenshot() {
         let app = launchVoiceCommand(mock: "folders", transcript: "open herdr iop")
         let title = app.staticTexts["voice-command-picker-title"].firstMatch
@@ -870,7 +870,7 @@ final class SettingsTests: XCTestCase {
         let cancel = app.buttons["voice-command-picker-cancel"].firstMatch
         XCTAssertTrue(herdrApp.exists, "the picker should offer herdr-app")
         XCTAssertLessThan(title.frame.maxY, herdrApp.frame.minY, "the rows follow the question")
-        XCTAssertLessThan(herdrApp.frame.maxY, cancel.frame.minY, "Cancel follows the rows")
+        XCTAssertLessThan(cancel.frame.maxY, title.frame.minY, "Cancel sits in the header, above the question")
         cancel.waitForSettledFrame()
         attach(app, "voice-island-picker")
     }
