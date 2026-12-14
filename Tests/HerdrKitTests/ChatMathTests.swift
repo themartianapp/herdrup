@@ -42,6 +42,24 @@ final class ChatMathTests: XCTestCase {
         }
     }
 
+    /// Markdown escapes brackets and parentheses with the same backslash: prose between them
+    /// stays prose, TeX between them is a formula.
+    func testMarkdownEscapedBracketsAroundProseStayProse() {
+        for text in [
+            #"See note \[1\] below."#, #"\[WIP\] fix the build"#, #"- \[x\] done"#, #"\[see above\]"#,
+            #"a \(optional\) flag"#, #"\(2\) items"#, #"\[1, 2\] and \(e.g. this\)"#,
+        ] {
+            XCTAssertEqual(ChatMath.segments(text), [.text(text)], text)
+        }
+        XCTAssertEqual(spans(#"\[1\] then \[x^2\]"#).map(\.source), ["x^2"])
+        for (text, source) in [
+            (#"for \(x\) here"#, "x"), (#"\(n - 1\)"#, "n - 1"), (#"\(\alpha\)"#, #"\alpha"#),
+            (#"\(f(x)\)"#, "f(x)"), (#"\[a = b\]"#, "a = b"), (#"\(α\)"#, "α"),
+        ] {
+            XCTAssertEqual(spans(text).map(\.source), [source], text)
+        }
+    }
+
     /// The desktop chat's rule for a closing `$` directly before a lowercase letter.
     func testMathDirectlyFollowedByALowercaseSuffixStillCloses() {
         for (text, source) in [
@@ -52,6 +70,20 @@ final class ChatMathTests: XCTestCase {
         ] {
             XCTAssertEqual(spans(text).map(\.source), [source], text)
         }
+    }
+
+    /// The owner's formula is about 269 pt wide at 16 pt: at 24 pt (403 pt) it no longer fits a
+    /// 368 pt column, nor a 72 pt table cell at any readable size, so it is drawn smaller.
+    func testAnInlineFormulaWiderThanItsTextIsDrawnSmallerToFit() {
+        XCTAssertEqual(ChatMath.inlineFontSize(16, width: 269, maxWidth: 368), 16, "it fits: unchanged")
+        XCTAssertEqual(ChatMath.inlineFontSize(16, width: 368, maxWidth: 368), 16, "exactly fits: unchanged")
+        let column = ChatMath.inlineFontSize(24, width: 403.5, maxWidth: 368)
+        XCTAssertEqual(column, 21.75)
+        XCTAssertLessThanOrEqual(403.5 * column / 24, 368)
+        let cell = ChatMath.inlineFontSize(14.5, width: 244, maxWidth: 72)
+        XCTAssertEqual(cell, 4.25)
+        XCTAssertLessThanOrEqual(244 * cell / 14.5, 72)
+        XCTAssertEqual(ChatMath.inlineFontSize(16, width: 269, maxWidth: 0), 16, "no width measured yet")
     }
 
     func testThousandsCommaIdiomKeepsTheDigitsTogether() {

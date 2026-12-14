@@ -152,8 +152,6 @@ struct VoiceIslandHUD: View {
         .accessibilityAction { opened = true }
         .accessibilityAction(named: "Done") { center.stopCapture() }
         .accessibilityAction(named: "Cancel") { center.cancelCapture() }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Voice command")
         .onAppear { announce(Self.listeningLabel) }
     }
 

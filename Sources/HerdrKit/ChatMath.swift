@@ -41,7 +41,10 @@ public enum ChatMathSegment: Hashable, Sendable {
 /// guards beyond pandoc match the desktop chat, so `$HOME/bin:$PATH`, `$dir/$file` and JSON
 /// `"$ref"` keys stay prose; otherwise the opening `$` is a literal dollar ("$5 and $10",
 /// "costs $3.50", "$HOME and $PATH"). `$n$th` and `$x$-axis` still close. `\$` is always a
-/// literal dollar. A formula never contains a code span and never crosses a blank line:
+/// literal dollar. Inside a paragraph, `\(…\)` and `\[…\]` hold a formula only when the content
+/// looks like TeX (`bracketHoldsFormula`): markdown escapes its brackets the same way, so
+/// `\[1\]`, `\[WIP\]` and `\(optional\)` stay prose, while `\(x\)` and `\(n - 1\)` are math.
+/// A formula never contains a code span and never crosses a blank line:
 /// one that would is not a formula, so code stays untouched. Only CLOSED delimiters make a
 /// formula, so a reply still streaming its formula shows the text as it arrives instead of
 /// turning the rest of the paragraph into math.
@@ -56,6 +59,16 @@ public enum ChatMath {
     /// stay together. The source the reader copies or hears is unchanged.
     public static func typesetSource(_ source: String) -> String {
         source.replacingOccurrences(of: "{,}", with: "\\mathord{,}")
+    }
+
+    /// The font size that draws an inline formula, measured `width` points wide at `size`, no
+    /// wider than `maxWidth`, the width of the text it sits in: `size` when it fits, otherwise
+    /// scaled down in proportion (a formula's width follows its font size), rounded down to a
+    /// quarter point. An inline formula is an image inside a wrapping `Text`, which can neither
+    /// wrap nor scroll it, so one wider than its column or table cell would be cut off.
+    public static func inlineFontSize(_ size: Double, width: Double, maxWidth: Double) -> Double {
+        guard width > maxWidth, maxWidth > 0 else { return size }
+        return (size * maxWidth / width * 4).rounded(.down) / 4
     }
 
     /// The text cut into prose and formulas, in order; `segments.map(\.raw).joined()` is the
@@ -154,7 +167,8 @@ public enum ChatMath {
                     guard i + 1 < n else { i += 1; continue }
                     let next = s[i + 1]
                     if next == "(" || next == "[",
-                       let end = bracketClose(from: i + 2, closer: next == "(" ? ")" : "]") {
+                       let end = bracketClose(from: i + 2, closer: next == "(" ? ")" : "]"),
+                       bracketHoldsFormula((i + 2)..<end, display: next == "[") {
                         emit(open: i, contentStart: i + 2, contentEnd: end, end: end + 2, display: next == "[")
                         i = end + 2
                     } else {
@@ -191,6 +205,30 @@ public enum ChatMath {
             segments.append(.math(ChatMathSpan(source: source, display: display, raw: string(open..<end))))
             textStart = end
         }
+
+        /// Whether the content of an inline `\(…\)` or `\[…\]` is TeX rather than prose between
+        /// markdown-escaped brackets or parentheses (`\[1\]`, `\[see above\]`, `\(optional\)`):
+        /// it holds something other than ASCII letters, digits, whitespace and sentence
+        /// punctuation (an operator, a brace, a TeX command, a non-ASCII symbol). A lone letter
+        /// in `\(…\)` is a variable and also counts; in `\[…\]` it is an escaped checkbox (`\[x\]`).
+        func bracketHoldsFormula(_ content: Range<Int>, display: Bool) -> Bool {
+            var letters = 0
+            var others = 0
+            for k in content {
+                let c = s[k]
+                if isWhitespace(c) { continue }
+                if isLetter(c) {
+                    letters += 1
+                } else if isDigit(c) || Self.sentencePunctuation.contains(c) {
+                    others += 1
+                } else {
+                    return true
+                }
+            }
+            return !display && letters == 1 && others == 0
+        }
+
+        static let sentencePunctuation: Set<Unicode.Scalar> = [".", ",", ";", ":", "!", "?", "'", "\""]
 
         /// The closing `$` of a `$` at `open`, by pandoc's rule (see `ChatMath`).
         mutating func singleDollarClose(open: Int) -> Int? {

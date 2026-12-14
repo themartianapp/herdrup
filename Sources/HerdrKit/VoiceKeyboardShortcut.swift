@@ -51,13 +51,13 @@ public struct VoiceKeyboardShortcut: Equatable, Hashable, Sendable {
     public enum Problem: Error, Equatable, Sendable {
         /// Neither ⌘, ⌥ nor ⌃: typing (Shift included) would trigger it.
         case needsModifier
-        /// iPadOS, text editing or another herdrup shortcut already answers it.
+        /// iPadOS, text editing, the terminal or another herdrup shortcut already answers it.
         case reserved
 
         public var message: String {
             switch self {
             case .needsModifier: return "Include \u{2318}, \u{2325} or \u{2303}, so typing never starts it."
-            case .reserved: return "That combination is taken by iPadOS or another shortcut."
+            case .reserved: return "That combination is taken by iPadOS, the terminal or another shortcut."
             }
         }
     }
@@ -81,14 +81,18 @@ public struct VoiceKeyboardShortcut: Equatable, Hashable, Sendable {
         return .success(shortcut)
     }
 
-    /// Combinations iPadOS keeps for itself, text editing relies on, or herdrup already binds
-    /// (`keyboardShortcuts` in HerdrApp, the composer's ⌘↩, the pane's ⌘F/⌘R, Topics' ⌥⌘T).
+    /// Combinations iPadOS keeps for itself, text editing relies on, a terminal pane needs, or
+    /// herdrup already binds (`keyboardShortcuts` in HerdrApp, the composer's ⌘↩, the pane's
+    /// ⌘F/⌘R, Topics' ⌥⌘T).
     private static let reserved: Set<VoiceKeyboardShortcut> = {
         func chord(_ key: Key, _ modifiers: Modifiers) -> VoiceKeyboardShortcut {
             VoiceKeyboardShortcut(unchecked: key, modifiers: modifiers)
         }
         func cmd(_ character: Character, _ extra: Modifiers = []) -> VoiceKeyboardShortcut {
             chord(.character(character), extra.union(.command))
+        }
+        func ctrl(_ character: Character) -> VoiceKeyboardShortcut {
+            chord(.character(character), .control)
         }
         return [
             // iPadOS: Spotlight, input source, app switcher, Home, quit/close, screenshots.
@@ -97,6 +101,9 @@ public struct VoiceKeyboardShortcut: Equatable, Hashable, Sendable {
             cmd("h"), cmd("q"), cmd("w"), cmd("3", .shift), cmd("4", .shift), cmd("5", .shift),
             // Text editing.
             cmd("a"), cmd("c"), cmd("v"), cmd("x"), cmd("z"), cmd("z", .shift),
+            // Terminal: a voice shortcut on these would take interrupt, EOF, suspend and quit
+            // away from every pane (LiveTerminalView drops the pane's own chord for it).
+            ctrl("c"), ctrl("d"), ctrl("z"), ctrl("\\"),
             // herdrup.
             cmd("k"), cmd("/"), cmd("f"), cmd("r"), cmd("="), cmd("-"), cmd("0"), cmd("t", .option),
             chord(.return, .command),
