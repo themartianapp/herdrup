@@ -219,7 +219,7 @@ struct VoiceIslandHUD: View {
     private var micLabel: String {
         switch center.captureSource {
         case .djiMic, .notification: return "DJI Mic"
-        case .intent, nil: return "Listening"
+        case .intent, .keyboard, nil: return "Listening"
         }
     }
 

@@ -24,10 +24,11 @@ final class VoiceCaptureSourceTests: XCTestCase {
         XCTAssertTrue(VoiceCaptureSource.djiMic.endsOnHardwareLinkLoss)
         XCTAssertTrue(VoiceCaptureSource.notification.endsOnHardwareLinkLoss)
         XCTAssertFalse(VoiceCaptureSource.intent.endsOnHardwareLinkLoss)
+        XCTAssertFalse(VoiceCaptureSource.keyboard.endsOnHardwareLinkLoss)
     }
 
     func testAComposerOnScreenTakesTheRequestOtherwiseACommandCapture() {
-        for source in [VoiceCaptureSource.djiMic, .notification, .intent] {
+        for source in [VoiceCaptureSource.djiMic, .notification, .intent, .keyboard] {
             XCTAssertEqual(decide(source, composer: true), .start(.composer))
             XCTAssertEqual(decide(source, composer: true, agents: false), .start(.composer))
             XCTAssertEqual(decide(source), .start(.commandCapture))
@@ -45,12 +46,15 @@ final class VoiceCaptureSourceTests: XCTestCase {
     }
 
     func testAPressInTheAppNeverWaitsAndNeverListensInTheBackground() {
-        XCTAssertEqual(decide(.djiMic, active: false), .drop(.notActive))
-        XCTAssertEqual(decide(.djiMic, agents: false), .drop(.noAgents))
+        for source in [VoiceCaptureSource.djiMic, .keyboard] {
+            XCTAssertEqual(decide(source, active: false), .drop(.notActive), "\(source)")
+            XCTAssertEqual(decide(source, agents: false), .drop(.noAgents), "\(source)")
+            XCTAssertEqual(decide(source, obscured: true), .drop(.obscured), "\(source)")
+        }
     }
 
     func testARunningCaptureIsNeverReplaced() {
-        for source in [VoiceCaptureSource.djiMic, .notification, .intent] {
+        for source in [VoiceCaptureSource.djiMic, .notification, .intent, .keyboard] {
             XCTAssertEqual(decide(source, running: .busy, composer: true), .drop(.busy))
         }
         XCTAssertEqual(decide(.djiMic, running: .commandCaptureListening), .drop(.busy))
@@ -60,7 +64,7 @@ final class VoiceCaptureSourceTests: XCTestCase {
     /// it again (or tapping the notification) finishes the listening capture instead of being
     /// dropped as busy. One already transcribing is left alone.
     func testInvokingAgainFinishesAListeningCommandCapture() {
-        for source in [VoiceCaptureSource.intent, .notification] {
+        for source in [VoiceCaptureSource.intent, .notification, .keyboard] {
             XCTAssertEqual(decide(source, running: .commandCaptureListening), .finishRunning)
             XCTAssertEqual(decide(source, active: false, running: .commandCaptureListening, composer: true),
                            .finishRunning)
@@ -83,7 +87,7 @@ final class VoiceCaptureSourceTests: XCTestCase {
     /// A composer that takes the hardware is on screen, inside the presentation if one is up
     /// (a covered composer gives the hardware up): it dictates, as a direct transmitter press does.
     func testAComposerOnAPresentationTakesTheRequest() {
-        for source in [VoiceCaptureSource.djiMic, .notification, .intent] {
+        for source in [VoiceCaptureSource.djiMic, .notification, .intent, .keyboard] {
             XCTAssertEqual(decide(source, obscured: true, composer: true), .start(.composer), "\(source)")
         }
     }

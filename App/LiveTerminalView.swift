@@ -807,14 +807,23 @@ struct LiveTerminalView: UIViewRepresentable {
             (UInt8(ascii: "a")...UInt8(ascii: "z")).map { String(UnicodeScalar($0)) }
             + ["[", "]", "\\", "^", "_", " "]
 
+        /// The voice shortcut comes first: one set to a Ctrl chord (⌃V, say) starts a voice
+        /// capture here instead of reaching the pane, and its chord is not offered twice.
         override var keyCommands: [UIKeyCommand]? {
-            return Self.controlChordInputs.map { input in
+            let voice = VoiceKeyboardShortcutStore.shared.keyCommand(action: #selector(handleVoiceShortcut))
+            let chords = Self.controlChordInputs.compactMap { input -> UIKeyCommand? in
+                if let voice, voice.modifierFlags == .control, voice.input == input { return nil }
                 let command = UIKeyCommand(input: input,
                                            modifierFlags: .control,
                                            action: #selector(handleControlChord(_:)))
                 command.wantsPriorityOverSystemBehavior = true
                 return command
             }
+            return voice.map { [$0] + chords } ?? chords
+        }
+
+        @objc private func handleVoiceShortcut() {
+            VoiceKeyboardShortcutStore.shared.toggleCapture()
         }
 
         @objc private func handleControlChord(_ command: UIKeyCommand) {

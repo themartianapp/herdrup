@@ -56,6 +56,7 @@ struct VoiceSettingsView: View {
     @ObservedObject var store: VoicePreferencesStore
     @ObservedObject var djiMic: DJIMicController = .shared
     @ObservedObject var commands: VoiceCommandCenter = .shared
+    @ObservedObject var keyboard: VoiceKeyboardShortcutStore = .shared
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
 
@@ -73,6 +74,8 @@ struct VoiceSettingsView: View {
     /// The agent whose aliases are open for editing in Voice Commands.
     @State private var aliasAgent: String?
     @State private var aliasDraft = ""
+    /// Why the combination last pressed into the recorder was refused.
+    @State private var shortcutProblem: VoiceKeyboardShortcut.Problem?
 
     private enum KeyStatus: Equatable {
         case verified(String)
@@ -152,6 +155,11 @@ struct VoiceSettingsView: View {
                 .padding(.horizontal, DesignTokens.Space.rowLead)
                 .padding(.top, DesignTokens.Space.stackMedium)
 
+            sectionHeader("KEYBOARD")
+            keyboardShortcutRow
+                .settingsGroup()
+                .padding(.horizontal, DesignTokens.Space.screenInset)
+
             sectionHeader("DJI MIC")
             VStack(spacing: 0) {
                 djiMicToggleRow
@@ -198,7 +206,7 @@ struct VoiceSettingsView: View {
             .settingsGroup()
             .padding(.horizontal, DesignTokens.Space.screenInset)
 
-            Text("With the DJI Mic button, on any screen: \u{201C}open jarvis\u{201D}, or \u{201C}tell jarvis to run the tests\u{201D}. End a dictation with \u{201C}press enter\u{201D} to send it; say \u{201C}cancel\u{201D} to discard it. Aliases are other ways you say an agent\u{2019}s name, kept on this device for this machine.")
+            Text("With the DJI Mic button or the keyboard shortcut, on any screen: \u{201C}open jarvis\u{201D}, or \u{201C}tell jarvis to run the tests\u{201D}. End a dictation with \u{201C}press enter\u{201D} to send it; say \u{201C}cancel\u{201D} to discard it. Aliases are other ways you say an agent\u{2019}s name, kept on this device for this machine.")
                 .font(Typography.app(DesignTokens.Text.CardSubtitle.size))
                 .foregroundStyle(Palette.textFaint)
                 .fixedSize(horizontal: false, vertical: true)
@@ -220,6 +228,7 @@ struct VoiceSettingsView: View {
         .onDisappear {
             cancelPendingVerification()
             djiMic.stopScanning()
+            endShortcutRecording()
         }
     }
 
@@ -430,6 +439,86 @@ struct VoiceSettingsView: View {
         }
         .padding(.horizontal, DesignTokens.Space.screenInset)
         .padding(.vertical, DesignTokens.Space.stackLarge)
+    }
+
+    /// The voice shortcut on a hardware keyboard: tap, press the new combination, saved. While it
+    /// records, Turn off and Cancel sit under it, and a refused combination says why.
+    private var keyboardShortcutRow: some View {
+        let recording = keyboard.isRecording
+        let value = recording ? "Press keys\u{2026}" : (keyboard.shortcut?.displayString ?? "Off")
+        return VStack(alignment: .leading, spacing: DesignTokens.Space.stackSmall) {
+            Button {
+                if recording { endShortcutRecording() } else { beginShortcutRecording() }
+            } label: {
+                HStack(spacing: DesignTokens.Space.stackMedium) {
+                    VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
+                        Text("Keyboard shortcut")
+                            .font(Typography.app(DesignTokens.Text.DisclosureTitle.size, DesignTokens.Text.DisclosureTitle.weight))
+                            .foregroundStyle(Palette.text)
+                        Text("Press it to start a voice command or dictation, and again to finish.")
+                            .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
+                            .foregroundStyle(Palette.textDim)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: DesignTokens.Space.stackMedium)
+                    Text(value)
+                        .font(Typography.machine(DesignTokens.Text.DisclosureTitle.size))
+                        .foregroundStyle(recording ? Palette.brand : Palette.textDim)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel("Keyboard shortcut")
+            .accessibilityValue(value)
+            .accessibilityHint(recording ? "Press the new combination on the keyboard" : "Records a new combination")
+            .accessibilityIdentifier("voice-keyboard-shortcut")
+
+            if recording {
+                Text(shortcutProblem?.message ?? "Press the new combination. It needs \u{2318}, \u{2325} or \u{2303}; Esc cancels.")
+                    .font(Typography.app(DesignTokens.Text.CardSubtitle.size))
+                    .foregroundStyle(shortcutProblem == nil ? Palette.textDim : Palette.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("voice-keyboard-shortcut-hint")
+                HStack(spacing: DesignTokens.Space.stackLarge) {
+                    if keyboard.shortcut != nil {
+                        Button("Turn off") {
+                            keyboard.set(nil)
+                            endShortcutRecording()
+                        }
+                        .font(Typography.app(DesignTokens.Text.PillName.size, DesignTokens.Text.PillName.weight))
+                        .foregroundStyle(Palette.brand)
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("voice-keyboard-shortcut-off")
+                    }
+                    Button("Cancel") { endShortcutRecording() }
+                        .font(Typography.app(DesignTokens.Text.PillName.size, DesignTokens.Text.PillName.weight))
+                        .foregroundStyle(Palette.textDim)
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("voice-keyboard-shortcut-cancel")
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .padding(.horizontal, DesignTokens.Space.screenInset)
+        .padding(.vertical, DesignTokens.Space.stackLarge)
+        .frame(maxWidth: .infinity, minHeight: DesignTokens.Size.disclosureRow, alignment: .leading)
+        .background {
+            if recording {
+                VoiceShortcutRecorder(
+                    onPress: recordShortcut,
+                    onEscape: { endShortcutRecording() },
+                    // Focus moved elsewhere (a field was tapped): stop waiting for keys.
+                    onFocusLost: { DispatchQueue.main.async { endShortcutRecording() } }
+                )
+                .frame(width: 1, height: 1)
+                .accessibilityHidden(true)
+            }
+        }
     }
 
     private var djiMicToggleRow: some View {
@@ -696,6 +785,27 @@ struct VoiceSettingsView: View {
     }
 
     // MARK: - Actions
+
+    private func beginShortcutRecording() {
+        shortcutProblem = nil
+        keyboard.isRecording = true
+    }
+
+    private func endShortcutRecording() {
+        shortcutProblem = nil
+        if keyboard.isRecording { keyboard.isRecording = false }
+    }
+
+    /// A combination pressed into the recorder: saved, or kept recording with the reason it was refused.
+    private func recordShortcut(_ key: VoiceKeyboardShortcut.Key, _ modifiers: VoiceKeyboardShortcut.Modifiers) {
+        switch VoiceKeyboardShortcut.make(key: key, modifiers: modifiers) {
+        case .success(let shortcut):
+            keyboard.set(shortcut)
+            endShortcutRecording()
+        case .failure(let problem):
+            shortcutProblem = problem
+        }
+    }
 
     private func loadInitialState() {
         refreshKeyFromKeychain()
