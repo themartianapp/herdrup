@@ -50,6 +50,8 @@ final class ChatMathTests: XCTestCase {
             #"a \(optional\) flag"#, #"\(2\) items"#, #"\[1, 2\] and \(e.g. this\)"#,
             #"Status: \[OK\]"#, #"\[AI\] summary"#, #"\[EN\]"#, #"\[v2\] notes"#, #"\[1a\]"#,
             #"\[TL;DR\]"#, #"\(e.g.\)"#, #"\(i.e.\)"#, #"\[xy\]"#,
+            #"\(cf.\)"#, #"\(vs.\)"#, #"\(Dr.\)"#, #"\(p. 4\)"#, #"\(Eq. 3\)"#, #"\(No. 5\)"#,
+            #"\(e. g.\)"#, #"\(v.2\)"#,
         ] {
             XCTAssertEqual(ChatMath.segments(text), [.text(text)], text)
         }
