@@ -164,9 +164,9 @@ struct MarkdownTableStyle {
             bodyInk: tone.ink,
             gainInk: ChatStyle.ok,
             accessibilityIdentifier: "chat-markdown-table",
-            headerText: { ChatInline.text($0, size: 13 * textScale, weight: .semibold, dim: tone.dim, maxWidth: $1) },
-            numberText: { ChatInline.text($0, size: 13.5 * textScale, dim: tone.dim, maxWidth: $1) },
-            bodyText: { ChatInline.text($0, size: 14.5 * textScale, dim: tone.dim, maxWidth: $1) },
+            headerText: { ChatInline.text($0, size: 13 * textScale, weight: .semibold, dim: tone.dim, maxWidth: $1, scrolls: true) },
+            numberText: { ChatInline.text($0, size: 13.5 * textScale, dim: tone.dim, maxWidth: $1, scrolls: true) },
+            bodyText: { ChatInline.text($0, size: 14.5 * textScale, dim: tone.dim, maxWidth: $1, scrolls: true) },
             bodyTypesetsMath: { ChatInline.typesetsMath($0, size: 14.5 * textScale, dim: tone.dim) },
             minimumTextWidth: { ChatInline.minimumWidth($0, size: 14.5 * textScale) }
         )
@@ -322,6 +322,8 @@ enum ChatInline {
         let style: Key
         /// Set only when a formula in the text is wider than it (`ChatMathRenderer.inline`).
         let maxWidth: CGFloat?
+        /// A table cell: formulas stop shrinking at the readable floor.
+        let scrolls: Bool
     }
     private static var cache = ChatMarkdownCache.BoundedCache<Key, AttributedString>(limit: 2000)
     private static var texts = ChatMarkdownCache.BoundedCache<TextKey, Text>(limit: 2000)
@@ -359,16 +361,17 @@ enum ChatInline {
     /// (`ChatMathRenderer`). The markdown is parsed with each formula as one placeholder, so
     /// its LaTeX never reaches the markdown parser and emphasis around it still applies.
     /// With a formula, VoiceOver reads the text with each formula's LaTeX. A formula wider
-    /// than `maxWidth`, the width the text is laid out in, is drawn smaller to fit. Kept per
-    /// text, size, weight and tone like `styled`, and per width only when a formula overflows.
+    /// than `maxWidth`, the width the text is laid out in, is drawn smaller to fit; in a table
+    /// cell (`scrolls`) no smaller than its readable floor, as the table scrolls instead. Kept
+    /// per text, size, weight and tone like `styled`, and per width only when a formula overflows.
     static func text(_ markdown: String, size: CGFloat, weight: Font.Weight = .regular, dim: Bool = false,
-                     maxWidth: CGFloat? = nil) -> Text {
+                     maxWidth: CGFloat? = nil, scrolls: Bool = false) -> Text {
         let found = math(markdown)
         let fitWidth = maxWidth.flatMap { width in
             found?.spans.contains { ChatMathRenderer.overflows($0, size: size, maxWidth: width) } == true ? width : nil
         }
         let style = Key(markdown: markdown, size: size, weight: weight, dim: dim)
-        return texts.value(for: TextKey(style: style, maxWidth: fitWidth)) {
+        return texts.value(for: TextKey(style: style, maxWidth: fitWidth, scrolls: fitWidth != nil && scrolls)) {
             guard let found,
                   let pieces = ChatMathText.pieces(styled(found.text, size: size, weight: weight, dim: dim), spans: found.spans)
             else { return Text(styled(markdown, size: size, weight: weight, dim: dim)) }
@@ -381,7 +384,7 @@ enum ChatInline {
                     next = Text(AttributedString(run))
                     label += String(run.characters)
                 case .math(let span):
-                    next = ChatMathRenderer.inline(span, size: size, weight: weight, maxWidth: fitWidth)
+                    next = ChatMathRenderer.inline(span, size: size, weight: weight, maxWidth: fitWidth, scrolls: scrolls)
                     label += span.source
                 }
                 result = result.map { Text("\($0)\(next)") } ?? next
