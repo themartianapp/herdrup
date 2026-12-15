@@ -220,24 +220,23 @@ public enum ChatMath {
         /// symbol) makes it TeX. Without one, `\[…\]` is prose (`\[x\]`, `\[OK\]`, `\[v2\]`,
         /// `\[TL;DR\]`). `\(…\)` is TeX for a short variable (`\(x\)`, `\(2n\)`, `\(xy\)`,
         /// `\(n!\)`, `\(i, j\)`) and prose when clearly prose: no letter (`\(2\)`), a word of three
-        /// or more letters (`\(optional\)`), or an abbreviation, a letter, a period and another
-        /// letter (`\(e.g.\)`, `\(i.e.\)`). A sentence period after a variable stays TeX (`\(x.\)`).
+        /// or more letters (`\(optional\)`), or an abbreviation, a period after a letter
+        /// (`\(e.g.\)`, `\(cf.\)`, `\(p. 4\)`, `\(v.2\)`). The one exception is a sentence period:
+        /// the last character, after a single letter, it stays TeX (`\(x.\)`, `\(a, b.\)`).
         func bracketHoldsFormula(_ content: Range<Int>, display: Bool) -> Bool {
+            let last = content.last { !isWhitespace(s[$0]) }
             var letters = 0
             var run = 0
-            var letterPeriod = false
             var prose = false
             for k in content {
                 let c = s[k]
                 if isLetter(c) {
-                    if letterPeriod { prose = true }
-                    letterPeriod = false
                     letters += 1
                     run += 1
                     if run >= 3 { prose = true }
                     continue
                 }
-                letterPeriod = c == "." && run > 0
+                if c == ".", run > 0, !(run == 1 && k == last) { prose = true }
                 run = 0
                 if isWhitespace(c) || isDigit(c) || Self.sentencePunctuation.contains(c) { continue }
                 return true
