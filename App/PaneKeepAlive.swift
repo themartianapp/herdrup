@@ -44,28 +44,24 @@ struct PaneKeepAliveContainer: View {
     let onNavigate: (PaneSlot, Int) -> Void
     /// Optional prompt log store & navigation for the pane header capsule clock button.
     var promptLog: PromptLogStore? = nil
-    var rosterAgents: [AgentInfo] = []
     var promptLogOpener: PromptLogOpener? = nil
 
     var body: some View {
         ZStack {
             ForEach(slots) { slot in
+                // Foreground = the front slot AND the container is actually on screen. The
+                // `isPresented` term is what stops a hidden-behind-Settings pane (iPad/Mac,
+                // frontID still set) from holding key focus + the PTY width-lock.
                 let isForeground = slot.paneID == frontID && isPresented
-                TerminalPaneContent(
+                PaneKeepAliveSlot(
                     client: client,
-                    paneID: slot.paneID,
-                    title: slot.title,
-                    agent: slot.agent,
-                    initialReply: slot.initialReply,
-                    // Foreground = the front slot AND the container is actually on screen. The
-                    // `isPresented` term is what stops a hidden-behind-Settings pane (iPad/Mac,
-                    // frontID still set) from holding key focus + the PTY width-lock.
+                    slot: slot,
                     isForeground: isForeground,
                     onNavigate: { onNavigate(slot, $0) },
                     onClose: onClose,
                     promptLog: promptLog,
-                    rosterAgents: rosterAgents,
                     promptLogOpener: promptLogOpener)
+                    .equatable()
                     // STABLE identity — the pane id, NEVER a swipe-varying `currentID`. So a
                     // swipe or an LRU reorder flips visibility without giving the subtree a new
                     // identity (which would dismantle it and re-stream from a cold handshake).
@@ -76,6 +72,49 @@ struct PaneKeepAliveContainer: View {
                     // Inactive warm panes do not participate in accessibility navigation.
                     .accessibilityHidden(!isForeground)
             }
+        }
+    }
+}
+
+/// One mounted pane, compared before it is drawn again. The home re-renders on every roster
+/// publication and hands the container fresh closures and a fresh prompt-log opener, which
+/// SwiftUI cannot compare, so every hidden pane's `TerminalPaneContent` re-rendered with the
+/// list. A hidden pane whose own inputs did not change is skipped: its closures write the
+/// home's `@State` through storage, so the copies it keeps act the same, and it cannot be
+/// touched while hidden. The front pane is never skipped, as before, and a pane coming to
+/// the front or going back draws with the current inputs.
+private struct PaneKeepAliveSlot: View, Equatable {
+    let client: HerdrClient
+    let slot: PaneSlot
+    let isForeground: Bool
+    let onNavigate: (Int) -> Void
+    let onClose: () -> Void
+    let promptLog: PromptLogStore?
+    let promptLogOpener: PromptLogOpener?
+
+    var body: some View {
+        TerminalPaneContent(
+            client: client,
+            paneID: slot.paneID,
+            title: slot.title,
+            agent: slot.agent,
+            initialReply: slot.initialReply,
+            isForeground: isForeground,
+            onNavigate: onNavigate,
+            onClose: onClose,
+            promptLog: promptLog,
+            promptLogOpener: promptLogOpener)
+    }
+
+    nonisolated static func == (lhs: PaneKeepAliveSlot, rhs: PaneKeepAliveSlot) -> Bool {
+        MainActor.assumeIsolated {
+            guard !lhs.isForeground, !rhs.isForeground else { return false }
+            return lhs.slot.paneID == rhs.slot.paneID
+                && lhs.slot.title == rhs.slot.title
+                && lhs.slot.agent == rhs.slot.agent
+                && lhs.slot.initialReply == rhs.slot.initialReply
+                && lhs.client === rhs.client
+                && lhs.promptLog === rhs.promptLog
         }
     }
 }

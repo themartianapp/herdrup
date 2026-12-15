@@ -44,6 +44,9 @@ final class PromptLogStore: ObservableObject {
     private var generation = 0
     /// The chat the owner sees, if any (`chatShown`), and which of its replies went read.
     private var seen: SeenChat?
+    /// The home's roster, for finding each prompt's agent (`updateRoster`). Not published:
+    /// nothing draws from it.
+    private var roster: [AgentInfo] = []
     private var autoRead = PromptLogAutoRead()
     /// A read of the shown chat is queued for the end of this main-queue turn (`queueSeenRead`).
     private var seenReadQueued = false
@@ -185,13 +188,24 @@ final class PromptLogStore: ObservableObject {
     /// `paneID`'s chat is the one the owner sees, the app active: each finished reply it shows
     /// on screen marks its prompt read, once while it stays shown (`PromptLogAutoRead`). Called
     /// again as the board changes. Another chat starts over, as hiding does (`chatHidden`).
-    func chatShown(paneID: String, model: ChatModel, agents: [AgentInfo], client: HerdrClient) {
+    func chatShown(paneID: String, model: ChatModel, client: HerdrClient) {
         if let seen, seen.model !== model { seen.model.onSeenChange = nil }
         if seen?.paneID != paneID { autoRead = PromptLogAutoRead() }
         let stillShown = seen.map { $0.paneID == paneID && $0.model === model } ?? false
-        seen = SeenChat(paneID: paneID, model: model, agents: agents, client: client,
+        seen = SeenChat(paneID: paneID, model: model, agents: roster, client: client,
                         since: stillShown ? seen!.since : SeenClock.now)
         model.onSeenChange = { [weak self] in self?.queueSeenRead() }
+        queueSeenRead()
+    }
+
+    /// The home's roster changed. The shown chat, if any, reads again against it, as it
+    /// would on being shown again (the same chat keeps its `since`).
+    func updateRoster(_ agents: [AgentInfo]) {
+        guard agents != roster else { return }
+        roster = agents
+        guard let shown = seen else { return }
+        seen = SeenChat(paneID: shown.paneID, model: shown.model, agents: agents,
+                        client: shown.client, since: shown.since)
         queueSeenRead()
     }
 
