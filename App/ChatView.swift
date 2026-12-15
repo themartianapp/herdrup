@@ -130,7 +130,11 @@ final class ChatModel: ObservableObject {
     @Published private(set) var showingCached = false
     @Published private(set) var failure: String?
     @Published private(set) var manualRefreshing = false
+    /// A manual refresh's result: "Up to date" goes by itself after a moment; a failure stays
+    /// until dismissed (`refreshFailed`).
     @Published var refreshReceipt: String?
+    @Published private(set) var refreshFailed = false
+    private var refreshReceiptExpiry: Task<Void, Never>?
     @Published private(set) var hasOlder = false
     @Published private(set) var loadingOlder = false
     @Published private(set) var olderFailed = false
@@ -303,12 +307,20 @@ final class ChatModel: ObservableObject {
     func manualRefresh(client: HerdrClient) async {
         guard !manualRefreshing else { return }
         manualRefreshing = true
+        refreshReceiptExpiry?.cancel()
         refreshReceipt = nil
         await runWithInitialRefreshTracking {
             await store.refresh(client: client)
         }
         manualRefreshing = false
+        refreshFailed = failure != nil
         refreshReceipt = failure.map { "Refresh failed: \($0)" } ?? "Up to date"
+        guard !refreshFailed else { return }
+        refreshReceiptExpiry = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled, let self, !self.manualRefreshing else { return }
+            self.refreshReceipt = nil
+        }
     }
 
     /// Snapshot of visible row IDs captured synchronously right before `store.loadOlder` merges
@@ -2004,25 +2016,23 @@ struct ChatView: View {
         }
     }
 
-    @ViewBuilder private var refreshStatus: some View {
-        if model.manualRefreshing || model.refreshReceipt != nil {
-            HStack(spacing: 10) {
-                if model.manualRefreshing { Spinner() }
-                Text(model.manualRefreshing ? "Refreshing chat…" : model.refreshReceipt ?? "")
-                    .font(Typography.app(13 * textScale))
-                    .fixedSize(horizontal: false, vertical: true)
-                if !model.manualRefreshing {
-                    Button { model.refreshReceipt = nil } label: {
-                        Image(systemName: "xmark").frame(width: 32, height: 32)
-                    }
-                    .accessibilityLabel("Dismiss refresh result")
-                }
+    /// A manual refresh as the app's `Notice`: the spinner while it runs, then a done dot and
+    /// "Up to date" that goes by itself, or a failure dot and the error with Dismiss.
+    private var refreshStatus: some View {
+        let refreshing = model.manualRefreshing
+        let failed = !refreshing && model.refreshFailed
+        return ZStack {
+            if refreshing || model.refreshReceipt != nil {
+                Notice(refreshing ? "Refreshing chat…" : model.refreshReceipt ?? "",
+                       mark: refreshing ? .working : .status(failed ? .died : .done),
+                       textIdentifier: "chat-refresh-result",
+                       action: failed
+                           ? Notice.Action(title: "Dismiss", identifier: "chat-refresh-dismiss") { model.refreshReceipt = nil }
+                           : nil)
+                    .transition(AppMotion.noticeTransition(reduceMotion: reduceMotion))
             }
-            .padding(.horizontal, 12).padding(.vertical, 6)
-            .background(Palette.surfaceRaised, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.tile))
-            .padding(8)
-            .accessibilityIdentifier("chat-refresh-result")
         }
+        .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: refreshing || model.refreshReceipt != nil)
     }
 
     /// A row's inputs. Each is narrowed to the row (its own expanded keys, its own hits, the
