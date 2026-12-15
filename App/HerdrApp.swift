@@ -590,10 +590,12 @@ struct RootView: View {
                 .overlay(alignment: .topLeading) { DesktopReferenceProbe().frame(width: 1, height: 1) }
         case .sessions:
             SessionsMockHome()
-        case .liveEvents, .liveEventsLegacy:
+        case .liveEvents, .liveEventsLegacy, .rosterLive:
             // The live status stream receipt: `liveevents` is an events_v2 daemon whose
             // rows change only through streamed events, `liveevents-legacy` an older
-            // daemon that must keep the 5 s agent.list poll.
+            // daemon that must keep the 5 s agent.list poll. `rosterlive` is the events_v2
+            // daemon with 105 agents and a burst of status events: the render budget
+            // receipt for the watchdog hang.
             LiveEventsHarness(driver: LiveEventsDriver.shared)
         case .rosterStress:
             // Many rows move between sections while the UI test continuously scrolls.
@@ -1881,6 +1883,16 @@ private final class AgentRosterLiveEventsBuffer {
     deinit { reloadTask?.cancel() }
 }
 
+/// Live roster changes held for the coalescing window (`AgentRosterCoalescer`), and the
+/// one timer that publishes them. Never observed: holding or replacing a roster must not
+/// invalidate the list, which is the work being saved.
+private final class AgentRosterPublishBuffer {
+    var coalescer = AgentRosterCoalescer()
+    var flushTask: Task<Void, Never>?
+
+    deinit { flushTask?.cancel() }
+}
+
 /// Cross-version scroll-phase observation. The probe sits inside the SwiftUI
 /// ScrollView content, finds its UIKit ancestor, and samples UIKit's authoritative
 /// tracking/deceleration flags on the display link. This is the same path on iOS 17,
@@ -2127,6 +2139,9 @@ struct TerminalHomeView: View {
     /// never observed; each row observes only its own swipe.
     @State private var rowSwipes = RowSwipeController()
     @State private var liveEvents = AgentRosterLiveEventsBuffer()
+    /// Live events and background refreshes publish through this at most once per
+    /// window; a person's action publishes at once (`submitRoster`).
+    @State private var rosterPublish = AgentRosterPublishBuffer()
     /// The daemon advertises `events_v2` (from `agent.list` `origin_capabilities`, or
     /// `ping` on a daemon without that field). Observable because it keys the stream
     /// task; it changes at most once or twice per connection.
@@ -2487,7 +2502,7 @@ struct TerminalHomeView: View {
         case .working: tone = .working
         case .idle: tone = row.status == .done ? .done : .dim
         }
-        return .init(id: row.id, text: "\(row.title) › \(subtitle(row.info))", tone: tone)
+        return .init(id: row.id, text: "\(row.title) › \(AgentRosterCard.subtitle(row.info))", tone: tone)
     }
 
     /// The ordered LIVE agents a pushed pane can page through with a horizontal swipe.
@@ -2640,6 +2655,9 @@ struct TerminalHomeView: View {
     /// gone (the pane then shows its exited state). Consumes the target so it fires once.
     private func applyDeepLink(afterLoad: Bool = false) {
         guard let paneID = push.pendingPaneID else { return }
+        // The load that just finished may be held in the coalescing window; the push
+        // opens against it.
+        if afterLoad { flushRoster() }
         // A refresh completed during momentum scrolling may be buffered rather than
         // displayed. An explicit push should still resolve against that newest data;
         // reading it here does not publish or relayout the roster under the gesture.
@@ -3070,7 +3088,6 @@ struct TerminalHomeView: View {
                             onClose: { frontID = nil; Task { await load() } },
                             onNavigate: { slot, delta in navigate(from: slot, delta: delta) },
                             promptLog: promptLog,
-                            rosterAgents: agents,
                             promptLogOpener: promptLogOpener)
                             .opacity(frontID != nil ? 1 : 0)
                             .offset(x: frontID != nil || reduceMotion || !AppMotion.allowed ? 0 : 40)
@@ -3546,7 +3563,7 @@ struct TerminalHomeView: View {
                     streaming: liveEvents.streaming,
                     interval: .nanoseconds(Int64(agentListBackstopIntervalNanoseconds)),
                     now: .now) {
-                    await load()
+                    await load(coalesce: true)
                 }
                 // EVERY POLL, not only on a change. Recovery after the reader swipes
                 // the banner away cannot hang off `.onChange(of: fullList)` below: that
@@ -3740,6 +3757,10 @@ struct TerminalHomeView: View {
         .onChange(of: agents, initial: true) { _, roster in
             avatars.client = client
             avatars.update(agents: roster)
+            // Prompt history's auto-read resolves each prompt's agent through the roster.
+            // Held by the store, not passed to the mounted panes: a roster in their inputs
+            // re-rendered every hidden pane on every publication.
+            promptLog.updateRoster(roster)
             groups.attach(client: client, host: hostKey)
         }
         .environment(avatars)
@@ -4534,10 +4555,10 @@ struct TerminalHomeView: View {
     /// 4 s eager. The stack's children are whole sections (each an eager VStack of its rows),
     /// so being lazy only ever skipped building an off-screen section; RosterStress scrolls an
     /// 80-agent roster eagerly.
-    private var rosterGroupOrder: [String] {
-        fullList.rows.map { "\($0.id):\($0.group.rawValue)" }
-    }
-
+    ///
+    /// Rows animate when an agent changes section, joins or leaves
+    /// (`AgentRosterSnapshot.groupMembership`, computed once per published roster), not when
+    /// a finished turn only reorders a section.
     private var agentRosterStack: AnyView {
         if !scenePhase.mountsChat {
             // Unmount the roster (especially the eager VStack used when folders are enabled)
@@ -4554,7 +4575,7 @@ struct TerminalHomeView: View {
                     rosterTitleBlock
                     agentRosterRows
                 }
-                .animation(reorderAnimation, value: rosterGroupOrder)
+                .animation(reorderAnimation, value: displayedRoster.groupMembership)
                 .onAppear { onEagerAgentRosterStackAppear?() }
             )
         }
@@ -4563,7 +4584,7 @@ struct TerminalHomeView: View {
                 rosterTitleBlock
                 agentRosterRows
             }
-            .animation(reorderAnimation, value: rosterGroupOrder)
+            .animation(reorderAnimation, value: displayedRoster.groupMembership)
         )
     }
 
@@ -4673,6 +4694,58 @@ struct TerminalHomeView: View {
            now.timeIntervalSince(rosterNow) >= 5 {
             rosterNow = now
         }
+    }
+
+    /// The newest roster, including one held in the coalescing window: the base the next
+    /// live event patches and the accounts a fresh listing is published with.
+    @MainActor
+    private func latestRoster() -> AgentRosterCoalescer.Update {
+        if let held = rosterPublish.coalescer.pending { return held }
+        let latest = rosterRefreshState().latest
+        return AgentRosterCoalescer.Update(agents: latest.agents, accounts: latest.accounts)
+    }
+
+    /// Hands a roster to `receiveRoster`. `coalesce`: a live event or a background
+    /// refresh, published at most once per `AgentRosterCoalescer` window (the first change
+    /// after a quiet window at once), so a burst across ~100 agents re-renders the list a
+    /// few times a second instead of once per event (the 0x8BADF00D watchdog hang).
+    /// Otherwise a person is waiting on it: published now, superseding anything held.
+    @MainActor
+    private func submitRoster(agents: [AgentInfo], accounts: [CredentialAccount], coalesce: Bool) {
+        let update = AgentRosterCoalescer.Update(agents: agents, accounts: accounts)
+        let buffer = rosterPublish
+        guard coalesce else {
+            buffer.flushTask?.cancel()
+            buffer.flushTask = nil
+            let published = buffer.coalescer.publishImmediately(update, at: .now)
+            receiveRoster(agents: published.agents, accounts: published.accounts)
+            return
+        }
+        switch buffer.coalescer.offer(update, at: .now) {
+        case .publish(let published):
+            receiveRoster(agents: published.agents, accounts: published.accounts)
+        case .scheduleFlush(let delay):
+            buffer.flushTask?.cancel()
+            buffer.flushTask = Task { @MainActor in
+                do { try await Task.sleep(for: delay) } catch { return }
+                buffer.flushTask = nil
+                flushRoster()
+            }
+        case .coalesced:
+            break
+        }
+    }
+
+    /// Publishes the roster held in the coalescing window, if any.
+    @MainActor
+    private func flushRoster() {
+        let buffer = rosterPublish
+        buffer.flushTask?.cancel()
+        buffer.flushTask = nil
+        guard let held = buffer.coalescer.flush(at: .now) else { return }
+        receiveRoster(agents: held.agents, accounts: held.accounts)
+        // A held reload may have added or removed panes.
+        updateLiveAgentBookkeeping()
     }
 
     /// Clear a recovered load's error flags without assigning identical `@State`
@@ -5333,171 +5406,30 @@ struct TerminalHomeView: View {
         .accessibilityHint(open ? "Hides the \(title.lowercased()) agents" : "Shows the \(title.lowercased()) agents")
     }
 
-    /// #352: a Messages-style row. Full width on the ground (no card), a 52 pt round avatar
-    /// with the status as a small badge on it, the name over a two-line preview, and an inset
-    /// divider. A waiting agent is marked by its "!" badge and a bright preview only; the old
-    /// amber dot left of the avatar duplicated the badge and was removed at the owner's request.
-    /// Every marker the card had stays: account, time in state, no account, stale, offline.
-    /// `starred` draws the star after the name (#552); `indented` is an agent shown under its
-    /// open folder.
+    /// One agent row (`AgentRosterCard`). Everything the row shows is resolved here into
+    /// plain values, so a row whose values did not change skips its body when the list
+    /// re-renders for another agent's change.
     private func card(_ row: AgentRow, separator: Bool = true, starred: Bool = false,
                       indented: Bool = false) -> some View {
-        // Fixed two-line rows; scale the text area with the app's text-size setting.
-        // The selected sidebar row retains its rounded highlight.
         let sidebar = hSizeClass == .regular
-        let avatar = sidebar ? DesignTokens.Size.avatarSidebar : DesignTokens.Size.avatarPhone
-        let isOpen = sidebar && frontID == row.info.paneID
-        let nameSize = sidebar ? DesignTokens.Text.RowName.size : DesignTokens.Text.RowNamePhone.size
-        let nameWeight = sidebar ? DesignTokens.Text.RowName.weight : DesignTokens.Text.RowNamePhone.weight
-        return HStack(alignment: .center, spacing: 0) {
-            // The row's leading inset (where the needs-you dot used to sit).
-            // An agent inside an open folder sits one step in, under the folder's picture.
-            Color.clear.frame(width: indented ? DesignTokens.Space.rowLeadIndented : DesignTokens.Space.rowLead,
-                              height: 1)
-            AgentAvatar(name: row.title,
-                        badge: row.info.isUnreachable ? .offline : AgentAvatarBadge(row.group),
-                        badgeLabel: row.info.isUnreachable ? "offline" : row.group.label,
-                        diameter: avatar,
-                        glyphSize: sidebar ? DesignTokens.Size.avatarGlyphSidebar : DesignTokens.Size.avatarGlyphPhone,
-                        info: row.info)
-            .padding(.trailing, DesignTokens.Space.avatarGap)
-            VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
-                HStack(spacing: DesignTokens.Space.stackSmall) {
-                    Text(row.title).font(.system(size: nameSize * Typography.scale, weight: nameWeight)).foregroundStyle(Palette.text)
-                        .lineLimit(1)
-                    if starred {
-                        Image(systemName: "star.fill")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(Palette.waiting)
-                            .accessibilityLabel("starred")
-                    }
-                    rowMarkers(row)
-                    if backgroundWorkSupported, row.group != .working, row.info.backgroundWorkTotal > 0 {
-                        BackgroundWorkMark(
-                            count: row.info.backgroundWorkTotal,
-                            sidebar: sidebar,
-                            spacing: 4,
-                            accessibilityLabel: "\(row.info.backgroundWorkTotal) running in background",
-                            identifier: "agent-row-background-\(row.info.paneID)"
-                        )
-                    }
-                    Spacer(minLength: DesignTokens.Space.stackSmall)
-                    // How long the agent has been in its current state ("5m/2h/3d"), derived
-                    // from the daemon's status_since (#173). Absent on an older server / before
-                    // the first transition — then nothing, never a wrong value. `rosterNow`
-                    // is one shared clock advanced by successful idle polls, rather than a
-                    // separate TimelineView and timer for every off-screen agent row.
-                    if let age = compactTimeInState(
-                        sinceUnixMs: row.info.statusSinceUnixMs,
-                        nowUnixMs: UInt64(rosterNow.timeIntervalSince1970 * 1000)
-                    ) {
-                        Text(age)
-                            .font(Typography.app(sidebar ? DesignTokens.Text.RowAge.size : DesignTokens.Text.RowAgePhone.size))
-                            .foregroundStyle(Palette.textDim)
-                            .monospacedDigit()
-                    }
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Palette.textFaint)
-                        .accessibilityHidden(true)
-                }
-                // The preview: what it is doing (folder · activity). A waiting agent's reads in
-                // the primary colour, like an unread message.
-                Text(subtitle(row.info))
-                    .font(.system(size: (sidebar ? DesignTokens.Text.RowPreview.size
-                                                 : DesignTokens.Text.RowPreviewPhone.size) * Typography.scale))
-                    .foregroundStyle(row.group == .needsYou ? Palette.text : Palette.textDim)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                // Which account this agent is actually on. Shown only when the daemon
-                // reports one, so an older server or a default-account agent renders
-                // exactly as before rather than gaining an empty line.
-                if let account = accountDisplayLabel(
-                    accountID: row.info.account,
-                    accounts: accounts
-                ) {
-                    Text(account)
-                        .font(Typography.machine(DesignTokens.Text.AccountLabel.size))
-                        .foregroundStyle(row.info.hasUnresolvedAccount ? Palette.textDim : Palette.textFaint)
-                        .lineLimit(1)
-                }
-            }
-            .padding(.trailing, DesignTokens.Space.rowTrail)
-            .frame(maxWidth: .infinity)
-            .frame(height: (sidebar ? DesignTokens.Size.agentRow : DesignTokens.Size.agentRowPhone) * max(1, Typography.scale),
-                   alignment: .center)
-            // The divider starts where the text starts, not under the avatar, and is one
-            // device pixel. The open row's highlight replaces it, and the row above the open
-            // row drops its own so no line touches the highlight.
-            .overlay(alignment: .bottom) {
-                if !isOpen && separator {
-                    Rectangle().fill(Palette.hairline).frame(height: 1 / displayScale)
-                        .padding(.trailing, DesignTokens.Space.rowTrail)
-                }
-            }
-        }
-        .background {
-            RoundedRectangle(cornerRadius: DesignTokens.Radius.selection, style: .continuous).fill(Palette.surfaceRaised)
-                .padding(.horizontal, DesignTokens.Size.selectionInset)
-                .opacity(isOpen ? 1 : 0)
-                .animation(AppMotion.fade(reduceMotion: reduceMotion, duration: 0.14), value: isOpen)
-        }
-        .contentShape(Rectangle())
-        .accessibilityAddTraits(isOpen ? .isSelected : [])
-    }
-
-    /// The no-account and stale pills, after the name: neutral pills, never a status fill.
-    @ViewBuilder
-    private func rowMarkers(_ row: AgentRow) -> some View {
-            // The recorded account is gone from the registry, so this agent REFUSES to
-            // resume rather than come back on the default account and write to the wrong
-            // transcript. A person has to re-register the account, so it is a pill with
-            // text, not a colour cue: the died dot and words, never colour alone.
-            if row.info.hasUnresolvedAccount {
-                HStack(spacing: DesignTokens.Space.stackSmall) {
-                    StatusDot(.died)
-                    Text("no account")
-                        .font(Typography.app(DesignTokens.Text.MarkerPill.size, DesignTokens.Text.MarkerPill.weight))
-                        .foregroundStyle(Palette.text)
-                }
-                .padding(.horizontal, 8).padding(.vertical, 3)
-                .background(Capsule().fill(Palette.surfaceRaised))
-                .overlay(Capsule().stroke(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
-            }
-            // A DEGRADED peer (the daemon's 1 to 2 missed polls) still renders a live
-            // status badge, and `resolvedGroup` can surface a LAST-KNOWN blocked row into
-            // needs-you, so without a marker a stale guess reads exactly like a colleague
-            // genuinely waiting. Mark the row instead of suppressing the badge: hiding the
-            // needs-you signal would be the worse error of the two.
-            if row.showsUnconfirmedMarker {
-                Text("stale")
-                    .font(Typography.app(DesignTokens.Text.MarkerPill.size, DesignTokens.Text.MarkerPill.weight))
-                    .foregroundStyle(Palette.textDim)
-                    .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(Capsule().fill(Palette.textDim.opacity(0.12)))
-                    // The LABEL is replaced for VoiceOver, so the visible word "stale" is no
-                    // longer findable by label. Carry an explicit identifier as well, which is
-                    // what the UI receipt asserts on. Without it the receipt failed on its
-                    // first CI run looking for a label that the modifier above had overwritten.
-                    .accessibilityIdentifier("agent-row-stale-marker")
-                    .accessibilityLabel(Text("status not confirmed on the last poll"))
-            }
-    }
-
-    /// "folder · activity": folder is the last path component of `cwd`, activity
-    /// is the stripped terminal title. Either may be missing; the pane id is the
-    /// last resort so a row is never subtitle-less.
-    private func subtitle(_ info: AgentInfo) -> String {
-        let folder = info.cwd
-            .map { URL(fileURLWithPath: $0).lastPathComponent }
-            .flatMap { $0.isEmpty || $0 == "/" ? nil : $0 }
-        switch (folder, info.activityText) {
-        case let (f?, a?): return "\(f) · \(a)"
-        case let (f?, nil): return f
-        case let (nil, a?): return a
-        case (nil, nil): return info.paneID
-        }
+        return AgentRosterCard(
+            row: row,
+            separator: separator,
+            starred: starred,
+            indented: indented,
+            sidebar: sidebar,
+            isOpen: sidebar && frontID == row.info.paneID,
+            showsBackgroundWork: backgroundWorkSupported,
+            // `rosterNow` is one shared clock advanced by successful idle polls, rather
+            // than a separate TimelineView and timer for every off-screen agent row.
+            age: compactTimeInState(
+                sinceUnixMs: row.info.statusSinceUnixMs,
+                nowUnixMs: UInt64(rosterNow.timeIntervalSince1970 * 1000)
+            ),
+            account: accountDisplayLabel(accountID: row.info.account, accounts: accounts),
+            textScale: Typography.scale
+        )
+        .equatable()
     }
 
     // MARK: error / host-key recovery (functional, restyled to the tokens)
@@ -5633,7 +5565,9 @@ struct TerminalHomeView: View {
     /// `retry`: a person's tap started this load, so its failure, if it is the one shown,
     /// is stamped with when it happened (`retryFailedAt`).
     @MainActor
-    private func load(retry: Bool = false) async {
+    /// `coalesce`: a background refresh (the poll, an event-driven reload) that publishes
+    /// through the coalescing window; every other load is one a person waits on.
+    private func load(retry: Bool = false, coalesce: Bool = false) async {
         // Main-actor isolation prevents simultaneous mutation, not out-of-order
         // completion across awaits. Only the most recently STARTED load may publish.
         let loadToken = rosterLoadGate.begin()
@@ -5689,8 +5623,8 @@ struct TerminalHomeView: View {
             // statuses wait behind the best-effort accounts.list request. A later
             // account response causes a second publication only when account data
             // actually changed, because receiveRoster is equality-gated.
-            let latestAccounts = rosterRefreshState().latest.accounts
-            receiveRoster(agents: fetched, accounts: latestAccounts)
+            let latestAccounts = latestRoster().accounts
+            submitRoster(agents: fetched, accounts: latestAccounts, coalesce: coalesce)
             sessionCache?.store(fetched, session: session)
             if showingCachedRoster { showingCachedRoster = false }   // fresh rows replaced the kept ones
             if !rosterValidated { rosterValidated = true }
@@ -5712,8 +5646,8 @@ struct TerminalHomeView: View {
             if let fetchedAccounts = await accountsFetch.value {
                 guard rosterLoadGate.accepts(loadToken) else { return }
                 // Replayed again: live updates may have landed during this await.
-                receiveRoster(agents: liveEvents.ledger.replay(onto: listing.agents, after: liveMark),
-                              accounts: fetchedAccounts)
+                submitRoster(agents: liveEvents.ledger.replay(onto: listing.agents, after: liveMark),
+                             accounts: fetchedAccounts, coalesce: coalesce)
             } else {
                 guard rosterLoadGate.accepts(loadToken) else { return }
             }
@@ -5908,17 +5842,17 @@ struct TerminalHomeView: View {
         if let update = line.liveUpdate {
             liveEvents.ledger.record(update, receivedAt: now)
         }
-        let latest = rosterRefreshState().latest
+        let latest = latestRoster()
         let effect = latest.agents.effect(of: line, receivedAt: now)
         // The list changed after any `agent.list` already sent: a page opened from the
         // patched row must not re-resolve to the client's older cached list.
         if line.liveUpdate != nil || effect != .ignore { client.noteAgentListChanged() }
         switch effect {
         case .patch(let patched):
-            receiveRoster(agents: patched, accounts: latest.accounts)
+            submitRoster(agents: patched, accounts: latest.accounts, coalesce: true)
         case .patchAndReload(let patched):
             // A pending Topics switch: herdr may have applied it, which only agent.list shows.
-            receiveRoster(agents: patched, accounts: latest.accounts)
+            submitRoster(agents: patched, accounts: latest.accounts, coalesce: true)
             requestRosterReload()
         case .reload:
             requestRosterReload()
@@ -5941,9 +5875,204 @@ struct TerminalHomeView: View {
         buffer.reloadTask = Task { @MainActor in
             repeat {
                 buffer.reloadAgain = false
-                await load()
+                await load(coalesce: true)
             } while buffer.reloadAgain && !Task.isCancelled
             buffer.reloadTask = nil
+        }
+    }
+}
+
+/// #352: a Messages-style row. Full width on the ground (no card), a 52 pt round avatar
+/// with the status as a small badge on it, the name over a two-line preview, and an inset
+/// divider. A waiting agent is marked by its "!" badge and a bright preview only; the old
+/// amber dot left of the avatar duplicated the badge and was removed at the owner's request.
+/// Every marker the card had stays: account, time in state, no account, stale, offline.
+/// `starred` draws the star after the name (#552); `indented` is an agent shown under its
+/// open folder.
+///
+/// Its inputs are plain values (the home resolves the open row, the time in state and the
+/// account label), so it is `.equatable()`: a roster publication redraws only the rows it
+/// changed, not all of them (the 105-agent watchdog hang).
+private struct AgentRosterCard: View, Equatable {
+    let row: AgentRow
+    let separator: Bool
+    let starred: Bool
+    let indented: Bool
+    /// Regular width: the sidebar's row metrics.
+    let sidebar: Bool
+    /// The selected sidebar row retains its rounded highlight.
+    let isOpen: Bool
+    let showsBackgroundWork: Bool
+    /// How long the agent has been in its current state ("5m/2h/3d"), derived from the
+    /// daemon's status_since (#173). Absent on an older server / before the first
+    /// transition — then nothing, never a wrong value.
+    let age: String?
+    /// Which account this agent is actually on. Shown only when the daemon reports one, so
+    /// an older server or a default-account agent renders exactly as before rather than
+    /// gaining an empty line.
+    let account: String?
+    /// The app's text-size setting (`Typography.scale`), an input so a change redraws.
+    let textScale: CGFloat
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    nonisolated static func == (lhs: AgentRosterCard, rhs: AgentRosterCard) -> Bool {
+        MainActor.assumeIsolated {
+            lhs.row == rhs.row
+                && lhs.separator == rhs.separator
+                && lhs.starred == rhs.starred
+                && lhs.indented == rhs.indented
+                && lhs.sidebar == rhs.sidebar
+                && lhs.isOpen == rhs.isOpen
+                && lhs.showsBackgroundWork == rhs.showsBackgroundWork
+                && lhs.age == rhs.age
+                && lhs.account == rhs.account
+                && lhs.textScale == rhs.textScale
+        }
+    }
+
+    var body: some View {
+        #if DEBUG
+        let _ = RosterRenderCounts.recordRow()
+        #endif
+        // Fixed two-line rows; scale the text area with the app's text-size setting.
+        let avatar = sidebar ? DesignTokens.Size.avatarSidebar : DesignTokens.Size.avatarPhone
+        let nameSize = sidebar ? DesignTokens.Text.RowName.size : DesignTokens.Text.RowNamePhone.size
+        let nameWeight = sidebar ? DesignTokens.Text.RowName.weight : DesignTokens.Text.RowNamePhone.weight
+        HStack(alignment: .center, spacing: 0) {
+            // The row's leading inset (where the needs-you dot used to sit).
+            // An agent inside an open folder sits one step in, under the folder's picture.
+            Color.clear.frame(width: indented ? DesignTokens.Space.rowLeadIndented : DesignTokens.Space.rowLead,
+                              height: 1)
+            AgentAvatar(name: row.title,
+                        badge: row.info.isUnreachable ? .offline : AgentAvatarBadge(row.group),
+                        badgeLabel: row.info.isUnreachable ? "offline" : row.group.label,
+                        diameter: avatar,
+                        glyphSize: sidebar ? DesignTokens.Size.avatarGlyphSidebar : DesignTokens.Size.avatarGlyphPhone,
+                        info: row.info)
+            .padding(.trailing, DesignTokens.Space.avatarGap)
+            VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
+                HStack(spacing: DesignTokens.Space.stackSmall) {
+                    Text(row.title).font(.system(size: nameSize * textScale, weight: nameWeight)).foregroundStyle(Palette.text)
+                        .lineLimit(1)
+                    if starred {
+                        Image(systemName: "star.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Palette.waiting)
+                            .accessibilityLabel("starred")
+                    }
+                    markers
+                    if showsBackgroundWork, row.group != .working, row.info.backgroundWorkTotal > 0 {
+                        BackgroundWorkMark(
+                            count: row.info.backgroundWorkTotal,
+                            sidebar: sidebar,
+                            spacing: 4,
+                            accessibilityLabel: "\(row.info.backgroundWorkTotal) running in background",
+                            identifier: "agent-row-background-\(row.info.paneID)"
+                        )
+                    }
+                    Spacer(minLength: DesignTokens.Space.stackSmall)
+                    if let age {
+                        Text(age)
+                            .font(Typography.app(sidebar ? DesignTokens.Text.RowAge.size : DesignTokens.Text.RowAgePhone.size))
+                            .foregroundStyle(Palette.textDim)
+                            .monospacedDigit()
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Palette.textFaint)
+                        .accessibilityHidden(true)
+                }
+                // The preview: what it is doing (folder · activity). A waiting agent's reads in
+                // the primary colour, like an unread message.
+                Text(Self.subtitle(row.info))
+                    .font(.system(size: (sidebar ? DesignTokens.Text.RowPreview.size
+                                                 : DesignTokens.Text.RowPreviewPhone.size) * textScale))
+                    .foregroundStyle(row.group == .needsYou ? Palette.text : Palette.textDim)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let account {
+                    Text(account)
+                        .font(Typography.machine(DesignTokens.Text.AccountLabel.size))
+                        .foregroundStyle(row.info.hasUnresolvedAccount ? Palette.textDim : Palette.textFaint)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.trailing, DesignTokens.Space.rowTrail)
+            .frame(maxWidth: .infinity)
+            .frame(height: (sidebar ? DesignTokens.Size.agentRow : DesignTokens.Size.agentRowPhone) * max(1, textScale),
+                   alignment: .center)
+            // The divider starts where the text starts, not under the avatar, and is one
+            // device pixel. The open row's highlight replaces it, and the row above the open
+            // row drops its own so no line touches the highlight.
+            .overlay(alignment: .bottom) {
+                if !isOpen && separator {
+                    Rectangle().fill(Palette.hairline).frame(height: 1 / displayScale)
+                        .padding(.trailing, DesignTokens.Space.rowTrail)
+                }
+            }
+        }
+        .background {
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.selection, style: .continuous).fill(Palette.surfaceRaised)
+                .padding(.horizontal, DesignTokens.Size.selectionInset)
+                .opacity(isOpen ? 1 : 0)
+                .animation(AppMotion.fade(reduceMotion: reduceMotion, duration: 0.14), value: isOpen)
+        }
+        .contentShape(Rectangle())
+        .accessibilityAddTraits(isOpen ? .isSelected : [])
+    }
+
+    /// The no-account and stale pills, after the name: neutral pills, never a status fill.
+    @ViewBuilder
+    private var markers: some View {
+            // The recorded account is gone from the registry, so this agent REFUSES to
+            // resume rather than come back on the default account and write to the wrong
+            // transcript. A person has to re-register the account, so it is a pill with
+            // text, not a colour cue: the died dot and words, never colour alone.
+            if row.info.hasUnresolvedAccount {
+                HStack(spacing: DesignTokens.Space.stackSmall) {
+                    StatusDot(.died)
+                    Text("no account")
+                        .font(Typography.app(DesignTokens.Text.MarkerPill.size, DesignTokens.Text.MarkerPill.weight))
+                        .foregroundStyle(Palette.text)
+                }
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(Capsule().fill(Palette.surfaceRaised))
+                .overlay(Capsule().stroke(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
+            }
+            // A DEGRADED peer (the daemon's 1 to 2 missed polls) still renders a live
+            // status badge, and `resolvedGroup` can surface a LAST-KNOWN blocked row into
+            // needs-you, so without a marker a stale guess reads exactly like a colleague
+            // genuinely waiting. Mark the row instead of suppressing the badge: hiding the
+            // needs-you signal would be the worse error of the two.
+            if row.showsUnconfirmedMarker {
+                Text("stale")
+                    .font(Typography.app(DesignTokens.Text.MarkerPill.size, DesignTokens.Text.MarkerPill.weight))
+                    .foregroundStyle(Palette.textDim)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(Capsule().fill(Palette.textDim.opacity(0.12)))
+                    // The LABEL is replaced for VoiceOver, so the visible word "stale" is no
+                    // longer findable by label. Carry an explicit identifier as well, which is
+                    // what the UI receipt asserts on. Without it the receipt failed on its
+                    // first CI run looking for a label that the modifier above had overwritten.
+                    .accessibilityIdentifier("agent-row-stale-marker")
+                    .accessibilityLabel(Text("status not confirmed on the last poll"))
+            }
+    }
+
+    /// "folder · activity": folder is the last path component of `cwd`, activity
+    /// is the stripped terminal title. Either may be missing; the pane id is the
+    /// last resort so a row is never subtitle-less.
+    static func subtitle(_ info: AgentInfo) -> String {
+        let folder = info.cwd
+            .map { URL(fileURLWithPath: $0).lastPathComponent }
+            .flatMap { $0.isEmpty || $0 == "/" ? nil : $0 }
+        switch (folder, info.activityText) {
+        case let (f?, a?): return "\(f) · \(a)"
+        case let (f?, nil): return f
+        case let (nil, a?): return a
+        case (nil, nil): return info.paneID
         }
     }
 }
@@ -6721,7 +6850,6 @@ struct TerminalPaneContent: View {
 
     private let router = InputRouter()
     private let promptLog: PromptLogStore?
-    private let rosterAgents: [AgentInfo]
     private let promptLogOpener: PromptLogOpener?
 
     /// `initialReply` pre-fills the reply box — used when opening a freshly-spawned
@@ -6733,7 +6861,7 @@ struct TerminalPaneContent: View {
     init(client: HerdrClient, paneID: String, title: String, agent: AgentInfo? = nil,
          initialReply: String = "", isForeground: Bool = true,
          onNavigate: @escaping (Int) -> Void = { _ in }, onClose: @escaping () -> Void = {},
-         promptLog: PromptLogStore? = nil, rosterAgents: [AgentInfo] = [],
+         promptLog: PromptLogStore? = nil,
          promptLogOpener: PromptLogOpener? = nil) {
         self.client = client
         self.paneID = paneID
@@ -6742,7 +6870,6 @@ struct TerminalPaneContent: View {
         self.onNavigate = onNavigate
         self.onClose = onClose
         self.promptLog = promptLog
-        self.rosterAgents = rosterAgents
         self.promptLogOpener = promptLogOpener
         _agent = State(initialValue: agent)
         _reply = State(initialValue: initialReply)
@@ -6952,6 +7079,9 @@ struct TerminalPaneContent: View {
     @AppStorage("ui.fontScale") private var uiFontScale: Double = 1.0
 
     var body: some View {
+        #if DEBUG
+        let _ = RosterRenderCounts.recordPane()
+        #endif
         // Observe the text-size setting so the pane chrome re-renders at the new scale.
         let _ = uiFontScale
         return ZStack(alignment: .top) {
@@ -7346,7 +7476,6 @@ struct TerminalPaneContent: View {
         // The slot can change under a block of the same height (its chrome).
         .onChange(of: composerCover) { _, cover in chatModel.setComposerCover(Double(cover)) }
         .onPreferenceChange(ChatCoveredKey.self) { chatCovered = $0 }
-        .onChange(of: rosterAgents) { _, _ in if chatSeen { syncSeenChat() } }
         // When the app returns to the foreground, reseed the FRONT pane the same way the
         // header refresh button does (bump streamGen → remount → a fresh keyframe, which
         // carries the scrollback on current servers; startBackfill()'s read is the fallback
@@ -7697,7 +7826,7 @@ struct TerminalPaneContent: View {
     private func syncSeenChat() {
         guard let promptLog else { return }
         if chatSeen {
-            promptLog.chatShown(paneID: paneID, model: chatModel, agents: rosterAgents, client: client)
+            promptLog.chatShown(paneID: paneID, model: chatModel, client: client)
         } else {
             promptLog.chatHidden(paneID: paneID)
         }
@@ -11691,6 +11820,8 @@ enum ScreenshotMock {
     case share, sharedAccess, sharedAccessHome
     // The home list's live status stream: an events_v2 daemon, and an older one.
     case liveEvents, liveEventsLegacy
+    // The same daemon with 105 agents and a status-event burst: the roster's render budget.
+    case rosterLive
     // The Agents home on a daemon that advertises `agent_forget`: archived rows offer Close (#380).
     case archivedClose
     // The Agents home on a machine with three running herdr sessions: the session pills (#347).
@@ -11737,6 +11868,7 @@ enum ScreenshotMock {
         case "serverupdate": return .serverUpdate
         case "desktopref": return .desktopReference
         case "liveevents-legacy": return .liveEventsLegacy
+        case "rosterlive": return .rosterLive
         case "pane": return .pane
         case "settings": return .settings
         case "share": return .share

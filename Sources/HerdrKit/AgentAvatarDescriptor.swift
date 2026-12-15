@@ -152,6 +152,62 @@ public enum AgentAvatarLookup {
     }
 }
 
+/// The roster's avatars by agent (`avatarKey`), for the app's avatar directory.
+///
+/// A roster publication carries every agent, but nearly every publication changes only a
+/// status, a turn or background work, never an avatar. `update` reports exactly which
+/// agents' avatars changed, so the directory redraws only those avatars rather than every
+/// avatar on screen, and a lookup is a dictionary read rather than a scan of the roster.
+/// It also reports whether anything a Gram sender lookup reads changed (names, machines,
+/// addressing), so Gram's avatars follow renames without following statuses.
+public struct AgentAvatarIndex: Equatable, Sendable {
+    /// What `AgentAvatarLookup` and the photo fetch read from an agent.
+    private struct SenderFields: Equatable, Sendable {
+        let key: String
+        let name: String?
+        let machineID: String?
+        let machineLabel: String?
+        let avatarTarget: String
+    }
+
+    public struct Change: Equatable, Sendable {
+        /// Agents whose listed avatar changed, appeared or disappeared.
+        public var avatarKeys: Set<String>
+        /// Whether a Gram sender lookup over the new roster may answer differently.
+        public var sendersChanged: Bool
+    }
+
+    /// The avatar each listed agent reports, by `avatarKey`. The first row with a key wins,
+    /// as a scan of the roster would.
+    public private(set) var reported: [String: AgentAvatarDescriptor?] = [:]
+    private var senders: [SenderFields] = []
+
+    public init() {}
+
+    public mutating func update(agents: [AgentInfo]) -> Change {
+        var next: [String: AgentAvatarDescriptor?] = [:]
+        next.reserveCapacity(agents.count)
+        for info in agents where next[info.avatarKey] == nil {
+            next[info.avatarKey] = .some(info.avatar)
+        }
+        var changed = Set<String>()
+        for (key, avatar) in next where reported[key] != .some(avatar) {
+            changed.insert(key)
+        }
+        for key in reported.keys where next[key] == nil {
+            changed.insert(key)
+        }
+        let nextSenders = agents.map {
+            SenderFields(key: $0.avatarKey, name: $0.name, machineID: $0.machineID,
+                         machineLabel: $0.machineLabel, avatarTarget: $0.avatarTarget)
+        }
+        let sendersChanged = nextSenders != senders
+        reported = next
+        senders = nextSenders
+        return Change(avatarKeys: changed, sendersChanged: sendersChanged)
+    }
+}
+
 /// What `agent.avatar.set` sends as `avatar`: a mascot, or a photo whose bytes travel
 /// alongside as `image_base64`. A nil choice clears the agent back to its initial tile.
 public enum AgentAvatarChoice: Equatable, Sendable {

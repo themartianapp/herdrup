@@ -601,6 +601,12 @@ public struct AgentRosterSnapshot: Equatable, Sendable {
     public let agents: [AgentInfo]
     public let accounts: [CredentialAccount]
     public let agentList: AgentList
+    /// Which group each row is in (`id:group`), sorted by id, so the order the
+    /// rows are shown in does not enter it. The list animates its rows when this changes:
+    /// an agent moving to another section, joining or leaving. A turn completing only
+    /// reorders rows within their group, which happens nearly continuously with many
+    /// agents working, and is not animated.
+    public let groupMembership: [String]
 
     public init(
         agents: [AgentInfo] = [],
@@ -609,7 +615,9 @@ public struct AgentRosterSnapshot: Equatable, Sendable {
     ) {
         self.agents = agents
         self.accounts = accounts
-        self.agentList = AgentList(agents: agents, livePaneIDs: livePaneIDs)
+        let agentList = AgentList(agents: agents, livePaneIDs: livePaneIDs)
+        self.agentList = agentList
+        self.groupMembership = agentList.rows.map { "\($0.id):\($0.group.rawValue)" }.sorted()
     }
 }
 

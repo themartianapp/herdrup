@@ -12,25 +12,47 @@ import HerdrKit
 /// is the old poll.
 @MainActor
 final class LiveEventsDriver: ObservableObject {
-    static let shared = LiveEventsDriver(eventsV2: ScreenshotMock.mode != .liveEventsLegacy)
+    static let shared = LiveEventsDriver(eventsV2: ScreenshotMock.mode != .liveEventsLegacy,
+                                         rosterLive: ScreenshotMock.mode == .rosterLive)
+
+    /// The `rosterlive` roster: 105 agents, the first 60 working, the rest idle.
+    static let rosterLiveAgents = 105
+    static let rosterLiveWorking = 60
+    /// How many working agents the burst turns blocked, one event each.
+    static let rosterLiveBurst = 50
 
     /// Whether this daemon advertises `events_v2` (in `ping` and `agent.list`).
     let eventsV2: Bool
+    /// The 105-agent roster (`rosterlive`) instead of the three-agent one.
+    let rosterLive: Bool
     @Published private(set) var agentListCalls = 0
     @Published private(set) var subscriptions = 0
 
-    private var statuses: [String: String] = [
-        "w1:p1": "working",
-        "build/w1:p2": "working",
-        "w1:p3": "idle",
-    ]
+    private var statuses: [String: String]
     private var continuation: AsyncThrowingStream<String, Error>.Continuation?
     private var streamGeneration = 0
     private var heartbeat: Task<Void, Never>?
+    private var burst: Task<Void, Never>?
     private var seq: UInt64 = 100
 
-    init(eventsV2: Bool) {
+    init(eventsV2: Bool, rosterLive: Bool = false) {
         self.eventsV2 = eventsV2
+        self.rosterLive = rosterLive
+        if rosterLive {
+            statuses = Dictionary(uniqueKeysWithValues: (0..<Self.rosterLiveAgents).map {
+                (Self.rosterLivePane($0), $0 < Self.rosterLiveWorking ? "working" : "idle")
+            })
+        } else {
+            statuses = [
+                "w1:p1": "working",
+                "build/w1:p2": "working",
+                "w1:p3": "idle",
+            ]
+        }
+    }
+
+    static func rosterLivePane(_ index: Int) -> String {
+        String(format: "w1:p%03d", index)
     }
 
     /// Answers `ping` and `agent.list`; nil lets MockTransport's canned answers serve
@@ -60,6 +82,22 @@ final class LiveEventsDriver: ObservableObject {
         statuses["build/w1:p2"] = "blocked"
         seq += 1
         continuation?.yield(#"{"seq":\#(seq),"event":"pane.agent_status_changed","data":{"pane_id":"build/w1:p2","workspace_id":"build/w1","agent_status":"blocked","input_pending":true,"input_prompt_kind":"confirm","agent":"codex","turn":2,"turn_epoch":1}}"#)
+    }
+
+    /// The shape of the watchdog hang: `rosterLiveBurst` working agents turn blocked one
+    /// by one, 20 ms apart, each with its own streamed event.
+    func emitBurst() {
+        burst?.cancel()
+        burst = Task { [weak self] in
+            for index in 0..<Self.rosterLiveBurst {
+                guard let self, !Task.isCancelled else { return }
+                let pane = Self.rosterLivePane(index)
+                self.statuses[pane] = "blocked"
+                self.seq += 1
+                self.continuation?.yield(#"{"seq":\#(self.seq),"event":"pane.agent_status_changed","data":{"pane_id":"\#(pane)","workspace_id":"w1","agent_status":"blocked","input_pending":true,"input_prompt_kind":"confirm","agent":"codex","turn":2,"turn_epoch":1}}"#)
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+        }
     }
 
     /// A local row turns blocked while the stream is behind: its event is among the
@@ -107,6 +145,14 @@ final class LiveEventsDriver: ObservableObject {
     private func agentList() -> String {
         func status(_ pane: String) -> String { statuses[pane] ?? "idle" }
         let origin = eventsV2 ? #","origin_capabilities":{"live_handoff":true,"events_v2":true}"# : ""
+        if rosterLive {
+            let rows = (0..<Self.rosterLiveAgents).map { index in
+                let pane = Self.rosterLivePane(index)
+                let name = String(format: "agent-%03d", index)
+                return #"{"pane_id":"\#(pane)","name":"\#(name)","agent":"codex","agent_status":"\#(status(pane))","cwd":"/root/herdr","terminal_title_stripped":"task \#(index)"}"#
+            }
+            return #"{"id":"mock","result":{"type":"agent_list","agents":[\#(rows.joined(separator: ","))]\#(origin)}}"#
+        }
         return #"""
         {"id":"mock","result":{"type":"agent_list","agents":[
           {"pane_id":"w1:p1","name":"lead","agent":"claude","agent_status":"\#(status("w1:p1"))","cwd":"/root/herdr","terminal_title_stripped":"wiring the relay"},
@@ -119,8 +165,11 @@ final class LiveEventsDriver: ObservableObject {
 
 /// The home list over `LiveEventsDriver`, with the controls and counters the
 /// UI test drives. Nothing here animates, so XCUITest reaches idle.
+///
+/// The harness does not observe the driver: its counters are their own view, so a counter
+/// changing never re-renders the home (whose render counts `rosterlive` measures).
 struct LiveEventsHarness: View {
-    @ObservedObject var driver: LiveEventsDriver
+    let driver: LiveEventsDriver
     @State private var client: HerdrClient
 
     init(driver: LiveEventsDriver) {
@@ -130,14 +179,28 @@ struct LiveEventsHarness: View {
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
-            TerminalHomeView(client: client, onDisconnect: {}, onTrustHostKey: { _ in false })
+            if driver.rosterLive {
+                // Eager, so every row of the open sections is built and counted, not only
+                // the ones a lazy stack has on screen.
+                TerminalHomeView(client: client, onDisconnect: {}, onTrustHostKey: { _ in false },
+                                 forceEagerAgentRosterStack: true,
+                                 onAgentListDisplayedRosterChange: { _ in RosterRenderCounts.recordPublication() })
+            } else {
+                TerminalHomeView(client: client, onDisconnect: {}, onTrustHostKey: { _ in false })
+            }
             VStack(alignment: .leading, spacing: 6) {
-                Text("list=\(driver.agentListCalls) subscribe=\(driver.subscriptions)")
-                    .accessibilityIdentifier("live-events-counters")
+                LiveEventsCounters(driver: driver)
+                if driver.rosterLive {
+                    RosterRenderProbe()
+                }
                 HStack(spacing: 6) {
-                    control("status", id: "live-emit-status", action: driver.emitRemoteBlocked)
-                    control("lagged", id: "live-emit-lagged", action: driver.emitLagged)
-                    control("drop", id: "live-drop-stream", action: driver.dropStream)
+                    if driver.rosterLive {
+                        control("burst", id: "live-emit-burst", action: driver.emitBurst)
+                    } else {
+                        control("status", id: "live-emit-status", action: driver.emitRemoteBlocked)
+                        control("lagged", id: "live-emit-lagged", action: driver.emitLagged)
+                        control("drop", id: "live-drop-stream", action: driver.dropStream)
+                    }
                 }
             }
             .font(.system(size: 11, design: .monospaced))
@@ -156,6 +219,54 @@ struct LiveEventsHarness: View {
             .frame(minHeight: 32)
             .background(Color.white.opacity(0.2), in: RoundedRectangle(cornerRadius: 6))
             .accessibilityIdentifier(id)
+    }
+}
+
+/// The served `agent.list` and `events.subscribe` counts (`live-events-counters`).
+private struct LiveEventsCounters: View {
+    @ObservedObject var driver: LiveEventsDriver
+
+    var body: some View {
+        Text("list=\(driver.agentListCalls) subscribe=\(driver.subscriptions)")
+            .accessibilityIdentifier("live-events-counters")
+    }
+}
+
+/// For the UI tests: how much of the roster redraws. Roster publications (the displayed
+/// roster changing), agent row bodies, avatar bodies, and mounted pane bodies, so a test can
+/// hold a burst of live events to a render budget (`roster-render-counters`).
+@MainActor
+enum RosterRenderCounts {
+    private(set) static var publications = 0
+    private(set) static var rows = 0
+    private(set) static var avatars = 0
+    private(set) static var panes = 0
+
+    static func recordPublication() { publications += 1 }
+    static func recordRow() { rows += 1 }
+    static func recordAvatar() { avatars += 1 }
+    static func recordPane() { panes += 1 }
+
+    static var summary: String {
+        "pub=\(publications) rows=\(rows) avatars=\(avatars) panes=\(panes)"
+    }
+}
+
+/// The `roster-render-counters` probe: `RosterRenderCounts` as its text, polled. Its own view
+/// and state, so the poll re-renders this probe alone, never the list whose rows it counts.
+private struct RosterRenderProbe: View {
+    @State private var summary = ""
+
+    var body: some View {
+        Text(summary)
+            .accessibilityIdentifier("roster-render-counters")
+            .task {
+                while !Task.isCancelled {
+                    let next = RosterRenderCounts.summary
+                    if next != summary { summary = next }
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                }
+            }
     }
 }
 #endif

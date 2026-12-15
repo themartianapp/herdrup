@@ -23,7 +23,16 @@ final class AgentAvatarDirectory {
     /// The owner, on a server that advertises `agent_avatar`. False for guests and older
     /// servers: the Avatar… entry points are hidden and nothing can be set.
     var canEdit = false
-    private(set) var agents: [AgentInfo] = []
+    /// The roster, for Gram sender lookups. Not observed: a roster publication changes
+    /// statuses far more often than avatars, and observing it redrew every avatar on screen
+    /// on every publication. Avatars observe their agent's slot, Gram lookups
+    /// `senderRevision`.
+    @ObservationIgnored private var agents: [AgentInfo] = []
+    @ObservationIgnored private var index = AgentAvatarIndex()
+    @ObservationIgnored private var slots: [String: AgentAvatarSlot] = [:]
+    /// Bumped when a Gram sender lookup over the roster may answer differently (a rename,
+    /// an agent joining or leaving), so Gram avatars follow those and nothing else.
+    private var senderRevision = 0
     private var pending: [String: AgentAvatarPendingChange] = [:]
     /// Bumped when a photo finishes loading or fails, so views waiting on it redraw.
     private(set) var imageRevision = 0
@@ -37,9 +46,17 @@ final class AgentAvatarDirectory {
         self.cache = cache
     }
 
-    /// The roster changed: keep it for lookups, and drop pending changes it now reflects.
+    /// The roster changed: keep it for lookups, redraw only the avatars whose agent's
+    /// avatar changed, and drop pending changes it now reflects.
     func update(agents next: [AgentInfo]) {
-        if next != agents { agents = next }
+        if next != agents {
+            agents = next
+            let change = index.update(agents: next)
+            for key in change.avatarKeys {
+                slots[key]?.reported = index.reported[key]
+            }
+            if change.sendersChanged { senderRevision &+= 1 }
+        }
         settlePending()
     }
 
@@ -49,15 +66,21 @@ final class AgentAvatarDirectory {
     func descriptor(for info: AgentInfo) -> AgentAvatarDescriptor? {
         let key = info.avatarKey
         if let change = pending[key] { return change.descriptor }
-        return latest(info).avatar
-    }
-
-    func latest(_ info: AgentInfo) -> AgentInfo {
-        agents.first { $0.avatarKey == info.avatarKey } ?? info
+        return slot(for: key).reported ?? info.avatar
     }
 
     func agent(forGramSender from: String) -> AgentInfo? {
-        AgentAvatarLookup.agent(forGramSender: from, in: agents)
+        _ = senderRevision
+        return AgentAvatarLookup.agent(forGramSender: from, in: agents)
+    }
+
+    /// The observed cell for one agent's reported avatar, made on first use (a view's body
+    /// may ask; the dictionary is not observed, the slot's value is).
+    private func slot(for key: String) -> AgentAvatarSlot {
+        if let slot = slots[key] { return slot }
+        let slot = AgentAvatarSlot(reported: index.reported[key])
+        slots[key] = slot
+        return slot
     }
 
     // MARK: photos
@@ -136,9 +159,21 @@ final class AgentAvatarDirectory {
 
     private func settlePending() {
         for (key, change) in pending {
-            guard let reported = agents.first(where: { $0.avatarKey == key }) else { continue }
-            if change.isSettled(by: reported.avatar) { pending[key] = nil }
+            guard let reported = index.reported[key] else { continue }
+            if change.isSettled(by: reported) { pending[key] = nil }
         }
+    }
+}
+
+/// One agent's avatar as the roster reports it: `.some(nil)` for a listed agent with no
+/// picture, nil while the agent is not listed (the view's own copy is used then). Written
+/// only when that agent's avatar changes, so only its avatars redraw.
+@Observable
+final class AgentAvatarSlot {
+    var reported: AgentAvatarDescriptor??
+
+    init(reported: AgentAvatarDescriptor??) {
+        self.reported = reported
     }
 }
 
@@ -193,6 +228,9 @@ struct AgentAvatarView: View {
     }
 
     var body: some View {
+        #if DEBUG
+        let _ = RosterRenderCounts.recordAvatar()
+        #endif
         let agent = agent
         let descriptor = agent.flatMap { info in directory.map { $0.descriptor(for: info) } ?? info.avatar }
         let appearance = AgentAvatarAppearance.resolve(descriptor)

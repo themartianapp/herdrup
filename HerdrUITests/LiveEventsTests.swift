@@ -65,7 +65,66 @@ final class LiveEventsTests: XCTestCase {
         XCTAssertEqual(counters(app).subscribe, 0, "no events_v2, no subscription")
     }
 
+    /// The 105-agent watchdog hang (0x8BADF00D): every live event re-rendered the whole list,
+    /// every avatar and every pane kept mounted behind it, on the main thread. A burst of 50
+    /// status events must reach the list as a few publications that redraw only the rows
+    /// that changed, and must not redraw the hidden pane at all. The budgets sit far below
+    /// one full redraw per event (50 publications, about 3000 row and avatar bodies over
+    /// the 60 open rows, 50 hidden pane bodies) and well above what the changed rows cost.
+    func testStatusBurstOnALargeRosterStaysWithinItsRenderBudget() {
+        let phone = UIDevice.current.userInterfaceIdiom != .pad
+        let app = XCUIApplication.launched(mock: "rosterlive")
+        let first = row(app, "w1:p000")
+        XCTAssertTrue(first.exists(within: 15), "the 105-agent roster should be listed")
+        XCTAssertEqual(first.value as? String, "working")
+        _ = waitForSettledSubscription(app)
+
+        if phone {
+            // A pane kept mounted behind the list, as after reading one agent and going back.
+            first.tap()
+            let back = app.buttons["Back"].firstMatch
+            XCTAssertTrue(back.exists(within: 10), "the agent's pane should open")
+            back.tap()
+            XCTAssertTrue(poll(5, every: 0.25) { first.isHittable }, "back on the list")
+            // Kept: the pane's open and close renders land before the count is taken.
+            Thread.sleep(forTimeInterval: 1.5)
+        }
+        let before = renders(app)
+        XCTAssertGreaterThan(before.rows, 0, "the probe counts row renders: \(before)")
+
+        app.buttons["live-emit-burst"].tap()
+        let last = row(app, "w1:p049")
+        XCTAssertTrue(poll(8, every: 0.25) { last.value as? String == "needs you" },
+                      "the burst's last event should move its row into needs you")
+        XCTAssertEqual(first.value as? String, "needs you", "every event of the burst is applied")
+        // Kept: the probe polls every 250 ms; the trailing publication and its renders land.
+        Thread.sleep(forTimeInterval: 1)
+        let after = renders(app)
+
+        XCTAssertLessThanOrEqual(after.publications - before.publications, 15,
+                                 "50 events publish about once per 250 ms, not once each: \(before) → \(after)")
+        XCTAssertLessThanOrEqual(after.rows - before.rows, 400,
+                                 "only the rows that changed redraw: \(before) → \(after)")
+        XCTAssertLessThanOrEqual(after.avatars - before.avatars, 400,
+                                 "only the changed agents' avatars redraw: \(before) → \(after)")
+        if phone {
+            XCTAssertGreaterThan(before.panes, 0, "the opened pane was counted: \(before)")
+            XCTAssertLessThanOrEqual(after.panes - before.panes, 2,
+                                     "the pane hidden behind the list does not redraw with it: \(before) → \(after)")
+        }
+    }
+
     // MARK: - Helpers
+
+    private func renders(_ app: XCUIApplication) -> (publications: Int, rows: Int, avatars: Int, panes: Int) {
+        let label = app.staticTexts["roster-render-counters"].label
+        var values: [String: Int] = [:]
+        for pair in label.split(separator: " ") {
+            let parts = pair.split(separator: "=")
+            if parts.count == 2, let value = Int(parts[1]) { values[String(parts[0])] = value }
+        }
+        return (values["pub"] ?? -1, values["rows"] ?? -1, values["avatars"] ?? -1, values["panes"] ?? -1)
+    }
 
     private func row(_ app: XCUIApplication, _ pane: String) -> XCUIElement {
         app.descendants(matching: .any).matching(identifier: "agent-row-\(pane)").firstMatch
