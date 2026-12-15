@@ -59,6 +59,7 @@ final class ChatMathTests: XCTestCase {
             (#"\(f(x)\)"#, "f(x)"), (#"\[a = b\]"#, "a = b"), (#"\(α\)"#, "α"),
             (#"the array has \(2n\) elements"#, "2n"), (#"\(xy\)"#, "xy"), (#"\(n!\)"#, "n!"),
             (#"\(dx\)"#, "dx"), (#"\(i, j\)"#, "i, j"), (#"\(3x\)"#, "3x"),
+            (#"where \(x.\)"#, "x."), (#"\(a, b.\)"#, "a, b."),
         ] {
             XCTAssertEqual(spans(text).map(\.source), [source], text)
         }
