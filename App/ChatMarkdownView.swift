@@ -14,13 +14,25 @@ struct ChatMarkdownView: View {
     /// `.image(path:alt:)` blocks drawn by `ChatReplyImageView`.
     var parseImages: Bool = false
 
-    @Environment(\.chatTextScale) private var chatTextScale
-    private var textScale: CGFloat { chatTextScale * tone.scale }
-    private var dim: Bool { tone.dim }
     /// Parsed once per `(text, parseImages)` (`ChatMarkdownCache`): a redraw of the same reply,
     /// or the same reply drawn again after it scrolled out of the drawn window, does not parse
     /// it again.
     private var blocks: [ChatMarkdownBlock] { ChatMarkdownCache.blocks(markdown, parseImages: parseImages) }
+
+    var body: some View {
+        ChatMarkdownBlocksView(blocks: blocks, tone: tone)
+    }
+}
+
+/// Parsed reply blocks stacked as native views; a block directive (callout, details, section)
+/// draws its own blocks with another of these, in the same tone and text scale.
+struct ChatMarkdownBlocksView: View {
+    let blocks: [ChatMarkdownBlock]
+    let tone: ChatMarkdownTone
+
+    @Environment(\.chatTextScale) private var chatTextScale
+    private var textScale: CGFloat { chatTextScale * tone.scale }
+    private var dim: Bool { tone.dim }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -75,6 +87,19 @@ struct ChatMarkdownView: View {
                 }
         case .rule:
             Rectangle().fill(Palette.hairlineQuiet).frame(height: 1).padding(.vertical, 4)
+        case .callout(let kind, let title, let body):
+            ChatCalloutCard(kind: kind, title: title, blocks: body, tone: tone)
+        case .details(let title, let body):
+            ChatDetailsBlock(title: title, blocks: body, tone: tone)
+        case .section(let title, let body):
+            VStack(alignment: .leading, spacing: 8) {
+                if let title {
+                    ChatInlineText(markdown: title, size: 16 * textScale, weight: .semibold, dim: dim)
+                        .foregroundStyle(tone.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                ChatMarkdownBlocksView(blocks: body, tone: tone)
+            }
         }
     }
 
@@ -103,6 +128,97 @@ struct ChatMarkdownView: View {
             }
         }
         .padding(.leading, CGFloat(item.depth) * 18 + 20)
+    }
+}
+
+/// A `:::note`/`:::warning`/… callout: a neutral card like the code block and table (hairline
+/// border, raised surface, tile radius; no per-kind colour, owner rule), its kind's symbol in
+/// the dim ink, its title semibold, then its blocks.
+struct ChatCalloutCard: View {
+    let kind: String
+    let title: String
+    let blocks: [ChatMarkdownBlock]
+    let tone: ChatMarkdownTone
+
+    @Environment(\.chatTextScale) private var chatTextScale
+    private var textScale: CGFloat { chatTextScale * tone.scale }
+    private static let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous)
+
+    static func symbol(_ kind: String) -> String {
+        switch kind {
+        case "tip": "lightbulb"
+        case "important": "exclamationmark.bubble"
+        case "warning": "exclamationmark.triangle"
+        case "caution": "exclamationmark.octagon"
+        case "insight": "sparkles"
+        default: "info.circle"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: Self.symbol(kind))
+                    .font(.system(size: 14 * textScale, weight: .semibold))
+                    .foregroundStyle(Palette.textDim)
+                    .accessibilityHidden(true)
+                ChatInlineText(markdown: title, size: 16 * textScale, weight: .semibold, dim: tone.dim)
+                    .foregroundStyle(tone.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !blocks.isEmpty {
+                ChatMarkdownBlocksView(blocks: blocks, tone: tone)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Palette.surface, in: Self.shape)
+        .overlay(Self.shape.strokeBorder(Palette.hairline, lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat-markdown-callout-\(kind)")
+    }
+}
+
+/// A `:::details` block: its title as a tappable summary with a chevron, collapsed until
+/// tapped (per view, not persisted).
+struct ChatDetailsBlock: View {
+    let title: String
+    let blocks: [ChatMarkdownBlock]
+    let tone: ChatMarkdownTone
+
+    @State private var expanded = false
+    @Environment(\.chatTextScale) private var chatTextScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var textScale: CGFloat { chatTextScale * tone.scale }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) {
+                    expanded.toggle()
+                }
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10 * textScale, weight: .bold))
+                        .foregroundStyle(Palette.textDim)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                    ChatInlineText(markdown: title, size: 16 * textScale, weight: .semibold, dim: tone.dim)
+                        .foregroundStyle(tone.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+            .accessibilityIdentifier("chat-markdown-details")
+            if expanded {
+                ChatMarkdownBlocksView(blocks: blocks, tone: tone)
+                    .padding(.leading, 18 * textScale)
+            }
+        }
     }
 }
 

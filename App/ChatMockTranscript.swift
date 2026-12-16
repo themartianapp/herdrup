@@ -136,6 +136,10 @@ final class ChatMockConversation: @unchecked Sendable {
     /// turn whose reply holds TeX: the owner's sentence with an inline `$…$` formula, a table
     /// cell formula, a display `$$…$$` block, and prices and `$HOME` that stay prose.
     static let math = ProcessInfo.processInfo.environment["HERDR_MOCK_CHAT_MATH"] == "1"
+    /// `HERDR_MOCK_CHAT_CALLOUTS=1`: a finished owner turn whose reply holds omp block
+    /// directives: a titled warning, an untitled tip around a list and code, a collapsed
+    /// details block, and `::::tabs` with two `:::tab` sections.
+    static let callouts = ProcessInfo.processInfo.environment["HERDR_MOCK_CHAT_CALLOUTS"] == "1"
     /// `HERDR_MOCK_CHAT_IMAGES=1` (or `unsupported`): adds a finished reply turn with inline
     /// Markdown + HTML local images (PNG thumbnail, GIF `thumbnail_unavailable` fallback,
     /// `not_found` fallback chip, and a fenced code block that must not render as an image).
@@ -803,9 +807,52 @@ final class ChatMockConversation: @unchecked Sendable {
         }
         var result: [[[String: Any]]] = [first]
         if Self.math { result.append(math) }
+        if Self.callouts { result.append(Self.calloutsTurn(at: Self.today(15, 30))) }
         if Self.images { result.append(Self.imagesTurn(at: Self.today(15, 45), author: "owner", authorName: nil)) }
         result.append(second)
         return result
+    }
+
+    private static func calloutsTurn(at ts: UInt64) -> [[String: Any]] {
+        [
+            Self.entry("oc1u", ts, ["kind": "user", "author": "owner",
+                                    "text": "Can every agent sleep when its pane is hidden?"]),
+            Self.entry("oc1r", ts + 30_000, [
+                "kind": "reply", "final": true,
+                "text": """
+                Short answer: not yet.
+
+                :::warning Only some agents can sleep at first
+                An agent only reports it can sleep once its integration restarts.
+                :::
+
+                :::tip
+                Restart the integrations in this order:
+
+                1. `herdr integration install pi`
+                2. `herdr integration install claude`
+
+                ```sh
+                herdr server reload-agent-manifests
+                ```
+                :::
+
+                :::details Why the order matters
+                The second install reads the manifest the first one wrote.
+                :::
+
+                ::::tabs
+                :::tab Linux
+                Sleep is on by default.
+                :::
+                :::tab macOS
+                Sleep needs **Full Disk Access**.
+                :::
+                ::::
+                """,
+            ]),
+            Self.entry("oc1e", ts + 31_000, ["kind": "turn_end", "status": "done"]),
+        ]
     }
 
     private static func imagesTurn(at ts: UInt64, author: String, authorName: String?) -> [[String: Any]] {
