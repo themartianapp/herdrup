@@ -19,7 +19,14 @@ enum ChatMessageText {
     /// what is copied pastes back into a markdown or TeX editor as the same formula.
     static func readable(_ markdown: String) -> AttributedString {
         var out = AttributedString()
-        for block in ChatMarkdown.blocks(markdown) {
+        append(ChatMarkdown.blocks(markdown), to: &out)
+        return out
+    }
+
+    /// Each block after the last, a blank line apart; a block directive as its title line
+    /// (strongly emphasised) and then its own blocks.
+    private static func append(_ blocks: [ChatMarkdownBlock], to out: inout AttributedString) {
+        for block in blocks {
             if !out.characters.isEmpty { out += AttributedString("\n\n") }
             switch block {
             case .paragraph(let text), .quote(let text):
@@ -50,9 +57,14 @@ enum ChatMessageText {
                 out += AttributedString(label)
             case .rule:
                 out += AttributedString("———")
+            case .callout(_, let title, let body), .details(let title, let body):
+                out += strong(AttributedString(title))
+                append(body, to: &out)
+            case .section(let title, let body):
+                if let title { out += strong(AttributedString(title)) }
+                append(body, to: &out)
             }
         }
-        return out
     }
 
     /// What Copy puts on the clipboard for a rendered-markdown message.

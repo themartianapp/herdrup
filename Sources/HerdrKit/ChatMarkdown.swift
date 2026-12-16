@@ -4,7 +4,7 @@ import Foundation
 /// headings, lists, fenced code, GitHub tables, quotes and rules. Inline styling (bold,
 /// italic, inline code, links) stays in each block's text for the view to render; only the
 /// block split — the part with real logic — lives here, where it is unit-tested on Linux.
-public enum ChatMarkdownBlock: Equatable, Sendable {
+public indirect enum ChatMarkdownBlock: Equatable, Sendable {
     case paragraph(String)
     case heading(level: Int, String)
     /// Items keep their own inline markdown. `start` is the first number of an ordered list.
@@ -26,6 +26,14 @@ public enum ChatMarkdownBlock: Equatable, Sendable {
     case table(header: [String], rows: [[String]])
     case quote(String)
     case rule
+    /// A `:::note` / `:::tip` / `:::important` / `:::warning` / `:::caution` / `:::insight`
+    /// directive: `kind` is the name, `title` the opener's title or the capitalized name.
+    case callout(kind: String, title: String, blocks: [ChatMarkdownBlock])
+    /// A `:::details` directive, collapsed by default; `title` defaults to "Details".
+    case details(title: String, blocks: [ChatMarkdownBlock])
+    /// Any other directive (`tabs`/`tab`, `columns`/`column`, `cards`/`card`, `steps`,
+    /// `stats`, `tree`, unknown names): its optional title as a bold line, then its body.
+    case section(title: String?, blocks: [ChatMarkdownBlock])
 }
 
 public struct ChatMarkdownListItem: Equatable, Sendable {
@@ -59,12 +67,169 @@ public enum ChatMarkdown {
     /// `parseMath: false` leaves display formulas as paragraph text (Gram, which does not
     /// draw them). `parseImages: true` extracts validated local image references (`![alt](/path)`
     /// and `<img src="/path">`) in paragraphs, list items, and blockquotes — enabled ONLY for
-    /// assistant replies. Headings and tables keep their text verbatim.
+    /// assistant replies. Headings and tables keep their text verbatim. `parseDirectives: false`
+    /// leaves `:::name` block directives as text (Gram).
     public static func blocks(
         _ markdown: String,
         parseFences: Bool = true,
         parseMath: Bool = true,
-        parseImages: Bool = false
+        parseImages: Bool = false,
+        parseDirectives: Bool = true
+    ) -> [ChatMarkdownBlock] {
+        if parseDirectives, markdown.contains(":::"),
+           let tree = directiveTree(markdown, parseFences: parseFences, parseMath: parseMath) {
+            return directiveBlocks(tree, parseFences: parseFences, parseMath: parseMath, parseImages: parseImages)
+        }
+        return flatBlocks(markdown, parseFences: parseFences, parseMath: parseMath, parseImages: parseImages)
+    }
+
+    // MARK: - Block directives
+
+    /// The callout names; any other directive name is a plain `.section`.
+    public static let calloutKinds: Set<String> = ["note", "tip", "important", "warning", "caution", "insight"]
+
+    private final class DirectiveNode {
+        let name: String
+        let title: String?
+        let colons: Int
+        var items: [DirectiveItem] = []
+        init(name: String, title: String?, colons: Int) {
+            self.name = name
+            self.title = title
+            self.colons = colons
+        }
+    }
+
+    private enum DirectiveItem {
+        case text([String])
+        case node(DirectiveNode)
+    }
+
+    /// The directive structure of `markdown` in one pass, or nil when it has no directive line
+    /// (so plain text keeps the exact flat parse). Lines inside fenced code and display math
+    /// are never directives; an opener without its closer closes at the end of the text, and
+    /// a closer without its opener is dropped.
+    private static func directiveTree(_ markdown: String, parseFences: Bool, parseMath: Bool) -> DirectiveNode? {
+        let lines = markdown
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .components(separatedBy: "\n")
+        let root = DirectiveNode(name: "", title: nil, colons: 0)
+        var stack = [root]
+        var run: [String] = []
+        var sawDirective = false
+        var fence: String?
+
+        func flushRun() {
+            guard !run.isEmpty else { return }
+            stack[stack.count - 1].items.append(.text(run))
+            run = []
+        }
+
+        var i = 0
+        while i < lines.count {
+            let line = lines[i]
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if let open = fence {
+                run.append(line)
+                if trimmed.hasPrefix(open) { fence = nil }
+                i += 1
+                continue
+            }
+            if parseFences, trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                fence = String(trimmed.prefix(3))
+                run.append(line)
+                i += 1
+                continue
+            }
+            if parseMath, trimmed.hasPrefix("$$") || trimmed.hasPrefix("\\["),
+               let (_, next) = ChatMath.displayBlock(lines, at: i) {
+                run.append(contentsOf: lines[i..<next])
+                i = next
+                continue
+            }
+            if let colons = directiveCloser(line) {
+                sawDirective = true
+                if let index = stack.lastIndex(where: { $0.colons == colons }), index > 0 {
+                    flushRun()
+                    stack.removeSubrange((index)...)
+                }
+                i += 1
+                continue
+            }
+            if let opener = directiveOpener(line) {
+                sawDirective = true
+                flushRun()
+                let node = DirectiveNode(name: opener.name, title: opener.title, colons: opener.colons)
+                stack[stack.count - 1].items.append(.node(node))
+                stack.append(node)
+                i += 1
+                continue
+            }
+            run.append(line)
+            i += 1
+        }
+        guard sawDirective else { return nil }
+        flushRun()
+        return root
+    }
+
+    private static func directiveBlocks(
+        _ node: DirectiveNode, parseFences: Bool, parseMath: Bool, parseImages: Bool
+    ) -> [ChatMarkdownBlock] {
+        var blocks: [ChatMarkdownBlock] = []
+        for item in node.items {
+            switch item {
+            case .text(let lines):
+                blocks += flatBlocks(lines.joined(separator: "\n"),
+                                     parseFences: parseFences, parseMath: parseMath, parseImages: parseImages)
+            case .node(let child):
+                let body = directiveBlocks(child, parseFences: parseFences, parseMath: parseMath, parseImages: parseImages)
+                if calloutKinds.contains(child.name) {
+                    blocks.append(.callout(kind: child.name, title: child.title ?? child.name.capitalized, blocks: body))
+                } else if child.name == "details" {
+                    blocks.append(.details(title: child.title ?? "Details", blocks: body))
+                } else {
+                    blocks.append(.section(title: child.title, blocks: body))
+                }
+            }
+        }
+        return blocks
+    }
+
+    /// Up to three spaces, then at least three colons.
+    private static func directiveColons(_ line: String) -> (colons: Int, rest: Substring)? {
+        let indent = line.prefix { $0 == " " }.count
+        guard indent <= 3 else { return nil }
+        let afterIndent = line.dropFirst(indent)
+        let colons = afterIndent.prefix { $0 == ":" }.count
+        guard colons >= 3 else { return nil }
+        return (colons, afterIndent.dropFirst(colons))
+    }
+
+    /// `^ {0,3}(:{3,})([a-z]+)(?:[ \t]+(.*))?$`; an empty title is no title.
+    private static func directiveOpener(_ line: String) -> (colons: Int, name: String, title: String?)? {
+        guard let (colons, rest) = directiveColons(line) else { return nil }
+        let name = rest.prefix { ("a"..."z").contains($0) }
+        guard !name.isEmpty else { return nil }
+        let after = rest.dropFirst(name.count)
+        guard after.isEmpty || after.first == " " || after.first == "\t" else { return nil }
+        let title = after.trimmingCharacters(in: .whitespaces)
+        return (colons, String(name), title.isEmpty ? nil : title)
+    }
+
+    /// A line of only colons (three or more; trailing spaces allowed): their count.
+    private static func directiveCloser(_ line: String) -> Int? {
+        guard let (colons, rest) = directiveColons(line),
+              rest.allSatisfy({ $0 == " " || $0 == "\t" }) else { return nil }
+        return colons
+    }
+
+    private static func flatBlocks(
+        _ markdown: String,
+        parseFences: Bool,
+        parseMath: Bool,
+        parseImages: Bool
     ) -> [ChatMarkdownBlock] {
         let lines = markdown
             .replacingOccurrences(of: "\r\n", with: "\n")

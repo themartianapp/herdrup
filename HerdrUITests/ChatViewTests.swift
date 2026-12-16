@@ -511,6 +511,42 @@ final class ChatViewTests: XCTestCase {
         attach(app, "chat-math-largest-text")
     }
 
+    /// `HERDR_MOCK_CHAT_CALLOUTS=1`: omp's `:::` block directives draw as blocks, not as their
+    /// source. The titled warning is a callout card with its title, the details block opens on
+    /// a tap, the tabs' sections show their labels, and no `:::` marker is left in the reply.
+    func testRepliesDrawDirectiveBlocks() {
+        let app = launch("chatview", ["HERDR_MOCK_CHAT_CALLOUTS": "1"])
+        openAgent("herdr-app", in: app)
+        let chat = app.descendants(matching: .any)["chat-view"].firstMatch
+        XCTAssertTrue(chat.exists(within: 10))
+        XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
+
+        let warning = app.descendants(matching: .any)["chat-markdown-callout-warning"].firstMatch
+        XCTAssertTrue(warning.exists(within: 8), app.debugDescription)
+        for _ in 0..<10 where !warning.isHittable { chat.swipeDown(velocity: .slow) }
+        XCTAssertTrue(warning.isHittable, "the warning callout should come into view")
+        XCTAssertTrue(warning.staticTexts["Only some agents can sleep at first"].exists,
+                      "the callout shows its title")
+        XCTAssertTrue(app.descendants(matching: .any)["chat-markdown-callout-tip"].exists,
+                      "the untitled tip is a callout too")
+
+        let markers = app.staticTexts.matching(NSPredicate(format: "label CONTAINS ':::'"))
+        XCTAssertEqual(markers.count, 0, "no directive marker is shown as text")
+
+        let details = app.descendants(matching: .any)["chat-markdown-details"].firstMatch
+        XCTAssertTrue(details.exists, "the details block is drawn")
+        let hidden = app.staticTexts["The second install reads the manifest the first one wrote."]
+        XCTAssertFalse(hidden.exists, "details start folded")
+        for _ in 0..<10 where !details.isHittable { chat.swipeUp(velocity: .slow) }
+        details.tap()
+        XCTAssertTrue(hidden.exists(within: 3), "a tap opens the details block")
+
+        for _ in 0..<10 where !app.staticTexts["macOS"].isHittable { chat.swipeUp(velocity: .slow) }
+        XCTAssertTrue(app.staticTexts["Linux"].exists && app.staticTexts["macOS"].exists,
+                      "each tab shows as a titled section")
+        attach(app, "chat-directive-blocks")
+    }
+
     /// `HERDR_MOCK_CHAT_IMAGES=1`: inline reply images render thumbnails (including GIF fallback
     /// on `thumbnail_unavailable`), show a neutral fallback chip on `not_found`, and never render
     /// image syntax inside fenced code blocks.
