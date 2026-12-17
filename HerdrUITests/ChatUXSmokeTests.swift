@@ -130,6 +130,31 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertTrue(poll(5, every: 0.1) { abs(chat.frame.width - initialWidth) < 1 })
     }
 
+    func testChatToolsSlidePreservesTheSelectedTabAndDraft() {
+        let app = launch(environment: ["HERDR_NO_ANIMATIONS": "0", "HERDR_CHAT_UX_TOOLS": "1", "HERDR_CHAT_UX_STATIC": "1"])
+        let toggle = app.buttons["chat-tools-toggle"]
+        let draft = app.textViews["terminal-reply-input"]
+        let panel = element(app, "chat-tools-panel")
+        XCTAssertTrue(draft.exists(within: 8))
+        draft.tap()
+        draft.typeText("Keep this draft")
+        toggle.tap()
+        XCTAssertTrue(panel.exists(within: 5))
+        app.buttons["chat-tool-prompts"].tap()
+        let search = app.textFields["chat-tools-prompts-field"]
+        XCTAssertTrue(search.exists(within: 5))
+        search.tap()
+        search.typeText("Check")
+        app.buttons["chat-tools-close"].tap()
+        XCTAssertTrue(poll(5, every: 0.1) { !panel.exists && draft.isHittable })
+        toggle.tap()
+        XCTAssertTrue(search.exists(within: 5))
+        XCTAssertEqual(search.value as? String, "Check")
+        toggle.tap()
+        XCTAssertTrue(poll(5, every: 0.1) { !panel.exists && draft.isHittable })
+        XCTAssertEqual(draft.value as? String, "Keep this draft")
+    }
+
     func testChatToolsSearchFindsAnOlderPromptWithoutManualPaging() {
         let app = launch()
         XCTAssertTrue(app.staticTexts["chat-model"].exists(within: 12))

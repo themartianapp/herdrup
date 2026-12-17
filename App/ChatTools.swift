@@ -134,7 +134,7 @@ struct ChatToolsPanel<Terminal: View>: View {
             HStack(spacing: Space.stackMedium) {
                 HStack(spacing: 0) {
                     ForEach(ChatTool.allCases, id: \.self) { tool in
-                        let active = tools.selection == tool
+                        let active = tools.lastSelection == tool
                         Button { select(tool) } label: {
                             VStack(spacing: Space.stackTight) {
                                 Image(systemName: tool.icon).font(.system(size: Size.icon))
@@ -163,7 +163,9 @@ struct ChatToolsPanel<Terminal: View>: View {
             .padding(Space.stackMedium)
             Divider()
             Group {
-                switch tools.selection {
+                // The outgoing view remains on screen for the slide. Keep its actual
+                // document, prompt list or terminal visible through the last frame.
+                switch tools.lastSelection {
                 case .terminal: terminal().background(Palette.groundMachine)
                 case .preview: preview
                 case .prompts:
@@ -174,7 +176,6 @@ struct ChatToolsPanel<Terminal: View>: View {
                         select(.preview)
                         tools.open(file.name, agent: agent, client: client, attachment: (message, downloads))
                     }
-                case nil: EmptyView()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
