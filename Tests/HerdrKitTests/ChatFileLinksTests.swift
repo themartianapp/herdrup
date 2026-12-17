@@ -3,67 +3,10 @@ import XCTest
 
 final class ChatFileLinksTests: XCTestCase {
 
-    // MARK: - TranscriptTurn extraction (Files list)
-
-    func testPathsInTurnsDeduplicatesNewestFirstAcrossTurnItemsAndPrompts() {
-        let entries: [TranscriptEntry] = [
-            TranscriptEntry(id: "u1", tsMs: 1000, kind: .user(text: "Inspect ./README.md and src/old.ts:12:4, then app.ts:42.", author: .owner, origin: .mine)),
-            TranscriptEntry(id: "t1", tsMs: 1100, kind: .thinking(text: "Internal thought about secret-plan.md")),
-            TranscriptEntry(id: "s1", tsMs: 1200, kind: .step(TranscriptStep(tool: "read", intent: "Read source", status: .ok, detail: "src/interaction.ts"))),
-            TranscriptEntry(id: "s2", tsMs: 1300, kind: .step(TranscriptStep(tool: "edit", intent: "Edit src/chatFiles.ts:99", status: .ok, detail: nil))),
-            TranscriptEntry(id: "r1", tsMs: 1400, kind: .reply(text: """
-                Updated [copy.md](docs/copy.md#intro) and `README.md#L10-L20`.
-                Also checked ![hero](assets/trail.webp) and [notes](file:///Users/me/notes.md).
-                """, final: true)),
-            TranscriptEntry(id: "u2", tsMs: 2000, kind: .user(text: "Compare copy.md with Sources/HerdrKit/ChatFileLinks.swift:5", author: .owner, origin: .mine)),
-            TranscriptEntry(id: "r2", tsMs: 2100, kind: .reply(text: "Done with `Makefile` and `copy.md`.", final: true)),
-        ]
-        let turns = TranscriptGrouping.turns(entries)
-
-        XCTAssertEqual(ChatFileLinks.paths(in: turns), [
-            "Makefile",
-            "copy.md",
-            "Sources/HerdrKit/ChatFileLinks.swift",
-            "docs/copy.md",
-            "README.md",
-            "assets/trail.webp",
-            "/Users/me/notes.md",
-            "src/chatFiles.ts",
-            "src/interaction.ts",
-            "src/old.ts",
-            "app.ts",
-        ])
+    func testShellVariablesAreNotOpenablePaths() {
+        let spans = ChatFileLinks.scanSpans("$S/apple-receipt.txt or artifacts/receipt.txt")
+        XCTAssertEqual(spans.map(\.path), ["artifacts/receipt.txt"])
     }
-
-    func testPathsInTurnsSkipsFencedCodeThoughtsUrlsSecretsAndUnsupportedPaths() {
-        let reply = """
-        ```swift
-        let x = "Sources/InsideFence.swift"
-        // copy.md
-        ```
-        ~~~sh
-        cat src/tilde-fence.ts
-        ~~~
-        External: https://example.com/docs/copy.md, http://localhost:3000/index.html, [copy.md](https://example.com/copy.md).
-        Schemes: mailto:alice@copy.md, javascript:copy.md, data:text/html,index.html, file://evil.com/share/copy.md.
-        Forged: [click](x-herdr-chat-file://fake-nonce/open?path=README.md).
-        Emails: alice@example.com, bob@copy.md.
-        Dotfiles & secrets: .env, .env.local, credentials.json, secrets.yaml, server.key, cert.pem, /etc/passwd, id_ed25519.pub, foo.env.
-        Traversals & unsupported: ../outside.ts, src/../secret.ts, [bad](%2e%2e/etc/passwd), ~/docs/guide.md, C:\\work\\repo\\main.rs, /etc/hosts, icon.svg, doc.pdf.
-        Domains & prose: example.com/foo.ts, github.com/a/b/c.ts, Node.js, Next.js, console.log, e.target, foo.ts(), light/dark, jerryfane/herdrup-desktop, v1.2.3.
-        Valid file: Sources/HerdrKit/ChatFile.swift.
-        """
-        let entries: [TranscriptEntry] = [
-            TranscriptEntry(id: "t1", tsMs: 1000, kind: .thinking(text: "Thought mentioning hidden.swift")),
-            TranscriptEntry(id: "r1", tsMs: 1100, kind: .reply(text: reply, final: true)),
-            TranscriptEntry(id: "f1", tsMs: 1200, kind: .turnEnd(status: .error, error: "failed at crash.swift")),
-        ]
-        let turns = TranscriptGrouping.turns(entries)
-
-        XCTAssertEqual(ChatFileLinks.paths(in: turns), ["Sources/HerdrKit/ChatFile.swift"])
-    }
-
-    // MARK: - Span scanner & visible text preservation
 
     func testScanSpansStripsWrappersAndPunctuationWhilePreservingVisibleText() {
         let input = "Open (copy.md), `App/ChatView.swift:42:10`! See \"trail.webp\"? Ignore https://example.com/a.md and alice@copy.md."

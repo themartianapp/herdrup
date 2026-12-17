@@ -61,6 +61,12 @@ public actor HerdrClient {
         (transport as? CitadelTransport)?.transportGeneration ?? 0
     }
 
+    /// True when this client is connected over a guest relay rather than the owner's
+    /// direct transport. Used to guard owner-only pane/terminal controls.
+    public nonisolated var actsAsGuest: Bool {
+        transport.actsAsGuest
+    }
+
     public init(transport: HerdrTransport, contentCache: ContentCacheScope? = nil) {
         self.transport = transport
         self.inputSource = transport.actsAsGuest ? nil : Self.appInputSource

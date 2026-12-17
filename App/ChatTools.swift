@@ -25,10 +25,12 @@ final class ChatTools {
     var fileQuery = ""
     var promptQuery = ""
     private(set) var path: String?
+    private(set) var attachment: (message: GramMessage, downloads: GramDownloadStore)?
     private(set) var failure: String?
     private(set) var loading = false
     private(set) var versions: [Version] = []
     var versionID: UUID?
+    var nativePreview: GramPreview?
     @ObservationIgnored private var request: Task<Void, Never>?
     @ObservationIgnored private var directory: String?
 
@@ -38,15 +40,23 @@ final class ChatTools {
         let data: Data
     }
 
-    func open(_ path: String, agent: AgentInfo?, client: HerdrClient) {
+    func open(_ path: String, agent: AgentInfo?, client: HerdrClient,
+              attachment: (message: GramMessage, downloads: GramDownloadStore)? = nil) {
         request?.cancel()
-        if self.path != path || directory != agent?.cwd {
+        if self.path != path || directory != agent?.cwd || self.attachment?.message.id != attachment?.message.id {
             versions.removeAll()
             self.path = path
             directory = agent?.cwd
         }
+        self.attachment = attachment
         failure = nil
         versionID = nil
+        let limit = 32 * 1024 * 1024
+        if let file = attachment?.message.file, file.size > limit {
+            loading = false
+            failure = "This file is too large to preview here. Open it in Gram."
+            return
+        }
         guard let agent else {
             loading = false
             failure = "This agent is no longer available."
@@ -56,24 +66,42 @@ final class ChatTools {
         request = Task { [weak self] in
             do {
                 let data: Data
-                #if DEBUG
-                if ScreenshotMock.mode == .chatView, let fixture = ChatUXSmoke.file(path) {
-                    data = fixture
+                if let attachment {
+                    data = try await ChatToolFiles.data(attachment.message, client: client, downloads: attachment.downloads)
                 } else {
+                    #if DEBUG
+                    if ScreenshotMock.mode == .chatView, let fixture = ChatUXSmoke.file(path) {
+                        data = fixture
+                    } else {
+                        data = try await client.chatFile(path: path, agent: agent)
+                    }
+                    #else
                     data = try await client.chatFile(path: path, agent: agent)
+                    #endif
                 }
-                #else
-                data = try await client.chatFile(path: path, agent: agent)
-                #endif
                 guard !Task.isCancelled, let self else { return }
+                guard data.count <= limit else {
+                    failure = "This file is too large to preview here."
+                    loading = false
+                    return
+                }
                 if versions.first?.data != data {
                     versions.insert(Version(data: data), at: 0)
                     var bytes = versions.reduce(0) { $0 + $1.data.count }
-                    while versions.count > 16 || bytes > 32 * 1024 * 1024 {
+                    while versions.count > 16 || bytes > limit {
                         bytes -= versions.removeLast().data.count
                     }
                 }
-                versionID = versions.first?.id
+                if let attachment, let file = attachment.message.file,
+                   !["jpg", "jpeg", "png", "webp", "gif"].contains((path as NSString).pathExtension.lowercased()),
+                   data.prefix(8192).contains(0) || file.mime == "application/pdf" {
+                    let hit = await ChatToolFiles.cachedOffMain(attachment.message.id)
+                    guard !Task.isCancelled else { return }
+                    nativePreview = try GramPreviewRouter.preview(data: data, name: file.name, mime: file.mime, cachedAt: hit?.url)
+                    failure = "Open this file again to view it in the system viewer."
+                } else {
+                    versionID = versions.first?.id
+                }
                 loading = false
             } catch {
                 guard !Task.isCancelled, let self else { return }
@@ -91,49 +119,61 @@ private typealias Size = DesignTokens.Size
 private typealias TypeStyle = DesignTokens.Text
 
 struct ChatToolsPanel<Terminal: View>: View {
-    let tools: ChatTools
+    @Bindable var tools: ChatTools
     let model: ChatModel
     let client: HerdrClient
+    let agent: AgentInfo?
     let select: (ChatTool?) -> Void
-    let open: (String) -> Void
+    @Environment(\.gramDownloads) private var downloads
     let jump: (String) -> Void
     let reuse: (String) -> Void
     @ViewBuilder let terminal: () -> Terminal
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                ForEach(ChatTool.allCases, id: \.self) { tool in
-                    let active = tools.selection == tool
-                    Button { select(tool) } label: {
-                        VStack(spacing: Space.stackTight) {
-                            Image(systemName: tool.icon).font(.system(size: Size.icon))
-                            Text(tool.rawValue).font(Typography.app(TypeStyle.MarkerPill.size, .medium))
-                                .lineLimit(1).minimumScaleFactor(0.75)
+            HStack(spacing: Space.stackMedium) {
+                HStack(spacing: 0) {
+                    ForEach(ChatTool.allCases, id: \.self) { tool in
+                        let active = tools.selection == tool
+                        Button { select(tool) } label: {
+                            VStack(spacing: Space.stackTight) {
+                                Image(systemName: tool.icon).font(.system(size: Size.icon))
+                                Text(tool.rawValue).font(Typography.app(TypeStyle.MarkerPill.size, .medium))
+                                    .lineLimit(1).minimumScaleFactor(0.75)
+                            }
+                            .foregroundStyle(active ? Palette.text : Palette.textDim)
+                            .frame(maxWidth: .infinity, minHeight: Size.topBarRow)
+                            .background { if active { Capsule().fill(Palette.text.opacity(0.10)) } }
+                            .contentShape(Rectangle())
                         }
-                        .foregroundStyle(active ? Palette.text : Palette.textDim)
-                        .frame(maxWidth: .infinity, minHeight: Size.topBar)
-                        .contentShape(Rectangle())
+                        .accessibilityAddTraits(active ? .isSelected : [])
+                        .accessibilityIdentifier("chat-tool-" + tool.rawValue.lowercased())
                     }
-                    .accessibilityAddTraits(active ? .isSelected : [])
-                    .accessibilityIdentifier("chat-tool-" + tool.rawValue.lowercased())
                 }
+                .padding(Space.stackTight)
+                .gramGlass(Capsule(), interactive: false)
                 Button { select(nil) } label: {
-                    Image(systemName: "xmark").frame(width: Size.topBarRow, height: Size.topBarRow)
-                        .contentShape(Rectangle())
+                    Image(systemName: "xmark").frame(width: Size.control, height: Size.control)
+                        .gramGlass(Circle())
                 }
                 .accessibilityLabel("Close chat tools")
                 .accessibilityIdentifier("chat-tools-close")
             }
             .buttonStyle(.plain)
-            .background(Palette.surface)
+            .padding(Space.stackMedium)
             Divider()
             Group {
                 switch tools.selection {
                 case .terminal: terminal().background(Palette.groundMachine)
                 case .preview: preview
-                case .prompts, .files:
-                    ChatToolHistory(tools: tools, model: model, client: client, open: open, jump: jump, reuse: reuse)
+                case .prompts:
+                    ChatToolHistory(tools: tools, model: model, client: client, jump: jump, reuse: reuse)
+                case .files:
+                    ChatToolFiles(client: client, agent: agent, query: $tools.fileQuery) { message in
+                        guard let file = message.file else { return }
+                        select(.preview)
+                        tools.open(file.name, agent: agent, client: client, attachment: (message, downloads))
+                    }
                 case nil: EmptyView()
                 }
             }
@@ -145,6 +185,7 @@ struct ChatToolsPanel<Terminal: View>: View {
         .clipped()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-tools-panel")
+        .gramFileViewer($tools.nativePreview)
     }
 
     @ViewBuilder private var preview: some View {
@@ -171,12 +212,14 @@ struct ChatToolsPanel<Terminal: View>: View {
                         .accessibilityLabel("Versions opened here")
                         .disabled(tools.loading)
                     }
-                    Button { open(path) } label: {
-                        Image(systemName: "arrow.clockwise").frame(width: Size.topBarRow, height: Size.topBarRow)
+                    Button { tools.open(path, agent: agent, client: client, attachment: tools.attachment) } label: {
+                        Image(systemName: "arrow.clockwise").frame(width: Size.control, height: Size.control)
+                            .gramGlass(Circle())
                     }
                     .accessibilityLabel("Reload file").disabled(tools.loading)
                 }
-                .padding(.leading, Space.screenInset)
+                .padding(.horizontal, Space.stackLarge)
+                .padding(.vertical, Space.stackSmall)
                 Divider()
                 if let version = tools.versions.first(where: { $0.id == tools.versionID }) {
                     if version.id != tools.versions.first?.id || tools.failure != nil {
@@ -194,7 +237,8 @@ struct ChatToolsPanel<Terminal: View>: View {
         } else {
             VStack(spacing: Space.stackMedium) {
                 Text("Tap a filename in chat to preview it here.").multilineTextAlignment(.center)
-                Button("Browse conversation files") { select(.files) }.tint(Palette.brand)
+                Button("Browse Gram files") { select(.files) }.buttonStyle(.plain)
+                    .padding(Space.stackLarge).gramGlass(Capsule())
             }
             .font(Typography.app(TypeStyle.PillName.size))
             .padding(Space.screenInset)
@@ -206,142 +250,103 @@ private struct ChatToolHistory: View {
     @Bindable var tools: ChatTools
     @ObservedObject var model: ChatModel
     let client: HerdrClient
-    let open: (String) -> Void
     let jump: (String) -> Void
     let reuse: (String) -> Void
+    @FocusState private var focused: Bool
+    @State private var stalled = false
 
-    @State private var files: [String] = []
-    @State private var honoursOrigin: Bool?
-    private var isFiles: Bool { tools.selection == .files }
-    private var query: String { isFiles ? tools.fileQuery : tools.promptQuery }
+    private struct Prompt: Identifiable {
+        let id: String
+        let text: String
+        let date: Date
+        let startsDay: Bool
+    }
+
+    private var prompts: [Prompt] {
+        let query = tools.promptQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let calendar = Calendar.current
+        var previous: Date?
+        return model.turns.reversed().compactMap { turn in
+            guard turn.startMs > 0, turn.promptAuthor == .owner, turn.promptOrigin != .other,
+                  let text = turn.attachmentPrompt?.caption ?? turn.promptText, !text.isEmpty,
+                  query.isEmpty || text.localizedCaseInsensitiveContains(query) else { return nil }
+            let date = Date(timeIntervalSince1970: Double(turn.startMs) / 1000)
+            let startsDay = previous.map { !calendar.isDate($0, inSameDayAs: date) } ?? true
+            previous = date
+            return Prompt(id: turn.id, text: text, date: date, startsDay: startsDay)
+        }
+    }
 
     var body: some View {
+        let matches = prompts
         VStack(spacing: 0) {
-            HStack(spacing: Space.stackMedium) {
-                Image(systemName: "magnifyingglass").foregroundStyle(Palette.textDim)
-                TextField(isFiles ? "Search files" : "Search prompts",
-                          text: isFiles ? $tools.fileQuery : $tools.promptQuery)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .accessibilityIdentifier("chat-tools-search")
-                if !query.isEmpty {
-                    Button {
-                        if isFiles { tools.fileQuery = "" } else { tools.promptQuery = "" }
-                    } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Palette.textDim) }
-                    .accessibilityLabel("Clear search")
-                }
-            }
-            .font(Typography.app(TypeStyle.Search.size))
-            .padding(.horizontal, Space.screenInset)
-            .frame(minHeight: Size.topBarRow)
-            Divider()
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    if isFiles {
-                        fileRows
-                    } else if let honoursOrigin {
-                        promptRows(honoursOrigin: honoursOrigin)
-                    } else {
-                        ProgressView().padding()
-                    }
-                    if model.hasOlder || model.olderFailed {
-                        Button(model.olderFailed ? "Retry earlier messages" : "Load earlier messages") {
-                            Task { _ = await model.loadOlder(client: client) }
-                        }
-                        .disabled(model.loadingOlder)
-                        .frame(minHeight: Size.topBarRow)
-                        .tint(Palette.brand)
-                    }
-                }
-            }
-            .id(isFiles)
-            .scrollDismissesKeyboard(.interactively)
-        }
-        .task(id: isFiles ? model.turnsRevision : nil) {
-            if isFiles {
-                let paths = await Self.filePaths(model.turns)
-                if !Task.isCancelled { files = paths }
-            } else if honoursOrigin == nil {
-                honoursOrigin = await client.advertisesTurnOrigin()
-            }
-        }
-    }
-
-    nonisolated private static func filePaths(_ turns: [TranscriptTurn]) async -> [String] {
-        ChatFileLinks.paths(in: turns)
-    }
-
-    @ViewBuilder private var fileRows: some View {
-        let matches = query.isEmpty ? files : files.filter { $0.localizedCaseInsensitiveContains(query) }
-        if matches.isEmpty {
-            ChatToolMessage(text: query.isEmpty ? "Files mentioned in this chat will appear here." : "No matching files.")
-        }
-        ForEach(matches, id: \.self) { path in
-            Button { open(path) } label: {
-                HStack(spacing: Space.stackLarge) {
-                    Image(systemName: "doc").foregroundStyle(Palette.textDim)
-                    VStack(alignment: .leading, spacing: Space.stackTight) {
-                        let name = (path as NSString).lastPathComponent
-                        Text(name).font(Typography.app(TypeStyle.PillName.size, .semibold))
-                        if name != path {
-                            Text((path as NSString).deletingLastPathComponent)
-                                .font(Typography.app(TypeStyle.PillDetail.size)).foregroundStyle(Palette.textDim)
-                        }
-                    }
-                    .lineLimit(1).truncationMode(.middle)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    Image(systemName: "chevron.right").foregroundStyle(Palette.textDim)
-                }
+            InlineSearchField(placeholder: "Search prompts", text: $tools.promptQuery, focus: $focused,
+                              identifierPrefix: "chat-tools-prompts")
                 .padding(.horizontal, Space.screenInset)
                 .padding(.vertical, Space.stackMedium)
-                .frame(minHeight: Size.disclosureRow)
-                .contentShape(Rectangle())
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: Space.stackMedium) {
+                    ForEach(matches) { item in
+                        if item.startsDay {
+                            Text(item.date.formatted(.dateTime.weekday(.wide).month().day().year()))
+                                .font(Typography.app(TypeStyle.PillDetail.size, .semibold))
+                                .foregroundStyle(Palette.textDim)
+                                .padding(.top, Space.stackMedium)
+                        }
+                        row(item)
+                    }
+                    if model.hasOlder {
+                        if stalled || model.olderFailed {
+                            Button("Try earlier prompts again") {
+                                stalled = false
+                                Task { await page() }
+                            }.padding(Space.stackMedium).gramGlass(Capsule())
+                        } else {
+                            // Filtered lists keep paging until results fill the viewport or history ends.
+                            ProgressView().frame(maxWidth: .infinity).padding()
+                                .task(id: model.turnsRevision) { await page() }
+                        }
+                    } else if matches.isEmpty {
+                        ChatToolMessage(text: tools.promptQuery.isEmpty ? "No prompts in this conversation yet." : "No matching prompts.")
+                    }
+                }
+                .padding(.horizontal, Space.stackLarge)
+                .padding(.bottom, Space.screenInset)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(path)
-            Divider()
+            .scrollDismissesKeyboard(.interactively)
         }
     }
 
-    @ViewBuilder private func promptRows(honoursOrigin: Bool) -> some View {
-        // Use the same origin and attachment rules as the history popover. Search and
-        // reuse the entire prompt, not its 160-character display excerpt or upload envelope.
-        let prompts = AgentPromptHistoryItem.extract(from: model.turns, honoursOrigin: honoursOrigin)
-        let texts = Dictionary(uniqueKeysWithValues: model.turns.map {
-            ($0.id, $0.attachmentPrompt?.caption ?? $0.promptText ?? "")
-        })
-        let matches = query.isEmpty ? prompts : prompts.filter {
-            $0.excerpt.localizedCaseInsensitiveContains(query) || texts[$0.id]?.localizedCaseInsensitiveContains(query) == true
-        }
-        if matches.isEmpty {
-            ChatToolMessage(text: query.isEmpty ? "No prompts in this conversation yet." : "No matching prompts.")
-        }
-        ForEach(matches) { item in
-            HStack(spacing: Space.stackMedium) {
-                Button { jump(item.id) } label: {
-                    VStack(alignment: .leading, spacing: Space.stackSmall) {
-                        Text(item.excerpt).font(Typography.app(TypeStyle.PillName.size, .medium)).lineLimit(3)
-                        Text(Date(timeIntervalSince1970: Double(item.startMs) / 1000), format: .dateTime.month().day().hour().minute())
-                            .font(Typography.app(TypeStyle.PillDetail.size)).foregroundStyle(Palette.textDim)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
+    private func page() async {
+        guard model.hasOlder, !model.loadingOlder, !Task.isCancelled else { return }
+        let revision = model.turnsRevision
+        _ = await model.loadOlder(client: client)
+        if !Task.isCancelled && model.hasOlder && revision == model.turnsRevision { stalled = true }
+    }
+
+    private func row(_ item: Prompt) -> some View {
+        HStack(spacing: Space.stackMedium) {
+            Button { jump(item.id) } label: {
+                VStack(alignment: .leading, spacing: Space.stackSmall) {
+                    Text(item.text).font(Typography.app(TypeStyle.PillName.size, .medium))
+                        .lineLimit(3).multilineTextAlignment(.leading)
+                    Text(item.date, format: .dateTime.hour().minute())
+                        .font(Typography.machine(TypeStyle.PillDetail.size)).foregroundStyle(Palette.textDim)
                 }
-                .accessibilityHint("Jump to prompt")
-                if let text = texts[item.id], !text.isEmpty {
-                    Button { reuse(text) } label: {
-                        Image(systemName: "plus.bubble").frame(width: Size.topBarRow, height: Size.topBarRow)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("Add to draft")
-                    .accessibilityIdentifier("chat-tools-reuse-" + item.id)
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .padding(.leading, Space.screenInset)
-            .padding(.trailing, Space.stackMedium)
-            .padding(.vertical, Space.stackLarge)
-            Divider()
+            .accessibilityHint("Jump to prompt")
+            Button { reuse(item.text) } label: {
+                Image(systemName: "plus.bubble").frame(width: Size.control, height: Size.control)
+                    .gramGlass(Circle())
+            }
+            .accessibilityLabel("Add to draft")
+            .accessibilityIdentifier("chat-tools-reuse-" + item.id)
         }
+        .buttonStyle(.plain)
+        .padding(Space.stackLarge)
+        .background(Palette.surface, in: RoundedRectangle(cornerRadius: Space.stackLarge))
     }
 }
 

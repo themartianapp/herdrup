@@ -3089,6 +3089,7 @@ struct TerminalHomeView: View {
                             onNavigate: { slot, delta in navigate(from: slot, delta: delta) },
                             promptLog: promptLog,
                             promptLogOpener: promptLogOpener)
+                            .environment(\.chatTerminalHost, hostKey)
                             .opacity(frontID != nil ? 1 : 0)
                             .offset(x: frontID != nil || reduceMotion || !AppMotion.allowed ? 0 : 40)
                             .allowsHitTesting(frontID != nil)
@@ -6752,6 +6753,8 @@ struct TerminalPaneContent: View {
     /// Shared handle to the mounted pane's `PaneInputSender` so control-bar keycaps
     /// ride `pane.input.stream` in order alongside direct keyboard input.
     @State private var terminalInput = TerminalInputBox()
+    /// Preserve this chat's choice when the panel closes; shells belong to the host.
+    @State private var selectedToolTerminal: SavedTerminal.ID?
     /// One-shot Ctrl shared by direct terminal input and the reply field. Native
     /// encoding owns direct chords; `handleReplyChange` owns reply-field chords.
     @State private var ctrlArmed = false
@@ -6836,11 +6839,52 @@ struct TerminalPaneContent: View {
     /// The pane's width: whether Topics fits as a column beside the conversation (`topicsSizeClass`).
     @State private var paneWidth: CGFloat = 0
     @State private var tools = ChatTools()
+    @AppStorage("ui.chatToolsWidth") private var preferredToolsWidth = Double(DesignTokens.Size.sidebarDefault)
+    @GestureState private var resizingTools: CGFloat?
+    @State private var toolsDividerHovered = false
     private var toolsVisible: Bool { shownMode == .chat && tools.selection != nil && isForeground }
     private var toolsWidth: CGFloat? {
         guard toolsVisible, paneWidth >= DesignTokens.Size.sidebarMin + TopicsPane.minimumConversationWidth else { return nil }
-        let preferred = DesignTokens.Size.sidebarDefault
-        return min(preferred, max(DesignTokens.Size.sidebarMin, paneWidth - preferred))
+        return resizingTools ?? boundedToolsWidth(CGFloat(preferredToolsWidth))
+    }
+
+    private func boundedToolsWidth(_ width: CGFloat) -> CGFloat {
+        min(max(DesignTokens.Size.sidebarMin, width.rounded()), paneWidth - TopicsPane.minimumConversationWidth)
+    }
+
+    private var toolsDivider: some View {
+        let start = boundedToolsWidth(CGFloat(preferredToolsWidth))
+        let onMac = ProcessInfo.processInfo.isiOSAppOnMac
+        let hitWidth = onMac ? DesignTokens.Space.stackSmall : DesignTokens.Size.topBarRow / 2
+        let reset = { preferredToolsWidth = Double(DesignTokens.Size.sidebarDefault) }
+        return Capsule()
+            .fill(toolsDividerHovered || resizingTools != nil ? Palette.textDim : Palette.hairline)
+            .frame(width: DesignTokens.Size.focusRing, height: DesignTokens.Size.topBarRow)
+            .frame(width: hitWidth, alignment: .center)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .background { if !onMac { ColumnResizePointer() } }
+            .onHover { toolsDividerHovered = $0 }
+            .gesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .updating($resizingTools) { drag, width, _ in
+                        width = boundedToolsWidth(start - drag.translation.width)
+                    }
+                    .onEnded { drag in
+                        preferredToolsWidth = Double(boundedToolsWidth(start - drag.translation.width))
+                    }
+            )
+            .simultaneousGesture(TapGesture(count: 2).onEnded { reset() })
+            .padding(.vertical, DesignTokens.Size.topBar)
+            .offset(x: -hitWidth / 2)
+            .accessibilityElement()
+            .accessibilityIdentifier("chat-tools-resize")
+            .accessibilityLabel("Resize chat tools")
+            .accessibilityValue("\(Int(resizingTools ?? start)) points")
+            .accessibilityAdjustableAction { direction in
+                preferredToolsWidth = Double(boundedToolsWidth(start + (direction == .increment ? 10 : -10)))
+            }
+            .accessibilityAction { reset() }
     }
     private var toolsCoverChat: Bool { toolsVisible && toolsWidth == nil }
 
@@ -7368,6 +7412,9 @@ struct TerminalPaneContent: View {
                 if toolsVisible, scenePhase.mountsChat {
                     chatToolsPanel
                         .frame(width: toolsWidth)
+                        .overlay(alignment: .leading) {
+                            if toolsWidth != nil { toolsDivider }
+                        }
                         .padding(.top, topInset)
                 }
             }
@@ -7592,8 +7639,8 @@ struct TerminalPaneContent: View {
     // MARK: header
 
     private var chatToolsPanel: some View {
-        ChatToolsPanel(tools: tools, model: chatModel, client: client, select: showTool,
-                       open: openChatFile, jump: { id in
+        ChatToolsPanel(tools: tools, model: chatModel, client: client, agent: agent, select: showTool,
+                       jump: { id in
             guard promptHistoryAvailability.permitsSelection else { return }
             if toolsCoverChat { showTool(nil) }
             if findOpen { toggleFind() }
@@ -7603,7 +7650,30 @@ struct TerminalPaneContent: View {
             reply = reply.isEmpty ? text : reply + "\n" + text
             replyFocused = true
         }) {
-            liveTerminal
+            ChatToolTerminals(
+                selected: $selectedToolTerminal,
+                client: client,
+                agentPaneID: paneID,
+                agentTitle: agent?.displayName ?? title,
+                agent: agent,
+                isForeground: isForeground,
+                wasBackgrounded: wasBackgrounded,
+                wantsTerminalKeyFocus: isForeground && !replyFocused && !findFocused && terminalInputFocused,
+                collapseToken: terminalCollapseToken,
+                fontSize: CGFloat(terminalFontSize),
+                predictiveEcho: predictiveEcho,
+                ctrlArmed: $ctrlArmed,
+                onTerminalFocusRequest: {
+                    replyFocused = false
+                    terminalInputFocused = true
+                },
+                onSwitchTerminal: {
+                    ctrlArmed = false
+                    terminalInputFocused = false
+                    terminalCollapseToken += 1
+                }) {
+                    liveTerminal
+                }
         }
     }
 

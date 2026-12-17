@@ -20,7 +20,7 @@ public struct ChatFileSpan: Sendable, Equatable {
 /// and mints per-process unforgeable internal URLs for SwiftUI `Text` link handling.
 ///
 /// Mirrors the shipped Herdrup Desktop `chatFiles` rules so iPhone/iPad/Mac and Desktop
-/// agree on which filenames link and which paths appear in the Files list.
+/// agree on which filenames link. The Files tab uses Gram, not this scanner.
 public enum ChatFileLinks {
     /// Internal URL scheme minted for verified local file links inside SwiftUI `Text`.
     /// Untrusted markdown input using this scheme is stripped during rendering and rejected
@@ -213,6 +213,7 @@ public enum ChatFileLinks {
         segments.reserveCapacity(rawSegments.count)
         for rawSeg in rawSegments {
             if rawSeg.isEmpty { continue }
+            if rawSeg.hasPrefix("$") && rawSeg.dropFirst().first.map({ $0.isLetter || $0 == "_" || $0 == "{" }) == true { return nil }
             let seg = String(rawSeg)
             if seg == "." || seg == ".." || seg.hasPrefix(".") { return nil }
             if seg.unicodeScalars.contains(where: { invalidSegmentScalars.contains($0.value) }) { return nil }
@@ -330,224 +331,6 @@ public enum ChatFileLinks {
         }
 
         return spans
-    }
-
-    // MARK: - Transcript extraction (Files list)
-
-    /// Extracts unique local file paths mentioned across `turns`, deduplicated newest-first.
-    /// Skips fenced code blocks, thoughts, external URLs, secrets, dotfiles, and traversals.
-    public static func paths(in turns: [TranscriptTurn]) -> [String] {
-        var seen: Set<String> = []
-        var out: [String] = []
-        func add(_ path: String) {
-            if seen.insert(path).inserted {
-                out.append(path)
-            }
-        }
-
-        for turn in turns.reversed() {
-            for item in turn.items.reversed() {
-                switch item {
-                case .work(let work):
-                    // Skip thoughts (matching Desktop's skipped `thinking` entries);
-                    // inspect tool steps newest first.
-                    for step in work.steps.reversed() {
-                        if let detail = step.detail, !detail.isEmpty {
-                            extractFromMarkdown(detail, add: add)
-                        }
-                        if !step.intent.isEmpty {
-                            extractFromMarkdown(step.intent, add: add)
-                        }
-                    }
-                case .reply(_, let text, _):
-                    extractFromMarkdown(text, add: add)
-                case .note(_, _, let note):
-                    extractFromMarkdown(note.title, add: add)
-                    extractFromMarkdown(note.body, add: add)
-                case .plan(_, let items):
-                    for planItem in items {
-                        extractFromMarkdown(planItem.text, add: add)
-                        if let blocker = planItem.blocker {
-                            extractFromMarkdown(blocker, add: add)
-                        }
-                    }
-                case .ask(_, let ask, _):
-                    for q in ask.questions {
-                        extractFromMarkdown(q.question, add: add)
-                    }
-                    if let answers = ask.answer {
-                        for ans in answers {
-                            extractFromMarkdown(ans, add: add)
-                        }
-                    }
-                    if let form = ask.form {
-                        if let intro = form.introMarkdown ?? form.intro {
-                            extractFromMarkdown(intro, add: add)
-                        }
-                        for field in form.fields {
-                            if let title = field.title {
-                                extractFromMarkdown(title, add: add)
-                            }
-                            if let desc = field.descriptionMarkdown ?? field.description {
-                                extractFromMarkdown(desc, add: add)
-                            }
-                        }
-                    }
-                case .summary(_, let text):
-                    extractFromMarkdown(text, add: add)
-                case .topicSuggestion(_, let suggestion):
-                    extractFromMarkdown(suggestion.title, add: add)
-                    extractFromMarkdown(suggestion.reason, add: add)
-                case .relay(_, let relay):
-                    extractFromMarkdown(relay.text, add: add)
-                case .turnFailed:
-                    break
-                }
-            }
-
-            if let attachment = turn.attachmentPrompt {
-                if !attachment.caption.isEmpty {
-                    extractFromMarkdown(attachment.caption, add: add)
-                }
-            } else if let promptText = turn.promptText {
-                extractFromMarkdown(promptText, add: add)
-            }
-        }
-
-        return out
-    }
-
-    /// Extracts local file paths from raw Markdown text in left-to-right order, skipping
-    /// fenced code blocks and external links.
-    static func extractFromMarkdown(_ text: String, add: (String) -> Void) {
-        guard mightContainFile(text) else { return }
-        let body = stripFencedCodeBlocks(text)
-        let end = body.endIndex
-        var i = body.startIndex
-        var plainStart = i
-
-        func flushPlain(upTo limit: String.Index) {
-            guard limit > plainStart else { return }
-            for span in scanSpans(String(body[plainStart..<limit])) {
-                add(span.path)
-            }
-        }
-
-        while i < end {
-            let ch = body[i]
-
-            // Inline code span: `...`
-            if ch == "`" {
-                var ticksEnd = i
-                var ticks = 0
-                while ticksEnd < end && body[ticksEnd] == "`" {
-                    ticks += 1
-                    ticksEnd = body.index(after: ticksEnd)
-                }
-                let fence = String(repeating: "`", count: ticks)
-                if let closerRange = body.range(of: fence, range: ticksEnd..<end) {
-                    flushPlain(upTo: i)
-                    let code = String(body[ticksEnd..<closerRange.lowerBound])
-                    if !code.contains("\n") && !code.contains("\r") {
-                        for span in scanSpans(code) {
-                            add(span.path)
-                        }
-                    }
-                    i = closerRange.upperBound
-                    plainStart = i
-                    continue
-                }
-                i = ticksEnd
-                continue
-            }
-
-            // Markdown link or image: [label](target) or ![alt](target)
-            let isImageStart: Bool
-            if ch == "!" {
-                let next = body.index(after: i)
-                isImageStart = next < end && body[next] == "["
-            } else {
-                isImageStart = false
-            }
-
-            if ch == "[" || isImageStart {
-                let labelStart = isImageStart ? body.index(i, offsetBy: 2) : body.index(after: i)
-                var labelEnd: String.Index?
-                var bracketDepth = 1
-                var j = labelStart
-                while j < end {
-                    let c = body[j]
-                    if c == "\\" {
-                        j = body.index(after: j)
-                        if j < end { j = body.index(after: j) }
-                        continue
-                    }
-                    if c == "\n" || c == "\r" || c == "\r\n" { break }
-                    if c == "[" {
-                        bracketDepth += 1
-                    } else if c == "]" {
-                        bracketDepth -= 1
-                        if bracketDepth == 0 {
-                            labelEnd = j
-                            break
-                        }
-                    }
-                    j = body.index(after: j)
-                }
-
-                if let labelEnd {
-                    let afterBracket = body.index(after: labelEnd)
-                    if afterBracket < end && body[afterBracket] == "(" {
-                        var parenDepth = 1
-                        var targetEnd: String.Index?
-                        var k = body.index(after: afterBracket)
-                        while k < end {
-                            let c = body[k]
-                            if c == "\\" {
-                                k = body.index(after: k)
-                                if k < end { k = body.index(after: k) }
-                                continue
-                            }
-                            if c == "\n" || c == "\r" || c == "\r\n" { break }
-                            if c == "(" {
-                                parenDepth += 1
-                            } else if c == ")" {
-                                parenDepth -= 1
-                                if parenDepth == 0 {
-                                    targetEnd = k
-                                    break
-                                }
-                            }
-                            k = body.index(after: k)
-                        }
-
-                        if let targetEnd {
-                            flushPlain(upTo: i)
-                            let rawInner = body[body.index(after: afterBracket)..<targetEnd]
-                                .trimmingCharacters(in: .whitespacesAndNewlines)
-                            let target: String
-                            if rawInner.hasPrefix("<"), let gt = rawInner.firstIndex(of: ">"), gt > rawInner.startIndex {
-                                target = String(rawInner[rawInner.index(after: rawInner.startIndex)..<gt])
-                            } else if let ws = rawInner.firstIndex(where: isWhitespace) {
-                                target = String(rawInner[..<ws])
-                            } else {
-                                target = rawInner
-                            }
-                            if let normalized = normalizeFilePath(target, allowBare: true, fromLink: true) {
-                                add(normalized)
-                            }
-                            i = body.index(after: targetEnd)
-                            plainStart = i
-                            continue
-                        }
-                    }
-                }
-            }
-
-            i = body.index(after: i)
-        }
-
-        flushPlain(upTo: end)
     }
 
     // MARK: - Private helpers
@@ -761,34 +544,4 @@ public enum ChatFileLinks {
         return bareExtensions.contains(ext) || pathOnlyExtensions.contains(ext)
     }
 
-    /// Strips fenced code blocks (`` ``` `` or `~~~`) from raw Markdown text.
-    private static func stripFencedCodeBlocks(_ text: String) -> String {
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
-        var kept: [Substring] = []
-        kept.reserveCapacity(lines.count)
-        var fenceChar: Character?
-        var fenceLen = 0
-
-        for line in lines {
-            let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
-            if let openChar = fenceChar {
-                let noTrail = trimmed.reversed().drop(while: { $0 == " " || $0 == "\t" || $0 == "\r" })
-                if noTrail.count >= fenceLen && noTrail.allSatisfy({ $0 == openChar }) {
-                    fenceChar = nil
-                    fenceLen = 0
-                }
-            } else if let first = trimmed.first, first == "`" || first == "~" {
-                let run = trimmed.prefix(while: { $0 == first })
-                if run.count >= 3 {
-                    fenceChar = first
-                    fenceLen = run.count
-                    continue
-                }
-                kept.append(line)
-            } else {
-                kept.append(line)
-            }
-        }
-        return kept.joined(separator: "\n")
-    }
 }
