@@ -231,7 +231,7 @@ targets:
         # dictates on-device. Both strings are required or the app crashes the first time
         # it requests the permission.
         NSMicrophoneUsageDescription: herdrup uses the microphone while you dictate to turn your speech into text in the message field. On-device dictation stays on your phone; if you enable OpenRouter in Settings › Voice with your own API key, recorded audio is sent to OpenRouter for transcription.
-        NSSpeechRecognitionUsageDescription: herdrup transcribes your dictation into text on-device, so you can talk instead of type. Your speech is not sent anywhere.
+        NSSpeechRecognitionUsageDescription: herdrup shows words as you speak using on-device recognition. Speech is not sent to Apple. If you choose OpenRouter, Stop sends audio to OpenRouter for cleanup.
         # DJI Mic BLE trigger: optional hardware button in Settings › Voice. CoreBluetooth
         # is never initialized unless the user turns the toggle on, so users who do not
         # enable it never see this prompt.

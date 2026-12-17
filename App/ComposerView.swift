@@ -354,17 +354,24 @@ struct AdaptiveComposer<Field: View, Accessory: View, Leading: View, Actions: Vi
     }
 
     var body: some View {
-        let expanded = expanded
+        let preview = isRecording ? meter.liveDictation : nil
+        let expanded = expanded || preview != nil
         // The send gate remains busy through permission and the whole upload. Only run
         // the waveform and glow animation clocks while a microphone is actually live.
         let listening = isRecording && meter.startedAt != nil
-        AdaptiveComposerLayout(expanded: expanded, recordingReplacesField: listening && trimmedEmpty) {
+        let replacesField = (listening || preview != nil) && trimmedEmpty
+        AdaptiveComposerLayout(expanded: expanded, recordingReplacesField: replacesField) {
             field(editorHeight)
                 .padding(.leading, Self.fieldLeading)
                 .padding(.trailing, 2)
-                .opacity(listening && trimmedEmpty ? 0 : 1)
+                .opacity(replacesField ? 0 : 1)
                 .composerRole(.field)
-            if listening {
+            if let preview {
+                LiveDictationStrip(dictator: preview)
+                    .padding(.leading, Self.fieldLeading)
+                    .transition(.opacity)
+                    .composerRole(.recording)
+            } else if listening {
                 VoiceWaveformStrip()
                     .padding(.leading, Self.fieldLeading)
                     .transition(.opacity)

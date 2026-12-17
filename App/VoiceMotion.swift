@@ -47,6 +47,7 @@ final class VoiceLevelMeter {
     /// Recent levels, newest last, sampled at about 30 Hz.
     private(set) var history: [CGFloat] = []
     private(set) var startedAt: Date?
+    var liveDictation: SpeechDictator?
     @ObservationIgnored private(set) var lastSampleAt = Date.distantPast
 
     static let historyLength = 120
@@ -90,6 +91,48 @@ final class VoiceLevelMeter {
         level = history.last ?? 0
     }
     #endif
+}
+
+/// Local captions are not an editable draft. Keep the newest words visible in a stable
+/// three-line window; only the transport row changes while waiting for OpenRouter.
+struct LiveDictationStrip: View {
+    @ObservedObject var dictator: SpeechDictator
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: dictator.livePreview)
+                .font(Typography.app(ComposerStyle.fontSize))
+                .foregroundStyle(Palette.text)
+                .lineLimit(3, reservesSpace: true)
+                .truncationMode(.head)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("dictation-live-preview")
+            HStack(spacing: 12) {
+                if dictator.isRecording {
+                    VoiceWaveformStrip()
+                    Button {
+                        dictator.useLiveText()
+                    } label: {
+                        Text("Use now")
+                            .foregroundStyle(Palette.brand)
+                            .padding(.horizontal, DesignTokens.Space.screenInset)
+                            .frame(minHeight: DesignTokens.Size.control)
+                            .gramGlass(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .accessibilityHint("Stop and keep these words without uploading or sending.")
+                    .accessibilityIdentifier("dictation-use-now")
+                } else {
+                    Text("Finishing with OpenRouter…")
+                        .foregroundStyle(Palette.textDim)
+                }
+            }
+            .font(Typography.app(13, .medium))
+            .frame(minHeight: 36)
+        }
+        .padding(.trailing, ComposerStyle.textLeadingInset + 7)
+    }
 }
 
 /// While recording: a red dot, the scrolling waveform of the input level, and a timer.

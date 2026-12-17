@@ -1,7 +1,17 @@
 import DJIMicKit
 import HerdrKit
+import Speech
 import SwiftUI
 import UIKit
+
+/// Permission and the installed speech models are per device. Do not sync this switch.
+enum VoicePreviewPreference {
+    static let key = "voice.openRouter.livePreview"
+    static var enabled: Bool {
+        SFSpeechRecognizer.authorizationStatus() == .authorized &&
+            (UserDefaults.standard.object(forKey: key) as? Bool ?? true)
+    }
+}
 
 /// Shared Settings menu-picker presentation (used by both `SettingsView` and `VoiceSettingsView`):
 /// Geist `DisclosureTitle` value in `textDim` with trailing `chevron.up.chevron.down`, backed by
@@ -60,6 +70,8 @@ struct VoiceSettingsView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
 
+    @AppStorage(VoicePreviewPreference.key) private var wantsPreview = true
+    @State private var speechStatus = SFSpeechRecognizer.authorizationStatus()
     @State private var apiKeyDraft = ""
     @State private var loadedKeySnapshot: String?
     @State private var hasUserEditedWithoutSnapshot = false
@@ -114,6 +126,8 @@ struct VoiceSettingsView: View {
                         rowDivider
                         customModelRow
                     }
+                    rowDivider
+                    livePreviewRow
                 }
                 .settingsGroup()
                 .padding(.horizontal, DesignTokens.Space.screenInset)
@@ -218,7 +232,10 @@ struct VoiceSettingsView: View {
         .padding(.bottom, DesignTokens.Space.rowLead)
         .onAppear { loadInitialState() }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { refreshKeyFromKeychain() }
+            if phase == .active {
+                speechStatus = SFSpeechRecognizer.authorizationStatus()
+                refreshKeyFromKeychain()
+            }
         }
         .onChange(of: store.openRouterModel) { _, updated in
             if updated == lastLocalModelWrite {
@@ -521,6 +538,39 @@ struct VoiceSettingsView: View {
                 .accessibilityHidden(true)
             }
         }
+    }
+
+    private var livePreviewRow: some View {
+        Toggle(isOn: Binding(
+            get: { wantsPreview && speechStatus == .authorized },
+            set: { enabled in
+                wantsPreview = enabled
+                guard enabled else { return }
+                if speechStatus == .notDetermined {
+                    SFSpeechRecognizer.requestAuthorization { status in
+                        Task { @MainActor in speechStatus = status }
+                    }
+                } else if speechStatus == .denied, let url = URL(string: UIApplication.openSettingsURLString) {
+                    openURL(url)
+                }
+            }
+        )) {
+            VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
+                Text("Live preview")
+                    .font(Typography.app(DesignTokens.Text.DisclosureTitle.size, DesignTokens.Text.DisclosureTitle.weight))
+                    .foregroundStyle(Palette.text)
+                Text(speechStatus == .denied ? "Enable Speech Recognition in iOS Settings to see words as you speak."
+                     : "Preview on this device when supported. Use now keeps the words without uploading. Stop sends audio to OpenRouter for cleanup.")
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
+                    .foregroundStyle(Palette.textDim)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .disabled(speechStatus == .restricted)
+        .toggleStyle(.herdrSwitch)
+        .padding(.horizontal, DesignTokens.Space.screenInset)
+        .padding(.vertical, DesignTokens.Space.stackLarge)
+        .accessibilityIdentifier("voice-live-preview")
     }
 
     private var djiMicToggleRow: some View {
