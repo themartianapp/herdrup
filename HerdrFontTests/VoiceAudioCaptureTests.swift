@@ -16,16 +16,23 @@ final class VoiceAudioCaptureTests: XCTestCase {
             store.finish(clip.id)
             XCTAssertEqual(store.clip(clip.id)?.wav, clip.wav)
         }
-        let short = try XCTUnwrap(store.keep([1]))
-        XCTAssertFalse(store.begin(short.id))
-        XCTAssertEqual(Array(short.wav.suffix(2)), [1, 0], "Even a cut-off recording can be exported")
-        for _ in 0..<6 { _ = store.keep([2]) }
-        XCTAssertFalse(store.hasRoom)
-        XCTAssertEqual(store.clip(clip.id)?.wav, clip.wav)
-        store.discard(clip.id)
-        XCTAssertTrue(store.hasRoom)
+        for _ in 0..<12 {
+            XCTAssertNil(store.keep([1]), "Accidental taps must not consume recovery slots")
+            let command = try XCTUnwrap(store.keep(Array(repeating: 3, count: 8_000)))
+            XCTAssertTrue(store.begin(command.id))
+            store.discardCommand(command.id)
+            store.finish(command.id, transcript: "late command")
+            XCTAssertTrue(store.hasRoom)
+            XCTAssertTrue(store.recovered.isEmpty)
+        }
+        XCTAssertEqual(store.clips.map(\.id), [clip.id])
+        XCTAssertTrue(store.begin(clip.id))
+        store.finish(clip.id, transcript: "Recovered")
+        XCTAssertFalse(store.begin(clip.id), "Returning to Settings must not offer a second paid retry")
         XCTAssertNil(store.clip(clip.id))
-        XCTAssertNotNil(store.clip(short.id))
+        XCTAssertEqual(store.recovered.first?.text, "Recovered")
+        store.discard(clip.id)
+        XCTAssertTrue(store.recovered.isEmpty)
     }
 
     func testAVFAudioRejectsInvalidTapWithoutAbortingDictation() {

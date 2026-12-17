@@ -151,7 +151,7 @@ struct VoiceIslandHUD: View {
         .accessibilityIdentifier("voice-command-listening")
         .accessibilityAction { opened = true }
         .accessibilityAction(named: "Done") { center.stopCapture() }
-        .accessibilityAction(named: "Cancel") { center.cancelCapture() }
+        .accessibilityAction(named: "Cancel") { center.cancelCapture(discard: true) }
         .onAppear { announce(Self.listeningLabel) }
     }
 
@@ -207,7 +207,7 @@ struct VoiceIslandHUD: View {
             Spacer(minLength: 0)
             IslandTimer(size: IslandMetrics.timerSize, stoppedAt: recording ? nil : stoppedAt)
             // Cancel: a listening capture is dropped, a transcribing one stops waiting.
-            IslandCloseButton(identifier: "voice-command-cancel") { center.cancelCapture() }
+            IslandCloseButton(identifier: "voice-command-cancel") { center.cancelCapture(discard: true) }
         }
         .frame(height: IslandMetrics.headerHeight)
     }

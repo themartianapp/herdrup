@@ -377,13 +377,18 @@ final class VoiceCommandCenter: ObservableObject {
         dictator?.stop()
     }
 
-    /// Ends the capture and drops what was said.
-    func cancelCapture() {
+    /// Only a deliberate HUD Cancel drops speech. A presentation, pane change or
+    /// interruption must not silently erase a recording, or act on it as a command.
+    func cancelCapture(discard: Bool = false) {
         capture = nil
         captureSource = nil
-        dictator?.cancel()
+        let wasBusy = dictator?.isBusy == true
+        dictator?.cancel(discardCommand: discard)
         phase = .idle
         liveTranscript = ""
+        if wasBusy, !discard, dictator?.unfinishedClip != nil {
+            show("Recording kept in Settings → Voice until you quit.")
+        }
     }
 
     /// A DJI Mic press no composer took, or any press while a capture is running.
@@ -442,14 +447,13 @@ final class VoiceCommandCenter: ObservableObject {
             .compactMap { $0 }
             .sink { [weak self] outcome in
                 guard let self, self.capture != nil else { return }
-                if let note = self.dictator?.note, !outcome.isFinal {
+                if let note = outcome.note, !outcome.isFinal {
                     self.capture = nil
                     self.captureSource = nil
                     self.liveTranscript = ""
                     self.show(note)
                     return
                 }
-                if outcome.isFinal && !self.windowIsCovered { self.dictator?.didDeliverTranscript() }
                 self.decideCapture(transcript: outcome.transcript, isFinal: outcome.isFinal)
             }
             .store(in: &cancellables)
@@ -482,6 +486,7 @@ final class VoiceCommandCenter: ObservableObject {
         captureSource = nil
         phase = .idle
         guard !windowIsCovered else { return }
+        if isFinal { dictator?.didDeliverTranscript() }
         execute(VoiceCommandDecider.decide(
             capture: capture,
             transcript: transcript,

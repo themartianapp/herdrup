@@ -13,16 +13,24 @@ final class DictationRecoveryStore: ObservableObject {
         let date = Date()
         let wav: Data
         let sampleCount: Int
-        var canRetry: Bool { sampleCount >= VoiceWAVEncoder.minSampleCount }
+    }
+
+    struct RecoveredText: Identifiable {
+        let id: UUID
+        let date: Date
+        let text: String
     }
 
     @Published private(set) var clips: [Clip] = []
+    @Published private(set) var recovered: [RecoveredText] = []
     @Published private(set) var uploading: Set<UUID> = []
     // Eight full-length clips cost about 31 MB. Never evict older speech to make room.
     var hasRoom: Bool { clips.count < 8 }
 
     func keep(_ samples: [Int16]) -> Clip? {
-        guard !samples.isEmpty else { return nil }
+        // A bump on the mic is not an unfinished upload. Never let accidental taps
+        // exhaust recovery capacity; the composer can still export the short audio.
+        guard samples.count >= VoiceWAVEncoder.minSampleCount else { return nil }
         let clip = Clip(wav: VoiceWAVEncoder.encodePCM16LE(samples), sampleCount: samples.count)
         clips.insert(clip, at: 0)
         return clip
@@ -31,16 +39,28 @@ final class DictationRecoveryStore: ObservableObject {
     func clip(_ id: UUID) -> Clip? { clips.first { $0.id == id } }
 
     func begin(_ id: UUID) -> Bool {
-        guard clip(id)?.canRetry == true, !uploading.contains(id) else { return false }
+        guard clip(id) != nil, !uploading.contains(id) else { return false }
         uploading.insert(id)
         return true
     }
 
-    func finish(_ id: UUID) { uploading.remove(id) }
+    /// A successful upload can never be retried or charged again. Keep the text, not
+    /// the audio, until a composer accepts it or the user dismisses it in Settings.
+    func finish(_ id: UUID, transcript: String? = nil) {
+        guard uploading.remove(id) != nil, let transcript, let clip = clip(id) else { return }
+        recovered.insert(RecoveredText(id: id, date: clip.date, text: transcript), at: 0)
+        clips.removeAll { $0.id == id }
+    }
+
+    func discardCommand(_ id: UUID) {
+        uploading.remove(id)
+        discard(id)
+    }
 
     func discard(_ id: UUID) {
         guard !uploading.contains(id) else { return }
-        clips.removeAll { $0.id == id }
+        if let index = recovered.firstIndex(where: { $0.id == id }) { recovered.remove(at: index) }
+        if let index = clips.firstIndex(where: { $0.id == id }) { clips.remove(at: index) }
     }
 }
 
@@ -82,11 +102,21 @@ struct UnfinishedDictations: View {
     @State private var selected: UUID?
 
     var body: some View {
-        if !store.clips.isEmpty {
+        if !store.clips.isEmpty || !store.recovered.isEmpty {
             VStack(alignment: .leading, spacing: DesignTokens.Space.stackMedium) {
                 Text("Unfinished dictations").foregroundStyle(Palette.text)
                 Text("Kept in memory until you quit. Save audio to keep a copy. Retry sends the recording to OpenRouter for text only. It never runs a command or sends a message.")
                     .foregroundStyle(Palette.textDim)
+                ForEach(store.recovered) { item in
+                    Divider()
+                    Text(item.date, style: .time).foregroundStyle(Palette.textDim)
+                    Text(item.text).textSelection(.enabled)
+                    HStack {
+                        Button("Copy text") { UIPasteboard.general.string = item.text }
+                        Spacer()
+                        Button("Done") { store.discard(item.id) }
+                    }
+                }
                 ForEach(store.clips) { clip in
                     Divider()
                     HStack {
@@ -96,24 +126,17 @@ struct UnfinishedDictations: View {
                         if store.uploading.contains(clip.id) {
                             ProgressView()
                         } else {
-                            if clip.canRetry {
-                                Button("Retry") {
-                                    selected = clip.id
-                                    dictator.retry(clip.id)
-                                }.disabled(dictator.isBusy)
-                            }
+                            Button("Retry") {
+                                selected = clip.id
+                                dictator.retry(clip.id)
+                            }.disabled(dictator.isBusy)
                             Button("Save audio") { document = DictationAudioDocument(clip.wav) }
                             Button { deleting = clip.id } label: { Image(systemName: "trash") }
                                 .accessibilityLabel("Delete recording")
                         }
                     }
-                    if selected == clip.id, !dictator.isBusy {
-                        if let note = dictator.note {
-                            Text(note).foregroundStyle(Palette.textDim)
-                        } else if !dictator.transcript.isEmpty {
-                            Text(dictator.transcript).textSelection(.enabled)
-                            Button("Copy text") { UIPasteboard.general.string = dictator.transcript }
-                        }
+                    if selected == clip.id, !dictator.isBusy, let note = dictator.note {
+                        Text(note).foregroundStyle(Palette.textDim)
                     }
                 }
             }

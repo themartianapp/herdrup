@@ -3110,9 +3110,7 @@ struct TerminalHomeView: View {
                              readAllToken: gramReadAllToken,
                              searchText: $gramSearch,
                              newestToken: gramNewestToken,
-                             // The hidden tab has no recipient picker or active microphone.
-                             // Don't rebuild its composer on every agent status tick.
-                             roster: selectedTab == .gram ? orderedSiblings : [],
+                             roster: orderedSiblings,
                              promptLog: promptLog,
                              promptLogOpener: promptLogOpener,
                              isTabActive: selectedTab == .gram)

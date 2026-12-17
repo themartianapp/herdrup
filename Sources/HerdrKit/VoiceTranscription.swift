@@ -580,15 +580,13 @@ public final class OpenRouterVoiceClient: Sendable {
     private static let sharedTranscribeSession: URLSession = URLSession(
         configuration: makeSessionConfiguration(
             requestTimeout: transcribeRequestTimeout,
-            resourceTimeout: transcribeResourceTimeout,
-            waitsForConnectivity: true
+            resourceTimeout: transcribeResourceTimeout
         )
     )
     private static let sharedKeyCheckSession: URLSession = URLSession(
         configuration: makeSessionConfiguration(
             requestTimeout: keyCheckRequestTimeout,
-            resourceTimeout: keyCheckResourceTimeout,
-            waitsForConnectivity: false
+            resourceTimeout: keyCheckResourceTimeout
         )
     )
 
@@ -609,8 +607,7 @@ public final class OpenRouterVoiceClient: Sendable {
 
     private static func makeSessionConfiguration(
         requestTimeout: TimeInterval,
-        resourceTimeout: TimeInterval,
-        waitsForConnectivity: Bool
+        resourceTimeout: TimeInterval
     ) -> URLSessionConfiguration {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = requestTimeout
@@ -619,11 +616,8 @@ public final class OpenRouterVoiceClient: Sendable {
         config.urlCache = nil
         config.httpCookieAcceptPolicy = .never
         config.httpShouldSetCookies = false
-        #if !canImport(FoundationNetworking)
-        config.waitsForConnectivity = waitsForConnectivity
-        config.allowsConstrainedNetworkAccess = true
-        config.allowsExpensiveNetworkAccess = true
-        #endif
+        // Ephemeral sessions fail immediately when offline. Don't lock the draft for
+        // the whole inference timeout while waiting for a network to appear.
         return config
     }
 
@@ -799,10 +793,6 @@ public final class OpenRouterVoiceClient: Sendable {
         } catch let urlError as URLError where urlError.code == .timedOut {
             throw OpenRouterVoiceError.timedOut
         } catch {
-            let nsError = error as NSError
-            if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorTimedOut {
-                throw OpenRouterVoiceError.timedOut
-            }
             throw OpenRouterVoiceError.network(error.localizedDescription)
         }
         guard let http = response as? HTTPURLResponse else {

@@ -34,6 +34,7 @@ final class SpeechDictator: ObservableObject {
         let id: Int
         let transcript: String
         let isFinal: Bool
+        let note: String?
     }
 
     /// Published once each time a session returns to idle (stopped, finished, cancelled, or
@@ -57,8 +58,10 @@ final class SpeechDictator: ObservableObject {
     private(set) var recordingID: UUID?
     var unfinishedClip: DictationRecoveryStore.Clip? { recordingID.flatMap { recordings.clip($0) } }
 
-    /// Only the receiver knows a result actually made it into a draft or command. If the
-    /// composer disappears between network completion and delivery, keep the recording.
+    /// Too short for transcription. Offer an immediate export, without taking a recovery slot.
+    private(set) var shortAudio: Data?
+
+    /// A receiver that disappears before delivery leaves the result as text in Voice settings.
     func didDeliverTranscript() {
         guard let recordingID, !transcript.isEmpty else { return }
         recordings.discard(recordingID)
@@ -123,6 +126,7 @@ final class SpeechDictator: ObservableObject {
         activeAPIKey = nil
 
         recordingID = nil
+        shortAudio = nil
         accumulator.reset()
         pcmBuffer.reset()
         recovery = DictationRecovery()
@@ -256,12 +260,12 @@ final class SpeechDictator: ObservableObject {
     private func end(isFinal: Bool) {
         state = .idle
         outcomeCount &+= 1
-        outcome = Outcome(id: outcomeCount, transcript: transcript, isFinal: isFinal)
+        outcome = Outcome(id: outcomeCount, transcript: transcript, isFinal: isFinal, note: note)
     }
 
     /// Abort recording or an in-flight cloud transcription without delivering a transcript
     /// (used when backgrounding, switching panes, or dismissing the composer).
-    func cancel() {
+    func cancel(discardCommand: Bool = false) {
         guard state == .recording || state == .requesting || state == .transcribing else { return }
         generation &+= 1
         finishingOnDevice = false
@@ -271,8 +275,14 @@ final class SpeechDictator: ObservableObject {
         transcribeTask = nil
         finishAudio()
         if activeEngine == .openRouter {
-            if state == .recording { keepRecording() }
-            if unfinishedClip != nil { note = recoveryNote("Dictation stopped.") }
+            if discardCommand {
+                pcmBuffer.reset()
+                if let recordingID { recordings.discardCommand(recordingID) }
+                recordingID = nil
+            } else {
+                if state == .recording { keepRecording() }
+                if unfinishedClip != nil { note = recoveryNote("Dictation stopped.") }
+            }
         }
         activeAPIKey = nil
         end(isFinal: false)
@@ -383,7 +393,9 @@ final class SpeechDictator: ObservableObject {
     }
 
     private func keepRecording() {
-        recordingID = recordings.keep(pcmBuffer.drain().samples)?.id
+        let samples = pcmBuffer.drain().samples
+        recordingID = recordings.keep(samples)?.id
+        if recordingID == nil && !samples.isEmpty { shortAudio = VoiceWAVEncoder.encodePCM16LE(samples) }
     }
 
     private func recoveryNote(_ reason: String) -> String {
@@ -406,7 +418,7 @@ final class SpeechDictator: ObservableObject {
         let key = activeAPIKey
         activeAPIKey = nil
         guard !lostInput else { return failTranscription("Audio input changed during recording.") }
-        guard let clip = unfinishedClip, clip.canRetry else {
+        guard let clip = unfinishedClip else {
             return failTranscription(OpenRouterVoiceError.audioTooShort.userMessage)
         }
         upload(clip, key: key, config: activeConfiguration, context: activeContext, retry: false)
@@ -419,6 +431,7 @@ final class SpeechDictator: ObservableObject {
         generation &+= 1
         activeEngine = .openRouter
         recordingID = id
+        shortAudio = nil
         transcript = ""
         accumulator.reset()
         note = nil
@@ -464,7 +477,8 @@ final class SpeechDictator: ObservableObject {
                 #else
                 cleaned = try await Self.transcribe(clip.wav, key: key, config: config, context: context)
                 #endif
-                recordings.finish(clip.id)
+                try Task.checkCancellation()
+                recordings.finish(clip.id, transcript: cleaned)
                 guard let self, self.state == .transcribing, self.generation == gen else { return }
                 self.transcribeTask = nil
                 self.transcript = cleaned
@@ -935,9 +949,9 @@ struct MicButton: View {
         .onChange(of: dictator.outcome) { _, outcome in
             guard let outcome else { return }
             if outcome.isFinal { dictator.didDeliverTranscript() }
-            if dictator.note != nil && isActive { showNote = true }
+            if outcome.note != nil && isActive { showNote = true }
             guard let capture = hardwareCommandSession else { return }
-            guard dictator.unfinishedClip == nil else {
+            guard outcome.note == nil else {
                 hardwareCommandSession = nil
                 return
             }
@@ -971,19 +985,20 @@ struct MicButton: View {
         .onChange(of: dictator.note) { _, n in showNote = isActive && n != nil }
         .alert("Dictation", isPresented: $showNote, presenting: dictator.note) { _ in
             if let clip = dictator.unfinishedClip {
-                if clip.canRetry {
-                    Button("Retry") {
-                        guard isActive, !dictator.isBusy else { return }
-                        startedByHardware = false
-                        hardwareCommandSession = nil
-                        base = text
-                        onStart()
-                        dictator.retry(clip.id)
-                    }
+                Button("Retry") {
+                    guard isActive, !dictator.isBusy else { return }
+                    startedByHardware = false
+                    hardwareCommandSession = nil
+                    base = text
+                    onStart()
+                    dictator.retry(clip.id)
                 }
                 Button("Save audio") { exportDocument = DictationAudioDocument(clip.wav) }
                 Button("Later", role: .cancel) {}
             } else {
+                if let audio = dictator.shortAudio {
+                    Button("Save audio") { exportDocument = DictationAudioDocument(audio) }
+                }
                 Button("OK", role: .cancel) {}
             }
         } message: { Text($0) }
