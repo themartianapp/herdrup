@@ -7654,7 +7654,6 @@ struct TerminalPaneContent: View {
                 selected: $selectedToolTerminal,
                 client: client,
                 agentPaneID: paneID,
-                agentTitle: agent?.displayName ?? title,
                 agent: agent,
                 isForeground: isForeground,
                 wasBackgrounded: wasBackgrounded,
