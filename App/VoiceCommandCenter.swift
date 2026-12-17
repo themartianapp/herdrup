@@ -434,6 +434,9 @@ final class VoiceCommandCenter: ObservableObject {
             }
             .store(in: &cancellables)
         dictator.$transcript
+            .combineLatest(dictator.$livePreview)
+            .map { transcript, preview in transcript.isEmpty ? preview : transcript }
+            .removeDuplicates()
             .sink { [weak self] text in self?.liveTranscript = text }
             .store(in: &cancellables)
         // Every assignment, repeats included: a start that fails the same way as the last one

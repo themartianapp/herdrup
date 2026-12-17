@@ -179,6 +179,44 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertEqual(app.textViews["terminal-reply-input"].value as? String, "Synthetic question 1: is check 1 green?")
     }
 
+    func testLiveDictationKeepsDraftSeparateAndAcceptsWithoutUploading() {
+        let words = "Check the latest build and read the release notes press enter"
+        let app = launch(environment: ["HERDR_CHAT_UX_STATIC": "1", "HERDR_DICTATION_TIMEOUT": "1",
+                                       "HERDR_DICTATION_PREVIEW": words])
+        let field = app.textViews["terminal-reply-input"]
+        XCTAssertTrue(field.exists(within: 10))
+        field.tap()
+        field.typeText("Draft")
+        let mic = app.buttons.matching(identifier: "composer-dictation").firstMatch
+        mic.tap()
+        let caption = app.staticTexts["dictation-live-preview"].firstMatch
+        XCTAssertTrue(caption.exists(within: 5))
+        XCTAssertEqual(caption.label, words)
+        XCTAssertEqual(field.value as? String, "Draft")
+        record(app, "Dictation - live preview", fullScreen: true)
+        app.buttons["dictation-use-now"].firstMatch.tap()
+        // The fixture fails every initial upload. Only the local action can produce this draft.
+        let draft = "Draft " + words
+        XCTAssertTrue(poll(5, every: 0.1) { field.value as? String == draft && field.isEnabled })
+        XCTAssertFalse(caption.exists)
+        XCTAssertFalse(app.alerts["Dictation"].exists)
+        record(app, "Dictation - use now", fullScreen: true)
+
+        // The usual Stop still asks for cleanup. Neither a timeout nor a paid retry should
+        // insert the speculative words a second time.
+        mic.tap()
+        XCTAssertTrue(caption.exists(within: 5))
+        let stop = app.buttons["Stop dictation"].firstMatch
+        guard stop.exists(within: 5) else { return XCTFail(app.debugDescription) }
+        stop.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let alert = app.alerts["Dictation"]
+        XCTAssertTrue(alert.buttons["Use live text"].exists(within: 5))
+        alert.buttons["Retry"].tap()
+        XCTAssertTrue(poll(5, every: 0.1) {
+            field.value as? String == draft + " Recovered words press enter"
+        })
+    }
+
     func testDictationTimeoutCanRetryTheSameAudioWithoutSending() {
         let app = launch(environment: ["HERDR_CHAT_UX_STATIC": "1", "HERDR_DICTATION_TIMEOUT": "1"])
         let field = app.textViews["terminal-reply-input"]
@@ -197,6 +235,7 @@ final class ChatUXSmokeTests: XCTestCase {
         stop.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         let alert = app.alerts["Dictation"]
         XCTAssertTrue(alert.buttons["Retry"].exists(within: 5))
+        XCTAssertFalse(alert.buttons["Use live text"].exists)
         XCTAssertTrue(alert.buttons["Save audio"].exists)
         XCTAssertTrue(alert.buttons["Later"].exists)
         record(app, "Dictation - timeout", fullScreen: true)

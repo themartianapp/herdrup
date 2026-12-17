@@ -15,6 +15,8 @@ import SwiftUI
 /// 2. **OpenRouter (BYOK)**: records 16 kHz mono WAV in memory via the same `AVAudioEngine` tap
 ///    (driving the same `VoiceLevelRelay` waveform/glow) and sends it to OpenRouter on stop using
 ///    the user's Keychain-stored API key for single-shot context-aware transcription & cleanup.
+///    Optional on-device captions use the same tap. They never enter a command or draft by
+///    themselves, and a speech recognition failure cannot stop the recording.
 @MainActor
 final class SpeechDictator: ObservableObject {
     typealias State = SpeechDictationState
@@ -22,6 +24,9 @@ final class SpeechDictator: ObservableObject {
     @Published private(set) var state: State = .idle
     /// The live (on-device) or finalized (OpenRouter) transcript of the CURRENT dictation session.
     @Published private(set) var transcript: String = ""
+    @Published private(set) var livePreview = ""
+    var showsPreview: Bool { isBusy && !livePreview.isEmpty }
+    var isCloud: Bool { activeEngine == .openRouter }
     /// A user-facing note (permission denied, unavailable, OpenRouter error), surfaced by `MicButton`.
     @Published private(set) var note: String?
 
@@ -42,11 +47,11 @@ final class SpeechDictator: ObservableObject {
     @Published private(set) var outcome: Outcome?
     private var outcomeCount = 0
 
-    /// Chosen when an on-device session starts (see `DictationLocale`), so a language the user
+    /// Chosen when local recognition starts (see `DictationLocale`), so a language the user
     /// sets up while the app is running is picked up without a relaunch.
     private var recognizer: SFSpeechRecognizer?
     private let capture = VoiceAudioCaptureSession()
-    /// The recognition request the audio tap feeds in on-device mode. Held in a lock-guarded box
+    /// The local recognition request (on-device engine or cloud preview). Held in a lock-guarded box
     /// because the tap runs on an audio thread and the request is SWAPPED on every segment roll
     /// (see `rollSegment`) while the engine + tap keep running uninterrupted.
     private let box = RequestBox()
@@ -86,10 +91,10 @@ final class SpeechDictator: ObservableObject {
     /// Seconds a single recognition task runs before we roll it over to a fresh one — under
     /// Apple's ~60s ceiling with margin.
     private let segmentSeconds: TimeInterval = 50
-    /// Bumped on every stop/cancel/finalize/roll. An in-flight recognition or network callback
-    /// captures its generation and no-ops if it no longer matches, so a stale callback from a
-    /// retired session can't touch a newer one.
+    /// A recognition roll must not retire the audio tap, route observer or recording cap.
+    /// Session identity gates callbacks; segment identity orders results within that session.
     private var generation = 0
+    private var segment = 0
     /// On-device stop waits (`.transcribing`) for the recognizer to finalize what it heard, at
     /// most `finishSeconds`; whatever is still partial then is kept but not settled.
     private var finishingOnDevice = false
@@ -130,6 +135,7 @@ final class SpeechDictator: ObservableObject {
         accumulator.reset()
         pcmBuffer.reset()
         recovery = DictationRecovery()
+        livePreview = ""
         transcript = ""
         note = nil
         generation &+= 1
@@ -140,6 +146,11 @@ final class SpeechDictator: ObservableObject {
             activeEngine = .openRouter
             state = .recording
             pcmBuffer.appendFloat32(Self.testAudio, sampleRate: Double(VoiceWAVEncoder.sampleRate))
+            if let words = ProcessInfo.processInfo.environment["HERDR_DICTATION_PREVIEW"] {
+                accumulator.begin(segment: segment)
+                accumulator.result(words, segment: segment, isFinal: false, audio: nil)
+                publishWords()
+            }
             return
         }
         #endif
@@ -223,6 +234,22 @@ final class SpeechDictator: ObservableObject {
         case .idle, .denied, .unavailable:
             break
         }
+    }
+
+    /// Explicitly take the words on screen, not an outstanding recognition final. No upload,
+    /// no interpretation as a hardware command, and no wait for the speech service to settle.
+    func useLiveText() {
+        guard isCloud, isRecording, !livePreview.isEmpty else { return }
+        if inputInterrupted {
+            finishOpenRouterRecordingAndTranscribe(interrupted: true)
+            return
+        }
+        generation &+= 1
+        finishAudio()
+        pcmBuffer.reset()
+        activeAPIKey = nil
+        transcript = livePreview
+        end(isFinal: false)
     }
 
     /// Stops the microphone and ends the current request, so the recognizer finalizes it; the
@@ -336,11 +363,16 @@ final class SpeechDictator: ObservableObject {
         }
         state = .recording
 
-        // Roll the recognition task over before SFSpeechRecognizer's ~1-minute ceiling.
-        // segmentSeconds keeps ~10s of margin under it; that margin is a heuristic, so it's
-        // tuned conservatively.
+        scheduleRolls()
+    }
+
+    private func scheduleRolls() {
+        let session = generation
         rollTimer = Timer.scheduledTimer(withTimeInterval: segmentSeconds, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.rollSegment() }
+            Task { @MainActor in
+                guard let self, self.generation == session else { return }
+                self.rollSegment()
+            }
         }
     }
 
@@ -352,6 +384,8 @@ final class SpeechDictator: ObservableObject {
         let pcm = self.pcmBuffer
         let relay = levelRelay
         let interruptBox = routeInterrupt
+        let preview = VoicePreviewPreference.enabled ? DictationLocale.choose().recognizer : nil
+        let previewBox = preview == nil ? nil : box
         // Apple stops AVAudioEngine before posting AVAudioEngineConfigurationChange on an internal
         // audio queue and warns against tearing down the engine synchronously inside the observer.
         // Record only a lock-guarded interruption flag on the posting queue and hop to @MainActor
@@ -363,6 +397,12 @@ final class SpeechDictator: ObservableObject {
                     self?.handleOpenRouterConfigurationChange(attempt: gen)
                 }
             },
+            beforeStart: {
+                if let preview {
+                    self.recognizer = preview
+                    self.startSegment(recognizer: preview)
+                }
+            },
             tap: { [weak self] buffer in
                 let mono = SpeechDictator.extractMonoFloat32(from: buffer)
                 guard !mono.isEmpty else { return }
@@ -370,6 +410,7 @@ final class SpeechDictator: ObservableObject {
                 guard sampleRate.isFinite, sampleRate > 0 else { return }
                 let hitCap = pcm.appendFloat32(mono, sampleRate: sampleRate)
                 relay.publish(VoiceLevelRelay.rms(of: buffer))
+                previewBox?.append(buffer)
                 if hitCap {
                     Task { @MainActor [weak self] in
                         guard let self, self.state == .recording, self.generation == gen else { return }
@@ -385,6 +426,7 @@ final class SpeechDictator: ObservableObject {
             return
         }
         state = .recording
+        if preview != nil { scheduleRolls() }
     }
 
     private func handleOpenRouterConfigurationChange(attempt: Int) {
@@ -408,11 +450,15 @@ final class SpeechDictator: ObservableObject {
         end(isFinal: false)
     }
 
-    private func finishOpenRouterRecordingAndTranscribe(interrupted: Bool = false) {
-        var lostInput = interrupted || routeInterrupt.isInterrupted(attempt: generation) || !capture.isRunning
+    private var inputInterrupted: Bool {
         #if DEBUG
-        if Self.timeoutFixture { lostInput = false }
+        if Self.timeoutFixture { return false }
         #endif
+        return routeInterrupt.isInterrupted(attempt: generation) || !capture.isRunning
+    }
+
+    private func finishOpenRouterRecordingAndTranscribe(interrupted: Bool = false) {
+        let lostInput = interrupted || inputInterrupted
         finishAudio()
         keepRecording()
         let key = activeAPIKey
@@ -432,6 +478,7 @@ final class SpeechDictator: ObservableObject {
         activeEngine = .openRouter
         recordingID = id
         shortAudio = nil
+        livePreview = ""
         transcript = ""
         accumulator.reset()
         note = nil
@@ -539,8 +586,9 @@ final class SpeechDictator: ObservableObject {
         )
         box.set(request)   // ends the previous request (it finalizes), routes audio here
 
-        generation &+= 1
-        let gen = generation
+        let session = generation
+        segment &+= 1
+        let gen = segment
         accumulator.begin(segment: gen)
         task = recognizer.recognitionTask(with: request) { [weak self] result, error in
             // Read the result here, on the recognizer's queue, so only plain values hop to the
@@ -556,7 +604,8 @@ final class SpeechDictator: ObservableObject {
             }
             let failed = error != nil
             Task { @MainActor in
-                guard let self, self.state == .recording || self.finishingOnDevice else { return }
+                guard let self, self.generation == session, self.recognizer != nil,
+                      self.state == .recording || self.finishingOnDevice else { return }
                 // Apply the result first: a callback can carry the last partial AND the error
                 // that ended the task.
                 if let text {
@@ -564,15 +613,14 @@ final class SpeechDictator: ObservableObject {
                 }
                 // A task that failed without a final keeps what it showed.
                 if failed { self.accumulator.end(segment: gen) }
-                let updated = self.accumulator.text
-                if updated != self.transcript { self.transcript = updated }
+                self.publishWords()
                 // Stopped: only waiting for finals, never listening on.
                 if self.finishingOnDevice {
                     if self.accumulator.isSettled { self.completeOnDeviceFinish() }
                     return
                 }
                 switch self.recovery.after(
-                    activeSegment: gen == self.generation, hasResult: text != nil,
+                    activeSegment: gen == self.segment, hasResult: text != nil,
                     isFinal: isFinal, failed: failed
                 ) {
                 case .keepListening:
@@ -584,8 +632,14 @@ final class SpeechDictator: ObservableObject {
                     // Roll on error (routinely the ceiling).
                     self.rollSegment()
                 case .stop:
-                    self.note = "Dictation stopped. Tap the mic to start again."
-                    self.beginOnDeviceFinish(interrupted: true)
+                    if self.isCloud {
+                        // Never offer a stale caption as the full recording.
+                        self.stopRecognition()
+                        self.livePreview = ""
+                    } else {
+                        self.note = "Dictation stopped. Tap the mic to start again."
+                        self.beginOnDeviceFinish(interrupted: true)
+                    }
                 }
             }
         }
@@ -598,17 +652,30 @@ final class SpeechDictator: ObservableObject {
         startSegment(recognizer: recognizer)   // box.set ends the rolled request -> it finalizes
     }
 
-    private func finishAudio() {
+    private func publishWords() {
+        let words = accumulator.text
+        if isCloud {
+            if livePreview != words { livePreview = words }
+        } else if transcript != words {
+            transcript = words
+        }
+    }
+
+    private func stopRecognition() {
         rollTimer?.invalidate()
         rollTimer = nil
-        capture.teardown()
-        // Keep everything on screen, including segments still owed a final.
-        accumulator.finish()
-        let finalText = accumulator.text
-        if finalText != transcript { transcript = finalText }
-        box.set(nil)   // ends the current request
+        recognizer = nil
+        box.set(nil)
         task?.cancel()
         task = nil
+    }
+
+    private func finishAudio() {
+        capture.teardown()
+        stopRecognition()
+        accumulator.finish()
+        // Keep cloud captions separate even on cancellation, error and route changes.
+        if !isCloud { publishWords() }
     }
 
     private func teardown() { finishAudio() }
@@ -945,13 +1012,18 @@ struct MicButton: View {
             }
             if state == .denied || state == .unavailable { hardwareCommandSession = nil }
         }
+        // Only mounting/unmounting the caption affects the enclosing composer. Its own
+        // observation handles word changes without writing partial text into the draft.
+        .onChange(of: dictator.showsPreview) { _, visible in
+            meter?.liveDictation = visible ? dictator : nil
+        }
         // A hardware-started session decides what it heard once it ends.
         .onChange(of: dictator.outcome) { _, outcome in
             guard let outcome else { return }
             if outcome.isFinal { dictator.didDeliverTranscript() }
             if outcome.note != nil && isActive { showNote = true }
             guard let capture = hardwareCommandSession else { return }
-            guard outcome.note == nil else {
+            guard outcome.note == nil, !dictator.isCloud || outcome.isFinal else {
                 hardwareCommandSession = nil
                 return
             }
@@ -980,6 +1052,7 @@ struct MicButton: View {
             startedByHardware = false
             hardwareCommandSession = nil
             dictator.cancel()
+            if meter?.liveDictation === dictator { meter?.liveDictation = nil }
             DJIMicController.shared.unregisterTarget(id: djiMicTargetID)
         }
         .onChange(of: dictator.note) { _, n in showNote = isActive && n != nil }
@@ -992,6 +1065,13 @@ struct MicButton: View {
                     base = text
                     onStart()
                     dictator.retry(clip.id)
+                }
+                if !dictator.livePreview.isEmpty {
+                    Button("Use live text") {
+                        guard isActive, !dictator.isBusy else { return }
+                        base = text
+                        text = compose(dictator.livePreview)
+                    }
                 }
                 Button("Save audio") { exportDocument = DictationAudioDocument(clip.wav) }
                 Button("Later", role: .cancel) {}
@@ -1014,7 +1094,7 @@ struct MicButton: View {
         base = text
         onStart()
         let meter = meter
-        dictator.levelHandler = { level in meter?.push(level) }
+        dictator.levelHandler = { [weak meter] level in meter?.push(level) }
         // Agent names and aliases join the vocabulary so they are spelled right in the first place.
         dictator.start(context: voicePolicy.allowsAgentCommands ? center.context(adding: context) : context)
         if dictator.state != .recording && dictator.state != .requesting {
