@@ -32,6 +32,7 @@ enum ChatUXSmoke {
 
     static func reply(_ line: String) async -> String? {
         let environment = ProcessInfo.processInfo.environment
+        guard environment["HERDR_CHAT_UX_SMOKE"] == "1" || environment["HERDR_CHAT_UX_TOOLS"] == "1" else { return nil }
         let request = ChatMockConversation.requestObject(line)
         let method = request["method"] as? String
         let id = request["id"] as? String ?? "smoke"
@@ -61,7 +62,6 @@ enum ChatUXSmoke {
               let response = try? JSONSerialization.jsonObject(with: Data(original.utf8)) as? [String: Any],
               var result = response["result"] as? [String: Any],
               var entries = result["entries"] as? [[String: Any]] else { return original }
-        let environment = ProcessInfo.processInfo.environment
         if environment["HERDR_CHAT_UX_LARGE"] == "1" {
             entries += largeTurns(endingBefore: timestamp)
         }
