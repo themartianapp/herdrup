@@ -1,41 +1,16 @@
 import HerdrKit
 import SwiftUI
 
-private struct ChatOpenFileKey: EnvironmentKey {
-    static let defaultValue: ((String) -> Void)? = nil
+private struct ChatLinksFilesKey: EnvironmentKey {
+    static let defaultValue = false
 }
 
 extension EnvironmentValues {
-    /// Opens a tapped local file path from a chat prompt or reply. Set only on the owner
-    /// `ChatView`; nil disables local filename linking (guests, Gram, previews).
-    var openChatFile: ((String) -> Void)? {
-        get { self[ChatOpenFileKey.self] }
-        set { self[ChatOpenFileKey.self] = newValue }
-    }
-}
-
-/// Intercepts `OpenURLAction` on chat text views so verified local file links call
-/// `openChatFile`, forged internal URLs are dropped, and web links open normally.
-private struct ChatFileLinkHandlerModifier: ViewModifier {
-    @Environment(\.openChatFile) private var openChatFile
-
-    func body(content: Content) -> some View {
-        content.environment(\.openURL, OpenURLAction { url in
-            if let path = ChatFileLinks.filePath(from: url) {
-                openChatFile?(path)
-                return .handled
-            }
-            if ChatFileLinks.isInternalURL(url) {
-                return .handled
-            }
-            return .systemAction
-        })
-    }
-}
-
-extension View {
-    func chatFileLinkHandler() -> some View {
-        modifier(ChatFileLinkHandlerModifier())
+    /// Only owner chats link filenames. Rows depend on this flag, not the pane's
+    /// action closure, which changes whenever the composer redraws.
+    var chatLinksFiles: Bool {
+        get { self[ChatLinksFilesKey.self] }
+        set { self[ChatLinksFilesKey.self] = newValue }
     }
 }
 
@@ -59,7 +34,6 @@ struct ChatMarkdownView: View {
 
     var body: some View {
         ChatMarkdownBlocksView(blocks: blocks, tone: tone)
-            .chatFileLinkHandler()
     }
 }
 
@@ -70,7 +44,7 @@ struct ChatMarkdownBlocksView: View {
     let tone: ChatMarkdownTone
 
     @Environment(\.chatTextScale) private var chatTextScale
-    @Environment(\.openChatFile) private var openChatFile
+    @Environment(\.chatLinksFiles) private var chatLinksFiles
     private var textScale: CGFloat { chatTextScale * tone.scale }
     private var dim: Bool { tone.dim }
 
@@ -92,7 +66,7 @@ struct ChatMarkdownBlocksView: View {
                 .lineSpacing(3 * textScale)
                 .fixedSize(horizontal: false, vertical: true)
                 .chatMathIdentifier(ChatInline.typesetsMath(text, size: 16 * textScale, dim: dim,
-                                                            linkFiles: openChatFile != nil))
+                                                            linkFiles: chatLinksFiles))
         case .heading(let level, let text):
             ChatInlineText(markdown: text, size: (level == 1 ? 23 : level == 2 ? 20 : 17) * textScale,
                            weight: .semibold, dim: dim)
@@ -117,7 +91,7 @@ struct ChatMarkdownBlocksView: View {
             ChatReplyImageView(path: path, alt: alt)
         case .table(let header, let rows):
             ChatMarkdownTable(header: header, rows: rows,
-                              style: .chat(tone: tone, textScale: textScale, linkFiles: openChatFile != nil))
+                              style: .chat(tone: tone, textScale: textScale, linkFiles: chatLinksFiles))
         case .quote(let text):
             ChatInlineText(markdown: text, size: 15.5 * textScale, dim: dim)
                 .foregroundStyle(Palette.textDim)
@@ -183,7 +157,6 @@ struct ChatCalloutCard: View {
     let tone: ChatMarkdownTone
 
     @Environment(\.chatTextScale) private var chatTextScale
-    @Environment(\.openChatFile) private var openChatFile
     private var textScale: CGFloat { chatTextScale * tone.scale }
     private static let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous)
 
@@ -678,10 +651,10 @@ struct ChatInlineText: View {
     var dim: Bool = false
     var linkFiles: Bool? = nil
 
-    @Environment(\.openChatFile) private var openChatFile
+    @Environment(\.chatLinksFiles) private var chatLinksFiles
     @State private var width: CGFloat?
 
-    private var linksEnabled: Bool { linkFiles ?? (openChatFile != nil) }
+    private var linksEnabled: Bool { linkFiles ?? chatLinksFiles }
 
     var body: some View {
         if ChatInline.hasMath(markdown) {

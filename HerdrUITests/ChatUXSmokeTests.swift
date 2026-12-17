@@ -31,8 +31,9 @@ final class ChatUXSmokeTests: XCTestCase {
         return app
     }
 
-    private func record(_ app: XCUIApplication, _ name: String) {
-        let image = XCTAttachment(screenshot: app.screenshot())
+    private func record(_ app: XCUIApplication, _ name: String, fullScreen: Bool = false) {
+        // After rotating iPad, the app's capture can still use the portrait crop.
+        let image = XCTAttachment(screenshot: fullScreen ? XCUIScreen.main.screenshot() : app.screenshot())
         image.name = name
         image.lifetime = .keepAlways
         add(image)
@@ -77,7 +78,7 @@ final class ChatUXSmokeTests: XCTestCase {
         toggle.tap()
         let file = app.buttons["Reports/Release.md"].firstMatch
         XCTAssertTrue(file.exists(within: 8), app.debugDescription)
-        record(app, "Chat tools - conversation files")
+        record(app, "Chat tools - conversation files", fullScreen: true)
         file.tap()
         XCTAssertTrue(app.staticTexts["Release notes"].firstMatch.exists(within: 5), app.debugDescription)
         if wide && initialWidth >= 600 {
@@ -86,16 +87,16 @@ final class ChatUXSmokeTests: XCTestCase {
         } else {
             XCTAssertFalse(draft.exists && draft.isHittable, "The covered draft must not intercept touches")
         }
-        record(app, "Chat tools - document")
+        record(app, "Chat tools - document", fullScreen: true)
         app.buttons["Raw"].firstMatch.tap()
         XCTAssertTrue(element(app, "chat-preview-source").exists(within: 5))
         app.buttons["chat-tool-terminal"].tap()
         XCTAssertTrue(element(app, "terminal-surface").exists(within: 5))
-        record(app, "Chat tools - terminal")
+        record(app, "Chat tools - terminal", fullScreen: true)
         app.buttons["chat-tool-prompts"].tap()
         let reuse = app.buttons.matching(NSPredicate(format: "label == %@", "Add to draft")).firstMatch
         XCTAssertTrue(reuse.exists(within: 8), app.debugDescription)
-        record(app, "Chat tools - prompts")
+        record(app, "Chat tools - prompts", fullScreen: true)
         reuse.tap()
         let close = app.buttons["chat-tools-close"]
         if close.exists { close.tap() }

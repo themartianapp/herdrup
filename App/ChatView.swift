@@ -1650,7 +1650,12 @@ struct ChatView: View {
         ScrollViewReader { proxy in
             transcriptScroll(proxy, hits: hits)
         }
-        .environment(\.openChatFile, onOpenFile)
+        .environment(\.chatLinksFiles, onOpenFile != nil)
+        .environment(\.openURL, OpenURLAction { [onOpenFile] url in
+            guard ChatFileLinks.isInternalURL(url) else { return .systemAction }
+            if let path = ChatFileLinks.filePath(from: url) { onOpenFile?(path) }
+            return .handled
+        })
         .overlay(alignment: .topLeading) { copyProbe }
         .background(ground)
         .accessibilityElement(children: .contain)
@@ -3960,7 +3965,7 @@ private struct ChatRowView: View, Equatable {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.chatTextScale) private var textScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.openChatFile) private var openChatFile
+    @Environment(\.chatLinksFiles) private var chatLinksFiles
 
     /// Every drawing input; an input missing here is drawn stale. The actions only write
     /// state, and the environment (text size, size class) updates the row on its own.
@@ -4144,11 +4149,10 @@ private struct ChatRowView: View, Equatable {
     }
 
     private func promptText(_ text: String) -> some View {
-        ChatInline.promptText(text, size: 16 * textScale, linkFiles: openChatFile != nil)
+        ChatInline.promptText(text, size: 16 * textScale, linkFiles: chatLinksFiles)
             .foregroundStyle(Palette.text)
             .lineSpacing(1)
             .fixedSize(horizontal: false, vertical: true)
-            .chatFileLinkHandler()
             .padding(.horizontal, 14).padding(.top, 9).padding(.bottom, 10)
             // Gram's bubble (`GramBubble`): a continuous `Radius.group` rectangle in the
             // agents' fill, with `BubbleTail` out of the bottom trailing corner.
