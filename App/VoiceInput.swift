@@ -913,6 +913,7 @@ struct MicButton: View {
                 : dictator.state == .transcribing ? "Cancel transcription"
                 : "Dictate"
         )
+        .accessibilityIdentifier("composer-dictation")
         .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.7), trigger: dictator.isRecording)
         // Live-append the transcript to the bound field as partial (or final cloud) results arrive.
         .onChange(of: dictator.transcript) { _, t in

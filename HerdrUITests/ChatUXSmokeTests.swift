@@ -153,10 +153,13 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertTrue(field.exists(within: 10))
         field.tap()
         field.typeText("Draft")
-        app.buttons["Dictate"].firstMatch.tap()
-        let stop = app.buttons["Stop dictation"].firstMatch
-        XCTAssertTrue(stop.exists(within: 5))
-        stop.tap()
+        // The system keyboard also has a “Dictate” button. Keep it up while tapping ours.
+        let mic = app.buttons.matching(identifier: "composer-dictation").firstMatch
+        XCTAssertTrue(mic.isHittable)
+        XCTAssertEqual(mic.label, "Dictate")
+        mic.tap()
+        XCTAssertTrue(poll(5, every: 0.1) { mic.label == "Stop dictation" && mic.isHittable }, app.debugDescription)
+        mic.tap()
         let alert = app.alerts["Dictation"]
         XCTAssertTrue(alert.buttons["Retry"].exists(within: 5))
         XCTAssertTrue(alert.buttons["Save audio"].exists)
