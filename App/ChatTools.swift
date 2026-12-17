@@ -67,7 +67,7 @@ final class ChatTools {
             do {
                 let data: Data
                 if let attachment {
-                    data = try await ChatToolFiles.data(attachment.message, client: client, downloads: attachment.downloads)
+                    data = try await ChatGramAttachment.data(attachment.message, client: client, downloads: attachment.downloads)
                 } else {
                     #if DEBUG
                     if ScreenshotMock.mode == .chatView, let fixture = ChatUXSmoke.file(path) {
@@ -93,9 +93,9 @@ final class ChatTools {
                     }
                 }
                 if let attachment, let file = attachment.message.file,
-                   !["jpg", "jpeg", "png", "webp", "gif"].contains((path as NSString).pathExtension.lowercased()),
+                   !ChatFilePreview.imageExtensions.contains((path as NSString).pathExtension.lowercased()),
                    data.prefix(8192).contains(0) || file.mime == "application/pdf" {
-                    let hit = await ChatToolFiles.cachedOffMain(attachment.message.id)
+                    let hit = await ChatGramAttachment.cachedOffMain(attachment.message.id)
                     guard !Task.isCancelled else { return }
                     nativePreview = try GramPreviewRouter.preview(data: data, name: file.name, mime: file.mime, cachedAt: hit?.url)
                     failure = "Open this file again to view it in the system viewer."
@@ -258,6 +258,7 @@ private struct ChatToolHistory: View {
     private struct Prompt: Identifiable {
         let id: String
         let text: String
+        let draft: String
         let date: Date
         let startsDay: Bool
     }
@@ -267,13 +268,19 @@ private struct ChatToolHistory: View {
         let calendar = Calendar.current
         var previous: Date?
         return model.turns.reversed().compactMap { turn in
-            guard turn.startMs > 0, turn.promptAuthor == .owner, turn.promptOrigin != .other,
-                  let text = turn.attachmentPrompt?.caption ?? turn.promptText, !text.isEmpty,
-                  query.isEmpty || text.localizedCaseInsensitiveContains(query) else { return nil }
+            guard turn.startMs > 0, let author = turn.promptAuthor, turn.promptOrigin != .other else { return nil }
+            let draft = turn.attachmentPrompt?.caption ?? turn.promptText ?? ""
+            let content = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? AgentPromptHistoryItem.promptExcerpt(for: turn) : draft
+            guard let content else { return nil }
+            let text: String
+            if case .guest(let name) = author { text = "\(name ?? "Guest"): \(content)" }
+            else { text = content }
+            guard query.isEmpty || text.localizedCaseInsensitiveContains(query) else { return nil }
             let date = Date(timeIntervalSince1970: Double(turn.startMs) / 1000)
             let startsDay = previous.map { !calendar.isDate($0, inSameDayAs: date) } ?? true
             previous = date
-            return Prompt(id: turn.id, text: text, date: date, startsDay: startsDay)
+            return Prompt(id: turn.id, text: text, draft: draft, date: date, startsDay: startsDay)
         }
     }
 
@@ -337,12 +344,14 @@ private struct ChatToolHistory: View {
                 .contentShape(Rectangle())
             }
             .accessibilityHint("Jump to prompt")
-            Button { reuse(item.text) } label: {
-                Image(systemName: "plus.bubble").frame(width: Size.control, height: Size.control)
-                    .gramGlass(Circle())
+            if !item.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Button { reuse(item.draft) } label: {
+                    Image(systemName: "plus.bubble").frame(width: Size.control, height: Size.control)
+                        .gramGlass(Circle())
+                }
+                .accessibilityLabel("Add to draft")
+                .accessibilityIdentifier("chat-tools-reuse-" + item.id)
             }
-            .accessibilityLabel("Add to draft")
-            .accessibilityIdentifier("chat-tools-reuse-" + item.id)
         }
         .buttonStyle(.plain)
         .padding(Space.stackLarge)

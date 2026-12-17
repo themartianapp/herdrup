@@ -72,7 +72,7 @@ public struct AgentPromptHistoryItem: Identifiable, Equatable, Sendable {
         return "\(days)d"
     }
 
-    private static func promptExcerpt(for turn: TranscriptTurn) -> String? {
+    public static func promptExcerpt(for turn: TranscriptTurn) -> String? {
         if let parsed = turn.attachmentPrompt {
             let caption = compactSingleLine(parsed.caption, maxLength: maxExcerptLength)
             if !caption.isEmpty { return caption }

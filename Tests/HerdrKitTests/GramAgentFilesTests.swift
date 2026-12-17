@@ -89,7 +89,9 @@ final class GramAgentFilesTests: XCTestCase {
         ]
 
         let matched = GramAgentFiles.filter(messages, for: local)
-        XCTAssertEqual(matched.map(\.id), ["g-from", "g-from-case", "g-pane", "g-to", "g-grab"])
+        XCTAssertEqual(matched.map(\.id), ["g-from", "g-from-case", "g-to", "g-grab"])
+        let reused = try makeAgent(name: nil, pane: "w9:p1")
+        XCTAssertTrue(GramAgentFiles.filter(messages, for: reused).isEmpty)
     }
 
     func testFederatedAgentMatchesOnlySameMachinePrefix() throws {
@@ -113,7 +115,7 @@ final class GramAgentFilesTests: XCTestCase {
         ]
 
         let matched = GramAgentFiles.filter(messages, for: remote)
-        XCTAssertEqual(matched.map(\.id), ["g-fed-name", "g-fed-pane", "g-fed-full", "g-fed-to", "g-fed-grab"])
+        XCTAssertEqual(matched.map(\.id), ["g-fed-name", "g-fed-full", "g-fed-to", "g-fed-grab"])
     }
 
     func testNilAndArchivedAgentsHandleEmptyIdentitySafely() throws {

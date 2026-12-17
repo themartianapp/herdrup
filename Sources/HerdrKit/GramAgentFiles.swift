@@ -54,30 +54,21 @@ public enum GramAgentFiles {
     /// - Local agents (`machineID == nil`) never match federated routing names (`<alias>/…`)
     ///   or messages stamped with a remote `machineLabel`.
     /// - Federated agents (`machineID != nil`) match only routing names carrying that exact
-    ///   `<machineID>/` prefix (case-insensitive) and the agent's local name or pane ID.
+    ///   `<machineID>/` prefix and the agent's local name. Pane IDs can be reused.
     /// - Unclaimed open-queue owner posts (`to == nil && grabbedBy == nil`) never match.
     /// - Expired or fileless messages never match.
     public static func belongs(_ message: GramMessage, to agent: AgentInfo?) -> Bool {
-        guard message.file != nil, let agent else { return false }
-        guard let routing = routingTarget(of: message) else { return false }
-        guard let parsed = splitRouting(routing) else { return false }
-
+        guard message.file != nil, let agent, let name = nonEmpty(agent.name),
+              let route = routingTarget(of: message) else { return false }
         if let machineID = nonEmpty(agent.machineID) {
-            guard let targetHost = parsed.host,
-                  targetHost.caseInsensitiveCompare(machineID) == .orderedSame
-            else { return false }
-
-            let localName = stripPrefix(machineID, from: nonEmpty(agent.name))
-            let localPane = stripPrefix(machineID, from: nonEmpty(agent.paneID))
-            return matchesLocalIdentity(parsed.local, name: localName, pane: localPane)
-        } else {
-            // Local agent on the connected host: refuse federated prefixes and remote labels.
-            guard parsed.host == nil else { return false }
-            if let label = message.machineLabel, !label.isEmpty { return false }
-            let localName = nonEmpty(agent.name)
-            let localPane = nonEmpty(agent.paneID)
-            return matchesLocalIdentity(parsed.local, name: localName, pane: localPane)
+            let local = GramMessage.agentName(from: name)
+            let direct = "\(machineID)/\(local)"
+            let qualified = "\(agent.paneID)/\(local)"
+            return route.caseInsensitiveCompare(direct) == .orderedSame ||
+                (agent.paneID.hasPrefix(machineID + "/") && route.caseInsensitiveCompare(qualified) == .orderedSame)
         }
+        guard !route.contains("/"), nonEmpty(message.machineLabel) == nil else { return false }
+        return route.caseInsensitiveCompare(name) == .orderedSame
     }
 
     /// Filters `messages` to live attachments belonging to `agent` that match `query`,
@@ -197,37 +188,6 @@ public enum GramAgentFiles {
             if let grabbedBy = nonEmpty(message.grabbedBy) { return grabbedBy }
             return nil
         }
-    }
-
-    private static func splitRouting(_ raw: String) -> (host: String?, local: String)? {
-        guard !raw.isEmpty else { return nil }
-        guard let slash = raw.firstIndex(of: "/") else {
-            return (nil, raw)
-        }
-        // Leading or trailing slash is malformed; never match.
-        let after = raw.index(after: slash)
-        guard slash != raw.startIndex, after < raw.endIndex else { return nil }
-        return (String(raw[..<slash]), String(raw[after...]))
-    }
-
-    private static func stripPrefix(_ host: String, from raw: String?) -> String? {
-        guard let raw else { return nil }
-        let prefix = "\(host)/"
-        if raw.count > prefix.count,
-           raw.prefix(prefix.count).caseInsensitiveCompare(prefix) == .orderedSame {
-            return String(raw.dropFirst(prefix.count))
-        }
-        return raw
-    }
-
-    private static func matchesLocalIdentity(_ targetLocal: String, name: String?, pane: String?) -> Bool {
-        if let name, targetLocal.caseInsensitiveCompare(name) == .orderedSame { return true }
-        if let pane, targetLocal.caseInsensitiveCompare(pane) == .orderedSame { return true }
-        if let pane, let name {
-            let combined = "\(pane)/\(name)"
-            if targetLocal.caseInsensitiveCompare(combined) == .orderedSame { return true }
-        }
-        return false
     }
 
     private static func nonEmpty(_ value: String?) -> String? {

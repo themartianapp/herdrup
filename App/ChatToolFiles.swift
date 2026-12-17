@@ -18,30 +18,23 @@ struct ChatToolFiles: View {
     @Binding var query: String
     let open: (GramMessage) -> Void
 
-    @Environment(\.gramDownloads) private var downloads
+    private struct Scope: Hashable {
+        let client: ObjectIdentifier
+        let agentID: String?
+        let name: String?
+        let machineID: String?
+    }
 
-    @State private var inbox = GramInbox()
-    @State private var loadingInitial = false
-    @State private var loadingOlder = false
-    @State private var loadError: String?
-    @State private var pageError: String?
-    @State private var prefetchSlots = AsyncSlots(limit: GramImagePreview.maxConcurrentPrefetches)
+    var body: some View {
+        // A cancelled request from the old scope cannot hold the new list's loading flag.
+        ChatToolFileList(client: client, agent: agent, query: $query, open: open)
+            .id(Scope(client: ObjectIdentifier(client), agentID: agent?.id, name: agent?.name, machineID: agent?.machineID))
+    }
+}
 
-    private static let pageSize = 100
-    private static let initialTargetCount = 12
-    private static let maxInitialPages = 5
-    private static let maxSearchPages = 20
-
-    init(
-        client: HerdrClient,
-        agent: AgentInfo?,
-        query: Binding<String>,
-        open: @escaping (GramMessage) -> Void
-    ) {
-        self.client = client
-        self.agent = agent
-        self._query = query
-        self.open = open
+@MainActor enum ChatGramAttachment {
+    nonisolated static func cachedOffMain(_ id: String) async -> CachedGramFile? {
+        await Task.detached(priority: .userInitiated) { GramView.Downloads.cached(id: id) }.value
     }
 
     /// Loads `message`'s attachment bytes from `GramFileCache` when already on disk, or
@@ -68,26 +61,24 @@ struct ChatToolFiles: View {
         }
     }
 
-    private struct ScopeKey: Equatable {
-        let clientID: ObjectIdentifier
-        let agentID: String?
-        let name: String?
-        let machineID: String?
-    }
+}
 
-    private var scopeKey: ScopeKey {
-        ScopeKey(
-            clientID: ObjectIdentifier(client),
-            agentID: agent?.id,
-            name: agent?.name,
-            machineID: agent?.machineID
-        )
-    }
-
-    private struct SearchTaskKey: Equatable {
-        let scope: ScopeKey
-        let query: String
-    }
+private struct ChatToolFileList: View {
+    let client: HerdrClient
+    let agent: AgentInfo?
+    @Binding var query: String
+    let open: (GramMessage) -> Void
+    @Environment(\.gramDownloads) private var downloads
+    @State private var inbox = GramInbox()
+    @State private var loadingInitial = false
+    @State private var loadingOlder = false
+    @State private var loadError: String?
+    @State private var pageError: String?
+    @State private var prefetchSlots = AsyncSlots(limit: GramImagePreview.maxConcurrentPrefetches)
+    private static let pageSize = 100
+    private static let initialTargetCount = 12
+    private static let maxInitialPages = 5
+    private static let maxSearchPages = 20
 
     private var trimmedQuery: String {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -104,19 +95,11 @@ struct ChatToolFiles: View {
             content
         }
         .background(Palette.ground)
-        .task(id: scopeKey) {
-            inbox = GramInbox()
-            loadError = nil
-            pageError = nil
-            loadingOlder = false
-            guard agent != nil else {
-                loadingInitial = false
-                return
-            }
-            await loadInitial(force: true)
+        .task {
+            if agent != nil { await loadInitial() }
         }
-        .task(id: SearchTaskKey(scope: scopeKey, query: trimmedQuery)) {
-            guard agent != nil, !trimmedQuery.isEmpty else { return }
+        .task(id: inbox.hasLoaded && !loadingInitial ? trimmedQuery : "") {
+            guard inbox.hasLoaded, !loadingInitial, !trimmedQuery.isEmpty else { return }
             await searchOlderPagesIfNeeded()
         }
     }
@@ -148,7 +131,7 @@ struct ChatToolFiles: View {
                     .foregroundStyle(Palette.textDim)
                     .multilineTextAlignment(.center)
                 glassActionPill("Retry") {
-                    Task { await loadInitial(force: true) }
+                    Task { await loadInitial() }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -182,7 +165,7 @@ struct ChatToolFiles: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .refreshable {
-                await loadInitial(force: true)
+                await loadInitial()
             }
         }
     }
@@ -245,7 +228,7 @@ struct ChatToolFiles: View {
 
     // MARK: - Paging
 
-    private func loadInitial(force: Bool) async {
+    private func loadInitial() async {
         guard !loadingInitial else { return }
         loadingInitial = true
         loadError = nil
@@ -253,11 +236,7 @@ struct ChatToolFiles: View {
         defer { loadingInitial = false }
 
         do {
-            let answer = try await client.gramList(
-                ifUnchangedDigest: force ? nil : inbox.conditionalDigest,
-                limit: Self.pageSize,
-                keepsForColdStart: false
-            )
+            let answer = try await client.gramList(limit: Self.pageSize)
             guard !Task.isCancelled else { return }
             inbox.apply(answer)
         } catch is CancellationError {
@@ -282,12 +261,6 @@ struct ChatToolFiles: View {
     }
 
     private func searchOlderPagesIfNeeded() async {
-        // Wait for an in-flight initial load to finish before cursor-paging.
-        while loadingInitial && !Task.isCancelled {
-            try? await Task.sleep(for: .milliseconds(50))
-        }
-        guard !Task.isCancelled, inbox.hasLoaded else { return }
-
         var pagesFetched = 0
         while !Task.isCancelled,
               !trimmedQuery.isEmpty,
@@ -320,11 +293,6 @@ struct ChatToolFiles: View {
         }
     }
 
-    nonisolated static func cachedOffMain(_ id: String) async -> CachedGramFile? {
-        await Task.detached(priority: .userInitiated) {
-            GramView.Downloads.cached(id: id)
-        }.value
-    }
 }
 
 // MARK: - Row
@@ -470,7 +438,7 @@ private struct ChatToolFileRow: View {
                 return
             }
             let extracted: String?
-            if let cached = await ChatToolFiles.cachedOffMain(message.id) {
+            if let cached = await ChatGramAttachment.cachedOffMain(message.id) {
                 extracted = await Self.extractSnippetOffMain(from: cached.url)
             } else if let fetchedData = await fetchBytesForPrefetch() {
                 extracted = await Task.detached(priority: .userInitiated) {
@@ -486,15 +454,15 @@ private struct ChatToolFileRow: View {
     }
 
     private func ensureCachedForPrefetch() async -> CachedGramFile? {
-        if let hit = await ChatToolFiles.cachedOffMain(message.id) { return hit }
+        if let hit = await ChatGramAttachment.cachedOffMain(message.id) { return hit }
         do {
             try await prefetchSlots.acquire()
         } catch {
             return nil
         }
         defer { prefetchSlots.release() }
-        if let hit = await ChatToolFiles.cachedOffMain(message.id) { return hit }
-        guard let fetched = try? await downloads.fetch(id: message.id, transfer: ChatToolFiles.transfer(message.id, client: client)) else {
+        if let hit = await ChatGramAttachment.cachedOffMain(message.id) { return hit }
+        guard let fetched = try? await downloads.fetch(id: message.id, transfer: ChatGramAttachment.transfer(message.id, client: client)) else {
             return nil
         }
         return fetched.cached
@@ -507,10 +475,10 @@ private struct ChatToolFileRow: View {
             return nil
         }
         defer { prefetchSlots.release() }
-        if let hit = await ChatToolFiles.cachedOffMain(message.id) {
+        if let hit = await ChatGramAttachment.cachedOffMain(message.id) {
             return await Self.readPrefixOffMain(from: hit.url)
         }
-        guard let fetched = try? await downloads.fetch(id: message.id, transfer: ChatToolFiles.transfer(message.id, client: client)) else {
+        guard let fetched = try? await downloads.fetch(id: message.id, transfer: ChatGramAttachment.transfer(message.id, client: client)) else {
             return nil
         }
         return fetched.data

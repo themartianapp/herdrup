@@ -13,13 +13,13 @@ struct ChatFilePreview: View {
     @State private var width: CGFloat = 0
 
     private enum Kind { case html, markdown, image, source }
+    static let imageExtensions: Set<String> = ["jpg", "jpeg", "png", "webp", "gif"]
     private var ext: String { (path as NSString).pathExtension.lowercased() }
     private var kind: Kind {
         switch ext {
         case "htm", "html": .html
         case "markdown", "md", "mdx": .markdown
-        case "jpg", "jpeg", "png", "webp", "gif": .image
-        default: .source
+        default: Self.imageExtensions.contains(ext) ? .image : .source
         }
     }
 
