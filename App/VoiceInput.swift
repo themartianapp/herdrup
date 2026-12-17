@@ -44,7 +44,7 @@ final class SpeechDictator: ObservableObject {
     /// Chosen when an on-device session starts (see `DictationLocale`), so a language the user
     /// sets up while the app is running is picked up without a relaunch.
     private var recognizer: SFSpeechRecognizer?
-    private let engine = AVAudioEngine()
+    private let capture = VoiceAudioCaptureSession()
     /// The recognition request the audio tap feeds in on-device mode. Held in a lock-guarded box
     /// because the tap runs on an audio thread and the request is SWAPPED on every segment roll
     /// (see `rollSegment`) while the engine + tap keep running uninterrupted.
@@ -53,7 +53,6 @@ final class SpeechDictator: ObservableObject {
     private let pcmBuffer = VoicePCMBuffer()
     private var task: SFSpeechRecognitionTask?
     private var transcribeTask: Task<Void, Never>?
-    private var configObserver: NSObjectProtocol?
     private let routeInterrupt = RouteInterruptBox()
     private var activeEngine: VoiceEngine = .onDevice
     private var activeContext: VoiceContext = .empty
@@ -201,8 +200,7 @@ final class SpeechDictator: ObservableObject {
     private func beginOnDeviceFinish(interrupted: Bool) {
         rollTimer?.invalidate()
         rollTimer = nil
-        engine.inputNode.removeTap(onBus: 0)
-        if engine.isRunning { engine.stop() }
+        capture.stopEngine()
         box.set(nil)   // ends the current request: its task delivers a final
         finishingOnDevice = true
         finishInterrupted = interrupted
@@ -279,34 +277,25 @@ final class SpeechDictator: ObservableObject {
             return
         }
 
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.record, mode: .measurement)
-        try session.setActive(true)
-
         // The tap runs for the WHOLE dictation and feeds whatever request is current in
         // the box; only the request + task are swapped on a segment roll, never the engine.
-        let input = engine.inputNode
-        let hardwareFormat = input.inputFormat(forBus: 0)
-        let format = input.outputFormat(forBus: 0)
-        guard hardwareFormat.sampleRate > 0, hardwareFormat.channelCount > 0,
-              format.sampleRate > 0, format.channelCount > 0 else {
-            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+        let box = self.box
+        let relay = levelRelay
+        let outcome = try capture.start(
+            // Ready the first request BEFORE the engine runs, so the very first audio buffers
+            // have a request to go to (the box is otherwise nil for a beat and drops them).
+            beforeStart: { self.startSegment(recognizer: recognizer) },
+            tap: { buffer in
+                box.append(buffer)
+                relay.publish(VoiceLevelRelay.rms(of: buffer))
+            }
+        )
+        guard outcome else {
             state = .unavailable
             note = "No microphone input is available right now."
             return
         }
-        let box = self.box
-        let relay = levelRelay
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-            box.append(buffer)
-            relay.publish(VoiceLevelRelay.rms(of: buffer))
-        }
-        // Ready the first request BEFORE the engine runs, so the very first audio buffers
-        // have a request to go to (the box is otherwise nil for a beat and drops them).
         state = .recording
-        startSegment(recognizer: recognizer)
-        engine.prepare()
-        try engine.start()
 
         // Roll the recognition task over before SFSpeechRecognizer's ~1-minute ceiling.
         // segmentSeconds keeps ~10s of margin under it; that margin is a heuristic, so it's
@@ -317,61 +306,46 @@ final class SpeechDictator: ObservableObject {
     }
 
     private func beginOpenRouterSession(attempt: Int) throws {
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.record, mode: .measurement)
-        try session.setActive(true)
-
         let gen = attempt
         pcmBuffer.reset()
+        routeInterrupt.reset()
 
-        let input = engine.inputNode
-        let hardwareFormat = input.inputFormat(forBus: 0)
-        let format = input.outputFormat(forBus: 0)
-        guard hardwareFormat.sampleRate > 0, hardwareFormat.channelCount > 0,
-              format.sampleRate > 0, format.channelCount > 0 else {
-            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+        let pcm = self.pcmBuffer
+        let relay = levelRelay
+        let interruptBox = routeInterrupt
+        // Apple stops AVAudioEngine before posting AVAudioEngineConfigurationChange on an internal
+        // audio queue and warns against tearing down the engine synchronously inside the observer.
+        // Record only a lock-guarded interruption flag on the posting queue and hop to @MainActor
+        // for teardown; Stop also checks the flag + engine.isRunning synchronously.
+        let outcome = try capture.start(
+            onConfigurationChange: { [weak self] in
+                interruptBox.markInterrupted(attempt: gen)
+                Task { @MainActor [weak self] in
+                    self?.handleOpenRouterConfigurationChange(attempt: gen)
+                }
+            },
+            tap: { [weak self] buffer in
+                let mono = SpeechDictator.extractMonoFloat32(from: buffer)
+                guard !mono.isEmpty else { return }
+                let sampleRate = buffer.format.sampleRate
+                guard sampleRate.isFinite, sampleRate > 0 else { return }
+                let hitCap = pcm.appendFloat32(mono, sampleRate: sampleRate)
+                relay.publish(VoiceLevelRelay.rms(of: buffer))
+                if hitCap {
+                    Task { @MainActor [weak self] in
+                        guard let self, self.state == .recording, self.generation == gen else { return }
+                        self.stop()
+                    }
+                }
+            }
+        )
+        guard outcome else {
             activeAPIKey = nil
             state = .unavailable
             note = "No microphone input is available right now."
             return
         }
-        let sampleRate = format.sampleRate
-        let pcm = self.pcmBuffer
-        let relay = levelRelay
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            let mono = SpeechDictator.extractMonoFloat32(from: buffer)
-            let hitCap = pcm.appendFloat32(mono, sampleRate: sampleRate)
-            relay.publish(VoiceLevelRelay.rms(of: buffer))
-            if hitCap {
-                Task { @MainActor [weak self] in
-                    guard let self, self.state == .recording, self.generation == gen else { return }
-                    self.stop()
-                }
-            }
-        }
-        routeInterrupt.reset()
-        if let existingObserver = configObserver {
-            NotificationCenter.default.removeObserver(existingObserver)
-            configObserver = nil
-        }
-        // Apple stops AVAudioEngine before posting AVAudioEngineConfigurationChange on an internal
-        // audio queue and warns against tearing down the engine synchronously inside the observer.
-        // Record only a lock-guarded interruption flag on the posting queue and hop to @MainActor
-        // for teardown; Stop also checks the flag + engine.isRunning synchronously.
-        let interruptBox = routeInterrupt
-        configObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange,
-            object: engine,
-            queue: nil
-        ) { [weak self] _ in
-            interruptBox.markInterrupted(attempt: gen)
-            Task { @MainActor [weak self] in
-                self?.handleOpenRouterConfigurationChange(attempt: gen)
-            }
-        }
         state = .recording
-        engine.prepare()
-        try engine.start()
     }
 
     private func handleOpenRouterConfigurationChange(attempt: Int) {
@@ -386,7 +360,7 @@ final class SpeechDictator: ObservableObject {
 
     private func finishOpenRouterRecordingAndTranscribe() {
         let gen = generation
-        let interrupted = routeInterrupt.isInterrupted(attempt: gen) || !engine.isRunning
+        let interrupted = routeInterrupt.isInterrupted(attempt: gen) || !capture.isRunning
         finishAudio()
         guard !interrupted else {
             pcmBuffer.reset()
@@ -548,22 +522,84 @@ final class SpeechDictator: ObservableObject {
     private func finishAudio() {
         rollTimer?.invalidate()
         rollTimer = nil
-        if let configObserver {
-            NotificationCenter.default.removeObserver(configObserver)
-            self.configObserver = nil
-        }
-        engine.inputNode.removeTap(onBus: 0)
-        if engine.isRunning { engine.stop() }
+        capture.teardown()
         // Keep everything on screen, including segments still owed a final.
         accumulator.finish()
         transcript = accumulator.text
         box.set(nil)   // ends the current request
         task?.cancel()
         task = nil
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
     private func teardown() { finishAudio() }
+}
+
+/// A route change can invalidate the audio graph between checking the bus and
+/// installing its tap. Never reuse that graph on the next attempt.
+@MainActor
+final class VoiceAudioCaptureSession {
+    private var engine: AVAudioEngine?
+    private var tappedInput: AVAudioInputNode?
+    private var configObserver: NSObjectProtocol?
+    private var sessionActive = false
+
+    var isRunning: Bool { engine?.isRunning == true }
+
+    private enum CaptureError: Error { case engineStartFailed }
+
+    nonisolated static func installTap(on node: AVAudioNode, tap: @escaping @Sendable (AVAudioPCMBuffer) -> Void) -> Bool {
+        HerdrInstallVoiceTap(node) { buffer, _ in tap(buffer) }
+    }
+
+    func start(
+        onConfigurationChange: (@Sendable () -> Void)? = nil,
+        beforeStart: (() -> Void)? = nil,
+        tap: @escaping @Sendable (AVAudioPCMBuffer) -> Void
+    ) throws -> Bool {
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.record, mode: .measurement)
+        try session.setActive(true)
+        sessionActive = true
+
+        let engine = AVAudioEngine()
+        guard let input = HerdrVoiceInput(engine), Self.installTap(on: input, tap: tap) else {
+            teardown()
+            return false
+        }
+        self.engine = engine
+        tappedInput = input
+        if let onConfigurationChange {
+            configObserver = NotificationCenter.default.addObserver(
+                forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+            ) { _ in onConfigurationChange() }
+        }
+        beforeStart?()
+        guard HerdrStartVoiceEngine(engine) else {
+            // The caller must also cancel any recognition task created by beforeStart.
+            throw CaptureError.engineStartFailed
+        }
+        return true
+    }
+
+    func stopEngine() {
+        if let configObserver {
+            NotificationCenter.default.removeObserver(configObserver)
+            self.configObserver = nil
+        }
+        if let engine, let tappedInput {
+            HerdrStopVoiceEngine(engine, tappedInput)
+        }
+        tappedInput = nil
+        engine = nil
+    }
+
+    func teardown() {
+        stopEngine()
+        if sessionActive {
+            sessionActive = false
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+    }
 }
 
 /// Which language dictation listens in.

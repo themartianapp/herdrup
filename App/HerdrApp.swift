@@ -4435,9 +4435,29 @@ struct TerminalHomeView: View {
             }
     }
 
+    /// Keep the list's scroll position while a compact pane covers it. The home
+    /// still consumes every event; only the expensive row construction is deferred.
+    /// Always reevaluate on return and on either transition across the background
+    /// boundary so the snapshot never lays out a hidden eager stack.
+    private struct RosterContent: View, Equatable {
+        let covered: Bool
+        let mounted: Bool
+        let rows: () -> AnyView
+
+        nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.covered && rhs.covered && lhs.mounted == rhs.mounted
+        }
+
+        var body: some View {
+            if mounted { rows() }
+        }
+    }
+
     private var agentRosterScrollContent: AnyView {
         AnyView(ScrollView {
-            agentRosterStack
+            RosterContent(covered: hSizeClass != .regular && frontID != nil,
+                          mounted: scenePhase.mountsChat) { agentRosterStack }
+                .equatable()
                 .coordinateSpace(name: agentRosterContentSpace)
                 .background {
                     ScrollActivityObserver(
@@ -4561,14 +4581,7 @@ struct TerminalHomeView: View {
     /// (`AgentRosterSnapshot.groupMembership`, computed once per published roster), not when
     /// a finished turn only reorders a section.
     private var agentRosterStack: AnyView {
-        if !scenePhase.mountsChat {
-            // Unmount the roster (especially the eager VStack used when folders are enabled)
-            // in `.background` so iOS app-switcher snapshots and exit teardown never lay out
-            // an 80-agent folder tree under the 10 s `scene-update` / 5 s `process-exit`
-            // watchdogs (0x8BADF00D). All roster state lives on `TerminalHomeView`.
-            return AnyView(Color.clear)
-        }
-        let reorderAnimation: Animation? = AppMotion.allowed && !reduceMotion
+        let reorderAnimation: Animation? = agentRosterIsVisible && AppMotion.allowed && !reduceMotion
             ? AppMotion.smooth(reduceMotion: false) : nil
         if ProcessInfo.processInfo.isiOSAppOnMac || forceEagerAgentRosterStack || groups.document != nil {
             return AnyView(
@@ -6915,7 +6928,6 @@ struct TerminalPaneContent: View {
 
     private let router = InputRouter()
     private let promptLog: PromptLogStore?
-    private let promptLogOpener: PromptLogOpener?
 
     /// `initialReply` pre-fills the reply box — used when opening a freshly-spawned
     /// agent's pane with the new-agent task ready to send. The agent is not
@@ -6926,8 +6938,7 @@ struct TerminalPaneContent: View {
     init(client: HerdrClient, paneID: String, title: String, agent: AgentInfo? = nil,
          initialReply: String = "", isForeground: Bool = true,
          onNavigate: @escaping (Int) -> Void = { _ in }, onClose: @escaping () -> Void = {},
-         promptLog: PromptLogStore? = nil,
-         promptLogOpener: PromptLogOpener? = nil) {
+         promptLog: PromptLogStore? = nil) {
         self.client = client
         self.paneID = paneID
         self.title = title
@@ -6935,7 +6946,6 @@ struct TerminalPaneContent: View {
         self.onNavigate = onNavigate
         self.onClose = onClose
         self.promptLog = promptLog
-        self.promptLogOpener = promptLogOpener
         _agent = State(initialValue: agent)
         _reply = State(initialValue: initialReply)
         _pendingPrefill = State(initialValue: !initialReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -7811,14 +7821,8 @@ struct TerminalPaneContent: View {
                         if !showingChat || topicsPanelOverInbox { setMode(.chat) }
                         chatModel.requestPromptJump(turnID: turnID)
                     }
-                } else if let promptLog, let promptLogOpener {
-                    PromptLogToolbarButton(
-                        store: promptLog,
-                        client: client,
-                        opener: promptLogOpener,
-                        inSectionBar: false,
-                        identifier: "pane-prompt-log-button"
-                    )
+                } else if let promptLog {
+                    PanePromptLogButton(store: promptLog, client: client)
                 }
                 PaneHeaderRefreshButton(identifier: "terminal-refresh",
                                         refreshing: showingChat && chatModel.manualRefreshing) {

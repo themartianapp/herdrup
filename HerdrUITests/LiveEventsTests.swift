@@ -114,6 +114,34 @@ final class LiveEventsTests: XCTestCase {
         }
     }
 
+    /// In compact width the terminal covers the whole list. A background burst still
+    /// updates the live board, but neither a pane nor the covered rows need rebuilding.
+    func testStatusBurstBehindAnOpenPhonePaneKeepsThePaneResponsive() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "The iPad sidebar stays visible")
+        let app = XCUIApplication.launched(mock: "rosterlive")
+        let first = row(app, "w1:p000")
+        XCTAssertTrue(first.exists(within: 15))
+        _ = waitForSettledSubscription(app)
+        first.tap()
+        let back = app.buttons["Back"].firstMatch
+        XCTAssertTrue(back.exists(within: 10))
+        // Let the transition, initial pane refresh and 250 ms counter sample finish.
+        Thread.sleep(forTimeInterval: 1.5)
+        let before = renders(app)
+        XCTAssertGreaterThan(before.panes, 0)
+        XCTAssertGreaterThan(before.rows, 0)
+        app.buttons["live-emit-burst"].tap()
+        XCTAssertTrue(poll(8, every: 0.25) { renders(app).publications > before.publications })
+        // The 50 events span one second, followed by a coalescing window and a sample.
+        Thread.sleep(forTimeInterval: 1.5)
+        let after = renders(app)
+        XCTAssertLessThanOrEqual(after.rows - before.rows, 2, "covered rows: \(before) → \(after)")
+        XCTAssertLessThanOrEqual(after.panes - before.panes, 2, "front pane: \(before) → \(after)")
+        back.tap()
+        XCTAssertTrue(poll(5, every: 0.25) { first.value as? String == "needs you" })
+        XCTAssertEqual(row(app, "w1:p049").value as? String, "needs you")
+    }
+
     // MARK: - Helpers
 
     private func renders(_ app: XCUIApplication) -> (publications: Int, rows: Int, avatars: Int, panes: Int) {
