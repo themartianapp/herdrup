@@ -570,23 +570,25 @@ enum ChatInline {
             guard !spans.isEmpty else { return Text(text).font(Typography.app(size)) }
             var attributed = AttributedString(text)
             attributed.font = Typography.app(size)
-            var cursorStr = text.startIndex
-            var cursorAttr = attributed.startIndex
-            for span in spans {
-                guard let internalURL = ChatFileLinks.internalURL(for: span.path) else { continue }
-                let deltaStart = text.distance(from: cursorStr, to: span.range.lowerBound)
-                let attrStart = attributed.characters.index(cursorAttr, offsetBy: deltaStart)
-                let deltaLen = text.distance(from: span.range.lowerBound, to: span.range.upperBound)
-                let attrEnd = attributed.characters.index(attrStart, offsetBy: deltaLen)
-                cursorStr = span.range.upperBound
-                cursorAttr = attrEnd
-
-                let subrange = attrStart..<attrEnd
-                attributed[subrange].link = internalURL
-                attributed[subrange].foregroundColor = Palette.working
-                attributed[subrange].underlineStyle = .single
-            }
+            let start = attributed.startIndex
+            linkFilesInText(text, spans: spans, in: &attributed, from: start, color: Palette.working)
             return Text(attributed)
+        }
+    }
+
+    private static func linkFilesInText(_ text: String, spans: [ChatFileSpan], in styled: inout AttributedString,
+                                        from start: AttributedString.Index, color: Color) {
+        var cursor = text.startIndex
+        var position = start
+        for span in spans {
+            guard let url = ChatFileLinks.internalURL(for: span.path) else { continue }
+            let lower = styled.characters.index(position, offsetBy: text.distance(from: cursor, to: span.range.lowerBound))
+            let upper = styled.characters.index(lower, offsetBy: text.distance(from: span.range.lowerBound, to: span.range.upperBound))
+            styled[lower..<upper].link = url
+            styled[lower..<upper].foregroundColor = color
+            styled[lower..<upper].underlineStyle = .single
+            cursor = span.range.upperBound
+            position = upper
         }
     }
 
@@ -657,24 +659,8 @@ enum ChatInline {
             for target in scanTargets {
                 let runText = String(styled[target.range].characters)
                 if target.isCode && (runText.contains("\n") || runText.contains("\r")) { continue }
-                let spans = ChatFileLinks.scanSpans(runText)
-                guard !spans.isEmpty else { continue }
-                var cursorStr = runText.startIndex
-                var cursorAttr = target.range.lowerBound
-                for span in spans {
-                    guard let internalURL = ChatFileLinks.internalURL(for: span.path) else { continue }
-                    let deltaStart = runText.distance(from: cursorStr, to: span.range.lowerBound)
-                    let attrStart = styled.characters.index(cursorAttr, offsetBy: deltaStart)
-                    let deltaLen = runText.distance(from: span.range.lowerBound, to: span.range.upperBound)
-                    let attrEnd = styled.characters.index(attrStart, offsetBy: deltaLen)
-                    cursorStr = span.range.upperBound
-                    cursorAttr = attrEnd
-
-                    let subrange = attrStart..<attrEnd
-                    styled[subrange].link = internalURL
-                    styled[subrange].foregroundColor = appearance.linkForeground
-                    styled[subrange].underlineStyle = .single
-                }
+                linkFilesInText(runText, spans: ChatFileLinks.scanSpans(runText), in: &styled,
+                                from: target.range.lowerBound, color: appearance.linkForeground)
             }
         }
 

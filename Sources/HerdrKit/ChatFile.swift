@@ -478,6 +478,7 @@ out.flush()
         }
         if stem.hasPrefix("service-account-") || stem.hasPrefix("service-account_")
             || stem.hasPrefix("service_account-") || stem.hasPrefix("service_account_")
+            || stem.hasPrefix("serviceaccount-") || stem.hasPrefix("serviceaccount_")
         {
             return true
         }
@@ -523,9 +524,10 @@ out.flush()
     }
 
     static func isBlockedSystemPath(_ cleanPath: String) -> Bool {
-        blockedSystemPrefixes.contains { prefix in
-            cleanPath == prefix || cleanPath.hasPrefix(prefix + "/")
-        }
+        // The host may have a case-insensitive filesystem. Fold only for policy,
+        // never the spelling used to open the file.
+        let folded = cleanPath.lowercased()
+        return blockedSystemPrefixes.contains { folded == $0 || folded.hasPrefix($0 + "/") }
     }
 
     static func basename(of path: String) -> String {
@@ -662,8 +664,6 @@ out.flush()
                             exitCode: failure.remoteExitCode,
                             limit: effectiveLimit
                         )
-                    } catch RequestChannel.NotSent.closed {
-                        throw ChatFileError.remoteReadFailed("File preview requires macOS 15 or iOS 17.")
                     } catch {
                         if let early = accumulator.earlyError {
                             throw early
@@ -721,8 +721,8 @@ out.flush()
         "/private/etc",
         "/private/var/db",
         "/private/var/log",
-        "/System",
-        "/Library",
+        "/system",
+        "/library",
     ]
 
     private static let secretKeyPrefixes: [String] = [
@@ -745,7 +745,7 @@ out.flush()
         "application_default_credentials", "token", "tokens",
         "private-key", "private_key", "privatekey",
         "master-key", "master_key", "masterkey",
-        "service-account", "service_account",
+        "service-account", "service_account", "serviceaccount",
         "api-key", "api_key", "apikey", "api-keys", "api_keys", "apikeys",
     ]
 

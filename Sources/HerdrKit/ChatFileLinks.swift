@@ -73,33 +73,6 @@ public enum ChatFileLinks {
         "uk", "de", "fr", "me", "gg", "tv", "xyz", "cloud", "page", "site", "info", "biz",
     ]
 
-    private static let secretExtensions: Set<String> = [
-        "pem", "key", "p12", "pfx", "jks", "keystore", "kdbx", "ovpn", "ppk", "htpasswd", "secret", "secrets", "env",
-    ]
-
-    private static let secretBasenames: Set<String> = [
-        "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
-        "authorized_keys", "known_hosts", "shadow", "gshadow", "passwd", "master.passwd",
-        "sudoers", "htpasswd", "netrc", "_netrc", "pgpass",
-    ]
-
-    private static let secretKeyPrefixes: [String] = [
-        "id_rsa.", "id_ed25519.", "id_ecdsa.", "id_dsa.",
-    ]
-
-    private static let secretDataStems: Set<String> = [
-        "auth", "cookies", "secret", "secrets", "credential", "credentials",
-        "application_default_credentials", "token", "tokens",
-        "privatekey", "private-key", "private_key",
-        "masterkey", "master-key", "master_key",
-        "serviceaccount", "service-account", "service_account",
-        "apikey", "apikeys", "api-key", "api-keys", "api_key", "api_keys",
-    ]
-
-    private static let secretDataExtensions: Set<String> = [
-        "json", "yaml", "yml", "toml", "xml", "ini", "conf", "cfg", "txt", "env", "properties",
-    ]
-
     private static let delimiters: Set<Character> = [
         ",", ";", "=", "(", ")", "[", "]", "{", "}", "<", ">",
         "\"", "'", "`", "*", "~", "—", "–", "\u{201C}", "\u{201D}", "\u{2018}", "\u{2019}",
@@ -176,7 +149,7 @@ public enum ChatFileLinks {
         if fromLink, s.hasPrefix("<"), s.hasSuffix(">"), s.count >= 2 {
             s = String(s.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        guard !s.isEmpty, s.utf8.count <= maxPathLength, !hasControlOrBidi(s) else { return nil }
+        guard !s.isEmpty, s.utf8.count <= maxPathLength, !ChatFilePolicy.hasControlOrBidiChars(s) else { return nil }
 
         // Handle local file:// URLs; reject remote file:// hosts and all other URL schemes.
         var decoded = allowSpaces
@@ -205,10 +178,10 @@ public enum ChatFileLinks {
             }
         }
 
-        guard !s.isEmpty, s.utf8.count <= maxPathLength, !hasControlOrBidi(s) else { return nil }
+        guard !s.isEmpty, s.utf8.count <= maxPathLength, !ChatFilePolicy.hasControlOrBidiChars(s) else { return nil }
 
         // Reject Windows drive paths, backslashes, and home-relative paths (unsupported by ChatFilePolicy).
-        if s.contains("\\") || hasWindowsDrivePrefix(s) || s == "~" || s.hasPrefix("~") {
+        if s.contains("\\") || ChatFilePolicy.isWindowsDrivePath(s) || s.hasPrefix("~") {
             return nil
         }
 
@@ -625,15 +598,6 @@ public enum ChatFileLinks {
         return opaqueSchemes.contains { lower.hasPrefix($0) }
     }
 
-    private static func hasControlOrBidi(_ s: String) -> Bool {
-        for scalar in s.unicodeScalars {
-            let v = scalar.value
-            if v < 0x20 || v == 0x7F { return true }
-            if (v >= 0x202A && v <= 0x202E) || (v >= 0x2066 && v <= 0x2069) { return true }
-        }
-        return false
-    }
-
     private static func percentDecodeUTF8(_ input: String) -> String? {
         guard input.contains("%") else { return input }
         let bytes = Array(input.utf8)
@@ -671,14 +635,6 @@ public enum ChatFileLinks {
 
     private static func isASCIIDigit(_ byte: UInt8) -> Bool {
         byte >= 0x30 && byte <= 0x39
-    }
-
-    private static func hasWindowsDrivePrefix(_ s: String) -> Bool {
-        let bytes = Array(s.utf8.prefix(3))
-        guard bytes.count == 3 else { return false }
-        return isASCIILetter(bytes[0])
-            && bytes[1] == 0x3A // ':'
-            && (bytes[2] == 0x2F || bytes[2] == 0x5C) // '/' or '\\'
     }
 
     private static func hasURIScheme(_ s: String) -> Bool {
@@ -777,26 +733,6 @@ public enum ChatFileLinks {
         return p > start
     }
 
-    private static func isSecretBasename(_ base: String) -> Bool {
-        let lower = base.lowercased()
-        if secretBasenames.contains(lower) { return true }
-        if secretKeyPrefixes.contains(where: { lower.hasPrefix($0) }) { return true }
-        if let dot = lower.lastIndex(of: "."), dot > lower.startIndex {
-            let stem = String(lower[..<dot])
-            let ext = String(lower[lower.index(after: dot)...])
-            if secretExtensions.contains(ext) { return true }
-            if secretDataExtensions.contains(ext) {
-                if secretDataStems.contains(stem) { return true }
-                if stem.hasPrefix("service-account-") || stem.hasPrefix("service_account_")
-                    || stem.hasPrefix("service-account_") || stem.hasPrefix("service_account-")
-                    || stem.hasPrefix("serviceaccount-") || stem.hasPrefix("serviceaccount_") {
-                    return true
-                }
-            }
-        }
-        return false
-    }
-
     private static func looksLikeDomainSegment(_ segment: String) -> Bool {
         let lower = segment.lowercased()
         if lower.hasPrefix("www.") { return true }
@@ -807,7 +743,6 @@ public enum ChatFileLinks {
 
     private static func isValidFilename(_ base: String, hasDir: Bool) -> Bool {
         guard !base.isEmpty, !base.hasPrefix(".") else { return false }
-        if isSecretBasename(base) { return false }
         if hasDir ? pathExtensionless.contains(base) : bareExtensionless.contains(base) { return true }
         guard let dot = base.lastIndex(of: "."),
               dot > base.startIndex,

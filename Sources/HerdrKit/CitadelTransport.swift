@@ -740,7 +740,10 @@ extension CitadelTransport: ChatFileTransport {
         maxBytes: Int,
         timeout: Duration
     ) async throws -> ChatFileReadResult {
-        try await ChatFilePolicy.runReadFile(
+        guard #available(macOS 15.0, *) else {
+            throw ChatFileError.remoteReadFailed("File preview requires macOS 15 or later.")
+        }
+        return try await ChatFilePolicy.runReadFile(
             openLink: backend.openLink,
             cwd: cwd,
             path: path,

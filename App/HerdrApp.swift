@@ -6839,7 +6839,8 @@ struct TerminalPaneContent: View {
     private var toolsVisible: Bool { shownMode == .chat && tools.selection != nil && isForeground }
     private var toolsWidth: CGFloat? {
         guard toolsVisible, paneWidth >= DesignTokens.Size.sidebarMin + TopicsPane.minimumConversationWidth else { return nil }
-        return min(DesignTokens.Size.sidebarMax, max(DesignTokens.Size.sidebarMin, paneWidth * 0.42))
+        let preferred = DesignTokens.Size.sidebarDefault
+        return min(preferred, max(DesignTokens.Size.sidebarMin, paneWidth - preferred))
     }
     private var toolsCoverChat: Bool { toolsVisible && toolsWidth == nil }
 
@@ -7000,7 +7001,6 @@ struct TerminalPaneContent: View {
 
     private func setMode(_ value: ChatPreference.Mode) {
         if findOpen { toggleFind() }
-        if value != .chat { tools.selection = nil }
         mode = value
         ChatPreference.remember(paneID: paneID, mode: value)
         if value != .terminal {

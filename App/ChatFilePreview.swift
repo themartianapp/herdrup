@@ -67,7 +67,7 @@ struct ChatFilePreview: View {
             Spacer(minLength: 0)
             if raw || kind == .source {
                 Button { wrap.toggle() } label: {
-                    Image(systemName: "text.word.spacing").frame(width: DesignTokens.Size.topBarRow)
+                    Image(systemName: "arrow.turn.down.left").frame(width: DesignTokens.Size.topBarRow)
                 }
                 .accessibilityLabel("Wrap lines").accessibilityAddTraits(wrap ? .isSelected : [])
                 .foregroundStyle(wrap ? Palette.brand : Palette.textDim)
