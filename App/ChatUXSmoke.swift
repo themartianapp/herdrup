@@ -4,6 +4,23 @@ import HerdrKit
 
 @MainActor
 enum ChatUXSmoke {
+    static let document = "Reports/Release.md"
+
+    static func file(_ path: String) -> Data? {
+        guard ProcessInfo.processInfo.environment["HERDR_CHAT_UX_TOOLS"] == "1", path == document else { return nil }
+        return Data("""
+            # Release notes
+
+            **Conversation tools** are ready to try.
+
+            ## On the inner display
+            Keep your conversation on the left. Tap a file in a reply to read it alongside the chat.
+
+            ## On the cover
+            The document takes the whole pane. Close it to return to the same draft.
+            """.utf8)
+    }
+
     private static var responses = 0
     private static let timestamp = UInt64(Date().timeIntervalSince1970 * 1000)
 
@@ -95,6 +112,11 @@ enum ChatUXSmoke {
             entries.append(["id": "ux-svg", "kind": "reply", "final": true,
                             "text": "The discovery board:\n\n```svg\n\(ownerSVG)\n```\n\nAnd a broken one:\n\n```svg\n<svg viewBox=\"0 0 10 10\"><rect width=\"4\"></svg>\n```",
                             "ts_ms": timestamp + 2])
+        }
+        if environment["HERDR_CHAT_UX_TOOLS"] == "1" {
+            entries.append(["id": "ux-tools", "kind": "reply", "final": true,
+                            "text": "Updated `Sources/Layout.swift` and `Preview.html`.\n\n\(document)",
+                            "ts_ms": timestamp + 3])
         }
         // Presentation-only tests hold the transcript; refresh/streaming tests keep updates.
         if responses > 1, !longSession, environment["HERDR_CHAT_UX_STATIC"] != "1" {

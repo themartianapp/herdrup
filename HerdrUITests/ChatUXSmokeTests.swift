@@ -31,8 +31,9 @@ final class ChatUXSmokeTests: XCTestCase {
         return app
     }
 
-    private func record(_ app: XCUIApplication, _ name: String) {
-        let image = XCTAttachment(screenshot: app.screenshot())
+    private func record(_ app: XCUIApplication, _ name: String, fullScreen: Bool = false) {
+        // After rotating iPad, the app's capture can still use the portrait crop.
+        let image = XCTAttachment(screenshot: fullScreen ? XCUIScreen.main.screenshot() : app.screenshot())
         image.name = name
         image.lifetime = .keepAlways
         add(image)
@@ -60,6 +61,59 @@ final class ChatUXSmokeTests: XCTestCase {
         }
         XCTAssertGreaterThanOrEqual(gap, 0, "\(moment): the model label must sit above the composer")
         XCTAssertLessThanOrEqual(gap, 32, "\(moment): at most about 20 pt between the model label and the composer")
+    }
+
+    func testChatToolsKeepTheConversationAndReuseWithoutSending() {
+        let wide = UIDevice.current.userInterfaceIdiom == .pad
+        if wide {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            rotated = true
+        }
+        let app = launch(environment: ["HERDR_CHAT_UX_TOOLS": "1", "HERDR_CHAT_UX_STATIC": "1"])
+        let chat = element(app, "chat-view")
+        let toggle = app.buttons["chat-tools-toggle"]
+        let draft = app.textViews["terminal-reply-input"]
+        XCTAssertTrue(app.staticTexts["chat-model"].exists(within: 12))
+        let initialWidth = chat.frame.width
+        toggle.tap()
+        let file = app.buttons["Reports/Release.md"].firstMatch
+        XCTAssertTrue(file.exists(within: 8), app.debugDescription)
+        record(app, "Chat tools - conversation files", fullScreen: true)
+        file.tap()
+        XCTAssertTrue(app.staticTexts["Release notes"].firstMatch.exists(within: 5), app.debugDescription)
+        if wide && initialWidth >= 600 {
+            XCTAssertTrue(chat.exists)
+            XCTAssertLessThanOrEqual(chat.frame.maxX, element(app, "chat-tools-panel").frame.minX + 1)
+        } else {
+            XCTAssertFalse(draft.exists && draft.isHittable, "The covered draft must not intercept touches")
+        }
+        record(app, "Chat tools - document", fullScreen: true)
+        app.buttons["Raw"].firstMatch.tap()
+        XCTAssertTrue(element(app, "chat-preview-source").exists(within: 5))
+        app.buttons["chat-tool-terminal"].tap()
+        XCTAssertTrue(element(app, "terminal-surface").exists(within: 5))
+        record(app, "Chat tools - terminal", fullScreen: true)
+        app.buttons["chat-tool-prompts"].tap()
+        let reuse = app.buttons.matching(NSPredicate(format: "label == %@", "Add to draft")).firstMatch
+        XCTAssertTrue(reuse.exists(within: 8), app.debugDescription)
+        record(app, "Chat tools - prompts", fullScreen: true)
+        reuse.tap()
+        let close = app.buttons["chat-tools-close"]
+        if close.exists { close.tap() }
+        XCTAssertTrue(draft.exists(within: 5))
+        XCTAssertEqual(draft.value as? String, "Check typography and wrapped tables.")
+        XCTAssertTrue(poll(5, every: 0.1) { abs(chat.frame.width - initialWidth) < 1 })
+    }
+
+    func testGrowingDraftLeavesTheLastLineReachable() {
+        let app = launch(environment: ["HERDR_CHAT_UX_STATIC": "1"])
+        let field = app.textViews["terminal-reply-input"]
+        XCTAssertTrue(app.staticTexts["chat-model"].exists(within: 12))
+        field.tap()
+        let original = field.frame.height
+        field.typeText(String(repeating: "A few more words to wrap the current draft. ", count: 8))
+        XCTAssertTrue(poll(5, every: 0.1) { field.frame.height > original })
+        assertTailGap(app, "multiline draft")
     }
 
     func testChatSizeTablesMetadataAndRefresh() {
