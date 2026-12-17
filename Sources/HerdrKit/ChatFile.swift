@@ -256,7 +256,7 @@ out.flush()
             throw ChatFileError.invalidPath
         }
 
-        if rawPath == "~" || rawPath.hasPrefix("~/") || rawPath.hasPrefix("~") {
+        if rawPath.hasPrefix("~") {
             throw ChatFileError.homeRelativeNotAllowed
         }
 
@@ -406,6 +406,11 @@ out.flush()
         if isSecretFilename(base) {
             throw ChatFileError.secretFileNotAllowed
         }
+        // A working directory of / or a system directory is not an exemption.
+        let absolute = isRelative ? (cleanCwd == "/" ? "/" : cleanCwd + "/") + cleanPath : cleanPath
+        if isBlockedSystemPath(absolute) {
+            throw ChatFileError.blockedSystemPath
+        }
         if isRelative {
             if hasDotfileSegment(cleanPath) {
                 throw ChatFileError.hiddenFileNotAllowed
@@ -420,13 +425,8 @@ out.flush()
             }
             return
         }
-        // Absolute path outside the agent's working directory: enforce strict dotfile
-        // and system-directory restrictions while permitting safe owner artifact paths.
         if hasDotfileSegment(cleanPath) {
             throw ChatFileError.hiddenFileNotAllowed
-        }
-        if isBlockedSystemPath(cleanPath) {
-            throw ChatFileError.blockedSystemPath
         }
     }
 

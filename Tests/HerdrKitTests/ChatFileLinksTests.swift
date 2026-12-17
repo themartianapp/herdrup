@@ -145,9 +145,9 @@ final class ChatFileLinksTests: XCTestCase {
             let count = Int(rng.next() % 6) + 1
             var text = ""
             for _ in 0..<count {
-                text += wrappers[Int(rng.next()) % wrappers.count]
-                text += fragments[Int(rng.next()) % fragments.count]
-                text += wrappers[Int(rng.next()) % wrappers.count]
+                text += wrappers[Int(rng.next() % UInt64(wrappers.count))]
+                text += fragments[Int(rng.next() % UInt64(fragments.count))]
+                text += wrappers[Int(rng.next() % UInt64(wrappers.count))]
             }
 
             let spans = ChatFileLinks.scanSpans(text)

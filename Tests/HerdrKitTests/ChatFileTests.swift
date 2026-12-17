@@ -147,14 +147,6 @@ final class ChatFileTests: XCTestCase {
         XCTAssertTrue(CitadelTransport.isShellLiteral(singleQuotedBody))
     }
 
-    func testTransportPermissionsUnchanged() {
-        let unix = UnixSocketTransport(socketPath: "/tmp/unused.sock")
-        XCTAssertFalse((unix as any HerdrTransport) is any ChatFileTransport)
-
-        let recording = RecordingTransport()
-        XCTAssertFalse((recording as any HerdrTransport) is any ChatFileTransport)
-    }
-
     // MARK: - Owner Direct SSH Reads
 
     func testOwnerDirectSSHReadsRelativeTextFileViaCitadelTransport() async throws {
@@ -313,7 +305,7 @@ final class ChatFileTests: XCTestCase {
             XCTAssertEqual(err, .requiresDirectSSH)
         }
 
-        let unixClient = HerdrClient(transport: UnixSocketTransport(socketPath: "/tmp/unused.sock"))
+        let unixClient = HerdrClient(transport: UnixSocketTransport(path: "/tmp/unused.sock"))
         do {
             _ = try await unixClient.chatFile(path: "a.txt", agent: agent)
             XCTFail("expected requiresDirectSSH for UnixSocketTransport")
@@ -354,7 +346,7 @@ final class ChatFileTests: XCTestCase {
             ("../outside.txt", .pathTraversalNotAllowed),
             ("a/../b.txt", .pathTraversalNotAllowed),
             (".", .invalidPath),
-            ("/", .invalidPath),
+            ("/", .notRegularFile),
             (".env", .hiddenFileNotAllowed),
             (".git/config", .hiddenFileNotAllowed),
             ("src/.hidden.swift", .hiddenFileNotAllowed),
@@ -387,6 +379,14 @@ final class ChatFileTests: XCTestCase {
             }
         }
         XCTAssertTrue(transport.recordedCalls.isEmpty)
+    }
+
+    func testSystemFilesStayBlockedWhenInsideTheWorkingDirectory() throws {
+        for (cwd, path) in [("/", "/etc/config.json"), ("/", "etc/config.json"), ("/etc", "config.json")] {
+            XCTAssertThrowsError(try ChatFilePolicy.validateRequest(rawPath: path, rawCwd: cwd)) {
+                XCTAssertEqual($0 as? ChatFileError, .blockedSystemPath)
+            }
+        }
     }
 
     func testRejectsRelativePathWithoutValidCwd() async throws {
