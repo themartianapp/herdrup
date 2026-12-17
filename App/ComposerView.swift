@@ -931,6 +931,9 @@ final class ComposerKeyboard: ObservableObject {
 
     private func updateVisibility() {
         let covered = keyboardFrame.intersection(keyboardScreen).height
-        isVisible = !ProcessInfo.processInfo.isiOSAppOnMac && covered >= Self.softwareKeyboardMinimumHeight
+        // Every mounted composer receives each frame of an interactive dismissal.
+        // Publishing the same value still invalidates the pane that owns this object.
+        let visible = !ProcessInfo.processInfo.isiOSAppOnMac && covered >= Self.softwareKeyboardMinimumHeight
+        if visible != isVisible { isVisible = visible }
     }
 }

@@ -302,6 +302,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.jerryfane.herdr
+        SWIFT_OBJC_BRIDGING_HEADER: App/VoiceAudioExceptionTrap.h
         MARKETING_VERSION: "1.3.25"
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "5.9"

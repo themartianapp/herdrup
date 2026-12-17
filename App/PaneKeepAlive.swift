@@ -59,8 +59,7 @@ struct PaneKeepAliveContainer: View {
                     isForeground: isForeground,
                     onNavigate: { onNavigate(slot, $0) },
                     onClose: onClose,
-                    promptLog: promptLog,
-                    promptLogOpener: promptLogOpener)
+                    promptLog: promptLog)
                     .equatable()
                     // STABLE identity — the pane id, NEVER a swipe-varying `currentID`. So a
                     // swipe or an LRU reorder flips visibility without giving the subtree a new
@@ -73,16 +72,39 @@ struct PaneKeepAliveContainer: View {
                     .accessibilityHidden(!isForeground)
             }
         }
+        .environment(\.panePromptLogOpener, promptLogOpener)
     }
 }
 
-/// One mounted pane, compared before it is drawn again. The home re-renders on every roster
-/// publication and hands the container fresh closures and a fresh prompt-log opener, which
-/// SwiftUI cannot compare, so every hidden pane's `TerminalPaneContent` re-rendered with the
-/// list. A hidden pane whose own inputs did not change is skipped: its closures write the
-/// home's `@State` through storage, so the copies it keeps act the same, and it cannot be
-/// touched while hidden. The front pane is never skipped, as before, and a pane coming to
-/// the front or going back draws with the current inputs.
+private struct PanePromptLogKey: EnvironmentKey {
+    static let defaultValue: PromptLogOpener? = nil
+}
+
+private extension EnvironmentValues {
+    var panePromptLogOpener: PromptLogOpener? {
+        get { self[PanePromptLogKey.self] }
+        set { self[PanePromptLogKey.self] = newValue }
+    }
+}
+
+/// Only the clock needs the current roster to resolve a prompt's live destination.
+/// Keep it up to date even when the enclosing pane skips a roster-only update.
+struct PanePromptLogButton: View {
+    let store: PromptLogStore
+    let client: HerdrClient
+    @Environment(\.panePromptLogOpener) private var opener
+
+    var body: some View {
+        if let opener {
+            PromptLogToolbarButton(store: store, client: client, opener: opener,
+                                   inSectionBar: false, identifier: "pane-prompt-log-button")
+        }
+    }
+}
+
+/// A roster publication creates fresh closures even for the unchanged front pane.
+/// Close writes through the home's state; navigation also captures the slot's
+/// sibling snapshot. A re-open with a different snapshot must replace that closure.
 private struct PaneKeepAliveSlot: View, Equatable {
     let client: HerdrClient
     let slot: PaneSlot
@@ -90,7 +112,6 @@ private struct PaneKeepAliveSlot: View, Equatable {
     let onNavigate: (Int) -> Void
     let onClose: () -> Void
     let promptLog: PromptLogStore?
-    let promptLogOpener: PromptLogOpener?
 
     var body: some View {
         TerminalPaneContent(
@@ -102,14 +123,14 @@ private struct PaneKeepAliveSlot: View, Equatable {
             isForeground: isForeground,
             onNavigate: onNavigate,
             onClose: onClose,
-            promptLog: promptLog,
-            promptLogOpener: promptLogOpener)
+            promptLog: promptLog)
     }
 
     nonisolated static func == (lhs: PaneKeepAliveSlot, rhs: PaneKeepAliveSlot) -> Bool {
         MainActor.assumeIsolated {
-            guard !lhs.isForeground, !rhs.isForeground else { return false }
-            return lhs.slot.paneID == rhs.slot.paneID
+            lhs.isForeground == rhs.isForeground
+                && lhs.slot.paneID == rhs.slot.paneID
+                && lhs.slot.siblings == rhs.slot.siblings
                 && lhs.slot.title == rhs.slot.title
                 && lhs.slot.agent == rhs.slot.agent
                 && lhs.slot.initialReply == rhs.slot.initialReply
