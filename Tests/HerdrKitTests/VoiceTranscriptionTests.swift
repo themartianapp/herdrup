@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import XCTest
 @testable import HerdrKit
 
@@ -294,6 +297,141 @@ final class VoiceTranscriptionTests: XCTestCase {
         XCTAssertEqual(info, OpenRouterKeyInfo(label: "iphone-key", isFreeTier: false, limitRemaining: 12.5))
     }
 
+    func testOpenRouterVoiceTimeoutBudgetAndKeyCheckPreservation() throws {
+        let client = OpenRouterVoiceClient(baseURL: URL(string: "https://example.test/api/v1")!)
+        let wav = VoiceWAVEncoder.encodePCM16LE([0, 100, -100])
+
+        let transcribeReq = try client.buildTranscribeRequest(
+            wavData: wav,
+            apiKey: "sk-or-v1-test123",
+            model: "",
+            context: .empty,
+            personalDictionary: []
+        )
+        let keyReq = try client.buildKeyCheckRequest(apiKey: "sk-or-v1-test123")
+
+        // Voice upload + inference needs a generous bounded timeout (>60s default, <=300s cap)
+        // for up to 2 minutes of WAV on mobile, while key verification stays short.
+        XCTAssertGreaterThanOrEqual(transcribeReq.timeoutInterval, 120)
+        XCTAssertLessThanOrEqual(transcribeReq.timeoutInterval, 300)
+        XCTAssertGreaterThan(keyReq.timeoutInterval, 0)
+        XCTAssertLessThanOrEqual(keyReq.timeoutInterval, 30)
+        XCTAssertLessThan(keyReq.timeoutInterval, transcribeReq.timeoutInterval)
+    }
+
+    func testOpenRouterTimeoutErrorsAreTypedActionableAndNeverReplayed() async throws {
+        defer { VoiceTransportStub.reset() }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [VoiceTransportStub.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+
+        let client = OpenRouterVoiceClient(
+            baseURL: URL(string: "https://example.test/api/v1")!,
+            session: session
+        )
+        let wav = VoiceWAVEncoder.encodePCM16LE([0, 100, -100])
+
+        // 1. Network timeout (URLError.timedOut) on transcribe maps to a typed actionable timeout
+        //    error (not raw .network) and does not replay the ambiguous paid request.
+        VoiceTransportStub.reset()
+        VoiceTransportStub.handler = { _ in .failure(URLError(.timedOut)) }
+        var networkTimeoutError: OpenRouterVoiceError?
+        do {
+            _ = try await client.transcribe(
+                wavData: wav,
+                apiKey: "sk-or-v1-test123",
+                model: "google/gemini-3.5-flash-lite"
+            )
+            XCTFail("expected timeout error")
+        } catch let error as OpenRouterVoiceError {
+            networkTimeoutError = error
+        }
+        let timedOutErr = try XCTUnwrap(networkTimeoutError)
+        XCTAssertEqual(VoiceTransportStub.requestCount, 1, "timed-out paid transcription must not auto-replay")
+        if case .network = timedOutErr {
+            XCTFail("URLError.timedOut must not map to generic .network: \(timedOutErr)")
+        }
+        if case .serverError = timedOutErr {
+            XCTFail("URLError.timedOut must not map to .serverError: \(timedOutErr)")
+        }
+        XCTAssertNotEqual(timedOutErr, .cancelled)
+        XCTAssertTrue(timedOutErr.userMessage.lowercased().contains("timed out"))
+        XCTAssertFalse(timedOutErr.userMessage.hasPrefix("Couldn't reach OpenRouter:"))
+        XCTAssertFalse(timedOutErr.userMessage.contains("NSURLError"))
+
+        // 2. HTTP 504 Gateway Timeout via live transport maps to the same typed timeout error
+        //    without leaking raw gateway details and without auto-replaying.
+        VoiceTransportStub.reset()
+        VoiceTransportStub.handler = { _ in
+            .response(
+                status: 504,
+                body: Data(#"{"error":{"message":"upstream gateway 504 detail"}}"#.utf8)
+            )
+        }
+        var http504Error: OpenRouterVoiceError?
+        do {
+            _ = try await client.transcribe(
+                wavData: wav,
+                apiKey: "sk-or-v1-test123",
+                model: "google/gemini-3.5-flash-lite"
+            )
+            XCTFail("expected HTTP 504 timeout error")
+        } catch let error as OpenRouterVoiceError {
+            http504Error = error
+        }
+        let gatewayTimeoutErr = try XCTUnwrap(http504Error)
+        XCTAssertEqual(VoiceTransportStub.requestCount, 1, "HTTP 504 transcription must not auto-replay")
+        XCTAssertEqual(gatewayTimeoutErr, timedOutErr)
+        XCTAssertFalse(gatewayTimeoutErr.userMessage.contains("504"))
+        XCTAssertFalse(gatewayTimeoutErr.userMessage.contains("upstream gateway"))
+
+        // 3. HTTP 408, HTTP 524, and HTTP 200 with embedded timeout error code map to the same typed timeout.
+        for status in [408, 504, 524] {
+            XCTAssertThrowsError(
+                try OpenRouterVoiceClient.parseTranscribeResponse(data: Data(), statusCode: status, model: "m")
+            ) { error in
+                XCTAssertEqual(error as? OpenRouterVoiceError, timedOutErr, "HTTP \(status) should map to typed timeout")
+            }
+        }
+        let embeddedTimeout = Data(#"{"error":{"code":504,"message":"Provider timed out"}}"#.utf8)
+        XCTAssertThrowsError(
+            try OpenRouterVoiceClient.parseTranscribeResponse(data: embeddedTimeout, statusCode: 200, model: "m")
+        ) { error in
+            XCTAssertEqual(error as? OpenRouterVoiceError, timedOutErr)
+        }
+
+        // 4. Key check timeouts map to the same typed timeout error without replay.
+        VoiceTransportStub.reset()
+        VoiceTransportStub.handler = { _ in .failure(URLError(.timedOut)) }
+        do {
+            _ = try await client.verifyKey(apiKey: "sk-or-v1-test123")
+            XCTFail("expected verifyKey timeout error")
+        } catch let error as OpenRouterVoiceError {
+            XCTAssertEqual(error, timedOutErr)
+        }
+        XCTAssertEqual(VoiceTransportStub.requestCount, 1)
+
+        // 5. Non-timeout transport errors still map to .network.
+        VoiceTransportStub.reset()
+        VoiceTransportStub.handler = { _ in .failure(URLError(.cannotConnectToHost)) }
+        do {
+            _ = try await client.transcribe(
+                wavData: wav,
+                apiKey: "sk-or-v1-test123",
+                model: "google/gemini-3.5-flash-lite"
+            )
+            XCTFail("expected network error")
+        } catch let error as OpenRouterVoiceError {
+            if case .network = error {
+                // Expected.
+            } else {
+                XCTFail("non-timeout URLError should still map to .network, got \(error)")
+            }
+        }
+    }
+
     func testVoiceParsersAndResamplerFuzzInvariants() {
         var state: UInt64 = 0x5EED_1049_CAFE_BABE
         func nextU64() -> UInt64 {
@@ -517,4 +655,73 @@ final class VoiceTranscriptionTests: XCTestCase {
         XCTAssertEqual(simBackend.local, .absent)
         XCTAssertNil(try simStore.loadAPIKey())
     }
+}
+
+private final class VoiceTransportStub: URLProtocol {
+    enum Outcome {
+        case response(status: Int, body: Data)
+        case failure(Error)
+    }
+
+    private static let lock = NSLock()
+    private static var _requestCount = 0
+    private static var _handler: ((URLRequest) -> Outcome)?
+
+    static var requestCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _requestCount
+    }
+
+    static var handler: ((URLRequest) -> Outcome)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _handler
+        }
+        set {
+            lock.lock()
+            _handler = newValue
+            lock.unlock()
+        }
+    }
+
+    static func reset() {
+        lock.lock()
+        _requestCount = 0
+        _handler = nil
+        lock.unlock()
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        Self.lock.lock()
+        Self._requestCount += 1
+        let activeHandler = Self._handler
+        Self.lock.unlock()
+
+        guard let outcome = activeHandler?(request) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
+            return
+        }
+        switch outcome {
+        case .failure(let error):
+            client?.urlProtocol(self, didFailWithError: error)
+        case .response(let status, let body):
+            let url = request.url ?? URL(string: "https://example.test/api/v1")!
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: status,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/json"]
+            )!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: body)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+
+    override func stopLoading() {}
 }

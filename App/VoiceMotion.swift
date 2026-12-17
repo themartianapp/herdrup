@@ -60,6 +60,7 @@ final class VoiceLevelMeter {
     }
 
     func end() {
+        guard startedAt != nil else { return }
         startedAt = nil
         level = 0
     }

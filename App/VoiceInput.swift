@@ -34,6 +34,7 @@ final class SpeechDictator: ObservableObject {
         let id: Int
         let transcript: String
         let isFinal: Bool
+        let note: String?
     }
 
     /// Published once each time a session returns to idle (stopped, finished, cancelled, or
@@ -53,6 +54,19 @@ final class SpeechDictator: ObservableObject {
     private let pcmBuffer = VoicePCMBuffer()
     private var task: SFSpeechRecognitionTask?
     private var transcribeTask: Task<Void, Never>?
+    private let recordings = DictationRecoveryStore.shared
+    private(set) var recordingID: UUID?
+    var unfinishedClip: DictationRecoveryStore.Clip? { recordingID.flatMap { recordings.clip($0) } }
+
+    /// Too short for transcription. Offer an immediate export, without taking a recovery slot.
+    private(set) var shortAudio: Data?
+
+    /// A receiver that disappears before delivery leaves the result as text in Voice settings.
+    func didDeliverTranscript() {
+        guard let recordingID, !transcript.isEmpty else { return }
+        recordings.discard(recordingID)
+        self.recordingID = nil
+    }
     private let routeInterrupt = RouteInterruptBox()
     private var activeEngine: VoiceEngine = .onDevice
     private var activeContext: VoiceContext = .empty
@@ -111,6 +125,8 @@ final class SpeechDictator: ObservableObject {
         activeEngine = config.engine
         activeAPIKey = nil
 
+        recordingID = nil
+        shortAudio = nil
         accumulator.reset()
         pcmBuffer.reset()
         recovery = DictationRecovery()
@@ -119,7 +135,21 @@ final class SpeechDictator: ObservableObject {
         generation &+= 1
         let attempt = generation
 
+        #if DEBUG
+        if Self.timeoutFixture {
+            activeEngine = .openRouter
+            state = .recording
+            pcmBuffer.appendFloat32(Self.testAudio, sampleRate: Double(VoiceWAVEncoder.sampleRate))
+            return
+        }
+        #endif
+
         if config.engine == .openRouter {
+            guard recordings.hasRoom else {
+                state = .unavailable
+                note = "Recording storage is full. Save or delete unfinished recordings in Settings → Voice before dictating again."
+                return
+            }
             let loadedKey: String?
             do {
                 loadedKey = try prefs.loadAPIKey()
@@ -230,12 +260,12 @@ final class SpeechDictator: ObservableObject {
     private func end(isFinal: Bool) {
         state = .idle
         outcomeCount &+= 1
-        outcome = Outcome(id: outcomeCount, transcript: transcript, isFinal: isFinal)
+        outcome = Outcome(id: outcomeCount, transcript: transcript, isFinal: isFinal, note: note)
     }
 
     /// Abort recording or an in-flight cloud transcription without delivering a transcript
     /// (used when backgrounding, switching panes, or dismissing the composer).
-    func cancel() {
+    func cancel(discardCommand: Bool = false) {
         guard state == .recording || state == .requesting || state == .transcribing else { return }
         generation &+= 1
         finishingOnDevice = false
@@ -244,7 +274,16 @@ final class SpeechDictator: ObservableObject {
         transcribeTask?.cancel()
         transcribeTask = nil
         finishAudio()
-        pcmBuffer.reset()
+        if activeEngine == .openRouter {
+            if discardCommand {
+                pcmBuffer.reset()
+                if let recordingID { recordings.discardCommand(recordingID) }
+                recordingID = nil
+            } else {
+                if state == .recording { keepRecording() }
+                if unfinishedClip != nil { note = recoveryNote("Dictation stopped.") }
+            }
+        }
         activeAPIKey = nil
         end(isFinal: false)
     }
@@ -350,75 +389,114 @@ final class SpeechDictator: ObservableObject {
 
     private func handleOpenRouterConfigurationChange(attempt: Int) {
         guard activeEngine == .openRouter, state == .recording, generation == attempt else { return }
-        generation &+= 1
-        finishAudio()
-        pcmBuffer.reset()
-        activeAPIKey = nil
-        end(isFinal: false)
-        note = "Audio input changed during recording. Tap the mic to try again."
+        finishOpenRouterRecordingAndTranscribe(interrupted: true)
     }
 
-    private func finishOpenRouterRecordingAndTranscribe() {
-        let gen = generation
-        let interrupted = routeInterrupt.isInterrupted(attempt: gen) || !capture.isRunning
+    private func keepRecording() {
+        let samples = pcmBuffer.drain().samples
+        recordingID = recordings.keep(samples)?.id
+        if recordingID == nil && !samples.isEmpty { shortAudio = VoiceWAVEncoder.encodePCM16LE(samples) }
+    }
+
+    private func recoveryNote(_ reason: String) -> String {
+        guard unfinishedClip != nil else { return reason }
+        return reason + "\n\nRecording kept in Settings → Voice until you quit. Save audio to keep a copy."
+    }
+
+    private func failTranscription(_ reason: String) {
+        note = recoveryNote(reason)
+        end(isFinal: false)
+    }
+
+    private func finishOpenRouterRecordingAndTranscribe(interrupted: Bool = false) {
+        var lostInput = interrupted || routeInterrupt.isInterrupted(attempt: generation) || !capture.isRunning
+        #if DEBUG
+        if Self.timeoutFixture { lostInput = false }
+        #endif
         finishAudio()
-        guard !interrupted else {
-            pcmBuffer.reset()
-            activeAPIKey = nil
-            end(isFinal: false)
-            note = "Audio input changed during recording. Tap the mic to try again."
-            return
-        }
-        let drained = pcmBuffer.drain()
-        guard drained.samples.count >= VoiceWAVEncoder.minSampleCount else {
-            activeAPIKey = nil
-            end(isFinal: false)
-            note = OpenRouterVoiceError.audioTooShort.userMessage
-            return
-        }
-        guard let apiKey = activeAPIKey, !apiKey.isEmpty else {
-            end(isFinal: false)
-            note = OpenRouterVoiceError.missingAPIKey.userMessage
-            return
-        }
-
-        let wavData = VoiceWAVEncoder.encodePCM16LE(drained.samples)
-        let model = activeConfiguration.openRouterModel
-        let context = activeContext
-        let dictionary = activeConfiguration.personalDictionary
+        keepRecording()
+        let key = activeAPIKey
         activeAPIKey = nil
-        state = .transcribing
+        guard !lostInput else { return failTranscription("Audio input changed during recording.") }
+        guard let clip = unfinishedClip else {
+            return failTranscription(OpenRouterVoiceError.audioTooShort.userMessage)
+        }
+        upload(clip, key: key, config: activeConfiguration, context: activeContext, retry: false)
+    }
 
-        transcribeTask?.cancel()
-        transcribeTask = Task { [weak self] in
+    /// Always a manual, text-only upload. Never restore the original hardware command,
+    /// conversation context or credentials from the failed session.
+    func retry(_ id: UUID) {
+        guard !isBusy else { return }
+        generation &+= 1
+        activeEngine = .openRouter
+        recordingID = id
+        shortAudio = nil
+        transcript = ""
+        accumulator.reset()
+        note = nil
+        guard let clip = unfinishedClip else { return failTranscription("Recording no longer available.") }
+        let prefs = VoicePreferencesStore.shared
+        do {
+            #if DEBUG
+            if Self.timeoutFixture {
+                return upload(clip, key: nil, config: prefs.configuration, context: .empty, retry: true)
+            }
+            #endif
+            let key = try prefs.loadAPIKey()
+            upload(clip, key: key, config: prefs.configuration, context: .empty, retry: true)
+        } catch {
+            failTranscription("Couldn't read your OpenRouter API key from Keychain.")
+        }
+    }
+
+    #if DEBUG
+    private static let timeoutFixture = ScreenshotMock.mode == .chatView &&
+        ProcessInfo.processInfo.environment["HERDR_DICTATION_TIMEOUT"] == "1"
+    private static let testAudio = [Float](repeating: 0.125, count: VoiceWAVEncoder.sampleRate)
+    #endif
+
+    private func upload(_ clip: DictationRecoveryStore.Clip, key: String?, config: VoiceConfiguration,
+                        context: VoiceContext, retry: Bool) {
+        guard recordings.begin(clip.id) else { return failTranscription("Recording unavailable or already uploading.") }
+        let gen = generation
+        state = .transcribing
+        transcribeTask = Task { [weak self, recordings] in
             do {
-                let cleaned = try await OpenRouterVoiceClient().transcribe(
-                    wavData: wavData,
-                    apiKey: apiKey,
-                    model: model,
-                    context: context,
-                    personalDictionary: dictionary
-                )
+                try Task.checkCancellation()
+                let cleaned: String
+                #if DEBUG
+                if Self.timeoutFixture {
+                    guard retry else { throw OpenRouterVoiceError.timedOut }
+                    let pcm = VoiceWAVEncoder.resampleFloat32ToPCM16(Self.testAudio, fromSampleRate: Double(VoiceWAVEncoder.sampleRate))
+                    guard clip.wav == VoiceWAVEncoder.encodePCM16LE(pcm) else { throw OpenRouterVoiceError.audioTooShort }
+                    cleaned = "Recovered words press enter"
+                } else {
+                    cleaned = try await Self.transcribe(clip.wav, key: key, config: config, context: context)
+                }
+                #else
+                cleaned = try await Self.transcribe(clip.wav, key: key, config: config, context: context)
+                #endif
+                try Task.checkCancellation()
+                recordings.finish(clip.id, transcript: cleaned)
                 guard let self, self.state == .transcribing, self.generation == gen else { return }
                 self.transcribeTask = nil
                 self.transcript = cleaned
                 self.end(isFinal: true)
-            } catch let err as OpenRouterVoiceError {
-                guard let self, self.state == .transcribing, self.generation == gen else { return }
-                self.transcribeTask = nil
-                self.end(isFinal: false)
-                if err != .cancelled {
-                    self.note = err.userMessage
-                }
             } catch {
+                recordings.finish(clip.id)
                 guard let self, self.state == .transcribing, self.generation == gen else { return }
                 self.transcribeTask = nil
-                self.end(isFinal: false)
-                if !(error is CancellationError) {
-                    self.note = "Couldn't transcribe audio: \(error.localizedDescription)"
-                }
+                self.failTranscription((error as? OpenRouterVoiceError)?.userMessage ?? "Couldn't transcribe audio.")
             }
         }
+    }
+
+    private static func transcribe(_ wav: Data, key: String?, config: VoiceConfiguration,
+                                   context: VoiceContext) async throws -> String {
+        guard let key, !key.isEmpty else { throw OpenRouterVoiceError.missingAPIKey }
+        return try await OpenRouterVoiceClient().transcribe(wavData: wav, apiKey: key,
+            model: config.openRouterModel, context: context, personalDictionary: config.personalDictionary)
     }
 
     nonisolated private static func extractMonoFloat32(from buffer: AVAudioPCMBuffer) -> [Float] {
@@ -486,7 +564,8 @@ final class SpeechDictator: ObservableObject {
                 }
                 // A task that failed without a final keeps what it showed.
                 if failed { self.accumulator.end(segment: gen) }
-                self.transcript = self.accumulator.text
+                let updated = self.accumulator.text
+                if updated != self.transcript { self.transcript = updated }
                 // Stopped: only waiting for finals, never listening on.
                 if self.finishingOnDevice {
                     if self.accumulator.isSettled { self.completeOnDeviceFinish() }
@@ -525,7 +604,8 @@ final class SpeechDictator: ObservableObject {
         capture.teardown()
         // Keep everything on screen, including segments still owed a final.
         accumulator.finish()
-        transcript = accumulator.text
+        let finalText = accumulator.text
+        if finalText != transcript { transcript = finalText }
         box.set(nil)   // ends the current request
         task?.cancel()
         task = nil
@@ -760,6 +840,7 @@ struct MicButton: View {
     /// The field's content when recording started; the transcript is appended after it.
     @State private var base: String = ""
     @State private var showNote = false
+    @State private var exportDocument: DictationAudioDocument?
     /// Stable registration token for hardware button toggles (`DJIMicController`).
     @State private var djiMicTargetID = UUID()
     /// Tracks whether the active dictation session was started by DJI Mic hardware so
@@ -790,6 +871,18 @@ struct MicButton: View {
             isCoveredByModal: isModalCovered,
             dictationState: dictator.state
         )
+    }
+
+    private struct HardwareTarget: Equatable {
+        let registered: Bool
+        let covered: Bool
+        let enabled: Bool
+        let context: VoiceContext
+    }
+
+    private var hardwareTarget: HardwareTarget {
+        HardwareTarget(registered: shouldRegisterHardwareTarget, covered: isModalCovered,
+                       enabled: isEnabled, context: context)
     }
 
     var body: some View {
@@ -828,22 +921,24 @@ struct MicButton: View {
             .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: dictator.state)
         }
         .buttonStyle(ComposerIconButtonStyle())
-        .background { if dictator.isRecording { VoiceRipples() } }
         .accessibilityLabel(
             dictator.isRecording ? "Stop dictation"
                 : dictator.state == .transcribing ? "Cancel transcription"
                 : "Dictate"
         )
+        .accessibilityIdentifier("composer-dictation")
+        .background { if dictator.isRecording { VoiceRipples() } }
         .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.7), trigger: dictator.isRecording)
         // Live-append the transcript to the bound field as partial (or final cloud) results arrive.
         .onChange(of: dictator.transcript) { _, t in
             guard !t.isEmpty else { return }
-            text = base.isEmpty ? t : base + " " + t
+            let result = compose(t)
+            if text != result { text = result }
         }
         // Mirror BUSY (requesting, recording, or transcribing), so the parent gates Send from the
         // moment the mic is tapped until transcription finishes.
         .onChange(of: dictator.state) { _, state in
-            recording?.wrappedValue = dictator.isBusy
+            if let recording, recording.wrappedValue != dictator.isBusy { recording.wrappedValue = dictator.isBusy }
             if state == .recording { meter?.begin() } else { meter?.end() }
             if state != .recording && state != .requesting {
                 startedByHardware = false
@@ -852,43 +947,34 @@ struct MicButton: View {
         }
         // A hardware-started session decides what it heard once it ends.
         .onChange(of: dictator.outcome) { _, outcome in
-            guard let outcome, let capture = hardwareCommandSession else { return }
+            guard let outcome else { return }
+            if outcome.isFinal { dictator.didDeliverTranscript() }
+            if outcome.note != nil && isActive { showNote = true }
+            guard let capture = hardwareCommandSession else { return }
+            guard outcome.note == nil else {
+                hardwareCommandSession = nil
+                return
+            }
             hardwareCommandSession = nil
             applyVoiceCommand(capture, transcript: outcome.transcript, isFinal: outcome.isFinal)
         }
-        .onAppear { syncDJIMicTarget() }
-        .onChange(of: isActive) { _, active in
-            if DJIMicTogglePolicy.shouldCancelDictation(isPaneActive: active, isSceneActive: scenePhase == .active) {
-                startedByHardware = false
-                hardwareCommandSession = nil
-                dictator.cancel()
-            }
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if DJIMicTogglePolicy.shouldCancelDictation(isPaneActive: isActive, isSceneActive: phase == .active) {
-                startedByHardware = false
-                hardwareCommandSession = nil
-                dictator.cancel()
-            }
-        }
-        .onChange(of: shouldRegisterHardwareTarget) { _, _ in
-            syncDJIMicTarget()
-        }
-        .onChange(of: isModalCovered) { _, _ in
-            updateDJIMicTargetHandler()
-        }
-        .onChange(of: showNote) { _, _ in
-            if !shouldRegisterHardwareTarget {
+        // A single transition per SwiftUI update, including when both the scene and the
+        // pane leave together. Updating a registered handler must not reorder the targets.
+        .onChange(of: hardwareTarget) { old, new in
+            if new.registered && !old.registered {
                 syncDJIMicTarget()
-            } else {
+            } else if new.registered {
                 updateDJIMicTargetHandler()
+            } else if old.registered {
+                DJIMicController.shared.unregisterTarget(id: djiMicTargetID)
             }
         }
-        .onChange(of: isEnabled) { _, _ in
-            updateDJIMicTargetHandler()
-        }
-        .onChange(of: context) { _, _ in
-            updateDJIMicTargetHandler()
+        .onAppear { syncDJIMicTarget() }
+        .onChange(of: DJIMicTogglePolicy.shouldCancelDictation(isPaneActive: isActive, isSceneActive: scenePhase == .active)) { _, cancel in
+            guard cancel, dictator.isBusy else { return }
+            startedByHardware = false
+            hardwareCommandSession = nil
+            dictator.cancel()
         }
         .onDisappear {
             startedByHardware = false
@@ -896,10 +982,27 @@ struct MicButton: View {
             dictator.cancel()
             DJIMicController.shared.unregisterTarget(id: djiMicTargetID)
         }
-        .onChange(of: dictator.note) { _, n in showNote = n != nil }
+        .onChange(of: dictator.note) { _, n in showNote = isActive && n != nil }
         .alert("Dictation", isPresented: $showNote, presenting: dictator.note) { _ in
-            Button("OK", role: .cancel) {}
+            if let clip = dictator.unfinishedClip {
+                Button("Retry") {
+                    guard isActive, !dictator.isBusy else { return }
+                    startedByHardware = false
+                    hardwareCommandSession = nil
+                    base = text
+                    onStart()
+                    dictator.retry(clip.id)
+                }
+                Button("Save audio") { exportDocument = DictationAudioDocument(clip.wav) }
+                Button("Later", role: .cancel) {}
+            } else {
+                if let audio = dictator.shortAudio {
+                    Button("Save audio") { exportDocument = DictationAudioDocument(audio) }
+                }
+                Button("OK", role: .cancel) {}
+            }
         } message: { Text($0) }
+        .modifier(DictationExporter(document: $exportDocument))
     }
 
     private func startDictation(startedByHardware: Bool) {

@@ -179,6 +179,32 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertEqual(app.textViews["terminal-reply-input"].value as? String, "Synthetic question 1: is check 1 green?")
     }
 
+    func testDictationTimeoutCanRetryTheSameAudioWithoutSending() {
+        let app = launch(environment: ["HERDR_CHAT_UX_STATIC": "1", "HERDR_DICTATION_TIMEOUT": "1"])
+        let field = app.textViews["terminal-reply-input"]
+        XCTAssertTrue(field.exists(within: 10))
+        field.tap()
+        field.typeText("Draft")
+        // The system keyboard also has a “Dictate” button. Keep it up while tapping ours.
+        let mic = app.buttons.matching(identifier: "composer-dictation").firstMatch
+        XCTAssertTrue(mic.isHittable)
+        XCTAssertEqual(mic.label, "Dictate")
+        mic.tap()
+        // Recording dismisses the keyboard and moves the control. Resolve the visible Stop
+        // button after the layout change instead of reusing the idle accessibility snapshot.
+        let stop = app.buttons["Stop dictation"].firstMatch
+        guard stop.exists(within: 5) else { return XCTFail(app.debugDescription) }
+        stop.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let alert = app.alerts["Dictation"]
+        XCTAssertTrue(alert.buttons["Retry"].exists(within: 5))
+        XCTAssertTrue(alert.buttons["Save audio"].exists)
+        XCTAssertTrue(alert.buttons["Later"].exists)
+        record(app, "Dictation - timeout", fullScreen: true)
+        alert.buttons["Retry"].tap()
+        XCTAssertTrue(poll(5, every: 0.1) { field.value as? String == "Draft Recovered words press enter" })
+        record(app, "Dictation - recovered", fullScreen: true)
+    }
+
     func testGrowingDraftLeavesTheLastLineReachable() {
         let app = launch(environment: ["HERDR_CHAT_UX_STATIC": "1"])
         let field = app.textViews["terminal-reply-input"]

@@ -1681,7 +1681,7 @@ struct GramView: View {
                         isActive: isTabActive,
                         isHardwareCovered: isComposerCovered,
                         recording: $draftDictating,
-                        context: VoiceContext(knownTerms: roster.compactMap(\.name)),
+                        context: isTabActive ? VoiceContext(knownTerms: roster.compactMap(\.name)) : .empty,
                         onVoiceSubmit: { _ in
                             guard canSend else { return }
                             Task { await send() }
