@@ -251,6 +251,51 @@ public actor HerdrClient {
         return try decodeResult(response, as: AgentListResult.self).agents
     }
 
+    /// Reads one bounded regular file referenced in chat from the owner's direct SSH host.
+    ///
+    /// Refuses guest connections, federated peer agents, non-SSH transports, URLs,
+    /// home-relative or ambiguous paths, traversal, hidden files/dotfiles, secret files,
+    /// blocked system paths, symlinks, non-regular files, unsupported types, oversized
+    /// files (2 MiB text / 10 MiB images), binary text content, and mismatched image headers.
+    public func chatFile(path: String, agent: AgentInfo) async throws -> Data {
+        try await chatFile(path: path, agent: agent, timeout: ChatFilePolicy.defaultTimeout)
+    }
+
+    func chatFile(path: String, agent: AgentInfo, timeout: Duration) async throws -> Data {
+        guard !transport.actsAsGuest, agent.guestRunning == nil else {
+            throw ChatFileError.unavailableForGuest
+        }
+        guard agent.machineID == nil, !agent.paneID.contains("/") else {
+            throw ChatFileError.unavailableForPeer
+        }
+        guard let fileTransport = transport as? any ChatFileTransport else {
+            throw ChatFileError.requiresDirectSSH
+        }
+
+        let spec = try ChatFilePolicy.validateRequest(rawPath: path, rawCwd: agent.cwd)
+        let result = try await fileTransport.readChatFile(
+            cwd: spec.cwd,
+            path: spec.reqPath,
+            maxBytes: spec.maxBytes,
+            timeout: timeout
+        )
+
+        let realSpec = try ChatFilePolicy.validateResolved(
+            realPath: result.realPath,
+            realCwd: result.realCwd,
+            wasRelative: spec.isRelative
+        )
+        guard result.data.count <= realSpec.maxBytes else {
+            throw ChatFileError.tooLarge(limit: realSpec.maxBytes)
+        }
+        try ChatFilePolicy.validateContent(
+            data: result.data,
+            mime: realSpec.mime,
+            isImage: realSpec.isImage
+        )
+        return result.data
+    }
+
     /// Every credential account (subscription) the daemon knows about, for the
     /// Settings → Accounts list and the per-agent "Swap subscription" menu. Mirrors
     /// `agentList()`: a small parameterless JSON query. THROWS the server's

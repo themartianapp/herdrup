@@ -6835,6 +6835,26 @@ struct TerminalPaneContent: View {
     @FocusState private var findFocused: Bool
     /// The pane's width: whether Topics fits as a column beside the conversation (`topicsSizeClass`).
     @State private var paneWidth: CGFloat = 0
+    @State private var tools = ChatTools()
+    private var toolsVisible: Bool { shownMode == .chat && tools.selection != nil && isForeground }
+    private var toolsWidth: CGFloat? {
+        guard toolsVisible, paneWidth >= DesignTokens.Size.sidebarMin + TopicsPane.minimumConversationWidth else { return nil }
+        return min(DesignTokens.Size.sidebarMax, max(DesignTokens.Size.sidebarMin, paneWidth * 0.42))
+    }
+    private var toolsCoverChat: Bool { toolsVisible && toolsWidth == nil }
+
+    private func showTool(_ tool: ChatTool?) {
+        if findOpen { toggleFind() }
+        if tool != .terminal { terminalInputFocused = false }
+        if tool != nil { replyFocused = false }
+        tools.selection = tool
+    }
+
+    private func openChatFile(_ path: String) {
+        if showingTopics { setMode(.chat) }
+        showTool(.preview)
+        tools.open(path, agent: agent, client: client)
+    }
     /// Whether the per-agent prompt history popover/sheet is currently presented; held here so
     /// the presenter stays mounted across transient `transcript_unsupported` refusals.
     @State private var showingPromptHistory = false
@@ -6949,7 +6969,7 @@ struct TerminalPaneContent: View {
         topicsSizeClass == .regular && showingTopics && !topicsModel.columnHidden ? TopicsPane.columnWidth + 1 : 0
     }
     private var paneCoveredBySheet: Bool {
-        chatCovered || chatCoveredAbove || showingPromptHistory || showReplyAttachSheet
+        chatCovered || chatCoveredAbove || showingPromptHistory || showReplyAttachSheet || toolsCoverChat
     }
     /// The owner sees this pane's chat: it is shown, the pane is in front, the app is active
     /// and nothing presented covers it, so prompt history reads the replies it shows
@@ -6980,6 +7000,7 @@ struct TerminalPaneContent: View {
 
     private func setMode(_ value: ChatPreference.Mode) {
         if findOpen { toggleFind() }
+        if value != .chat { tools.selection = nil }
         mode = value
         ChatPreference.remember(paneID: paneID, mode: value)
         if value != .terminal {
@@ -7078,6 +7099,95 @@ struct TerminalPaneContent: View {
     /// it uses its own `terminal.fontSize`, unaffected by this.
     @AppStorage("ui.fontScale") private var uiFontScale: Double = 1.0
 
+    // Mutually exclusive hosts: only a visible terminal owns a stream and PTY size.
+    private var liveTerminal: some View {
+        LiveTerminalView(client: client, paneID: paneID,
+                         onNavigate: onNavigate, isForeground: isForeground,
+                         // Releases the width claim while the scene is in the
+                         // background; cleared with the remount decision below.
+                         sceneBackgrounded: wasBackgrounded,
+                         // The find and reply fields own their own responders.
+                         // Terminal focus is never inferred from device idiom.
+                         wantsTerminalKeyFocus: isForeground && !replyFocused && !findFocused
+                             && terminalInputFocused,
+                         // Set by the collapse chevron so the resign in updateUIView can
+                         // tell a deliberate dismissal from an incidental body pass.
+                         collapseToken: terminalCollapseToken,
+                         onTerminalFocusRequest: {
+                             replyFocused = false
+                             terminalInputFocused = true
+                         },
+                         jumpToTailToken: jumpToTailToken,
+                         onTailStateChange: { terminalAtTail = $0 },
+                         onHistoryPagingChange: { terminalHistoryPaging = $0 },
+                         loadEarlierHistoryToken: loadEarlierHistoryToken,
+                         // The host's current belief, so a `streamGen` remount seeds a
+                         // fresh Coordinator instead of replaying the last jump.
+                         isAtTail: terminalAtTail,
+                         fontSize: CGFloat(terminalFontSize),
+                         predictiveEcho: predictiveEcho,
+                         // Read on foreground to tell a suspended stream from a
+                         // still-running one; see the scenePhase handler below.
+                         liveness: terminalLiveness,
+                         inputBox: terminalInput,
+                         controlArmed: $ctrlArmed,
+                         userInputToken: userInputToken,
+                         findRequest: showingChat ? nil : findRequest,
+                         onFindResult: { index, total in
+                             if !showingChat { findMatches = (index, total, false) }
+                         },
+                         // A file dropped anywhere on the terminal joins the reply,
+                         // exactly as one dropped on the composer bar does (#575).
+                         fileDrop: TerminalFileDrop(
+                             onTargetChange: { terminalDropTargeted = $0 },
+                             onDrop: { acceptDroppedFiles($0) }))
+            // Reconnect on refresh: a new id re-creates the view → fresh stream/connection.
+            .id(streamGen)
+            .accessibilityIdentifier("terminal-surface")
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // A small horizontal inset so the grid gets a clean, symmetric
+            // margin instead of the last column hugging the right edge.
+            .padding(.horizontal, 8)
+            // The composer's drop highlight, around the whole terminal while a
+            // file drag hovers it. An overlay that never hit-tests, so the drop
+            // still lands on the terminal surface underneath.
+            .overlay {
+                if terminalDropTargeted {
+                    RoundedRectangle(cornerRadius: 12)
+                        .strokeBorder(Palette.brand, lineWidth: 2)
+                        .allowsHitTesting(false)
+                        .accessibilityIdentifier("terminal-drop-highlight")
+                }
+            }
+            // NOTE: do NOT attach a SwiftUI .onTapGesture here. A tap gesture on
+            // this UIViewRepresentable competes with the wrapped UIScrollView's
+            // native pan and starves terminal scroll drags. LiveTerminalView's
+            // UIKit recognizer owns the explicit direct-input tap instead.
+            // A visible, one-finger replacement for the double tap that used to
+            // jump to the tail (given back to SwiftTerm, which needs it for word
+            // select). An OVERLAY, not a gesture, for the reason stated above:
+            // only the button itself hit-tests, taps elsewhere reach the terminal.
+            .overlay(alignment: .bottom) {
+                ZStack {
+                    if !terminalAtTail {
+                        JumpToLatestButton(label: "Jump to latest output", identifier: "terminal-jump-latest",
+                                           regularGlass: true) { jumpToTailToken += 1 }
+                            .padding(.bottom, 16)
+                            .transition(AppMotion.floatingPillTransition(reduceMotion: reduceMotion))
+                    }
+                }
+                .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: terminalAtTail)
+            }
+            // An overlay for the same reason: only the offer capsule hit-tests, and
+            // the loading one lets touches through to the terminal.
+            .overlay(alignment: .top) {
+                ZStack {
+                    TerminalHistoryCapsule(state: terminalHistoryPaging) { loadEarlierHistoryToken += 1 }
+                }
+                .animation(AppMotion.fade(reduceMotion: reduceMotion), value: terminalHistoryPaging)
+            }
+    }
+
     var body: some View {
         #if DEBUG
         let _ = RosterRenderCounts.recordPane()
@@ -7096,92 +7206,8 @@ struct TerminalPaneContent: View {
                 // prompt path for agent messages.
                 Group {
                     if mountsTerminal {
-                        LiveTerminalView(client: client, paneID: paneID,
-                                         onNavigate: onNavigate, isForeground: isForeground,
-                                         // Releases the width claim while the scene is in the
-                                         // background; cleared with the remount decision below.
-                                         sceneBackgrounded: wasBackgrounded,
-                                         // The find and reply fields own their own responders.
-                                         // Terminal focus is never inferred from device idiom.
-                                         wantsTerminalKeyFocus: isForeground && !replyFocused && !findFocused
-                                             && terminalInputFocused,
-                                         // Set by the collapse chevron so the resign in updateUIView can
-                                         // tell a deliberate dismissal from an incidental body pass.
-                                         collapseToken: terminalCollapseToken,
-                                         onTerminalFocusRequest: {
-                                             replyFocused = false
-                                             terminalInputFocused = true
-                                         },
-                                         jumpToTailToken: jumpToTailToken,
-                                         onTailStateChange: { terminalAtTail = $0 },
-                                         onHistoryPagingChange: { terminalHistoryPaging = $0 },
-                                         loadEarlierHistoryToken: loadEarlierHistoryToken,
-                                         // The host's current belief, so a `streamGen` remount seeds a
-                                         // fresh Coordinator instead of replaying the last jump.
-                                         isAtTail: terminalAtTail,
-                                         fontSize: CGFloat(terminalFontSize),
-                                         predictiveEcho: predictiveEcho,
-                                         // Read on foreground to tell a suspended stream from a
-                                         // still-running one; see the scenePhase handler below.
-                                         liveness: terminalLiveness,
-                                         inputBox: terminalInput,
-                                         controlArmed: $ctrlArmed,
-                                         userInputToken: userInputToken,
-                                         findRequest: findRequest,
-                                         onFindResult: { index, total in findMatches = (index, total, false) },
-                                         // A file dropped anywhere on the terminal joins the reply,
-                                         // exactly as one dropped on the composer bar does (#575).
-                                         fileDrop: TerminalFileDrop(
-                                             onTargetChange: { terminalDropTargeted = $0 },
-                                             onDrop: { acceptDroppedFiles($0) }))
-                            // Reconnect on refresh: a new id re-creates the view → fresh stream/connection.
-                            .id(streamGen)
-                            .accessibilityIdentifier("terminal-surface")
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        liveTerminal
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { terminalHeight = $0 }
-                            // A small horizontal inset so the grid gets a clean, symmetric
-                            // margin instead of the last column hugging the right edge.
-                            .padding(.horizontal, 8)
-                            // The composer's drop highlight, around the whole terminal while a
-                            // file drag hovers it. An overlay that never hit-tests, so the drop
-                            // still lands on the terminal surface underneath.
-                            .overlay {
-                                if terminalDropTargeted {
-                                    RoundedRectangle(cornerRadius: 12)
-                                        .strokeBorder(Palette.brand, lineWidth: 2)
-                                        .allowsHitTesting(false)
-                                        .accessibilityIdentifier("terminal-drop-highlight")
-                                }
-                            }
-                            // NOTE: do NOT attach a SwiftUI .onTapGesture here. A tap gesture on
-                            // this UIViewRepresentable competes with the wrapped UIScrollView's
-                            // native pan and starves terminal scroll drags. LiveTerminalView's
-                            // UIKit recognizer owns the explicit direct-input tap instead.
-                            // A visible, one-finger replacement for the double tap that used to
-                            // jump to the tail (given back to SwiftTerm, which needs it for word
-                            // select). An OVERLAY, not a gesture, for the reason stated above:
-                            // only the button itself hit-tests, taps elsewhere reach the terminal.
-                            .overlay(alignment: .bottom) {
-                                ZStack {
-                                    if !terminalAtTail {
-                                        JumpToLatestButton(label: "Jump to latest output", identifier: "terminal-jump-latest",
-                                                           regularGlass: true) { jumpToTailToken += 1 }
-                                            .padding(.bottom, 16)
-                                            .transition(AppMotion.floatingPillTransition(reduceMotion: reduceMotion))
-                                    }
-                                }
-                                .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: terminalAtTail)
-                            }
-                            // An overlay for the same reason: only the offer capsule hit-tests, and
-                            // the loading one lets touches through to the terminal.
-                            .overlay(alignment: .top) {
-                                ZStack {
-                                    TerminalHistoryCapsule(state: terminalHistoryPaging) { loadEarlierHistoryToken += 1 }
-                                }
-                                .animation(AppMotion.fade(reduceMotion: reduceMotion), value: terminalHistoryPaging)
-                            }
-                            // Below the floating header, so the grid never sits under it (only
-                            // the header's fade reaches over the first rows, as on desktop).
                             .padding(.top, topInset)
                     } else {
                         // Chat, Topics, or an omp page still learning whether it can show them:
@@ -7217,7 +7243,7 @@ struct TerminalPaneContent: View {
                                      }
                                  },
                                  reportsSeenReplies: promptLog != nil,
-                                 topInset: topInset)
+                                 topInset: topInset, onOpenFile: openChatFile)
                         // A composer keystroke redraws this page; the chat skips it
                         // (`ChatView ==`), so typing never re-evaluates the transcript.
                         .equatable()
@@ -7337,6 +7363,16 @@ struct TerminalPaneContent: View {
                         }
                     }
             }
+            .padding(.trailing, toolsWidth ?? 0)
+            .allowsHitTesting(!toolsCoverChat)
+            .accessibilityHidden(toolsCoverChat)
+            .overlay(alignment: .trailing) {
+                if toolsVisible, scenePhase.mountsChat {
+                    chatToolsPanel
+                        .frame(width: toolsWidth)
+                        .padding(.top, topInset)
+                }
+            }
             // THE HEADER FLOATS OVER THE CONTENT, as on desktop (owner, 2026-12-06): no band,
             // the chat scrolls on up under its glass controls over a fade of the ground. A
             // sibling layer above the content, as Gram's floating header (`GramFloatingHeader`).
@@ -7345,6 +7381,12 @@ struct TerminalPaneContent: View {
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
+        .onChange(of: toolsCoverChat) { _, covered in
+            if covered { replyFocused = false }
+        }
+        .onChange(of: shownMode) { _, mode in
+            if mode != .chat { tools.selection = nil }
+        }
         // Find searches the open conversation: a topic chosen from the list (which sets the
         // selection directly, not through `setMode`) closes the Inbox's search, whose toggle the
         // topic's header does not show.
@@ -7364,6 +7406,12 @@ struct TerminalPaneContent: View {
         // and so does the front one while the scene is inactive, like the roster's rings.
         .environment(\.statusMotion, isForeground && scenePhase == .active)
         #if DEBUG
+        .onChange(of: shownMode, initial: true) { _, value in
+            if value == .chat, isForeground, ScreenshotMock.mode == .chatView,
+               ProcessInfo.processInfo.environment["HERDR_CHAT_TOOLS_SHOT"] == "1" {
+                openChatFile(ChatUXSmoke.document)
+            }
+        }
         // The control harness's "reply-dictation" fills the reply through this binding,
         // exactly as `MicButton` does with partial results.
         .onReceive(NotificationCenter.default.publisher(for: TerminalInteractionHarness.replyTextNotification)) { note in
@@ -7545,6 +7593,22 @@ struct TerminalPaneContent: View {
 
     // MARK: header
 
+    private var chatToolsPanel: some View {
+        ChatToolsPanel(tools: tools, model: chatModel, client: client, select: showTool,
+                       open: openChatFile, jump: { id in
+            guard promptHistoryAvailability.permitsSelection else { return }
+            if toolsCoverChat { showTool(nil) }
+            if findOpen { toggleFind() }
+            chatModel.requestPromptJump(turnID: id)
+        }, reuse: { text in
+            if toolsCoverChat { showTool(nil) }
+            reply = reply.isEmpty ? text : reply + "\n" + text
+            replyFocused = true
+        }) {
+            liveTerminal
+        }
+    }
+
     /// The floating header's height while it shows; 0 under a full-screen topic, which hides it.
     private var topInset: CGFloat { topicFullScreen ? 0 : headerInset }
 
@@ -7562,11 +7626,25 @@ struct TerminalPaneContent: View {
             // whose own transcript is refused still gets Topics | Terminal (#760). Other
             // agents and older servers keep exactly today's page.
             if chatAvailable || topicsAvailable {
-                ChatTerminalSwitch(mode: Binding(get: { shownMode }, set: { selectMode($0) }),
-                                   showsTopics: topicsAvailable, showsChat: chatAvailable)
-                    .padding(.top, 2).padding(.bottom, 10)
-                    .frame(maxWidth: .infinity)
-                    .accessibilityHidden(!isForeground)
+                HStack(spacing: DesignTokens.Space.stackMedium) {
+                    ChatTerminalSwitch(mode: Binding(get: { shownMode }, set: { selectMode($0) }),
+                                       showsTopics: topicsAvailable, showsChat: chatAvailable)
+                    if shownMode == .chat {
+                        Button { showTool(toolsVisible ? nil : tools.lastSelection) } label: {
+                            Image(systemName: "sidebar.right")
+                                .font(.system(size: DesignTokens.Size.icon, weight: .medium))
+                                .foregroundStyle(toolsVisible ? Palette.brand : Palette.text)
+                                .frame(width: DesignTokens.Size.topBarRow, height: DesignTokens.Size.control)
+                                .gramGlass(Capsule(), interactive: true)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(toolsVisible ? "Hide chat tools" : "Show chat tools")
+                        .accessibilityIdentifier("chat-tools-toggle")
+                    }
+                }
+                .padding(.top, 2).padding(.bottom, 10)
+                .frame(maxWidth: .infinity)
+                .accessibilityHidden(!isForeground)
             }
             // A one-time, dismissible offer to move Claude Code off its laggy fullscreen
             // renderer onto the smooth inline "classic" one. Under the header and above the
@@ -7662,6 +7740,7 @@ struct TerminalPaneContent: View {
                         // the sheet rendered from: a stale tap after a refusal jumps nowhere.
                         guard promptHistoryAvailability.permitsSelection else { return }
                         if findOpen { toggleFind() }
+                        if toolsCoverChat { showTool(nil) }
                         if !showingChat || topicsPanelOverInbox { setMode(.chat) }
                         chatModel.requestPromptJump(turnID: turnID)
                     }
@@ -7906,6 +7985,7 @@ struct TerminalPaneContent: View {
     /// It deliberately does NOT jump to the tail: a reader who searched into history is
     /// still reading history.
     private func toggleFind() {
+        if toolsCoverChat { tools.selection = nil; terminalInputFocused = false }
         if findOpen {
             withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) {
                 findOpen = false

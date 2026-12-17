@@ -67,6 +67,7 @@ struct HtmlWebView: UIViewRepresentable {
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = context.coordinator
         web.uiDelegate = context.coordinator
+        web.allowsLinkPreview = false
         #if DEBUG
         SnapshotStress.track(web)
         #endif

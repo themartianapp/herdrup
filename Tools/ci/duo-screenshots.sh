@@ -52,7 +52,7 @@ POSES="closed-portrait closed-landscape tent open open-rotated laptop"
 # on w1:p1 fronts it). rail: the same with the list minimised to the icon rail, the
 # terminal at full width. gram-unread: Gram with fourteen read messages newer than the
 # three unread ones, so the opening position shows (the first unread, or the newest).
-SCREENS="connect list split rail pane gram gram-unread settings onboarding"
+SCREENS="connect list split rail tools pane gram gram-unread settings onboarding"
 
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
@@ -188,6 +188,11 @@ launch() { # <screen>
         rail)
           mock=list; export SIMCTL_CHILD_HERDR_MOCK_PUSH_TAP='{"pane_id":"w1:p1"}'
           # The argument domain overrides the stored preference for this launch only.
+          set -- -ui.sidebarMinimized YES ;;
+        tools)
+          mock=chatview; export SIMCTL_CHILD_HERDR_MOCK_PUSH_TAP='{"pane_id":"w9:p1"}'
+          export SIMCTL_CHILD_HERDR_CHAT_UX_SMOKE=1 SIMCTL_CHILD_HERDR_CHAT_UX_STATIC=1
+          export SIMCTL_CHILD_HERDR_CHAT_UX_TOOLS=1 SIMCTL_CHILD_HERDR_CHAT_TOOLS_SHOT=1
           set -- -ui.sidebarMinimized YES ;;
         gram-unread) mock=gram; export SIMCTL_CHILD_HERDR_MOCK_GRAM_NEWER=1 ;;
       esac

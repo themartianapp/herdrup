@@ -730,6 +730,26 @@ public actor CitadelTransport: HerdrTransport, MachineFederationTransport, Sessi
     var connectionCore: SSHConnectionCore { connection }
 }
 
+extension CitadelTransport: ChatFileTransport {
+    /// Reads one bounded regular file referenced in chat using the fixed isolated
+    /// `python3 -I -S` reader over this SSH connection. Parameters are passed solely
+    /// over stdin; no arbitrary remote command execution is exposed.
+    func readChatFile(
+        cwd: String,
+        path: String,
+        maxBytes: Int,
+        timeout: Duration
+    ) async throws -> ChatFileReadResult {
+        try await ChatFilePolicy.runReadFile(
+            openLink: backend.openLink,
+            cwd: cwd,
+            path: path,
+            maxBytes: maxBytes,
+            timeout: timeout
+        )
+    }
+}
+
 /// How `CitadelTransport` opens its exec channels: the per-request `api-bridge <base64>`
 /// exec, the held channels that carry requests (`api-bridge --multi`) and keystrokes
 /// (`pane.input.stream`), and the held channels of long-lived streams.

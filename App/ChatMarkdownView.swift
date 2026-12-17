@@ -1,6 +1,44 @@
 import HerdrKit
 import SwiftUI
 
+private struct ChatOpenFileKey: EnvironmentKey {
+    static let defaultValue: ((String) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    /// Opens a tapped local file path from a chat prompt or reply. Set only on the owner
+    /// `ChatView`; nil disables local filename linking (guests, Gram, previews).
+    var openChatFile: ((String) -> Void)? {
+        get { self[ChatOpenFileKey.self] }
+        set { self[ChatOpenFileKey.self] = newValue }
+    }
+}
+
+/// Intercepts `OpenURLAction` on chat text views so verified local file links call
+/// `openChatFile`, forged internal URLs are dropped, and web links open normally.
+private struct ChatFileLinkHandlerModifier: ViewModifier {
+    @Environment(\.openChatFile) private var openChatFile
+
+    func body(content: Content) -> some View {
+        content.environment(\.openURL, OpenURLAction { url in
+            if let path = ChatFileLinks.filePath(from: url) {
+                openChatFile?(path)
+                return .handled
+            }
+            if ChatFileLinks.isInternalURL(url) {
+                return .handled
+            }
+            return .systemAction
+        })
+    }
+}
+
+extension View {
+    func chatFileLinkHandler() -> some View {
+        modifier(ChatFileLinkHandlerModifier())
+    }
+}
+
 /// An omp reply drawn as native SwiftUI, like the Claude and ChatGPT apps: no bubble, 16 pt
 /// Geist on 23 pt lines, with paragraphs, lists, headings, inline code, fenced code and
 /// tables. HerdrKit's `ChatMarkdown` splits the blocks; inline styling uses Foundation's
@@ -21,6 +59,7 @@ struct ChatMarkdownView: View {
 
     var body: some View {
         ChatMarkdownBlocksView(blocks: blocks, tone: tone)
+            .chatFileLinkHandler()
     }
 }
 
@@ -31,6 +70,7 @@ struct ChatMarkdownBlocksView: View {
     let tone: ChatMarkdownTone
 
     @Environment(\.chatTextScale) private var chatTextScale
+    @Environment(\.openChatFile) private var openChatFile
     private var textScale: CGFloat { chatTextScale * tone.scale }
     private var dim: Bool { tone.dim }
 
@@ -51,7 +91,8 @@ struct ChatMarkdownBlocksView: View {
                 .foregroundStyle(tone.ink)
                 .lineSpacing(3 * textScale)
                 .fixedSize(horizontal: false, vertical: true)
-                .chatMathIdentifier(ChatInline.typesetsMath(text, size: 16 * textScale, dim: dim))
+                .chatMathIdentifier(ChatInline.typesetsMath(text, size: 16 * textScale, dim: dim,
+                                                            linkFiles: openChatFile != nil))
         case .heading(let level, let text):
             ChatInlineText(markdown: text, size: (level == 1 ? 23 : level == 2 ? 20 : 17) * textScale,
                            weight: .semibold, dim: dim)
@@ -75,7 +116,8 @@ struct ChatMarkdownBlocksView: View {
         case .image(let path, let alt):
             ChatReplyImageView(path: path, alt: alt)
         case .table(let header, let rows):
-            ChatMarkdownTable(header: header, rows: rows, style: .chat(tone: tone, textScale: textScale))
+            ChatMarkdownTable(header: header, rows: rows,
+                              style: .chat(tone: tone, textScale: textScale, linkFiles: openChatFile != nil))
         case .quote(let text):
             ChatInlineText(markdown: text, size: 15.5 * textScale, dim: dim)
                 .foregroundStyle(Palette.textDim)
@@ -141,6 +183,7 @@ struct ChatCalloutCard: View {
     let tone: ChatMarkdownTone
 
     @Environment(\.chatTextScale) private var chatTextScale
+    @Environment(\.openChatFile) private var openChatFile
     private var textScale: CGFloat { chatTextScale * tone.scale }
     private static let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous)
 
@@ -204,7 +247,7 @@ struct ChatDetailsBlock: View {
                         .font(.system(size: 10 * textScale, weight: .bold))
                         .foregroundStyle(Palette.textDim)
                         .rotationEffect(.degrees(expanded ? 90 : 0))
-                    ChatInlineText(markdown: title, size: 16 * textScale, weight: .semibold, dim: tone.dim)
+                    ChatInlineText(markdown: title, size: 16 * textScale, weight: .semibold, dim: tone.dim, linkFiles: false)
                         .foregroundStyle(tone.ink)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -267,7 +310,7 @@ struct MarkdownTableStyle {
     /// (`ChatInline.minimumWidth`); 0 without formulas.
     let minimumTextWidth: @MainActor (String) -> CGFloat
 
-    static func chat(tone: ChatMarkdownTone, textScale: CGFloat) -> MarkdownTableStyle {
+    static func chat(tone: ChatMarkdownTone, textScale: CGFloat, linkFiles: Bool = false) -> MarkdownTableStyle {
         MarkdownTableStyle(
             minColumnWidth: 96 * textScale,
             horizontalPadding: 12,
@@ -280,10 +323,10 @@ struct MarkdownTableStyle {
             bodyInk: tone.ink,
             gainInk: ChatStyle.ok,
             accessibilityIdentifier: "chat-markdown-table",
-            headerText: { ChatInline.text($0, size: 13 * textScale, weight: .semibold, dim: tone.dim, maxWidth: $1, scrolls: true) },
-            numberText: { ChatInline.text($0, size: 13.5 * textScale, dim: tone.dim, maxWidth: $1, scrolls: true) },
-            bodyText: { ChatInline.text($0, size: 14.5 * textScale, dim: tone.dim, maxWidth: $1, scrolls: true) },
-            bodyTypesetsMath: { ChatInline.typesetsMath($0, size: 14.5 * textScale, dim: tone.dim) },
+            headerText: { ChatInline.text($0, size: 13 * textScale, weight: .semibold, dim: tone.dim, maxWidth: $1, scrolls: true, linkFiles: linkFiles) },
+            numberText: { ChatInline.text($0, size: 13.5 * textScale, dim: tone.dim, maxWidth: $1, scrolls: true, linkFiles: linkFiles) },
+            bodyText: { ChatInline.text($0, size: 14.5 * textScale, dim: tone.dim, maxWidth: $1, scrolls: true, linkFiles: linkFiles) },
+            bodyTypesetsMath: { ChatInline.typesetsMath($0, size: 14.5 * textScale, dim: tone.dim, linkFiles: linkFiles) },
             minimumTextWidth: { ChatInline.minimumWidth($0, size: 14.5 * textScale) }
         )
     }
@@ -433,6 +476,11 @@ enum ChatInline {
         let size: CGFloat
         let weight: Font.Weight
         let dim: Bool
+        let linkFiles: Bool
+    }
+    private struct PromptKey: Hashable {
+        let text: String
+        let size: CGFloat
     }
     private struct TextKey: Hashable {
         let style: Key
@@ -443,6 +491,7 @@ enum ChatInline {
     }
     private static var cache = ChatMarkdownCache.BoundedCache<Key, AttributedString>(limit: 2000)
     private static var texts = ChatMarkdownCache.BoundedCache<TextKey, Text>(limit: 2000)
+    private static var promptTexts = ChatMarkdownCache.BoundedCache<PromptKey, Text>(limit: 1000)
     private static var mathByText = ChatMarkdownCache.BoundedCache<String, (text: String, spans: [ChatMathSpan])?>(limit: 2000)
 
     /// The text's formulas (`ChatMath.protected`), found once per text.
@@ -465,9 +514,11 @@ enum ChatInline {
 
     /// Whether the text holds a formula and `text` draws every one typeset rather than as its
     /// source (SwiftMath parsed it and the markdown kept its place).
-    static func typesetsMath(_ markdown: String, size: CGFloat, weight: Font.Weight = .regular, dim: Bool = false) -> Bool {
+    static func typesetsMath(_ markdown: String, size: CGFloat, weight: Font.Weight = .regular,
+                             dim: Bool = false, linkFiles: Bool = false) -> Bool {
         guard let found = math(markdown),
-              ChatMathText.pieces(styled(found.text, size: size, weight: weight, dim: dim), spans: found.spans) != nil
+              ChatMathText.pieces(styled(found.text, size: size, weight: weight, dim: dim, linkFiles: linkFiles),
+                                  spans: found.spans) != nil
         else { return false }
         return found.spans.allSatisfy { ChatMathRenderer.rendered($0.source, display: $0.display, size: size) != nil }
     }
@@ -481,16 +532,17 @@ enum ChatInline {
     /// cell (`scrolls`) no smaller than its readable floor, as the table scrolls instead. Kept
     /// per text, size, weight and tone like `styled`, and per width only when a formula overflows.
     static func text(_ markdown: String, size: CGFloat, weight: Font.Weight = .regular, dim: Bool = false,
-                     maxWidth: CGFloat? = nil, scrolls: Bool = false) -> Text {
+                     maxWidth: CGFloat? = nil, scrolls: Bool = false, linkFiles: Bool = false) -> Text {
         let found = math(markdown)
         let fitWidth = maxWidth.flatMap { width in
             found?.spans.contains { ChatMathRenderer.overflows($0, size: size, maxWidth: width) } == true ? width : nil
         }
-        let style = Key(markdown: markdown, size: size, weight: weight, dim: dim)
+        let style = Key(markdown: markdown, size: size, weight: weight, dim: dim, linkFiles: linkFiles)
         return texts.value(for: TextKey(style: style, maxWidth: fitWidth, scrolls: fitWidth != nil && scrolls)) {
             guard let found,
-                  let pieces = ChatMathText.pieces(styled(found.text, size: size, weight: weight, dim: dim), spans: found.spans)
-            else { return Text(styled(markdown, size: size, weight: weight, dim: dim)) }
+                  let pieces = ChatMathText.pieces(styled(found.text, size: size, weight: weight, dim: dim, linkFiles: linkFiles),
+                                                   spans: found.spans)
+            else { return Text(styled(markdown, size: size, weight: weight, dim: dim, linkFiles: linkFiles)) }
             var result: Text?
             var label = ""
             for piece in pieces {
@@ -509,12 +561,42 @@ enum ChatInline {
         }
     }
 
+    /// Plain user prompt text with local filenames linked when `linkFiles` is true, preserving
+    /// visible text and avoiding web URLs, emails, and unsupported paths.
+    static func promptText(_ text: String, size: CGFloat, linkFiles: Bool) -> Text {
+        guard linkFiles else { return Text(text).font(Typography.app(size)) }
+        return promptTexts.value(for: PromptKey(text: text, size: size)) {
+            let spans = ChatFileLinks.scanSpans(text)
+            guard !spans.isEmpty else { return Text(text).font(Typography.app(size)) }
+            var attributed = AttributedString(text)
+            attributed.font = Typography.app(size)
+            var cursorStr = text.startIndex
+            var cursorAttr = attributed.startIndex
+            for span in spans {
+                guard let internalURL = ChatFileLinks.internalURL(for: span.path) else { continue }
+                let deltaStart = text.distance(from: cursorStr, to: span.range.lowerBound)
+                let attrStart = attributed.characters.index(cursorAttr, offsetBy: deltaStart)
+                let deltaLen = text.distance(from: span.range.lowerBound, to: span.range.upperBound)
+                let attrEnd = attributed.characters.index(attrStart, offsetBy: deltaLen)
+                cursorStr = span.range.upperBound
+                cursorAttr = attrEnd
+
+                let subrange = attrStart..<attrEnd
+                attributed[subrange].link = internalURL
+                attributed[subrange].foregroundColor = Palette.working
+                attributed[subrange].underlineStyle = .single
+            }
+            return Text(attributed)
+        }
+    }
+
     /// Inline markdown (bold, italic, `code`, links, strikethrough) as one attributed string
     /// in the app's fonts. Anything it cannot parse shows as the literal text. Kept per text,
     /// size, weight and tone (`ChatMarkdownCache`). `dim` (an expanded thought) draws inline
     /// code in the secondary ink like the text around it.
-    static func styled(_ markdown: String, size: CGFloat, weight: Font.Weight = .regular, dim: Bool = false) -> AttributedString {
-        cache.value(for: Key(markdown: markdown, size: size, weight: weight, dim: dim)) {
+    static func styled(_ markdown: String, size: CGFloat, weight: Font.Weight = .regular,
+                       dim: Bool = false, linkFiles: Bool = false) -> AttributedString {
+        cache.value(for: Key(markdown: markdown, size: size, weight: weight, dim: dim, linkFiles: linkFiles)) {
             render(markdown, appearance: InlineMarkdownAppearance(
                 size: size,
                 weight: weight,
@@ -523,33 +605,79 @@ enum ChatInline {
                 codeForeground: dim ? Palette.textDim : Palette.text,
                 linkForeground: Palette.working,
                 underlineLinks: false
-            ))
+            ), linkFiles: linkFiles)
         }
     }
 
     /// Parses inline Markdown with Foundation's inline parser and applies `appearance`.
-    static func render(_ markdown: String, appearance: InlineMarkdownAppearance) -> AttributedString {
+    /// Always strips forged internal file-link URLs; when `linkFiles` is true, links local
+    /// filenames in prose, single-line inline code, and local markdown links while preserving
+    /// external web links.
+    static func render(_ markdown: String, appearance: InlineMarkdownAppearance, linkFiles: Bool = false) -> AttributedString {
         let options = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .inlineOnlyPreservingWhitespace,
             failurePolicy: .returnPartiallyParsedIfPossible)
         var styled = (try? AttributedString(markdown: markdown, options: options)) ?? AttributedString(markdown)
+        var scanTargets: [(range: Range<AttributedString.Index>, isCode: Bool)] = []
+
         for run in styled.runs {
             let intent = run.inlinePresentationIntent ?? []
-            if intent.contains(.code) {
+            let isCode = intent.contains(.code)
+            if isCode {
                 styled[run.range].font = Typography.machine(max(appearance.size - appearance.codeSizeOffset, 10))
                 styled[run.range].backgroundColor = appearance.codeBackground
                 styled[run.range].foregroundColor = appearance.codeForeground
-                continue
+            } else {
+                var font = Typography.app(appearance.size, intent.contains(.stronglyEmphasized) ? .semibold : appearance.weight)
+                if intent.contains(.emphasized) { font = font.italic() }
+                styled[run.range].font = font
+                if intent.contains(.strikethrough) { styled[run.range].strikethroughStyle = .single }
             }
-            var font = Typography.app(appearance.size, intent.contains(.stronglyEmphasized) ? .semibold : appearance.weight)
-            if intent.contains(.emphasized) { font = font.italic() }
-            styled[run.range].font = font
-            if intent.contains(.strikethrough) { styled[run.range].strikethroughStyle = .single }
-            if run.link != nil {
-                styled[run.range].foregroundColor = appearance.linkForeground
-                if appearance.underlineLinks { styled[run.range].underlineStyle = .single }
+
+            if let existingLink = run.link {
+                if ChatFileLinks.isInternalURL(existingLink) {
+                    // Reject forged internal URLs from markdown content.
+                    styled[run.range].link = nil
+                } else if linkFiles,
+                          let normalized = ChatFileLinks.normalizeFilePath(existingLink.absoluteString, allowBare: true, fromLink: true),
+                          let internalURL = ChatFileLinks.internalURL(for: normalized) {
+                    styled[run.range].link = internalURL
+                    styled[run.range].foregroundColor = appearance.linkForeground
+                    styled[run.range].underlineStyle = .single
+                } else {
+                    styled[run.range].foregroundColor = appearance.linkForeground
+                    if appearance.underlineLinks { styled[run.range].underlineStyle = .single }
+                }
+            } else if linkFiles {
+                scanTargets.append((run.range, isCode))
             }
         }
+
+        if linkFiles {
+            for target in scanTargets {
+                let runText = String(styled[target.range].characters)
+                if target.isCode && (runText.contains("\n") || runText.contains("\r")) { continue }
+                let spans = ChatFileLinks.scanSpans(runText)
+                guard !spans.isEmpty else { continue }
+                var cursorStr = runText.startIndex
+                var cursorAttr = target.range.lowerBound
+                for span in spans {
+                    guard let internalURL = ChatFileLinks.internalURL(for: span.path) else { continue }
+                    let deltaStart = runText.distance(from: cursorStr, to: span.range.lowerBound)
+                    let attrStart = styled.characters.index(cursorAttr, offsetBy: deltaStart)
+                    let deltaLen = runText.distance(from: span.range.lowerBound, to: span.range.upperBound)
+                    let attrEnd = styled.characters.index(attrStart, offsetBy: deltaLen)
+                    cursorStr = span.range.upperBound
+                    cursorAttr = attrEnd
+
+                    let subrange = attrStart..<attrEnd
+                    styled[subrange].link = internalURL
+                    styled[subrange].foregroundColor = appearance.linkForeground
+                    styled[subrange].underlineStyle = .single
+                }
+            }
+        }
+
         return styled
     }
 }
@@ -562,18 +690,23 @@ struct ChatInlineText: View {
     let size: CGFloat
     var weight: Font.Weight = .regular
     var dim: Bool = false
+    var linkFiles: Bool? = nil
 
+    @Environment(\.openChatFile) private var openChatFile
     @State private var width: CGFloat?
+
+    private var linksEnabled: Bool { linkFiles ?? (openChatFile != nil) }
 
     var body: some View {
         if ChatInline.hasMath(markdown) {
-            ChatInline.text(markdown, size: size, weight: weight, dim: dim, maxWidth: width)
+            ChatInline.text(markdown, size: size, weight: weight, dim: dim,
+                            maxWidth: width, linkFiles: linksEnabled)
                 // The frame takes the offered width whatever the text's own, so the measure
                 // never feeds back on a formula that is still too wide.
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         } else {
-            ChatInline.text(markdown, size: size, weight: weight, dim: dim)
+            ChatInline.text(markdown, size: size, weight: weight, dim: dim, linkFiles: linksEnabled)
         }
     }
 }

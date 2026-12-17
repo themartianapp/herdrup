@@ -1436,6 +1436,16 @@ extension ScenePhase {
     var mountsChat: Bool { self != .background }
 }
 
+private struct ChatTailClearance: ViewModifier {
+    @Environment(\.chatComposerCover) private var cover
+
+    func body(content: Content) -> some View {
+        // Extra scroll range, not a smaller viewport: keep the current reader's anchor
+        // and let the existing tail follower lift the last line above a growing draft.
+        content.padding(.bottom, cover)
+    }
+}
+
 /// The omp Chat view: the conversation read from omp's session file, newest at the bottom,
 /// older turns loading as the reader scrolls up (Gram's pattern). Owner and guest share it.
 struct ChatView: View {
@@ -1473,6 +1483,7 @@ struct ChatView: View {
     /// start below it and scroll on up under its glass; the find bar and the top overlays
     /// sit below it. 0 where nothing floats over the chat.
     var topInset: CGFloat = 0
+    var onOpenFile: ((String) -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(ChatTextSize.storageKey) private var chatFontSize = ChatTextSize.defaultPoints
@@ -1639,6 +1650,7 @@ struct ChatView: View {
         ScrollViewReader { proxy in
             transcriptScroll(proxy, hits: hits)
         }
+        .environment(\.openChatFile, onOpenFile)
         .overlay(alignment: .topLeading) { copyProbe }
         .background(ground)
         .accessibilityElement(children: .contain)
@@ -1685,6 +1697,7 @@ struct ChatView: View {
     private func transcriptScroll(_ proxy: ScrollViewProxy, hits: [TranscriptSearchHit]) -> some View {
         ScrollView {
             transcriptColumn(proxy, hits: hits)
+                .modifier(ChatTailClearance())
         }
         .coordinateSpace(name: Self.scrollSpace)
         .scrollDismissesKeyboard(.interactively)
@@ -3874,6 +3887,7 @@ extension ChatView: Equatable {
                 && lhs.ground == rhs.ground
                 && lhs.findRequest == rhs.findRequest
                 && lhs.reportsSeenReplies == rhs.reportsSeenReplies
+                && (lhs.onOpenFile == nil) == (rhs.onOpenFile == nil)
                 && lhs.topInset == rhs.topInset
         }
     }
@@ -3946,6 +3960,7 @@ private struct ChatRowView: View, Equatable {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.chatTextScale) private var textScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openChatFile) private var openChatFile
 
     /// Every drawing input; an input missing here is drawn stale. The actions only write
     /// state, and the environment (text size, size class) updates the row on its own.
@@ -4129,11 +4144,11 @@ private struct ChatRowView: View, Equatable {
     }
 
     private func promptText(_ text: String) -> some View {
-        Text(text)
-            .font(Typography.app(16 * textScale))
+        ChatInline.promptText(text, size: 16 * textScale, linkFiles: openChatFile != nil)
             .foregroundStyle(Palette.text)
             .lineSpacing(1)
             .fixedSize(horizontal: false, vertical: true)
+            .chatFileLinkHandler()
             .padding(.horizontal, 14).padding(.top, 9).padding(.bottom, 10)
             // Gram's bubble (`GramBubble`): a continuous `Radius.group` rectangle in the
             // agents' fill, with `BubbleTail` out of the bottom trailing corner.
