@@ -123,6 +123,8 @@ struct ChatToolsPanel<Terminal: View>: View {
     let model: ChatModel
     let client: HerdrClient
     let agent: AgentInfo?
+    @Namespace private var toolSelection
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let select: (ChatTool?) -> Void
     @Environment(\.gramDownloads) private var downloads
     let jump: (String) -> Void
@@ -143,13 +145,19 @@ struct ChatToolsPanel<Terminal: View>: View {
                             }
                             .foregroundStyle(active ? Palette.text : Palette.textDim)
                             .frame(maxWidth: .infinity, minHeight: Size.topBarRow)
-                            .background { if active { Capsule().fill(Palette.text.opacity(0.10)) } }
+                            .background {
+                                if active {
+                                    Capsule().fill(Palette.text.opacity(0.12))
+                                        .matchedGeometryEffect(id: "chat-tool-selection", in: toolSelection)
+                                }
+                            }
                             .contentShape(Rectangle())
                         }
                         .accessibilityAddTraits(active ? .isSelected : [])
                         .accessibilityIdentifier("chat-tool-" + tool.rawValue.lowercased())
                     }
                 }
+                .animation(reduceMotion ? nil : AppMotion.sidebar(reduceMotion: false), value: tools.lastSelection)
                 .padding(Space.stackTight)
                 .gramGlass(Capsule(), interactive: false)
                 Button { select(nil) } label: {

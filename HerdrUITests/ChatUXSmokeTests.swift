@@ -140,7 +140,14 @@ final class ChatUXSmokeTests: XCTestCase {
         draft.typeText("Keep this draft")
         toggle.tap()
         XCTAssertTrue(panel.exists(within: 5))
-        app.buttons["chat-tool-prompts"].tap()
+        let panelFrame = panel.frame
+        for name in ["preview", "terminal", "files", "prompts"] {
+            let tab = app.buttons["chat-tool-" + name]
+            tab.tap()
+            XCTAssertTrue(tab.isSelected)
+            XCTAssertEqual(panel.frame.minX, panelFrame.minX, accuracy: 1)
+            XCTAssertEqual(panel.frame.width, panelFrame.width, accuracy: 1)
+        }
         let search = app.textFields["chat-tools-prompts-field"]
         XCTAssertTrue(search.exists(within: 5))
         search.tap()
