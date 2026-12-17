@@ -921,13 +921,13 @@ struct MicButton: View {
             .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: dictator.state)
         }
         .buttonStyle(ComposerIconButtonStyle())
-        .background { if dictator.isRecording { VoiceRipples() } }
         .accessibilityLabel(
             dictator.isRecording ? "Stop dictation"
                 : dictator.state == .transcribing ? "Cancel transcription"
                 : "Dictate"
         )
         .accessibilityIdentifier("composer-dictation")
+        .background { if dictator.isRecording { VoiceRipples() } }
         .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.7), trigger: dictator.isRecording)
         // Live-append the transcript to the bound field as partial (or final cloud) results arrive.
         .onChange(of: dictator.transcript) { _, t in

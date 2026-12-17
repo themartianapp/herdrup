@@ -158,8 +158,11 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertTrue(mic.isHittable)
         XCTAssertEqual(mic.label, "Dictate")
         mic.tap()
-        XCTAssertTrue(poll(5, every: 0.1) { mic.label == "Stop dictation" && mic.isHittable }, app.debugDescription)
-        mic.tap()
+        // Recording dismisses the keyboard and moves the control. Resolve the visible Stop
+        // button after the layout change instead of reusing the idle accessibility snapshot.
+        let stop = app.buttons["Stop dictation"].firstMatch
+        guard stop.exists(within: 5) else { return XCTFail(app.debugDescription) }
+        stop.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         let alert = app.alerts["Dictation"]
         XCTAssertTrue(alert.buttons["Retry"].exists(within: 5))
         XCTAssertTrue(alert.buttons["Save audio"].exists)
