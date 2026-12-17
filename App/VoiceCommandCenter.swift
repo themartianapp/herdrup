@@ -441,7 +441,16 @@ final class VoiceCommandCenter: ObservableObject {
         dictator.$outcome
             .compactMap { $0 }
             .sink { [weak self] outcome in
-                self?.decideCapture(transcript: outcome.transcript, isFinal: outcome.isFinal)
+                guard let self, self.capture != nil else { return }
+                if let note = self.dictator?.note, !outcome.isFinal {
+                    self.capture = nil
+                    self.captureSource = nil
+                    self.liveTranscript = ""
+                    self.show(note)
+                    return
+                }
+                if outcome.isFinal && !self.windowIsCovered { self.dictator?.didDeliverTranscript() }
+                self.decideCapture(transcript: outcome.transcript, isFinal: outcome.isFinal)
             }
             .store(in: &cancellables)
         return dictator

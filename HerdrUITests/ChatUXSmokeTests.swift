@@ -147,6 +147,26 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertEqual(app.textViews["terminal-reply-input"].value as? String, "Synthetic question 1: is check 1 green?")
     }
 
+    func testDictationTimeoutCanRetryTheSameAudioWithoutSending() {
+        let app = launch(environment: ["HERDR_CHAT_UX_STATIC": "1", "HERDR_DICTATION_TIMEOUT": "1"])
+        let field = app.textViews["terminal-reply-input"]
+        XCTAssertTrue(field.exists(within: 10))
+        field.tap()
+        field.typeText("Draft")
+        app.buttons["Dictate"].firstMatch.tap()
+        let stop = app.buttons["Stop dictation"].firstMatch
+        XCTAssertTrue(stop.exists(within: 5))
+        stop.tap()
+        let alert = app.alerts["Dictation"]
+        XCTAssertTrue(alert.buttons["Retry"].exists(within: 5))
+        XCTAssertTrue(alert.buttons["Save audio"].exists)
+        XCTAssertTrue(alert.buttons["Later"].exists)
+        record(app, "Dictation - timeout", fullScreen: true)
+        alert.buttons["Retry"].tap()
+        XCTAssertTrue(poll(5, every: 0.1) { field.value as? String == "Draft Recovered words press enter" })
+        record(app, "Dictation - recovered", fullScreen: true)
+    }
+
     func testGrowingDraftLeavesTheLastLineReachable() {
         let app = launch(environment: ["HERDR_CHAT_UX_STATIC": "1"])
         let field = app.textViews["terminal-reply-input"]

@@ -355,13 +355,16 @@ struct AdaptiveComposer<Field: View, Accessory: View, Leading: View, Actions: Vi
 
     var body: some View {
         let expanded = expanded
-        AdaptiveComposerLayout(expanded: expanded, recordingReplacesField: isRecording && trimmedEmpty) {
+        // The send gate remains busy through permission and the whole upload. Only run
+        // the waveform and glow animation clocks while a microphone is actually live.
+        let listening = isRecording && meter.startedAt != nil
+        AdaptiveComposerLayout(expanded: expanded, recordingReplacesField: listening && trimmedEmpty) {
             field(editorHeight)
                 .padding(.leading, Self.fieldLeading)
                 .padding(.trailing, 2)
-                .opacity(isRecording && trimmedEmpty ? 0 : 1)
+                .opacity(listening && trimmedEmpty ? 0 : 1)
                 .composerRole(.field)
-            if isRecording {
+            if listening {
                 VoiceWaveformStrip()
                     .padding(.leading, Self.fieldLeading)
                     .transition(.opacity)
@@ -396,7 +399,7 @@ struct AdaptiveComposer<Field: View, Accessory: View, Leading: View, Actions: Vi
         // (what layout and the UI tests measure) stays the card's own.
         .composerFocusRing(focused: isFocused && !isRecording)
         .overlay {
-            if isRecording {
+            if listening {
                 VoiceGlowBorder(cornerRadius: ComposerStyle.cornerRadius)
                     .transition(.opacity)
             }

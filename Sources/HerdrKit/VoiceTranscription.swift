@@ -402,10 +402,13 @@ public enum VoiceWAVEncoder {
         out.append(contentsOf: [0x64, 0x61, 0x74, 0x61]) // "data"
         appendLE(dataSize, to: &out)
 
-        for sample in samples {
-            let bits = UInt16(bitPattern: sample).littleEndian
-            withUnsafeBytes(of: bits) { out.append(contentsOf: $0) }
-        }
+        // Stop and interruption run during foreground teardown. Copy the PCM once rather
+        // than appending two bytes per sample (up to 1.92 million calls on the main thread).
+        #if _endian(little)
+        samples.withUnsafeBytes { out.append(contentsOf: $0) }
+        #else
+        for sample in samples { appendLE(UInt16(bitPattern: sample), to: &out) }
+        #endif
         return out
     }
 
@@ -503,6 +506,7 @@ public enum OpenRouterVoiceError: Error, Equatable, Sendable {
     case insufficientCredits
     case modelNotFound(String)
     case rateLimited
+    case timedOut
     case incompleteTranscript(reason: String)
     case serverError(statusCode: Int, message: String?)
     case emptyTranscript
@@ -524,6 +528,8 @@ public enum OpenRouterVoiceError: Error, Equatable, Sendable {
             return "OpenRouter model \"\(model)\" wasn't found. Pick another in Settings › Voice."
         case .rateLimited:
             return "OpenRouter rate-limited the request. Try again in a moment."
+        case .timedOut:
+            return "OpenRouter timed out before finishing. Check your connection and try again."
         case .incompleteTranscript(let reason):
             return "Transcription was cut short (\(reason)). Try again."
         case .serverError(let code, let message):
@@ -562,23 +568,63 @@ public struct OpenRouterKeyInfo: Equatable, Sendable {
 public final class OpenRouterVoiceClient: Sendable {
     public static let productionBaseURL = URL(string: "https://openrouter.ai/api/v1")!
 
+    /// Generous bounded timeouts for uploading up to 2 minutes of 16 kHz mono WAV (~5.1 MB
+    /// base64 JSON) over mobile networks plus upstream multimodal inference latency.
+    internal static let transcribeRequestTimeout: TimeInterval = 120
+    internal static let transcribeResourceTimeout: TimeInterval = 180
+
+    /// Short fail-fast timeouts preserved for zero-cost `GET /api/v1/key` verification.
+    internal static let keyCheckRequestTimeout: TimeInterval = 30
+    internal static let keyCheckResourceTimeout: TimeInterval = 45
+
+    private static let sharedTranscribeSession: URLSession = URLSession(
+        configuration: makeSessionConfiguration(
+            requestTimeout: transcribeRequestTimeout,
+            resourceTimeout: transcribeResourceTimeout,
+            waitsForConnectivity: true
+        )
+    )
+    private static let sharedKeyCheckSession: URLSession = URLSession(
+        configuration: makeSessionConfiguration(
+            requestTimeout: keyCheckRequestTimeout,
+            resourceTimeout: keyCheckResourceTimeout,
+            waitsForConnectivity: false
+        )
+    )
+
     private let baseURL: URL
-    private let session: URLSession
+    private let transcribeSession: URLSession
+    private let keyCheckSession: URLSession
 
     public init(baseURL: URL = OpenRouterVoiceClient.productionBaseURL, session: URLSession? = nil) {
         self.baseURL = baseURL
         if let session {
-            self.session = session
+            self.transcribeSession = session
+            self.keyCheckSession = session
         } else {
-            let config = URLSessionConfiguration.ephemeral
-            config.timeoutIntervalForRequest = 30
-            config.timeoutIntervalForResource = 45
-            config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-            config.urlCache = nil
-            config.httpCookieAcceptPolicy = .never
-            config.httpShouldSetCookies = false
-            self.session = URLSession(configuration: config)
+            self.transcribeSession = Self.sharedTranscribeSession
+            self.keyCheckSession = Self.sharedKeyCheckSession
         }
+    }
+
+    private static func makeSessionConfiguration(
+        requestTimeout: TimeInterval,
+        resourceTimeout: TimeInterval,
+        waitsForConnectivity: Bool
+    ) -> URLSessionConfiguration {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = requestTimeout
+        config.timeoutIntervalForResource = resourceTimeout
+        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        config.urlCache = nil
+        config.httpCookieAcceptPolicy = .never
+        config.httpShouldSetCookies = false
+        #if !canImport(FoundationNetworking)
+        config.waitsForConnectivity = waitsForConnectivity
+        config.allowsConstrainedNetworkAccess = true
+        config.allowsExpensiveNetworkAccess = true
+        #endif
+        return config
     }
 
     /// Builds the fixed dictation-and-cleanup system prompt, passing workspace/dictionary terms
@@ -634,6 +680,7 @@ public final class OpenRouterVoiceClient: Sendable {
 
         var req = URLRequest(url: baseURL.appendingPathComponent("chat/completions"))
         req.httpMethod = "POST"
+        req.timeoutInterval = Self.transcribeRequestTimeout
         req.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("https://herdrup.app", forHTTPHeaderField: "HTTP-Referer")
@@ -648,6 +695,7 @@ public final class OpenRouterVoiceClient: Sendable {
         guard !trimmedKey.isEmpty else { throw OpenRouterVoiceError.missingAPIKey }
         var req = URLRequest(url: baseURL.appendingPathComponent("key"))
         req.httpMethod = "GET"
+        req.timeoutInterval = Self.keyCheckRequestTimeout
         req.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
         req.setValue("https://herdrup.app", forHTTPHeaderField: "HTTP-Referer")
         req.setValue("HerdrUp", forHTTPHeaderField: "X-Title")
@@ -722,7 +770,7 @@ public final class OpenRouterVoiceClient: Sendable {
             context: context,
             personalDictionary: personalDictionary
         )
-        let (data, http) = try await perform(request)
+        let (data, http) = try await perform(request, using: transcribeSession)
         return try Self.parseTranscribeResponse(
             data: data,
             statusCode: http.statusCode,
@@ -733,13 +781,13 @@ public final class OpenRouterVoiceClient: Sendable {
     /// Verifies that an OpenRouter API key is accepted (`GET /api/v1/key`, zero cost).
     public func verifyKey(apiKey: String) async throws -> OpenRouterKeyInfo {
         let request = try buildKeyCheckRequest(apiKey: apiKey)
-        let (data, http) = try await perform(request)
+        let (data, http) = try await perform(request, using: keyCheckSession)
         return try Self.parseKeyCheckResponse(data: data, statusCode: http.statusCode)
     }
 
     // MARK: - Helpers
 
-    private func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    private func perform(_ request: URLRequest, using session: URLSession) async throws -> (Data, HTTPURLResponse) {
         let data: Data
         let response: URLResponse
         do {
@@ -748,7 +796,13 @@ public final class OpenRouterVoiceClient: Sendable {
             throw OpenRouterVoiceError.cancelled
         } catch let urlError as URLError where urlError.code == .cancelled {
             throw OpenRouterVoiceError.cancelled
+        } catch let urlError as URLError where urlError.code == .timedOut {
+            throw OpenRouterVoiceError.timedOut
         } catch {
+            let nsError = error as NSError
+            if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorTimedOut {
+                throw OpenRouterVoiceError.timedOut
+            }
             throw OpenRouterVoiceError.network(error.localizedDescription)
         }
         guard let http = response as? HTTPURLResponse else {
@@ -783,6 +837,8 @@ public final class OpenRouterVoiceClient: Sendable {
             return .insufficientCredits
         case 404:
             return .modelNotFound(model)
+        case 408, 504, 524:
+            return .timedOut
         case 429:
             return .rateLimited
         default:

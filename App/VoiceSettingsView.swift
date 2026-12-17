@@ -118,13 +118,15 @@ struct VoiceSettingsView: View {
                 .settingsGroup()
                 .padding(.horizontal, DesignTokens.Space.screenInset)
 
-                Text("Your key is stored in iCloud Keychain so it syncs across your Apple devices signed into the same Apple Account, and is never sent to HerdrUp servers. HerdrUp does not save your audio locally; OpenRouter and its model providers process the upload under their data policies.")
+                Text("Your key syncs through iCloud Keychain and is never sent to HerdrUp servers. OpenRouter and its model providers process the upload under their data policies. Unfinished recordings stay in memory until you quit. Audio is only saved to Files when you choose Save audio.")
                     .font(Typography.app(DesignTokens.Text.CardSubtitle.size))
                     .foregroundStyle(Palette.textFaint)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, DesignTokens.Space.rowLead)
                     .padding(.top, DesignTokens.Space.stackMedium)
             }
+
+            UnfinishedDictations()
 
             sectionHeader("VOCABULARY")
             VStack(alignment: .leading, spacing: DesignTokens.Space.stackSmall) {

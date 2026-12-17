@@ -3110,7 +3110,9 @@ struct TerminalHomeView: View {
                              readAllToken: gramReadAllToken,
                              searchText: $gramSearch,
                              newestToken: gramNewestToken,
-                             roster: orderedSiblings,
+                             // The hidden tab has no recipient picker or active microphone.
+                             // Don't rebuild its composer on every agent status tick.
+                             roster: selectedTab == .gram ? orderedSiblings : [],
                              promptLog: promptLog,
                              promptLogOpener: promptLogOpener,
                              isTabActive: selectedTab == .gram)
@@ -6594,9 +6596,11 @@ struct ComposerTextField: UIViewRepresentable {
         /// gone out of view. Bouncing is what actually tracks the content, and a content that
         /// fits is pinned back to the top so a stale offset can never blank the field.
         func refreshScrollMode() {
-            guard bounds.width > 0 else { return }
-            let overflows = fittingHeight(for: bounds.width) > maximumHeight + 0.5
-            alwaysBounceVertical = overflows
+            guard bounds.width > 0, bounds.height > 0 else { return }
+            // While the composer grows, UIKit may have a smaller viewport than our
+            // eventual maximum. Don't undo a caret reveal on the next layout pass.
+            let overflows = fittingHeight(for: bounds.width) > bounds.height + 0.5
+            if alwaysBounceVertical != overflows { alwaysBounceVertical = overflows }
             if !overflows, contentOffset.y != 0 {
                 setContentOffset(.zero, animated: false)
             }
