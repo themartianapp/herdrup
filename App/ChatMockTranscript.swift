@@ -19,7 +19,8 @@ struct ChatViewMockHome: View {
     }()
 
     var body: some View {
-        TerminalHomeView(client: client, onDisconnect: {}, onTrustHostKey: { _ in false },
+        TerminalHomeView(client: client, onDisconnect: {}, hostKey: "chat-mock",
+                         onTrustHostKey: { _ in false },
                          livePaneIDs: [ChatMockTransport.paneID, "w9:p2", "w9:p3"])
             // `HERDR_SNAPSHOT_STRESS`: hours of use played over this home (`SnapshotStress`).
             .task { SnapshotStress.startIfRequested() }

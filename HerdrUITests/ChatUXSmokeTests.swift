@@ -78,6 +78,18 @@ final class ChatUXSmokeTests: XCTestCase {
         toggle.tap()
         let file = app.buttons["Reports/Release.md"].firstMatch
         XCTAssertTrue(file.exists(within: 8), app.debugDescription)
+        XCTAssertFalse(app.buttons["OtherAgent.md"].exists)
+        XCTAssertFalse(app.buttons["RemoteHost.md"].exists)
+        if wide {
+            let handle = element(app, "chat-tools-resize")
+            XCTAssertTrue(handle.exists(within: 5))
+            let panel = element(app, "chat-tools-panel")
+            let width = panel.frame.width
+            let start = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            start.press(forDuration: 0.2, thenDragTo: start.withOffset(CGVector(dx: -60, dy: 0)))
+            XCTAssertTrue(poll(4, every: 0.1) { panel.frame.width > width + 15 })
+            handle.doubleTap()
+        }
         record(app, "Chat tools - conversation files", fullScreen: true)
         file.tap()
         XCTAssertTrue(app.staticTexts["Release notes"].firstMatch.exists(within: 5), app.debugDescription)
@@ -93,6 +105,19 @@ final class ChatUXSmokeTests: XCTestCase {
         app.buttons["chat-tool-terminal"].tap()
         XCTAssertTrue(element(app, "terminal-surface").exists(within: 5))
         record(app, "Chat tools - terminal", fullScreen: true)
+        let create = app.buttons["chat-tool-terminal-new"]
+        let copy = app.buttons["chat-tool-terminal-copy-pane-id"]
+        XCTAssertTrue(create.exists(within: 5))
+        let original = copy.label
+        create.tap()
+        XCTAssertTrue(poll(5, every: 0.1) { copy.exists && copy.label != original })
+        let first = copy.label
+        create.tap()
+        XCTAssertTrue(poll(5, every: 0.1) { copy.exists && copy.label != first && copy.label != original })
+        app.buttons["chat-tool-terminal-picker"].tap()
+        app.menuEntry("chat-tool-terminal-tab-w9:p21", label: "Terminal 1").tap()
+        XCTAssertTrue(poll(5, every: 0.1) { copy.label == first })
+        record(app, "Chat tools - shared shell", fullScreen: true)
         app.buttons["chat-tool-prompts"].tap()
         let reuse = app.buttons.matching(NSPredicate(format: "label == %@", "Add to draft")).firstMatch
         XCTAssertTrue(reuse.exists(within: 8), app.debugDescription)
@@ -103,6 +128,23 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertTrue(draft.exists(within: 5))
         XCTAssertEqual(draft.value as? String, "Check typography and wrapped tables.")
         XCTAssertTrue(poll(5, every: 0.1) { abs(chat.frame.width - initialWidth) < 1 })
+    }
+
+    func testChatToolsSearchFindsAnOlderPromptWithoutManualPaging() {
+        let app = launch()
+        XCTAssertTrue(app.staticTexts["chat-model"].exists(within: 12))
+        app.buttons["chat-tools-toggle"].tap()
+        app.buttons["chat-tool-prompts"].tap()
+        let search = app.textFields["chat-tools-prompts-field"]
+        XCTAssertTrue(search.exists(within: 5))
+        search.tap()
+        search.typeText("Synthetic question 1:")
+        let add = app.buttons.matching(NSPredicate(format: "label == %@", "Add to draft")).firstMatch
+        XCTAssertTrue(add.exists(within: 10), app.debugDescription)
+        add.tap()
+        let close = app.buttons["chat-tools-close"]
+        if close.exists { close.tap() }
+        XCTAssertEqual(app.textViews["terminal-reply-input"].value as? String, "Synthetic question 1: is check 1 green?")
     }
 
     func testGrowingDraftLeavesTheLastLineReachable() {

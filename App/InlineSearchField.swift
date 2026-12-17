@@ -28,7 +28,7 @@ struct InlineSearchField: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            TextField(placeholder, text: $text)
+            TextField(placeholder, text: $text, prompt: Text(placeholder).foregroundColor(Palette.textDim))
                 .textFieldStyle(.plain)
                 .font(Typography.app(14))
                 .foregroundStyle(Palette.text)

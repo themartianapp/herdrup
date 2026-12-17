@@ -5,31 +5,46 @@ import HerdrKit
 @MainActor
 enum ChatUXSmoke {
     static let document = "Reports/Release.md"
+    static let releaseGramID = "ux-gram-release"
+
+    private static let releaseNotesData = Data("""
+        # Release notes
+
+        **Conversation tools** are ready to try.
+
+        ## On the inner display
+        Keep your conversation on the left. Tap a file in a reply to read it alongside the chat.
+
+        ## On the cover
+        The document takes the whole pane. Close it to return to the same draft.
+        """.utf8)
+
+    /// 1x1 dark PNG for the smoke image thumbnail fixture.
+    private static let smokePNGData = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==") ?? Data()
 
     static func file(_ path: String) -> Data? {
         guard ProcessInfo.processInfo.environment["HERDR_CHAT_UX_TOOLS"] == "1", path == document else { return nil }
-        return Data("""
-            # Release notes
-
-            **Conversation tools** are ready to try.
-
-            ## On the inner display
-            Keep your conversation on the left. Tap a file in a reply to read it alongside the chat.
-
-            ## On the cover
-            The document takes the whole pane. Close it to return to the same draft.
-            """.utf8)
+        return releaseNotesData
     }
 
     private static var responses = 0
     private static let timestamp = UInt64(Date().timeIntervalSince1970 * 1000)
 
     static func reply(_ line: String) async -> String? {
-        guard ProcessInfo.processInfo.environment["HERDR_CHAT_UX_SMOKE"] == "1" else { return nil }
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["HERDR_CHAT_UX_SMOKE"] == "1" || environment["HERDR_CHAT_UX_TOOLS"] == "1" else { return nil }
         let request = ChatMockConversation.requestObject(line)
-        guard request["method"] as? String == "agent.transcript" else { return nil }
+        let method = request["method"] as? String
         let id = request["id"] as? String ?? "smoke"
         let params = request["params"] as? [String: Any] ?? [:]
+
+        if environment["HERDR_CHAT_UX_TOOLS"] == "1",
+           let gramReply = gramToolsReply(method: method, id: id, params: params) {
+            return gramReply
+        }
+
+        guard environment["HERDR_CHAT_UX_SMOKE"] == "1" else { return nil }
+        guard method == "agent.transcript" else { return nil }
         // A subagent's or a review's own conversation: the mock's, at once, without counting
         // as a refresh.
         if params["subagent"] != nil || params["review"] != nil {
@@ -47,7 +62,6 @@ enum ChatUXSmoke {
               let response = try? JSONSerialization.jsonObject(with: Data(original.utf8)) as? [String: Any],
               var result = response["result"] as? [String: Any],
               var entries = result["entries"] as? [[String: Any]] else { return original }
-        let environment = ProcessInfo.processInfo.environment
         if environment["HERDR_CHAT_UX_LARGE"] == "1" {
             entries += largeTurns(endingBefore: timestamp)
         }
@@ -286,6 +300,131 @@ enum ChatUXSmoke {
                 ["text": "Review the table", "done": false, "status": "in_progress", "phase": "Verification"],
                 ["text": "Ship after review", "done": false, "status": "blocked", "phase": "Verification", "blocker": "Independent review"]
             ]
+        }
+    }
+
+    private static let toolsGramFiles: [String: (name: String, mime: String, data: Data)] = [
+        releaseGramID: (document, "text/markdown", releaseNotesData),
+        "ux-gram-chart": ("Metrics/Latency.png", "image/png", smokePNGData),
+        "ux-gram-other-agent": ("OtherAgent.md", "text/markdown", Data("Other agent file".utf8)),
+        "ux-gram-other-host": ("RemoteHost.md", "text/markdown", Data("Remote host file".utf8)),
+    ]
+
+    private static var nextShell = 20
+
+    private static func gramToolsReply(method: String?, id: String, params: [String: Any]) -> String? {
+        switch method {
+        case "pane.split":
+            nextShell += 1
+            return ChatMockConversation.encode(id: id, result: ["pane": ["pane_id": "w9:p\(nextShell)"]])
+        case "gram.list":
+            let beforeID = params["before_id"] as? String
+            let messages: [[String: Any]]
+            if beforeID != nil {
+                messages = []
+            } else {
+                messages = [
+                    [
+                        "id": releaseGramID,
+                        "direction": "agent_to_owner",
+                        "from": "herdr-app",
+                        "text": "Release notes for conversation tools.",
+                        "created_unix_ms": timestamp,
+                        "read_by_owner": false,
+                        "file": [
+                            "name": document,
+                            "size": releaseNotesData.count,
+                            "mime": "text/markdown",
+                            "sha256": "ux-release-sha256",
+                        ],
+                    ],
+                    [
+                        "id": "ux-gram-chart",
+                        "direction": "agent_to_owner",
+                        "from": "herdr-app",
+                        "text": "Latency comparison",
+                        "created_unix_ms": timestamp - 60_000,
+                        "read_by_owner": true,
+                        "file": [
+                            "name": "Metrics/Latency.png",
+                            "size": smokePNGData.count,
+                            "mime": "image/png",
+                            "sha256": "ux-chart-sha256",
+                        ],
+                    ],
+                    [
+                        "id": "ux-gram-other-agent",
+                        "direction": "agent_to_owner",
+                        "from": "keephair",
+                        "text": "Other agent decoy",
+                        "created_unix_ms": timestamp - 120_000,
+                        "read_by_owner": true,
+                        "file": [
+                            "name": "OtherAgent.md",
+                            "size": 16,
+                            "mime": "text/markdown",
+                            "sha256": "ux-other-agent-sha256",
+                        ],
+                    ],
+                    [
+                        "id": "ux-gram-other-host",
+                        "direction": "agent_to_owner",
+                        "from": "remote-1/herdr-app",
+                        "machine_label": "remote-box",
+                        "text": "Other host decoy",
+                        "created_unix_ms": timestamp - 180_000,
+                        "read_by_owner": true,
+                        "file": [
+                            "name": "RemoteHost.md",
+                            "size": 16,
+                            "mime": "text/markdown",
+                            "sha256": "ux-other-host-sha256",
+                        ],
+                    ],
+                ]
+            }
+            return ChatMockConversation.encode(id: id, result: [
+                "type": "gram_list",
+                "messages": messages,
+                "digest": "ux-tools-digest-1",
+                "store_id": "ux-tools-store",
+                "has_more": false,
+                "unread_count": 1,
+            ])
+
+        case "gram.get_file":
+            guard let messageID = params["id"] as? String,
+                  let entry = toolsGramFiles[messageID] else {
+                return ChatMockConversation.error(id: id, code: "not_found", message: "Attachment not found")
+            }
+            return ChatMockConversation.encode(id: id, result: [
+                "type": "gram_file_content",
+                "name": entry.name,
+                "mime": entry.mime,
+                "size": entry.data.count,
+                "data_base64": entry.data.base64EncodedString(),
+            ])
+
+        case "gram.get_file_chunk":
+            guard let messageID = params["id"] as? String,
+                  let entry = toolsGramFiles[messageID] else {
+                return ChatMockConversation.error(id: id, code: "not_found", message: "Attachment not found")
+            }
+            let offset = (params["offset"] as? Int) ?? (params["offset"] as? NSNumber)?.intValue ?? 0
+            let clampedOffset = min(max(offset, 0), entry.data.count)
+            let chunkEnd = min(clampedOffset + HerdrClient.gramMaxChunkBytes, entry.data.count)
+            let slice = entry.data.subdata(in: clampedOffset..<chunkEnd)
+            return ChatMockConversation.encode(id: id, result: [
+                "type": "gram_file_chunk",
+                "name": entry.name,
+                "mime": entry.mime,
+                "size": entry.data.count,
+                "offset": clampedOffset,
+                "data_base64": slice.base64EncodedString(),
+            ])
+
+        default:
+            return nil
         }
     }
 }

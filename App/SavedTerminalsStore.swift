@@ -22,6 +22,12 @@ final class SavedTerminalsStore: ObservableObject {
     private var legacyPending: SavedTerminals?
 
     init() {
+        #if DEBUG
+        if ScreenshotMock.mode == .chatView {
+            book = HostScopedTerminals()
+            return
+        }
+        #endif
         if let data = UserDefaults.standard.data(forKey: defaultsKey),
            let decoded = try? JSONDecoder().decode(HostScopedTerminals.self, from: data) {
             book = decoded
@@ -74,6 +80,9 @@ final class SavedTerminalsStore: ObservableObject {
     }
 
     private func persist() {
+        #if DEBUG
+        if ScreenshotMock.mode == .chatView { return }
+        #endif
         guard let data = try? JSONEncoder().encode(book) else { return }
         UserDefaults.standard.set(data, forKey: defaultsKey)
     }
