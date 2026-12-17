@@ -123,6 +123,8 @@ struct ChatToolsPanel<Terminal: View>: View {
     let model: ChatModel
     let client: HerdrClient
     let agent: AgentInfo?
+    @Namespace private var toolSelection
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let select: (ChatTool?) -> Void
     @Environment(\.gramDownloads) private var downloads
     let jump: (String) -> Void
@@ -134,7 +136,7 @@ struct ChatToolsPanel<Terminal: View>: View {
             HStack(spacing: Space.stackMedium) {
                 HStack(spacing: 0) {
                     ForEach(ChatTool.allCases, id: \.self) { tool in
-                        let active = tools.selection == tool
+                        let active = tools.lastSelection == tool
                         Button { select(tool) } label: {
                             VStack(spacing: Space.stackTight) {
                                 Image(systemName: tool.icon).font(.system(size: Size.icon))
@@ -143,13 +145,19 @@ struct ChatToolsPanel<Terminal: View>: View {
                             }
                             .foregroundStyle(active ? Palette.text : Palette.textDim)
                             .frame(maxWidth: .infinity, minHeight: Size.topBarRow)
-                            .background { if active { Capsule().fill(Palette.text.opacity(0.10)) } }
+                            .background {
+                                if active {
+                                    Capsule().fill(Palette.text.opacity(0.12))
+                                        .matchedGeometryEffect(id: "chat-tool-selection", in: toolSelection)
+                                }
+                            }
                             .contentShape(Rectangle())
                         }
                         .accessibilityAddTraits(active ? .isSelected : [])
                         .accessibilityIdentifier("chat-tool-" + tool.rawValue.lowercased())
                     }
                 }
+                .animation(reduceMotion ? nil : AppMotion.sidebar(reduceMotion: false), value: tools.lastSelection)
                 .padding(Space.stackTight)
                 .gramGlass(Capsule(), interactive: false)
                 Button { select(nil) } label: {
@@ -163,7 +171,9 @@ struct ChatToolsPanel<Terminal: View>: View {
             .padding(Space.stackMedium)
             Divider()
             Group {
-                switch tools.selection {
+                // The outgoing view remains on screen for the slide. Keep its actual
+                // document, prompt list or terminal visible through the last frame.
+                switch tools.lastSelection {
                 case .terminal: terminal().background(Palette.groundMachine)
                 case .preview: preview
                 case .prompts:
@@ -174,7 +184,6 @@ struct ChatToolsPanel<Terminal: View>: View {
                         select(.preview)
                         tools.open(file.name, agent: agent, client: client, attachment: (message, downloads))
                     }
-                case nil: EmptyView()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -6905,7 +6905,13 @@ struct TerminalPaneContent: View {
         if findOpen { toggleFind() }
         if tool != .terminal { terminalInputFocused = false }
         if tool != nil { replyFocused = false }
-        tools.selection = tool
+        // Animate only the edge crossing. A tab change, divider drag, pane switch or
+        // background teardown must not start another sidebar animation.
+        if (tools.selection == nil) != (tool == nil) {
+            withAnimation(AppMotion.sidebar(reduceMotion: reduceMotion)) { tools.selection = tool }
+        } else {
+            tools.selection = tool
+        }
     }
 
     private func openChatFile(_ path: String) {
@@ -7418,15 +7424,22 @@ struct TerminalPaneContent: View {
             .padding(.trailing, toolsWidth ?? 0)
             .allowsHitTesting(!toolsCoverChat)
             .accessibilityHidden(toolsCoverChat)
-            .overlay(alignment: .trailing) {
-                if toolsVisible, scenePhase.mountsChat {
-                    chatToolsPanel
-                        .frame(width: toolsWidth)
-                        .overlay(alignment: .leading) {
-                            if toolsWidth != nil { toolsDivider }
-                        }
-                        .padding(.top, topInset)
+            .overlay {
+                // Keep the slide inside this pane, including on Duo. The phone's chat
+                // stays at its full width; a docked chat makes room on the same curve.
+                ZStack(alignment: .trailing) {
+                    if toolsVisible, scenePhase.mountsChat {
+                        chatToolsPanel
+                            .frame(width: toolsWidth)
+                            .overlay(alignment: .leading) {
+                                if toolsWidth != nil { toolsDivider }
+                            }
+                            .padding(.top, topInset)
+                            .transition(reduceMotion ? .opacity : .move(edge: .trailing))
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .clipped()
             }
             // THE HEADER FLOATS OVER THE CONTENT, as on desktop (owner, 2026-12-06): no band,
             // the chat scrolls on up under its glass controls over a fade of the ground. A
@@ -8056,7 +8069,10 @@ struct TerminalPaneContent: View {
     /// It deliberately does NOT jump to the tail: a reader who searched into history is
     /// still reading history.
     private func toggleFind() {
-        if toolsCoverChat { tools.selection = nil; terminalInputFocused = false }
+        if toolsCoverChat {
+            terminalInputFocused = false
+            withAnimation(AppMotion.sidebar(reduceMotion: reduceMotion)) { tools.selection = nil }
+        }
         if findOpen {
             withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) {
                 findOpen = false
