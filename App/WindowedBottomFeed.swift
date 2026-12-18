@@ -487,13 +487,17 @@ where Item.ID == String {
                 // jumping (up to 3 s of it in all): a jump made while it moves is not a try,
                 // and the row has landed only once the feed is still.
                 // Bounded so a feed that cannot get there (it fits on screen) never spins.
+                // One budget for all motion waits (pre-jump and after a jump the feed carried):
+                // a jump made while the feed moves does not count a try, so only this ends a
+                // feed that never stops.
+                let maxMotionWaits = 50
                 var tries = 0, waits = 0
                 while tries < 10 {
                     // Superseded (the reader asked for the newest, or the feed left), also
                     // before the first jump: that owner already took over the paging; no more
                     // jumps.
                     guard !Task.isCancelled else { return }
-                    while visibility.scrollMoving, waits < 50 {
+                    while visibility.scrollMoving, waits < maxMotionWaits {
                         waits += 1
                         try? await Task.sleep(nanoseconds: 60_000_000)
                         guard !Task.isCancelled else { return }
@@ -502,7 +506,7 @@ where Item.ID == String {
                     try? await Task.sleep(nanoseconds: 60_000_000)
                     guard !Task.isCancelled else { return }
                     // The feed moved again after the jump: wait that out and jump again.
-                    if visibility.scrollMoving, waits < 50 { continue }
+                    if visibility.scrollMoving, waits < maxMotionWaits { continue }
                     if visibility.rowsAtTop.contains(id) { break }
                     tries += 1
                 }
