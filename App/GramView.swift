@@ -939,6 +939,7 @@ struct GramView: View {
                 .gramGlass(Capsule())
                 .transition(AppMotion.badgeTransition(reduceMotion: reduceMotion))
                 .accessibilityLabel("\(unreadCount) unread")
+                .accessibilityIdentifier("gram-unread-count")
         }
     }
 

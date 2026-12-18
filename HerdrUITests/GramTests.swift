@@ -386,17 +386,15 @@ final class GramTests: XCTestCase {
                       "visible unread messages must retry and clear automatically after a transient mark_read failure without tapping Read all")
     }
 
-    /// Existing unread indicator on both `origin/main` and this branch (no fix-only identifier):
+    /// Unread indicator:
     /// iPad/Mac: the sidebar "Read all" button only renders while unread > 0.
-    /// iPhone: the header capsule's `staticText` with accessibilityLabel "\(unreadCount) unread"
-    /// (excluding the feed's `gram-unread-rule` divider, which also ends with " unread").
+    /// iPhone: the header capsule (`gram-unread-count`), which renders only while unread > 0
+    /// and carries accessibilityLabel "\(unreadCount) unread".
     private func unreadIndicator(in app: XCUIApplication) -> XCUIElement {
         if hasSidebar {
             return app.buttons["Read all"].firstMatch
         }
-        return app.staticTexts.matching(
-            NSPredicate(format: "label ENDSWITH %@ AND identifier != %@", " unread", "gram-unread-rule")
-        ).firstMatch
+        return app.descendants(matching: .any)["gram-unread-count"].firstMatch
     }
 
     /// Waits for the unread badge/button to disappear without tapping Read all.
