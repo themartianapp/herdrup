@@ -26,6 +26,27 @@ final class TranscriptAttachmentTests: XCTestCase {
         XCTAssertEqual(grouped.promptText, wire, "the source text must remain intact")
     }
 
+    func testTrailingWhitespaceTheTerminalAddedStillBecomesAFileBundle() throws {
+        let wire = GramAttachmentPrompt.text("", delivered: [
+            .init(name: "image-a.png", isImage: true, messageID: "gram-1a2885f5908-171ea5-c3"),
+            .init(name: "image-b.png", isImage: true, messageID: "gram-1a2885f6ea1-171ea5-c5")
+        ])
+        for text in [wire + " ", wire + "\n", wire + " \n"] {
+            let bundle = try XCTUnwrap(try turn(text).attachmentPrompt)
+            XCTAssertEqual(bundle.files.map(\.messageID), ["gram-1a2885f5908-171ea5-c3", "gram-1a2885f6ea1-171ea5-c5"])
+        }
+    }
+
+    func testDownloadPathsMapBackToTheirGramMessageOnly() {
+        XCTAssertEqual(GramAttachmentPrompt.messageID(forDownloadPath: "/tmp/herdr-photo-gram-1a2885f6ea1-171ea5-c5.png"),
+                       "gram-1a2885f6ea1-171ea5-c5")
+        XCTAssertEqual(GramAttachmentPrompt.messageID(forDownloadPath: "/tmp/herdr-file-gram-x_1"), "gram-x_1")
+        for path in ["/tmp/herdr-photo-gram-.png", "/tmp/herdr-photo-gram-a/../b.png", "/tmp/herdr-photo-gram-a.png/x",
+                     "/tmp/other-gram-a.png", "/root/herdr-photo-gram-a.png", "/tmp/herdr-photo-gram-a.", "/tmp/herdr-photo-x.png"] {
+            XCTAssertNil(GramAttachmentPrompt.messageID(forDownloadPath: path), path)
+        }
+    }
+
     func testSinglePhotoWithoutCaptionRetainsItsDownloadIdentity() throws {
         let wire = GramAttachmentPrompt.text("", delivered: [
             .init(name: "image.JPEG", isImage: true, messageID: "gram-photo")
