@@ -67,6 +67,10 @@ struct PaneKeepAliveContainer: View {
                     .id(slot.paneID)
                     .opacity(isForeground ? 1 : 0)
                     .allowsHitTesting(isForeground)
+                    // A hidden pane keeps its layout when a keyboard opens for something else
+                    // (the agent search above it): relaying out every warm chat and terminal
+                    // on each keyboard frame is work no one sees.
+                    .ignoresSafeArea(.keyboard, edges: isForeground ? [] : .all)
                     .zIndex(isForeground ? 1 : 0)
                     // Inactive warm panes do not participate in accessibility navigation.
                     .accessibilityHidden(!isForeground)

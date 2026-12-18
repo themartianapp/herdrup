@@ -7574,6 +7574,7 @@ struct TerminalPaneContent: View {
                 setActionNote(nil)
             }
         }
+        .onChange(of: isForeground, initial: true) { _, nowFront in composerKeyboard.tracking = nowFront }
         .onChange(of: isForeground) { _, nowFront in
             if nowFront {
                 replyUploader.resume()

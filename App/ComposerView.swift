@@ -916,6 +916,14 @@ final class ComposerKeyboard: ObservableObject {
     /// iPhone Duo has two displays, and the keyboard is on whichever is in use.
     private var keyboardScreen = CGRect.zero
     private var observations: Set<AnyCancellable> = []
+    /// Whether the owner's composer is on screen. A hidden owner (a pane kept warm behind the
+    /// list, an inactive tab) still records each keyboard frame but publishes nothing: one
+    /// publication redraws the whole owner, and every warm pane redrawing for the agent search's
+    /// keyboard hung the main thread long enough for the watchdog (0x8BADF00D) on iPhone.
+    /// Turning it back on publishes the current state once.
+    var tracking = true {
+        didSet { if tracking != oldValue, tracking { updateVisibility() } }
+    }
 
     init() {
         let center = NotificationCenter.default
@@ -940,6 +948,7 @@ final class ComposerKeyboard: ObservableObject {
     static let softwareKeyboardMinimumHeight: CGFloat = 150
 
     private func updateVisibility() {
+        guard tracking else { return }
         let covered = keyboardFrame.intersection(keyboardScreen).height
         // Every mounted composer receives each frame of an interactive dismissal.
         // Publishing the same value still invalidates the pane that owns this object.
