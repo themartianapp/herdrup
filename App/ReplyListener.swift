@@ -314,7 +314,9 @@ final class ReplyListener: ObservableObject {
         stopPlaybackOnly(deactivateSession: false)
         activatePlaybackSession()
         do {
-            let player = try AVAudioPlayer(data: data)
+            // Kokoro glues several MP3 segments together; without this the player reports the
+            // first segment's length (2 s for a 40 s reply) and clamps the elapsed time to it.
+            let player = try AVAudioPlayer(data: MP3StreamHeader.normalizedForPlayback(data))
             player.delegate = delegateBridge
             player.enableRate = true
             player.rate = Float(speed)
