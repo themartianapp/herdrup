@@ -21,6 +21,19 @@ final class ReplyListenTests: XCTestCase {
         return app
     }
 
+    /// The Listen button of the newest reply on screen. Every turn's final reply has
+    /// one; earlier turns' buttons sit above the viewport, so `firstMatch` is not tappable.
+    private func visibleListenButton(_ app: XCUIApplication) -> XCUIElement {
+        let buttons = app.buttons.matching(identifier: "chat-listen")
+        XCTAssertTrue(buttons.firstMatch.exists(within: 8), app.debugDescription)
+        var visible: XCUIElement?
+        XCTAssertTrue(poll(8, every: 0.2) {
+            visible = buttons.allElementsBoundByIndex.last { $0.isHittable }
+            return visible != nil
+        }, app.debugDescription)
+        return visible ?? buttons.firstMatch
+    }
+
     private func record(_ app: XCUIApplication, _ name: String) {
         let image = XCTAttachment(screenshot: app.screenshot())
         image.name = name
@@ -41,9 +54,7 @@ final class ReplyListenTests: XCTestCase {
         draft.tap()
         draft.typeText("keep this draft")
 
-        let listenButton = app.buttons["chat-listen"].firstMatch
-        XCTAssertTrue(listenButton.exists(within: 8), app.debugDescription)
-        listenButton.tap()
+        visibleListenButton(app).tap()
 
         XCTAssertTrue(player.exists(within: 5), app.debugDescription)
         let playPause = app.buttons["listen-play-pause"].firstMatch
@@ -78,9 +89,7 @@ final class ReplyListenTests: XCTestCase {
         let player = app.descendants(matching: .any)["listen-player"].firstMatch
         XCTAssertFalse(player.exists, "Mini player must stay hidden before tap")
 
-        let listenButton = app.buttons["chat-listen"].firstMatch
-        XCTAssertTrue(listenButton.exists(within: 8), app.debugDescription)
-        listenButton.tap()
+        visibleListenButton(app).tap()
 
         let retryButton = app.buttons["listen-retry"].firstMatch
         XCTAssertTrue(retryButton.exists(within: 5), app.debugDescription)
