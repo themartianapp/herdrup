@@ -8,13 +8,29 @@ import HerdrKit
 /// A folder as one row: its agents' avatars, the name and agent count, the line that says who
 /// needs you, and the amber (waiting) and red (stopped) counts. Drawn to the agent card's
 /// metrics so the two sit together in the list and the iPad/Mac sidebar.
-struct AgentFolderRow: View {
+struct AgentFolderRow: View, Equatable {
     let summary: AgentFolderSummary
     let sidebar: Bool
     let separator: Bool
     var showBackgroundWork: Bool = false
+    /// Whether chevron/count state-change animations run. Suppressed while filtering via
+    /// search so typing one character does not fire simultaneous animations across every folder.
+    var animateChanges: Bool = true
+    /// The app's text-size setting (`Typography.scale`), an input so a change redraws.
+    var textScale: CGFloat = Typography.scale
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    nonisolated static func == (lhs: AgentFolderRow, rhs: AgentFolderRow) -> Bool {
+        MainActor.assumeIsolated {
+            lhs.summary == rhs.summary
+                && lhs.sidebar == rhs.sidebar
+                && lhs.separator == rhs.separator
+                && lhs.showBackgroundWork == rhs.showBackgroundWork
+                && lhs.animateChanges == rhs.animateChanges
+                && lhs.textScale == rhs.textScale
+        }
+    }
 
     private var displayedBackgroundWork: AgentBackgroundWork? {
         showBackgroundWork ? summary.backgroundWork : nil
@@ -33,7 +49,7 @@ struct AgentFolderRow: View {
                 HStack(spacing: DesignTokens.Space.stackSmall) {
                     Text(summary.folder.name)
                         .font(.system(size: (sidebar ? DesignTokens.Text.RowName.size
-                                                     : DesignTokens.Text.RowNamePhone.size) * Typography.scale,
+                                                     : DesignTokens.Text.RowNamePhone.size) * textScale,
                                       weight: sidebar ? DesignTokens.Text.RowName.weight
                                                       : DesignTokens.Text.RowNamePhone.weight))
                         .foregroundStyle(Palette.text)
@@ -51,36 +67,37 @@ struct AgentFolderRow: View {
                             accessibilityLabel: work.accessibilityLabel ?? "\(work.total) running in background",
                             identifier: "agent-folder-background-\(summary.folder.id)"
                         )
-                        .transition(AppMotion.badgeTransition(reduceMotion: reduceMotion))
+                        .transition(animateChanges ? AppMotion.badgeTransition(reduceMotion: reduceMotion) : .identity)
                     }
                     Spacer(minLength: DesignTokens.Space.stackSmall)
                     if summary.waitingCount > 0 {
-                        CountPill(count: summary.waitingCount, fill: Palette.waiting)
-                            .transition(AppMotion.badgeTransition(reduceMotion: reduceMotion))
+                        CountPill(count: summary.waitingCount, fill: Palette.waiting, animateChanges: animateChanges)
+                            .transition(animateChanges ? AppMotion.badgeTransition(reduceMotion: reduceMotion) : .identity)
                     }
                     if summary.stoppedCount > 0 {
-                        CountPill(count: summary.stoppedCount, fill: Palette.died)
-                            .transition(AppMotion.badgeTransition(reduceMotion: reduceMotion))
+                        CountPill(count: summary.stoppedCount, fill: Palette.died, animateChanges: animateChanges)
+                            .transition(animateChanges ? AppMotion.badgeTransition(reduceMotion: reduceMotion) : .identity)
                     }
                     Image(systemName: "chevron.right")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(Palette.textFaint)
                         .rotationEffect(.degrees(summary.isOpen ? 90 : 0))
-                        .animation(AgentFolderMotion.chevron(reduceMotion: reduceMotion), value: summary.isOpen)
+                        .animation(animateChanges ? AgentFolderMotion.chevron(reduceMotion: reduceMotion) : nil,
+                                   value: summary.isOpen)
                         .accessibilityHidden(true)
                 }
-                .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: summary.waitingCount)
-                .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: summary.stoppedCount)
-                .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: displayedBackgroundWork?.total ?? 0)
+                .animation(animateChanges ? AppMotion.snappy(reduceMotion: reduceMotion) : nil, value: summary.waitingCount)
+                .animation(animateChanges ? AppMotion.snappy(reduceMotion: reduceMotion) : nil, value: summary.stoppedCount)
+                .animation(animateChanges ? AppMotion.snappy(reduceMotion: reduceMotion) : nil, value: displayedBackgroundWork?.total ?? 0)
                 Text(summary.summaryLine)
                     .font(.system(size: (sidebar ? DesignTokens.Text.RowPreview.size
-                                                 : DesignTokens.Text.RowPreviewPhone.size) * Typography.scale))
+                                                 : DesignTokens.Text.RowPreviewPhone.size) * textScale))
                     .foregroundStyle(summary.waitingCount > 0 ? Palette.text : Palette.textDim)
                     .lineLimit(1)
             }
             .padding(.trailing, DesignTokens.Space.rowTrail)
             .frame(maxWidth: .infinity)
-            .frame(height: (sidebar ? DesignTokens.Size.agentRow : DesignTokens.Size.agentRowPhone) * max(1, Typography.scale),
+            .frame(height: (sidebar ? DesignTokens.Size.agentRow : DesignTokens.Size.agentRowPhone) * max(1, textScale),
                    alignment: .center)
             .overlay(alignment: .bottom) {
                 if separator {
@@ -98,18 +115,19 @@ struct AgentFolderRow: View {
 struct CountPill: View {
     let count: Int
     let fill: Color
+    var animateChanges: Bool = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Text("\(count)")
             .font(Typography.app(DesignTokens.Text.CountPill.size, DesignTokens.Text.CountPill.weight))
             .monospacedDigit()
-            .contentTransition(AppMotion.numericText(reduceMotion: reduceMotion))
+            .contentTransition(animateChanges ? AppMotion.numericText(reduceMotion: reduceMotion) : .identity)
             .foregroundStyle(Palette.ground)
             .padding(.horizontal, 7)
             .frame(minWidth: 22, minHeight: 22)
             .background(Capsule().fill(fill))
-            .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: count)
+            .animation(animateChanges ? AppMotion.snappy(reduceMotion: reduceMotion) : nil, value: count)
     }
 }
 

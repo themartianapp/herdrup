@@ -1,5 +1,6 @@
 import SwiftUI
 import Foundation
+import Observation
 import UIKit    // UIPasteboard (Copy diagnostics)
 import UniformTypeIdentifiers
 import StoreKit // Product / tip jar (Settings' Support section)
@@ -2189,11 +2190,11 @@ struct TerminalHomeView: View {
     @State private var unavailableDaemonHost: String?
     /// Latches the "Copied ✓" state on the install-command copy button.
     @State private var installCmdCopied = false
-    @State private var search = ""
-    @State private var searchOpen = false
-    /// Shown while opened via the header toggle, or whenever `search` is non-empty
-    /// (e.g. restored state), so a hidden field can never leave the roster silently filtered.
-    private var searchFieldIsOpen: Bool { searchOpen || !search.isEmpty }
+    /// Owns the Agents list search query and open state outside `TerminalHomeView`'s `@State`,
+    /// so typing in the search box invalidates only the roster filter and its field — never
+    /// `TerminalHomeView.body`, `TabView`, `PaneKeepAliveContainer`, `GramView`, `SettingsView`,
+    /// or `SectionTopBar`.
+    @State private var agentSearch = AgentSearchModel()
     @FocusState private var searchFocused: Bool
     /// Measured height of the floating Agents `SectionTopBar`, used as the scroll content's
     /// top margin and the top offset of `NeedsYouPill`, `CachedContentBadge`, skeleton, and
@@ -2713,18 +2714,18 @@ struct TerminalHomeView: View {
 
     /// Sections after applying the search box. Search filters the raw agents and
     /// re-derives, so counts and grouping stay honest for the filtered view.
-    private var visibleSections: [(group: AgentGroup, rows: [AgentRow])] {
-        guard !search.isEmpty else { return fullList.sections }
+    private func visibleSections(for query: String) -> [(group: AgentGroup, rows: [AgentRow])] {
+        guard !query.isEmpty else { return fullList.sections }
         #if DEBUG
         RosterRenderCounts.recordFilter()
         #endif
         let filtered = agents.filter {
-            $0.displayName.localizedCaseInsensitiveContains(search)
+            $0.displayName.localizedCaseInsensitiveContains(query)
                 // The raw name still carries the peer's alias; keep searching it so
                 // typing a profile id (or the alias shown before labels landed)
                 // still finds that machine's agents.
-                || ($0.name ?? "").localizedCaseInsensitiveContains(search)
-                || ($0.terminalTitleStripped ?? "").localizedCaseInsensitiveContains(search)
+                || ($0.name ?? "").localizedCaseInsensitiveContains(query)
+                || ($0.terminalTitleStripped ?? "").localizedCaseInsensitiveContains(query)
         }
         return AgentList(agents: filtered, livePaneIDs: livePaneIDs).sections
     }
@@ -2733,12 +2734,12 @@ struct TerminalHomeView: View {
     /// touch the open row's highlight, so it is hidden (Messages does the same). A row is
     /// identified by its pane ID, a group's disclosure row ("Idle  4 ›") by `disclosureKey`,
     /// a folder row by `folderKey`.
-    private func itemAboveOpenRow(_ sections: [AgentFolderLayout.Section]) -> String? {
+    private func itemAboveOpenRow(_ sections: [AgentFolderLayout.Section], queryEmpty: Bool) -> String? {
         guard hSizeClass == .regular, let frontID else { return nil }
         var previous: String?
         for section in sections {
-            let isCollapsed = search.isEmpty && collapsed.contains(section.group)
-            if section.group.startsCollapsed && search.isEmpty {
+            let isCollapsed = queryEmpty && collapsed.contains(section.group)
+            if section.group.startsCollapsed && queryEmpty {
                 previous = Self.disclosureKey(section.group)
             }
             guard !isCollapsed else { continue }
@@ -4168,11 +4169,11 @@ struct TerminalHomeView: View {
     /// Opens and focuses the collapsible agent search field (scrolling back to the top if
     /// needed so the field is immediately visible), or closes it and clears the filter.
     private func toggleAgentSearch() {
-        if searchFieldIsOpen {
+        if agentSearch.isFieldOpen {
             closeAgentSearch()
         } else {
             withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) {
-                searchOpen = true
+                agentSearch.isOpen = true
             }
             needsYouSight.scrollToTop()
             searchFocused = true
@@ -4181,8 +4182,8 @@ struct TerminalHomeView: View {
 
     private func closeAgentSearch() {
         withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) {
-            searchOpen = false
-            search = ""
+            agentSearch.isOpen = false
+            agentSearch.query = ""
         }
         searchFocused = false
     }
@@ -4199,9 +4200,7 @@ struct TerminalHomeView: View {
             if hSizeClass == .regular { hideSidebarButton }
             SectionBackSlot(.trailing) { sectionBackButton }
             if canSearchAgents {
-                InlineSearchToggle(isOpen: searchFieldIsOpen,
-                                   identifier: "agent-search-toggle",
-                                   inSectionBar: true) {
+                AgentSearchToggle(search: agentSearch) {
                     toggleAgentSearch()
                 }
             }
@@ -4271,10 +4270,10 @@ struct TerminalHomeView: View {
 
     /// The top of the roster's scroll content: the collapsible search field (toggled from the
     /// floating top bar) and session pills, which scroll away with the list.
-    private var rosterTitleBlock: AnyView {
+    private func rosterTitleBlock(searchFieldIsOpen: Bool) -> some View {
         let showsSessions = runningSessions.count >= 2
         let showsSearch = searchFieldIsOpen
-        return AnyView(VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 6) {
             VStack(spacing: 0) {
                 if showsSearch {
                     searchField
@@ -4293,7 +4292,7 @@ struct TerminalHomeView: View {
             }
             .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: showsSearch)
             .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: showsSessions)
-        })
+        }
     }
 
     /// Agents that need you in each running session, for the pills: this session's count
@@ -4373,8 +4372,9 @@ struct TerminalHomeView: View {
     /// collapsing and clearing it. No mic: the owner found dictating a name to filter the list
     /// useless.
     private var searchField: some View {
-        sidebarSearchField(text: $search, focus: $searchFocused, identifier: "agent-search",
-                           outlined: true, onEscape: { closeAgentSearch() })
+        let binding = Binding(get: { agentSearch.query }, set: { agentSearch.query = $0 })
+        return sidebarSearchField(text: binding, focus: $searchFocused, identifier: "agent-search",
+                                  outlined: true, onEscape: { closeAgentSearch() })
     }
 
     /// A sidebar search field: magnifier, text, and Clear once there is text. Shared by the
@@ -4462,7 +4462,11 @@ struct TerminalHomeView: View {
     private var agentRosterScrollContent: AnyView {
         AnyView(ScrollView {
             RosterContent(covered: hSizeClass != .regular && frontID != nil,
-                          mounted: scenePhase.mountsChat) { agentRosterStack }
+                          mounted: scenePhase.mountsChat) {
+                AnyView(AgentRosterSearchBody(search: agentSearch) { query, fieldOpen in
+                    agentRosterStack(query: query, searchFieldIsOpen: fieldOpen)
+                })
+            }
                 .equatable()
                 .coordinateSpace(name: agentRosterContentSpace)
                 .background {
@@ -4491,9 +4495,10 @@ struct TerminalHomeView: View {
         // never takes part in the list's layout. Hidden while searching: the filtered list
         // may not show the waiting rows at all.
         .overlay(alignment: .top) {
-            NeedsYouPill(
+            AgentSearchNeedsYouPill(
+                search: agentSearch,
                 sight: needsYouSight,
-                waiting: search.isEmpty ? fullList.rows.filter { $0.group == .needsYou } : [],
+                waiting: fullList.rows.filter { $0.group == .needsYou },
                 onScrollToTop: { needsYouSight.scrollToTop() },
                 onOpen: { row in
                     open(PaneSlot(paneID: row.info.paneID, title: row.title, agent: row.info,
@@ -4586,64 +4591,68 @@ struct TerminalHomeView: View {
     /// Rows animate when an agent changes section, joins or leaves
     /// (`AgentRosterSnapshot.groupMembership`, computed once per published roster), not when
     /// a finished turn only reorders a section.
-    private var agentRosterStack: AnyView {
+    @ViewBuilder
+    private func agentRosterStack(query: String, searchFieldIsOpen: Bool) -> some View {
         let reorderAnimation: Animation? = agentRosterIsVisible && AppMotion.allowed && !reduceMotion
             ? AppMotion.smooth(reduceMotion: false) : nil
         if ProcessInfo.processInfo.isiOSAppOnMac || forceEagerAgentRosterStack || groups.document != nil {
-            return AnyView(
-                VStack(alignment: .leading, spacing: 0) {
-                    rosterTitleBlock
-                    agentRosterRows
-                }
-                .animation(reorderAnimation, value: displayedRoster.groupMembership)
-                .onAppear { onEagerAgentRosterStackAppear?() }
-            )
-        }
-        return AnyView(
-            LazyVStack(alignment: .leading, spacing: 0) {
-                rosterTitleBlock
-                agentRosterRows
+            VStack(alignment: .leading, spacing: 0) {
+                rosterTitleBlock(searchFieldIsOpen: searchFieldIsOpen)
+                agentRosterRows(query: query)
             }
             .animation(reorderAnimation, value: displayedRoster.groupMembership)
-        )
+            .onAppear { onEagerAgentRosterStackAppear?() }
+        } else {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                rosterTitleBlock(searchFieldIsOpen: searchFieldIsOpen)
+                agentRosterRows(query: query)
+            }
+            .animation(reorderAnimation, value: displayedRoster.groupMembership)
+        }
     }
 
     @ViewBuilder
-    private var agentRosterRows: some View {
+    private func agentRosterRows(query: String) -> some View {
+        let queryEmpty = query.isEmpty
         if agents.isEmpty {
             emptyLine("no agents")
-        } else if visibleSections.isEmpty {
-            // Agents exist but the search matched none — say so, rather
-            // than leave a blank scroll that reads as "no agents".
-            emptyLine("no matches")
         } else {
-            let layout = rosterLayout
-            let aboveOpen = itemAboveOpenRow(layout.sections)
-            ForEach(layout.sections, id: \.group) { section in
-                // The needs-you pill (#551) counts every waiting agent, those inside a closed
-                // folder too; the folder row sits in this section, so the section's sight
-                // still says whether anything waiting is on screen.
-                if section.group == .needsYou && search.isEmpty {
-                    sectionView(section, aboveOpen: aboveOpen)
-                        .reportsWaitingRowsBottom(to: needsYouSight)
-                } else {
-                    sectionView(section, aboveOpen: aboveOpen)
+            let sections = visibleSections(for: query)
+            if sections.isEmpty {
+                // Agents exist but the search matched none — say so, rather
+                // than leave a blank scroll that reads as "no agents".
+                emptyLine("no matches")
+            } else {
+                let layout = rosterLayout(sections: sections, queryEmpty: queryEmpty)
+                let aboveOpen = itemAboveOpenRow(layout.sections, queryEmpty: queryEmpty)
+                ForEach(layout.sections, id: \.group) { section in
+                    // The needs-you pill (#551) counts every waiting agent, those inside a closed
+                    // folder too; the folder row sits in this section, so the section's sight
+                    // still says whether anything waiting is on screen. Keep the modifier
+                    // attached across search toggles so `.needsYou` never changes structural
+                    // identity and tears down/rebuilds its rows on the first typed character.
+                    if section.group == .needsYou {
+                        sectionView(section, aboveOpen: aboveOpen, queryEmpty: queryEmpty)
+                            .reportsWaitingRowsBottom(to: needsYouSight, active: queryEmpty)
+                    } else {
+                        sectionView(section, aboveOpen: aboveOpen, queryEmpty: queryEmpty)
+                    }
                 }
-            }
-            // Folders with none of their agents here, so they can still be renamed or deleted.
-            if search.isEmpty && !layout.emptyFolders.isEmpty {
-                emptyFoldersSection(layout.emptyFolders, aboveOpen: aboveOpen)
+                // Folders with none of their agents here, so they can still be renamed or deleted.
+                if queryEmpty && !layout.emptyFolders.isEmpty {
+                    emptyFoldersSection(layout.emptyFolders, aboveOpen: aboveOpen, queryEmpty: queryEmpty)
+                }
             }
         }
         // Archived agents sit below the live herd (above terminals) and only
         // when there are some. Hidden during a search (that filters live agents).
-        if search.isEmpty && !fullList.archived.isEmpty {
+        if queryEmpty && !fullList.archived.isEmpty {
             archivedSection
         }
         // Terminals sit BELOW the herd and only when you have some — agents
         // are the priority. Open one from the header's terminal button.
         // Hidden during an agent search (that filters agents, not shells).
-        if search.isEmpty && !terminalsStore.terminals(host: hostKey).isEmpty {
+        if queryEmpty && !terminalsStore.terminals(host: hostKey).isEmpty {
             terminalsSection
         }
     }
@@ -5024,21 +5033,22 @@ struct TerminalHomeView: View {
         }
     }
 
-    private func sectionView(_ section: AgentFolderLayout.Section, aboveOpen: String?) -> AnyView {
+    private func sectionView(_ section: AgentFolderLayout.Section, aboveOpen: String?,
+                             queryEmpty: Bool) -> some View {
         let group = section.group
         // An active search overrides collapse — a match inside IDLE must not stay
         // hidden behind a shut section the user did not open.
-        let isCollapsed = search.isEmpty && collapsed.contains(group)
+        let isCollapsed = queryEmpty && collapsed.contains(group)
         // Compute the paging list once per section, not inside the per-row button closure
         // (which SwiftUI evaluates eagerly for every row). `orderedSiblings` now filters
         // the cached roster list and performs no sorting.
         let siblings = orderedSiblings
-        return AnyView(VStack(alignment: .leading, spacing: 0) {
+        return VStack(alignment: .leading, spacing: 0) {
             // #352: no section headers. Needs you, working and stopped rows follow each
             // other in that order; a collapsible group (Idle) is one plain row at the end
             // ("Idle  4 ›") that opens its rows underneath. An active search shows the rows
             // without the disclosure, as before. The count includes the agents in its folders.
-            if group.startsCollapsed && search.isEmpty {
+            if group.startsCollapsed && queryEmpty {
                 disclosureRow(group.sectionTitle.capitalized, count: section.agentCount,
                               backgroundWorkAgents: backgroundWorkSupported ? section.backgroundWorkAgentCount : 0,
                               open: !isCollapsed,
@@ -5050,21 +5060,22 @@ struct TerminalHomeView: View {
             }
 
             if !isCollapsed {
-                let reveal = AgentFolderMotion.revealPositions(section.items, folderID: folderReveal)
+                let reveal = queryEmpty ? AgentFolderMotion.revealPositions(section.items, folderID: folderReveal) : [:]
                 ForEach(section.items) { item in
                     switch item {
                     case let .agent(row, starred, folderID):
                         agentRowButton(row, starred: starred, indented: folderID != nil,
                                        aboveOpen: aboveOpen, siblings: siblings)
-                            .transition(folderID == nil ? .opacity
-                                        : AgentFolderMotion.memberTransition(revealPosition: reveal[item.id],
-                                                                             reduceMotion: reduceMotion))
+                            .transition(!queryEmpty ? .identity
+                                        : (folderID == nil ? .opacity
+                                           : AgentFolderMotion.memberTransition(revealPosition: reveal[item.id],
+                                                                                reduceMotion: reduceMotion)))
                     case let .folder(summary):
-                        folderRow(summary, aboveOpen: aboveOpen)
+                        folderRow(summary, aboveOpen: aboveOpen, queryEmpty: queryEmpty)
                     }
                 }
             }
-        })
+        }
     }
 
     /// One agent in the list: tap opens its pane, swipe right stars it or moves it to a
@@ -5228,16 +5239,18 @@ struct TerminalHomeView: View {
     /// The list's sections with folders and stars applied. With nothing from the server (an
     /// older server, a guest, or before the first read) it is the plain list. An active search
     /// shows a match inside a closed folder: every folder counts as open.
-    private var rosterLayout: AgentFolderLayout {
-        let open = search.isEmpty
+    private func rosterLayout(sections: [(group: AgentGroup, rows: [AgentRow])],
+                              queryEmpty: Bool) -> AgentFolderLayout {
+        let open = queryEmpty
             ? groups.openFolders
             : Set(groups.document?.folders.map(\.id) ?? [])
-        return AgentFolderLayout(sections: visibleSections, groups: groups.document, openFolders: open)
+        return AgentFolderLayout(sections: sections, groups: groups.document, openFolders: open)
     }
 
     /// A folder: tap opens or closes it in place (kept on this device), long-press renames,
     /// deletes or moves it.
-    private func folderRow(_ summary: AgentFolderSummary, aboveOpen: String?) -> some View {
+    private func folderRow(_ summary: AgentFolderSummary, aboveOpen: String?,
+                           queryEmpty: Bool) -> some View {
         let folder = summary.folder
         return Button {
             // Saved in this frame; the animation only draws the change.
@@ -5252,7 +5265,10 @@ struct TerminalHomeView: View {
         } label: {
             AgentFolderRow(summary: summary, sidebar: hSizeClass == .regular,
                            separator: aboveOpen != Self.folderKey(folder.id),
-                           showBackgroundWork: backgroundWorkSupported)
+                           showBackgroundWork: backgroundWorkSupported,
+                           animateChanges: queryEmpty,
+                           textScale: Typography.scale)
+                .equatable()
         }
         .buttonStyle(.listRow)
         .accessibilityIdentifier("agent-folder-\(folder.id)")
@@ -5291,12 +5307,13 @@ struct TerminalHomeView: View {
 
     /// Folders none of whose agents are in the list, after the live herd, so they can still be
     /// renamed or deleted.
-    private func emptyFoldersSection(_ folders: [AgentFolderSummary], aboveOpen: String?) -> AnyView {
-        AnyView(VStack(alignment: .leading, spacing: 0) {
+    private func emptyFoldersSection(_ folders: [AgentFolderSummary], aboveOpen: String?,
+                                     queryEmpty: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
             ForEach(folders, id: \.folder.id) { summary in
-                folderRow(summary, aboveOpen: aboveOpen)
+                folderRow(summary, aboveOpen: aboveOpen, queryEmpty: queryEmpty)
             }
-        })
+        }
     }
 
     private static func folderKey(_ folderID: String) -> String { "folder:\(folderID)" }
@@ -5899,6 +5916,75 @@ struct TerminalHomeView: View {
             } while buffer.reloadAgain && !Task.isCancelled
             buffer.reloadTask = nil
         }
+    }
+}
+
+/// Owns the Agents list's search text and open flag outside `TerminalHomeView`'s `@State`.
+/// Only the narrow subviews that actually read its properties re-evaluate when typing:
+/// `TerminalHomeView.body`, `TabView`, `PaneKeepAliveContainer`, `GramView`, `SettingsView`,
+/// and `SectionTopBar` stay untouched on every keystroke.
+@MainActor @Observable
+private final class AgentSearchModel {
+    var query = "" {
+        didSet { syncFlags() }
+    }
+    var isOpen = false {
+        didSet { syncFlags() }
+    }
+    /// True while the search field is shown (`isOpen || !query.isEmpty`); flips only on
+    /// open/close, never per typed character.
+    private(set) var isFieldOpen = false
+    /// True while `query` is non-empty; flips only on empty ↔ non-empty.
+    private(set) var hasQuery = false
+
+    private func syncFlags() {
+        let fieldOpen = isOpen || !query.isEmpty
+        if fieldOpen != isFieldOpen { isFieldOpen = fieldOpen }
+        let nonEmpty = !query.isEmpty
+        if nonEmpty != hasQuery { hasQuery = nonEmpty }
+    }
+}
+
+/// Header search toggle scoped to `AgentSearchModel.isFieldOpen` so typing never
+/// invalidates `SectionTopBar` or `TerminalHomeView`.
+private struct AgentSearchToggle: View {
+    let search: AgentSearchModel
+    let action: () -> Void
+
+    var body: some View {
+        InlineSearchToggle(isOpen: search.isFieldOpen,
+                           identifier: "agent-search-toggle",
+                           inSectionBar: true,
+                           action: action)
+    }
+}
+
+/// Needs-you pill scoped to `AgentSearchModel.hasQuery` so typing never invalidates
+/// `TerminalHomeView` or re-runs the pill on subsequent characters.
+private struct AgentSearchNeedsYouPill: View {
+    let search: AgentSearchModel
+    let sight: NeedsYouSight
+    let waiting: [AgentRow]
+    let onScrollToTop: () -> Void
+    let onOpen: (AgentRow) -> Void
+
+    var body: some View {
+        NeedsYouPill(sight: sight,
+                     waiting: search.hasQuery ? [] : waiting,
+                     onScrollToTop: onScrollToTop,
+                     onOpen: onOpen)
+    }
+}
+
+/// Scopes `@Observable` tracking of `AgentSearchModel.query` and `.isFieldOpen` to the
+/// roster stack inside the scroll view, keeping `TerminalHomeView.body` out of the
+/// per-keystroke dependency graph.
+private struct AgentRosterSearchBody<Content: View>: View {
+    let search: AgentSearchModel
+    @ViewBuilder let content: (String, Bool) -> Content
+
+    var body: some View {
+        content(search.query, search.isFieldOpen)
     }
 }
 
