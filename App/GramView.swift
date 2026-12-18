@@ -570,6 +570,7 @@ struct GramView: View {
             }
             readTracker.resetBackoff()
         }
+        .onChange(of: isTabActive, initial: true) { _, active in composerKeyboard.tracking = active }
         .onChange(of: isTabActive) { _, active in
             if !active {
                 trimWindowForOffscreen()
