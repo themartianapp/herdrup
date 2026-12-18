@@ -64,7 +64,13 @@ final class ReplyListenTests: XCTestCase {
         XCTAssertTrue(status.label.contains("Playing"), "Expected Playing status, got \(status.label)")
         // The composer turns into the player; the hidden composer keeps the draft and says so.
         XCTAssertTrue(app.staticTexts["listen-draft-kept"].firstMatch.exists, app.debugDescription)
-        XCTAssertFalse(draft.exists && draft.isHittable, "The composer must be hidden behind the player while listening")
+        // XCUITest still reports the transparent UITextView as hittable, so assert what the user
+        // sees instead: the player sits where the composer was and the keyboard is gone.
+        let composerCenter = CGPoint(x: draft.frame.midX, y: draft.frame.midY)
+        XCTAssertTrue(player.frame.contains(composerCenter),
+                      "The player must take the composer's place: player \(player.frame), composer \(draft.frame)")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3),
+                      "Listening must dismiss the keyboard")
         record(app, "Listen - playing")
 
         // Pause then resume.
