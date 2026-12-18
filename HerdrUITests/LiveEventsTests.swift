@@ -199,18 +199,14 @@ final class LiveEventsTests: XCTestCase {
         let firstIdle = row(app, "w1:p032")
         XCTAssertTrue(poll(5, every: 0.25) { lenscaleAPI.exists && firstIdle.exists },
                       "typing 'i' should reveal matching folder and idle rows without freezing")
-        // Kept: let the 250 ms counter sample land.
-        Thread.sleep(forTimeInterval: 0.75)
-        let afterFirstCharacter = renders(app)
+        let afterFirstCharacter = settledRenders(app)
 
         // Narrow to "inf": filters down to infra-ops and removes unrelated folders/idle rows.
         search.typeText("nf")
         let infraOps = row(app, "w1:p001")
         XCTAssertTrue(poll(5, every: 0.25) { infraOps.exists && !firstIdle.exists },
                       "typing 'inf' should narrow the list to matching rows")
-        // Kept: let the 250 ms counter sample land.
-        Thread.sleep(forTimeInterval: 0.75)
-        let afterNarrowing = renders(app)
+        let afterNarrowing = settledRenders(app)
         // Further characters change only the query, so the home must not re-evaluate at all.
         XCTAssertEqual(afterNarrowing.home - afterFirstCharacter.home, 0,
                        "typing more characters must not re-evaluate TerminalHomeView.body: \(afterFirstCharacter) → \(afterNarrowing)")
@@ -280,6 +276,22 @@ final class LiveEventsTests: XCTestCase {
         }
         return (values["pub"] ?? -1, values["rows"] ?? -1, values["avatars"] ?? -1, values["panes"] ?? -1,
                 values["home"] ?? -1, values["folders"] ?? -1, values["filters"] ?? -1)
+    }
+
+    /// The counters once they stop moving: a render the previous keystroke caused can land
+    /// after a fixed wait on a loaded simulator and be blamed on the next keystroke.
+    private func settledRenders(_ app: XCUIApplication)
+        -> (publications: Int, rows: Int, avatars: Int, panes: Int, home: Int, folders: Int, filters: Int) {
+        let label = app.staticTexts["roster-render-counters"]
+        var last = label.label
+        for _ in 0..<12 {
+            // Kept: two 250 ms counter samples per check.
+            Thread.sleep(forTimeInterval: 0.6)
+            let now = label.label
+            if now == last { break }
+            last = now
+        }
+        return renders(app)
     }
 
     private func row(_ app: XCUIApplication, _ pane: String) -> XCUIElement {
