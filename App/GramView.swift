@@ -2562,6 +2562,7 @@ struct GramView: View {
             // open scroll so it lands on the first unread row instead of jumping past it.
             if !hadLoadedLive, inboxStore.inbox.unreadCount > 0, unreadRule == nil {
                 unreadRuleCaptured = false
+                didInitialScroll = false
                 suppressNextFeedTipScroll = true
                 reopenUnreadToken += 1
             }
@@ -3284,7 +3285,11 @@ struct GramView: View {
     /// later, once this layout pass's appear/disappear callbacks have dropped the top rows
     /// the first layout built.
     private func feedLanded() {
-        suppressNextFeedTipScroll = false
+        // Only clear once the unread reopen has captured its rule (or none is pending), so a
+        // finishing initial bottom-scroll task cannot clear the guard before `onChange(of: feedTip)`.
+        if unreadRule != nil || reopenUnreadToken == 0 {
+            suppressNextFeedTipScroll = false
+        }
         Task { @MainActor in
             markVisibleUnreadIfNeeded()
             // A feed that fits shows the top too.
