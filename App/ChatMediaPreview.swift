@@ -86,10 +86,14 @@ final class ChatMediaPlayerController {
     @ObservationIgnored private var durationTask: Task<Void, Never>?
     @ObservationIgnored private var waveformTask: Task<Void, Never>?
     @ObservationIgnored private var sessionActive = false
+    /// Play once, the first time the player is on screen and allowed to play (`startIfPending`);
+    /// never again by itself after a pause, the end, or the view being rebuilt.
+    @ObservationIgnored private var autoPlayPending: Bool
 
     init(url: URL, kind: ChatMediaKind, autoPlay: Bool) {
         self.url = url
         self.kind = kind
+        self.autoPlayPending = autoPlay
         let item = AVPlayerItem(url: url)
         self.player = AVPlayer(playerItem: item)
         self.player.actionAtItemEnd = .pause
@@ -158,10 +162,12 @@ final class ChatMediaPlayerController {
                 }
             }
         }
+    }
 
-        if autoPlay {
-            play()
-        }
+    func startIfPending() {
+        guard autoPlayPending else { return }
+        autoPlayPending = false
+        play()
     }
 
     func togglePlayPause() {
@@ -324,22 +330,12 @@ final class ChatMediaPlayerController {
 
 struct ChatMediaPreview: View {
     let media: ChatInlineMedia
+    /// Owned by `ChatTools`, so it outlives this view.
+    let controller: ChatMediaPlayerController
     let isPlaybackAllowed: Bool
     let onBack: () -> Void
 
-    @State private var controller: ChatMediaPlayerController
     @State private var showingFullScreen = false
-
-    init(media: ChatInlineMedia, isPlaybackAllowed: Bool, onBack: @escaping () -> Void) {
-        self.media = media
-        self.isPlaybackAllowed = isPlaybackAllowed
-        self.onBack = onBack
-        _controller = State(initialValue: ChatMediaPlayerController(
-            url: media.url,
-            kind: media.kind,
-            autoPlay: isPlaybackAllowed
-        ))
-    }
 
     var body: some View {
         ScrollView {
@@ -357,14 +353,21 @@ struct ChatMediaPreview: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("preview-media-player")
+        .onAppear {
+            if isPlaybackAllowed { controller.startIfPending() }
+        }
         .onChange(of: isPlaybackAllowed) { _, allowed in
-            if !allowed {
-                controller.stop()
+            if allowed {
+                controller.startIfPending()
+            } else {
+                controller.pause()
             }
         }
+        // Paused, not torn down: `ChatTools` keeps the player, and coming back shows it where
+        // it was, still paused.
         .onDisappear {
             if !showingFullScreen {
-                controller.teardown()
+                controller.pause()
             }
         }
         .fullScreenCover(isPresented: $showingFullScreen) {

@@ -32,6 +32,10 @@ final class ChatTools {
     var versionID: UUID?
     var nativePreview: GramPreview?
     private(set) var inlineMedia: ChatInlineMedia?
+    /// The one player for `inlineMedia`, owned here so rebuilding the Preview view (tab switch,
+    /// panel reopened, app back from the background) keeps its position and paused state
+    /// instead of making a new player that starts again (post-merge review of #1310, F1/F2).
+    @ObservationIgnored private(set) var mediaPlayer: ChatMediaPlayerController?
     @ObservationIgnored private var request: Task<Void, Never>?
     @ObservationIgnored private var directory: String?
 
@@ -39,6 +43,9 @@ final class ChatTools {
         if let old = inlineMedia, old.url != media?.url {
             GramPreviewRouter.discard(old.url)
         }
+        mediaPlayer?.teardown()
+        // Opened by a tap, so it plays once, the first time the Preview is on screen.
+        mediaPlayer = media.map { ChatMediaPlayerController(url: $0.url, kind: $0.kind, autoPlay: true) }
         inlineMedia = media
     }
 
@@ -284,8 +291,8 @@ struct ChatToolsPanel<Terminal: View>: View {
     }
 
     @ViewBuilder private var preview: some View {
-        if let media = tools.inlineMedia {
-            ChatMediaPreview(media: media, isPlaybackAllowed: isPlaybackAllowed) {
+        if let media = tools.inlineMedia, let player = tools.mediaPlayer {
+            ChatMediaPreview(media: media, controller: player, isPlaybackAllowed: isPlaybackAllowed) {
                 select(.files)
             }
             .id(media.id)
