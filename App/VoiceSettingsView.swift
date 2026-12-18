@@ -71,6 +71,8 @@ struct VoiceSettingsView: View {
     @Environment(\.openURL) private var openURL
 
     @AppStorage(VoicePreviewPreference.key) private var wantsPreview = true
+    @AppStorage(ReplySpeechSettingsKeys.voice) private var listenVoiceID = ReplySpeechVoice.defaultVoiceID
+    @AppStorage(ReplySpeechSettingsKeys.speed) private var listenSpeed = ReplySpeechSpeed.defaultRate
     @State private var speechStatus = SFSpeechRecognizer.authorizationStatus()
     @State private var apiKeyDraft = ""
     @State private var loadedKeySnapshot: String?
@@ -141,6 +143,22 @@ struct VoiceSettingsView: View {
             }
 
             UnfinishedDictations()
+
+            sectionHeader("LISTEN TO REPLIES")
+            VStack(spacing: 0) {
+                listenVoiceRow
+                rowDivider
+                listenSpeedRow
+            }
+            .settingsGroup()
+            .padding(.horizontal, DesignTokens.Space.screenInset)
+
+            Text("Uses your OpenRouter key: about $0.002 per reply with Kokoro. Without a key, the device voice reads replies for free.")
+                .font(Typography.app(DesignTokens.Text.CardSubtitle.size))
+                .foregroundStyle(Palette.textFaint)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, DesignTokens.Space.rowLead)
+                .padding(.top, DesignTokens.Space.stackMedium)
 
             sectionHeader("VOCABULARY")
             VStack(alignment: .leading, spacing: DesignTokens.Space.stackSmall) {
@@ -458,6 +476,62 @@ struct VoiceSettingsView: View {
         }
         .padding(.horizontal, DesignTokens.Space.screenInset)
         .padding(.vertical, DesignTokens.Space.stackLarge)
+    }
+
+    private var listenVoiceRow: some View {
+        let voiceBinding = Binding<String>(
+            get: { ReplySpeechVoice.resolvedVoiceID(listenVoiceID) },
+            set: { picked in
+                let resolved = ReplySpeechVoice.resolvedVoiceID(picked)
+                listenVoiceID = resolved
+                ReplyListener.shared.voiceID = resolved
+            }
+        )
+        let choices = ReplySpeechVoice.all.map { (label: $0.label, value: $0.id) }
+        return HStack(spacing: DesignTokens.Space.stackMedium) {
+            Text("Voice")
+                .font(Typography.app(DesignTokens.Text.DisclosureTitle.size))
+                .foregroundStyle(Palette.text)
+            Spacer(minLength: DesignTokens.Space.stackMedium)
+            SettingsMenuPicker(
+                "Voice",
+                identifier: "voice-listen-voice",
+                selection: voiceBinding,
+                fallback: ReplySpeechVoice.defaultVoiceID,
+                choices: choices
+            )
+        }
+        .padding(.horizontal, DesignTokens.Space.screenInset)
+        .padding(.vertical, DesignTokens.Space.stackLarge)
+        .frame(maxWidth: .infinity, minHeight: DesignTokens.Size.disclosureRow, alignment: .leading)
+    }
+
+    private var listenSpeedRow: some View {
+        let speedBinding = Binding<Double>(
+            get: { ReplySpeechSpeed.resolved(listenSpeed) },
+            set: { picked in
+                let resolved = ReplySpeechSpeed.resolved(picked)
+                listenSpeed = resolved
+                ReplyListener.shared.speed = resolved
+            }
+        )
+        let choices = ReplySpeechSpeed.choices.map { (label: ReplySpeechSpeed.label(for: $0), value: $0) }
+        return HStack(spacing: DesignTokens.Space.stackMedium) {
+            Text("Speed")
+                .font(Typography.app(DesignTokens.Text.DisclosureTitle.size))
+                .foregroundStyle(Palette.text)
+            Spacer(minLength: DesignTokens.Space.stackMedium)
+            SettingsMenuPicker(
+                "Speed",
+                identifier: "voice-listen-speed",
+                selection: speedBinding,
+                fallback: ReplySpeechSpeed.defaultRate,
+                choices: choices
+            )
+        }
+        .padding(.horizontal, DesignTokens.Space.screenInset)
+        .padding(.vertical, DesignTokens.Space.stackLarge)
+        .frame(maxWidth: .infinity, minHeight: DesignTokens.Size.disclosureRow, alignment: .leading)
     }
 
     /// The voice shortcut on a hardware keyboard: tap, press the new combination, saved. While it

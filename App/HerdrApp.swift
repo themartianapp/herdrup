@@ -7403,7 +7403,15 @@ struct TerminalPaneContent: View {
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomChromeHeight = $0 }
                             // The terminal's height no longer depends on the composer, so it
                             // is a stable measure of the room the composer grows over.
-                            replyBar
+                            ChatListenComposerSwap(
+                                enabled: showingChat,
+                                hasDraft: !reply.isEmpty,
+                                cardInsets: EdgeInsets(top: Self.replyBarTopPadding, leading: 12,
+                                                       bottom: Self.replyBarBottomPadding, trailing: 12),
+                                onShow: { replyFocused = false }
+                            ) {
+                                replyBar
+                            }
                                 .environment(\.composerEditorRoom, terminalHeight)
                                 // In Chat on iPad and Mac, the composer takes the conversation
                                 // column's width, centred under it; the terminal keeps the full width.

@@ -1,0 +1,118 @@
+import UIKit
+import XCTest
+
+final class ReplyListenTests: XCTestCase {
+    private func launch(fixture: String) -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication.launched(mock: "chatview", environment: [
+            "HERDR_STEADY_CARET": "1",
+            "HERDR_MOCK_STILL": "1",
+            "HERDR_CHAT_UX_SMOKE": "1",
+            "HERDR_LISTEN_FIXTURE": fixture,
+        ])
+        let agent = app.staticTexts["herdr-app"].firstMatch
+        if !agent.exists {
+            let idle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch
+            if idle.exists(within: 5) { idle.tap() }
+        }
+        XCTAssertTrue(agent.exists(within: 12), app.debugDescription)
+        agent.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["chat-view"].firstMatch.exists(within: 12), app.debugDescription)
+        return app
+    }
+
+    /// The Listen button of the newest reply on screen. Every turn's final reply has
+    /// one; earlier turns' buttons sit above the viewport, so `firstMatch` is not tappable.
+    private func visibleListenButton(_ app: XCUIApplication) -> XCUIElement {
+        let buttons = app.buttons.matching(identifier: "chat-listen")
+        XCTAssertTrue(buttons.firstMatch.exists(within: 8), app.debugDescription)
+        var visible: XCUIElement?
+        XCTAssertTrue(poll(8, every: 0.2) {
+            visible = buttons.allElementsBoundByIndex.last { $0.isHittable }
+            return visible != nil
+        }, app.debugDescription)
+        return visible ?? buttons.firstMatch
+    }
+
+    private func record(_ app: XCUIApplication, _ name: String) {
+        let image = XCTAttachment(screenshot: app.screenshot())
+        image.name = name
+        image.lifetime = .keepAlways
+        add(image)
+    }
+
+    func testListenPlaysPausesStopsAndKeepsComposerDraft() {
+        let app = launch(fixture: "1")
+
+        // No autoplay: the mini player must not exist before the user taps Listen.
+        let player = app.descendants(matching: .any)["listen-player"].firstMatch
+        XCTAssertFalse(player.exists, "Mini player must stay hidden until Listen is tapped")
+
+        // Keep a draft in the composer to prove Listen does not disturb it.
+        let draft = app.textViews["terminal-reply-input"].firstMatch
+        XCTAssertTrue(draft.exists(within: 8), app.debugDescription)
+        draft.tap()
+        draft.typeText("keep this draft")
+
+        visibleListenButton(app).tap()
+
+        XCTAssertTrue(player.exists(within: 5), app.debugDescription)
+        let playPause = app.buttons["listen-play-pause"].firstMatch
+        XCTAssertTrue(playPause.exists(within: 5), app.debugDescription)
+        let status = app.staticTexts["listen-status"].firstMatch
+        XCTAssertTrue(status.exists(within: 5), app.debugDescription)
+        XCTAssertTrue(status.label.contains("Playing"), "Expected Playing status, got \(status.label)")
+        // The composer turns into the player; the hidden composer keeps the draft and says so.
+        XCTAssertTrue(app.staticTexts["listen-draft-kept"].firstMatch.exists, app.debugDescription)
+        // XCUITest still reports the transparent UITextView as hittable, so assert what the user
+        // sees instead: the player sits where the composer was and the keyboard is gone.
+        let composerCenter = CGPoint(x: draft.frame.midX, y: draft.frame.midY)
+        XCTAssertTrue(player.frame.contains(composerCenter),
+                      "The player must take the composer's place: player \(player.frame), composer \(draft.frame)")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3),
+                      "Listening must dismiss the keyboard")
+        record(app, "Listen - playing")
+
+        // Pause then resume.
+        playPause.tap()
+        XCTAssertTrue(poll(4, every: 0.1) { status.exists && status.label.contains("Paused") },
+                      "Expected Paused status, got \(status.label)")
+
+        playPause.tap()
+        XCTAssertTrue(poll(4, every: 0.1) { status.exists && status.label.contains("Playing") },
+                      "Expected Playing status after resume, got \(status.label)")
+
+        // Stop hides the mini player.
+        let stopButton = app.buttons["listen-stop"].firstMatch
+        XCTAssertTrue(stopButton.exists(within: 3), app.debugDescription)
+        stopButton.tap()
+        XCTAssertTrue(poll(4, every: 0.1) { !player.exists }, "Mini player should disappear after Stop")
+
+        // Composer draft remains untouched.
+        XCTAssertEqual(draft.value as? String, "keep this draft")
+    }
+
+    func testListenFailureShowsRetryAndRecovers() {
+        let app = launch(fixture: "fail")
+
+        let player = app.descendants(matching: .any)["listen-player"].firstMatch
+        XCTAssertFalse(player.exists, "Mini player must stay hidden before tap")
+
+        visibleListenButton(app).tap()
+
+        let retryButton = app.buttons["listen-retry"].firstMatch
+        XCTAssertTrue(retryButton.exists(within: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["listen-device-voice"].firstMatch.exists, app.debugDescription)
+        record(app, "Listen - failed")
+
+        // Tapping Retry recovers and begins playback.
+        retryButton.tap()
+        let playPause = app.buttons["listen-play-pause"].firstMatch
+        XCTAssertTrue(playPause.exists(within: 5), app.debugDescription)
+
+        let stopButton = app.buttons["listen-stop"].firstMatch
+        XCTAssertTrue(stopButton.exists(within: 3), app.debugDescription)
+        stopButton.tap()
+        XCTAssertTrue(poll(4, every: 0.1) { !player.exists }, "Mini player should disappear after Stop")
+    }
+}
