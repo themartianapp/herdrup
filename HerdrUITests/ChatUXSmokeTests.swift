@@ -179,6 +179,18 @@ final class ChatUXSmokeTests: XCTestCase {
             XCTAssertTrue(app.buttons["preview-media-fullscreen"].firstMatch.exists(within: 5))
             XCTAssertEqual(toolTitle.label, "Preview")
             record(app, "Chat tools - floating panel inline media", fullScreen: true)
+
+            // Opened by a tap, it plays once. Paused, it stays paused when the Preview is
+            // rebuilt: before the fix a tab switch made a new player that started again.
+            let playPause = app.buttons["preview-media-play-pause"].firstMatch
+            XCTAssertTrue(poll(5, every: 0.1) { playPause.label == "Pause" }, "Inline media should start once when opened")
+            playPause.tap()
+            XCTAssertTrue(poll(3, every: 0.1) { playPause.label == "Play" }, "Pause did not take")
+            app.buttons["chat-tool-files"].tap()
+            app.buttons["chat-tool-preview"].tap()
+            XCTAssertTrue(playPause.exists(within: 5), app.debugDescription)
+            XCTAssertFalse(poll(2, every: 0.1) { playPause.label == "Pause" },
+                           "Paused media started playing again after switching tabs")
         } else {
             // iPhone has no docked panel and keeps the full-screen QuickLook viewer.
             XCTAssertFalse(element(app, "preview-media-player").exists(within: 2))
