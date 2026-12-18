@@ -49,6 +49,21 @@ struct ChatToolFiles: View {
         return try await downloads.fetch(id: message.id, transfer: transfer(message.id, client: client)).data
     }
 
+    /// Resolves `message`'s attachment to a local file URL in `GramFileCache` (downloading
+    /// once if needed, or falling back to a temp preview file if caching failed). Avoids
+    /// loading already-cached audio/video bytes into memory on the main actor.
+    static func cachedFile(_ message: GramMessage, client: HerdrClient, downloads: GramDownloadStore) async throws -> URL {
+        guard let file = message.file else { throw GramError.invalidFileData }
+        if let cached = await cachedOffMain(message.id) {
+            return cached.url
+        }
+        let fetched = try await downloads.fetch(id: message.id, transfer: transfer(message.id, client: client))
+        if let url = fetched.cached?.url {
+            return url
+        }
+        return try GramPreviewRouter.preview(data: fetched.data, name: file.name, mime: file.mime, cachedAt: nil).fileURL
+    }
+
     static func transfer(_ id: String, client: HerdrClient) -> GramDownloadStore.Transfer {
         return { report in
             let epoch = GramView.Downloads.currentEpoch

@@ -31,8 +31,16 @@ final class ChatTools {
     private(set) var versions: [Version] = []
     var versionID: UUID?
     var nativePreview: GramPreview?
+    private(set) var inlineMedia: ChatInlineMedia?
     @ObservationIgnored private var request: Task<Void, Never>?
     @ObservationIgnored private var directory: String?
+
+    private func replaceInlineMedia(with media: ChatInlineMedia?) {
+        if let old = inlineMedia, old.url != media?.url {
+            GramPreviewRouter.discard(old.url)
+        }
+        inlineMedia = media
+    }
 
     struct Version: Identifiable {
         let id = UUID()
@@ -43,6 +51,7 @@ final class ChatTools {
     func open(_ path: String, agent: AgentInfo?, client: HerdrClient,
               attachment: (message: GramMessage, downloads: GramDownloadStore)? = nil) {
         request?.cancel()
+        replaceInlineMedia(with: nil)
         if self.path != path || directory != agent?.cwd || self.attachment?.message.id != attachment?.message.id {
             versions.removeAll()
             self.path = path
@@ -111,6 +120,57 @@ final class ChatTools {
         }
     }
 
+    func openMedia(_ message: GramMessage, agent: AgentInfo?, client: HerdrClient,
+                   downloads: GramDownloadStore, inline: Bool) {
+        guard let file = message.file,
+              let kind = ChatMediaKind.classify(name: file.name, mime: file.mime) else { return }
+        request?.cancel()
+        if inline {
+            replaceInlineMedia(with: nil)
+            versions.removeAll()
+            versionID = nil
+            path = file.name
+            directory = agent?.cwd
+            attachment = (message, downloads)
+            failure = nil
+        }
+        let limit = 32 * 1024 * 1024
+        if file.size > limit {
+            loading = false
+            if inline {
+                failure = "This file is too large to preview here. Open it in Gram."
+            }
+            return
+        }
+        guard agent != nil else {
+            loading = false
+            if inline {
+                failure = "This agent is no longer available."
+            }
+            return
+        }
+        loading = true
+        request = Task { [weak self] in
+            do {
+                let url = try await ChatGramAttachment.cachedFile(message, client: client, downloads: downloads)
+                guard !Task.isCancelled, let self else { return }
+                if inline {
+                    nativePreview = nil
+                    replaceInlineMedia(with: ChatInlineMedia.make(message: message, file: file, url: url, kind: kind))
+                } else {
+                    nativePreview = .quickLook(url)
+                }
+                loading = false
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                if inline {
+                    failure = error.localizedDescription
+                }
+                loading = false
+            }
+        }
+    }
+
     deinit { request?.cancel() }
 }
 
@@ -123,6 +183,8 @@ struct ChatToolsPanel<Terminal: View>: View {
     let model: ChatModel
     let client: HerdrClient
     let agent: AgentInfo?
+    let isDocked: Bool
+    let isPlaybackAllowed: Bool
     @Namespace private var toolSelection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let select: (ChatTool?) -> Void
@@ -132,43 +194,59 @@ struct ChatToolsPanel<Terminal: View>: View {
     @ViewBuilder let terminal: () -> Terminal
 
     var body: some View {
+        let panelShape = RoundedRectangle(cornerRadius: DesignTokens.Radius.group, style: .continuous)
         VStack(spacing: 0) {
-            HStack(spacing: Space.stackMedium) {
+            HStack(spacing: Space.stackLarge) {
                 HStack(spacing: 0) {
                     ForEach(ChatTool.allCases, id: \.self) { tool in
                         let active = tools.lastSelection == tool
                         Button { select(tool) } label: {
-                            VStack(spacing: Space.stackTight) {
-                                Image(systemName: tool.icon).font(.system(size: Size.icon))
-                                Text(tool.rawValue).font(Typography.app(TypeStyle.MarkerPill.size, .medium))
-                                    .lineLimit(1).minimumScaleFactor(0.75)
-                            }
-                            .foregroundStyle(active ? Palette.text : Palette.textDim)
-                            .frame(maxWidth: .infinity, minHeight: Size.topBarRow)
-                            .background {
-                                if active {
-                                    Capsule().fill(Palette.text.opacity(0.12))
-                                        .matchedGeometryEffect(id: "chat-tool-selection", in: toolSelection)
+                            Image(systemName: tool.icon)
+                                .font(.system(size: Size.icon, weight: .medium))
+                                .foregroundStyle(active ? Palette.text : Palette.textDim)
+                                .frame(width: Size.switchWidth, height: Size.control)
+                                .background {
+                                    if active {
+                                        Capsule().fill(Palette.text.opacity(0.12))
+                                            .matchedGeometryEffect(id: "chat-tool-selection", in: toolSelection)
+                                    }
                                 }
-                            }
-                            .contentShape(Rectangle())
+                                .contentShape(Rectangle())
                         }
+                        .accessibilityLabel(tool.rawValue)
                         .accessibilityAddTraits(active ? .isSelected : [])
                         .accessibilityIdentifier("chat-tool-" + tool.rawValue.lowercased())
+                        .help(tool.rawValue)
                     }
                 }
                 .animation(reduceMotion ? nil : AppMotion.sidebar(reduceMotion: false), value: tools.lastSelection)
                 .padding(Space.stackTight)
                 .gramGlass(Capsule(), interactive: false)
+
+                Text(tools.lastSelection.rawValue)
+                    .font(Typography.app(TypeStyle.PillName.size, .semibold))
+                    .foregroundStyle(Palette.text)
+                    .lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("chat-tools-title")
+
+                Spacer(minLength: 0)
+
                 Button { select(nil) } label: {
-                    Image(systemName: "xmark").frame(width: Size.control, height: Size.control)
+                    Image(systemName: "xmark")
+                        .font(.system(size: Size.icon, weight: .medium))
+                        .frame(width: Size.control, height: Size.control)
                         .gramGlass(Circle())
                 }
                 .accessibilityLabel("Close chat tools")
                 .accessibilityIdentifier("chat-tools-close")
+                .help("Close chat tools")
             }
             .buttonStyle(.plain)
-            .padding(Space.stackMedium)
+            .frame(minHeight: Size.topBarRow)
+            .padding(.horizontal, Space.stackLarge)
+            .padding(.top, Space.stackSmall)
+            .padding(.bottom, Space.stackMedium)
             Divider()
             Group {
                 // The outgoing view remains on screen for the slide. Keep its actual
@@ -181,8 +259,17 @@ struct ChatToolsPanel<Terminal: View>: View {
                 case .files:
                     ChatToolFiles(client: client, agent: agent, query: $tools.fileQuery) { message in
                         guard let file = message.file else { return }
-                        select(.preview)
-                        tools.open(file.name, agent: agent, client: client, attachment: (message, downloads))
+                        if ChatMediaKind.classify(name: file.name, mime: file.mime) != nil {
+                            if isDocked {
+                                select(.preview)
+                                tools.openMedia(message, agent: agent, client: client, downloads: downloads, inline: true)
+                            } else {
+                                tools.openMedia(message, agent: agent, client: client, downloads: downloads, inline: false)
+                            }
+                        } else {
+                            select(.preview)
+                            tools.open(file.name, agent: agent, client: client, attachment: (message, downloads))
+                        }
                     }
                 }
             }
@@ -190,15 +277,19 @@ struct ChatToolsPanel<Terminal: View>: View {
         }
         .foregroundStyle(Palette.text)
         .background(Palette.ground)
-        .overlay(alignment: .leading) { Rectangle().fill(Palette.hairline).frame(width: Size.hairline) }
-        .clipped()
+        .modifier(ChatToolsPanelChrome(isDocked: isDocked, shape: panelShape))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-tools-panel")
         .gramFileViewer($tools.nativePreview)
     }
 
     @ViewBuilder private var preview: some View {
-        if let path = tools.path {
+        if let media = tools.inlineMedia {
+            ChatMediaPreview(media: media, isPlaybackAllowed: isPlaybackAllowed) {
+                select(.files)
+            }
+            .id(media.id)
+        } else if let path = tools.path {
             VStack(spacing: 0) {
                 HStack(spacing: Space.stackSmall) {
                     Text(path).font(Typography.app(TypeStyle.PillDetail.size)).lineLimit(1).truncationMode(.middle)
@@ -365,6 +456,25 @@ private struct ChatToolHistory: View {
         .buttonStyle(.plain)
         .padding(Space.stackLarge)
         .background(Palette.surface, in: RoundedRectangle(cornerRadius: Space.stackLarge))
+    }
+}
+
+private struct ChatToolsPanelChrome: ViewModifier {
+    let isDocked: Bool
+    let shape: RoundedRectangle
+
+    func body(content: Content) -> some View {
+        if isDocked {
+            content
+                .clipShape(shape)
+                .overlay {
+                    shape
+                        .strokeBorder(Palette.hairline, lineWidth: Size.hairline)
+                        .allowsHitTesting(false)
+                }
+        } else {
+            content.clipped()
+        }
     }
 }
 

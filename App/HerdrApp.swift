@@ -6857,14 +6857,22 @@ struct TerminalPaneContent: View {
     @AppStorage("ui.chatToolsWidth") private var preferredToolsWidth = Double(DesignTokens.Size.sidebarDefault)
     @GestureState private var resizingTools: CGFloat?
     @State private var toolsDividerHovered = false
+    private static let toolsPanelInset: CGFloat = DesignTokens.Space.stackMedium
     private var toolsVisible: Bool { shownMode == .chat && tools.selection != nil && isForeground }
     private var toolsWidth: CGFloat? {
-        guard toolsVisible, paneWidth >= DesignTokens.Size.sidebarMin + TopicsPane.minimumConversationWidth else { return nil }
+        guard toolsVisible,
+              paneWidth >= DesignTokens.Size.sidebarMin + TopicsPane.minimumConversationWidth + Self.toolsPanelInset
+        else { return nil }
         return resizingTools ?? boundedToolsWidth(CGFloat(preferredToolsWidth))
     }
 
+    private var dockedToolsTrailingInset: CGFloat {
+        toolsWidth.map { $0 + Self.toolsPanelInset } ?? 0
+    }
+
     private func boundedToolsWidth(_ width: CGFloat) -> CGFloat {
-        min(max(DesignTokens.Size.sidebarMin, width.rounded()), paneWidth - TopicsPane.minimumConversationWidth)
+        min(max(DesignTokens.Size.sidebarMin, width.rounded()),
+            paneWidth - TopicsPane.minimumConversationWidth - Self.toolsPanelInset)
     }
 
     private var toolsDivider: some View {
@@ -7423,7 +7431,7 @@ struct TerminalPaneContent: View {
                         }
                     }
             }
-            .padding(.trailing, toolsWidth ?? 0)
+            .padding(.trailing, dockedToolsTrailingInset)
             .allowsHitTesting(!toolsCoverChat)
             .accessibilityHidden(toolsCoverChat)
             .overlay {
@@ -7431,12 +7439,17 @@ struct TerminalPaneContent: View {
                 // stays at its full width; a docked chat makes room on the same curve.
                 ZStack(alignment: .trailing) {
                     if toolsVisible, scenePhase.mountsChat {
+                        let docked = toolsWidth != nil
                         chatToolsPanel
                             .frame(width: toolsWidth)
                             .overlay(alignment: .leading) {
-                                if toolsWidth != nil { toolsDivider }
+                                if docked { toolsDivider }
                             }
-                            .padding(.top, topInset)
+                            .padding(docked
+                                ? EdgeInsets(top: DesignTokens.Space.stackTight, leading: 0,
+                                             bottom: Self.toolsPanelInset, trailing: Self.toolsPanelInset)
+                                : EdgeInsets(top: topInset, leading: 0, bottom: 0, trailing: 0))
+                            .ignoresSafeArea(.container, edges: docked ? .bottom : [])
                             .transition(reduceMotion ? .opacity : .move(edge: .trailing))
                     }
                 }
@@ -7446,8 +7459,12 @@ struct TerminalPaneContent: View {
             // THE HEADER FLOATS OVER THE CONTENT, as on desktop (owner, 2026-12-06): no band,
             // the chat scrolls on up under its glass controls over a fade of the ground. A
             // sibling layer above the content, as Gram's floating header (`GramFloatingHeader`).
+            // When the tools panel is docked, the header stays inside the chat column so
+            // page title, mode switch, and action buttons never overlap the floating panel.
             if !topicFullScreen {
-                floatingHeader.zIndex(1)
+                floatingHeader
+                    .padding(.trailing, dockedToolsTrailingInset)
+                    .zIndex(1)
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
@@ -7665,7 +7682,10 @@ struct TerminalPaneContent: View {
     // MARK: header
 
     private var chatToolsPanel: some View {
-        ChatToolsPanel(tools: tools, model: chatModel, client: client, agent: agent, select: showTool,
+        ChatToolsPanel(tools: tools, model: chatModel, client: client, agent: agent,
+                       isDocked: toolsWidth != nil,
+                       isPlaybackAllowed: toolsVisible && isForeground && !replyDictating,
+                       select: showTool,
                        jump: { id in
             guard promptHistoryAvailability.permitsSelection else { return }
             if toolsCoverChat { showTool(nil) }
