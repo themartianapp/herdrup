@@ -12,8 +12,12 @@ import HerdrKit
 /// is the old poll.
 @MainActor
 final class LiveEventsDriver: ObservableObject {
-    static let shared = LiveEventsDriver(eventsV2: ScreenshotMock.mode != .liveEventsLegacy,
-                                         rosterLive: ScreenshotMock.mode == .rosterLive)
+    static let shared = LiveEventsDriver(
+        eventsV2: ScreenshotMock.mode != .liveEventsLegacy,
+        rosterLive: ScreenshotMock.mode == .rosterLive,
+        rosterFolders: ScreenshotMock.mode == .rosterLive
+            && ProcessInfo.processInfo.environment["HERDR_MOCK_ROSTER_FOLDERS"] == "1"
+    )
 
     /// The `rosterlive` roster: 105 agents, the first 60 working, the rest idle.
     static let rosterLiveAgents = 105
@@ -21,10 +25,85 @@ final class LiveEventsDriver: ObservableObject {
     /// How many working agents the burst turns blocked, one event each.
     static let rosterLiveBurst = 50
 
+    /// The foldered large-roster fixture (`HERDR_MOCK_ROSTER_FOLDERS=1`): ~80 agents
+    /// shaped like the owner's list — 5 folders (lenscale 13, shrincs 3, crypto 4,
+    /// herdrup 3, keephair 2), loose waiting/working agents, and ~64 idle agents.
+    struct FolderedAgent {
+        let paneID: String
+        let name: String
+        let initialStatus: String
+        let title: String
+    }
+
+    static let folderedRoster: [FolderedAgent] = {
+        var list: [FolderedAgent] = []
+        func add(_ name: String, _ status: String, _ title: String) {
+            let pane = String(format: "w1:p%03d", list.count)
+            list.append(FolderedAgent(paneID: pane, name: name, initialStatus: status, title: title))
+        }
+        // Loose waiting (indices 0..2, all match "i")
+        add("jarvis", "blocked", "triaging search hang")
+        add("infra-ops", "blocked", "checking host disks")
+        add("inbox-triage", "blocked", "reviewing alerts")
+        // Loose working (indices 3..6)
+        add("audit-worker", "working", "running audit pass")
+        add("build-ci", "working", "compiling targets")
+        add("swift-lint", "working", "linting swift files")
+        add("metrics-pipe", "working", "shipping metrics")
+        // lenscale folder (13 agents: 1 blocked, 2 working, 10 idle)
+        add("lenscale-api", "blocked", "waiting on schema")
+        add("lenscale-ci", "working", "running pipeline")
+        add("lenscale-indexer", "working", "indexing chunks")
+        for i in 0..<10 {
+            add(String(format: "lenscale-idle-%02d", i), "idle", "standing by")
+        }
+        // shrincs folder (3 agents: 1 blocked, 1 working, 1 idle)
+        add("shrincs-ios", "blocked", "reviewing ui diff")
+        add("shrincs-api", "working", "serving requests")
+        add("shrincs-web", "idle", "idle web worker")
+        // crypto folder (4 agents: 1 working, 3 idle)
+        add("crypto-signals", "working", "watching ticks")
+        add("crypto-grid", "idle", "grid standby")
+        add("crypto-feed", "idle", "feed standby")
+        add("crypto-sim", "idle", "sim standby")
+        // herdrup folder (3 agents: 1 blocked, 1 working, 1 idle)
+        add("herdrup-ios", "blocked", "testing search fix")
+        add("herdrup-ci", "working", "running mac shard")
+        add("herdrup-docs", "idle", "docs idle")
+        // keephair folder (2 agents: 1 working, 1 idle)
+        add("keephair-ios", "working", "building preview")
+        add("keephair-site", "idle", "site idle")
+        // Loose idle (48 agents → 80 total, 64 idle total)
+        for i in 0..<48 {
+            add(String(format: "idle-worker-%02d", i), "idle", "idle task \(i)")
+        }
+        return list
+    }()
+
+    static let folderedGroupsDocument = AgentGroupsDocument(
+        revision: 1,
+        folders: [
+            AgentFolder(id: "lenscale", name: "lenscale", order: 0,
+                        members: ["lenscale-api", "lenscale-ci", "lenscale-indexer"]
+                            + (0..<10).map { String(format: "lenscale-idle-%02d", $0) }),
+            AgentFolder(id: "shrincs", name: "shrincs", order: 1,
+                        members: ["shrincs-ios", "shrincs-api", "shrincs-web"]),
+            AgentFolder(id: "crypto", name: "crypto", order: 2,
+                        members: ["crypto-signals", "crypto-grid", "crypto-feed", "crypto-sim"]),
+            AgentFolder(id: "herdrup", name: "herdrup", order: 3,
+                        members: ["herdrup-ios", "herdrup-ci", "herdrup-docs"]),
+            AgentFolder(id: "keephair", name: "keephair", order: 4,
+                        members: ["keephair-ios", "keephair-site"]),
+        ],
+        stars: ["jarvis"]
+    )
+
     /// Whether this daemon advertises `events_v2` (in `ping` and `agent.list`).
     let eventsV2: Bool
     /// The 105-agent roster (`rosterlive`) instead of the three-agent one.
     let rosterLive: Bool
+    /// The ~80-agent foldered roster (`HERDR_MOCK_ROSTER_FOLDERS=1` on `rosterlive`).
+    let rosterFolders: Bool
     @Published private(set) var agentListCalls = 0
     @Published private(set) var subscriptions = 0
 
@@ -35,10 +114,14 @@ final class LiveEventsDriver: ObservableObject {
     private var burst: Task<Void, Never>?
     private var seq: UInt64 = 100
 
-    init(eventsV2: Bool, rosterLive: Bool = false) {
+    init(eventsV2: Bool, rosterLive: Bool = false, rosterFolders: Bool = false) {
         self.eventsV2 = eventsV2
         self.rosterLive = rosterLive
-        if rosterLive {
+        self.rosterFolders = rosterFolders
+        if rosterFolders {
+            UserDefaults.standard.removeObject(forKey: AgentGroupsStore.openFoldersKey(host: ""))
+            statuses = Dictionary(uniqueKeysWithValues: Self.folderedRoster.map { ($0.paneID, $0.initialStatus) })
+        } else if rosterLive {
             statuses = Dictionary(uniqueKeysWithValues: (0..<Self.rosterLiveAgents).map {
                 (Self.rosterLivePane($0), $0 < Self.rosterLiveWorking ? "working" : "idle")
             })
@@ -59,12 +142,25 @@ final class LiveEventsDriver: ObservableObject {
     /// everything else.
     func answer(_ requestLine: String) -> String? {
         if requestLine.contains(#""method":"ping""#) {
-            let capabilities = eventsV2 ? #"{"live_handoff":true,"events_v2":true}"# : #"{"live_handoff":true}"#
-            return #"{"id":"mock","result":{"type":"pong","version":"0.9.0","protocol":16,"capabilities":\#(capabilities)}}"#
+            var caps = [#""live_handoff":true"#]
+            if eventsV2 { caps.append(#""events_v2":true"#) }
+            if rosterFolders { caps.append(#""agent_groups":true"#) }
+            let capabilities = "{\(caps.joined(separator: ","))}"
+            return #"{"id":"mock","result":{"type":"pong","version":"0.9.5","protocol":22,"capabilities":\#(capabilities)}}"#
         }
         if requestLine.contains(#""method":"agent.list""#) {
             agentListCalls += 1
             return agentList()
+        }
+        if rosterFolders, requestLine.contains(#""method":"agent.groups.get""#) {
+            if let data = try? JSONEncoder().encode(Self.folderedGroupsDocument),
+               var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                object["type"] = "agent_groups"
+                if let resultData = try? JSONSerialization.data(withJSONObject: object),
+                   let resultJSON = String(data: resultData, encoding: .utf8) {
+                    return #"{"id":"mock","result":\#(resultJSON)}"#
+                }
+            }
         }
         return nil
     }
@@ -145,6 +241,14 @@ final class LiveEventsDriver: ObservableObject {
     private func agentList() -> String {
         func status(_ pane: String) -> String { statuses[pane] ?? "idle" }
         let origin = eventsV2 ? #","origin_capabilities":{"live_handoff":true,"events_v2":true}"# : ""
+        if rosterFolders {
+            let rows = Self.folderedRoster.map { entry in
+                let st = status(entry.paneID)
+                let pending = st == "blocked" ? #","input_pending":true"# : ""
+                return #"{"pane_id":"\#(entry.paneID)","name":"\#(entry.name)","agent":"claude","agent_status":"\#(st)"\#(pending),"cwd":"/root/\#(entry.name)","terminal_title_stripped":"\#(entry.title)"}"#
+            }
+            return #"{"id":"mock","result":{"type":"agent_list","agents":[\#(rows.joined(separator: ","))]\#(origin)}}"#
+        }
         if rosterLive {
             let rows = (0..<Self.rosterLiveAgents).map { index in
                 let pane = Self.rosterLivePane(index)
@@ -241,14 +345,20 @@ enum RosterRenderCounts {
     private(set) static var rows = 0
     private(set) static var avatars = 0
     private(set) static var panes = 0
+    private(set) static var home = 0
+    private(set) static var folders = 0
+    private(set) static var filters = 0
 
     static func recordPublication() { publications += 1 }
     static func recordRow() { rows += 1 }
     static func recordAvatar() { avatars += 1 }
     static func recordPane() { panes += 1 }
+    static func recordHome() { home += 1 }
+    static func recordFolder() { folders += 1 }
+    static func recordFilter() { filters += 1 }
 
     static var summary: String {
-        "pub=\(publications) rows=\(rows) avatars=\(avatars) panes=\(panes)"
+        "pub=\(publications) rows=\(rows) avatars=\(avatars) panes=\(panes) home=\(home) folders=\(folders) filters=\(filters)"
     }
 }
 

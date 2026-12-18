@@ -153,6 +153,93 @@ final class LiveEventsTests: XCTestCase {
                                  "the hidden panes do not redraw for the search keyboard: \(before) → \(after)")
     }
 
+    /// The build-310 Agents-search typing freeze (0x8BADF00D): on an ~80-agent roster with
+    /// folders (lenscale 13, shrincs 3, crypto 4, herdrup 3, keephair 2), ~64 collapsed idle
+    /// agents, and warm panes kept behind the list, typing "i" invalidated the entire
+    /// `TerminalHomeView.body` (TabView, PaneKeepAliveContainer, GramView, SettingsView,
+    /// SectionTopBar), computed `visibleSections` twice per keystroke, tore down/rebuilt
+    /// `.needsYou` across the `search.isEmpty` branch flip, and redrew every un-equatable
+    /// `AgentFolderRow` and its 4-avatar grid.
+    func testAgentSearchTypingOnLargeFolderedRosterIsolatesHomeAndAvoidsRedrawStorm() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "Panes are kept behind the list on iPhone")
+        let app = XCUIApplication.launched(mock: "rosterlive", environment: ["HERDR_MOCK_ROSTER_FOLDERS": "1"])
+        let jarvis = row(app, "w1:p000")
+        XCTAssertTrue(jarvis.exists(within: 15), "the 80-agent foldered roster should be listed")
+        let lenscaleFolder = app.descendants(matching: .any).matching(identifier: "agent-folder-lenscale").firstMatch
+        XCTAssertTrue(lenscaleFolder.exists(within: 10), "the closed lenscale folder should be listed")
+        _ = waitForSettledSubscription(app)
+
+        // Keep 3 warm panes mounted behind the list, as after visiting a few agents.
+        let back = app.buttons["Back"].firstMatch
+        for pane in ["w1:p000", "w1:p001", "w1:p002"] {
+            let agent = row(app, pane)
+            XCTAssertTrue(poll(5, every: 0.25) { agent.isHittable }, "\(pane) on the list")
+            agent.tap()
+            XCTAssertTrue(back.exists(within: 10), "\(pane)'s pane should open")
+            back.tap()
+        }
+        XCTAssertTrue(poll(5, every: 0.25) { jarvis.isHittable }, "back on the list")
+
+        // Open search and let the keyboard appear before measuring typing cost.
+        let toggle = app.buttons["agent-search-toggle"].firstMatch
+        toggle.tap()
+        let search = app.textFields["agent-search"]
+        XCTAssertTrue(search.exists(within: 5), "the search field opens")
+        XCTAssertTrue(app.keyboards.firstMatch.exists(within: 5), "the software keyboard opens")
+        // Kept: let the open animation and 250 ms counter sample settle before taking baseline.
+        Thread.sleep(forTimeInterval: 1.0)
+        let before = renders(app)
+        XCTAssertGreaterThan(before.home, 0, "the probe counts home renders: \(before)")
+        XCTAssertGreaterThan(before.folders, 0, "the probe counts folder renders: \(before)")
+        XCTAssertGreaterThan(before.panes, 0, "the opened panes were counted: \(before)")
+
+        // Type "i": opens all 5 folders and uncollapses ~64 idle agents; must stay responsive.
+        search.typeText("i")
+        let lenscaleAPI = row(app, "w1:p007")
+        let firstIdle = row(app, "w1:p032")
+        XCTAssertTrue(poll(5, every: 0.25) { lenscaleAPI.exists && firstIdle.exists },
+                      "typing 'i' should reveal matching folder and idle rows without freezing")
+        // Kept: let the 250 ms counter sample land.
+        Thread.sleep(forTimeInterval: 0.75)
+        let afterFirstCharacter = renders(app)
+
+        // Narrow to "inf": filters down to infra-ops and removes unrelated folders/idle rows.
+        search.typeText("nf")
+        let infraOps = row(app, "w1:p001")
+        XCTAssertTrue(poll(5, every: 0.25) { infraOps.exists && !firstIdle.exists },
+                      "typing 'inf' should narrow the list to matching rows")
+        // Kept: let the 250 ms counter sample land.
+        Thread.sleep(forTimeInterval: 0.75)
+        let afterNarrowing = renders(app)
+        // Further characters change only the query, so the home must not re-evaluate at all.
+        XCTAssertEqual(afterNarrowing.home - afterFirstCharacter.home, 0,
+                       "typing more characters must not re-evaluate TerminalHomeView.body: \(afterFirstCharacter) → \(afterNarrowing)")
+
+        // Clear search back to "" while keeping the field open.
+        let clear = app.buttons["Clear search"].firstMatch
+        XCTAssertTrue(clear.exists(within: 5), "Clear search button appears for non-empty query")
+        clear.tap()
+        XCTAssertTrue(poll(5, every: 0.25) { lenscaleFolder.exists && !firstIdle.exists },
+                      "clearing search restores closed folders and collapsed Idle")
+
+        // Kept: let the 250 ms counter sample land.
+        Thread.sleep(forTimeInterval: 0.75)
+        let after = renders(app)
+
+        // Starting and clearing a query may re-lay out the home once each (CI saw 2–3);
+        // before the fix every keystroke re-evaluated it (6 for this sequence).
+        XCTAssertLessThanOrEqual(after.home - before.home, 3,
+                                 "typing and clearing search must not re-evaluate TerminalHomeView.body per keystroke: \(before) → \(after)")
+        XCTAssertLessThanOrEqual(after.panes - before.panes, 2,
+                                 "hidden keep-alive panes must not redraw while typing in search: \(before) → \(after)")
+        // Three non-empty queries ("i", "in", "inf"); one extra pass for a layout re-run is
+        // fine (CI saw 4–5). Filtering twice per keystroke (6–8 before the fix) is not.
+        XCTAssertLessThanOrEqual(after.filters - before.filters, 5,
+                                 "each non-empty keystroke must filter once, not twice: \(before) → \(after)")
+        XCTAssertLessThanOrEqual(after.folders - before.folders, 15,
+                                 "unchanged folders must skip redraws and not rebuild across every keystroke: \(before) → \(after)")
+    }
+
     /// In compact width the terminal covers the whole list. A background burst still
     /// updates the live board, but neither a pane nor the covered rows need rebuilding.
     func testStatusBurstBehindAnOpenPhonePaneKeepsThePaneResponsive() throws {
@@ -183,14 +270,16 @@ final class LiveEventsTests: XCTestCase {
 
     // MARK: - Helpers
 
-    private func renders(_ app: XCUIApplication) -> (publications: Int, rows: Int, avatars: Int, panes: Int) {
+    private func renders(_ app: XCUIApplication)
+        -> (publications: Int, rows: Int, avatars: Int, panes: Int, home: Int, folders: Int, filters: Int) {
         let label = app.staticTexts["roster-render-counters"].label
         var values: [String: Int] = [:]
         for pair in label.split(separator: " ") {
             let parts = pair.split(separator: "=")
             if parts.count == 2, let value = Int(parts[1]) { values[String(parts[0])] = value }
         }
-        return (values["pub"] ?? -1, values["rows"] ?? -1, values["avatars"] ?? -1, values["panes"] ?? -1)
+        return (values["pub"] ?? -1, values["rows"] ?? -1, values["avatars"] ?? -1, values["panes"] ?? -1,
+                values["home"] ?? -1, values["folders"] ?? -1, values["filters"] ?? -1)
     }
 
     private func row(_ app: XCUIApplication, _ pane: String) -> XCUIElement {

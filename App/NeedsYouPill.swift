@@ -59,10 +59,14 @@ let agentRosterContentSpace = "agent-roster-content-space"
 extension View {
     /// Records this view's (the waiting section's) bottom edge in the list's content in
     /// `sight`. The write is to a plain property, so it cannot invalidate any view.
-    func reportsWaitingRowsBottom(to sight: NeedsYouSight) -> some View {
+    /// `active` keeps the modifier attached across search toggles so the waiting section
+    /// never switches structural branches and tears down/rebuilds its rows on the first
+    /// typed character.
+    func reportsWaitingRowsBottom(to sight: NeedsYouSight, active: Bool = true) -> some View {
         onGeometryChange(for: CGFloat.self) { proxy in
             proxy.frame(in: .named(agentRosterContentSpace)).maxY
         } action: { bottom in
+            guard active else { return }
             sight.waitingRowsBottom = bottom
         }
     }
