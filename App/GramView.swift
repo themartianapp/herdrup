@@ -210,8 +210,27 @@ struct GramView: View {
     @State private var sendPresses = 0
     /// Tracks in-flight and recently-failed `gram.mark_read` calls so scrolling does not
     /// double-send while transient failures (e.g. waking from background while SSH reconnects)
-    /// are retried on subsequent polls, bottom-reached, or landing sweeps.
+    /// are retried automatically once their cooldown elapses, on foreground return, or on
+    /// subsequent polls, bottom-reached, or landing sweeps.
     @State private var readTracker = GramReadTracker()
+    /// Single cancellable retry task scheduled when visible unread rows fail `gram.mark_read`,
+    /// so transient wake/reconnect errors clear automatically even if `pollLoop` is backed off.
+    @State private var readRetryTask: Task<Void, Never>?
+    /// Single cancellable post-layout sweep scheduled when live rows land or `feed.scrollTo`
+    /// runs, catching newly laid-out visible rows once `onFeedPlacementChange` populates
+    /// `feedVisibility.rows`.
+    @State private var postLayoutReadSweepTask: Task<Void, Never>?
+    /// True once a live server `load()` has landed during this visible visit, distinguishing
+    /// a stale warm/cached open (0 unread) from subsequent live polls.
+    @State private var hasLoadedLiveThisVisit = false
+    /// Bumped when the first live `load()` of a warm/cached visit brings in unread messages
+    /// after the feed already mounted on stale 0-unread data, re-running `WindowedBottomFeed`'s
+    /// header-aware `openAt` settle loop so the feed lands on the first unread row instead of
+    /// jumping past it to the bottom.
+    @State private var reopenUnreadToken = 0
+    /// Suppresses `onChange(of: feedTip)`'s jump-to-bottom for the single live load that
+    /// triggered `reopenUnreadToken`, so it does not fight the header-aware unread open scroll.
+    @State private var suppressNextFeedTipScroll = false
     /// Free-text filter when the host does not supply shared search state.
     @State private var localSearch = ""
     /// Shared across sidebar and compact header when the host supplies `searchText`.
@@ -525,6 +544,7 @@ struct GramView: View {
         .onChange(of: showingSaved) { _, saved in
             localSearch = ""
             if saved {
+                cancelReadTasks()
                 replyJump.clearPending()
                 jumpFetchTask?.cancel()
                 jumpFetchTask = nil
@@ -563,18 +583,30 @@ struct GramView: View {
             if !phase.mountsChat {
                 trimWindowForOffscreen()
                 unreadRuleCaptured = false
+                hasLoadedLiveThisVisit = false
+                reopenUnreadToken = 0
+                suppressNextFeedTipScroll = false
+                cancelReadTasks()
                 replyJump.clearPending()
                 highlightedReplyID = nil
                 jumpFetchTask?.cancel()
                 jumpFetchTask = nil
             }
             readTracker.resetBackoff()
+            if phase == .active, isTabActive, !showingSaved {
+                markVisibleUnreadIfNeeded()
+                if loadFailures > 0 { pollWake.wakeIfSleepingLonger(than: 0) }
+            }
         }
         .onChange(of: isTabActive, initial: true) { _, active in composerKeyboard.tracking = active }
         .onChange(of: isTabActive) { _, active in
             if !active {
                 trimWindowForOffscreen()
                 unreadRuleCaptured = false
+                hasLoadedLiveThisVisit = false
+                reopenUnreadToken = 0
+                suppressNextFeedTipScroll = false
+                cancelReadTasks()
                 replyJump.clearPending()
                 highlightedReplyID = nil
                 jumpFetchTask?.cancel()
@@ -627,6 +659,10 @@ struct GramView: View {
             // Gram went off screen: the next time it shows, the "N unread" rule is captured
             // afresh instead of staying on a message read during this visit.
             unreadRuleCaptured = false
+            hasLoadedLiveThisVisit = false
+            reopenUnreadToken = 0
+            suppressNextFeedTipScroll = false
+            cancelReadTasks()
             readTracker.resetBackoff()
             // Stop WAITING on the reader's download, never the download (#574: this used to
             // cancel it, so a switch to Agents lost it). It keeps running in the store and
@@ -903,6 +939,7 @@ struct GramView: View {
                 .gramGlass(Capsule())
                 .transition(AppMotion.badgeTransition(reduceMotion: reduceMotion))
                 .accessibilityLabel("\(unreadCount) unread")
+                .accessibilityIdentifier("gram-unread-count")
         }
     }
 
@@ -1312,13 +1349,16 @@ struct GramView: View {
                 landed: $didInitialScroll,
                 anchorID: $pageAnchorID,
                 newestRequest: newestToken,
+                openRequest: reopenUnreadToken,
                 onOpen: {
-                    if !unreadRuleCaptured {
+                    if inboxStore.inbox.isMissingUnread {
                         await loadUnreadIntoWindow()
                         // Left while loading: `onDisappear` reset the capture, and the next
                         // appearance must load and capture again rather than find a rule
                         // taken from a partial window.
                         guard !Task.isCancelled else { return }
+                        captureUnreadRule()
+                    } else if !unreadRuleCaptured || unreadRule == nil {
                         captureUnreadRule()
                     }
                     drawUnreadOpenTarget()
@@ -1359,10 +1399,14 @@ struct GramView: View {
             // page never moves the reader (a search change scrolls on its own, in the feed).
             .onChange(of: feedTip) { old, new in
                 guard didInitialScroll, let new, new.createdUnixMs > (old?.createdUnixMs ?? 0) else { return }
+                if suppressNextFeedTipScroll {
+                    suppressNextFeedTipScroll = false
+                    return
+                }
                 if feedVisibility.atBottom || pendingPosts.contains(where: { $0.id == new.id }) {
                     trimWindowIfAtBottom()
                     feed.scrollTo(Self.feedBottomID, anchor: .bottom)
-                    Task { @MainActor in markVisibleUnreadIfNeeded() }
+                    schedulePostLayoutReadSweep()
                 } else {
                     showingNewMessages = true
                 }
@@ -2330,7 +2374,8 @@ struct GramView: View {
             if Task.isCancelled { break }
             // Interrupted out of a longer sleep because a newly-posted message entered
             // `pending`: loop immediately to sleep the shorter 1.5 s settle window.
-            if woken && delay > Self.pendingNotificationPollNanos && hasPendingNotification {
+            // Never skip `load()` when waking out of a failure backoff (`loadFailures > 0`).
+            if woken && loadFailures == 0 && delay > Self.pendingNotificationPollNanos && hasPendingNotification {
                 continue
             }
             await load(initial: false)
@@ -2491,6 +2536,8 @@ struct GramView: View {
             // A saved copy whose file the store has since expired stops offering it.
             savedGrams.expireFiles(in: answer.messages ?? [])
             let recoveredFromFailure = loadFailures > 0
+            let hadLoadedLive = hasLoadedLiveThisVisit
+            hasLoadedLiveThisVisit = true
             phase = .loaded
             refreshNote = nil
             // A manual refresh's failure is over once a load succeeds, as `refreshNote` is.
@@ -2501,14 +2548,23 @@ struct GramView: View {
             if !supportsGramReply {
                 Task { await refreshCapabilities() }
             }
+            // Keep the tab badge in step with the store on every live load, including unchanged
+            // replies (e.g. if an ambient poll on another tab wrote a stale count).
+            unread?.count = inboxStore.inbox.unreadCount
             // Nothing moved: skip list reconciliation, but still sweep visible unread rows
             // so any earlier transient `gram.mark_read` failure retries now that SSH is up.
             guard changed || !answer.isUnchanged else {
                 markVisibleUnreadIfNeeded()
                 return .unchanged
             }
-            // Keep the tab badge in step with what we just loaded.
-            unread?.count = inboxStore.inbox.unreadCount
+            // If the feed mounted on stale warm/cached 0-unread data before this first live
+            // snapshot arrived with unread messages, re-run `WindowedBottomFeed`'s header-aware
+            // open scroll so it lands on the first unread row instead of jumping past it.
+            if !hadLoadedLive, inboxStore.inbox.unreadCount > 0, unreadRule == nil {
+                unreadRuleCaptured = false
+                suppressNextFeedTipScroll = true
+                reopenUnreadToken += 1
+            }
             // Drop optimistic posts the server now reflects; unconfirmed ones stay
             // visible via `messages` (gram.post writes synchronously, so any in-flight
             // load started BEFORE a post can no longer discard it).
@@ -2518,6 +2574,7 @@ struct GramView: View {
             // it still returns (a poll that raced the delete), which stay suppressed.
             deletedIDs.formIntersection(serverIDs)
             markVisibleUnreadIfNeeded()
+            schedulePostLayoutReadSweep()
             return .updated
         } catch is CancellationError {
             return .unchanged
@@ -3227,6 +3284,7 @@ struct GramView: View {
     /// later, once this layout pass's appear/disappear callbacks have dropped the top rows
     /// the first layout built.
     private func feedLanded() {
+        suppressNextFeedTipScroll = false
         Task { @MainActor in
             markVisibleUnreadIfNeeded()
             // A feed that fits shows the top too.
@@ -3242,6 +3300,45 @@ struct GramView: View {
         for message in readTracker.dueForMarkRead(visibleIDs: feedVisibility.rows, messages: messages) {
             markReadIfNeeded(message)
         }
+        scheduleReadRetryIfNeeded()
+    }
+
+    /// Schedules a single cancellable retry after the shortest remaining failure cooldown
+    /// among currently visible unread rows, so transient `gram.mark_read` failures recover
+    /// automatically even when `pollLoop` is backed off or idle.
+    private func scheduleReadRetryIfNeeded() {
+        readRetryTask?.cancel()
+        readRetryTask = nil
+        guard didInitialScroll, isTabActive, scenePhase.mountsChat, !showingSaved else { return }
+        guard let delay = readTracker.nextRetryDelay(visibleIDs: feedVisibility.rows, messages: messages) else {
+            return
+        }
+        let nanos = UInt64(max(0.05, delay) * 1_000_000_000)
+        readRetryTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: nanos)
+            guard !Task.isCancelled else { return }
+            readRetryTask = nil
+            markVisibleUnreadIfNeeded()
+        }
+    }
+
+    /// Sweeps visible unread rows once SwiftUI finishes laying out newly inserted or scrolled
+    /// rows and updating `feedVisibility.rows`.
+    private func schedulePostLayoutReadSweep() {
+        postLayoutReadSweepTask?.cancel()
+        postLayoutReadSweepTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            guard !Task.isCancelled else { return }
+            postLayoutReadSweepTask = nil
+            markVisibleUnreadIfNeeded()
+        }
+    }
+
+    private func cancelReadTasks() {
+        readRetryTask?.cancel()
+        readRetryTask = nil
+        postLayoutReadSweepTask?.cancel()
+        postLayoutReadSweepTask = nil
     }
 
     /// The sentinel's automatic fetch: ONE older page per arrival of the sentinel on screen
@@ -3352,9 +3449,11 @@ struct GramView: View {
                 // Reading a message clears it from the badge immediately.
                 unread?.count = inboxStore.inbox.unreadCount
             } catch {
-                // Record failure cooldown so subsequent polls, bottom-reached, or landing
-                // sweeps retry once healthy without hammering a failing daemon.
+                // Record failure cooldown and schedule a single cancellable retry once the
+                // cooldown elapses, so transient wake/reconnect failures recover automatically
+                // even when `pollLoop` is backed off.
                 readTracker.failed(id)
+                scheduleReadRetryIfNeeded()
             }
         }
     }

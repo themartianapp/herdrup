@@ -59,6 +59,11 @@ where Item.ID == String {
     /// of the SYSTEM's scroll-to-top (`ScrollsToTopOff`), which the re-tap runs too and which
     /// in this oldest-first feed goes to the OLDEST message.
     var newestRequest: Int? = nil
+    /// Bumped by the owner to re-run the opening scroll (for example, when the first live
+    /// snapshot of a warm/cached visit brings in unread messages after the feed already
+    /// mounted on stale 0-unread data). Keyed on `.task(id:)` so it cancels any stale
+    /// initial bottom scroll and uses the same header-aware `openAt` settle loop.
+    var openRequest: Int = 0
     /// Runs as the feed opens, before the initial scroll is issued. Awaited, so the owner can
     /// fetch what the opening row needs first (the inbox's older unread messages); rows that
     /// appear meanwhile are not read, since the feed has not landed.
@@ -325,10 +330,15 @@ where Item.ID == String {
         // `.defaultScrollAnchor(.bottom)`: with it, growing the composer (which shrinks the
         // feed) re-anchored the feed every frame, a redraw loop that pinned the CPU and
         // hung the composer's UI test.
-        .task {
+        .task(id: openRequest) {
             await onOpen()
             // Left while the owner was fetching: the next appearance opens afresh.
             guard !Task.isCancelled else { return }
+            if openRequest > 0 {
+                // Let newly inserted rows and `openMarkerID` lay out before scrolling.
+                try? await Task.sleep(nanoseconds: 50_000_000)
+                guard !Task.isCancelled else { return }
+            }
             visibility.initialScrollIssued = true
             // A named row (the first unread message): its top to the top of the visible feed.
             // Below the header, not under it: a row whose top meets the scroll view's own top
@@ -350,7 +360,7 @@ where Item.ID == String {
                     if visibility.rowsAtTop.contains(target) { scrollTarget = Self.openMarkerID }
                 }
                 guard !Task.isCancelled else { return }
-                finishInitialScroll()
+                if landed { onLanded() } else { finishInitialScroll() }
                 return
             }
             // The first jump can land short of the bottom while rows (images, folded
@@ -361,7 +371,7 @@ where Item.ID == String {
             // layout or slight scroll offset can never leave `landed` stuck false indefinitely.
             _ = await settleBottomScroll()
             guard !Task.isCancelled else { return }
-            finishInitialScroll()
+            if landed { onLanded() } else { finishInitialScroll() }
         }
         // A change of the search text is a deliberate change of view: once the filtered rows
         // are laid out, show the newest match at the bottom (clearing the search returns to

@@ -92,4 +92,27 @@ public struct GramReadTracker: Sendable, Equatable {
                 && seen.insert(message.id).inserted
         }
     }
+
+    /// Shortest remaining failure cooldown among unread messages currently visible on screen
+    /// (`visibleIDs`) that are not already in flight, or `nil` when no visible unread message
+    /// is waiting on a retry cooldown. Returns `0` when a failed visible message is already
+    /// past its cooldown and ready to retry immediately.
+    public func nextRetryDelay(
+        visibleIDs: Set<String>,
+        messages: [GramMessage],
+        now: Date = Date()
+    ) -> TimeInterval? {
+        guard !visibleIDs.isEmpty, !failedAt.isEmpty else { return nil }
+        var shortest: TimeInterval?
+        for message in messages where message.isUnread && visibleIDs.contains(message.id) {
+            guard !inFlight.contains(message.id), let failed = failedAt[message.id] else { continue }
+            let remaining = max(0, retryCooldown - now.timeIntervalSince(failed))
+            if let current = shortest {
+                if remaining < current { shortest = remaining }
+            } else {
+                shortest = remaining
+            }
+        }
+        return shortest
+    }
 }

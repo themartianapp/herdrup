@@ -202,6 +202,58 @@ final class GramReadTrackerTests: XCTestCase {
             }
             XCTAssertEqual(due, expectedDue)
             XCTAssertEqual(due.count, Set(due).count, "never duplicates IDs")
+
+            let expectedDelay: TimeInterval? = ids.compactMap { id -> TimeInterval? in
+                guard (modelUnread[id] ?? false),
+                      visible.contains(id),
+                      !modelInFlight.contains(id),
+                      let failed = modelFailedAt[id] else { return nil }
+                return max(0, cooldown - now.timeIntervalSince(failed))
+            }.min()
+            XCTAssertEqual(tracker.nextRetryDelay(visibleIDs: visible, messages: messages, now: now), expectedDelay)
         }
+    }
+
+    func testNextRetryDelayTracksShortestVisibleFailedCooldown() {
+        var tracker = GramReadTracker(retryCooldown: 3)
+        let t0 = Date(timeIntervalSince1970: 2_000)
+        let messages = [
+            message("offscreen", unread: true),
+            message("vis-1", unread: true),
+            message("vis-2", unread: true),
+            message("vis-read", unread: false),
+            message("owner-msg", direction: .ownerToAgent, unread: true),
+        ]
+        let visible: Set<String> = ["vis-1", "vis-2", "vis-read", "owner-msg"]
+
+        XCTAssertNil(tracker.nextRetryDelay(visibleIDs: visible, messages: messages, now: t0))
+
+        // Off-screen failure does not schedule a retry while invisible.
+        XCTAssertTrue(tracker.begin("offscreen", now: t0))
+        tracker.failed("offscreen", now: t0)
+        XCTAssertNil(tracker.nextRetryDelay(visibleIDs: visible, messages: messages, now: t0 + 0.5))
+
+        // Two visible failures at different times: picks the earliest expiring cooldown.
+        XCTAssertTrue(tracker.begin("vis-1", now: t0))
+        tracker.failed("vis-1", now: t0)
+        XCTAssertTrue(tracker.begin("vis-2", now: t0 + 1.0))
+        tracker.failed("vis-2", now: t0 + 1.0)
+
+        let delayAt15 = tracker.nextRetryDelay(visibleIDs: visible, messages: messages, now: t0 + 1.5)
+        XCTAssertNotNil(delayAt15)
+        XCTAssertEqual(delayAt15 ?? -1, 1.5, accuracy: 0.001)
+
+        // Once vis-1 is in flight (forced retry), nextRetryDelay tracks vis-2.
+        XCTAssertTrue(tracker.beginForced("vis-1"))
+        let delayWithVis1InFlight = tracker.nextRetryDelay(visibleIDs: visible, messages: messages, now: t0 + 1.5)
+        XCTAssertNotNil(delayWithVis1InFlight)
+        XCTAssertEqual(delayWithVis1InFlight ?? -1, 2.5, accuracy: 0.001)
+
+        // Past cooldown clamps to 0.
+        XCTAssertEqual(tracker.nextRetryDelay(visibleIDs: visible, messages: messages, now: t0 + 5.0), 0)
+
+        // resetBackoff clears scheduled delays.
+        tracker.resetBackoff()
+        XCTAssertNil(tracker.nextRetryDelay(visibleIDs: visible, messages: messages, now: t0 + 1.5))
     }
 }

@@ -1310,6 +1310,7 @@ struct GramUnreadRule: View {
                 .foregroundStyle(Palette.waiting)
                 .lineLimit(1)
                 .fixedSize()
+                .accessibilityHidden(true)
             line
         }
         .accessibilityElement(children: .ignore)
