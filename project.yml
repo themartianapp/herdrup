@@ -150,12 +150,14 @@ targets:
       # WebKit backs the Gram HTML/SVG viewer (`HtmlWebView` / `WKWebView`). Linked
       # explicitly for the same reason as QuickLook/PhotosUI/StoreKit above.
       - sdk: WebKit.framework
-      # AVFoundation + AVKit + Speech back voice dictation (`VoiceInput` / `MicButton`) and
-      # inline media playback in Chat tools Preview (`ChatMediaPreview`). Linked
-      # explicitly for the same reason as the frameworks above.
+      # AVFoundation + AVKit + Speech + MediaPlayer back voice dictation (`VoiceInput` /
+      # `MicButton`), inline media playback in Chat tools Preview (`ChatMediaPreview`), and
+      # Listen-to-reply (`ReplyListener`): audio capture/playback, on-device speech, and
+      # lock-screen Now Playing / remote commands. Linked explicitly like the frameworks above.
       - sdk: AVFoundation.framework
       - sdk: AVKit.framework
       - sdk: Speech.framework
+      - sdk: MediaPlayer.framework
       # GameController backs hardware-keyboard detection for the iPad key-drive mode
       # (`GCKeyboard.coalesced` + the GCKeyboardDidConnect/Disconnect notifications in
       # LiveTerminalView). Linked explicitly for the same reason as the frameworks above.
@@ -290,16 +292,17 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        # `bluetooth-central` ONLY: a DJI Mic's button press keeps arriving over Bluetooth LE
-        # while HerdrUp is in the background, where it posts "Tap to dictate to herdrup"
+        # `bluetooth-central`: a DJI Mic's button press keeps arriving over Bluetooth LE while
+        # HerdrUp is in the background, where it posts "Tap to dictate to herdrup"
         # (DJIMicController / DJIBackgroundDictation), and CoreBluetooth state restoration
-        # relaunches the app for its mic. No `audio` mode: dictation only ever starts after the
-        # user taps into the foreground. No `remote-notification`: our push is an ALERT the user
-        # taps, delivered with no background mode, and that mode only matters for silent
-        # `content-available` wakes (which also need a fetch handler we don't implement).
-        # Declaring an unused mode is an App Store review flag.
+        # relaunches the app for its mic.
+        # `audio`: Listen-to-reply (`ReplyListener`) continues playing user-started agent reply
+        # audio when the app is backgrounded or the screen is locked, with lock-screen controls.
+        # No `remote-notification`: our push is an ALERT the user taps, delivered with no
+        # background mode, and that mode only matters for silent `content-available` wakes.
         UIBackgroundModes:
           - bluetooth-central
+          - audio
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.jerryfane.herdr

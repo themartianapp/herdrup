@@ -169,6 +169,8 @@ final class ChatModel: ObservableObject {
     /// (not per draw), with each row's position by id.
     fileprivate private(set) var rows: [ChatRow] = []
     fileprivate private(set) var rowIndex: [String: Int] = [:]
+    /// The final agent reply item ID in each turn, used to place the inline Listen affordance.
+    fileprivate private(set) var finalReplyIDs: Set<String> = []
     var rowCount: Int { rows.count }
     /// Bumped with every rebuild of `rows`: the chat re-reads which prompt rows it draws, in
     /// order, so the prompt arrows' boundary follows a reload that drops or reorders prompts.
@@ -709,6 +711,13 @@ final class ChatModel: ObservableObject {
     private func rebuildRows() {
         rows = ChatRow.rows(turns: turns, outgoing: outgoing, listed: listedSuggestions, settled: settledSuggestions)
         rowIndex = Dictionary(rows.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var finals = Set<String>()
+        for turn in turns {
+            if let lastReply = turn.items.last(where: { if case .reply = $0 { return true }; return false }) {
+                finals.insert(lastReply.id)
+            }
+        }
+        finalReplyIDs = finals
         rowsRevision &+= 1
     }
 
@@ -1773,6 +1782,12 @@ struct ChatView: View {
         }
         // The resizer's width is the chat's whole width: the most the column can take.
         .conversationColumnResizer(.chat)
+        .overlay(alignment: .bottom) {
+            ChatListenPlayerBar()
+                .conversationColumn(true)
+                .padding(.horizontal, DesignTokens.Space.screenInset)
+                .padding(.bottom, DesignTokens.Space.stackMedium)
+        }
         // The up arrow sits in the bottom-right corner, clear of the reading column (owner chose
         // proposal C, 2026-11-07): a 40 pt circle whose right edge lines up with the composer's,
         // 12 pt above it. Its 44 pt tap box is 2 pt larger each side, hence 11 and 5. In the
@@ -2081,17 +2096,20 @@ struct ChatView: View {
             suggestionProblem = model.suggestionProblem?.suggestionID == id ? model.suggestionProblem?.message : nil
         }
         var replyImageContext: ChatReplyImageContext?
-        if case .item(.reply(let replyID, let text, _)) = row,
-           ChatReplyImage.mayContainImage(text) {
-            replyImageContext = ChatReplyImageContext(
-                client: client,
-                target: model.target,
-                topic: model.topic,
-                subagent: model.subagent,
-                review: model.review,
-                replyID: replyID,
-                supported: model.imagesSupported
-            )
+        var showsListenButton = false
+        if case .item(.reply(let replyID, let text, _)) = row {
+            showsListenButton = model.finalReplyIDs.contains(replyID)
+            if ChatReplyImage.mayContainImage(text) {
+                replyImageContext = ChatReplyImageContext(
+                    client: client,
+                    target: model.target,
+                    topic: model.topic,
+                    subagent: model.subagent,
+                    review: model.review,
+                    replyID: replyID,
+                    supported: model.imagesSupported
+                )
+            }
         }
         return ChatRowView(
             row: row, viewer: viewer, client: client, live: live, expanded: keys, recorded: recorded,
@@ -2101,6 +2119,7 @@ struct ChatView: View {
             suggestionBusy: suggestionBusy, suggestionProblem: suggestionProblem,
             formsSupported: model.formsSupported, formDraft: formDraft,
             replyImageContext: replyImageContext,
+            showsListenButton: showsListenButton,
             hits: hits, query: hits.isEmpty ? "" : searchKey.query,
             selectedHitID: hits.isEmpty ? nil : selectedSearchHit,
             highlighted: highlightedRowID == row.id,
@@ -2149,7 +2168,10 @@ struct ChatView: View {
             },
             dismissSuggestion: { id in Task { await model.dismissSuggestion(client: client, suggestionID: id) } },
             clearSuggestionProblem: { model.clearSuggestionProblem() },
-            openTopic: onOpenTopic)
+            openTopic: onOpenTopic,
+            listen: { replyID, text in
+                ReplyListener.shared.listen(id: replyID, text: text)
+            })
     }
 
     /// A form's review is open and asked to be shown from its top (`ChatFormReveal`). A card
@@ -3925,6 +3947,8 @@ private struct ChatRowActions {
     let clearSuggestionProblem: () -> Void
     /// Opens a topic by id; nil where this chat cannot open topics.
     let openTopic: ((String) -> Void)?
+    /// Speaks an agent reply aloud via `ReplyListener`.
+    let listen: (_ replyID: String, _ text: String) -> Void
 }
 
 /// One line of the chat list, drawn from its inputs alone. `Equatable` over everything it
@@ -3954,6 +3978,8 @@ private struct ChatRowView: View, Equatable {
     let formDraft: AskFormDraft?
     /// Inline reply image context — populated ONLY on assistant `.reply` rows.
     let replyImageContext: ChatReplyImageContext?
+    /// True on the final assistant `.reply` row of a turn to show the compact Listen button.
+    let showsListenButton: Bool
     /// The search's excerpts under the row. Without a hit the query and selection are left
     /// out too, so a search touches only the rows it finds.
     let hits: [TranscriptSearchHit]
@@ -3984,6 +4010,7 @@ private struct ChatRowView: View, Equatable {
             && lhs.formsSupported == rhs.formsSupported
             && lhs.formDraft === rhs.formDraft
             && lhs.replyImageContext == rhs.replyImageContext
+            && lhs.showsListenButton == rhs.showsListenButton
             && lhs.hits == rhs.hits
             && lhs.query == rhs.query
             && lhs.selectedHitID == rhs.selectedHitID
@@ -4041,12 +4068,32 @@ private struct ChatRowView: View, Equatable {
         switch item {
         case .work(let work):
             workView(work)
-        case .reply(_, let text, _):
-            ChatMarkdownView(markdown: text, parseImages: replyImageContext != nil)
-                .environment(\.chatReplyImageContext, replyImageContext)
-                .stableContextMenu { messageMenu(text, markdown: true, offersMarkdown: true) }
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("chat-reply")
+        case .reply(let replyID, let text, _):
+            VStack(alignment: .leading, spacing: DesignTokens.Space.stackSmall) {
+                ChatMarkdownView(markdown: text, parseImages: replyImageContext != nil)
+                    .environment(\.chatReplyImageContext, replyImageContext)
+                if showsListenButton {
+                    Button {
+                        actions.listen(replyID, text)
+                    } label: {
+                        HStack(spacing: DesignTokens.Space.stackTight) {
+                            Image(systemName: "speaker.wave.2")
+                                .font(Typography.app(DesignTokens.Text.PillDetail.size, .medium))
+                            Text("Listen")
+                                .font(Typography.app(DesignTokens.Text.PillDetail.size, .medium))
+                        }
+                        .foregroundStyle(Palette.textDim)
+                        .padding(.vertical, DesignTokens.Space.stackTight)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Listen to reply")
+                    .accessibilityIdentifier("chat-listen")
+                }
+            }
+            .stableContextMenu { messageMenu(text, markdown: true, offersMarkdown: true, replyID: replyID) }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("chat-reply")
         case .note(_, let tsMs, let note):
             noteCard(note, tsMs: tsMs)
         case .plan:
@@ -4178,7 +4225,17 @@ private struct ChatRowView: View, Equatable {
     /// `markdown`: the text is rendered markdown (a reply or a thought), so Copy and Select
     /// Text give it as read, without the syntax. Nothing is parsed until an entry is chosen.
     @MainActor @StableMenuBuilder
-    private func messageMenu(_ text: String, markdown: Bool, offersMarkdown: Bool = false) -> [StableMenuItem] {
+    private func messageMenu(
+        _ text: String,
+        markdown: Bool,
+        offersMarkdown: Bool = false,
+        replyID: String? = nil
+    ) -> [StableMenuItem] {
+        if let replyID {
+            StableMenuItem("Listen", systemImage: "speaker.wave.2") {
+                actions.listen(replyID, text)
+            }
+        }
         StableMenuItem("Copy", systemImage: "doc.on.doc") {
             ChatClipboard.write(markdown ? ChatMessageText.plain(text) : text)
         }
@@ -4813,5 +4870,166 @@ enum ChatDay {
         let line = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text
         if let end = line.range(of: ". ") { return String(line[..<end.lowerBound]) + "." }
         return line
+    }
+}
+
+// MARK: - Listen mini player
+
+/// Compact floating player above the composer while `ReplyListener` is preparing, playing,
+/// paused, or reporting an error. Observes `ReplyListener.shared` in isolation so playback
+/// progress ticks never re-evaluate the chat transcript rows.
+private struct ChatListenPlayerBar: View {
+    @ObservedObject private var listener = ReplyListener.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            if listener.state != .idle {
+                content
+                    .padding(.horizontal, DesignTokens.Space.screenInset)
+                    .padding(.vertical, DesignTokens.Space.stackMedium)
+                    .gramGlass(
+                        RoundedRectangle(cornerRadius: DesignTokens.Radius.group, style: .continuous),
+                        interactive: false
+                    )
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("listen-player")
+                    .transition(AppMotion.floatingPillTransition(reduceMotion: reduceMotion))
+            }
+        }
+        .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: listener.state)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch listener.state {
+        case .idle:
+            EmptyView()
+        case .preparing:
+            HStack(spacing: DesignTokens.Space.stackMedium) {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(Palette.textDim)
+                Text("Preparing audio…")
+                    .font(Typography.app(DesignTokens.Text.PillName.size, DesignTokens.Text.PillName.weight))
+                    .foregroundStyle(Palette.text)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("listen-status")
+                Spacer(minLength: DesignTokens.Space.stackMedium)
+                stopButton
+            }
+        case .playing, .paused:
+            HStack(spacing: DesignTokens.Space.stackMedium) {
+                Button {
+                    listener.togglePlayPause()
+                } label: {
+                    Image(systemName: listener.state == .playing ? "pause.fill" : "play.fill")
+                        .font(Typography.app(DesignTokens.Text.PillName.size, .semibold))
+                        .foregroundStyle(Palette.text)
+                        .frame(width: DesignTokens.Size.control, height: DesignTokens.Size.control)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(listener.state == .playing ? "Pause" : "Play")
+                .accessibilityIdentifier("listen-play-pause")
+
+                VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
+                    HStack(spacing: DesignTokens.Space.stackSmall) {
+                        Text(playbackStatusLabel)
+                            .font(Typography.app(DesignTokens.Text.PillName.size, DesignTokens.Text.PillName.weight))
+                            .foregroundStyle(Palette.text)
+                            .lineLimit(1)
+                            .accessibilityIdentifier("listen-status")
+                        Spacer(minLength: 0)
+                        if listener.durationSeconds > 0 {
+                            Text("\(formatTime(listener.elapsedSeconds)) / \(formatTime(listener.durationSeconds))")
+                                .font(Typography.machine(DesignTokens.Text.AccountLabel.size))
+                                .foregroundStyle(Palette.textFaint)
+                                .monospacedDigit()
+                                .lineLimit(1)
+                        }
+                    }
+                    ProgressView(value: min(1, max(0, listener.progress)))
+                        .tint(Palette.brand)
+                        .accessibilityHidden(true)
+                }
+
+                Button {
+                    listener.cycleSpeed()
+                } label: {
+                    Text(ReplySpeechSpeed.label(for: listener.speed))
+                        .font(Typography.machine(DesignTokens.Text.PillDetail.size, .semibold))
+                        .foregroundStyle(Palette.textDim)
+                        .padding(.horizontal, DesignTokens.Space.stackSmall)
+                        .frame(minHeight: DesignTokens.Size.control)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Playback speed \(ReplySpeechSpeed.label(for: listener.speed))")
+                .accessibilityIdentifier("listen-speed")
+
+                stopButton
+            }
+        case .failed(let message):
+            VStack(alignment: .leading, spacing: DesignTokens.Space.stackSmall) {
+                HStack(alignment: .top, spacing: DesignTokens.Space.stackSmall) {
+                    StatusDot(.died)
+                        .padding(.top, DesignTokens.Space.stackTight)
+                    Text(message)
+                        .font(Typography.app(DesignTokens.Text.PillDetail.size))
+                        .foregroundStyle(Palette.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("listen-status")
+                    Spacer(minLength: DesignTokens.Space.stackSmall)
+                    stopButton
+                }
+                HStack(spacing: DesignTokens.Space.stackLarge) {
+                    Button("Retry") {
+                        listener.retry()
+                    }
+                    .font(Typography.app(DesignTokens.Text.PillName.size, .semibold))
+                    .foregroundStyle(Palette.brand)
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("listen-retry")
+
+                    Button("Use device voice") {
+                        listener.useDeviceVoice()
+                    }
+                    .font(Typography.app(DesignTokens.Text.PillName.size, .semibold))
+                    .foregroundStyle(Palette.textDim)
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("listen-device-voice")
+
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+    }
+
+    private var playbackStatusLabel: String {
+        let base = listener.state == .playing ? "Playing" : "Paused"
+        return listener.usingDeviceVoice ? "\(base) · Device voice" : base
+    }
+
+    private var stopButton: some View {
+        Button {
+            listener.stop()
+        } label: {
+            Image(systemName: "xmark")
+                .font(Typography.app(DesignTokens.Text.PillDetail.size, .semibold))
+                .foregroundStyle(Palette.textDim)
+                .frame(width: DesignTokens.Size.control, height: DesignTokens.Size.control)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Stop listening")
+        .accessibilityIdentifier("listen-stop")
+    }
+
+    private func formatTime(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(seconds.rounded(.down)))
+        let mins = total / 60
+        let secs = total % 60
+        return String(format: "%d:%02d", mins, secs)
     }
 }

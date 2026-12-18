@@ -123,6 +123,9 @@ final class SpeechDictator: ObservableObject {
         // a rapid double-tap would otherwise install a SECOND tap on the input node (a crash).
         guard state != .requesting, state != .recording, state != .transcribing else { return }
 
+        // Stop any reply audio playback before dictation configures the audio session.
+        ReplyListener.shared.stopForDictation()
+
         let prefs = VoicePreferencesStore.shared
         let config = prefs.configuration
         activeContext = context
