@@ -114,6 +114,45 @@ final class LiveEventsTests: XCTestCase {
         }
     }
 
+    /// The Agents-search watchdog hang (0x8BADF00D, builds 307-309): the search's keyboard
+    /// redrew and relaid out every pane kept warm behind the list, on every keyboard frame.
+    /// Opening the search, typing and closing it must not redraw the hidden panes.
+    func testAgentSearchKeyboardDoesNotRedrawPanesKeptBehindTheList() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "Panes are kept behind the list on iPhone")
+        let app = XCUIApplication.launched(mock: "rosterlive")
+        XCTAssertTrue(row(app, "w1:p000").exists(within: 15), "the roster should be listed")
+        _ = waitForSettledSubscription(app)
+        let back = app.buttons["Back"].firstMatch
+        for pane in ["w1:p000", "w1:p001", "w1:p002"] {
+            let agent = row(app, pane)
+            XCTAssertTrue(poll(5, every: 0.25) { agent.isHittable }, "\(pane) on the list")
+            agent.tap()
+            XCTAssertTrue(back.exists(within: 10), "\(pane)'s pane should open")
+            back.tap()
+        }
+        XCTAssertTrue(poll(5, every: 0.25) { row(app, "w1:p000").isHittable }, "back on the list")
+        // Kept: the panes' open and close renders land before the count is taken.
+        Thread.sleep(forTimeInterval: 1.5)
+        let before = renders(app)
+        XCTAssertGreaterThan(before.panes, 0, "the opened panes were counted: \(before)")
+
+        let toggle = app.buttons["agent-search-toggle"].firstMatch
+        toggle.tap()
+        let search = app.textFields["agent-search"]
+        XCTAssertTrue(search.exists(within: 5), "the search field opens")
+        XCTAssertTrue(app.keyboards.firstMatch.exists(within: 5), "the software keyboard is what this test exercises")
+        search.typeText("agent-00")
+        XCTAssertTrue(poll(5, every: 0.25) { row(app, "w1:p002").exists && !row(app, "w1:p049").exists },
+                      "the search filters the list")
+        toggle.tap()
+        XCTAssertTrue(poll(5, every: 0.25) { !app.keyboards.firstMatch.exists }, "closing the search hides the keyboard")
+        // Kept: the keyboard's hide animation and the probe's 250 ms sample land.
+        Thread.sleep(forTimeInterval: 1)
+        let after = renders(app)
+        XCTAssertLessThanOrEqual(after.panes - before.panes, 2,
+                                 "the hidden panes do not redraw for the search keyboard: \(before) → \(after)")
+    }
+
     /// In compact width the terminal covers the whole list. A background burst still
     /// updates the live board, but neither a pane nor the covered rows need rebuilding.
     func testStatusBurstBehindAnOpenPhonePaneKeepsThePaneResponsive() throws {
