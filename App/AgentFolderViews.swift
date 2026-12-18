@@ -21,6 +21,9 @@ struct AgentFolderRow: View {
     }
 
     var body: some View {
+        #if DEBUG
+        let _ = RosterRenderCounts.recordFolder()
+        #endif
         HStack(alignment: .center, spacing: 0) {
             Color.clear.frame(width: DesignTokens.Space.rowLead, height: 1)
             AgentFolderPicture(members: Array(summary.members.prefix(4)),

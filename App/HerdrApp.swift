@@ -2715,6 +2715,9 @@ struct TerminalHomeView: View {
     /// re-derives, so counts and grouping stay honest for the filtered view.
     private var visibleSections: [(group: AgentGroup, rows: [AgentRow])] {
         guard !search.isEmpty else { return fullList.sections }
+        #if DEBUG
+        RosterRenderCounts.recordFilter()
+        #endif
         let filtered = agents.filter {
             $0.displayName.localizedCaseInsensitiveContains(search)
                 // The raw name still carries the peer's alias; keep searching it so
@@ -3505,6 +3508,9 @@ struct TerminalHomeView: View {
     }
 
     var body: some View {
+        #if DEBUG
+        let _ = RosterRenderCounts.recordHome()
+        #endif
         // Observe the text-size setting so the home re-renders at the new
         // `Typography.scale` on change (identity unchanged → @State preserved).
         let _ = uiFontScale
