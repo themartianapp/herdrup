@@ -22,7 +22,11 @@ extension GramAttachmentPrompt {
 
     /// Recognize only a complete envelope produced by our formatter. No command is
     /// executed, and any unrecognized or edited envelope stays ordinary message text.
-    public static func parse(_ prompt: String) -> Parsed? {
+    public static func parse(_ text: String) -> Parsed? {
+        // An agent's transcript may keep whitespace the terminal added after the
+        // envelope (omp recorded a 7-file batch as "….png.] "); it is not part of it.
+        var prompt = Substring(text)
+        while prompt.last?.isWhitespace == true { prompt = prompt.dropLast() }
         guard prompt.hasSuffix(".]") else { return nil }
         let caption: String
         let reference: Substring
@@ -77,10 +81,35 @@ extension GramAttachmentPrompt {
         // This also verifies every output path, closing instruction, declared count,
         // extension and separator; arbitrary text that resembles a shell command is not hidden.
         guard Set(delivered.map(\.messageID)).count == delivered.count,
-              text(caption, delivered: delivered) == prompt else { return nil }
+              Self.text(caption, delivered: delivered) == prompt else { return nil }
         return Parsed(caption: caption, files: delivered.map {
             TranscriptAttachment(id: $0.messageID, name: $0.name, isImage: $0.isImage, messageID: $0.messageID)
         })
+    }
+
+    /// The Gram message behind a download path our envelope names
+    /// (`/tmp/herdr-photo-<id>.png`, `/tmp/herdr-file-<id>.pdf`), or nil for any other
+    /// path. The agent may have saved the file somewhere else, or `/tmp` may have been
+    /// cleaned, so a preview of that path falls back to the Gram file itself.
+    public static func messageID(forDownloadPath path: String) -> String? {
+        let stem: Substring
+        if path.hasPrefix("/tmp/herdr-photo-") {
+            stem = path.dropFirst("/tmp/herdr-photo-".count)
+        } else if path.hasPrefix("/tmp/herdr-file-") {
+            stem = path.dropFirst("/tmp/herdr-file-".count)
+        } else {
+            return nil
+        }
+        var id = stem
+        if let dot = stem.firstIndex(of: ".") {
+            let ext = stem[stem.index(after: dot)...]
+            guard !ext.isEmpty, ext.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else { return nil }
+            id = stem[..<dot]
+        }
+        guard id.hasPrefix("gram-"), id.count > 5, id.utf8.allSatisfy({ byte in
+            byte == 45 || byte == 95 || (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte)
+        }) else { return nil }
+        return String(id)
     }
 
     private static func validName(_ name: String) -> Bool {

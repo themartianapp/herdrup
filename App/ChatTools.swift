@@ -48,6 +48,18 @@ final class ChatTools {
         let data: Data
     }
 
+    /// A file the chat names, read from the agent's machine. A Gram download path from
+    /// an attachment prompt that is not there (the agent saved it elsewhere, or `/tmp`
+    /// was cleaned) is read from the Gram message instead.
+    private static func read(_ path: String, agent: AgentInfo, client: HerdrClient) async throws -> Data {
+        do {
+            return try await client.chatFile(path: path, agent: agent)
+        } catch ChatFileError.notFound {
+            guard let id = GramAttachmentPrompt.messageID(forDownloadPath: path) else { throw ChatFileError.notFound }
+            return try await client.gramGetFile(id: id).data
+        }
+    }
+
     func open(_ path: String, agent: AgentInfo?, client: HerdrClient,
               attachment: (message: GramMessage, downloads: GramDownloadStore)? = nil) {
         request?.cancel()
@@ -82,10 +94,10 @@ final class ChatTools {
                     if ScreenshotMock.mode == .chatView, let fixture = ChatUXSmoke.file(path) {
                         data = fixture
                     } else {
-                        data = try await client.chatFile(path: path, agent: agent)
+                        data = try await Self.read(path, agent: agent, client: client)
                     }
                     #else
-                    data = try await client.chatFile(path: path, agent: agent)
+                    data = try await Self.read(path, agent: agent, client: client)
                     #endif
                 }
                 guard !Task.isCancelled, let self else { return }
