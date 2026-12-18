@@ -12384,7 +12384,11 @@ struct MockTransport: HerdrTransport {
             return backfill ? Self.backfillRead() : MockWireFixtures.agentRead
         }
         if requestLine.contains("gram.mark_read") {
-            Self.gramOwnerReads.markRead(Self.requestParamID(requestLine))
+            let id = Self.requestParamID(requestLine)
+            if Self.gramMarkReadFailures.shouldRefuse(id) {
+                return Self.gramListRefused
+            }
+            Self.gramOwnerReads.markRead(id)
             return #"{"id":"mock","result":{}}"#
         }
         if requestLine.contains("gram.list") {
@@ -12399,6 +12403,15 @@ struct MockTransport: HerdrTransport {
             else if Self.gramImageCount > 0 { list = Self.gramListWithImages }
             else if Self.gramExpiresSaved { list = await Self.gramListExpiringSaved() }
             else if Self.gramHtml { list = Self.gramListWithHtml }
+            else if Self.gramWarmArrival.isEnabled, Self.isGramHeadPoll(requestLine), !Self.isForkProbe(requestLine) {
+                let stage = Self.gramWarmArrival.nextStage()
+                if stage == .delayedArrival {
+                    try? await Task.sleep(nanoseconds: 400_000_000)
+                }
+                list = stage == .initialRead
+                    ? Self.markingAllRead(MockWireFixtures.gramList)
+                    : Self.gramListWithWarmArrivalUnread
+            }
             else { list = Self.gramNewer ? Self.gramListWithNewer : MockWireFixtures.gramList }
             let answer = Self.applyingOwnerReads(reads, to: Self.gramAllRead ? Self.markingAllRead(list) : list)
             if Self.gramHoldsPollAcrossRead, Self.isGramHeadPoll(requestLine) {
@@ -12718,6 +12731,16 @@ struct MockTransport: HerdrTransport {
     /// through.
     private static let gramListFailures = GramListFailureGate()
 
+    /// `HERDR_MOCK_GRAM_MARK_READ_FAIL=1`: refuses the first `gram.mark_read` attempt per
+    /// message ID (simulating a transient wake/reconnect error), then succeeds on retry.
+    private static let gramMarkReadFailures = GramMarkReadFailureGate()
+
+    /// `HERDR_MOCK_GRAM_WARM_ARRIVAL=1`: first head `gram.list` answers all-read (0 unread) so
+    /// `GramInboxStore` warms up, then the second head `gram.list` (returning from another tab)
+    /// pauses 400 ms (simulating SSH latency while the feed lands on stale 0-unread data) and
+    /// delivers 7 new unread messages spanning more than one screen.
+    private static let gramWarmArrival = GramWarmArrivalGate()
+
     /// The refusal `HERDR_MOCK_GRAM_LIST_FAIL` answers a head list with.
     static let gramListRefused =
         #"{"id":"mock","error":{"code":"internal","message":"The gram store is unreachable."}}"#
@@ -12790,6 +12813,12 @@ struct MockTransport: HerdrTransport {
         MockWireFixtures.gramList.replacingOccurrences(
             of: #""messages":["#,
             with: #""messages":["# + gramNewerRows(unread: gramNewerSetting == "unread") + ",")
+    }
+
+    static var gramListWithWarmArrivalUnread: String {
+        markingAllRead(MockWireFixtures.gramList).replacingOccurrences(
+            of: #""messages":["#,
+            with: #""messages":["# + gramNewerRows(unread: true) + ",")
     }
 
     /// `HERDR_MOCK_GRAM_READ=1`: every message in `gram.list` answers read, so the feed has
@@ -12996,6 +13025,50 @@ final class GramListFailureGate: @unchecked Sendable {
     func reset() { lock.withLock { headLists = 0 } }
 }
 
+/// `HERDR_MOCK_GRAM_MARK_READ_FAIL=1` gate: refuses the first `gram.mark_read` attempt for
+/// each message ID, then lets retries succeed, modeling a transient wake/reconnect failure.
+final class GramMarkReadFailureGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private let enabled: Bool
+    private var failedOnce: Set<String> = []
+
+    init(enabled: Bool = ProcessInfo.processInfo.environment["HERDR_MOCK_GRAM_MARK_READ_FAIL"] == "1") {
+        self.enabled = enabled
+    }
+
+    func shouldRefuse(_ id: String) -> Bool {
+        guard enabled, !id.isEmpty else { return false }
+        return lock.withLock { failedOnce.insert(id).inserted }
+    }
+
+    func reset() { lock.withLock { failedOnce = [] } }
+}
+
+/// `HERDR_MOCK_GRAM_WARM_ARRIVAL=1` gate: serves an all-read head list on the first visit,
+/// then delays the second head list by 400 ms and serves 7 new unread messages so tests
+/// exercise a warm/cached open where live unread rows arrive after the feed landed on 0 unread.
+final class GramWarmArrivalGate: @unchecked Sendable {
+    enum Stage { case initialRead, delayedArrival, arrived }
+    private let lock = NSLock()
+    let isEnabled: Bool
+    private var headLists = 0
+
+    init(enabled: Bool = ProcessInfo.processInfo.environment["HERDR_MOCK_GRAM_WARM_ARRIVAL"] == "1") {
+        self.isEnabled = enabled
+    }
+
+    func nextStage() -> Stage {
+        lock.withLock {
+            headLists += 1
+            if headLists == 1 { return .initialRead }
+            if headLists == 2 { return .delayedArrival }
+            return .arrived
+        }
+    }
+
+    func reset() { lock.withLock { headLists = 0 } }
+}
+
 /// The mock daemon's read state: the ids `gram.mark_read` marked, which later `gram.list`
 /// answers report read (`MockTransport.applyingOwnerReads`), plus what
 /// `HERDR_MOCK_GRAM_HOLD_POLL` needs to hold a poll across the next mark.
@@ -13092,6 +13165,8 @@ extension MockTransport {
         gramGetFileRecorder.reset()
         gramOwnerReads.reset()
         gramListFailures.reset()
+        gramMarkReadFailures.reset()
+        gramWarmArrival.reset()
         GramPostFailureCounter.resetForUITest()
         GramPagingMock.shared.reset()
     }

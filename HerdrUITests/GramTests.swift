@@ -296,6 +296,115 @@ final class GramTests: XCTestCase {
                       "tapping Read all should drive the unread count to zero")
     }
 
+    /// Opening Gram when all unread messages (`g2`–`g4`) are visible on screen clears the
+    /// unread badge/count automatically without tapping Read all (both iPhone and iPad).
+    func testVisibleUnreadMessagesAreMarkedReadAutomaticallyWithoutReadAll() {
+        let app = launchGram()
+        assertOpensAtTheUnreadRule(app, count: 3)
+        XCTAssertTrue(waitUntilUnreadBadgeClears(app, timeout: 6),
+                      "visible unread messages should clear the unread count automatically without tapping Read all")
+    }
+
+    /// With `HERDR_MOCK_GRAM_NEWER=unread` (10 unread total: `g4`–`g2` visible at open, 7
+    /// newer unread messages below the fold), visible messages mark read while unseen
+    /// messages scrolled out of view stay unread until seen or Read all is tapped.
+    func testUnseenUnreadMessagesBelowTheFoldStayUnread() {
+        let app = launchGram(environment: ["HERDR_MOCK_GRAM_NEWER": "unread"])
+        assertOpensAtTheUnreadRule(app, count: 10)
+        if hasSidebar {
+            let readAll = app.buttons["Read all"].firstMatch
+            XCTAssertTrue(readAll.exists(within: 5),
+                          "unseen unread messages below the fold must keep Read all visible")
+            // Confirm it does not clear to zero while unseen messages remain off screen.
+            XCTAssertFalse(waitForPredicate(NSPredicate(format: "exists == false"), object: readAll, timeout: 2),
+                           "off-screen unread messages must not be marked read automatically")
+        } else {
+            let badge = unreadIndicator(in: app)
+            XCTAssertTrue(badge.exists(within: 5),
+                          "unseen unread messages below the fold must keep the unread count visible")
+            // Visible rows (`g4`–`g2`) should mark read so the count drops below 10, while
+            // off-screen rows stay unread (> 0).
+            let droppedPartially = poll(5, every: 0.25) {
+                guard badge.exists else { return false }
+                let label = badge.label
+                return label.contains("unread") && label != "10 unread"
+            }
+            XCTAssertTrue(droppedPartially,
+                          "visible unread rows should mark read while unseen rows below the fold stay unread; badge was '\(badge.exists ? badge.label : "gone")'")
+            XCTAssertTrue(badge.exists, "off-screen unread messages must keep the unread count above zero")
+        }
+    }
+
+    /// Returning to a warm/cached Gram inbox (previously loaded with 0 unread) when new unread
+    /// messages arrive after a realistic SSH delay must land on the first unread row below the
+    /// floating header and mark the visible unread rows read automatically, rather than jumping
+    /// past them to the bottom and leaving earlier unread messages unseen.
+    func testWarmCachedOpenWithNewUnreadMessagesOpensAtFirstUnreadAndMarksVisibleRead() {
+        let app = launchGram(environment: ["HERDR_MOCK_GRAM_WARM_ARRIVAL": "1"])
+        // Visit 1: warms `GramInboxStore` with 0 unread (`g1`–`g10` all read).
+        let newestRead = app.descendants(matching: .any)["gram-bubble-g1"]
+        XCTAssertTrue(newestRead.exists(within: 10), "warm visit 1 should load the read inbox")
+        XCTAssertTrue(waitForPredicate(NSPredicate(format: "hittable == true"), object: newestRead, timeout: 5),
+                      "warm visit 1 should land on the newest read message")
+        XCTAssertFalse(app.descendants(matching: .any)["gram-unread-rule"].exists,
+                       "warm visit 1 has nothing unread")
+
+        // Leave Gram for Agents, then return so `WindowedBottomFeed` mounts immediately on the
+        // stale 0-unread store while the live `gram.list` (400 ms delay, 7 new unread) is in flight.
+        let agentsTab = app.buttons["Agents"].firstMatch
+        XCTAssertTrue(agentsTab.exists(within: 5), "Agents tab should be reachable")
+        agentsTab.tap()
+        openGramTab(app)
+
+        // Live snapshot arrives with 7 new unread messages (`gn1`..`gn13` odd): the feed must
+        // re-open at `gn1` below the floating header (not jump past it to `gn14` at the bottom).
+        assertOpensAtTheUnreadRule(app, count: 7)
+        if !hasSidebar {
+            let badge = unreadIndicator(in: app)
+            let droppedPartially = poll(5, every: 0.25) {
+                guard badge.exists else { return false }
+                let label = badge.label
+                return label.contains("unread") && label != "7 unread"
+            }
+            XCTAssertTrue(droppedPartially,
+                          "visible unread rows after a warm/cached open should mark read automatically; badge was '\(badge.exists ? badge.label : "gone")'")
+        }
+    }
+
+    /// Transient `gram.mark_read` failures on open (e.g. waking from background while SSH
+    /// reconnects, combined with failing/backed-off polls) must retry automatically after
+    /// cooldown and clear the unread count without tapping Read all.
+    func testTransientMarkReadFailureRetriesAutomaticallyWithoutReadAll() {
+        let app = launchGram(environment: [
+            "HERDR_MOCK_GRAM_MARK_READ_FAIL": "1",
+            "HERDR_MOCK_GRAM_LIST_FAIL": "1",
+        ])
+        assertOpensAtTheUnreadRule(app, count: 3)
+        // First mark_read wave fails (3 s cooldown) and later polls fail (30 s backoff), so
+        // only the scheduled read-retry clears the visible unread rows within 8 s.
+        XCTAssertTrue(waitUntilUnreadBadgeClears(app, timeout: 8),
+                      "visible unread messages must retry and clear automatically after a transient mark_read failure without tapping Read all")
+    }
+
+    /// Existing unread indicator on both `origin/main` and this branch (no fix-only identifier):
+    /// iPad/Mac: the sidebar "Read all" button only renders while unread > 0.
+    /// iPhone: the header capsule's `staticText` with accessibilityLabel "\(unreadCount) unread"
+    /// (excluding the feed's `gram-unread-rule` divider, which also ends with " unread").
+    private func unreadIndicator(in app: XCUIApplication) -> XCUIElement {
+        if hasSidebar {
+            return app.buttons["Read all"].firstMatch
+        }
+        return app.staticTexts.matching(
+            NSPredicate(format: "label ENDSWITH %@ AND identifier != %@", " unread", "gram-unread-rule")
+        ).firstMatch
+    }
+
+    /// Waits for the unread badge/button to disappear without tapping Read all.
+    private func waitUntilUnreadBadgeClears(_ app: XCUIApplication, timeout: TimeInterval) -> Bool {
+        let indicator = unreadIndicator(in: app)
+        return waitForPredicate(NSPredicate(format: "exists == false"), object: indicator, timeout: timeout)
+    }
+
     /// A poll in flight across Read all must not bring the count back: its answer was
     /// computed before the marks landed. `HERDR_MOCK_GRAM_HOLD_POLL` holds a head list
     /// until a second after the first `gram.mark_read`; Refresh, in the same sheet just
