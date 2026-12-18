@@ -22,6 +22,17 @@ enum ChatUXSmoke {
     /// 1x1 dark PNG for the smoke image thumbnail fixture.
     private static let smokePNGData = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==") ?? Data()
 
+    /// ~1 s of valid silent MPEG-1 Layer 3 frames (44.1 kHz, 128 kbps, 417 bytes/frame)
+    /// for testing inline media playback in Preview and QuickLook fallback on iPhone.
+    private static let smokeMP3Data: Data = {
+        var frame = Data([0xFF, 0xFB, 0x90, 0x00])
+        frame.append(Data(repeating: 0, count: 413))
+        var out = Data()
+        out.reserveCapacity(frame.count * 40)
+        for _ in 0..<40 { out.append(frame) }
+        return out
+    }()
+
     static func file(_ path: String) -> Data? {
         guard ProcessInfo.processInfo.environment["HERDR_CHAT_UX_TOOLS"] == "1", path == document else { return nil }
         return releaseNotesData
@@ -305,6 +316,7 @@ enum ChatUXSmoke {
 
     private static let toolsGramFiles: [String: (name: String, mime: String, data: Data)] = [
         releaseGramID: (document, "text/markdown", releaseNotesData),
+        "ux-gram-audio": ("Audio/Sample.mp3", "audio/mpeg", smokeMP3Data),
         "ux-gram-chart": ("Metrics/Latency.png", "image/png", smokePNGData),
         "ux-gram-other-agent": ("OtherAgent.md", "text/markdown", Data("Other agent file".utf8)),
         "ux-gram-other-host": ("RemoteHost.md", "text/markdown", Data("Remote host file".utf8)),
@@ -336,6 +348,20 @@ enum ChatUXSmoke {
                             "size": releaseNotesData.count,
                             "mime": "text/markdown",
                             "sha256": "ux-release-sha256",
+                        ],
+                    ],
+                    [
+                        "id": "ux-gram-audio",
+                        "direction": "agent_to_owner",
+                        "from": "herdr-app",
+                        "text": "Sample audio clip",
+                        "created_unix_ms": timestamp - 30_000,
+                        "read_by_owner": true,
+                        "file": [
+                            "name": "Audio/Sample.mp3",
+                            "size": smokeMP3Data.count,
+                            "mime": "audio/mpeg",
+                            "sha256": "ux-audio-sha256",
                         ],
                     ],
                     [

@@ -150,10 +150,11 @@ targets:
       # WebKit backs the Gram HTML/SVG viewer (`HtmlWebView` / `WKWebView`). Linked
       # explicitly for the same reason as QuickLook/PhotosUI/StoreKit above.
       - sdk: WebKit.framework
-      # AVFoundation + Speech back voice dictation (`VoiceInput` / `MicButton`): audio
-      # capture (AVAudioEngine) and on-device transcription (SFSpeechRecognizer). Linked
+      # AVFoundation + AVKit + Speech back voice dictation (`VoiceInput` / `MicButton`) and
+      # inline media playback in Chat tools Preview (`ChatMediaPreview`). Linked
       # explicitly for the same reason as the frameworks above.
       - sdk: AVFoundation.framework
+      - sdk: AVKit.framework
       - sdk: Speech.framework
       # GameController backs hardware-keyboard detection for the iPad key-drive mode
       # (`GCKeyboard.coalesced` + the GCKeyboardDidConnect/Disconnect notifications in

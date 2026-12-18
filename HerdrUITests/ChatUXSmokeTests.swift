@@ -130,6 +130,62 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertTrue(poll(5, every: 0.1) { abs(chat.frame.width - initialWidth) < 1 })
     }
 
+    func testChatToolsFloatingPanelAndInlineMedia() {
+        let wide = UIDevice.current.userInterfaceIdiom == .pad
+        if wide {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            rotated = true
+        }
+        let app = launch(environment: ["HERDR_CHAT_UX_TOOLS": "1", "HERDR_CHAT_UX_STATIC": "1"])
+        XCTAssertTrue(app.staticTexts["chat-model"].exists(within: 12))
+        app.buttons["chat-tools-toggle"].tap()
+
+        let panel = element(app, "chat-tools-panel")
+        XCTAssertTrue(panel.exists(within: 5), app.debugDescription)
+
+        // Icon switch has all 4 tools and shows the current tool title.
+        let toolTitle = app.staticTexts["chat-tools-title"].firstMatch
+        XCTAssertTrue(toolTitle.exists(within: 5), app.debugDescription)
+        for (id, name) in [("preview", "Preview"), ("terminal", "Terminal"), ("prompts", "Prompts"), ("files", "Files")] {
+            let tab = app.buttons["chat-tool-" + id]
+            XCTAssertTrue(tab.exists(within: 5), "Missing chat tool icon tab \(id)")
+            tab.tap()
+            XCTAssertTrue(tab.isSelected)
+            XCTAssertEqual(toolTitle.label, name)
+        }
+
+        if wide {
+            // Floating panel starts near the top under the status bar (not ~185 pt down).
+            XCTAssertLessThan(panel.frame.minY, 80,
+                              "Docked tools panel should start near the top safe area, got minY=\(panel.frame.minY)")
+            // Page header buttons stay inside the chat column and never overlap the panel.
+            for id in ["terminal-find", "terminal-refresh"] {
+                let button = app.buttons[id].firstMatch
+                if button.exists {
+                    XCTAssertLessThanOrEqual(button.frame.maxX, panel.frame.minX + 1,
+                                             "Header button \(id) overlaps tools panel")
+                }
+            }
+        }
+
+        let audio = app.buttons["Audio/Sample.mp3"].firstMatch
+        XCTAssertTrue(audio.exists(within: 8), app.debugDescription)
+        audio.tap()
+
+        if wide {
+            let player = element(app, "preview-media-player")
+            XCTAssertTrue(player.exists(within: 8), app.debugDescription)
+            XCTAssertTrue(app.buttons["preview-media-play-pause"].firstMatch.exists(within: 5))
+            XCTAssertTrue(app.buttons["preview-media-fullscreen"].firstMatch.exists(within: 5))
+            XCTAssertEqual(toolTitle.label, "Preview")
+            record(app, "Chat tools - floating panel inline media", fullScreen: true)
+        } else {
+            // iPhone has no docked panel and keeps the full-screen QuickLook viewer.
+            XCTAssertFalse(element(app, "preview-media-player").exists(within: 2))
+            record(app, "Chat tools - phone full screen media", fullScreen: true)
+        }
+    }
+
     func testChatToolsSlidePreservesTheSelectedTabAndDraft() {
         let app = launch(environment: ["HERDR_NO_ANIMATIONS": "0", "HERDR_CHAT_UX_TOOLS": "1", "HERDR_CHAT_UX_STATIC": "1"])
         let toggle = app.buttons["chat-tools-toggle"]
