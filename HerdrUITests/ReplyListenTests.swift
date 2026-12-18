@@ -62,6 +62,9 @@ final class ReplyListenTests: XCTestCase {
         let status = app.staticTexts["listen-status"].firstMatch
         XCTAssertTrue(status.exists(within: 5), app.debugDescription)
         XCTAssertTrue(status.label.contains("Playing"), "Expected Playing status, got \(status.label)")
+        // The composer turns into the player; the hidden composer keeps the draft and says so.
+        XCTAssertTrue(app.staticTexts["listen-draft-kept"].firstMatch.exists, app.debugDescription)
+        XCTAssertFalse(draft.exists && draft.isHittable, "The composer must be hidden behind the player while listening")
         record(app, "Listen - playing")
 
         // Pause then resume.

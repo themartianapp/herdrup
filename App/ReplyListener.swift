@@ -31,7 +31,19 @@ final class ReplyListener: ObservableObject {
         let agentName: String?
     }
 
-    @Published private(set) var state: State = .idle
+    /// Whether a reply is being listened to. Published only when that flips, so the composer
+    /// slot (`ChatListenComposerSwap`) swaps without re-evaluating the pane on every tick.
+    final class Activity: ObservableObject {
+        @Published fileprivate(set) var isActive = false
+    }
+    let activity = Activity()
+
+    @Published private(set) var state: State = .idle {
+        didSet {
+            let active = state != .idle
+            if activity.isActive != active { activity.isActive = active }
+        }
+    }
     @Published private(set) var activeMessageID: String?
     @Published private(set) var activeAgentName: String?
     @Published private(set) var progress: Double = 0

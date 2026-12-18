@@ -1782,12 +1782,6 @@ struct ChatView: View {
         }
         // The resizer's width is the chat's whole width: the most the column can take.
         .conversationColumnResizer(.chat)
-        .overlay(alignment: .bottom) {
-            ChatListenPlayerBar()
-                .conversationColumn(true)
-                .padding(.horizontal, DesignTokens.Space.screenInset)
-                .padding(.bottom, DesignTokens.Space.stackMedium)
-        }
         // The up arrow sits in the bottom-right corner, clear of the reading column (owner chose
         // proposal C, 2026-11-07): a 40 pt circle whose right edge lines up with the composer's,
         // 12 pt above it. Its 44 pt tap box is 2 pt larger each side, hence 11 and 5. In the
@@ -4875,29 +4869,75 @@ enum ChatDay {
 
 // MARK: - Listen mini player
 
-/// Compact floating player above the composer while `ReplyListener` is preparing, playing,
-/// paused, or reporting an error. Observes `ReplyListener.shared` in isolation so playback
-/// progress ticks never re-evaluate the chat transcript rows.
-private struct ChatListenPlayerBar: View {
-    @ObservedObject private var listener = ReplyListener.shared
+/// While a reply is being listened to in Chat, the composer card turns into its player (owner
+/// chose proposal D, 2026-12-18): same place and shape, so nothing floats over the chat. The
+/// composer stays mounted underneath, hidden, so its draft is kept; × stops and brings it back.
+/// Observes only `ReplyListener.Activity`, which changes when listening starts or ends, so the
+/// pane does not re-evaluate on every progress tick; the player observes the rest.
+struct ChatListenComposerSwap<Composer: View>: View {
+    private let enabled: Bool
+    private let hasDraft: Bool
+    private let cardInsets: EdgeInsets
+    private let onShow: () -> Void
+    private let composer: Composer
+    @ObservedObject private var activity = ReplyListener.shared.activity
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var cardHeight: CGFloat = 0
+
+    init(enabled: Bool, hasDraft: Bool, cardInsets: EdgeInsets, onShow: @escaping () -> Void,
+         @ViewBuilder composer: () -> Composer) {
+        self.enabled = enabled
+        self.hasDraft = hasDraft
+        self.cardInsets = cardInsets
+        self.onShow = onShow
+        self.composer = composer()
+    }
 
     var body: some View {
-        ZStack {
-            if listener.state != .idle {
-                content
-                    .padding(.horizontal, DesignTokens.Space.screenInset)
-                    .padding(.vertical, DesignTokens.Space.stackMedium)
-                    .gramGlass(
-                        RoundedRectangle(cornerRadius: DesignTokens.Radius.group, style: .continuous),
-                        interactive: false
-                    )
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("listen-player")
-                    .transition(AppMotion.floatingPillTransition(reduceMotion: reduceMotion))
+        let playing = enabled && activity.isActive
+        composer
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
+            .opacity(playing ? 0 : 1)
+            .allowsHitTesting(!playing)
+            .accessibilityHidden(playing)
+            .overlay(alignment: .bottom) {
+                if playing {
+                    VStack(spacing: DesignTokens.Space.stackTight) {
+                        if hasDraft {
+                            Text("Draft kept · tap × to keep typing")
+                                .font(Typography.app(DesignTokens.Text.AccountLabel.size))
+                                .foregroundStyle(Palette.textFaint)
+                                .lineLimit(1)
+                                .accessibilityIdentifier("listen-draft-kept")
+                        }
+                        ChatListenPlayerBar(minHeight: max(0, cardHeight - cardInsets.top - cardInsets.bottom))
+                    }
+                    .padding(cardInsets)
+                    .transition(AppMotion.opacityTransition)
+                }
             }
-        }
-        .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: listener.state)
+            .animation(AppMotion.fade(reduceMotion: reduceMotion), value: playing)
+            .onChange(of: playing) { _, now in if now { onShow() } }
+    }
+}
+
+/// The composer-shaped player: preparing, playing or paused, or failed with Retry and the
+/// device voice. Observes `ReplyListener.shared` in isolation so playback progress ticks never
+/// re-evaluate the chat transcript rows or the pane.
+private struct ChatListenPlayerBar: View {
+    let minHeight: CGFloat
+    @ObservedObject private var listener = ReplyListener.shared
+
+    var body: some View {
+        content
+            .padding(.leading, ComposerStyle.surfacePadding)
+            .padding(.trailing, ComposerStyle.surfacePadding + DesignTokens.Space.stackTight)
+            .padding(.vertical, ComposerStyle.surfacePadding)
+            .frame(maxWidth: .infinity, minHeight: minHeight)
+            .fixedSize(horizontal: false, vertical: true)
+            .composerSurface(focused: false)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("listen-player")
     }
 
     @ViewBuilder
@@ -4925,9 +4965,10 @@ private struct ChatListenPlayerBar: View {
                 } label: {
                     Image(systemName: listener.state == .playing ? "pause.fill" : "play.fill")
                         .font(Typography.app(DesignTokens.Text.PillName.size, .semibold))
-                        .foregroundStyle(Palette.text)
-                        .frame(width: DesignTokens.Size.control, height: DesignTokens.Size.control)
-                        .contentShape(Rectangle())
+                        .foregroundStyle(Palette.surface)
+                        .frame(width: ComposerStyle.actionSize, height: ComposerStyle.actionSize)
+                        .background(Palette.text, in: Circle())
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(listener.state == .playing ? "Pause" : "Play")
@@ -4949,8 +4990,8 @@ private struct ChatListenPlayerBar: View {
                                 .lineLimit(1)
                         }
                     }
-                    ProgressView(value: min(1, max(0, listener.progress)))
-                        .tint(Palette.brand)
+                    ListenProgressBars(progress: listener.progress, seed: listener.activeMessageID ?? "")
+                        .frame(height: 16)
                         .accessibilityHidden(true)
                 }
 
@@ -5031,5 +5072,38 @@ private struct ChatListenPlayerBar: View {
         let mins = total / 60
         let secs = total % 60
         return String(format: "%d:%02d", mins, secs)
+    }
+}
+
+/// Playback progress drawn as a row of bars: played bars in `text`, the rest faint. The bar
+/// heights are a fixed pattern per reply (from its id), not the audio's loudness; they only
+/// give the progress the look the owner picked.
+private struct ListenProgressBars: View {
+    let progress: Double
+    let seed: String
+
+    var body: some View {
+        Canvas { context, size in
+            let barWidth: CGFloat = 2
+            let gap: CGFloat = 2
+            let count = max(1, Int((size.width + gap) / (barWidth + gap)))
+            let played = Int((Double(count) * min(1, max(0, progress))).rounded(.down))
+            var state = Self.fnv1a(seed)
+            for index in 0..<count {
+                state = state &* 6364136223846793005 &+ 1442695040888963407
+                let level = 0.3 + 0.7 * Double((state >> 33) % 1000) / 1000
+                let height = max(3, size.height * level)
+                let rect = CGRect(x: CGFloat(index) * (barWidth + gap), y: (size.height - height) / 2,
+                                  width: barWidth, height: height)
+                context.fill(Path(roundedRect: rect, cornerRadius: 1),
+                             with: .color(index < played ? Palette.text : Palette.textFaint.opacity(0.6)))
+            }
+        }
+    }
+
+    private static func fnv1a(_ text: String) -> UInt64 {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in text.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100_0000_01b3 }
+        return hash
     }
 }
