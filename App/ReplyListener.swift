@@ -583,7 +583,8 @@ final class ReplyListener: ObservableObject {
                 self.state = .failed("OpenRouter error (503): Simulated listen failure.")
                 return
             }
-            let wav = Self.makeFixtureWAV(durationSeconds: 3.0)
+            // Long enough that slow UI-test queries never outlast playback.
+            let wav = Self.makeFixtureWAV(durationSeconds: 30.0)
             self.playAudioData(wav)
         }
     }
