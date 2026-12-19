@@ -14,6 +14,12 @@ enum ChatTool: String, CaseIterable {
     }
 }
 
+/// The tools panel each agent had open, by pane, for this run of the app. A pane's page is
+/// rebuilt when the reader goes to another agent and back; the panel comes back as it was.
+@MainActor enum ChatToolsMemory {
+    static var open: [String: ChatTool] = [:]
+}
+
 /// One per owner pane. Only explicit opens read from the machine. Switching tabs,
 /// folding the phone and restoring the app never re-read a file.
 @MainActor @Observable
