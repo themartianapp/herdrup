@@ -14,8 +14,8 @@ enum ChatTool: String, CaseIterable {
     }
 }
 
-/// One per owner pane. Only explicit opens read from the machine. Switching tabs,
-/// folding the phone and restoring the app never re-read a file.
+/// One per pane (owner or guest with `guest_tools`). Only explicit opens read from the
+/// machine. Switching tabs, folding the phone and restoring the app never re-read a file.
 @MainActor @Observable
 final class ChatTools {
     var selection: ChatTool? {
@@ -63,6 +63,9 @@ final class ChatTools {
             return try await client.chatFile(path: path, agent: agent)
         } catch ChatFileError.notFound {
             guard let id = GramAttachmentPrompt.messageID(forDownloadPath: path) else { throw ChatFileError.notFound }
+            return try await client.gramGetFile(id: id).data
+        } catch ChatFileError.unavailableForGuest {
+            guard let id = GramAttachmentPrompt.messageID(forDownloadPath: path) else { throw ChatFileError.unavailableForGuest }
             return try await client.gramGetFile(id: id).data
         }
     }

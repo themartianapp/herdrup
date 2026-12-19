@@ -74,15 +74,30 @@ final class AgentTranscriptDecodingTests: XCTestCase {
     }
 
     func testCapabilitiesDecodeTheChatFlagsAndDefaultFalse() throws {
-        let on = try JSONDecoder().decode(ServerCapabilities.self,
-                                          from: Data(#"{"agent_transcript":true,"agent_answer":true,"transcript_agy":true}"#.utf8))
+        let on = try JSONDecoder().decode(
+            ServerCapabilities.self,
+            from: Data(#"{"agent_transcript":true,"agent_answer":true,"transcript_agy":true,"guest_tools":true,"fs_read_file":true,"agent_transcript_ci":true}"#.utf8)
+        )
         XCTAssertTrue(on.agentTranscript)
         XCTAssertTrue(on.agentAnswer)
         XCTAssertTrue(on.transcriptAgy)
+        XCTAssertTrue(on.guestTools)
+        XCTAssertTrue(on.fsReadFile)
+        XCTAssertTrue(on.agentTranscriptCi)
+        let off = try JSONDecoder().decode(
+            ServerCapabilities.self,
+            from: Data(#"{"guest_tools":false,"fs_read_file":false,"agent_transcript_ci":false}"#.utf8)
+        )
+        XCTAssertFalse(off.guestTools)
+        XCTAssertFalse(off.fsReadFile)
+        XCTAssertFalse(off.agentTranscriptCi)
         let old = try JSONDecoder().decode(ServerCapabilities.self, from: Data("{}".utf8))
         XCTAssertFalse(old.agentTranscript)
         XCTAssertFalse(old.agentAnswer)
         XCTAssertFalse(old.transcriptAgy)
+        XCTAssertFalse(old.guestTools)
+        XCTAssertFalse(old.fsReadFile)
+        XCTAssertFalse(old.agentTranscriptCi)
     }
 
     func testChatSupportGatesAgyOnTranscriptAgyCapability() throws {

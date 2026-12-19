@@ -227,7 +227,7 @@ out.flush()
 
     // MARK: - Request & Resolved Path Validation
 
-    static func validateRequest(rawPath: String, rawCwd: String?) throws -> RequestSpec {
+    static func validateRequest(rawPath: String, rawCwd: String?, requiresLocalCwd: Bool = true) throws -> RequestSpec {
         guard !rawPath.isEmpty,
               !rawPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               rawPath.utf8.count <= maxPathBytes,
@@ -285,7 +285,7 @@ out.flush()
             }
             cleanCwd = cleanPOSIXPath(rawCwd)
         }
-        if isRelative && cleanCwd.isEmpty {
+        if requiresLocalCwd && isRelative && cleanCwd.isEmpty {
             throw ChatFileError.invalidCwd
         }
 

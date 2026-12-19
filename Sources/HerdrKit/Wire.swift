@@ -1394,6 +1394,15 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
     /// raster images referenced in assistant replies (`jerryfane/herdr#896`). Advertised to
     /// both owner and guest connections; false on older daemons.
     public let transcriptImages: Bool
+    /// Guest connections get the Chat tools panel (Preview, Terminal, Prompts, Files) and
+    /// full transcript details (subagents, reviews, CI checks, notes, step details) for the
+    /// granted agent. False on older daemons, which keep the legacy guest UI.
+    public let guestTools: Bool
+    /// `fs.read_file`: read one bounded regular file over JSON-RPC (for chat file preview
+    /// and guest project-folder browsing).
+    public let fsReadFile: Bool
+    /// `agent.transcript` includes CI check summaries (`agent_transcript_ci`).
+    public let agentTranscriptCi: Bool
 
     enum CodingKeys: String, CodingKey {
         case liveHandoff = "live_handoff"
@@ -1427,6 +1436,9 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         case agentBackgroundWork = "agent_background_work"
         case guestFolderShare = "guest_folder_share"
         case transcriptImages = "transcript_images"
+        case guestTools = "guest_tools"
+        case fsReadFile = "fs_read_file"
+        case agentTranscriptCi = "agent_transcript_ci"
     }
 
     public init(from decoder: Decoder) throws {
@@ -1465,6 +1477,9 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         agentBackgroundWork = try c.decodeIfPresent(Bool.self, forKey: .agentBackgroundWork) ?? false
         guestFolderShare = try c.decodeIfPresent(Bool.self, forKey: .guestFolderShare) ?? false
         transcriptImages = try c.decodeIfPresent(Bool.self, forKey: .transcriptImages) ?? false
+        guestTools = try c.decodeIfPresent(Bool.self, forKey: .guestTools) ?? false
+        fsReadFile = try c.decodeIfPresent(Bool.self, forKey: .fsReadFile) ?? false
+        agentTranscriptCi = try c.decodeIfPresent(Bool.self, forKey: .agentTranscriptCi) ?? false
     }
 }
 
@@ -1630,6 +1645,23 @@ public struct DirListing: Decodable, Sendable, Equatable {
             case name
             case isDir = "is_dir"
         }
+    }
+}
+
+/// Result of `fs.read_file` (`type: "file_read"`): one bounded regular file read over
+/// JSON-RPC. Mirrors `ResponseResult::FileRead`.
+public struct FileReadResult: Decodable, Sendable, Equatable {
+    public let path: String
+    public let name: String
+    public let size: UInt64
+    public let dataBase64: String
+
+    /// Decoded file bytes, or `nil` if `dataBase64` is malformed.
+    public var data: Data? { Data(base64Encoded: dataBase64) }
+
+    enum CodingKeys: String, CodingKey {
+        case path, name, size
+        case dataBase64 = "data_base64"
     }
 }
 

@@ -79,6 +79,10 @@ struct GuestPaneView: View {
     @State private var chatDefaulted = false
     /// The host serves omp agents' topics (its pong's `agent_topics`).
     @State private var topicsCapable = false
+    /// The host advertises `guest_tools`: Chat tools panel (Preview, Terminal, Prompts, Files)
+    /// and full transcript details (file links, subagent/review sheets, CI check detail/links,
+    /// prompt history) for this granted agent.
+    @State private var guestToolsCapable = false
     /// The Topics tab's first appearance in this mount has applied Settings' Topics default.
     @State private var topicsDefaulted = false
     /// The guest picked a tab themselves this mount: a default that arrives later (Chat or
@@ -133,7 +137,33 @@ struct GuestPaneView: View {
     @State private var loadingAttachment = false
     @State private var showAttachSheet = false
     @State private var paneCovered = false
-    private var isComposerCovered: Bool { paneCovered || showAttachSheet }
+    @State private var showingPromptHistory = false
+    @State private var paneWidth: CGFloat = 0
+    @State private var topChromeHeight: CGFloat = 0
+    @State private var tools = ChatTools()
+    @AppStorage("ui.chatToolsWidth") private var preferredToolsWidth = Double(DesignTokens.Size.sidebarDefault)
+    @GestureState private var resizingTools: CGFloat?
+    @State private var toolsDividerHovered = false
+    private static let toolsPanelInset: CGFloat = DesignTokens.Space.stackMedium
+    private var toolsVisible: Bool { guestToolsCapable && showingChat && tools.selection != nil }
+    private var toolsWidth: CGFloat? {
+        guard toolsVisible,
+              paneWidth >= DesignTokens.Size.sidebarMin + TopicsPane.minimumConversationWidth + Self.toolsPanelInset
+        else { return nil }
+        return resizingTools ?? boundedToolsWidth(CGFloat(preferredToolsWidth))
+    }
+    private var dockedToolsTrailingInset: CGFloat {
+        toolsWidth.map { $0 + Self.toolsPanelInset } ?? 0
+    }
+    private var toolsCoverChat: Bool { toolsVisible && toolsWidth == nil }
+    private var isComposerCovered: Bool { paneCovered || showAttachSheet || showingPromptHistory || toolsCoverChat }
+    private var promptHistoryAvailability: AgentPromptHistoryAvailability {
+        .resolve(chatAvailable: showsChat, recoveryNeeded: chatRecoveryNeeded)
+    }
+    private var showsAgentPromptHistoryPresenter: Bool {
+        guestToolsCapable && promptHistoryAvailability.keepsPresenter(showingTopicChat: showingTopics,
+                                                                      isPresented: showingPromptHistory)
+    }
     /// A FILE drag is hovering the terminal (#575), which drops into this composer.
     @State private var terminalDropTargeted = false
     @State private var findOpen = false
@@ -232,97 +262,133 @@ struct GuestPaneView: View {
     var body: some View {
         VStack(spacing: 0) {
             if !topicFullScreen {
-                header
-                statusRow
-                if showsGram || showsChat || showsTopics { tabStrip }
+                VStack(spacing: 0) {
+                    header
+                    statusRow
+                    if showsGram || showsChat || showsTopics { tabStrip }
+                }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { topChromeHeight = $0 }
             }
-            ZStack(alignment: .bottom) {
-                // The terminal stays mounted under the Gram and Chat tabs, so its stream and
-                // scrollback survive a look at them.
-                terminalArea
-                    .opacity(showingTerminal ? 1 : 0)
-                    .allowsHitTesting(showingTerminal)
-                    .accessibilityHidden(!showingTerminal)
-                // Not in the background (`ScenePhase.mountsChat`): the snapshots iOS takes
-                // there would lay the whole chat out again.
-                if showingChat, scenePhase.mountsChat {
-                    ChatView(client: client, model: chatModel,
-                             viewer: .guest(name: access.guestName, ownerName: access.ownerName),
-                             eventsPaneID: nil, isActive: true, live: availability == .running,
-                             agentStatus: matchedAgent?.agentStatus, agentKind: matchedAgent?.agent, ground: Palette.groundMachine,
-                             onOpenTerminal: { tab = .terminal },
-                             findRequest: findRequest,
-                             onFindResult: { index, total, capped in findMatches = (index, total, capped) },
-                             onOpenTopic: { topicID in
-                                 Task {
-                                     if await topicsModel.openStarted(topicID: topicID, client: client) {
-                                         tab = .topics
+            VStack(spacing: 0) {
+                ZStack(alignment: .bottom) {
+                    // The terminal stays mounted under the Gram and Chat tabs, so its stream and
+                    // scrollback survive a look at them (unless shown in the Chat tools Terminal tab).
+                    if !(toolsVisible && tools.lastSelection == .terminal) {
+                        terminalArea
+                            .opacity(showingTerminal ? 1 : 0)
+                            .allowsHitTesting(showingTerminal)
+                            .accessibilityHidden(!showingTerminal)
+                    }
+                    // Not in the background (`ScenePhase.mountsChat`): the snapshots iOS takes
+                    // there would lay the whole chat out again.
+                    if showingChat, scenePhase.mountsChat {
+                        ChatView(client: client, model: chatModel,
+                                 viewer: .guest(name: access.guestName, ownerName: access.ownerName),
+                                 eventsPaneID: nil, isActive: true, live: availability == .running,
+                                 agentStatus: matchedAgent?.agentStatus, agentKind: matchedAgent?.agent, ground: Palette.groundMachine,
+                                 onOpenTerminal: { tab = .terminal },
+                                 findRequest: findRequest,
+                                 onFindResult: { index, total, capped in findMatches = (index, total, capped) },
+                                 onOpenTopic: { topicID in
+                                     Task {
+                                         if await topicsModel.openStarted(topicID: topicID, client: client) {
+                                             tab = .topics
+                                         }
                                      }
-                                 }
-                             })
-                    // Typing redraws this page; the chat skips it (`ChatView ==`).
-                    .equatable()
-                    // Open suggestions show in the chat from the list, before the transcript has them.
-                    // Every list answer reaches the chat: the server's state wins over a local line.
-                    .onAppear {
-                        let chat = chatModel
-                        topicsModel.onListed = { open, requestedAt in
-                            chat.setListedSuggestions(open, requestedAt: requestedAt)
+                                 },
+                                 onOpenFile: guestToolsCapable ? openChatFile : nil,
+                                 guestTools: guestToolsCapable)
+                        // Typing redraws this page; the chat skips it (`ChatView ==`).
+                        .equatable()
+                        // Open suggestions show in the chat from the list, before the transcript has them.
+                        // Every list answer reaches the chat: the server's state wins over a local line.
+                        .onAppear {
+                            let chat = chatModel
+                            topicsModel.onListed = { open, requestedAt in
+                                chat.setListedSuggestions(open, requestedAt: requestedAt)
+                            }
+                            chat.setListedSuggestions(topicsModel.suggestions, requestedAt: .distantPast)
+                            // A started topic that ended before its first turn (gone from the
+                            // list: a guest has no events): back to the Inbox and its suggestion.
+                            topicsModel.onStartFailed = { _ in
+                                if tab == .topics { tab = showsChat ? .chat : .terminal }
+                            }
                         }
-                        chat.setListedSuggestions(topicsModel.suggestions, requestedAt: .distantPast)
-                        // A started topic that ended before its first turn (gone from the
-                        // list: a guest has no events): back to the Inbox and its suggestion.
-                        topicsModel.onStartFailed = { _ in
-                            if tab == .topics { tab = showsChat ? .chat : .terminal }
+                        .task(id: topicsModel.suggestionsServed && availability == .running) {
+                            guard topicsModel.suggestionsServed, availability == .running else { return }
+                            await topicsModel.follow(client: client, eventsPaneID: nil)
                         }
-                    }
-                    .task(id: topicsModel.suggestionsServed && availability == .running) {
-                        guard topicsModel.suggestionsServed, availability == .running else { return }
-                        await topicsModel.follow(client: client, eventsPaneID: nil)
-                    }
-                    .id(displayAccess.agentTarget)
-                }
-                // Topics brings its own composer (a topic's chat sends to that topic only), so
-                // it covers the page's composer too: drawn down over the bottom block, which
-                // keeps its height (so the terminal keeps its size) but hides.
-                if showingTopics, scenePhase.mountsChat {
-                    TopicsPane(client: client, model: topicsModel,
-                               viewer: .guest(name: access.guestName, ownerName: access.ownerName),
-                               eventsPaneID: nil, isActive: true, live: availability == .running,
-                               isHardwareCovered: isComposerCovered,
-                               inboxPreview: matchedAgent?.activityText,
-                               onOpenInbox: { tab = showsChat ? .chat : .terminal },
-                               onOpenTerminal: { tab = .terminal })
                         .id(displayAccess.agentTarget)
-                        .padding(.bottom, -(bottomChromeHeight + ComposerStyle.restingHeight + 8))
+                    }
+                    // Topics brings its own composer (a topic's chat sends to that topic only), so
+                    // it covers the page's composer too: drawn down over the bottom block, which
+                    // keeps its height (so the terminal keeps its size) but hides.
+                    if showingTopics, scenePhase.mountsChat {
+                        TopicsPane(client: client, model: topicsModel,
+                                   viewer: .guest(name: access.guestName, ownerName: access.ownerName),
+                                   eventsPaneID: nil, isActive: true, live: availability == .running,
+                                   isHardwareCovered: isComposerCovered,
+                                   inboxPreview: matchedAgent?.activityText,
+                                   onOpenInbox: { tab = showsChat ? .chat : .terminal },
+                                   onOpenTerminal: { tab = .terminal })
+                            .id(displayAccess.agentTarget)
+                            .padding(.bottom, -(bottomChromeHeight + ComposerStyle.restingHeight + 8))
+                    }
+                    if guestPush.asking == displayAccess.id, let current = features.current {
+                        GuestPushPrompt(
+                            agentName: displayAccess.isFolder ? "folder \(displayAccess.displayTitle)" : displayAccess.agentName,
+                            ownerName: displayAccess.ownerName, gram: current.gram,
+                            onEnable: {
+                                Task { await guestPush.turnOn(displayAccess, client: client) }
+                            },
+                            onDecline: { guestPush.decline(displayAccess) })
+                        .padding(.horizontal, 12).padding(.bottom, 10)
+                        .transition(.opacity)
+                    }
                 }
-                if guestPush.asking == displayAccess.id, let current = features.current {
-                    GuestPushPrompt(
-                        agentName: displayAccess.isFolder ? "folder \(displayAccess.displayTitle)" : displayAccess.agentName,
-                        ownerName: displayAccess.ownerName, gram: current.gram,
-                        onEnable: {
-                            Task { await guestPush.turnOn(displayAccess, client: client) }
-                        },
-                        onDecline: { guestPush.decline(displayAccess) })
-                    .padding(.horizontal, 12).padding(.bottom, 10)
-                    .transition(.opacity)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { terminalHeight = $0 }
+                // Under Topics the page's composer is not drawn, only its slot (so the terminal
+                // keeps its size): a hidden text view there took the topic composer's touches.
+                if showingTopics {
+                    Color.clear.frame(height: bottomChromeHeight + ComposerStyle.restingHeight + 8)
+                } else {
+                    bottomBlock
                 }
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { terminalHeight = $0 }
-            // Under Topics the page's composer is not drawn, only its slot (so the terminal
-            // keeps its size): a hidden text view there took the topic composer's touches.
-            if showingTopics {
-                Color.clear.frame(height: bottomChromeHeight + ComposerStyle.restingHeight + 8)
-            } else {
-                bottomBlock
+            .allowsHitTesting(!toolsCoverChat)
+            .accessibilityHidden(toolsCoverChat)
+        }
+        .padding(.trailing, dockedToolsTrailingInset)
+        .overlay {
+            ZStack(alignment: .trailing) {
+                if toolsVisible, scenePhase.mountsChat {
+                    let docked = toolsWidth != nil
+                    chatToolsPanel
+                        .frame(width: toolsWidth)
+                        .overlay(alignment: .leading) {
+                            if docked { toolsDivider }
+                        }
+                        .padding(docked
+                            ? EdgeInsets(top: DesignTokens.Space.stackTight, leading: 0,
+                                         bottom: Self.toolsPanelInset, trailing: Self.toolsPanelInset)
+                            : EdgeInsets(top: topicFullScreen ? 0 : topChromeHeight, leading: 0, bottom: 0, trailing: 0))
+                        .ignoresSafeArea(.container, edges: docked ? .bottom : [])
+                        .transition(reduceMotion ? .opacity : .move(edge: .trailing))
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .clipped()
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
+        .onChange(of: toolsCoverChat) { _, covered in
+            if covered { replyFocused = false }
         }
         .background(pageGround.ignoresSafeArea())
         .overlay { EdgeSwipeBack { onClose() } }
         // On the page, not the chat, which unmounts in the background (`chatSheets`).
         .chatSheets(client: client, model: chatModel,
                     viewer: .guest(name: access.guestName, ownerName: access.ownerName),
-                    presents: showingChat, onOpenTerminal: { tab = .terminal })
+                    presents: showingChat, guestTools: guestToolsCapable, onOpenTerminal: { tab = .terminal })
         .onPreferenceChange(ChatCoveredKey.self) { paneCovered = $0 }
         .task { await pollLoop() }
         // Once the host's features are known: register for push (or explain it, when iOS
@@ -338,6 +404,7 @@ struct GuestPaneView: View {
             transcriptCapable = capabilities?.agentTranscript ?? false
             transcriptAgyCapable = capabilities?.transcriptAgy ?? false
             topicsCapable = capabilities?.agentTopics ?? false
+            guestToolsCapable = capabilities?.guestTools ?? false
         }
         // Whether the shared omp agent offers topics (#758), on `TopicsDiscoveryBackoff`'s
         // schedule (`topics_unsupported` stops; `topics_unreachable` backs off 60 s to 10 min).
@@ -425,8 +492,12 @@ struct GuestPaneView: View {
                 tab = showsChat ? .chat : .terminal
             }
         }
-        .onChange(of: tab) { _, _ in
+        .onChange(of: tab) { _, newTab in
             if findOpen { toggleFind() }
+            if newTab != .chat { tools.selection = nil }
+        }
+        .onChange(of: guestToolsCapable) { _, capable in
+            if !capable { tools.selection = nil }
         }
         .composerAttachPicker(
             isPresented: $showAttachSheet, loading: $loadingAttachment,
@@ -441,6 +512,84 @@ struct GuestPaneView: View {
         #endif
     }
 
+    // MARK: - Chat tools
+
+    private func boundedToolsWidth(_ width: CGFloat) -> CGFloat {
+        min(max(DesignTokens.Size.sidebarMin, width.rounded()),
+            paneWidth - TopicsPane.minimumConversationWidth - Self.toolsPanelInset)
+    }
+
+    private var toolsDivider: some View {
+        let start = boundedToolsWidth(CGFloat(preferredToolsWidth))
+        let onMac = ProcessInfo.processInfo.isiOSAppOnMac
+        let hitWidth = onMac ? DesignTokens.Space.stackSmall : DesignTokens.Size.topBarRow / 2
+        let reset = { preferredToolsWidth = Double(DesignTokens.Size.sidebarDefault) }
+        return Capsule()
+            .fill(toolsDividerHovered || resizingTools != nil ? Palette.textDim : Palette.hairline)
+            .frame(width: DesignTokens.Size.focusRing, height: DesignTokens.Size.topBarRow)
+            .frame(width: hitWidth, alignment: .center)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .background { if !onMac { ColumnResizePointer() } }
+            .onHover { toolsDividerHovered = $0 }
+            .gesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .updating($resizingTools) { drag, width, _ in
+                        width = boundedToolsWidth(start - drag.translation.width)
+                    }
+                    .onEnded { drag in
+                        preferredToolsWidth = Double(boundedToolsWidth(start - drag.translation.width))
+                    }
+            )
+            .simultaneousGesture(TapGesture(count: 2).onEnded { reset() })
+            .padding(.vertical, DesignTokens.Size.topBar)
+            .offset(x: -hitWidth / 2)
+            .accessibilityElement()
+            .accessibilityIdentifier("chat-tools-resize")
+            .accessibilityLabel("Resize chat tools")
+            .accessibilityValue("\(Int(resizingTools ?? start)) points")
+            .accessibilityAdjustableAction { direction in
+                preferredToolsWidth = Double(boundedToolsWidth(start + (direction == .increment ? 10 : -10)))
+            }
+            .accessibilityAction { reset() }
+    }
+
+    private func showTool(_ tool: ChatTool?) {
+        if findOpen { toggleFind() }
+        if tool != nil { replyFocused = false }
+        if (tools.selection == nil) != (tool == nil) {
+            withAnimation(AppMotion.sidebar(reduceMotion: reduceMotion)) { tools.selection = tool }
+        } else {
+            tools.selection = tool
+        }
+    }
+
+    private func openChatFile(_ path: String) {
+        guard guestToolsCapable else { return }
+        if showingTopics { tab = .chat }
+        showTool(.preview)
+        tools.open(path, agent: matchedAgent, client: client)
+    }
+
+    private var chatToolsPanel: some View {
+        ChatToolsPanel(tools: tools, model: chatModel, client: client, agent: matchedAgent,
+                       isDocked: toolsWidth != nil,
+                       isPlaybackAllowed: toolsVisible && !dictating,
+                       select: showTool,
+                       jump: { id in
+            guard promptHistoryAvailability.permitsSelection else { return }
+            if toolsCoverChat { showTool(nil) }
+            if findOpen { toggleFind() }
+            chatModel.requestPromptJump(turnID: id)
+        }, reuse: { text in
+            if toolsCoverChat { showTool(nil) }
+            reply = reply.isEmpty ? text : reply + "\n" + text
+            replyFocused = true
+        }) {
+            terminalArea
+        }
+    }
+
     // MARK: - Tabs
 
     /// Chat · Terminal, and Gram where the owner shares it: Gram opens the guest's Gram tab
@@ -448,7 +597,7 @@ struct GuestPaneView: View {
     /// with fixed-width tabs, not a strip across the whole page.
     private var tabStrip: some View {
         let compact = sizeClass == .regular
-        return HStack(spacing: 4) {
+        let capsule = HStack(spacing: 4) {
             if showsTopics {
                 tabButton("Topics", systemImage: "list.bullet", tab: .topics, id: "guest-tab-topics", compact: compact)
             }
@@ -467,6 +616,22 @@ struct GuestPaneView: View {
         .fixedSize(horizontal: compact, vertical: false)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("guest-tab-strip")
+
+        return HStack(spacing: DesignTokens.Space.stackMedium) {
+            capsule
+            if guestToolsCapable && showingChat {
+                Button { showTool(toolsVisible ? nil : tools.lastSelection) } label: {
+                    Image(systemName: "sidebar.right")
+                        .font(.system(size: DesignTokens.Size.icon, weight: .medium))
+                        .foregroundStyle(toolsVisible ? Palette.brand : Palette.text)
+                        .frame(width: DesignTokens.Size.topBarRow, height: DesignTokens.Size.control)
+                        .gramGlass(Capsule(), interactive: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(toolsVisible ? "Hide chat tools" : "Show chat tools")
+                .accessibilityIdentifier("chat-tools-toggle")
+            }
+        }
         .padding(.horizontal, 16).padding(.vertical, 8)
         .frame(maxWidth: .infinity)
     }
@@ -541,6 +706,23 @@ struct GuestPaneView: View {
                 if !showingTopics {
                     InlineSearchToggle(isOpen: findOpen, identifier: "guest-find",
                                        target: CGSize(width: 40, height: 44)) { toggleFind() }
+                }
+                if showsAgentPromptHistoryPresenter {
+                    AgentPromptHistoryToolbarButton(
+                        chatModel: chatModel,
+                        client: client,
+                        agentTitle: liveAgentName,
+                        availability: promptHistoryAvailability,
+                        inSectionBar: false,
+                        identifier: "pane-prompt-log-button",
+                        isPresented: $showingPromptHistory
+                    ) { turnID in
+                        guard promptHistoryAvailability.permitsSelection else { return }
+                        if findOpen { toggleFind() }
+                        if toolsCoverChat { showTool(nil) }
+                        if !showingChat { tab = .chat }
+                        chatModel.requestPromptJump(turnID: turnID)
+                    }
                 }
                 PaneHeaderRefreshButton(identifier: "guest-refresh",
                                         refreshing: showingChat && chatModel.manualRefreshing) {
@@ -1064,6 +1246,7 @@ struct GuestPaneView: View {
         }
         chatDefaulted = false
         topicsDefaulted = false
+        tools.selection = nil
         if findOpen { toggleFind() }
         terminalAtTail = true
         terminalHistoryPaging = .hidden
