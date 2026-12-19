@@ -172,13 +172,16 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertTrue(audio.exists(within: 8), app.debugDescription)
         audio.tap()
 
-        if wide {
+        // Docked beside the chat (iPad landscape) or covering it (iPhone, narrow iPad
+        // windows), media plays in the Preview tab; it never jumps to a full-screen viewer.
+        do {
             let player = element(app, "preview-media-player")
             XCTAssertTrue(player.exists(within: 8), app.debugDescription)
             XCTAssertTrue(app.buttons["preview-media-play-pause"].firstMatch.exists(within: 5))
             XCTAssertTrue(app.buttons["preview-media-fullscreen"].firstMatch.exists(within: 5))
             XCTAssertEqual(toolTitle.label, "Preview")
-            record(app, "Chat tools - floating panel inline media", fullScreen: true)
+            record(app, wide ? "Chat tools - floating panel inline media" : "Chat tools - covering panel inline media",
+                   fullScreen: true)
 
             // Opened by a tap, it plays once. Paused, it stays paused when the Preview is
             // rebuilt: before the fix a tab switch made a new player that started again.
@@ -191,10 +194,6 @@ final class ChatUXSmokeTests: XCTestCase {
             XCTAssertTrue(playPause.exists(within: 5), app.debugDescription)
             XCTAssertFalse(poll(2, every: 0.1) { playPause.label == "Pause" },
                            "Paused media started playing again after switching tabs")
-        } else {
-            // iPhone has no docked panel and keeps the full-screen QuickLook viewer.
-            XCTAssertFalse(element(app, "preview-media-player").exists(within: 2))
-            record(app, "Chat tools - phone full screen media", fullScreen: true)
         }
     }
 
