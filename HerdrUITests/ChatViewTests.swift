@@ -1054,7 +1054,7 @@ final class ChatViewTests: XCTestCase {
         let error = app.staticTexts["chat-ask-form-error"]
         XCTAssertTrue(error.exists(within: 8), "the refused textarea shows herdr's reason")
         XCTAssertTrue(error.label.contains("answer in the terminal"), error.label)
-        XCTAssertEqual(formStep(app), "7 OF 7", "the refusal opens the textarea's step")
+        XCTAssertEqual(formStep(app), "7 of 7", "the refusal opens the textarea's step")
         XCTAssertTrue(app.buttons["chat-ask-terminal"].exists(within: 5),
                       "a value only the Terminal can enter offers it")
         error.waitForSettledFrame()

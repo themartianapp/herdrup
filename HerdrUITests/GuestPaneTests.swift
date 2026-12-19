@@ -461,7 +461,10 @@ final class GuestPaneTests: XCTestCase {
         XCTAssertTrue(fileLink.exists(within: 8), "file path in message should be tappable")
         fileLink.tap()
         XCTAssertTrue(panel.exists(within: 5), "tapping a file path should open the tools panel")
-        XCTAssertEqual(app.staticTexts["chat-preview-path"].firstMatch.label, "results/tensorfold-q5.md")
+        // The open file is the selected document tab (3C), labelled with its path.
+        let pathTab = app.buttons["chat-preview-path"].firstMatch
+        XCTAssertTrue(pathTab.exists(within: 8), "the mentioned file should open as the active document tab")
+        XCTAssertEqual(pathTab.label, "results/tensorfold-q5.md")
         XCTAssertTrue(app.staticTexts["TensorFold · Q5 build"].firstMatch.exists(within: 8),
                       "Preview should render the mentioned file's contents")
         XCTAssertEqual(forbiddenCalls(app), "", "guest tools should only use allowed guest calls")
