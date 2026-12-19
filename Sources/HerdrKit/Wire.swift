@@ -467,6 +467,14 @@ public struct AgentInfo: Decodable, Equatable, Sendable, Identifiable {
     /// this agent (servers advertising `agent_background_work`). Absent when unsupported or
     /// unknown; all zeros when nothing is running.
     public internal(set) var backgroundWork: AgentBackgroundWork?
+    /// True when the pane has been hibernated after idle (servers advertising
+    /// `pane_hibernation`). Absent when awake; read it through `isHibernated`.
+    public internal(set) var hibernated: Bool?
+    /// Wall-clock ms when the pane was hibernated. Absent when awake.
+    public internal(set) var hibernatedSinceUnixMs: UInt64?
+
+    /// Whether this agent's pane is currently hibernated ("sleeping").
+    public var isHibernated: Bool { hibernated == true }
 
     /// A scheduled Topics switch waits for the agent to finish (false when absent).
     public var isTopicsSwitchPending: Bool { topicsSwitchPending == true }
@@ -573,6 +581,8 @@ public struct AgentInfo: Decodable, Equatable, Sendable, Identifiable {
         case topicsEnabled = "topics_enabled"
         case topicsSwitchPending = "topics_switch_pending"
         case backgroundWork = "background_work"
+        case hibernated
+        case hibernatedSinceUnixMs = "hibernated_since_unix_ms"
     }
 }
 
@@ -878,6 +888,12 @@ public enum SubscriptionType: String, Codable, Sendable {
     /// An agent's running background work counts changed (servers advertising
     /// `agent_background_work`); no `pane_id`.
     case agentBackgroundWorkChanged = "agent.background_work_changed"
+    /// A pane entered hibernation (servers advertising `pane_hibernation`).
+    case paneHibernated = "pane.hibernated"
+    /// A hibernated pane woke up (servers advertising `pane_hibernation`).
+    case paneWoke = "pane.woke"
+    /// A hibernated pane failed to wake (servers advertising `pane_hibernation`).
+    case paneWakeFailed = "pane.wake_failed"
 }
 
 /// A single subscription entry. Pane-scoped kinds require `paneID`; the server
@@ -1394,6 +1410,21 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
     /// raster images referenced in assistant replies (`jerryfane/herdr#896`). Advertised to
     /// both owner and guest connections; false on older daemons.
     public let transcriptImages: Bool
+    /// Guest connections get the Chat tools panel (Preview, Terminal, Prompts, Files) and
+    /// full transcript details (subagents, reviews, CI checks, notes, step details) for the
+    /// granted agent. False on older daemons, which keep the legacy guest UI.
+    public let guestTools: Bool
+    /// `fs.read_file`: read one bounded regular file over JSON-RPC (for chat file preview
+    /// and guest project-folder browsing).
+    public let fsReadFile: Bool
+    /// `agent.transcript` includes CI check summaries (`agent_transcript_ci`).
+    public let agentTranscriptCi: Bool
+    /// `agent.transcript` reports active context compaction (`compacting`) and compaction
+    /// summary token counts (`tokens_before` / `tokens_after`). False on older daemons.
+    public let transcriptCompacting: Bool
+    /// `pane.hibernate` / `pane.wake`, `hibernated` / `hibernated_since_unix_ms` on pane and
+    /// agent info, and `pane.hibernated` / `pane.woke` / `pane.wake_failed` events.
+    public let paneHibernation: Bool
 
     enum CodingKeys: String, CodingKey {
         case liveHandoff = "live_handoff"
@@ -1427,6 +1458,11 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         case agentBackgroundWork = "agent_background_work"
         case guestFolderShare = "guest_folder_share"
         case transcriptImages = "transcript_images"
+        case guestTools = "guest_tools"
+        case fsReadFile = "fs_read_file"
+        case agentTranscriptCi = "agent_transcript_ci"
+        case transcriptCompacting = "transcript_compacting"
+        case paneHibernation = "pane_hibernation"
     }
 
     public init(from decoder: Decoder) throws {
@@ -1465,6 +1501,11 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         agentBackgroundWork = try c.decodeIfPresent(Bool.self, forKey: .agentBackgroundWork) ?? false
         guestFolderShare = try c.decodeIfPresent(Bool.self, forKey: .guestFolderShare) ?? false
         transcriptImages = try c.decodeIfPresent(Bool.self, forKey: .transcriptImages) ?? false
+        guestTools = try c.decodeIfPresent(Bool.self, forKey: .guestTools) ?? false
+        fsReadFile = try c.decodeIfPresent(Bool.self, forKey: .fsReadFile) ?? false
+        agentTranscriptCi = try c.decodeIfPresent(Bool.self, forKey: .agentTranscriptCi) ?? false
+        transcriptCompacting = try c.decodeIfPresent(Bool.self, forKey: .transcriptCompacting) ?? false
+        paneHibernation = try c.decodeIfPresent(Bool.self, forKey: .paneHibernation) ?? false
     }
 }
 
@@ -1630,6 +1671,23 @@ public struct DirListing: Decodable, Sendable, Equatable {
             case name
             case isDir = "is_dir"
         }
+    }
+}
+
+/// Result of `fs.read_file` (`type: "file_read"`): one bounded regular file read over
+/// JSON-RPC. Mirrors `ResponseResult::FileRead`.
+public struct FileReadResult: Decodable, Sendable, Equatable {
+    public let path: String
+    public let name: String
+    public let size: UInt64
+    public let dataBase64: String
+
+    /// Decoded file bytes, or `nil` if `dataBase64` is malformed.
+    public var data: Data? { Data(base64Encoded: dataBase64) }
+
+    enum CodingKeys: String, CodingKey {
+        case path, name, size
+        case dataBase64 = "data_base64"
     }
 }
 

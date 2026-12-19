@@ -292,9 +292,12 @@ final class TranscriptCiCheckTests: XCTestCase {
         let validURL = "https://github.com/jerryfane/herdr/actions/runs/1/job/2"
         XCTAssertTrue(TranscriptCiAccessPolicy.canOpenDetail(isGuest: false))
         XCTAssertFalse(TranscriptCiAccessPolicy.canOpenDetail(isGuest: true))
+        XCTAssertTrue(TranscriptCiAccessPolicy.canOpenDetail(isGuest: true, guestTools: true))
         XCTAssertNotNil(TranscriptCiAccessPolicy.externalURL(for: validURL, isGuest: false))
         XCTAssertNil(TranscriptCiAccessPolicy.externalURL(for: validURL, isGuest: true))
+        XCTAssertNotNil(TranscriptCiAccessPolicy.externalURL(for: validURL, isGuest: true, guestTools: true))
         XCTAssertNil(TranscriptCiAccessPolicy.externalURL(for: "javascript:alert(1)", isGuest: false))
+        XCTAssertNil(TranscriptCiAccessPolicy.externalURL(for: "javascript:alert(1)", isGuest: true, guestTools: true))
     }
 
     // MARK: - Presentation, partitioning, timers, live sheet resolution

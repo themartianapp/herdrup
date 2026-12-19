@@ -115,4 +115,42 @@ final class ReplyListenTests: XCTestCase {
         stopButton.tap()
         XCTAssertTrue(poll(4, every: 0.1) { !player.exists }, "Mini player should disappear after Stop")
     }
+
+    func testGuestListenSwapsComposerIntoPlayerAndKeepsDraft() {
+        continueAfterFailure = false
+        let app = XCUIApplication.launched(mock: "guestchat", environment: [
+            "HERDR_STEADY_CARET": "1",
+            "HERDR_MOCK_STILL": "1",
+            "HERDR_LISTEN_FIXTURE": "1",
+        ])
+        XCTAssertTrue(app.descendants(matching: .any)["chat-view"].firstMatch.exists(within: 12), app.debugDescription)
+
+        let player = app.descendants(matching: .any)["listen-player"].firstMatch
+        XCTAssertFalse(player.exists, "Mini player must stay hidden until Listen is tapped")
+
+        let draft = app.textViews["guest-composer-input"].firstMatch
+        XCTAssertTrue(draft.exists(within: 8), app.debugDescription)
+        draft.tap()
+        draft.typeText("guest draft kept")
+
+        visibleListenButton(app).tap()
+
+        XCTAssertTrue(player.exists(within: 5), app.debugDescription)
+        let playPause = app.buttons["listen-play-pause"].firstMatch
+        XCTAssertTrue(playPause.exists(within: 5), app.debugDescription)
+        let status = app.staticTexts["listen-status"].firstMatch
+        XCTAssertTrue(status.exists(within: 5), app.debugDescription)
+        XCTAssertTrue(status.label.contains("Playing"), "Expected Playing status, got \(status.label)")
+        XCTAssertTrue(app.staticTexts["listen-draft-kept"].firstMatch.exists, app.debugDescription)
+
+        playPause.tap()
+        XCTAssertTrue(poll(4, every: 0.1) { status.exists && status.label.contains("Paused") },
+                      "Expected Paused status, got \(status.label)")
+
+        let stopButton = app.buttons["listen-stop"].firstMatch
+        XCTAssertTrue(stopButton.exists(within: 3), app.debugDescription)
+        stopButton.tap()
+        XCTAssertTrue(poll(4, every: 0.1) { !player.exists }, "Mini player should disappear after Stop")
+        XCTAssertEqual(draft.value as? String, "guest draft kept")
+    }
 }

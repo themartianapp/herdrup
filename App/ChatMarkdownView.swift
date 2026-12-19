@@ -34,6 +34,7 @@ struct ChatMarkdownView: View {
 
     var body: some View {
         ChatMarkdownBlocksView(blocks: blocks, tone: tone)
+            .environment(\.chatReplyImageGallery, parseImages ? ChatMarkdownBlock.collectImages(in: blocks) : [])
     }
 }
 

@@ -257,49 +257,95 @@ public actor HerdrClient {
         return try decodeResult(response, as: AgentListResult.self).agents
     }
 
-    /// Reads one bounded regular file referenced in chat from the owner's direct SSH host.
+    /// Reads one bounded regular file referenced in chat.
     ///
-    /// Refuses guest connections, federated peer agents, non-SSH transports, URLs,
-    /// home-relative or ambiguous paths, traversal, hidden files/dotfiles, secret files,
-    /// blocked system paths, symlinks, non-regular files, unsupported types, oversized
+    /// Uses direct SSH (`ChatFileTransport`) when available for owners; otherwise, when the
+    /// server advertises `fs_read_file` (guest relay or owner relay), reads via `fs.read_file`
+    /// scoped to `agent.paneID`. Refuses federated peer agents, URLs, home-relative paths,
+    /// traversal, hidden/secret files, blocked system paths, unsupported types, oversized
     /// files (2 MiB text / 10 MiB images), binary text content, and mismatched image headers.
     public func chatFile(path: String, agent: AgentInfo) async throws -> Data {
         try await chatFile(path: path, agent: agent, timeout: ChatFilePolicy.defaultTimeout)
     }
 
     func chatFile(path: String, agent: AgentInfo, timeout: Duration) async throws -> Data {
-        guard !transport.actsAsGuest, agent.guestRunning == nil else {
-            throw ChatFileError.unavailableForGuest
-        }
         guard agent.machineID == nil, !agent.paneID.contains("/") else {
             throw ChatFileError.unavailableForPeer
         }
-        guard let fileTransport = transport as? any ChatFileTransport else {
+        if !transport.actsAsGuest, agent.guestRunning == nil,
+           let fileTransport = transport as? any ChatFileTransport {
+            let spec = try ChatFilePolicy.validateRequest(rawPath: path, rawCwd: agent.cwd)
+            let result = try await fileTransport.readChatFile(
+                cwd: spec.cwd,
+                path: spec.reqPath,
+                maxBytes: spec.maxBytes,
+                timeout: timeout
+            )
+
+            let realSpec = try ChatFilePolicy.validateResolved(
+                realPath: result.realPath,
+                realCwd: result.realCwd,
+                wasRelative: spec.isRelative
+            )
+            guard result.data.count <= realSpec.maxBytes else {
+                throw ChatFileError.tooLarge(limit: realSpec.maxBytes)
+            }
+            try ChatFilePolicy.validateContent(
+                data: result.data,
+                mime: realSpec.mime,
+                isImage: realSpec.isImage
+            )
+            return result.data
+        }
+
+        let capabilities = try? await knownCapabilities()
+        guard capabilities?.fsReadFile == true else {
+            if transport.actsAsGuest || agent.guestRunning != nil {
+                throw ChatFileError.unavailableForGuest
+            }
             throw ChatFileError.requiresDirectSSH
         }
 
-        let spec = try ChatFilePolicy.validateRequest(rawPath: path, rawCwd: agent.cwd)
-        let result = try await fileTransport.readChatFile(
-            cwd: spec.cwd,
-            path: spec.reqPath,
-            maxBytes: spec.maxBytes,
-            timeout: timeout
-        )
-
-        let realSpec = try ChatFilePolicy.validateResolved(
-            realPath: result.realPath,
-            realCwd: result.realCwd,
-            wasRelative: spec.isRelative
-        )
-        guard result.data.count <= realSpec.maxBytes else {
-            throw ChatFileError.tooLarge(limit: realSpec.maxBytes)
+        let spec = try ChatFilePolicy.validateRequest(rawPath: path, rawCwd: agent.cwd, requiresLocalCwd: false)
+        let response: FileReadResult
+        do {
+            response = try await fsReadFile(
+                path: spec.reqPath,
+                target: agent.paneID,
+                maxBytes: UInt64(spec.maxBytes)
+            )
+        } catch let error as APIError {
+            throw Self.mapFsReadFileError(error, limit: spec.maxBytes)
+        }
+        guard let data = response.data else {
+            throw ChatFileError.remoteReadFailed("invalid base64 file payload")
+        }
+        guard data.count <= spec.maxBytes else {
+            throw ChatFileError.tooLarge(limit: spec.maxBytes)
         }
         try ChatFilePolicy.validateContent(
-            data: result.data,
-            mime: realSpec.mime,
-            isImage: realSpec.isImage
+            data: data,
+            mime: spec.mime,
+            isImage: spec.isImage
         )
-        return result.data
+        return data
+    }
+
+    private static func mapFsReadFileError(_ error: APIError, limit: Int) -> ChatFileError {
+        switch error.code {
+        case "not_found":
+            return .notFound
+        case "guest_forbidden", "permission_denied":
+            return .permissionDenied
+        case "file_too_large":
+            return .tooLarge(limit: limit)
+        case "not_a_file":
+            return .notRegularFile
+        case "invalid_params":
+            return .invalidPath
+        default:
+            return .remoteReadFailed(error.message)
+        }
     }
 
     /// Every credential account (subscription) the daemon knows about, for the
@@ -493,21 +539,48 @@ public actor HerdrClient {
 
     struct FsListDirParams: Encodable {
         let path: String?
-        enum CodingKeys: String, CodingKey { case path }
-        // Omit `path` when nil so the daemon defaults to $HOME (rather than sending null).
+        let target: String?
+        enum CodingKeys: String, CodingKey { case path, target }
+        // Omit `path`/`target` when nil so the daemon uses its default (rather than sending null).
         func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encodeIfPresent(path, forKey: .path)
+            try container.encodeIfPresent(target, forKey: .target)
         }
     }
 
-    /// List one directory on the connected machine (`fs.list_dir`), for the new-agent folder browser.
-    /// `path` nil → the daemon's `$HOME`; a leading `~` expands there. Returns the resolved absolute
-    /// path + entries (dirs first). THROWS `APIError` (`not_a_directory`) for a non-directory, and on
-    /// a daemon too old to know the method — callers browsing folders use `try?` to degrade to manual
-    /// path entry.
-    public func listDir(path: String?) async throws -> DirListing {
-        try await call("fs.list_dir", FsListDirParams(path: path), as: DirListing.self)
+    /// List one directory on the connected machine (`fs.list_dir`), for the new-agent folder browser
+    /// or guest project-folder browsing. `path` nil → the daemon's `$HOME` (or `target`'s cwd for
+    /// guests). Returns the resolved absolute path + entries (dirs first).
+    public func listDir(path: String?, target: String? = nil) async throws -> DirListing {
+        try await call("fs.list_dir", FsListDirParams(path: path, target: target), as: DirListing.self)
+    }
+
+    struct FsReadFileParams: Encodable {
+        let path: String
+        let target: String?
+        let maxBytes: UInt64?
+        enum CodingKeys: String, CodingKey {
+            case path, target
+            case maxBytes = "max_bytes"
+        }
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(path, forKey: .path)
+            try container.encodeIfPresent(target, forKey: .target)
+            try container.encodeIfPresent(maxBytes, forKey: .maxBytes)
+        }
+    }
+
+    /// Read one bounded regular file over JSON-RPC (`fs.read_file`).
+    public func fsReadFile(
+        path: String,
+        target: String? = nil,
+        maxBytes: UInt64? = nil
+    ) async throws -> FileReadResult {
+        try await call("fs.read_file",
+                       FsReadFileParams(path: path, target: target, maxBytes: maxBytes),
+                       as: FileReadResult.self)
     }
 
     struct AgentKindsResult: Decodable {
@@ -1612,6 +1685,12 @@ public actor HerdrClient {
         _ = try await call("pane.close", PaneTarget(paneID: paneID), as: JSONNull.self)
     }
 
+    /// Wakes a hibernated ("sleeping") pane (`pane.wake`, servers advertising
+    /// `pane_hibernation`).
+    public func wakePane(paneID: String) async throws {
+        _ = try await call("pane.wake", PaneTarget(paneID: paneID), as: JSONNull.self)
+    }
+
     /// `agent.restart` params. `account` is the credential-account id to swap the
     /// agent onto; it is OMITTED when nil (a plain in-place restart) via the custom
     /// `encode`, so a no-account restart sends exactly the old `{ target }` payload
@@ -2066,11 +2145,25 @@ public actor HerdrClient {
         Subscription(.paneAgentDetected),
     ]
 
-    /// Status-stream subscriptions, adding `agent.background_work_changed` only when the
-    /// daemon advertises `agent_background_work`.
-    public static func agentStatusSubscriptions(includeBackgroundWork: Bool) -> [Subscription] {
-        guard includeBackgroundWork else { return agentStatusSubscriptions }
-        return agentStatusSubscriptions + [Subscription(.agentBackgroundWorkChanged)]
+    /// Status-stream subscriptions, adding `agent.background_work_changed` when the
+    /// daemon advertises `agent_background_work` and hibernation lifecycle events when
+    /// it advertises `pane_hibernation`.
+    public static func agentStatusSubscriptions(
+        includeBackgroundWork: Bool,
+        includeHibernation: Bool = false
+    ) -> [Subscription] {
+        var entries = agentStatusSubscriptions
+        if includeBackgroundWork {
+            entries.append(Subscription(.agentBackgroundWorkChanged))
+        }
+        if includeHibernation {
+            entries.append(contentsOf: [
+                Subscription(.paneHibernated),
+                Subscription(.paneWoke),
+                Subscription(.paneWakeFailed),
+            ])
+        }
+        return entries
     }
 
     /// One long-lived `events.subscribe` with `events_v2: true` that reports status
@@ -2087,14 +2180,17 @@ public actor HerdrClient {
     /// connection is noticed rather than waited on forever.
     public nonisolated func subscribeAgentStatus(
         silenceTimeout: Duration = .seconds(45),
-        includeBackgroundWork: Bool = false
+        includeBackgroundWork: Bool = false,
+        includeHibernation: Bool = false
     ) -> AsyncThrowingStream<AgentStatusStreamLine, Error> {
         let activity = StreamActivity()
         return openLineStream(
             id: "herdrkit:events.subscribe:agent-status",
             method: "events.subscribe",
             params: SubscribeParams(
-                subscriptions: Self.agentStatusSubscriptions(includeBackgroundWork: includeBackgroundWork),
+                subscriptions: Self.agentStatusSubscriptions(
+                    includeBackgroundWork: includeBackgroundWork,
+                    includeHibernation: includeHibernation),
                 eventsV2: true),
             alongside: { continuation in
                 Task {
