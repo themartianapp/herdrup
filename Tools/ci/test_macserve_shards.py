@@ -34,6 +34,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 IPHONE_SHARDS = ("iphone-terminal", "iphone-app")
 SMOKE_SHARD = "smoke"
 STAGED_IPHONE_SHARD = "iphone-3"
+CAPTURES_SHARD = "captures"
 MAX_SELECTORS = 32
 
 
@@ -74,10 +75,14 @@ class MacserveShardTests(unittest.TestCase):
 
     def test_every_class_runs_in_one_iphone_shard_or_on_ipad(self):
         whole = {shard: {s for s in selectors if s.count("/") == 1} for shard, selectors in self.ui.items()}
+        captures = whole.get(CAPTURES_SHARD, set())
         for key in sorted(self.classes):
             homes = [shard for shard in IPHONE_SHARDS if key in whole[shard]]
             if key in self.script_classes:
                 self.assertEqual(homes, [], "%s runs in desktop-refs; no iPhone shard needs it" % key)
+                continue
+            if key in captures:
+                self.assertEqual(homes, [], "%s runs in on-demand %s; no iPhone shard needs it" % (key, CAPTURES_SHARD))
                 continue
             self.assertLessEqual(len(homes), 1, "%s is in more than one iPhone shard: %s" % (key, homes))
             self.assertTrue(homes or key in whole["ipad"],

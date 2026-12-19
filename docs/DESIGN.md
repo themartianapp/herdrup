@@ -224,7 +224,7 @@ job builds the app for itself, so there are few, long shards:
 |---|---|---|
 | `mac-evidence/org-ios-sim-uitest-v1/iphone-terminal` | UI test, iPhone 18 Pro | `HerdrFontTests`, the terminal classes, `PagingTests`, `GramTests`, the three Topics classes, `ServerUpdateUITests`, `GitHubStarPromptTests` |
 | `mac-evidence/org-ios-sim-uitest-v1/iphone-app` | UI test, iPhone 18 Pro | `ChatViewTests` and every other iPhone class |
-| `mac-evidence/org-ios-sim-uitest-v1/ipad` | UI test, iPad Pro 13-inch | the iPad rounds: resize, Duo transition, control, drop, chat column, Gram column, needs-you, star bar, guest Settings, `AgentListChromeTests` |
+| `mac-evidence/org-ios-sim-uitest-v1/ipad` | UI test, iPad Pro 13-inch | iPad layout/sidebar/split-view rounds: `AgentListChromeTests`, `DuoTransitionTests`, `GramColumnTests`, `SelectAgentFieldTests`, `TopicsDesignShotsTests`, plus iPad-specific cases of resize, chat/tools, topics, Gram sidebar, guest rotation/sidebar, and account |
 | `mac-evidence/org-ios-sim-script-v1/settings-stack` | script, iPhone 18 Pro + its own iPad | `Tools/ci/macserve-settings-stack.sh`: the built-version check, the optimized Settings stack regression (#416) and its crash check, the SwiftTerm UIKit API tests on iPad and iPhone |
 | `mac-evidence/org-ios-sim-script-v1/desktop-refs` | script, iPhone 18 Pro + its own two iPads | `Tools/ci/macserve-desktop-refs.sh`: Herdrup Desktop's references (`DESKTOP_REFERENCE_CLASSES`, 58 tests) on the 13-inch and the 1180x820 pt iPad |
 
