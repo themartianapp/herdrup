@@ -1374,7 +1374,9 @@ final class ChatViewTests: XCTestCase {
     /// The mockups' four screens (iPhone/iPad × own/shared), for the visual comparison.
     /// Not still, so the iPad sidebar shows keephair working as in the mockup; the guest's
     /// host also offers Gram (its tab and unread badge are in the mockup).
-    func testScreenshotOwnChat() {
+    func testScreenshotOwnChat() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["HERDR_CAPTURE_CHAT_SCREENS"] == "1",
+                          "screenshot capture only; set TEST_RUNNER_HERDR_CAPTURE_CHAT_SCREENS=1")
         let app = launch("chatview", still: false)
         openAgent("herdr-app", in: app)
         XCTAssertTrue(app.descendants(matching: .any)["chat-ask"].exists(within: 10))
@@ -1382,7 +1384,9 @@ final class ChatViewTests: XCTestCase {
         attach(app, "shot-own")
     }
 
-    func testScreenshotSharedChat() {
+    func testScreenshotSharedChat() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["HERDR_CAPTURE_CHAT_SCREENS"] == "1",
+                          "screenshot capture only; set TEST_RUNNER_HERDR_CAPTURE_CHAT_SCREENS=1")
         let app = launch("guestchat", ["HERDR_MOCK_GUEST_FEATURES": "gram"], still: false)
         XCTAssertTrue(app.buttons["chat-ask-option-0"].exists(within: 15))
         app.buttons["chat-ask-option-0"].waitForSettledFrame()
