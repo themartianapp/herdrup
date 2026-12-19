@@ -2112,6 +2112,7 @@ struct GramView: View {
         // flight holds the strip, so the batch it is delivering stays whole.
         ComposerAttachmentChip(
             name: file.name, size: file.size, isImage: file.isImage,
+            previewURL: file.staged?.url,
             state: attachmentState(file), canRemove: !sending,
             onRemove: { removeAttachment(file.id) },
             onRetry: { uploader.retry(file.id) }

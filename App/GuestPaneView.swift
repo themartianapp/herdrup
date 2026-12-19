@@ -1007,7 +1007,8 @@ struct GuestPaneView: View {
         // A file still uploading can go: removing it cancels its upload. Only a send in
         // flight holds the strip, so the batch it is delivering stays whole.
         return ComposerAttachmentChip(
-            name: file.name, size: file.size, isImage: file.isImage, state: state,
+            name: file.name, size: file.size, isImage: file.isImage,
+            previewURL: file.staged?.url, state: state,
             canRemove: !sending,
             onRemove: { removeAttachment(file.id) },
             onRetry: { uploader.retry(file.id) }

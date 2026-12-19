@@ -161,17 +161,17 @@ enum ChatReplyImageStore {
         return (decoded, meta)
     }
 
-    /// Loads the full-resolution image for `GramFileViewer` (QuickLook): instant hit when
+    /// Loads the full-resolution image file URL for `ChatImageViewer`: instant hit when
     /// already cached on disk under `expectedSHA256`, otherwise downloads in 512 KiB chunks,
     /// verifies the digest still matches `expectedSHA256`, and stores by content hash only.
-    static func loadFullPreview(
+    static func loadFullFile(
         context: ChatReplyImageContext,
         path: String,
         expectedSHA256: String,
         onProgress: @escaping @Sendable (Int, Int) -> Void
-    ) async throws -> GramPreview {
+    ) async throws -> (url: URL, isTemp: Bool) {
         if let hit = cache.cachedFullFile(sha256: expectedSHA256) {
-            return try GramPreviewRouter.preview(data: nil, name: hit.name, mime: hit.mime, cachedAt: hit.url)
+            return (hit.url, false)
         }
 
         let epoch = cache.currentEpoch
@@ -186,13 +186,29 @@ enum ChatReplyImageStore {
         )
         try Task.checkCancellation()
 
-        let stored = cache.storeFullImage(full, epoch: epoch)
-        return try GramPreviewRouter.preview(
-            data: stored == nil ? full.data : nil,
-            name: stored?.name ?? full.name,
-            mime: stored?.mime ?? full.mime,
-            cachedAt: stored?.url
+        if let stored = cache.storeFullImage(full, epoch: epoch) {
+            return (stored.url, false)
+        }
+        let preview = try GramPreviewRouter.preview(data: full.data, name: full.name, mime: full.mime, cachedAt: nil)
+        return (preview.fileURL, true)
+    }
+
+    /// Loads the full-resolution image for `GramFileViewer` (QuickLook): instant hit when
+    /// already cached on disk under `expectedSHA256`, otherwise downloads in 512 KiB chunks,
+    /// verifies the digest still matches `expectedSHA256`, and stores by content hash only.
+    static func loadFullPreview(
+        context: ChatReplyImageContext,
+        path: String,
+        expectedSHA256: String,
+        onProgress: @escaping @Sendable (Int, Int) -> Void
+    ) async throws -> GramPreview {
+        let file = try await loadFullFile(
+            context: context,
+            path: path,
+            expectedSHA256: expectedSHA256,
+            onProgress: onProgress
         )
+        return .quickLook(file.url)
     }
 
     /// True when `url` is a cached full-resolution reply image, so `GramPreviewRouter.discard`
@@ -246,16 +262,13 @@ struct ChatReplyImageView: View {
     let alt: String
 
     @Environment(\.chatReplyImageContext) private var context
+    @Environment(\.chatReplyImageGallery) private var gallery
     @Environment(\.chatTextScale) private var textScale
 
     @State private var loaded: (image: UIImage, meta: CachedTranscriptImageThumbnail)?
     @State private var failure: Failure?
     @State private var retryNonce = 0
-    @State private var openingFull = false
-    @State private var openProgress: (received: Int, total: Int)?
-    @State private var openFailure: String?
-    @State private var preview: GramPreview?
-    @State private var openTask: Task<Void, Never>?
+    @State private var viewerSession: ChatImageViewerSession?
 
     private static let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous)
     private static let maxInlineHeight: CGFloat = 360
@@ -310,8 +323,9 @@ struct ChatReplyImageView: View {
         .task(id: LoadKey(context: context, path: path, retryNonce: retryNonce)) {
             await loadInlinePreview()
         }
-        .gramFileViewer($preview)
-        .onDisappear { openTask?.cancel() }
+        .fullScreenCover(item: $viewerSession) { session in
+            ChatImageViewer(items: session.items, initialIndex: session.initialIndex)
+        }
     }
 
     // MARK: - Subviews
@@ -337,7 +351,7 @@ struct ChatReplyImageView: View {
     private func imageCard(image: UIImage, meta: CachedTranscriptImageThumbnail) -> some View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.stackSmall) {
             VStack(alignment: .leading, spacing: 0) {
-                Button { openFullScreen(meta: meta) } label: {
+                Button { openFullScreen() } label: {
                     Image(uiImage: image)
                         .resizable()
                         .interpolation(.high)
@@ -345,30 +359,9 @@ struct ChatReplyImageView: View {
                         .frame(maxWidth: .infinity, maxHeight: Self.maxInlineHeight)
                         .frame(maxWidth: .infinity)
                         .background(Palette.ground)
-                        .overlay {
-                            if openingFull {
-                                ZStack {
-                                    Palette.scrim
-                                    VStack(spacing: DesignTokens.Space.stackSmall) {
-                                        Spinner(label: "Opening full image")
-                                        if let openProgress, openProgress.total > 0 {
-                                            ProgressBar(
-                                                label: "Downloading image",
-                                                fraction: Double(openProgress.received) / Double(openProgress.total)
-                                            )
-                                            .frame(width: 140)
-                                        }
-                                    }
-                                    .padding(DesignTokens.Space.stackLarge)
-                                    .background(Palette.surface, in: Self.shape)
-                                    .overlay(Self.shape.strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
-                                }
-                            }
-                        }
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(openingFull)
                 .accessibilityLabel(alt.isEmpty ? "Open \(displayName)" : "\(alt), open \(displayName)")
                 .accessibilityHint("Opens full resolution image")
                 .accessibilityIdentifier("chat-reply-image-open")
@@ -390,14 +383,6 @@ struct ChatReplyImageView: View {
             .background(Palette.surface, in: Self.shape)
             .clipShape(Self.shape)
             .overlay(Self.shape.strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
-
-            if let openFailure {
-                Text(openFailure)
-                    .font(Typography.app(12 * textScale))
-                    .foregroundStyle(Palette.textDim)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("chat-reply-image-open-error")
-            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-reply-image")
@@ -460,34 +445,22 @@ struct ChatReplyImageView: View {
         }
     }
 
-    private func openFullScreen(meta: CachedTranscriptImageThumbnail) {
-        guard let context, !openingFull else { return }
-        openingFull = true
-        openProgress = nil
-        openFailure = nil
-        openTask = Task { @MainActor in
-            defer {
-                openingFull = false
-                openProgress = nil
-            }
-            do {
-                let nextPreview = try await ChatReplyImageStore.loadFullPreview(
-                    context: context,
-                    path: path,
-                    expectedSHA256: meta.sha256,
-                    onProgress: { received, total in
-                        Task { @MainActor in
-                            openProgress = (received, total)
-                        }
-                    }
-                )
-                try Task.checkCancellation()
-                preview = nextPreview
-            } catch is CancellationError {
-            } catch {
-                openFailure = Self.describe(error).reason
-            }
+    private func openFullScreen() {
+        guard let context else { return }
+        let entries = gallery.isEmpty
+            ? [ChatImageGalleryEntry(index: 0, path: path, alt: alt)]
+            : gallery
+        let items = entries.map {
+            ChatImageViewerItem.reply(id: $0.id, context: context, path: $0.path, alt: $0.alt)
         }
+        let initialIndex = entries.firstIndex(where: { $0.path == path && $0.alt == alt })
+            ?? entries.firstIndex(where: { $0.path == path })
+            ?? 0
+        viewerSession = ChatImageViewerSession(items: items, initialIndex: initialIndex)
+    }
+
+    static func describeError(_ error: Error) -> String {
+        describe(error).reason
     }
 
     private static func describe(_ error: Error) -> Failure {
