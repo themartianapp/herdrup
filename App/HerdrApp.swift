@@ -1855,6 +1855,8 @@ private final class AgentRosterLoadGateBuffer {
 /// wrong time. The recovery task also lives here so arming it is render-free.
 private final class AgentRosterScrollBuffer {
     var isScrolling = false
+    /// Set when a roster refresh landed while scrolling deferred `rosterNow`.
+    var needsClockRefresh = false
     var recoveryTask: Task<Void, Never>?
 
     deinit { recoveryTask?.cancel() }
@@ -2190,12 +2192,11 @@ struct TerminalHomeView: View {
     @State private var unavailableDaemonHost: String?
     /// Latches the "Copied ✓" state on the install-command copy button.
     @State private var installCmdCopied = false
-    /// Owns the Agents list search query and open state outside `TerminalHomeView`'s `@State`,
-    /// so typing in the search box invalidates only the roster filter and its field — never
-    /// `TerminalHomeView.body`, `TabView`, `PaneKeepAliveContainer`, `GramView`, `SettingsView`,
-    /// or `SectionTopBar`.
+    /// Owns the Agents list search query, open state, and focus requests outside
+    /// `TerminalHomeView`'s `@State`/`@FocusState`, so typing or focus changes in the search box
+    /// invalidate only the roster filter and its field — never `TerminalHomeView.body`,
+    /// `TabView`, `PaneKeepAliveContainer`, `GramView`, `SettingsView`, or `SectionTopBar`.
     @State private var agentSearch = AgentSearchModel()
-    @FocusState private var searchFocused: Bool
     /// Measured height of the floating Agents `SectionTopBar`, used as the scroll content's
     /// top margin and the top offset of `NeedsYouPill`, `CachedContentBadge`, skeleton, and
     /// error views so nothing starts under the glass bar. Initialised to the bar's standard
@@ -2806,7 +2807,7 @@ struct TerminalHomeView: View {
                 .onChange(of: sidebarCollapsed) { _, collapsed in
                     guard collapsed else { return }
                     gramSearchFocusRequest = nil
-                    searchFocused = false
+                    agentSearch.requestFocus(false)
                     gramSearchFocused = false
                 }
                 .sheet(isPresented: $showShortcuts) {
@@ -3214,8 +3215,8 @@ struct TerminalHomeView: View {
                     }
                     SectionBarButton(icon: "arrow.clockwise", label: "Refresh") { gramRefreshToken += 1 }
                 }
-                sidebarSearchField(text: $gramSearch, focus: $gramSearchFocused,
-                                   identifier: "gram-search-field", outlined: true)
+                Self.sidebarSearchField(text: $gramSearch, focus: $gramSearchFocused,
+                                        identifier: "gram-search-field", outlined: true)
                     .padding(.top, 2)
                 GramSidebarConversations(showingSaved: $gramShowingSaved, unreadCount: count)
                     .padding(.horizontal, 8)
@@ -4176,7 +4177,7 @@ struct TerminalHomeView: View {
                 agentSearch.isOpen = true
             }
             needsYouSight.scrollToTop()
-            searchFocused = true
+            agentSearch.requestFocus(true)
         }
     }
 
@@ -4185,7 +4186,7 @@ struct TerminalHomeView: View {
             agentSearch.isOpen = false
             agentSearch.query = ""
         }
-        searchFocused = false
+        agentSearch.requestFocus(false)
     }
 
     /// One bar on every device: a small centred "Agents" title, Back and the Search / Prompt
@@ -4318,7 +4319,7 @@ struct TerminalHomeView: View {
                     onSwitchSession(nil)
                     return
                 }
-                runningSessions = running
+                if runningSessions != running { runningSessions = running }
                 sessionCache?.setRunningSessions(running)
                 var counts: [String: Int] = [:]
                 if running.count >= 2 {
@@ -4330,9 +4331,9 @@ struct TerminalHomeView: View {
                         }
                     }
                 }
-                otherSessionsNeedYou = counts
+                if otherSessionsNeedYou != counts { otherSessionsNeedYou = counts }
             } else {
-                runningSessions = []
+                if !runningSessions.isEmpty { runningSessions = [] }
             }
             try? await Task.sleep(nanoseconds: 15_000_000_000)
         }
@@ -4372,9 +4373,7 @@ struct TerminalHomeView: View {
     /// collapsing and clearing it. No mic: the owner found dictating a name to filter the list
     /// useless.
     private var searchField: some View {
-        let binding = Binding(get: { agentSearch.query }, set: { agentSearch.query = $0 })
-        return sidebarSearchField(text: binding, focus: $searchFocused, identifier: "agent-search",
-                                  outlined: true, onEscape: { closeAgentSearch() })
+        AgentSearchField(search: agentSearch, onEscape: { closeAgentSearch() })
     }
 
     /// A sidebar search field: magnifier, text, and Clear once there is text. Shared by the
@@ -4382,10 +4381,10 @@ struct TerminalHomeView: View {
     /// filter was useless, and the Gram composer below keeps dictation where it helps.
     /// `outlined` adds the 1 pt hairline the Gram design draws around its field at rest; the
     /// look is `searchFieldChrome`, Esc clears (or runs `onEscape` for a collapsible field).
-    private func sidebarSearchField(text: Binding<String>, focus: FocusState<Bool>.Binding,
-                                    identifier: String, height: CGFloat = DesignTokens.Size.searchField,
-                                    outlined: Bool = false,
-                                    onEscape: (() -> Void)? = nil) -> some View {
+    static func sidebarSearchField(text: Binding<String>, focus: FocusState<Bool>.Binding,
+                                   identifier: String, height: CGFloat = DesignTokens.Size.searchField,
+                                   outlined: Bool = false,
+                                   onEscape: (() -> Void)? = nil) -> some View {
         HStack(spacing: DesignTokens.Space.stackSmall) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 15, weight: .medium))
@@ -4695,10 +4694,22 @@ struct TerminalHomeView: View {
         let next = current.settingScrolling(scrolling)
         guard next != current else { return }
         pendingRoster.snapshot = next.pending
-        if next.displayed != displayedRoster { displayedRoster = next.displayed }
+        let promoted = next.displayed != displayedRoster
+        if promoted { displayedRoster = next.displayed }
         rosterScroll.isScrolling = next.isScrolling
         if !next.isScrolling {
-            rosterNow = Self.rosterClockNow()
+            // A plain touch-down/up inside the ScrollView (e.g. tapping or typing into the
+            // search field) toggles `isTracking` without promoting a roster or running a poll.
+            // Advance `rosterNow` only when a refresh actually landed while scrolling, so taps
+            // inside the list never re-evaluate `TerminalHomeView.body`.
+            let needsClock = promoted || rosterScroll.needsClockRefresh
+            rosterScroll.needsClockRefresh = false
+            if needsClock {
+                let now = Self.rosterClockNow()
+                if now.timeIntervalSince(rosterNow) >= 5 {
+                    rosterNow = now
+                }
+            }
             updateLiveAgentBookkeeping()
         }
         onAgentListScrollPhaseChange?(next.isScrolling)
@@ -4719,8 +4730,11 @@ struct TerminalHomeView: View {
         pendingRoster.snapshot = next.pending
         if next.displayed != displayedRoster { displayedRoster = next.displayed }
         let now = Self.rosterClockNow()
-        if !rosterScroll.isScrolling,
-           now.timeIntervalSince(rosterNow) >= 5 {
+        if rosterScroll.isScrolling {
+            if now.timeIntervalSince(rosterNow) >= 5 {
+                rosterScroll.needsClockRefresh = true
+            }
+        } else if now.timeIntervalSince(rosterNow) >= 5 {
             rosterNow = now
         }
     }
@@ -5925,6 +5939,11 @@ struct TerminalHomeView: View {
 /// and `SectionTopBar` stay untouched on every keystroke.
 @MainActor @Observable
 private final class AgentSearchModel {
+    struct FocusCommand: Equatable {
+        let id: UInt64
+        let focused: Bool
+    }
+
     var query = "" {
         didSet { syncFlags() }
     }
@@ -5936,12 +5955,51 @@ private final class AgentSearchModel {
     private(set) var isFieldOpen = false
     /// True while `query` is non-empty; flips only on empty ↔ non-empty.
     private(set) var hasQuery = false
+    /// One-shot focus requests from outside the field (toggle open/close, sidebar collapse).
+    private(set) var focusCommand: FocusCommand?
+    @ObservationIgnored private(set) var wantsFocus = false
+    @ObservationIgnored private var nextFocusCommandID: UInt64 = 0
+
+    func requestFocus(_ focused: Bool) {
+        wantsFocus = focused
+        nextFocusCommandID &+= 1
+        focusCommand = FocusCommand(id: nextFocusCommandID, focused: focused)
+    }
+
+    func syncFocus(_ focused: Bool) {
+        wantsFocus = focused
+    }
 
     private func syncFlags() {
         let fieldOpen = isOpen || !query.isEmpty
         if fieldOpen != isFieldOpen { isFieldOpen = fieldOpen }
         let nonEmpty = !query.isEmpty
         if nonEmpty != hasQuery { hasQuery = nonEmpty }
+    }
+}
+
+/// Search input owning its own `@FocusState` so focus changes and typing never invalidate
+/// `TerminalHomeView.body`.
+private struct AgentSearchField: View {
+    let search: AgentSearchModel
+    let onEscape: () -> Void
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        let binding = Binding(get: { search.query }, set: { search.query = $0 })
+        TerminalHomeView.sidebarSearchField(text: binding, focus: $focused,
+                                            identifier: "agent-search", outlined: true,
+                                            onEscape: onEscape)
+            .onAppear {
+                if search.wantsFocus { focused = true }
+            }
+            .onChange(of: search.focusCommand) { _, command in
+                guard let command else { return }
+                focused = command.focused
+            }
+            .onChange(of: focused) { _, isFocused in
+                search.syncFocus(isFocused)
+            }
     }
 }
 
