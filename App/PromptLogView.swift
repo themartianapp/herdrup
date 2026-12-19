@@ -169,8 +169,9 @@ final class PromptLogStore: ObservableObject {
     }
 
     /// Marks one entry read, shown at once, then sends `prompt_log.mark_read` to its machine.
+    /// Guests have read-only access to `prompt_log.list` and never call `prompt_log.mark_read`.
     func markRead(_ item: PromptLogItem, client: HerdrClient) {
-        guard item.entry.canMarkRead else { return }
+        guard !client.actsAsGuest, item.entry.canMarkRead else { return }
         send([PromptLogMark(machineAlias: item.machineAlias, ids: [item.entry.id])], client: client)
     }
 
@@ -178,8 +179,9 @@ final class PromptLogStore: ObservableObject {
     /// included that is `prompt_log.mark_read { all: true }`; with them hidden it names the
     /// shown entries, so guest prompts the owner cannot see stay unread. Either way only the
     /// entries shown now show read until a read confirms it: a reply that finishes after the
-    /// write stays new.
+    /// write stays new. Skipped for guest connections.
     func markAllRead(client: HerdrClient) {
+        guard !client.actsAsGuest else { return }
         let shown = PromptLogMark.apply(pendingMarks.map(\.mark), to: batchesByMachine)
         send(PromptLogMark.markAll(Array(shown.values), includeGuests: lastIncludeGuests),
              client: client)
@@ -188,7 +190,9 @@ final class PromptLogStore: ObservableObject {
     /// `paneID`'s chat is the one the owner sees, the app active: each finished reply it shows
     /// on screen marks its prompt read, once while it stays shown (`PromptLogAutoRead`). Called
     /// again as the board changes. Another chat starts over, as hiding does (`chatHidden`).
+    /// Skipped for guest connections (`prompt_log.mark_read` is owner-only).
     func chatShown(paneID: String, model: ChatModel, client: HerdrClient) {
+        guard !client.actsAsGuest else { return }
         if let seen, seen.model !== model { seen.model.onSeenChange = nil }
         if seen?.paneID != paneID { autoRead = PromptLogAutoRead() }
         let stillShown = seen.map { $0.paneID == paneID && $0.model === model } ?? false
@@ -266,7 +270,7 @@ final class PromptLogStore: ObservableObject {
     /// a read started after confirms them, then reads the log again (a saved machine's change
     /// raises no event here).
     private func send(_ marks: [PromptLogMark], client: HerdrClient) {
-        guard !marks.isEmpty else { return }
+        guard !marks.isEmpty, !client.actsAsGuest else { return }
         markSends += 1
         let sendID = markSends
         pendingMarks += marks.map { PromptLogPendingMark(mark: $0, send: sendID) }
@@ -573,7 +577,7 @@ struct PromptLogSheet: View {
                 .lineLimit(1)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)
-            if store.board.hasUnreadReplies {
+            if store.board.hasUnreadReplies && !client.actsAsGuest {
                 Button("Mark all read") {
                     store.markAllRead(client: client)
                 }

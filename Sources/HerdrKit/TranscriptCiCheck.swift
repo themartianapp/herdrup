@@ -342,12 +342,15 @@ public enum TranscriptCiURL {
     }
 }
 
-/// Access policy ensuring guest viewers never see owner-only detail sheets or external links.
+/// Access policy for CI check detail sheets and external GitHub links. Owners always have
+/// access; guests have access when the host advertises `guest_tools`.
 public enum TranscriptCiAccessPolicy {
-    public static func canOpenDetail(isGuest: Bool) -> Bool { !isGuest }
+    public static func canOpenDetail(isGuest: Bool, guestTools: Bool = false) -> Bool {
+        !isGuest || guestTools
+    }
 
-    public static func externalURL(for rawURL: String?, isGuest: Bool) -> URL? {
-        guard !isGuest else { return nil }
+    public static func externalURL(for rawURL: String?, isGuest: Bool, guestTools: Bool = false) -> URL? {
+        guard !isGuest || guestTools else { return nil }
         return TranscriptCiURL.validated(rawURL)
     }
 }
@@ -779,16 +782,16 @@ public struct TranscriptCiJobRow: Equatable, Sendable, Identifiable {
         return parts.joined(separator: " · ")
     }
 
-    /// Validated GitHub URL for this job, or `nil` for guest viewers or invalid/non-GitHub URLs.
-    public func externalURL(isGuest: Bool) -> URL? {
-        TranscriptCiAccessPolicy.externalURL(for: job.url, isGuest: isGuest)
+    /// Validated GitHub URL for this job, or `nil` when withheld or invalid/non-GitHub.
+    public func externalURL(isGuest: Bool, guestTools: Bool = false) -> URL? {
+        TranscriptCiAccessPolicy.externalURL(for: job.url, isGuest: isGuest, guestTools: guestTools)
     }
 
-    public func spokenLabel(nowMs: UInt64? = nil, isGuest: Bool) -> String {
+    public func spokenLabel(nowMs: UInt64? = nil, isGuest: Bool, guestTools: Bool = false) -> String {
         var parts = [job.name, statusLabel]
         if let duration = durationText(nowMs: nowMs) { parts.append(duration) }
         if let detail { parts.append(detail) }
-        if externalURL(isGuest: isGuest) != nil { parts.append("GitHub link") }
+        if externalURL(isGuest: isGuest, guestTools: guestTools) != nil { parts.append("GitHub link") }
         return parts.joined(separator: ", ")
     }
 

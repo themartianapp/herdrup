@@ -15,6 +15,7 @@ private typealias FilesText = DesignTokens.Text
 struct ChatToolFiles: View {
     let client: HerdrClient
     let agent: AgentInfo?
+    var isGuest: Bool = false
     @Binding var query: String
     let open: (GramMessage) -> Void
 
@@ -23,12 +24,13 @@ struct ChatToolFiles: View {
         let agentID: String?
         let name: String?
         let machineID: String?
+        let isGuest: Bool
     }
 
     var body: some View {
         // A cancelled request from the old scope cannot hold the new list's loading flag.
-        ChatToolFileList(client: client, agent: agent, query: $query, open: open)
-            .id(Scope(client: ObjectIdentifier(client), agentID: agent?.id, name: agent?.name, machineID: agent?.machineID))
+        ChatToolFileList(client: client, agent: agent, isGuest: isGuest, query: $query, open: open)
+            .id(Scope(client: ObjectIdentifier(client), agentID: agent?.id, name: agent?.name, machineID: agent?.machineID, isGuest: isGuest))
     }
 }
 
@@ -38,36 +40,43 @@ struct ChatToolFiles: View {
     }
 
     /// Loads `message`'s attachment bytes from `GramFileCache` when already on disk, or
-    /// downloads once via `gram.get_file` and stores in the shared download cache.
-    static func data(_ message: GramMessage, client: HerdrClient, downloads: GramDownloadStore) async throws -> Data {
-        guard message.file != nil else { throw GramError.invalidFileData }
+    /// downloads once via `gram.get_file` (or `gram.get_file_chunk` for guests) and stores
+    /// in the shared download cache.
+    static func data(_ message: GramMessage, client: HerdrClient, downloads: GramDownloadStore, isGuest: Bool = false) async throws -> Data {
+        guard let file = message.file else { throw GramError.invalidFileData }
         if let cached = await cachedOffMain(message.id) {
             return try await Task.detached(priority: .userInitiated) {
                 try Data(contentsOf: cached.url, options: .mappedIfSafe)
             }.value
         }
-        return try await downloads.fetch(id: message.id, transfer: transfer(message.id, client: client)).data
+        return try await downloads.fetch(id: message.id, transfer: transfer(message.id, client: client, expectedSize: file.size, isGuest: isGuest)).data
     }
 
     /// Resolves `message`'s attachment to a local file URL in `GramFileCache` (downloading
     /// once if needed, or falling back to a temp preview file if caching failed). Avoids
     /// loading already-cached audio/video bytes into memory on the main actor.
-    static func cachedFile(_ message: GramMessage, client: HerdrClient, downloads: GramDownloadStore) async throws -> URL {
+    static func cachedFile(_ message: GramMessage, client: HerdrClient, downloads: GramDownloadStore, isGuest: Bool = false) async throws -> URL {
         guard let file = message.file else { throw GramError.invalidFileData }
         if let cached = await cachedOffMain(message.id) {
             return cached.url
         }
-        let fetched = try await downloads.fetch(id: message.id, transfer: transfer(message.id, client: client))
+        let fetched = try await downloads.fetch(id: message.id, transfer: transfer(message.id, client: client, expectedSize: file.size, isGuest: isGuest))
         if let url = fetched.cached?.url {
             return url
         }
         return try GramPreviewRouter.preview(data: fetched.data, name: file.name, mime: file.mime, cachedAt: nil).fileURL
     }
 
-    static func transfer(_ id: String, client: HerdrClient) -> GramDownloadStore.Transfer {
+    static func transfer(_ id: String, client: HerdrClient, expectedSize: UInt64? = nil, isGuest: Bool = false) -> GramDownloadStore.Transfer {
         return { report in
             let epoch = GramView.Downloads.currentEpoch
-            let (name, mime, data) = try await client.gramGetFile(id: id, onBytesReceived: report)
+            let (name, mime, data): (String, String, Data)
+            if isGuest {
+                (name, mime, data) = try await client.gramGetFileChunked(
+                    id: id, expectedSize: expectedSize, onProgress: { received, _ in report(received) })
+            } else {
+                (name, mime, data) = try await client.gramGetFile(id: id, onBytesReceived: report)
+            }
             try Task.checkCancellation()
             let cached = await Task.detached(priority: .userInitiated) {
                 GramView.Downloads.store(data, id: id, name: name, mime: mime, epoch: epoch)
@@ -81,6 +90,7 @@ struct ChatToolFiles: View {
 private struct ChatToolFileList: View {
     let client: HerdrClient
     let agent: AgentInfo?
+    let isGuest: Bool
     @Binding var query: String
     let open: (GramMessage) -> Void
     @Environment(\.gramDownloads) private var downloads
@@ -167,6 +177,7 @@ private struct ChatToolFileList: View {
                                     message: message,
                                     file: file,
                                     client: client,
+                                    isGuest: isGuest,
                                     downloads: downloads,
                                     prefetchSlots: prefetchSlots,
                                     open: { open(message) }
@@ -243,6 +254,16 @@ private struct ChatToolFileList: View {
 
     // MARK: - Paging
 
+    private func fetchPage(beforeID: String? = nil) async throws -> GramListAnswer {
+        if isGuest {
+            let page = try await client.guestGramList(limit: Self.pageSize, beforeID: beforeID)
+            let agentName = agent?.name ?? ""
+            let messages = page.messages.map { $0.gramMessage(agent: agentName) }
+            return GramListAnswer(messages: messages, digest: nil, storeID: nil, hasMore: page.hasMore)
+        }
+        return try await client.gramList(limit: Self.pageSize, beforeID: beforeID)
+    }
+
     private func loadInitial() async {
         guard !loadingInitial else { return }
         loadingInitial = true
@@ -251,7 +272,7 @@ private struct ChatToolFileList: View {
         defer { loadingInitial = false }
 
         do {
-            let answer = try await client.gramList(limit: Self.pageSize)
+            let answer = try await fetchPage()
             guard !Task.isCancelled else { return }
             inbox.apply(answer)
         } catch is CancellationError {
@@ -296,7 +317,7 @@ private struct ChatToolFileList: View {
 
         let generation = inbox.generation
         do {
-            let answer = try await client.gramList(limit: Self.pageSize, beforeID: cursor)
+            let answer = try await fetchPage(beforeID: cursor)
             guard !Task.isCancelled else { return false }
             return inbox.appendPage(answer, generation: generation)
         } catch is CancellationError {
@@ -316,6 +337,7 @@ private struct ChatToolFileRow: View {
     let message: GramMessage
     let file: GramFile
     let client: HerdrClient
+    let isGuest: Bool
     let downloads: GramDownloadStore
     let prefetchSlots: AsyncSlots
     let open: () -> Void
@@ -477,7 +499,7 @@ private struct ChatToolFileRow: View {
         }
         defer { prefetchSlots.release() }
         if let hit = await ChatGramAttachment.cachedOffMain(message.id) { return hit }
-        guard let fetched = try? await downloads.fetch(id: message.id, transfer: ChatGramAttachment.transfer(message.id, client: client)) else {
+        guard let fetched = try? await downloads.fetch(id: message.id, transfer: ChatGramAttachment.transfer(message.id, client: client, expectedSize: file.size, isGuest: isGuest)) else {
             return nil
         }
         return fetched.cached
@@ -493,7 +515,7 @@ private struct ChatToolFileRow: View {
         if let hit = await ChatGramAttachment.cachedOffMain(message.id) {
             return await Self.readPrefixOffMain(from: hit.url)
         }
-        guard let fetched = try? await downloads.fetch(id: message.id, transfer: ChatGramAttachment.transfer(message.id, client: client)) else {
+        guard let fetched = try? await downloads.fetch(id: message.id, transfer: ChatGramAttachment.transfer(message.id, client: client, expectedSize: file.size, isGuest: isGuest)) else {
             return nil
         }
         return fetched.data
