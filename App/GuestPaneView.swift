@@ -568,13 +568,14 @@ struct GuestPaneView: View {
         guard guestToolsCapable else { return }
         if showingTopics { tab = .chat }
         showTool(.preview)
-        tools.open(path, agent: matchedAgent, client: client)
+        tools.open(path, agent: matchedAgent, client: client, isGuest: true)
     }
 
     private var chatToolsPanel: some View {
         ChatToolsPanel(tools: tools, model: chatModel, client: client, agent: matchedAgent,
                        isDocked: toolsWidth != nil,
                        isPlaybackAllowed: toolsVisible && !dictating,
+                       isGuest: true,
                        select: showTool,
                        jump: { id in
             guard promptHistoryAvailability.permitsSelection else { return }
