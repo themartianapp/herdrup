@@ -7571,9 +7571,14 @@ struct TerminalPaneContent: View {
         .onChange(of: toolsCoverChat) { _, covered in
             if covered { replyFocused = false }
         }
-        .onChange(of: shownMode) { _, mode in
-            if mode != .chat { tools.selection = nil }
+        .onChange(of: shownMode, initial: true) { _, mode in
+            if mode != .chat {
+                tools.selection = nil
+            } else if tools.selection == nil, let remembered = ChatToolsMemory.open[paneID] {
+                tools.selection = remembered
+            }
         }
+        .onChange(of: tools.selection) { _, selection in ChatToolsMemory.open[paneID] = selection }
         // Find searches the open conversation: a topic chosen from the list (which sets the
         // selection directly, not through `setMode`) closes the Inbox's search, whose toggle the
         // topic's header does not show.
