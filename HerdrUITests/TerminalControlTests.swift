@@ -546,9 +546,11 @@ func testDictationStartDisarmsEvenIfPermissionIsDenied() throws {
         // propagates an identifier to every child of the chip, so a count there reports
         // glyph + label + remove button per attachment, not attachments.
         // A photo stages as a thumbnail tile (one image element labelled with its name);
-        // a file stages as a tile whose name is text.
+        // a file stages as a tile whose name is text. Any element type, but not the
+        // "photo-pasteboard" fixture button, whose label also starts with "photo-".
         let photoChip = app.descendants(matching: .any).matching(
-            NSPredicate(format: "label BEGINSWITH %@", "photo-")).firstMatch
+            NSPredicate(format: "label BEGINSWITH %@ AND NOT (identifier BEGINSWITH %@)",
+                        "photo-", "fixture-")).firstMatch
         let fileChip = app.staticTexts.matching(
             NSPredicate(format: "label BEGINSWITH %@", "file-")).firstMatch
 
