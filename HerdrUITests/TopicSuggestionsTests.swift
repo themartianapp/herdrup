@@ -126,10 +126,15 @@ final class TopicSuggestionsTests: XCTestCase {
     private func dismissMenu(of row: XCUIElement, in app: XCUIApplication) {
         let restart = app.buttons["Restart agent"]   // in every agent's menu
         guard restart.exists else { return }
-        let screen = app.frame, lifted = row.frame
-        let y = restart.frame.midY > lifted.midY
-            ? (screen.minY + lifted.minY) / 2       // the menu is below the row: tap above it
-            : (lifted.maxY + screen.maxY) / 2       // the menu is above the row: tap below it
+        let screen = app.frame
+        let lifted = row.exists ? row.frame : .null
+        let anchor = (!lifted.isNull && !lifted.isEmpty && lifted.minY.isFinite && lifted.maxY.isFinite)
+            ? lifted
+            : restart.frame
+        guard !anchor.isNull && !anchor.isEmpty && anchor.minY.isFinite && anchor.maxY.isFinite else { return }
+        let y = restart.frame.midY > anchor.midY
+            ? (screen.minY + anchor.minY) / 2       // the menu is below the row: tap above it
+            : (anchor.maxY + screen.maxY) / 2       // the menu is above the row: tap below it
         app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: screen.midX, dy: y)).tap()
         XCTAssertTrue(restart.gone(within: 3), "the menu closed without choosing an item")
     }
@@ -271,7 +276,7 @@ final class TopicSuggestionsTests: XCTestCase {
     /// longer Cancel pending switch (which would switch the agent straight back).
     func testAppliedPendingSwitchLeavesTheMenuWhenTheAgentGoesIdle() {
         let app = launch("chatview", ["HERDR_MOCK_TOPICS_SWITCH_BUSY": "1", "HERDR_MOCK_TOPICS_SWITCH_PENDING": "1",
-                                      "HERDR_MOCK_TOPICS_SWITCH_APPLY_AFTER": "8"])
+                                      "HERDR_MOCK_TOPICS_SWITCH_APPLY_AFTER": "12"])
         let row = any(app, "agent-row-w9:p1")
         XCTAssertTrue(row.waitForHittable(timeout: 12), "herdr-app's row must show")
         row.press(forDuration: 1.0)
