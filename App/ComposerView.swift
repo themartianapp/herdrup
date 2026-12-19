@@ -1,5 +1,6 @@
 import Combine
 import HerdrKit
+import ImageIO
 import SwiftUI
 import UIKit
 
@@ -801,63 +802,46 @@ struct ComposerAttachmentChip: View {
     let name: String
     let size: Int
     let isImage: Bool
+    var previewURL: URL? = nil
     let state: ComposerAttachmentState
     let canRemove: Bool
     let onRemove: () -> Void
     /// Uploads the file again after its pre-upload failed (`ComposerAttachmentState.uploadFailed`).
     var onRetry: () -> Void = {}
-    @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hoveringRemove = false
+    @State private var thumbnail: UIImage?
+
+    private static let tileSize: CGFloat = 56
+    private static let badgeSize: CGFloat = 18
+    private static let badgeOutset: CGFloat = 6
+    private static let tileShape = RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous)
+
+    private var metaText: String {
+        switch state {
+        case .ready, .uploaded:
+            return GramFile.displaySize(of: UInt64(max(0, size)))
+        default:
+            return state.label(size: size)
+        }
+    }
 
     var body: some View {
-        HStack(spacing: 9) {
-            ZStack {
-                if state.progress != nil || state.isIndeterminate {
-                    TransferRing(progress: state.progress)
-                        .transition(AppMotion.opacityTransition)
-                }
-                Image(state.isSent || state == .uploaded ? "ComposerCheck"
-                      : state.isFailed ? "ComposerAlert" : isImage ? "ComposerPhoto" : "ComposerFile")
-                    .resizable().renderingMode(.template).frame(width: 19, height: 19)
-                    .foregroundStyle(state.isFailed || state.isSent ? Palette.text : Palette.textDim)
+        Group {
+            if isImage {
+                imageTile
+            } else {
+                fileTile
             }
-            .animation(AppMotion.fade(reduceMotion: reduceMotion), value: state)
-            .padding(2)
-            .frame(width: 38, height: 38)
-            .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(name).font(Typography.app(12))
-                    .foregroundStyle(Palette.text)
-                    .lineLimit(1).truncationMode(.tail)
-                    .frame(height: 18 * Typography.scale, alignment: .leading)
-                HStack(spacing: 5) {
-                    if state.isFailed { StatusDot(.died) }
-                    Text(state.label(size: size)).font(Typography.app(10))
-                        .foregroundStyle(state.isFailed ? Palette.text : Palette.textDim)
-                        .monospacedDigit().lineLimit(1)
-                }
-                .frame(height: 15 * Typography.scale, alignment: .leading)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            Button(action: onRemove) {
-                Image("ComposerClose").resizable().renderingMode(.template)
-                    .frame(width: 15, height: 15)
-                    .foregroundStyle(hoveringRemove && canRemove ? Palette.text : Palette.textDim)
-                    .frame(width: 24, height: 24)
-                    .background(hoveringRemove && canRemove ? Palette.surface : .clear, in: Circle())
-                    .frame(width: 36, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(!canRemove)
-            .opacity(canRemove ? 1 : 0.25)
-            .onHover { hoveringRemove = $0 }
-            .accessibilityLabel("Remove \(name)")
         }
-        // A failed pre-upload retries from a tap anywhere on the chip but its remove button.
+        .overlay(alignment: .topTrailing) {
+            removeBadge
+                .offset(x: Self.badgeOutset, y: -Self.badgeOutset)
+        }
+        // Reserve room for the outer corner badge so ScrollView(.horizontal) never clips it.
+        .padding(.top, Self.badgeOutset)
+        .padding(.trailing, Self.badgeOutset)
+        // A failed pre-upload retries from a tap anywhere on the tile except its remove badge.
         .contentShape(Rectangle())
         .onTapGesture { if state == .uploadFailed { onRetry() } }
         .accessibilityElement(children: .contain)
@@ -865,11 +849,132 @@ struct ComposerAttachmentChip: View {
         .accessibilityActions {
             if state == .uploadFailed { Button("Retry upload", action: onRetry) }
         }
-        .padding(.leading, 9)
-        .padding(.trailing, 3)
-        .padding(.vertical, 9)
-        .frame(width: sizeClass == .compact ? 218 : 228)
-        .background(Palette.surfaceRaised, in: RoundedRectangle(cornerRadius: 15, style: .circular))
+        .task(id: previewURL) {
+            guard isImage, let previewURL else {
+                thumbnail = nil
+                return
+            }
+            thumbnail = await Self.decodeThumbnail(from: previewURL)
+        }
+    }
+
+    private var imageTile: some View {
+        ZStack {
+            Palette.groundMachine
+            if let thumbnail {
+                Image(uiImage: thumbnail)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFill()
+            } else {
+                Image("ComposerPhoto")
+                    .resizable()
+                    .renderingMode(.template)
+                    .frame(width: 20, height: 20)
+                    .foregroundStyle(Palette.textDim)
+            }
+
+            if state.progress != nil || state.isIndeterminate {
+                Palette.scrim
+                TransferRing(progress: state.progress)
+                    .frame(width: 24, height: 24)
+                    .transition(AppMotion.opacityTransition)
+            } else if state.isFailed {
+                Palette.scrim
+                VStack(spacing: 3) {
+                    Image("ComposerAlert")
+                        .resizable()
+                        .renderingMode(.template)
+                        .frame(width: 16, height: 16)
+                        .foregroundStyle(Palette.text)
+                    StatusDot(.died)
+                }
+                .transition(AppMotion.opacityTransition)
+            }
+        }
+        .animation(AppMotion.fade(reduceMotion: reduceMotion), value: state)
+        .frame(width: Self.tileSize, height: Self.tileSize)
+        .clipShape(Self.tileShape)
+        .overlay(Self.tileShape.strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
+        .accessibilityLabel(name)
+    }
+
+    private var fileTile: some View {
+        HStack(spacing: DesignTokens.Space.stackMedium) {
+            ZStack {
+                if state.progress != nil || state.isIndeterminate {
+                    TransferRing(progress: state.progress)
+                        .frame(width: 18, height: 18)
+                        .transition(AppMotion.opacityTransition)
+                } else {
+                    Image(state.isFailed ? "ComposerAlert" : "ComposerFile")
+                        .resizable()
+                        .renderingMode(.template)
+                        .frame(width: 16, height: 16)
+                        .foregroundStyle(state.isFailed ? Palette.text : Palette.textDim)
+                }
+            }
+            .animation(AppMotion.fade(reduceMotion: reduceMotion), value: state)
+            .frame(width: 18, height: 18)
+            .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
+                Text(name)
+                    .font(Typography.app(12.5, .medium))
+                    .foregroundStyle(Palette.text)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                HStack(spacing: 4) {
+                    if state.isFailed { StatusDot(.died) }
+                    Text(metaText)
+                        .font(Typography.machine(11))
+                        .foregroundStyle(state.isFailed ? Palette.text : Palette.textFaint)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
+            }
+            .frame(minWidth: 0, alignment: .leading)
+        }
+        .padding(.horizontal, DesignTokens.Space.stackLarge)
+        .frame(height: Self.tileSize)
+        .frame(minWidth: 112, maxWidth: 170, alignment: .leading)
+        .background(Palette.surfaceRaised, in: Self.tileShape)
+        .overlay(Self.tileShape.strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
+    }
+
+    private var removeBadge: some View {
+        Button(action: onRemove) {
+            Image(systemName: "xmark")
+                .font(.system(size: 8.5, weight: .semibold))
+                .foregroundStyle(hoveringRemove && canRemove ? Palette.ground : Palette.textDim)
+                .frame(width: Self.badgeSize, height: Self.badgeSize)
+                .background(hoveringRemove && canRemove ? Palette.text : Palette.surfaceRaised, in: Circle())
+                .overlay(Circle().strokeBorder(Palette.surface, lineWidth: 1.5))
+                .contentShape(.interaction, TouchTarget(dx: 10, dy: 10))
+        }
+        .buttonStyle(.plain)
+        .disabled(!canRemove)
+        .opacity(canRemove ? 1 : 0.25)
+        .onHover { hoveringRemove = $0 }
+        .accessibilityLabel("Remove \(name)")
+    }
+
+    private static func decodeThumbnail(from url: URL) async -> UIImage? {
+        await Task.detached(priority: .userInitiated) {
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+                return UIImage(contentsOfFile: url.path)
+            }
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: 168,
+            ]
+            if let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                return UIImage(cgImage: cg)
+            }
+            return UIImage(contentsOfFile: url.path)
+        }.value
     }
 }
 
