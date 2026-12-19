@@ -558,4 +558,83 @@ final class ChatFileTests: XCTestCase {
         }
         XCTAssertTrue(link.didNoteTimedOut)
     }
+
+    // MARK: - fs.read_file (non-SSH / guest relay)
+
+    private struct ScriptedFsReadTransport: HerdrTransport {
+        let actsAsGuest: Bool
+        let handler: @Sendable (String, [String: Any]) -> String
+
+        func roundTrip(_ requestLine: String) async throws -> String {
+            let obj = (try? JSONSerialization.jsonObject(with: Data(requestLine.utf8))) as? [String: Any] ?? [:]
+            let method = obj["method"] as? String ?? ""
+            let params = obj["params"] as? [String: Any] ?? [:]
+            return handler(method, params)
+        }
+
+        func stream(_ requestLine: String) -> AsyncThrowingStream<String, Error> {
+            AsyncThrowingStream { $0.finish() }
+        }
+    }
+
+    func testFileReadResultDecodesBase64Payload() throws {
+        let payload = Data("# Hello\nworld\n".utf8)
+        let json = """
+        {"type":"file_read","path":"/workspace/repo/README.md","name":"README.md","size":\(payload.count),"data_base64":"\(payload.base64EncodedString())"}
+        """
+        let decoded = try JSONDecoder().decode(FileReadResult.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.path, "/workspace/repo/README.md")
+        XCTAssertEqual(decoded.name, "README.md")
+        XCTAssertEqual(decoded.size, UInt64(payload.count))
+        XCTAssertEqual(decoded.data, payload)
+    }
+
+    func testChatFileUsesFsReadFileForGuestAndOwnerRelayWhenAdvertised() async throws {
+        let payload = Data("# TensorFold\n+36%\n".utf8)
+        let pong = #"{"id":"1","result":{"type":"pong","version":"0.9.9","protocol":22,"capabilities":{"guest_tools":true,"fs_read_file":true}}}"#
+        let fileReply = """
+        {"id":"2","result":{"type":"file_read","path":"/workspace/llm-opt/results/q5.md","name":"q5.md","size":\(payload.count),"data_base64":"\(payload.base64EncodedString())"}}
+        """
+
+        for actsAsGuest in [true, false] {
+            let transport = ScriptedFsReadTransport(actsAsGuest: actsAsGuest) { method, params in
+                if method == "ping" { return pong }
+                XCTAssertEqual(method, "fs.read_file")
+                XCTAssertEqual(params["path"] as? String, "results/q5.md")
+                XCTAssertEqual(params["target"] as? String, "w1:p1")
+                XCTAssertEqual(params["max_bytes"] as? Int, ChatFilePolicy.maxTextBytes)
+                return fileReply
+            }
+            let client = HerdrClient(transport: transport)
+            let agent = try makeAgent(paneID: "w1:p1", cwd: nil)
+            let data = try await client.chatFile(path: "results/q5.md", agent: agent)
+            XCTAssertEqual(data, payload)
+        }
+    }
+
+    func testChatFileMapsFsReadFileErrors() async throws {
+        let pong = #"{"id":"1","result":{"type":"pong","version":"0.9.9","protocol":22,"capabilities":{"guest_tools":true,"fs_read_file":true}}}"#
+        let cases: [(code: String, expected: ChatFileError)] = [
+            ("guest_forbidden", .permissionDenied),
+            ("not_found", .notFound),
+            ("file_too_large", .tooLarge(limit: ChatFilePolicy.maxTextBytes)),
+            ("not_a_file", .notRegularFile),
+            ("invalid_params", .invalidPath),
+        ]
+        let agent = try makeAgent(paneID: "w1:p1", cwd: "/workspace/repo")
+
+        for item in cases {
+            let transport = ScriptedFsReadTransport(actsAsGuest: true) { method, _ in
+                if method == "ping" { return pong }
+                return #"{"id":"2","error":{"code":"\#(item.code)","message":"err"}}"#
+            }
+            let client = HerdrClient(transport: transport)
+            do {
+                _ = try await client.chatFile(path: "notes.md", agent: agent)
+                XCTFail("expected \(item.expected) for \(item.code)")
+            } catch let err as ChatFileError {
+                XCTAssertEqual(err, item.expected)
+            }
+        }
+    }
 }

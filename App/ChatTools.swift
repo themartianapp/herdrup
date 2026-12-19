@@ -14,8 +14,8 @@ enum ChatTool: String, CaseIterable {
     }
 }
 
-/// One per owner pane. Only explicit opens read from the machine. Switching tabs,
-/// folding the phone and restoring the app never re-read a file.
+/// One per pane (owner or guest with `guest_tools`). Only explicit opens read from the
+/// machine. Switching tabs, folding the phone and restoring the app never re-read a file.
 @MainActor @Observable
 final class ChatTools {
     var selection: ChatTool? {
@@ -58,17 +58,21 @@ final class ChatTools {
     /// A file the chat names, read from the agent's machine. A Gram download path from
     /// an attachment prompt that is not there (the agent saved it elsewhere, or `/tmp`
     /// was cleaned) is read from the Gram message instead.
-    private static func read(_ path: String, agent: AgentInfo, client: HerdrClient) async throws -> Data {
+    private static func read(_ path: String, agent: AgentInfo, client: HerdrClient, isGuest: Bool = false) async throws -> Data {
         do {
             return try await client.chatFile(path: path, agent: agent)
         } catch ChatFileError.notFound {
             guard let id = GramAttachmentPrompt.messageID(forDownloadPath: path) else { throw ChatFileError.notFound }
-            return try await client.gramGetFile(id: id).data
+            return isGuest ? try await client.gramGetFileChunked(id: id).data : try await client.gramGetFile(id: id).data
+        } catch ChatFileError.unavailableForGuest {
+            guard let id = GramAttachmentPrompt.messageID(forDownloadPath: path) else { throw ChatFileError.unavailableForGuest }
+            return try await client.gramGetFileChunked(id: id).data
         }
     }
 
     func open(_ path: String, agent: AgentInfo?, client: HerdrClient,
-              attachment: (message: GramMessage, downloads: GramDownloadStore)? = nil) {
+              attachment: (message: GramMessage, downloads: GramDownloadStore)? = nil,
+              isGuest: Bool = false) {
         request?.cancel()
         replaceInlineMedia(with: nil)
         if self.path != path || directory != agent?.cwd || self.attachment?.message.id != attachment?.message.id {
@@ -95,16 +99,16 @@ final class ChatTools {
             do {
                 let data: Data
                 if let attachment {
-                    data = try await ChatGramAttachment.data(attachment.message, client: client, downloads: attachment.downloads)
+                    data = try await ChatGramAttachment.data(attachment.message, client: client, downloads: attachment.downloads, isGuest: isGuest)
                 } else {
                     #if DEBUG
                     if ScreenshotMock.mode == .chatView, let fixture = ChatUXSmoke.file(path) {
                         data = fixture
                     } else {
-                        data = try await Self.read(path, agent: agent, client: client)
+                        data = try await Self.read(path, agent: agent, client: client, isGuest: isGuest)
                     }
                     #else
-                    data = try await Self.read(path, agent: agent, client: client)
+                    data = try await Self.read(path, agent: agent, client: client, isGuest: isGuest)
                     #endif
                 }
                 guard !Task.isCancelled, let self else { return }
@@ -140,7 +144,7 @@ final class ChatTools {
     }
 
     func openMedia(_ message: GramMessage, agent: AgentInfo?, client: HerdrClient,
-                   downloads: GramDownloadStore) {
+                   downloads: GramDownloadStore, isGuest: Bool = false) {
         guard let file = message.file,
               let kind = ChatMediaKind.classify(name: file.name, mime: file.mime) else { return }
         request?.cancel()
@@ -165,7 +169,7 @@ final class ChatTools {
         loading = true
         request = Task { [weak self] in
             do {
-                let url = try await ChatGramAttachment.cachedFile(message, client: client, downloads: downloads)
+                let url = try await ChatGramAttachment.cachedFile(message, client: client, downloads: downloads, isGuest: isGuest)
                 guard !Task.isCancelled, let self else { return }
                 nativePreview = nil
                 replaceInlineMedia(with: ChatInlineMedia.make(message: message, file: file, url: url, kind: kind))
@@ -192,6 +196,7 @@ struct ChatToolsPanel<Terminal: View>: View {
     let agent: AgentInfo?
     let isDocked: Bool
     let isPlaybackAllowed: Bool
+    var isGuest: Bool = false
     @Namespace private var toolSelection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let select: (ChatTool?) -> Void
@@ -264,16 +269,16 @@ struct ChatToolsPanel<Terminal: View>: View {
                 case .prompts:
                     ChatToolHistory(tools: tools, model: model, client: client, jump: jump, reuse: reuse)
                 case .files:
-                    ChatToolFiles(client: client, agent: agent, query: $tools.fileQuery) { message in
+                    ChatToolFiles(client: client, agent: agent, isGuest: isGuest, query: $tools.fileQuery) { message in
                         guard let file = message.file else { return }
                         // Media plays in the Preview tab whether the panel sits beside the chat
                         // or covers it; it never jumps to a full-screen viewer.
                         if ChatMediaKind.classify(name: file.name, mime: file.mime) != nil {
                             select(.preview)
-                            tools.openMedia(message, agent: agent, client: client, downloads: downloads)
+                            tools.openMedia(message, agent: agent, client: client, downloads: downloads, isGuest: isGuest)
                         } else {
                             select(.preview)
-                            tools.open(file.name, agent: agent, client: client, attachment: (message, downloads))
+                            tools.open(file.name, agent: agent, client: client, attachment: (message, downloads), isGuest: isGuest)
                         }
                     }
                 }
@@ -317,7 +322,7 @@ struct ChatToolsPanel<Terminal: View>: View {
                         .accessibilityLabel("Versions opened here")
                         .disabled(tools.loading)
                     }
-                    Button { tools.open(path, agent: agent, client: client, attachment: tools.attachment) } label: {
+                    Button { tools.open(path, agent: agent, client: client, attachment: tools.attachment, isGuest: isGuest) } label: {
                         Image(systemName: "arrow.clockwise").frame(width: Size.control, height: Size.control)
                             .gramGlass(Circle())
                     }

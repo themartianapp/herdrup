@@ -422,4 +422,48 @@ final class GuestPaneTests: XCTestCase {
                       "the tap should return to the live screen: \(topRow.label)")
         XCTAssertEqual(forbiddenCalls(app), "", "jumping to the tail sends nothing")
     }
+
+    // MARK: Chat tools
+
+    /// A host advertising `guest_tools` gives the guest the Chat tools panel (Preview,
+    /// Terminal, Prompts, Files), prompt history button, and tappable file links in messages.
+    func testGuestToolsPanelShowsPreviewFilesPromptsAndOpensMentionedFile() {
+        let app = XCUIApplication.launched(mock: "guestchat",
+                                           environment: ["HERDR_MOCK_GUEST_TOOLS": "1", "HERDR_MOCK_STILL": "1"])
+        let toggle = app.buttons["chat-tools-toggle"]
+        XCTAssertTrue(toggle.exists(within: 12), "guest with guest_tools should see the Chat tools toggle")
+        XCTAssertTrue(app.buttons["pane-prompt-log-button"].exists(within: 5),
+                      "guest with guest_tools should see the prompt history button")
+
+        toggle.tap()
+        let panel = app.descendants(matching: .any)["chat-tools-panel"]
+        XCTAssertTrue(panel.exists(within: 5), "tapping the toggle should open the Chat tools panel")
+
+        // Files tab lists the granted agent's Gram files.
+        app.buttons["chat-tool-files"].tap()
+        XCTAssertTrue(app.buttons["tensorfold-q5.md"].firstMatch.exists(within: 8),
+                      "Files tab should list the shared agent's Gram attachment")
+
+        // Prompts tab lists the shared agent's conversation prompts.
+        app.buttons["chat-tool-prompts"].tap()
+        let reuse = app.buttons.matching(NSPredicate(format: "label == %@", "Add to draft")).firstMatch
+        XCTAssertTrue(reuse.exists(within: 8), "Prompts tab should list prompts with reuse action")
+
+        // Preview tab shows the Preview tool.
+        app.buttons["chat-tool-preview"].tap()
+        XCTAssertEqual(app.staticTexts["chat-tools-title"].firstMatch.label, "Preview")
+
+        app.buttons["chat-tools-close"].tap()
+        XCTAssertTrue(panel.gone(within: 5), "closing the panel should hide it")
+
+        // Tapping a file mentioned in a chat message opens it in Preview.
+        let fileLink = app.links["results/tensorfold-q5.md"].firstMatch
+        XCTAssertTrue(fileLink.exists(within: 8), "file path in message should be tappable")
+        fileLink.tap()
+        XCTAssertTrue(panel.exists(within: 5), "tapping a file path should open the tools panel")
+        XCTAssertEqual(app.staticTexts["chat-preview-path"].firstMatch.label, "results/tensorfold-q5.md")
+        XCTAssertTrue(app.staticTexts["TensorFold · Q5 build"].firstMatch.exists(within: 8),
+                      "Preview should render the mentioned file's contents")
+        XCTAssertEqual(forbiddenCalls(app), "", "guest tools should only use allowed guest calls")
+    }
 }

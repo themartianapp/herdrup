@@ -1493,6 +1493,9 @@ struct ChatView: View {
     /// sit below it. 0 where nothing floats over the chat.
     var topInset: CGFloat = 0
     var onOpenFile: ((String) -> Void)? = nil
+    /// Host advertised `guest_tools`: guests may open subagent/review conversations and CI
+    /// check details/links on the granted pane. False on older hosts.
+    var guestTools: Bool = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(ChatTextSize.storageKey) private var chatFontSize = ChatTextSize.defaultPoints
@@ -2896,7 +2899,7 @@ struct ChatView: View {
 
     private func subagentRow(_ subagent: TranscriptSubagent) -> some View {
         ChatSubagentRow(subagent: subagent,
-                        opens: !viewer.isGuest && subagent.hasTranscript && model.store.topic == nil) {
+                        opens: (!viewer.isGuest || guestTools) && subagent.hasTranscript && model.store.topic == nil) {
             model.presentation.sheet = .subagent(subagent)
         }
         .equatable()
@@ -2964,7 +2967,7 @@ struct ChatView: View {
 
     private func reviewRow(_ review: TranscriptReview) -> some View {
         ChatReviewRow(review: review,
-                      opens: !viewer.isGuest && review.hasTranscript && model.store.topic == nil) {
+                      opens: (!viewer.isGuest || guestTools) && review.hasTranscript && model.store.topic == nil) {
             model.presentation.sheet = .review(review)
         }
         .equatable()
@@ -3032,7 +3035,7 @@ struct ChatView: View {
     private func ciCheckRow(_ check: TranscriptCiCheck, isActivelyChecking: Bool) -> some View {
         ChatCiCheckRow(check: check,
                        isActivelyChecking: isActivelyChecking,
-                       opens: TranscriptCiAccessPolicy.canOpenDetail(isGuest: viewer.isGuest)) {
+                       opens: TranscriptCiAccessPolicy.canOpenDetail(isGuest: viewer.isGuest, guestTools: guestTools)) {
             model.presentation.sheet = .ciCheck(id: check.id, initial: check)
         }
         .equatable()
@@ -3454,6 +3457,7 @@ private struct ChatCiCheckRow: View, Equatable {
 private struct ChatCiCheckSheet: View {
     @ObservedObject var model: ChatModel
     let viewer: ChatViewer
+    let guestTools: Bool
     let checkID: String
     @State private var lastKnown: TranscriptCiCheck
 
@@ -3462,9 +3466,10 @@ private struct ChatCiCheckSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
 
-    init(model: ChatModel, viewer: ChatViewer, checkID: String, initialCheck: TranscriptCiCheck) {
+    init(model: ChatModel, viewer: ChatViewer, guestTools: Bool = false, checkID: String, initialCheck: TranscriptCiCheck) {
         self.model = model
         self.viewer = viewer
+        self.guestTools = guestTools
         self.checkID = checkID
         _lastKnown = State(initialValue: initialCheck)
     }
@@ -3478,7 +3483,7 @@ private struct ChatCiCheckSheet: View {
         )
         let check = resolved.check
         let rows = resolved.jobRows
-        let checkURL = TranscriptCiAccessPolicy.externalURL(for: check.url, isGuest: viewer.isGuest)
+        let checkURL = TranscriptCiAccessPolicy.externalURL(for: check.url, isGuest: viewer.isGuest, guestTools: guestTools)
 
         NavigationStack {
             ScrollView {
@@ -3614,7 +3619,7 @@ private struct ChatCiCheckSheet: View {
                                 .frame(height: DesignTokens.Size.hairline)
                                 .padding(.vertical, DesignTokens.Space.stackMedium)
                         }
-                        ChatCiJobRowView(row: row, isGuest: viewer.isGuest) { url in
+                        ChatCiJobRowView(row: row, isGuest: viewer.isGuest, guestTools: guestTools) { url in
                             openURL(url)
                         }
                         .equatable()
@@ -3633,27 +3638,28 @@ private struct ChatCiCheckSheet: View {
 private struct ChatCiJobRowView: View, Equatable {
     let row: TranscriptCiJobRow
     let isGuest: Bool
+    var guestTools: Bool = false
     let onOpenURL: (URL) -> Void
 
     @Environment(\.chatTextScale) private var textScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     nonisolated static func == (lhs: ChatCiJobRowView, rhs: ChatCiJobRowView) -> Bool {
-        lhs.row == rhs.row && lhs.isGuest == rhs.isGuest
+        lhs.row == rhs.row && lhs.isGuest == rhs.isGuest && lhs.guestTools == rhs.guestTools
     }
 
     var body: some View {
-        let link = row.externalURL(isGuest: isGuest)
+        let link = row.externalURL(isGuest: isGuest, guestTools: guestTools)
         if let link {
             Button { onOpenURL(link) } label: { content(hasLink: true) }
                 .buttonStyle(.plain)
-                .accessibilityLabel(row.spokenLabel(isGuest: isGuest))
+                .accessibilityLabel(row.spokenLabel(isGuest: isGuest, guestTools: guestTools))
                 .accessibilityHint("Opens check on GitHub")
                 .accessibilityIdentifier("chat-ci-job-row")
         } else {
             content(hasLink: false)
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel(row.spokenLabel(isGuest: isGuest))
+                .accessibilityLabel(row.spokenLabel(isGuest: isGuest, guestTools: guestTools))
                 .accessibilityIdentifier("chat-ci-job-row")
         }
     }
@@ -3716,9 +3722,9 @@ extension View {
     /// `presents`: the page shows this chat; once it stops (another pane, the Terminal), an
     /// open sheet closes, as it did with the ChatView that presented it.
     func chatSheets(client: HerdrClient, model: ChatModel, viewer: ChatViewer, presents: Bool,
-                    onOpenTerminal: @escaping () -> Void) -> some View {
+                    guestTools: Bool = false, onOpenTerminal: @escaping () -> Void) -> some View {
         modifier(ChatSheets(client: client, model: model, presentation: model.presentation, viewer: viewer,
-                            presents: presents, onOpenTerminal: onOpenTerminal))
+                            presents: presents, guestTools: guestTools, onOpenTerminal: onOpenTerminal))
     }
 }
 
@@ -3728,6 +3734,7 @@ private struct ChatSheets: ViewModifier {
     @ObservedObject var presentation: ChatPresentation
     let viewer: ChatViewer
     let presents: Bool
+    let guestTools: Bool
     let onOpenTerminal: () -> Void
     @AppStorage(ChatTextSize.storageKey) private var chatFontSize = ChatTextSize.defaultPoints
 
@@ -3760,7 +3767,7 @@ private struct ChatSheets: ViewModifier {
         case .review(let review):
             ChatReadOnlySheet(client: client, target: model.target, source: .review(review))
         case .ciCheck(let id, let initial):
-            ChatCiCheckSheet(model: model, viewer: viewer, checkID: id, initialCheck: initial)
+            ChatCiCheckSheet(model: model, viewer: viewer, guestTools: guestTools, checkID: id, initialCheck: initial)
         }
     }
 }
@@ -3910,6 +3917,7 @@ extension ChatView: Equatable {
                 && lhs.reportsSeenReplies == rhs.reportsSeenReplies
                 && (lhs.onOpenFile == nil) == (rhs.onOpenFile == nil)
                 && lhs.topInset == rhs.topInset
+                && lhs.guestTools == rhs.guestTools
         }
     }
 }
