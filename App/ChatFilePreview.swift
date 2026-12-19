@@ -93,16 +93,25 @@ private struct ChatFileSource: View {
     let language: CodeLanguage?
     let wrap: Bool
     /// Copy in the controls takes the whole file; this is only what is drawn.
-    private let shown: SourceDisplayText
+    let text: String
     @State private var highlighted: AttributedString?
 
-    init(text: String, language: CodeLanguage?, wrap: Bool) {
+    @MainActor init(text: String, language: CodeLanguage?, wrap: Bool) {
         self.language = language
         self.wrap = wrap
-        shown = SourceDisplayText(text)
+        self.text = Self.shown(text)
     }
 
-    private var text: String { shown.text }
+    /// The parent rebuilds this view on every wrap, raw or Copy change; the cut scans the
+    /// whole file, so the last result is kept. Comparing a string with itself is O(1).
+    @MainActor private static var last: (source: String, shown: String)?
+
+    @MainActor private static func shown(_ source: String) -> String {
+        if let last, last.source == source { return last.shown }
+        let shown = SourceDisplayText(source).text
+        last = (source, shown)
+        return shown
+    }
 
     var body: some View {
         let palette = ChatPalette.current
