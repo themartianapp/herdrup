@@ -1472,6 +1472,10 @@ struct ChatView: View {
     let live: Bool
     /// The agent's status as the page knows it: a change prompts a refresh.
     let agentStatus: String?
+    /// The agent's hibernation / wake lifecycle (sleeping, waking, wakeFailed, or awake).
+    var wakePhase: AgentWakePhase = .awake
+    /// Called when the user taps Wake or Retry on the inline sleeping note.
+    var onWake: (() -> Void)? = nil
     /// The pane's agent harness (`"omp"`, `"agy"`, etc.), used as a fallback prefix for the
     /// model footer when an older herdr does not yet include `model.harness`.
     var agentKind: String? = nil
@@ -1768,7 +1772,10 @@ struct ChatView: View {
                     ChatSkeleton()
                         .transition(AppMotion.opacityTransition)
                         .accessibilityIdentifier("chat-loading")
-                } else if model.rows.isEmpty, model.failure == nil {
+                } else if showsSleepingFallback {
+                    sleepingFallback
+                        .transition(AppMotion.opacityTransition)
+                } else if model.rows.isEmpty, model.failure == nil, wakePhase.isAwake {
                     Text("No messages yet").font(Typography.app(14 * textScale)).foregroundStyle(Palette.textFaint)
                         .transition(AppMotion.opacityTransition)
                 }
@@ -2026,6 +2033,127 @@ struct ChatView: View {
                 .frame(maxWidth: .infinity)
                 .accessibilityIdentifier("chat-failure")
         }
+        if !wakePhase.isAwake, !showsSleepingFallback {
+            sleepingNote
+        }
+    }
+
+    private var showsSleepingFallback: Bool {
+        !wakePhase.isAwake && model.rows.isEmpty && model.unsupported
+    }
+
+    /// Inline sleeping / waking / wake-failed note below the chat history (neutral card,
+    /// single small dot or spinner, Wake / Retry action).
+    @ViewBuilder private var sleepingNote: some View {
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
+        HStack(spacing: DesignTokens.Space.stackLarge) {
+            switch wakePhase {
+            case .awake:
+                EmptyView()
+            case .sleeping(let since):
+                StatusDot(.idle)
+                Text(AgentHibernation.chatNote(sinceUnixMs: since))
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size * textScale))
+                    .foregroundStyle(Palette.textDim)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("chat-sleeping-note")
+                Spacer(minLength: DesignTokens.Space.stackSmall)
+                if let onWake {
+                    Button("Wake", action: onWake)
+                        .buttonStyle(.capsule(.text, .compact))
+                        .accessibilityIdentifier("chat-wake-button")
+                }
+            case .waking:
+                Spinner(diameter: 12, lineWidth: 1.5).foregroundStyle(Palette.textDim)
+                Text("Waking…")
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size * textScale))
+                    .foregroundStyle(Palette.textDim)
+                    .accessibilityIdentifier("chat-waking-note")
+                Spacer(minLength: 0)
+            case .wakeFailed(_, let error, _):
+                StatusDot(.died)
+                Text(AgentHibernation.wakeFailedMessage(error: error))
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size * textScale))
+                    .foregroundStyle(Palette.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("chat-wake-failed-note")
+                Spacer(minLength: DesignTokens.Space.stackSmall)
+                if let onWake {
+                    Button("Retry", action: onWake)
+                        .buttonStyle(.capsule(.text, .compact))
+                        .accessibilityIdentifier("chat-wake-retry-button")
+                }
+            }
+        }
+        .padding(.leading, DesignTokens.Space.rowTrail)
+        .padding(.trailing, onWake == nil ? DesignTokens.Space.rowTrail : DesignTokens.Space.stackSmall)
+        .padding(.vertical, DesignTokens.Space.stackLarge)
+        .background(shape.fill(Palette.surface))
+        .overlay(shape.strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
+        .padding(.top, DesignTokens.Space.stackSmall)
+    }
+
+    /// Clean degradation when an older server refuses `agent.transcript` while the agent is
+    /// hibernated: clear Sleeping state with Wake / Retry rather than a blank or dead screen.
+    private var sleepingFallback: some View {
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
+        return VStack(spacing: DesignTokens.Space.stackLarge) {
+            HStack(spacing: DesignTokens.Space.stackSmall) {
+                switch wakePhase {
+                case .waking:
+                    Spinner(diameter: 12, lineWidth: 1.5).foregroundStyle(Palette.textDim)
+                    Text("Waking…")
+                        .font(Typography.app(DesignTokens.Text.RowName.size * textScale, .semibold))
+                        .foregroundStyle(Palette.text)
+                        .accessibilityIdentifier("chat-waking-note")
+                case .wakeFailed:
+                    StatusDot(.died)
+                    Text("Wake failed")
+                        .font(Typography.app(DesignTokens.Text.RowName.size * textScale, .semibold))
+                        .foregroundStyle(Palette.text)
+                case .sleeping(let since):
+                    StatusDot(.idle)
+                    Text(AgentHibernation.headerLabel(sinceUnixMs: since))
+                        .font(Typography.app(DesignTokens.Text.RowName.size * textScale, .semibold))
+                        .foregroundStyle(Palette.text)
+                case .awake:
+                    EmptyView()
+                }
+            }
+            switch wakePhase {
+            case .sleeping(let since):
+                Text("\(AgentHibernation.chatNote(sinceUnixMs: since)) History will load once awake.")
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size * textScale))
+                    .foregroundStyle(Palette.textDim)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("chat-sleeping-note")
+                if let onWake {
+                    Button("Wake", action: onWake)
+                        .buttonStyle(.capsule(.secondary, .compact))
+                        .accessibilityIdentifier("chat-wake-button")
+                }
+            case .wakeFailed(_, let error, _):
+                Text(AgentHibernation.wakeFailedMessage(error: error))
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size * textScale))
+                    .foregroundStyle(Palette.textDim)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("chat-wake-failed-note")
+                if let onWake {
+                    Button("Retry", action: onWake)
+                        .buttonStyle(.capsule(.secondary, .compact))
+                        .accessibilityIdentifier("chat-wake-retry-button")
+                }
+            case .waking, .awake:
+                EmptyView()
+            }
+        }
+        .padding(DesignTokens.Space.screenInset)
+        .frame(maxWidth: 320)
+        .background(shape.fill(Palette.surface))
+        .overlay(shape.strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
+        .padding(.horizontal, DesignTokens.Space.screenInset)
     }
 
     @ViewBuilder private var recapDivider: some View {
@@ -3904,6 +4032,7 @@ extension ChatView: Equatable {
                 && lhs.isActive == rhs.isActive
                 && lhs.live == rhs.live
                 && lhs.agentStatus == rhs.agentStatus
+                && lhs.wakePhase == rhs.wakePhase
                 && lhs.agentKind == rhs.agentKind
                 && lhs.ground == rhs.ground
                 && lhs.findRequest == rhs.findRequest

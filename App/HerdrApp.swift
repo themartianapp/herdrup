@@ -2151,6 +2151,12 @@ struct TerminalHomeView: View {
     /// When false, no background-work spinner or count is drawn and the status stream does
     /// not subscribe to `agent.background_work_changed`.
     @State private var backgroundWorkSupported = false
+    /// The daemon advertises `pane_hibernation` (from `origin_capabilities` or `ping`).
+    /// When true, the status stream subscribes to `pane.hibernated`, `pane.woke`, and
+    /// `pane.wake_failed`.
+    @State private var hibernationSupported = false
+    /// Shared hibernation / wake phases across the roster and open panes.
+    @State private var wakeStore = PaneWakeStore()
     /// One shared time source for every status-age badge. It updates at most once
     /// per production poll interval, never once per row. `rosterClockNow` is its clock.
     @State private var rosterNow = TerminalHomeView.rosterClockNow()
@@ -3599,7 +3605,8 @@ struct TerminalHomeView: View {
         // held while the app is not backgrounded and the daemon advertises
         // `events_v2`. Keyed on both, so backgrounding cancels the task, which closes
         // the SSH channel, and returning reopens it; leaving the view cancels it too.
-        .task(id: liveEventsSupported && scenePhase != .background ? (backgroundWorkSupported ? 2 : 1) : 0) {
+        .task(id: liveEventsSupported && scenePhase != .background
+              ? 1 + (backgroundWorkSupported ? 2 : 0) + (hibernationSupported ? 4 : 0) : 0) {
             guard liveEventsSupported, scenePhase != .background else { return }
             await runLiveEvents()
         }
@@ -3769,9 +3776,11 @@ struct TerminalHomeView: View {
             // Held by the store, not passed to the mounted panes: a roster in their inputs
             // re-rendered every hidden pane on every publication.
             promptLog.updateRoster(roster)
+            wakeStore.sync(agents: roster)
             groups.attach(client: client, host: hostKey)
         }
         .environment(avatars)
+        .environment(wakeStore)
         .task { attachServerUpdate() }
         // An update landed: the new server may support what the old one didn't (folders,
         // avatars, …). Ask it again instead of keeping the old answer for this home's life.
@@ -5459,10 +5468,16 @@ struct TerminalHomeView: View {
             showsBackgroundWork: backgroundWorkSupported,
             // `rosterNow` is one shared clock advanced by successful idle polls, rather
             // than a separate TimelineView and timer for every off-screen agent row.
-            age: compactTimeInState(
-                sinceUnixMs: row.info.statusSinceUnixMs,
-                nowUnixMs: UInt64(rosterNow.timeIntervalSince1970 * 1000)
-            ),
+            age: row.info.isHibernated
+                ? (AgentHibernation.rowAgeLabel(sinceUnixMs: row.info.hibernatedSinceUnixMs, now: rosterNow)
+                   ?? compactTimeInState(
+                       sinceUnixMs: row.info.statusSinceUnixMs,
+                       nowUnixMs: UInt64(rosterNow.timeIntervalSince1970 * 1000)
+                   ))
+                : compactTimeInState(
+                    sinceUnixMs: row.info.statusSinceUnixMs,
+                    nowUnixMs: UInt64(rosterNow.timeIntervalSince1970 * 1000)
+                ),
             account: accountDisplayLabel(accountID: row.info.account, accounts: accounts),
             textScale: Typography.scale
         )
@@ -5646,6 +5661,9 @@ struct TerminalHomeView: View {
                 if origin.agentBackgroundWork != backgroundWorkSupported {
                     backgroundWorkSupported = origin.agentBackgroundWork
                 }
+                if origin.paneHibernation != hibernationSupported {
+                    hibernationSupported = origin.paneHibernation
+                }
                 if origin.guestFolderShare != guestFolderShareSupported {
                     guestFolderShareSupported = origin.guestFolderShare
                 }
@@ -5702,6 +5720,10 @@ struct TerminalHomeView: View {
                         let bgSupported = capabilities?.agentBackgroundWork == true
                         if bgSupported != backgroundWorkSupported {
                             backgroundWorkSupported = bgSupported
+                        }
+                        let hibSupported = capabilities?.paneHibernation == true
+                        if hibSupported != hibernationSupported {
+                            hibernationSupported = hibSupported
                         }
                     }
                     sessionTransferSupported = capabilities?.agentSessionTransfer == true
@@ -5836,7 +5858,10 @@ struct TerminalHomeView: View {
         while !Task.isCancelled {
             var acknowledged = false
             do {
-                for try await line in client.subscribeAgentStatus(includeBackgroundWork: backgroundWorkSupported) {
+                for try await line in client.subscribeAgentStatus(
+                    includeBackgroundWork: backgroundWorkSupported,
+                    includeHibernation: hibernationSupported
+                ) {
                     if case .started = line {
                         acknowledged = true
                         liveEvents.streaming = true
@@ -5875,6 +5900,7 @@ struct TerminalHomeView: View {
     /// unlisted pane until a later load publishes).
     @MainActor
     private func receiveLiveEvent(_ line: AgentStatusStreamLine) {
+        wakeStore.receive(line)
         let now = Date()
         if let update = line.liveUpdate {
             liveEvents.ledger.record(update, receivedAt: now)
@@ -6164,6 +6190,20 @@ private struct AgentRosterCard: View, Equatable {
                     // first CI run looking for a label that the modifier above had overwritten.
                     .accessibilityIdentifier("agent-row-stale-marker")
                     .accessibilityLabel(Text("status not confirmed on the last poll"))
+            }
+            if !row.info.isUnreachable && row.info.isHibernated {
+                HStack(spacing: DesignTokens.Space.stackSmall) {
+                    StatusDot(.idle)
+                    Text("Sleeping")
+                        .font(Typography.app(DesignTokens.Text.MarkerPill.size, DesignTokens.Text.MarkerPill.weight))
+                        .foregroundStyle(Palette.textDim)
+                }
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(Capsule().fill(Palette.surfaceRaised))
+                .overlay(Capsule().stroke(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("agent-row-sleeping-\(row.info.paneID)")
+                .accessibilityLabel(Text(AgentHibernation.headerLabel(sinceUnixMs: row.info.hibernatedSinceUnixMs)))
             }
     }
 
@@ -6747,6 +6787,10 @@ struct TerminalPaneContent: View {
     @StateObject private var guestShare = GuestSharePaneModel()
     /// The roster's avatar directory: offers Avatar… in the ⋯ menu when it may edit.
     @Environment(AgentAvatarDirectory.self) private var avatars: AgentAvatarDirectory?
+    /// Shared hibernation / wake phases from `TerminalHomeView`, when hosted there.
+    @Environment(PaneWakeStore.self) private var wakeStore: PaneWakeStore?
+    /// Local fallback wake phase when `TerminalPaneContent` is hosted standalone.
+    @State private var localWakePhase: AgentWakePhase
     @State private var editingAvatar = false
     @State private var loadingReplyAttachment = false
     /// The paperclip's attach sheet (`composerAttachPicker`), the third way in beside
@@ -7055,6 +7099,9 @@ struct TerminalPaneContent: View {
         self.onClose = onClose
         self.promptLog = promptLog
         _agent = State(initialValue: agent)
+        _localWakePhase = State(initialValue: agent?.isHibernated == true
+            ? .sleeping(sinceUnixMs: agent?.hibernatedSinceUnixMs)
+            : .awake)
         _reply = State(initialValue: initialReply)
         _pendingPrefill = State(initialValue: !initialReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         _chatModel = StateObject(wrappedValue: ChatModel(target: paneID))
@@ -7063,12 +7110,18 @@ struct TerminalPaneContent: View {
     }
 
     private var group: AgentGroup? { agent.map { AgentRow(info: $0).group } }
+    private var wakePhase: AgentWakePhase {
+        wakeStore?.phase(for: paneID, fallback: agent) ?? localWakePhase
+    }
     /// The page offers the Chat view: an omp agent on a `agent_transcript` machine, or an agy
     /// agent on a machine that also advertises `transcript_agy`, unless the server's latest
-    /// answer is that it cannot give this agent a transcript.
+    /// answer is that it cannot give this agent a transcript. A hibernated agent keeps Chat
+    /// available across recoverable `transcript_unsupported` refusals so older servers degrade
+    /// to the Sleeping state instead of dropping to Terminal and waking the pane.
     private var chatAvailable: Bool {
         ChatPreference.supportsChat(agent?.agent, transcriptCapable: transcriptCapable,
-                                    agyCapable: transcriptAgyCapable) && !chatModel.unsupported
+                                    agyCapable: transcriptAgyCapable)
+            && (!chatModel.unsupported || (!wakePhase.isAwake && chatModel.unsupportedRecoverable))
     }
     /// The one prompt-history availability input (#1242): the history button, its popover or
     /// sheet, and the selection handler below all read this value, resolved once from Chat
@@ -7392,6 +7445,7 @@ struct TerminalPaneContent: View {
                     if showingChat, isForeground, scenePhase.mountsChat {
                         ChatView(client: client, model: chatModel, viewer: .owner, eventsPaneID: paneID,
                                  isActive: isForeground, live: true, agentStatus: agent?.agentStatus,
+                                 wakePhase: wakePhase, onWake: wakeSleepingAgent,
                                  agentKind: agent?.agent,
                                  ground: Palette.groundMachine,
                                  onOpenTerminal: { setMode(.terminal) },
@@ -7657,6 +7711,14 @@ struct TerminalPaneContent: View {
         }
         // The session file's topics fill the list until the agent's first list answers, so a
         // busy or slow agent never leaves Topics with only the Inbox.
+        .onChange(of: wakePhase.isAwake) { wasAwake, isAwake in
+            if !wasAwake && isAwake {
+                Task {
+                    await refresh()
+                    chatModel.refresh(client: client)
+                }
+            }
+        }
         .onChange(of: agent?.topicSessions ?? [], initial: true) { _, sessions in
             topicsModel.seed(sessions: sessions)
         }
@@ -7996,7 +8058,33 @@ struct TerminalPaneContent: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(heading).font(Typography.app(16, .semibold))
                 .foregroundStyle(Palette.text).lineLimit(1)
-            if let group {
+            if !wakePhase.isAwake {
+                HStack(spacing: 6) {
+                    switch wakePhase {
+                    case .sleeping(let since):
+                        StatusDot(.idle)
+                        Text(AgentHibernation.headerLabel(sinceUnixMs: since))
+                            .font(Typography.app(13))
+                            .foregroundStyle(Palette.textDim)
+                            .accessibilityIdentifier("pane-status-sleeping")
+                    case .waking:
+                        ActivitySpinner()
+                        Text("Waking…")
+                            .font(Typography.app(13))
+                            .foregroundStyle(Palette.textDim)
+                            .accessibilityIdentifier("pane-status-waking")
+                    case .wakeFailed:
+                        StatusDot(.died)
+                        Text("Wake failed")
+                            .font(Typography.app(13))
+                            .foregroundStyle(Palette.textDim)
+                            .accessibilityIdentifier("pane-status-wake-failed")
+                    case .awake:
+                        EmptyView()
+                    }
+                }
+                .lineLimit(1)
+            } else if let group {
                 HStack(spacing: 6) {
                     switch group {
                     case .working: ActivitySpinner()
@@ -8862,9 +8950,32 @@ struct TerminalPaneContent: View {
 
     /// Routes a reader action through InputRouter, then executes the plan. A
     /// refusal is shown, never a silent no-op; a rejection surfaces a clear reason.
+    /// Wakes a hibernated pane on demand (Wake / Retry button in ChatView).
+    private func wakeSleepingAgent() {
+        let since = wakePhase.sinceUnixMs ?? agent?.hibernatedSinceUnixMs
+        localWakePhase = localWakePhase.beginningWake(sinceUnixMs: since)
+        wakeStore?.beginWake(paneID: paneID, sinceUnixMs: since)
+        Task {
+            do {
+                try await client.wakePane(paneID: paneID)
+                await refresh()
+                chatModel.refresh(client: client)
+            } catch {
+                let message = (error as? APIError)?.message ?? error.localizedDescription
+                localWakePhase = localWakePhase.failingWake(error: message, sinceUnixMs: since)
+                wakeStore?.failWake(paneID: paneID, error: message)
+            }
+        }
+    }
+
     /// `restoresUnsentText`: the text never sat in the composer (a "tell <agent> … press enter"
     /// message), so a send that definitely did not land puts it there instead of losing it.
     private func send(_ action: InputAction, recoveryEpoch: Int? = nil, restoresUnsentText: Bool = false) {
+        if case .submitText(let text) = action, !text.isEmpty, wakePhase.isSleepingOrFailed {
+            let since = wakePhase.sinceUnixMs ?? agent?.hibernatedSinceUnixMs
+            localWakePhase = localWakePhase.beginningWake(sinceUnixMs: since)
+            wakeStore?.beginWake(paneID: paneID, sinceUnixMs: since)
+        }
         if case .submitText(let text) = action, !replyAttachments.isEmpty {
             if !autoDelivering { userInputToken += 1 }
             sendPromptWithAttachments(text, attachments: replyAttachments)
@@ -9310,6 +9421,8 @@ struct TerminalPaneContent: View {
         // Only hold the prior intent agent for a true composer blip (composer nil, not blocked).
         if priorWasIntent && liveLostComposer && !live.isAwaitingMenuInput { return }
         agent = live
+        localWakePhase = localWakePhase.applying(info: live)
+        wakeStore?.sync(agent: live)
     }
 
     /// One prompt-only delivery attempt for a pending pre-fill. The tested

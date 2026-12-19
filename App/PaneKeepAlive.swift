@@ -1,5 +1,48 @@
+import Observation
 import SwiftUI
 import HerdrKit
+
+/// Shares per-pane hibernation / wake phases between `TerminalHomeView` (which owns the
+/// `events.subscribe` status stream and `agent.list` refreshes) and kept-alive
+/// `TerminalPaneContent` slots.
+@MainActor
+@Observable
+final class PaneWakeStore {
+    private(set) var tracker = AgentWakeTracker()
+
+    func phase(for paneID: String, fallback info: AgentInfo? = nil) -> AgentWakePhase {
+        tracker.phase(for: paneID, fallback: info)
+    }
+
+    func sync(agent: AgentInfo) {
+        var next = tracker
+        next.sync(agent: agent)
+        if next != tracker { tracker = next }
+    }
+
+    func sync(agents: [AgentInfo]) {
+        var next = tracker
+        next.sync(agents: agents)
+        if next != tracker { tracker = next }
+    }
+
+    func receive(_ line: AgentStatusStreamLine) {
+        var next = tracker
+        if next.apply(line) { tracker = next }
+    }
+
+    func beginWake(paneID: String, sinceUnixMs: UInt64? = nil) {
+        var next = tracker
+        next.beginWake(paneID: paneID, sinceUnixMs: sinceUnixMs)
+        if next != tracker { tracker = next }
+    }
+
+    func failWake(paneID: String, error: String, attempts: Int? = nil) {
+        var next = tracker
+        next.failWake(paneID: paneID, error: error, attempts: attempts)
+        if next != tracker { tracker = next }
+    }
+}
 
 /// One open terminal in the keep-alive container. This is the OPEN CONTEXT captured when a
 /// pane is opened — NOT a cached object: the live stream, SwiftTerm emulator, and per-pane
