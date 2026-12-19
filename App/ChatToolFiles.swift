@@ -72,7 +72,8 @@ struct ChatToolFiles: View {
             let epoch = GramView.Downloads.currentEpoch
             let (name, mime, data): (String, String, Data)
             if isGuest {
-                (name, mime, data) = try await client.gramGetFileChunked(id: id, expectedSize: expectedSize, onProgress: report)
+                (name, mime, data) = try await client.gramGetFileChunked(
+                    id: id, expectedSize: expectedSize, onProgress: { received, _ in report(received) })
             } else {
                 (name, mime, data) = try await client.gramGetFile(id: id, onBytesReceived: report)
             }
