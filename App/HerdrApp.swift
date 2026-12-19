@@ -8588,6 +8588,7 @@ struct TerminalPaneContent: View {
     private func replyAttachmentChip(_ attachment: ComposerAttachment) -> some View {
         ComposerAttachmentChip(
             name: attachment.name, size: attachment.size, isImage: attachment.isImage,
+            previewURL: attachment.staged?.url,
             state: .for(attachment, upload: replyUploader.phase(of: attachment.id), sending: sending,
                         sendingID: replySendingAttachmentID, failedID: replyFailedAttachmentID),
             // A file still uploading can go: removing it cancels its upload. Only a send

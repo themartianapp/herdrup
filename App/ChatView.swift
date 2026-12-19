@@ -4256,7 +4256,7 @@ private struct ChatRowView: View, Equatable {
                                 onDismiss: { actions.dismissAsk(id) },
                                 onReviewOpened: actions.formReviewOpened,
                                 onReviewLaidOut: actions.formReviewLaidOut)
-                    .frame(maxWidth: sizeClass == .regular ? 520 : .infinity, alignment: .leading)
+                    .frame(maxWidth: sizeClass == .regular ? 460 : .infinity, alignment: .leading)
             } else {
                 VStack(alignment: .leading, spacing: 6) {
                     askCard(id: id, ask: ask, pending: pending)
