@@ -369,7 +369,7 @@ struct GuestPaneView: View {
         }
         .onChange(of: wakePhase.isAwake) { wasAwake, isAwake in
             if !wasAwake && isAwake {
-                chatModel.refresh(client: client)
+                Task { await chatModel.refresh(client: client) }
             }
         }
         .onChange(of: matchedAgent?.topicSessions ?? [], initial: true) { _, sessions in
@@ -1270,7 +1270,7 @@ struct GuestPaneView: View {
             do {
                 try await client.wakePane(paneID: target)
                 await refresh()
-                chatModel.refresh(client: client)
+                await chatModel.refresh(client: client)
             } catch {
                 let message = (error as? APIError)?.message ?? error.localizedDescription
                 wakePhase = wakePhase.failingWake(error: message, sinceUnixMs: since)

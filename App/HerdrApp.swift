@@ -7715,7 +7715,7 @@ struct TerminalPaneContent: View {
             if !wasAwake && isAwake {
                 Task {
                     await refresh()
-                    chatModel.refresh(client: client)
+                    await chatModel.refresh(client: client)
                 }
             }
         }
@@ -8959,7 +8959,7 @@ struct TerminalPaneContent: View {
             do {
                 try await client.wakePane(paneID: paneID)
                 await refresh()
-                chatModel.refresh(client: client)
+                await chatModel.refresh(client: client)
             } catch {
                 let message = (error as? APIError)?.message ?? error.localizedDescription
                 localWakePhase = localWakePhase.failingWake(error: message, sinceUnixMs: since)
