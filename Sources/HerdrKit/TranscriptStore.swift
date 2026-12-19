@@ -43,7 +43,7 @@ public enum TranscriptItem: Identifiable, Sendable, Equatable {
     case ask(id: String, TranscriptAsk, pending: TranscriptPendingAsk?)
     /// Only failed or interrupted turns are kept; a normal end draws nothing.
     case turnFailed(id: String, status: TranscriptTurnEndStatus, error: String?)
-    case summary(id: String, text: String)
+    case summary(id: String, text: String, tokensBefore: UInt64? = nil, tokensAfter: UInt64? = nil)
     /// A topic the agent suggests (open), or one taken up or set aside (drawn compactly).
     case topicSuggestion(id: String, TranscriptTopicSuggestion)
     /// A message the Inbox handed to a topic, or a topic to the Inbox: it opens a turn.
@@ -53,7 +53,7 @@ public enum TranscriptItem: Identifiable, Sendable, Equatable {
         switch self {
         case .work(let work): return work.id
         case .reply(let id, _, _), .note(let id, _, _), .plan(let id, _), .ask(let id, _, _),
-             .turnFailed(let id, _, _), .summary(let id, _), .topicSuggestion(let id, _), .relay(let id, _):
+             .turnFailed(let id, _, _), .summary(let id, _, _, _), .topicSuggestion(let id, _), .relay(let id, _):
             return id
         }
     }
@@ -171,13 +171,17 @@ public enum TranscriptGrouping {
                 } else {
                     append(.turnFailed(id: entry.id, status: status, error: error), entry)
                 }
-            case .summary(let text):
+            case .summary(let text, let tokensBefore, let tokensAfter):
                 closeWork(at: entry.tsMs)
                 // A compaction summary opens a prompt-less turn of its own, so whatever omp
                 // did after it is not drawn under the prompt from before it.
                 if let turn = current { turns.append(turn) }
-                current = TranscriptTurn(id: entry.id, prompt: nil, items: [.summary(id: entry.id, text: text)],
-                                         startMs: entry.tsMs)
+                current = TranscriptTurn(
+                    id: entry.id,
+                    prompt: nil,
+                    items: [.summary(id: entry.id, text: text, tokensBefore: tokensBefore, tokensAfter: tokensAfter)],
+                    startMs: entry.tsMs
+                )
             case .topicSuggestion(let suggestion):
                 // A state this app does not know draws nothing.
                 guard suggestion.state != .unknown else { continue }
@@ -255,6 +259,7 @@ public final class TranscriptStore {
     private var drawnWorkIDs: Set<String> = []
     public private(set) var pendingAsk: TranscriptPendingAsk?
     public private(set) var working: TranscriptWorking?
+    public private(set) var compacting: TranscriptCompacting?
     public private(set) var model: TranscriptModel?
     public private(set) var recap: TranscriptRecap?
     public private(set) var plan: [TranscriptPlanItem]?
@@ -354,6 +359,7 @@ public final class TranscriptStore {
     }
 
     public var isWorking: Bool { working != nil }
+    public var isCompacting: Bool { compacting != nil }
 
     /// True ONLY when an initial live transcript load actually failed and no live snapshot has
     /// loaded yet. False before the first refresh settles and false while showing a cached page
@@ -499,6 +505,7 @@ public final class TranscriptStore {
         recap = page.recap
         pendingAsk = page.pendingAsk
         working = page.working
+        compacting = page.compacting
         loaded = true
         isShowingCached = true
         regroup()
@@ -623,6 +630,7 @@ public final class TranscriptStore {
             && (page.subagents ?? []) == subagents && (page.reviews ?? []) == reviews
             && (page.ciChecks ?? []) == ciChecks
             && page.pendingAsk == pendingAsk && page.working == working
+            && page.compacting == compacting
             && page.sessionID == sessionID && outbox == outboxBefore
         hasSnapshot = true
         recoveryBaselineExpired = false
@@ -640,6 +648,7 @@ public final class TranscriptStore {
         sessionID = page.sessionID
         pendingAsk = page.pendingAsk
         working = page.working
+        compacting = page.compacting
         lastError = nil
         loaded = true
         isShowingCached = false
@@ -718,7 +727,7 @@ public final class TranscriptStore {
         if let session = page.sessionID { sessionID = session }
         let regroups = entriesChanged || page.pendingAsk != pendingAsk
             || (page.working == nil) != (working == nil)
-        let notifies = regroups || page.working != working
+        let notifies = regroups || page.working != working || page.compacting != compacting
             || page.model != model || page.plan != plan || page.recap != recap
             || (page.subagents ?? []) != subagents || (page.reviews ?? []) != reviews
             || (page.ciChecks ?? []) != ciChecks
@@ -731,6 +740,7 @@ public final class TranscriptStore {
         recap = page.recap
         pendingAsk = page.pendingAsk
         working = page.working
+        compacting = page.compacting
         lastError = nil
         loaded = true
         if regroups {

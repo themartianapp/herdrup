@@ -2278,7 +2278,7 @@ final class TranscriptStoreTests: XCTestCase {
         let recapText = try XCTUnwrap(store.recap?.text)
         let entryTexts = store.entries.compactMap { entry -> String? in
             switch entry.kind {
-            case let .user(text, _, _), let .reply(text, _), let .summary(text): text
+            case let .user(text, _, _), let .reply(text, _), let .summary(text, _, _): text
             default: nil
             }
         }
@@ -2331,5 +2331,107 @@ final class TranscriptStoreTests: XCTestCase {
         XCTAssertFalse(recoverableAfterForbidden)
         XCTAssertFalse(AgentChatSupport.needsRecovery("agy", transcriptCapable: true, agyCapable: true,
                                                       unsupported: recoverableAfterForbidden))
+    }
+
+    // MARK: - Compaction decoding and store state
+
+    func testCompactingAndSummaryTokensDecodeWithAndWithoutNewFields() throws {
+        func decodePage(_ json: String) throws -> AgentTranscriptPage {
+            try JSONDecoder().decode(AgentTranscriptPage.self, from: Data(json.utf8))
+        }
+        let withFields = try decodePage(#"""
+        {
+          "agent": "herdr-app",
+          "pane_id": "w1:p1",
+          "session_id": "s1",
+          "compacting": { "since_ms": 1700000001000, "reason": "auto", "manual": false },
+          "entries": [
+            { "id": "sum1", "ts_ms": 1700000005000, "kind": "summary",
+              "text": "Earlier messages were summarised",
+              "tokens_before": 163000, "tokens_after": 35000 }
+          ]
+        }
+        """#)
+        XCTAssertEqual(withFields.compacting, TranscriptCompacting(sinceMs: 1_700_000_001_000, reason: "auto", manual: false))
+        XCTAssertEqual(withFields.entries.count, 1)
+        XCTAssertEqual(withFields.entries[0].kind,
+                       .summary(text: "Earlier messages were summarised", tokensBefore: 163_000, tokensAfter: 35_000))
+
+        let legacy = try decodePage(#"""
+        {
+          "agent": "herdr-app",
+          "entries": [
+            { "id": "sum0", "ts_ms": 1700000000000, "kind": "summary",
+              "text": "Earlier messages were summarised" }
+          ]
+        }
+        """#)
+        XCTAssertNil(legacy.compacting)
+        XCTAssertEqual(legacy.entries[0].kind,
+                       .summary(text: "Earlier messages were summarised", tokensBefore: nil, tokensAfter: nil))
+
+        let nullCompacting = try decodePage(#"""
+        {
+          "agent": "herdr-app",
+          "compacting": null,
+          "entries": []
+        }
+        """#)
+        XCTAssertNil(nullCompacting.compacting)
+    }
+
+    func testTranscriptTokensFormattingAndSummaryLabel() {
+        XCTAssertEqual(TranscriptTokens.format(512), "512")
+        XCTAssertEqual(TranscriptTokens.format(1_000), "1k")
+        XCTAssertEqual(TranscriptTokens.format(35_000), "35k")
+        XCTAssertEqual(TranscriptTokens.format(163_000), "163k")
+        XCTAssertEqual(TranscriptTokens.format(163_499), "163k")
+        XCTAssertEqual(TranscriptTokens.format(163_500), "164k")
+        XCTAssertEqual(TranscriptTokens.format(1_200_000), "1.2M")
+        XCTAssertEqual(TranscriptTokens.summaryLabel(text: "Earlier messages were summarised",
+                                                     tokensBefore: 163_000, tokensAfter: 35_000),
+                       "Context compacted · 163k → 35k")
+        XCTAssertEqual(TranscriptTokens.summaryLabel(text: "Earlier messages were summarised",
+                                                     tokensBefore: nil, tokensAfter: nil),
+                       "Earlier messages were summarised")
+    }
+
+    func testServerCapabilitiesTranscriptCompacting() throws {
+        let on = try JSONDecoder().decode(ServerCapabilities.self, from: Data(#"{"transcript_compacting":true}"#.utf8))
+        XCTAssertTrue(on.transcriptCompacting)
+        let off = try JSONDecoder().decode(ServerCapabilities.self, from: Data(#"{"transcript_compacting":false}"#.utf8))
+        XCTAssertFalse(off.transcriptCompacting)
+        let legacy = try JSONDecoder().decode(ServerCapabilities.self, from: Data(#"{}"#.utf8))
+        XCTAssertFalse(legacy.transcriptCompacting)
+    }
+
+    func testStoreTracksCompactingStartAndEndWithSummaryTokens() {
+        let store = TranscriptStore(target: "w1:p1")
+        var changes = 0
+        store.onChange = { changes += 1 }
+
+        let compacting = TranscriptCompacting(sinceMs: 1_700_000_001_000, reason: "auto", manual: false)
+        store.applyNewest(AgentTranscriptPage(entries: [], after: "a0", compacting: compacting))
+        XCTAssertTrue(store.isCompacting)
+        XCTAssertEqual(store.compacting, compacting)
+        XCTAssertEqual(changes, 1)
+
+        // Identical live refresh does not re-notify.
+        store.mergeAfter(AgentTranscriptPage(entries: [], after: "a0", compacting: compacting))
+        XCTAssertEqual(changes, 1)
+
+        // Compaction ends and appends a summary entry with token counts.
+        let summary = TranscriptEntry(
+            id: "sum1",
+            tsMs: 1_700_000_005_000,
+            kind: .summary(text: "Earlier messages were summarised", tokensBefore: 163_000, tokensAfter: 35_000)
+        )
+        store.mergeAfter(AgentTranscriptPage(entries: [summary], after: "a1", compacting: nil))
+        XCTAssertFalse(store.isCompacting)
+        XCTAssertNil(store.compacting)
+        XCTAssertEqual(changes, 2)
+        XCTAssertEqual(store.turns.last?.items, [
+            .summary(id: "sum1", text: "Earlier messages were summarised", tokensBefore: 163_000, tokensAfter: 35_000),
+        ])
     }
 }

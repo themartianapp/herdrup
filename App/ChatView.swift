@@ -43,6 +43,7 @@ struct ChatSuggestionProblem: Equatable {
 final class ChatModel: ObservableObject {
     @Published private(set) var turns: [TranscriptTurn] = []
     @Published private(set) var working: TranscriptWorking?
+    @Published private(set) var compacting: TranscriptCompacting?
     @Published private(set) var outgoing: [TranscriptOutgoingMessage] = []
     /// Outgoing message IDs positively matched against real user entries in the transcript.
     @Published private(set) var matchedOutgoingIDs: Set<String> = []
@@ -622,7 +623,7 @@ final class ChatModel: ObservableObject {
             } else if hasPendingSend && Date() < fastPollUntil {
                 delayMs = Self.fastPollSeconds * 1_000
                 isFastColdWait = false
-            } else if store.isWorking {
+            } else if store.isWorking || store.isCompacting {
                 delayMs = 3_000
                 isFastColdWait = false
             } else if store.review != nil {
@@ -766,6 +767,7 @@ final class ChatModel: ObservableObject {
         if turnsChanged || outgoingChanged { rebuildRows() }
         assign(\.matchedOutgoingIDs, store.outbox.matchedOutgoingIDs)
         assign(\.working, store.working)
+        assign(\.compacting, store.compacting)
         // A follow-up queued during a long turn paused its 60 s unseen clock while the agent
         // worked; once the turn ends, keep fast polling alive through the post-turn window.
         if wasWorking && store.working == nil && hasPendingSend {
@@ -862,6 +864,8 @@ final class ChatModel: ObservableObject {
         if hasNewColdCi,
            !pollWaitIsFastCold,
            pollWaitDelayMs > Self.fastPollSeconds * 1_000 {
+            pollWait?.cancel()
+        } else if store.isCompacting, pollWaitDelayMs > 3_000 {
             pollWait?.cancel()
         }
     }
@@ -1010,7 +1014,9 @@ private enum ChatRow: Identifiable, Equatable {
             switch item {
             case .work(let work):
                 return (work.thoughts + work.steps.map { $0.intent + "\n" + ($0.detail ?? "") }).joined(separator: "\n")
-            case .reply(_, let reply, _), .summary(_, let reply): return reply
+            case .reply(_, let reply, _): return reply
+            case .summary(_, let text, let tokensBefore, let tokensAfter):
+                return TranscriptTokens.summaryLabel(text: text, tokensBefore: tokensBefore, tokensAfter: tokensAfter)
             case .note(_, _, let note): return note.title + "\n" + note.body
             case .plan(_, let items):
                 return items.map { [$0.phase, $0.text].compactMap { $0 }.joined(separator: "\n") }.joined(separator: "\n")
@@ -2011,9 +2017,18 @@ struct ChatView: View {
         if !model.subagents.isEmpty { subagentsCard(model.subagents) }
         if !model.reviews.isEmpty { reviewsCard(model.reviews) }
         if !model.ciChecks.isEmpty { ciChecksCard(model.ciChecks) }
-        if live, model.failure == nil,
-           agentStatus == "working" || model.working != nil {
-            ChatWorkingDots(intent: model.working?.intent)
+        if live, model.failure == nil {
+            if let compacting = model.compacting {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    let nowMs = UInt64(max(context.date.timeIntervalSince1970 * 1000, 0))
+                    let elapsed = compacting.sinceMs > 0 && nowMs > compacting.sinceMs
+                        ? TranscriptDuration.format(ms: nowMs - compacting.sinceMs) : nil
+                    let label = elapsed.map { "Compacting context… · \($0)" } ?? "Compacting context…"
+                    ChatWorkingDots(intent: label, accessibilityID: "chat-compacting", accessibilityPrefix: nil)
+                }
+            } else if agentStatus == "working" || model.working != nil {
+                ChatWorkingDots(intent: model.working?.intent)
+            }
         }
         recapDivider
         if let sessionModel = model.sessionModel {
@@ -2032,7 +2047,7 @@ struct ChatView: View {
     }
 
     @ViewBuilder private var recapDivider: some View {
-        if let recap = model.recap, model.working == nil,
+        if let recap = model.recap, model.working == nil, model.compacting == nil,
            agentStatus != "working", !model.hasPendingSend {
             VStack(alignment: .leading, spacing: 8) {
                 Rectangle().fill(Palette.hairline).frame(height: 1).accessibilityHidden(true)
@@ -4136,14 +4151,16 @@ private struct ChatRowView: View, Equatable {
             }
             .foregroundStyle(status == .aborted ? Palette.textFaint : Palette.text)
             .accessibilityIdentifier("chat-turn-failed")
-        case .summary(_, let text):
+        case .summary(_, let text, let tokensBefore, let tokensAfter):
+            let label = TranscriptTokens.summaryLabel(text: text, tokensBefore: tokensBefore, tokensAfter: tokensAfter)
             HStack(spacing: 10) {
                 Rectangle().fill(Palette.hairlineQuiet).frame(height: 1)
-                Text(text).font(Typography.app(13 * textScale)).foregroundStyle(Palette.textFaint).fixedSize()
+                Text(label).font(Typography.app(13 * textScale)).foregroundStyle(Palette.textFaint).fixedSize()
                 Rectangle().fill(Palette.hairlineQuiet).frame(height: 1)
             }
             .padding(.vertical, 4)
-            .accessibilityIdentifier("chat-summary")
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("chat-compacted")
         case .topicSuggestion(let id, let suggestion):
             ChatTopicSuggestionCard(id: id, suggestion: suggestion, busy: suggestionBusy, problem: suggestionProblem,
                                     interactive: actions.canAnswer,

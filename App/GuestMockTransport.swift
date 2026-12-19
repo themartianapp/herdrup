@@ -280,7 +280,7 @@ struct GuestMockTransport: HerdrTransport {
                 let toolsCap = Self.guestTools
                     ? #","guest_tools":true,"fs_read_file":true,"agent_transcript_review":true,"agent_transcript_ci":true"#
                     : ""
-                return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_transcript":true\#(toolsCap)\#(ChatMockAskForm.capability)\#(TopicsMock.capability)\#(ChatMockConversation.imagesCapability)}}}"#
+                return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_transcript":true\#(toolsCap)\#(ChatMockAskForm.capability)\#(TopicsMock.capability)\#(ChatMockConversation.imagesCapability)\#(ChatMockConversation.compactingCapability)}}}"#
             }
             return #"{"id":"\#(id)","result":{"type":"pong"}}"#
         case "fs.read_file":

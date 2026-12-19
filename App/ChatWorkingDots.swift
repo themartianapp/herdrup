@@ -26,18 +26,28 @@ struct ChatWorkingWave: View {
 
 struct ChatWorkingDots: View {
     let intent: String?
+    var accessibilityID: String = "chat-working"
+    var accessibilityPrefix: String? = "Working"
     @Environment(\.chatTextScale) private var textScale
 
     var body: some View {
+        let label = intent?.isEmpty == false ? intent! : (accessibilityPrefix ?? "Working")
         HStack(spacing: 9) {
             ChatWorkingWave()
-            Text(intent?.isEmpty == false ? intent! : "Working")
+            Text(label)
                 .font(Typography.app(13 * textScale)).foregroundStyle(Palette.textDim)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.leading, 4).padding(.vertical, 6)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(intent.map { "Working: \($0)" } ?? "Working")
-        .accessibilityIdentifier("chat-working")
+        .accessibilityLabel(accessibilityLabelText)
+        .accessibilityIdentifier(accessibilityID)
+    }
+
+    private var accessibilityLabelText: String {
+        if let prefix = accessibilityPrefix {
+            return intent.map { "\(prefix): \($0)" } ?? prefix
+        }
+        return intent?.isEmpty == false ? intent! : "Working"
     }
 }

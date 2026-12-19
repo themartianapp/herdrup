@@ -1403,6 +1403,9 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
     public let fsReadFile: Bool
     /// `agent.transcript` includes CI check summaries (`agent_transcript_ci`).
     public let agentTranscriptCi: Bool
+    /// `agent.transcript` reports active context compaction (`compacting`) and compaction
+    /// summary token counts (`tokens_before` / `tokens_after`). False on older daemons.
+    public let transcriptCompacting: Bool
 
     enum CodingKeys: String, CodingKey {
         case liveHandoff = "live_handoff"
@@ -1439,6 +1442,7 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         case guestTools = "guest_tools"
         case fsReadFile = "fs_read_file"
         case agentTranscriptCi = "agent_transcript_ci"
+        case transcriptCompacting = "transcript_compacting"
     }
 
     public init(from decoder: Decoder) throws {
@@ -1480,6 +1484,7 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         guestTools = try c.decodeIfPresent(Bool.self, forKey: .guestTools) ?? false
         fsReadFile = try c.decodeIfPresent(Bool.self, forKey: .fsReadFile) ?? false
         agentTranscriptCi = try c.decodeIfPresent(Bool.self, forKey: .agentTranscriptCi) ?? false
+        transcriptCompacting = try c.decodeIfPresent(Bool.self, forKey: .transcriptCompacting) ?? false
     }
 }
 
