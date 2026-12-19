@@ -161,6 +161,7 @@ struct GuestPaneView: View {
     /// the terminal (as the owner's does), so only its resting row takes layout height.
     @State private var bottomChromeHeight: CGFloat = 0
     @State private var terminalHeight: CGFloat = 0
+    @State private var wakePhase: AgentWakePhase = .awake
     @ObservedObject private var guestPush = GuestPushCenter.shared
     #if DEBUG
     @State private var forbiddenProbe = ""
@@ -196,10 +197,13 @@ struct GuestPaneView: View {
     /// Gram inbox is there to open.
     private var showsGram: Bool { features.current?.gram == true && onOpenGram != nil }
     /// The Chat tab: a shared omp agent on a host with `agent_transcript`, or a shared agy agent
-    /// on a host that also advertises `transcript_agy`, until the host says it cannot.
+    /// on a host that also advertises `transcript_agy`, until the host says it cannot. A
+    /// hibernated agent keeps Chat available across recoverable `transcript_unsupported` refusals
+    /// so older servers degrade to the Sleeping state instead of dropping to Terminal and waking it.
     private var showsChat: Bool {
         ChatPreference.supportsChat(matchedAgent?.agent, transcriptCapable: transcriptCapable,
-                                    agyCapable: transcriptAgyCapable) && !chatModel.unsupported
+                                    agyCapable: transcriptAgyCapable)
+            && (!chatModel.unsupported || (!wakePhase.isAwake && chatModel.unsupportedRecoverable))
     }
     /// A chat-capable shared agent whose transcript was refused (`transcript_unsupported`). A
     /// fresh omp/agy agent can be refused until its session file or conversation DB opens (#881);
@@ -249,7 +253,9 @@ struct GuestPaneView: View {
                     ChatView(client: client, model: chatModel,
                              viewer: .guest(name: access.guestName, ownerName: access.ownerName),
                              eventsPaneID: nil, isActive: true, live: availability == .running,
-                             agentStatus: matchedAgent?.agentStatus, agentKind: matchedAgent?.agent, ground: Palette.groundMachine,
+                             agentStatus: matchedAgent?.agentStatus,
+                             wakePhase: wakePhase, onWake: wakeSleepingAgent,
+                             agentKind: matchedAgent?.agent, ground: Palette.groundMachine,
                              onOpenTerminal: { tab = .terminal },
                              findRequest: findRequest,
                              onFindResult: { index, total, capped in findMatches = (index, total, capped) },
@@ -354,6 +360,18 @@ struct GuestPaneView: View {
         }
         // The session file's topics fill the list until the agent's first list answers, so a
         // busy or slow agent never leaves Topics with only the Inbox.
+        .onChange(of: matchedAgent, initial: true) { _, next in
+            if let next {
+                wakePhase = wakePhase.applying(info: next)
+            } else {
+                wakePhase = .awake
+            }
+        }
+        .onChange(of: wakePhase.isAwake) { wasAwake, isAwake in
+            if !wasAwake && isAwake {
+                Task { await chatModel.refresh(client: client) }
+            }
+        }
         .onChange(of: matchedAgent?.topicSessions ?? [], initial: true) { _, sessions in
             topicsModel.seed(sessions: sessions)
         }
@@ -657,7 +675,27 @@ struct GuestPaneView: View {
                             color: Palette.textDim, dot: .idle, fill: Palette.surfaceRaised,
                             working: false)
         case .running:
-            if waitingForOwner {
+            if !wakePhase.isAwake {
+                switch wakePhase {
+                case .sleeping(let since):
+                    GuestStatusPill(label: AgentHibernation.guestPillLabel(sinceUnixMs: since),
+                                    color: Palette.textDim, dot: .idle, fill: Palette.surfaceRaised,
+                                    working: false)
+                        .accessibilityIdentifier("pane-status-sleeping")
+                case .waking:
+                    GuestStatusPill(label: "WAKING…",
+                                    color: Palette.textDim, dot: .working, fill: Palette.surfaceRaised,
+                                    working: true)
+                        .accessibilityIdentifier("pane-status-waking")
+                case .wakeFailed:
+                    GuestStatusPill(label: "WAKE FAILED",
+                                    color: Palette.textDim, dot: .died, fill: Palette.surfaceRaised,
+                                    working: false)
+                        .accessibilityIdentifier("pane-status-wake-failed")
+                case .awake:
+                    EmptyView()
+                }
+            } else if waitingForOwner {
                 GuestStatusPill(label: "NEEDS \(access.ownerName.uppercased())", color: Palette.waiting,
                                 dot: .waiting, fill: Palette.waiting.opacity(0.14), working: false)
             } else {
@@ -691,7 +729,10 @@ struct GuestPaneView: View {
         ZStack(alignment: .top) {
             Palette.groundMachine
             // Unmounted while the host refuses the stream, and remounted fresh on recovery.
-            if availability == .connecting || availability == .running {
+            // Also stays unmounted while a hibernated agent is viewed in Chat/Topics so
+            // opening Chat does not attach the PTY and wake the pane.
+            if (availability == .connecting || availability == .running),
+               (showingTerminal || matchedAgent?.isHibernated != true) {
                 LiveTerminalView(
                     client: client, paneID: displayAccess.agentTarget, viewOnly: true,
                     fitsStreamWidth: resizeRefused,
@@ -1221,8 +1262,27 @@ struct GuestPaneView: View {
 
     // MARK: - Send
 
+    private func wakeSleepingAgent() {
+        let since = wakePhase.sinceUnixMs ?? matchedAgent?.hibernatedSinceUnixMs
+        wakePhase = wakePhase.beginningWake(sinceUnixMs: since)
+        let target = currentAccess.agentTarget
+        Task {
+            do {
+                try await client.wakePane(paneID: target)
+                await refresh()
+                await chatModel.refresh(client: client)
+            } catch {
+                let message = (error as? APIError)?.message ?? error.localizedDescription
+                wakePhase = wakePhase.failingWake(error: message, sinceUnixMs: since)
+            }
+        }
+    }
+
     private func send() {
         guard canCompose, !sending, !dictating, !loadingAttachment, hasContent else { return }
+        if wakePhase.isSleepingOrFailed {
+            wakePhase = wakePhase.beginningWake(sinceUnixMs: matchedAgent?.hibernatedSinceUnixMs)
+        }
         let text = reply.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.utf8.count <= Self.maxPromptBytes else {
             note = "Messages are limited to 32 KB. Send it in parts, or attach it as a file."
@@ -1297,7 +1357,10 @@ struct GuestPaneView: View {
             // at the next poll (guests have no event stream).
             if outgoingID != nil, promptAttempted {
                 let liveChatModel = chatModel
-                Task { await liveChatModel.refresh(client: client) }
+                Task {
+                    await refresh()
+                    await liveChatModel.refresh(client: client)
+                }
             }
         }
     }

@@ -574,6 +574,20 @@ struct GuestHomeView: View {
                     Text(name)
                         .font(.system(size: 17 * Typography.scale, weight: .semibold))
                         .foregroundStyle(Palette.text).lineLimit(1)
+                    if running, let row, row.info.isHibernated {
+                        HStack(spacing: DesignTokens.Space.stackSmall) {
+                            StatusDot(.idle)
+                            Text("Sleeping")
+                                .font(Typography.app(DesignTokens.Text.MarkerPill.size, DesignTokens.Text.MarkerPill.weight))
+                                .foregroundStyle(Palette.textDim)
+                        }
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(Capsule().fill(Palette.surfaceRaised))
+                        .overlay(Capsule().stroke(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("agent-row-sleeping-\(row.info.paneID)")
+                        .accessibilityLabel(Text(AgentHibernation.headerLabel(sinceUnixMs: row.info.hibernatedSinceUnixMs)))
+                    }
                     Spacer(minLength: 6)
                     // Unavailable, the row's Remove share button stands where the chevron was.
                     if running || liveAccess.isFolder {
@@ -601,7 +615,10 @@ struct GuestHomeView: View {
     /// The guest projection carries no cwd or title, so the preview is the agent kind and
     /// its state ("omp · working"), or the state alone when the kind is unknown.
     private func meta(_ row: AgentRow) -> String {
-        [row.info.agent, row.group.label].compactMap { $0 }.joined(separator: " · ")
+        let state = row.info.isHibernated
+            ? AgentHibernation.headerLabel(sinceUnixMs: row.info.hibernatedSinceUnixMs)
+            : row.group.label
+        return [row.info.agent, state].compactMap { $0 }.joined(separator: " · ")
     }
 
     private func message<Extra: View>(
