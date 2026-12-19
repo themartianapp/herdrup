@@ -7,85 +7,271 @@ import UIKit
 struct ChatFilePreview: View {
     let path: String
     let data: Data
+    var isLoading: Bool = false
+    var onReload: (() -> Void)? = nil
     @State private var raw = false
     @State private var phone = false
     @State private var wrap = false
     @State private var width: CGFloat = 0
+    @State private var imageZoom: CGFloat = 1
+    @State private var imagePixelSize: (width: Int, height: Int)?
 
-    private enum Kind { case html, markdown, image, source }
-    static let imageExtensions: Set<String> = ["jpg", "jpeg", "png", "webp", "gif"]
-    private var ext: String { (path as NSString).pathExtension.lowercased() }
-    private var kind: Kind {
-        switch ext {
-        case "htm", "html": .html
-        case "markdown", "md", "mdx": .markdown
-        default: Self.imageExtensions.contains(ext) ? .image : .source
-        }
-    }
-
-    var body: some View {
-        if data.isEmpty {
-            Text("Empty file").foregroundStyle(Palette.textDim)
-        } else if kind == .image {
-            ChatFileImage(data: data)
-        } else {
-            let text = String(decoding: data, as: UTF8.self)
-            VStack(spacing: 0) {
-                controls(text)
-                Divider()
-                if raw || kind == .source {
-                    ChatFileSource(text: text, language: CodeLanguage(fence: ext), wrap: wrap)
-                } else if kind == .html {
-                    // Never inherit the Gram JavaScript opt-in for files mentioned in chat.
-                    HtmlWebView(html: text, allowsJavaScript: false)
-                        .frame(width: phone && canNarrow ? DesignTokens.Size.sidebarMin : nil)
-                        .accessibilityIdentifier("chat-preview-page")
-                } else {
-                    ScrollView {
-                        ChatMarkdownView(markdown: text, parseImages: false)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(DesignTokens.Space.screenInset)
-                            .textSelection(.enabled)
-                    }
-                }
-            }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-        }
-    }
-
+    static var imageExtensions: Set<String> { ChatPreviewKind.imageExtensions }
+    private var ext: String { ChatPreviewKind.fileExtension(for: path) }
+    private var kind: ChatPreviewKind { ChatPreviewKind.classify(path: path) }
+    private var isPhone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
     private var canNarrow: Bool { width >= DesignTokens.Size.sidebarMin + 2 * DesignTokens.Space.screenInset }
 
-    private func controls(_ text: String) -> some View {
-        HStack(spacing: DesignTokens.Space.stackSmall) {
-            if kind != .source {
-                Picker("Preview mode", selection: $raw) {
-                    Text(kind == .html ? "Page" : "Read").tag(false)
-                    Text(kind == .html ? "Code" : "Raw").tag(true)
-                }
-                .pickerStyle(.segmented).fixedSize()
+    var body: some View {
+        VStack(spacing: 0) {
+            if kind.showsBrowserBar {
+                htmlBrowserBar
+                Rectangle().fill(Palette.hairlineQuiet).frame(height: DesignTokens.Size.hairline)
             }
-            Spacer(minLength: 0)
+            stage
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Rectangle().fill(Palette.hairlineQuiet).frame(height: DesignTokens.Size.hairline)
+            footerBar
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    }
+
+    @ViewBuilder private var stage: some View {
+        if data.isEmpty {
+            Text("Empty file")
+                .font(Typography.app(DesignTokens.Text.PillDetail.size))
+                .foregroundStyle(Palette.textDim)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if kind == .image {
+            ChatFileImage(data: data, zoom: $imageZoom, pixelSize: $imagePixelSize)
+        } else {
+            let text = String(decoding: data, as: UTF8.self)
             if raw || kind == .source {
-                Button { wrap.toggle() } label: {
-                    Image(systemName: "arrow.turn.down.left").frame(width: DesignTokens.Size.topBarRow)
-                }
-                .accessibilityLabel("Wrap lines").accessibilityAddTraits(wrap ? .isSelected : [])
-                .foregroundStyle(wrap ? Palette.brand : Palette.textDim)
-                Button { CopiedCommandReceipt.shared.record(text) } label: {
-                    Image(systemName: CopiedCommandReceipt.shared.text == text ? "checkmark" : "doc.on.doc")
-                        .frame(width: DesignTokens.Size.topBarRow)
-                }
-                .accessibilityLabel("Copy source")
-            } else if kind == .html && canNarrow {
-                Button { phone.toggle() } label: {
-                    Label(phone ? "Full width" : "Phone", systemImage: phone ? "arrow.left.and.right" : "iphone")
+                ChatFileSource(text: text, language: CodeLanguage(fence: ext), wrap: wrap)
+            } else if kind == .html {
+                // Never inherit the Gram JavaScript opt-in for files mentioned in chat.
+                let usePhoneFrame = phone && kind.showsViewportToggle(isPhone: isPhone, canNarrow: canNarrow)
+                HtmlWebView(html: text, allowsJavaScript: false)
+                    .frame(width: usePhoneFrame ? DesignTokens.Size.sidebarMin : nil)
+                    .accessibilityIdentifier("chat-preview-page")
+            } else {
+                ScrollView {
+                    ChatMarkdownView(markdown: text, parseImages: false)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(DesignTokens.Space.screenInset)
+                        .textSelection(.enabled)
                 }
             }
         }
+    }
+
+    /// Browser controls (reload, URL pill, optional iPad viewport toggle, source toggle)
+    /// rendered strictly for HTML previews (3C). Never shown for Markdown, code, or images.
+    private var htmlBrowserBar: some View {
+        HStack(spacing: DesignTokens.Space.stackSmall) {
+            if let onReload {
+                Button(action: onReload) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Palette.textDim)
+                        .frame(width: 26, height: 26)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Reload file")
+                .disabled(isLoading)
+            }
+
+            Text(path)
+                .font(Typography.machine(DesignTokens.Text.CardSubtitle.size))
+                .foregroundStyle(Palette.textDim)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .background(Palette.groundMachine, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Palette.hairlineQuiet, lineWidth: DesignTokens.Size.hairline)
+                )
+                .accessibilityIdentifier("chat-preview-path")
+
+            if kind.showsViewportToggle(isPhone: isPhone, canNarrow: canNarrow) {
+                HStack(spacing: 2) {
+                    viewportButton(icon: "desktopcomputer", label: "Full width", active: !phone) { phone = false }
+                    viewportButton(icon: "iphone", label: "Phone", active: phone) { phone = true }
+                }
+                .padding(2)
+                .background(Palette.groundMachine, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Palette.hairlineQuiet, lineWidth: DesignTokens.Size.hairline)
+                )
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("chat-preview-viewport-toggle")
+            }
+
+            Button { raw.toggle() } label: {
+                Image(systemName: "chevron.left.forwardslash.chevron.right")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(raw ? Palette.text : Palette.textDim)
+                    .frame(width: 26, height: 26)
+                    .background(raw ? Palette.surfaceRaised : .clear,
+                                in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel(raw ? "Page" : "Code")
+            .accessibilityAddTraits(raw ? .isSelected : [])
+            .accessibilityIdentifier("chat-preview-source-toggle")
+        }
         .buttonStyle(.plain)
-        .font(Typography.app(DesignTokens.Text.PillDetail.size))
         .padding(.horizontal, DesignTokens.Space.stackLarge)
-        .frame(minHeight: DesignTokens.Size.topBarRow)
+        .padding(.top, DesignTokens.Space.stackSmall)
+        .padding(.bottom, DesignTokens.Space.stackMedium)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat-preview-browser-bar")
+    }
+
+    private func viewportButton(icon: String, label: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(active ? Palette.text : Palette.textDim)
+                .frame(width: 26, height: 22)
+                .background(active ? Palette.surfaceRaised : .clear,
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    /// Quiet contextual footer bar for every content type (3C).
+    private var footerBar: some View {
+        let text = kind == .image ? "" : String(decoding: data, as: UTF8.self)
+        return HStack(spacing: DesignTokens.Space.stackMedium) {
+            Text(footerStatus(text: text))
+                .font(Typography.machine(DesignTokens.Text.CardSubtitle.size))
+                .foregroundStyle(Palette.textDim)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 0)
+            footerActions(text: text)
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat-preview-footer")
+    }
+
+    private func footerStatus(text: String) -> String {
+        switch kind {
+        case .html:
+            let usePhone = phone && kind.showsViewportToggle(isPhone: isPhone, canNarrow: canNarrow)
+            return ChatPreviewFooter.htmlStatus(isPhone: isPhone, isPhoneViewport: usePhone, isRaw: raw)
+        case .markdown:
+            return ChatPreviewFooter.markdownStatus(text: text)
+        case .source:
+            return ChatPreviewFooter.sourceStatus(path: path, text: text)
+        case .image:
+            return ChatPreviewFooter.imageStatus(
+                path: path,
+                pixelWidth: imagePixelSize?.width,
+                pixelHeight: imagePixelSize?.height,
+                byteCount: data.count
+            )
+        }
+    }
+
+    @ViewBuilder private func footerActions(text: String) -> some View {
+        HStack(spacing: 4) {
+            switch kind {
+            case .html:
+                if raw && !data.isEmpty {
+                    wrapButton
+                    copyButton(text)
+                }
+            case .markdown:
+                if raw && !data.isEmpty {
+                    wrapButton
+                    copyButton(text)
+                }
+                if !data.isEmpty {
+                    Button { raw.toggle() } label: {
+                        Text(raw ? "Rendered" : "Raw")
+                            .font(Typography.app(DesignTokens.Text.CardSubtitle.size, .medium))
+                            .foregroundStyle(Palette.textDim)
+                            .padding(.horizontal, 6)
+                            .frame(height: 26)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("chat-preview-mode-toggle")
+                }
+                footerReloadButton
+            case .source:
+                if !data.isEmpty {
+                    wrapButton
+                    copyButton(text)
+                }
+                footerReloadButton
+            case .image:
+                if imagePixelSize != nil {
+                    Button { imageZoom = imageZoom > 1 ? 1 : 2 } label: {
+                        Text("\(Int((imageZoom * 100).rounded()))%")
+                            .font(Typography.machine(DesignTokens.Text.CardSubtitle.size))
+                            .foregroundStyle(Palette.textDim)
+                            .monospacedDigit()
+                            .padding(.horizontal, 6)
+                            .frame(height: 26)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(imageZoom > 1 ? "Reset zoom" : "Zoom in")
+                }
+                footerReloadButton
+            }
+        }
+    }
+
+    private var wrapButton: some View {
+        Button { wrap.toggle() } label: {
+            Image(systemName: "arrow.turn.down.left")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(wrap ? Palette.text : Palette.textDim)
+                .frame(width: 26, height: 26)
+                .background(wrap ? Palette.surfaceRaised : .clear,
+                            in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Wrap lines")
+        .accessibilityAddTraits(wrap ? .isSelected : [])
+    }
+
+    private func copyButton(_ text: String) -> some View {
+        let copied = CopiedCommandReceipt.shared.text == text
+        return Button { CopiedCommandReceipt.shared.record(text) } label: {
+            Text(copied ? "Copied" : "Copy")
+                .font(Typography.app(DesignTokens.Text.CardSubtitle.size, .medium))
+                .foregroundStyle(copied ? Palette.text : Palette.textDim)
+                .padding(.horizontal, 6)
+                .frame(height: 26)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Copy source")
+    }
+
+    @ViewBuilder private var footerReloadButton: some View {
+        if let onReload {
+            Button(action: onReload) {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Palette.textDim)
+                    .frame(width: 26, height: 26)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Reload file")
+            .disabled(isLoading)
+        }
     }
 }
 
@@ -140,9 +326,10 @@ private struct ChatFileSource: View {
 
 private struct ChatFileImage: View {
     let data: Data
+    @Binding var zoom: CGFloat
+    @Binding var pixelSize: (width: Int, height: Int)?
     @State private var image: UIImage?
     @State private var failed = false
-    @State private var zoom: CGFloat = 1
     @GestureState private var magnification: CGFloat = 1
 
     var body: some View {
@@ -159,24 +346,40 @@ private struct ChatFileImage: View {
                 .onTapGesture(count: 2) { zoom = zoom > 1 ? 1 : 2 }
             } else if failed {
                 Text("Could not decode image.").foregroundStyle(Palette.textDim)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .task {
-            image = await Self.thumbnail(data)
-            failed = image == nil
+            let decoded = await Self.thumbnail(data)
+            image = decoded.image
+            pixelSize = decoded.pixelSize
+            failed = decoded.image == nil
         }
     }
 
     // A small compressed file can expand to a very large bitmap. Never fall back to
     // decoding the full-resolution image if the bounded thumbnail fails.
-    nonisolated private static func thumbnail(_ data: Data) async -> UIImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+    nonisolated private static func thumbnail(_ data: Data) async -> (image: UIImage?, pixelSize: (width: Int, height: Int)?) {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return (nil, nil) }
+        var size: (width: Int, height: Int)?
+        if let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let w = props[kCGImagePropertyPixelWidth] as? Int,
+           let h = props[kCGImagePropertyPixelHeight] as? Int,
+           w > 0, h > 0 {
+            size = (w, h)
+        }
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                         kCGImageSourceCreateThumbnailWithTransform: true,
                                         kCGImageSourceThumbnailMaxPixelSize: 4096]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        return UIImage(cgImage: image)
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return (nil, size)
+        }
+        if size == nil {
+            size = (cgImage.width, cgImage.height)
+        }
+        return (UIImage(cgImage: cgImage), size)
     }
 }

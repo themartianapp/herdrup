@@ -5,7 +5,15 @@ import HerdrKit
 @MainActor
 enum ChatUXSmoke {
     static let document = "Reports/Release.md"
+    static let htmlDocument = "Preview.html"
     static let releaseGramID = "ux-gram-release"
+
+    private static let htmlPreviewData = Data("""
+        <!doctype html>
+        <html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+        <body><h1>Interactive Preview</h1><p>Browser controls appear only for HTML.</p></body>
+        </html>
+        """.utf8)
 
     private static let releaseNotesData = Data("""
         # Release notes
@@ -318,6 +326,7 @@ enum ChatUXSmoke {
 
     private static let toolsGramFiles: [String: (name: String, mime: String, data: Data)] = [
         releaseGramID: (document, "text/markdown", releaseNotesData),
+        "ux-gram-html": (htmlDocument, "text/html", htmlPreviewData),
         "ux-gram-audio": ("Audio/Sample.mp3", "audio/mpeg", smokeMP3Data),
         "ux-gram-chart": ("Metrics/Latency.png", "image/png", smokePNGData),
         "ux-gram-other-agent": ("OtherAgent.md", "text/markdown", Data("Other agent file".utf8)),
@@ -350,6 +359,20 @@ enum ChatUXSmoke {
                             "size": releaseNotesData.count,
                             "mime": "text/markdown",
                             "sha256": "ux-release-sha256",
+                        ],
+                    ],
+                    [
+                        "id": "ux-gram-html",
+                        "direction": "agent_to_owner",
+                        "from": "herdr-app",
+                        "text": "Interactive HTML preview",
+                        "created_unix_ms": timestamp - 15_000,
+                        "read_by_owner": true,
+                        "file": [
+                            "name": htmlDocument,
+                            "size": htmlPreviewData.count,
+                            "mime": "text/html",
+                            "sha256": "ux-html-sha256",
                         ],
                     ],
                     [
