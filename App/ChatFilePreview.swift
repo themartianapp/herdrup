@@ -90,10 +90,19 @@ struct ChatFilePreview: View {
 }
 
 private struct ChatFileSource: View {
-    let text: String
     let language: CodeLanguage?
     let wrap: Bool
+    /// Copy in the controls takes the whole file; this is only what is drawn.
+    private let shown: SourceDisplayText
     @State private var highlighted: AttributedString?
+
+    init(text: String, language: CodeLanguage?, wrap: Bool) {
+        self.language = language
+        self.wrap = wrap
+        shown = SourceDisplayText(text)
+    }
+
+    private var text: String { shown.text }
 
     var body: some View {
         let palette = ChatPalette.current
