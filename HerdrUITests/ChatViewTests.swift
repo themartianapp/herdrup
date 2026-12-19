@@ -1369,6 +1369,36 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(sheet.exists, "a read-only row does not jump or close the history")
     }
 
+    /// `HERDR_MOCK_CHAT_COMPACTING=3` with `HERDR_MOCK_CHAT_ANSWERED`: the agent is idle, yet
+    /// `chat-compacting` shows "Compacting context…" while `compacting` is set, then clears and
+    /// shows `chat-compacted` with `"Context compacted · 163k → 35k"` once the summary lands.
+    func testCompactingShowsWorkingRowThenCompactedDivider() {
+        let app = launch("chatview", [
+            "HERDR_MOCK_CHAT_COMPACTING": "3",
+            "HERDR_MOCK_CHAT_ANSWERED": "Yes, merge and deploy",
+        ])
+        let agent = app.staticTexts["herdr-app"].firstMatch
+        if !agent.exists {
+            let idle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch
+            if idle.exists(within: 5) { idle.tap() }
+        }
+        XCTAssertTrue(agent.exists(within: 12), "the home should list herdr-app")
+        agent.tap()
+        let chat = app.otherElements["chat-view"].firstMatch
+        XCTAssertTrue(chat.exists(within: 10))
+
+        let compacting = app.descendants(matching: .any)["chat-compacting"].firstMatch
+        XCTAssertTrue(compacting.exists(within: 8), "compacting row should show even when agent is idle")
+        XCTAssertTrue(compacting.label.contains("Compacting context…"),
+                      "expected Compacting context… label, got \(compacting.label)")
+
+        let compacted = app.descendants(matching: .any)["chat-compacted"].firstMatch
+        XCTAssertTrue(compacted.exists(within: 12), "compacted divider should appear after compaction ends")
+        XCTAssertTrue(compacted.label.contains("Context compacted · 163k → 35k"),
+                      "expected token summary text, got \(compacted.label)")
+        XCTAssertTrue(compacting.gone(within: 4), "compacting row should clear once summary arrives")
+    }
+
     // MARK: - Screenshots
 
     /// The mockups' four screens (iPhone/iPad × own/shared), for the visual comparison.
