@@ -275,6 +275,31 @@ final class ChatViewTests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
     }
 
+    /// Owner report 2026-12-19: the tools panel an agent had open is open again when the
+    /// reader goes to another agent and comes back (before: the rebuilt page closed it).
+    func testToolsPanelStaysOpenPerAgentAcrossAgentSwitch() {
+        let app = launch("chatview", still: false)
+        openAgent("herdr-app", in: app)
+        let chat = app.otherElements["chat-view"].firstMatch
+        XCTAssertTrue(chat.exists(within: 10))
+        let toggle = app.buttons["chat-tools-toggle"].firstMatch
+        XCTAssertTrue(toggle.exists(within: 8), app.debugDescription)
+        toggle.tap()
+        let panel = app.descendants(matching: .any)["chat-tools-panel"].firstMatch
+        XCTAssertTrue(panel.exists(within: 5), "the tools panel should open")
+
+        let pad = UIDevice.current.userInterfaceIdiom == .pad
+        if !pad { app.buttons["Back"].firstMatch.tap() }
+        openAgent("keephair", in: app)
+        XCTAssertTrue(app.terminalSurface.exists(within: 10), "keephair should open")
+        XCTAssertTrue(panel.gone(within: 5), "another agent has its own (closed) panel")
+
+        if !pad { app.buttons["Back"].firstMatch.tap() }
+        openAgent("herdr-app", in: app)
+        XCTAssertTrue(chat.exists(within: 10))
+        XCTAssertTrue(panel.exists(within: 5), "herdr-app's tools panel should still be open")
+    }
+
     /// A Claude agent has no Chat: no switch, the terminal as before.
     func testClaudeAgentHasNoSwitch() {
         let app = launch("chatview", still: false)
