@@ -140,32 +140,26 @@ final class ChatTools {
     }
 
     func openMedia(_ message: GramMessage, agent: AgentInfo?, client: HerdrClient,
-                   downloads: GramDownloadStore, inline: Bool) {
+                   downloads: GramDownloadStore) {
         guard let file = message.file,
               let kind = ChatMediaKind.classify(name: file.name, mime: file.mime) else { return }
         request?.cancel()
-        if inline {
-            replaceInlineMedia(with: nil)
-            versions.removeAll()
-            versionID = nil
-            path = file.name
-            directory = agent?.cwd
-            attachment = (message, downloads)
-            failure = nil
-        }
+        replaceInlineMedia(with: nil)
+        versions.removeAll()
+        versionID = nil
+        path = file.name
+        directory = agent?.cwd
+        attachment = (message, downloads)
+        failure = nil
         let limit = 32 * 1024 * 1024
         if file.size > limit {
             loading = false
-            if inline {
-                failure = "This file is too large to preview here. Open it in Gram."
-            }
+            failure = "This file is too large to preview here. Open it in Gram."
             return
         }
         guard agent != nil else {
             loading = false
-            if inline {
-                failure = "This agent is no longer available."
-            }
+            failure = "This agent is no longer available."
             return
         }
         loading = true
@@ -173,18 +167,12 @@ final class ChatTools {
             do {
                 let url = try await ChatGramAttachment.cachedFile(message, client: client, downloads: downloads)
                 guard !Task.isCancelled, let self else { return }
-                if inline {
-                    nativePreview = nil
-                    replaceInlineMedia(with: ChatInlineMedia.make(message: message, file: file, url: url, kind: kind))
-                } else {
-                    nativePreview = .quickLook(url)
-                }
+                nativePreview = nil
+                replaceInlineMedia(with: ChatInlineMedia.make(message: message, file: file, url: url, kind: kind))
                 loading = false
             } catch {
                 guard !Task.isCancelled, let self else { return }
-                if inline {
-                    failure = error.localizedDescription
-                }
+                failure = error.localizedDescription
                 loading = false
             }
         }
@@ -278,13 +266,11 @@ struct ChatToolsPanel<Terminal: View>: View {
                 case .files:
                     ChatToolFiles(client: client, agent: agent, query: $tools.fileQuery) { message in
                         guard let file = message.file else { return }
+                        // Media plays in the Preview tab whether the panel sits beside the chat
+                        // or covers it; it never jumps to a full-screen viewer.
                         if ChatMediaKind.classify(name: file.name, mime: file.mime) != nil {
-                            if isDocked {
-                                select(.preview)
-                                tools.openMedia(message, agent: agent, client: client, downloads: downloads, inline: true)
-                            } else {
-                                tools.openMedia(message, agent: agent, client: client, downloads: downloads, inline: false)
-                            }
+                            select(.preview)
+                            tools.openMedia(message, agent: agent, client: client, downloads: downloads)
                         } else {
                             select(.preview)
                             tools.open(file.name, agent: agent, client: client, attachment: (message, downloads))
