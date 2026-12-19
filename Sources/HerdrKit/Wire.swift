@@ -1394,6 +1394,9 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
     /// raster images referenced in assistant replies (`jerryfane/herdr#896`). Advertised to
     /// both owner and guest connections; false on older daemons.
     public let transcriptImages: Bool
+    /// `agent.transcript` reports active context compaction (`compacting`) and compaction
+    /// summary token counts (`tokens_before` / `tokens_after`). False on older daemons.
+    public let transcriptCompacting: Bool
 
     enum CodingKeys: String, CodingKey {
         case liveHandoff = "live_handoff"
@@ -1427,6 +1430,7 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         case agentBackgroundWork = "agent_background_work"
         case guestFolderShare = "guest_folder_share"
         case transcriptImages = "transcript_images"
+        case transcriptCompacting = "transcript_compacting"
     }
 
     public init(from decoder: Decoder) throws {
@@ -1465,6 +1469,7 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         agentBackgroundWork = try c.decodeIfPresent(Bool.self, forKey: .agentBackgroundWork) ?? false
         guestFolderShare = try c.decodeIfPresent(Bool.self, forKey: .guestFolderShare) ?? false
         transcriptImages = try c.decodeIfPresent(Bool.self, forKey: .transcriptImages) ?? false
+        transcriptCompacting = try c.decodeIfPresent(Bool.self, forKey: .transcriptCompacting) ?? false
     }
 }
 

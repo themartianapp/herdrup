@@ -813,7 +813,14 @@ struct GuestPaneView: View {
                         }
                     }
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomChromeHeight = $0 }
-                    composer
+                    ChatListenComposerSwap(
+                        enabled: showingChat,
+                        hasDraft: !reply.isEmpty,
+                        cardInsets: EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12),
+                        onShow: { replyFocused = false }
+                    ) {
+                        composer
+                    }
                         .environment(\.composerEditorRoom, terminalHeight)
                         // In Chat on iPad and Mac, the conversation column's width, centred under it.
                         .conversationColumn(showingChat)
@@ -893,6 +900,7 @@ struct GuestPaneView: View {
                 autocorrection: .default,
                 onChange: { _, _ in note = nil },
                 onCommandReturn: { send() },
+                onPasteFile: pasteAttachment,
                 fixedHeight: editorHeight
             )
             .frame(minWidth: 0, maxWidth: .infinity)
@@ -996,6 +1004,38 @@ struct GuestPaneView: View {
             let outcome = await PastedFile.stageAll(files, room: room)
             loadingAttachment = false
             addPicked(outcome)
+        }
+        return true
+    }
+
+    /// Stages a pasted file into the guest composer using the same staging and upload path
+    /// as the paperclip and terminal drop.
+    @discardableResult
+    private func pasteAttachment(_ provider: NSItemProvider) -> Bool {
+        guard canAttach else { return false }
+        guard attachments.count < ComposerStaging.maxAttachments else {
+            note = "Up to \(ComposerStaging.maxAttachments) attachments at a time."
+            return false
+        }
+        guard let type = PastedFile.stagingType(of: provider) else { return false }
+        loadingAttachment = true
+        Task { @MainActor in
+            let staged = await PastedFile.stage(provider, as: type)
+            loadingAttachment = false
+            guard let attachment = staged.attachment else {
+                note = staged.refusal ?? "Couldn't add that attachment."
+                return
+            }
+            guard attachments.count < ComposerStaging.maxAttachments else {
+                if let dir = attachment.staged?.dir {
+                    try? FileManager.default.removeItem(at: dir)
+                }
+                note = "Up to \(ComposerStaging.maxAttachments) attachments at a time."
+                return
+            }
+            attachments.append(attachment)
+            uploader.start([attachment], client: client, into: $attachments)
+            note = staged.refusal
         }
         return true
     }
