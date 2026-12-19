@@ -896,7 +896,11 @@ struct ComposerAttachmentChip: View {
         .frame(width: Self.tileSize, height: Self.tileSize)
         .clipShape(Self.tileShape)
         .overlay(Self.tileShape.strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
+        // One element named after the file, like the file tile's name text: VoiceOver reads
+        // the attachment once, not each layer of the tile.
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel(name)
+        .accessibilityAddTraits(.isImage)
     }
 
     private var fileTile: some View {
