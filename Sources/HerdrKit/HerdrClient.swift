@@ -1685,6 +1685,12 @@ public actor HerdrClient {
         _ = try await call("pane.close", PaneTarget(paneID: paneID), as: JSONNull.self)
     }
 
+    /// Wakes a hibernated ("sleeping") pane (`pane.wake`, servers advertising
+    /// `pane_hibernation`).
+    public func wakePane(paneID: String) async throws {
+        _ = try await call("pane.wake", PaneTarget(paneID: paneID), as: JSONNull.self)
+    }
+
     /// `agent.restart` params. `account` is the credential-account id to swap the
     /// agent onto; it is OMITTED when nil (a plain in-place restart) via the custom
     /// `encode`, so a no-account restart sends exactly the old `{ target }` payload
@@ -2139,11 +2145,25 @@ public actor HerdrClient {
         Subscription(.paneAgentDetected),
     ]
 
-    /// Status-stream subscriptions, adding `agent.background_work_changed` only when the
-    /// daemon advertises `agent_background_work`.
-    public static func agentStatusSubscriptions(includeBackgroundWork: Bool) -> [Subscription] {
-        guard includeBackgroundWork else { return agentStatusSubscriptions }
-        return agentStatusSubscriptions + [Subscription(.agentBackgroundWorkChanged)]
+    /// Status-stream subscriptions, adding `agent.background_work_changed` when the
+    /// daemon advertises `agent_background_work` and hibernation lifecycle events when
+    /// it advertises `pane_hibernation`.
+    public static func agentStatusSubscriptions(
+        includeBackgroundWork: Bool,
+        includeHibernation: Bool = false
+    ) -> [Subscription] {
+        var entries = agentStatusSubscriptions
+        if includeBackgroundWork {
+            entries.append(Subscription(.agentBackgroundWorkChanged))
+        }
+        if includeHibernation {
+            entries.append(contentsOf: [
+                Subscription(.paneHibernated),
+                Subscription(.paneWoke),
+                Subscription(.paneWakeFailed),
+            ])
+        }
+        return entries
     }
 
     /// One long-lived `events.subscribe` with `events_v2: true` that reports status
@@ -2160,14 +2180,17 @@ public actor HerdrClient {
     /// connection is noticed rather than waited on forever.
     public nonisolated func subscribeAgentStatus(
         silenceTimeout: Duration = .seconds(45),
-        includeBackgroundWork: Bool = false
+        includeBackgroundWork: Bool = false,
+        includeHibernation: Bool = false
     ) -> AsyncThrowingStream<AgentStatusStreamLine, Error> {
         let activity = StreamActivity()
         return openLineStream(
             id: "herdrkit:events.subscribe:agent-status",
             method: "events.subscribe",
             params: SubscribeParams(
-                subscriptions: Self.agentStatusSubscriptions(includeBackgroundWork: includeBackgroundWork),
+                subscriptions: Self.agentStatusSubscriptions(
+                    includeBackgroundWork: includeBackgroundWork,
+                    includeHibernation: includeHibernation),
                 eventsV2: true),
             alongside: { continuation in
                 Task {

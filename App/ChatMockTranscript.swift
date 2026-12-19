@@ -1071,6 +1071,35 @@ struct ChatMockTransport: HerdrTransport {
         }
     }
 
+    /// `HERDR_MOCK_CHAT_SLEEPING=1` (or `unsupported`): `herdr-app` starts hibernated
+    /// (`hibernated: true`, `agent_status: "idle"`). `pane.wake` and `agent.prompt` wake it.
+    /// `unsupported` also refuses `agent.transcript` with `transcript_unsupported` while asleep.
+    private static let sleepingMode = ProcessInfo.processInfo.environment["HERDR_MOCK_CHAT_SLEEPING"]
+    private static let sleepingState = SleepingState(
+        initiallySleeping: sleepingMode == "1" || sleepingMode == "unsupported",
+        refusesTranscriptWhileSleeping: sleepingMode == "unsupported"
+    )
+
+    private final class SleepingState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var hibernated: Bool
+        let refusesTranscriptWhileSleeping: Bool
+        let sinceUnixMs: UInt64
+
+        init(initiallySleeping: Bool, refusesTranscriptWhileSleeping: Bool) {
+            self.hibernated = initiallySleeping
+            self.refusesTranscriptWhileSleeping = refusesTranscriptWhileSleeping
+            let twoHoursAgo = Date().addingTimeInterval(-7200)
+            self.sinceUnixMs = UInt64(max(0, twoHoursAgo.timeIntervalSince1970 * 1000))
+        }
+
+        var isHibernated: Bool { lock.withLock { hibernated } }
+
+        func wake() {
+            lock.withLock { hibernated = false }
+        }
+    }
+
     func roundTrip(_ requestLine: String) async throws -> String {
         if let response = await ChatUXSmoke.reply(requestLine) { return response }
         let request = ChatMockConversation.requestObject(requestLine)
@@ -1080,7 +1109,8 @@ struct ChatMockTransport: HerdrTransport {
         case "ping":
             // A host that keeps turn origins whenever the conversation carries them.
             let turnOrigin = ChatMockConversation.origins == nil ? "" : #","turn_origin":true"#
-            return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_transcript":true,"agent_answer":true,"agent_avatar":true,"agent_transcript_review":true\#(turnOrigin)\#(ChatMockAskForm.capability)\#(TopicsMock.capability)\#(ChatMockPromptLog.capability)\#(ChatMockConversation.imagesCapability)\#(ChatMockConversation.compactingCapability)}}}"#
+            let hibernation = Self.sleepingMode == nil ? "" : #","pane_hibernation":true"#
+            return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_transcript":true,"agent_answer":true,"agent_avatar":true,"agent_transcript_review":true\#(turnOrigin)\#(ChatMockAskForm.capability)\#(TopicsMock.capability)\#(ChatMockPromptLog.capability)\#(ChatMockConversation.imagesCapability)\#(ChatMockConversation.compactingCapability)\#(hibernation)}}}"#
         case "prompt_log.list" where ChatMockPromptLog.enabled:
             return ChatMockPromptLog.shared.list(id: id)
         case "prompt_log.mark_read" where ChatMockPromptLog.enabled:
@@ -1106,6 +1136,10 @@ struct ChatMockTransport: HerdrTransport {
             if let code = Self.startupErrors.next() {
                 return ChatMockConversation.error(id: id, code: code, message: "agent still starting")
             }
+            if Self.sleepingState.isHibernated && Self.sleepingState.refusesTranscriptWhileSleeping
+                && (target == Self.paneID || target == "herdr-app") {
+                return ChatMockConversation.error(id: id, code: "transcript_unsupported", message: "pane is hibernated")
+            }
             if Self.refusal.refuses() {
                 return ChatMockConversation.error(id: id, code: "transcript_unsupported", message: "session closed")
             }
@@ -1122,7 +1156,11 @@ struct ChatMockTransport: HerdrTransport {
         case "agent.dismiss_ask":
             return ChatMockConversation.owner.dismissAsk(id: id, params: params)
         case "agent.prompt":
+            if Self.sleepingState.isHibernated { Self.sleepingState.wake() }
             return ChatMockConversation.owner.prompt(id: id, params: params)
+        case "pane.wake":
+            Self.sleepingState.wake()
+            return #"{"id":"\#(id)","result":{"type":"ok"}}"#
         default:
             if let method = request["method"] as? String,
                let reply = await TopicsMock.owner.reply(method: method, id: id, params: params) {
@@ -1168,6 +1206,9 @@ struct ChatMockTransport: HerdrTransport {
     /// herdr-app's row, for `agent.list` and `agent.get`.
     private static var herdrAppJSON: String {
         let working = still ? "idle" : "working"
+        if Self.sleepingState.isHibernated {
+            return #"{"pane_id":"\#(paneID)","name":"herdr-app","agent":"omp","agent_status":"idle","hibernated":true,"hibernated_since_unix_ms":\#(Self.sleepingState.sinceUnixMs),"cwd":"/root/herdr","terminal_title_stripped":"Merge #305 and update the servers?"\#(TopicsMock.owner.topicsEnabledJSON)\#(TopicsMock.owner.topicSessionsJSON)}"#
+        }
         // `HERDR_MOCK_TOPICS_SWITCH_BUSY` / `_IDLE`: herdr-app's status for the switch's wait-or-now
         // choice (idle once a held switch was applied).
         let status = TopicsMock.owner.switchAgentStatus ?? (ChatMockConversation.owner.isAnswered ? working : "blocked")

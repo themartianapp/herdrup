@@ -467,6 +467,14 @@ public struct AgentInfo: Decodable, Equatable, Sendable, Identifiable {
     /// this agent (servers advertising `agent_background_work`). Absent when unsupported or
     /// unknown; all zeros when nothing is running.
     public internal(set) var backgroundWork: AgentBackgroundWork?
+    /// True when the pane has been hibernated after idle (servers advertising
+    /// `pane_hibernation`). Absent when awake; read it through `isHibernated`.
+    public internal(set) var hibernated: Bool?
+    /// Wall-clock ms when the pane was hibernated. Absent when awake.
+    public internal(set) var hibernatedSinceUnixMs: UInt64?
+
+    /// Whether this agent's pane is currently hibernated ("sleeping").
+    public var isHibernated: Bool { hibernated == true }
 
     /// A scheduled Topics switch waits for the agent to finish (false when absent).
     public var isTopicsSwitchPending: Bool { topicsSwitchPending == true }
@@ -573,6 +581,8 @@ public struct AgentInfo: Decodable, Equatable, Sendable, Identifiable {
         case topicsEnabled = "topics_enabled"
         case topicsSwitchPending = "topics_switch_pending"
         case backgroundWork = "background_work"
+        case hibernated
+        case hibernatedSinceUnixMs = "hibernated_since_unix_ms"
     }
 }
 
@@ -878,6 +888,12 @@ public enum SubscriptionType: String, Codable, Sendable {
     /// An agent's running background work counts changed (servers advertising
     /// `agent_background_work`); no `pane_id`.
     case agentBackgroundWorkChanged = "agent.background_work_changed"
+    /// A pane entered hibernation (servers advertising `pane_hibernation`).
+    case paneHibernated = "pane.hibernated"
+    /// A hibernated pane woke up (servers advertising `pane_hibernation`).
+    case paneWoke = "pane.woke"
+    /// A hibernated pane failed to wake (servers advertising `pane_hibernation`).
+    case paneWakeFailed = "pane.wake_failed"
 }
 
 /// A single subscription entry. Pane-scoped kinds require `paneID`; the server
@@ -1406,6 +1422,9 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
     /// `agent.transcript` reports active context compaction (`compacting`) and compaction
     /// summary token counts (`tokens_before` / `tokens_after`). False on older daemons.
     public let transcriptCompacting: Bool
+    /// `pane.hibernate` / `pane.wake`, `hibernated` / `hibernated_since_unix_ms` on pane and
+    /// agent info, and `pane.hibernated` / `pane.woke` / `pane.wake_failed` events.
+    public let paneHibernation: Bool
 
     enum CodingKeys: String, CodingKey {
         case liveHandoff = "live_handoff"
@@ -1443,6 +1462,7 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         case fsReadFile = "fs_read_file"
         case agentTranscriptCi = "agent_transcript_ci"
         case transcriptCompacting = "transcript_compacting"
+        case paneHibernation = "pane_hibernation"
     }
 
     public init(from decoder: Decoder) throws {
@@ -1485,6 +1505,7 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         fsReadFile = try c.decodeIfPresent(Bool.self, forKey: .fsReadFile) ?? false
         agentTranscriptCi = try c.decodeIfPresent(Bool.self, forKey: .agentTranscriptCi) ?? false
         transcriptCompacting = try c.decodeIfPresent(Bool.self, forKey: .transcriptCompacting) ?? false
+        paneHibernation = try c.decodeIfPresent(Bool.self, forKey: .paneHibernation) ?? false
     }
 }
 
