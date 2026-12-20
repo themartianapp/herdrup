@@ -2967,9 +2967,14 @@ struct GramView: View {
                 if Task.isCancelled { return }
                 switch held.purpose {
                 case .open:
-                    present(data: fetched.data, name: fetched.name, mime: fetched.mime, cachedAt: fetched.cached?.url)
+                    let data: Data? = fetched.data.isEmpty && fetched.cached != nil ? nil : fetched.data
+                    present(data: data, name: fetched.name, mime: fetched.mime, cachedAt: fetched.cached?.url)
                 case .save:
-                    try stageExport(name: fetched.name, data: fetched.data, epoch: epoch)
+                    if fetched.data.isEmpty, let cached = fetched.cached {
+                        try stageExport(name: fetched.name, from: cached.url, epoch: epoch)
+                    } else {
+                        try stageExport(name: fetched.name, data: fetched.data, epoch: epoch)
+                    }
                 }
             } catch is CancellationError {
                 // The page went off screen, or the download was cancelled: nothing to report.
@@ -3047,6 +3052,16 @@ struct GramView: View {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let fileURL = dir.appendingPathComponent(GramStaging.safeFileName(name))
         try data.write(to: fileURL, options: [.atomic, .completeFileProtection])
+        exportFile = ExportFile(url: fileURL, dir: dir)
+    }
+
+    private func stageExport(name: String, from sourceURL: URL, epoch: Int) throws {
+        guard Downloads.currentEpoch == epoch else { return }
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let fileURL = dir.appendingPathComponent(GramStaging.safeFileName(name))
+        try FileManager.default.copyItem(at: sourceURL, to: fileURL)
         exportFile = ExportFile(url: fileURL, dir: dir)
     }
 
@@ -3136,6 +3151,17 @@ struct GramView: View {
             return base.appendingPathComponent("gram-downloads", isDirectory: true)
         }()
 
+        /// Sibling staging directory on the same filesystem as `root` so moving a streamed
+        /// download into `GramFileCache` is an instant rename and `GramFileCache.evict`
+        /// never touches in-flight files.
+        static let stagingRoot: URL = {
+            root.deletingLastPathComponent().appendingPathComponent("gram-downloads-tmp", isDirectory: true)
+        }()
+
+        static func makeStagingURL() -> URL {
+            stagingRoot.appendingPathComponent(UUID().uuidString, isDirectory: false)
+        }
+
         static func cached(id: String) -> CachedGramFile? {
             GramFileCache.cached(id: id, in: root)
         }
@@ -3159,6 +3185,25 @@ struct GramView: View {
             let stored = GramFileCache.store(data, id: id, name: name, mime: mime, in: root)
             guard currentEpoch == storeEpoch else {
                 GramFileCache.remove(id: id, in: root)
+                return nil
+            }
+            return stored
+        }
+
+        /// Store a streamed file on disk by moving it into the cache without reading its
+        /// bytes into memory. Same session-epoch check as `store(_ data:)`.
+        @discardableResult
+        static func store(
+            movingFile source: URL, id: String, name: String, mime: String, epoch storeEpoch: Int
+        ) -> CachedGramFile? {
+            guard currentEpoch == storeEpoch else {
+                try? FileManager.default.removeItem(at: source)
+                return nil
+            }
+            let stored = GramFileCache.store(movingFile: source, id: id, name: name, mime: mime, in: root)
+            guard currentEpoch == storeEpoch else {
+                GramFileCache.remove(id: id, in: root)
+                try? FileManager.default.removeItem(at: source)
                 return nil
             }
             return stored
@@ -3193,6 +3238,7 @@ struct GramView: View {
         static func invalidate() {
             lock.withLock { epoch += 1 }
             GramFileCache.removeAll(in: root)
+            try? FileManager.default.removeItem(at: stagingRoot)
             GramThumbnails.removeAll()
             ChatReplyImageStore.invalidate()
         }

@@ -35,6 +35,7 @@ final class ChatTools {
     private(set) var attachment: (message: GramMessage, downloads: GramDownloadStore)?
     private(set) var failure: String?
     private(set) var loading = false
+    private(set) var downloadProgress: DownloadProgress?
     private(set) var versions: [Version] = []
     var versionID: UUID?
     private(set) var openDocuments: [OpenDocument] = []
@@ -58,6 +59,23 @@ final class ChatTools {
         mediaPlayer = media.map { ChatMediaPlayerController(url: $0.url, kind: $0.kind, autoPlay: true) }
         inlineMedia = media
     }
+
+    struct DownloadProgress: Equatable {
+        let received: Int
+        let total: Int
+        var fraction: Double? {
+            total > 0 ? min(max(Double(received) / Double(total), 0), 1) : nil
+        }
+    }
+
+    /// Preview caps:
+    /// - Audio/video stream to disk and play from a cached file URL (`AVPlayer`), up to the Gram 100 MiB limit.
+    /// - Images are downsampled via `CGImageSourceCreateThumbnailAtIndex` (`maxPixelSize: 4096`)
+    ///   and memory-mapped from the download cache, so up to 50 MiB is safe.
+    /// - Text/markdown/HTML/other documents stay at 32 MiB (cwd files are further capped by `ChatFilePolicy`).
+    static let maxMediaBytes = HerdrClient.gramMaxFileBytes
+    static let maxImageBytes = 50 * 1024 * 1024
+    static let maxDocumentBytes = 32 * 1024 * 1024
 
     struct Version: Identifiable {
         let id = UUID()
@@ -126,6 +144,15 @@ final class ChatTools {
         versionID = cached.versionID
         failure = cached.failure
         loading = false
+        downloadProgress = nil
+    }
+
+    func cancelDownload() {
+        request?.cancel()
+        request = nil
+        loading = false
+        downloadProgress = nil
+        failure = "Download cancelled."
     }
 
     /// A file the chat names, read from the agent's machine. A Gram download path from
@@ -159,10 +186,12 @@ final class ChatTools {
         self.attachment = attachment
         failure = nil
         versionID = nil
-        let limit = 32 * 1024 * 1024
+        downloadProgress = nil
+        let isImage = ChatFilePreview.imageExtensions.contains((path as NSString).pathExtension.lowercased())
+        let limit = isImage ? Self.maxImageBytes : Self.maxDocumentBytes
         if let file = attachment?.message.file, file.size > limit {
             loading = false
-            failure = "This file is too large to preview here. Open it in Gram."
+            failure = "This file (\(file.displaySize)) is too large to preview here. Open it in Gram."
             snapshotCurrentDocument()
             return
         }
@@ -173,11 +202,22 @@ final class ChatTools {
             return
         }
         loading = true
+        if let file = attachment?.message.file {
+            downloadProgress = DownloadProgress(received: 0, total: Int(file.size))
+        }
         request = Task { [weak self] in
             do {
                 let data: Data
                 if let attachment {
-                    data = try await ChatGramAttachment.data(attachment.message, client: client, downloads: attachment.downloads, isGuest: isGuest)
+                    data = try await ChatGramAttachment.data(
+                        attachment.message,
+                        client: client,
+                        downloads: attachment.downloads,
+                        isGuest: isGuest
+                    ) { [weak self] received, total in
+                        guard let self, self.loading else { return }
+                        self.downloadProgress = DownloadProgress(received: received, total: total)
+                    }
                 } else {
                     #if DEBUG
                     if ScreenshotMock.mode == .chatView, let fixture = ChatUXSmoke.file(path) {
@@ -191,8 +231,10 @@ final class ChatTools {
                 }
                 guard !Task.isCancelled, let self else { return }
                 guard data.count <= limit else {
-                    failure = "This file is too large to preview here."
+                    let sizeText = ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file)
+                    failure = "This file (\(sizeText)) is too large to preview here."
                     loading = false
+                    downloadProgress = nil
                     snapshotCurrentDocument()
                     return
                 }
@@ -204,7 +246,7 @@ final class ChatTools {
                     }
                 }
                 if let attachment, let file = attachment.message.file,
-                   !ChatFilePreview.imageExtensions.contains((path as NSString).pathExtension.lowercased()),
+                   !isImage,
                    data.prefix(8192).contains(0) || file.mime == "application/pdf" {
                     let hit = await ChatGramAttachment.cachedOffMain(attachment.message.id)
                     guard !Task.isCancelled else { return }
@@ -214,11 +256,13 @@ final class ChatTools {
                     versionID = versions.first?.id
                 }
                 loading = false
+                downloadProgress = nil
                 snapshotCurrentDocument()
             } catch {
                 guard !Task.isCancelled, let self else { return }
                 failure = error.localizedDescription
                 loading = false
+                downloadProgress = nil
                 snapshotCurrentDocument()
             }
         }
@@ -236,10 +280,11 @@ final class ChatTools {
         directory = agent?.cwd
         attachment = (message, downloads)
         failure = nil
-        let limit = 32 * 1024 * 1024
+        downloadProgress = nil
+        let limit = Self.maxMediaBytes
         if file.size > limit {
             loading = false
-            failure = "This file is too large to preview here. Open it in Gram."
+            failure = "This file (\(file.displaySize)) is too large to preview here. Open it in Gram."
             return
         }
         guard agent != nil else {
@@ -248,15 +293,26 @@ final class ChatTools {
             return
         }
         loading = true
+        downloadProgress = DownloadProgress(received: 0, total: Int(file.size))
         request = Task { [weak self] in
             do {
-                let url = try await ChatGramAttachment.cachedFile(message, client: client, downloads: downloads, isGuest: isGuest)
+                let url = try await ChatGramAttachment.cachedFile(
+                    message,
+                    client: client,
+                    downloads: downloads,
+                    isGuest: isGuest
+                ) { [weak self] received, total in
+                    guard let self, self.loading else { return }
+                    self.downloadProgress = DownloadProgress(received: received, total: total)
+                }
                 guard !Task.isCancelled, let self else { return }
                 nativePreview = nil
+                downloadProgress = nil
                 replaceInlineMedia(with: ChatInlineMedia.make(message: message, file: file, url: url, kind: kind))
                 loading = false
             } catch {
                 guard !Task.isCancelled, let self else { return }
+                downloadProgress = nil
                 failure = error.localizedDescription
                 loading = false
             }
@@ -382,8 +438,13 @@ struct ChatToolsPanel<Terminal: View>: View {
             .id(media.id)
         } else if let path = tools.path {
             let isHTML = ChatPreviewKind.classify(path: path).showsBrowserBar
+            let isMediaAttachment = tools.attachment?.message.file.flatMap {
+                ChatMediaKind.classify(name: $0.name, mime: $0.mime)
+            } != nil
             VStack(spacing: 0) {
-                openDocumentTabs(activePath: path, isHTML: isHTML)
+                if !isMediaAttachment {
+                    openDocumentTabs(activePath: path, isHTML: isHTML)
+                }
                 if let version = tools.versions.first(where: { $0.id == tools.versionID }) {
                     if version.id != tools.versions.first?.id || tools.failure != nil {
                         Text("Saved preview · \(version.date.formatted())")
@@ -391,12 +452,18 @@ struct ChatToolsPanel<Terminal: View>: View {
                             .padding(.vertical, Space.stackTight)
                     }
                     ChatFilePreview(path: path, data: version.data, isLoading: tools.loading) {
-                        tools.open(path, agent: agent, client: client, attachment: tools.attachment)
+                        tools.open(path, agent: agent, client: client, attachment: tools.attachment, isGuest: isGuest)
                     }
                     .id(version.id)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let failure = tools.failure {
                     ChatToolMessage(text: failure)
+                } else if tools.loading, tools.attachment != nil {
+                    ChatToolDownloadProgress(
+                        name: (path as NSString).lastPathComponent,
+                        progress: tools.downloadProgress,
+                        onCancel: { tools.cancelDownload() }
+                    )
                 } else {
                     ProgressView().frame(maxHeight: .infinity)
                 }
@@ -634,5 +701,45 @@ private struct ChatToolMessage: View {
         Text(text).font(Typography.app(TypeStyle.PillDetail.size)).foregroundStyle(Palette.textDim)
             .multilineTextAlignment(.center).padding(Space.screenInset)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct ChatToolDownloadProgress: View {
+    let name: String
+    let progress: ChatTools.DownloadProgress?
+    let onCancel: () -> Void
+
+    private var statusText: String {
+        guard let progress, progress.total > 0 else { return "Downloading…" }
+        let received = ByteCountFormatter.string(fromByteCount: Int64(progress.received), countStyle: .file)
+        let total = ByteCountFormatter.string(fromByteCount: Int64(progress.total), countStyle: .file)
+        return "\(received) of \(total)"
+    }
+
+    var body: some View {
+        VStack(spacing: Space.stackMedium) {
+            Text(name)
+                .font(Typography.app(TypeStyle.PillName.size, .semibold))
+                .foregroundStyle(Palette.text)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            ProgressBar(label: "Downloading \(name)", fraction: progress?.fraction)
+                .accessibilityIdentifier("chat-preview-download-progress")
+            Text(statusText)
+                .font(Typography.app(TypeStyle.PillDetail.size))
+                .foregroundStyle(Palette.textDim)
+                .monospacedDigit()
+                .accessibilityIdentifier("chat-preview-download-status")
+            Button("Cancel", action: onCancel)
+                .buttonStyle(.plain)
+                .font(Typography.app(TypeStyle.PillDetail.size, .semibold))
+                .foregroundStyle(Palette.brand)
+                .accessibilityIdentifier("chat-preview-download-cancel")
+        }
+        .frame(maxWidth: Size.sidebarMin)
+        .padding(Space.screenInset)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat-preview-downloading")
     }
 }

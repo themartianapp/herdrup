@@ -219,6 +219,37 @@ final class ChatUXSmokeTests: XCTestCase {
         }
     }
 
+    func testChatToolsLargeVideoShowsProgressThenPlays() {
+        let wide = UIDevice.current.userInterfaceIdiom == .pad
+        if wide {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            rotated = true
+        }
+        let app = launch(environment: [
+            "HERDR_CHAT_UX_TOOLS": "1",
+            "HERDR_CHAT_UX_STATIC": "1",
+            "HERDR_CHAT_UX_LARGE_MEDIA": "1",
+        ])
+        XCTAssertTrue(app.staticTexts["chat-model"].exists(within: 12))
+        app.buttons["chat-tools-toggle"].tap()
+
+        let video = app.buttons["Videos/Demo.mp4"].firstMatch
+        XCTAssertTrue(video.exists(within: 8), app.debugDescription)
+        video.tap()
+
+        // Over the old 32 MiB cap (34 MiB): streams chunks with a progress bar, then plays.
+        let progressBar = element(app, "chat-preview-download-progress")
+        XCTAssertTrue(progressBar.exists(within: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["chat-preview-download-cancel"].firstMatch.exists(within: 2))
+
+        let player = element(app, "preview-media-player")
+        XCTAssertTrue(player.exists(within: 15), app.debugDescription)
+        let playPause = app.buttons["preview-media-play-pause"].firstMatch
+        XCTAssertTrue(playPause.exists(within: 5), app.debugDescription)
+        XCTAssertTrue(poll(6, every: 0.1) { playPause.label == "Pause" },
+                      "Large streamed video should start playing once downloaded")
+    }
+
     func testChatToolsSlidePreservesTheSelectedTabAndDraft() {
         let app = launch(environment: ["HERDR_NO_ANIMATIONS": "0", "HERDR_CHAT_UX_TOOLS": "1", "HERDR_CHAT_UX_STATIC": "1"])
         let toggle = app.buttons["chat-tools-toggle"]

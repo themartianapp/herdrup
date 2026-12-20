@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 /// Typed client for the herdr JSON API.
 ///
@@ -1413,6 +1418,144 @@ public actor HerdrClient {
             onProgress?(data.count, total)
             if data.count == total { return (chunk.name, chunk.mime, data) }
         }
+    }
+
+    /// Streams a message's file in bounded `gram.get_file_chunk` pieces directly to
+    /// `destination` without holding the whole file in memory. Writes to a sibling `.part`
+    /// file, verifies chunk ordering, total size and on-disk byte count, and atomically
+    /// renames into place. On any error or cancellation, the partial file is deleted.
+    public func gramDownloadFileChunked(
+        id: String,
+        to destination: URL,
+        expectedSize: UInt64? = nil,
+        onProgress: (@Sendable (Int, Int) -> Void)? = nil
+    ) async throws -> (name: String, mime: String, size: Int) {
+        if let expectedSize, expectedSize > UInt64(Self.gramMaxFileBytes) {
+            throw GramError.invalidFileData
+        }
+        try Task.checkCancellation()
+        let fm = FileManager.default
+        let dir = destination.deletingLastPathComponent()
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let partURL = dir.appendingPathComponent(".\(destination.lastPathComponent).\(UUID().uuidString).part")
+        guard fm.createFile(atPath: partURL.path, contents: nil) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        var handle: FileHandle? = try FileHandle(forWritingTo: partURL)
+        var moved = false
+        defer {
+            if let openHandle = handle { try? openHandle.close() }
+            if !moved { try? fm.removeItem(at: partURL) }
+        }
+
+        let maxEncoded = (Self.gramMaxChunkBytes + 2) / 3 * 4
+        var size = expectedSize
+        var written = 0
+        while true {
+            try Task.checkCancellation()
+            let chunk = try await call("gram.get_file_chunk",
+                                       GramGetFileChunkParams(id: id, offset: UInt64(written)),
+                                       as: GramFileChunkResult.self)
+            try Task.checkCancellation()
+            guard chunk.size <= UInt64(Self.gramMaxFileBytes),
+                  size == nil || chunk.size == size,
+                  chunk.offset == UInt64(written),
+                  chunk.dataBase64.utf8.count <= maxEncoded else { throw GramError.invalidFileData }
+            let total = Int(chunk.size)
+            guard let bytes = Data(base64Encoded: chunk.dataBase64),
+                  !bytes.isEmpty || total == 0,
+                  bytes.count <= Self.gramMaxChunkBytes,
+                  bytes.count <= total - written else { throw GramError.invalidFileData }
+            if size == nil { size = chunk.size }
+            if !bytes.isEmpty {
+                try handle?.write(contentsOf: bytes)
+                written += bytes.count
+            }
+            onProgress?(written, total)
+            if written == total {
+                try handle?.close()
+                handle = nil
+                try Task.checkCancellation()
+                let diskSize = try partURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? -1
+                guard diskSize == total else { throw GramError.invalidFileData }
+                guard rename(partURL.path, destination.path) == 0 else {
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+                moved = true
+                return (chunk.name, chunk.mime, total)
+            }
+        }
+    }
+
+    /// Streams a Gram attachment to `destination` without accumulating it in memory.
+    /// Uses `gram.get_file_chunk` for both owners and guests; when `isGuest` is false and
+    /// an older daemon rejects `gram.get_file_chunk` as unsupported, falls back to
+    /// `gram.get_file` and writes the reply atomically to `destination`.
+    public func gramDownloadFile(
+        id: String,
+        to destination: URL,
+        expectedSize: UInt64? = nil,
+        isGuest: Bool = false,
+        onProgress: (@Sendable (Int, Int) -> Void)? = nil
+    ) async throws -> (name: String, mime: String, size: Int) {
+        do {
+            return try await gramDownloadFileChunked(
+                id: id, to: destination, expectedSize: expectedSize, onProgress: onProgress
+            )
+        } catch let api as APIError where !isGuest && Self.chunkedFallbackCodes.contains(api.code) {
+            return try await gramDownloadFileFallback(
+                id: id, to: destination, expectedSize: expectedSize, onProgress: onProgress
+            )
+        }
+    }
+
+    private static let chunkedFallbackCodes: Set<String> = [
+        "invalid_request", "method_not_found", "unsupported",
+    ]
+
+    private func gramDownloadFileFallback(
+        id: String,
+        to destination: URL,
+        expectedSize: UInt64?,
+        onProgress: (@Sendable (Int, Int) -> Void)?
+    ) async throws -> (name: String, mime: String, size: Int) {
+        if let expectedSize, expectedSize > UInt64(Self.gramMaxFileBytes) {
+            throw GramError.invalidFileData
+        }
+        try Task.checkCancellation()
+        let wireCallback: ((Int) -> Void)? = onProgress.map { callback in
+            let expected = expectedSize.map(Int.init)
+            let wireExpected = expected.map { max(1, ($0 + 2) / 3 * 4) }
+            return { received in
+                guard let expected, expected > 0, let wireExpected else { return }
+                let estimated = min(received * expected / wireExpected, expected)
+                callback(estimated, expected)
+            }
+        }
+        let (name, mime, data) = try await gramGetFile(id: id, onBytesReceived: wireCallback)
+        try Task.checkCancellation()
+        guard data.count <= Self.gramMaxFileBytes,
+              expectedSize == nil || UInt64(data.count) == expectedSize else {
+            throw GramError.invalidFileData
+        }
+        let fm = FileManager.default
+        let dir = destination.deletingLastPathComponent()
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let partURL = dir.appendingPathComponent(".\(destination.lastPathComponent).\(UUID().uuidString).part")
+        var moved = false
+        defer {
+            if !moved { try? fm.removeItem(at: partURL) }
+        }
+        try data.write(to: partURL, options: [])
+        try Task.checkCancellation()
+        let diskSize = try partURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? -1
+        guard diskSize == data.count else { throw GramError.invalidFileData }
+        guard rename(partURL.path, destination.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        moved = true
+        onProgress?(data.count, data.count)
+        return (name, mime, data.count)
     }
 
     // MARK: - Gram (guest)
