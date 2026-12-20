@@ -192,7 +192,7 @@ jobs:
       # shared checker (/root/fleet-tools/bin/ui-color-lint, sha256 5bad3aee…); it lives
       # under GuestRelay/ so a change to it alone never runs the simulator matrix.
       - name: No coloured side stripes on cards
-        run: python3 scripts/ui-color-lint.py . ../AccountService ../PushRelay ../App/Resources/Mermaid
+        run: python3 scripts/ui-color-lint.py . ../AccountService ../McpGateway ../PushRelay ../App/Resources/Mermaid
 
   # The account service Worker (AccountService, herdrup#698): its tests in workerd against a
   # local D1 database, with generated Apple and Google keys (nothing reaches the network),
@@ -203,6 +203,33 @@ jobs:
     defaults:
       run:
         working-directory: AccountService
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install
+        run: npm ci
+
+      - name: Test
+        run: npm test
+
+      - name: Typecheck
+        run: npm run typecheck
+
+  # The MCP gateway Worker (McpGateway, MCP design A): its tests in workerd, with the relay
+  # and the account service replaced by in-isolate doubles (a Noise responder pinned to
+  # herdr's IK vector and a scripted herdr), and its typecheck.
+  mcp-gateway:
+    name: MCP gateway (Linux)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: McpGateway
     steps:
       - name: Checkout
         uses: actions/checkout@v4

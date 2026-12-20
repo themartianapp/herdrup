@@ -1,0 +1,183 @@
+// The HerdrUp apps' API: show a pending request, approve or deny it with the machines the owner
+// picked, and list, rename and remove the account's connections. Every call carries the app's
+// account bearer, which AccountService verifies (GET /v1/account); the account it names is the
+// one the connection belongs to. The app creates and revokes the herdr grants itself.
+
+import type { McpAccount } from "./accounts";
+import { b64url, fromB64url, ID_PATTERN } from "./bytes";
+import { redirectHost } from "./clients";
+import { APP_ORIGIN, MAX_MACHINES, RELAY_ORIGINS, type Env } from "./env";
+import { BodyError, bearer, clientIp, isRecord, json, log, readJsonObject, underLimit } from "./http";
+import type { ApprovedMachine } from "./requests";
+import { ConfigError, Keyring, noisePublic } from "./seal";
+
+const MAX_LABEL = 64;
+const MAX_MACHINE_LABEL = 128;
+const MAX_AGENT_COUNT = 1000;
+const MAX_BODY = 16 * 1024;
+const ACCOUNT_ID = /^[A-Za-z0-9_-]{1,128}$/;
+
+const REQUEST_PATH = /^\/v1\/mcp\/requests\/([^/]+)(?:\/(approve|deny))?$/;
+const CONNECTION_PATH = /^\/v1\/mcp\/connections(?:\/([^/]+))?$/;
+
+function cors(request: Request): Record<string, string> {
+  return request.headers.get("Origin") === APP_ORIGIN ? { "Access-Control-Allow-Origin": APP_ORIGIN, Vary: "Origin" } : { Vary: "Origin" };
+}
+
+function preflight(request: Request): Response {
+  if (request.headers.get("Origin") !== APP_ORIGIN) return new Response(null, { status: 403 });
+  return new Response(null, {
+    status: 204,
+    headers: {
+      "Access-Control-Allow-Origin": APP_ORIGIN,
+      "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE",
+      "Access-Control-Allow-Headers": "Authorization, Content-Type",
+      "Access-Control-Max-Age": "600",
+      Vary: "Origin",
+    },
+  });
+}
+
+/** The account the bearer belongs to, per AccountService; null when it is not a valid bearer. */
+async function verifyAccount(env: Env, request: Request): Promise<string | null | "unavailable"> {
+  const token = bearer(request);
+  if (token === null) return null;
+  let response: Response;
+  try {
+    response = await env.ACCOUNTS_SVC.fetch("https://accounts.herdrup.app/v1/account", {
+      headers: { Authorization: `Bearer ${token}`, "CF-Connecting-IP": clientIp(request) },
+    });
+  } catch {
+    return "unavailable";
+  }
+  if (response.status === 401 || response.status === 403) return null;
+  if (!response.ok) return "unavailable";
+  const body: unknown = await response.json().catch(() => null);
+  if (!isRecord(body) || typeof body.account_id !== "string" || !ACCOUNT_ID.test(body.account_id)) return "unavailable";
+  return body.account_id;
+}
+
+function cleanLabel(value: unknown, max: number): string | null {
+  if (typeof value !== "string") return null;
+  const label = value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, "").trim();
+  return label.length === 0 || label.length > max ? null : label;
+}
+
+/** The machines of an approval: 1..16, each fully formed, each host once, each reachable
+ *  through the RELAY binding. */
+function parseMachines(value: unknown): ApprovedMachine[] | null {
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_MACHINES) return null;
+  const machines: ApprovedMachine[] = [];
+  const hosts = new Set<string>();
+  for (const item of value) {
+    if (!isRecord(item)) return null;
+    const { host_id, node_pub, relay_url, grant_id, agent_count } = item;
+    const machine_label = cleanLabel(item.machine_label, MAX_MACHINE_LABEL);
+    if (typeof host_id !== "string" || !ID_PATTERN.test(host_id) || hosts.has(host_id)) return null;
+    if (typeof node_pub !== "string" || fromB64url(node_pub)?.length !== 32) return null;
+    if (typeof relay_url !== "string" || !RELAY_ORIGINS.includes(relay_url.replace(/\/+$/, ""))) return null;
+    if (typeof grant_id !== "string" || !ID_PATTERN.test(grant_id)) return null;
+    if (machine_label === null) return null;
+    if (typeof agent_count !== "number" || !Number.isInteger(agent_count) || agent_count < 1 || agent_count > MAX_AGENT_COUNT) return null;
+    hosts.add(host_id);
+    machines.push({ host_id, node_pub, relay_url: relay_url.replace(/\/+$/, ""), grant_id, machine_label, agent_count });
+  }
+  return machines;
+}
+
+const accountStub = (env: Env, account: string): DurableObjectStub<McpAccount> => env.ACCOUNTS.get(env.ACCOUNTS.idFromName(account));
+
+async function requestRoute(request: Request, env: Env, account: string, rid: string, action: string | undefined): Promise<Response> {
+  if (!ID_PATTERN.test(rid)) return json(404, { error: "not_found" });
+  const stub = env.REQUESTS.get(env.REQUESTS.idFromName(rid));
+  const now = Date.now();
+  if (action === undefined) {
+    if (request.method !== "GET") return json(405, { error: "method_not_allowed" }, { Allow: "GET" });
+    const view = await stub.view(now);
+    if (view === null) return json(404, { error: "not_found" });
+    let keys: Keyring;
+    try {
+      keys = Keyring.fromEnv(env);
+    } catch (error) {
+      if (!(error instanceof ConfigError)) throw error;
+      log("/v1/mcp", "config_error");
+      return json(500, { error: "server_error" });
+    }
+    const secret = await keys.noiseSecret(view.kid, rid);
+    if (secret === null) return json(404, { error: "not_found" });
+    return json(200, {
+      client_name: view.client_name,
+      redirect_host: redirectHost(view.redirect_uri),
+      device_pub: b64url(noisePublic(secret)),
+      code: view.human_code,
+      expires_ms: view.expires_ms,
+    });
+  }
+  if (request.method !== "POST") return json(405, { error: "method_not_allowed" }, { Allow: "POST" });
+  if (action === "deny") {
+    const outcome = await stub.deny(now);
+    log("/v1/mcp", outcome === "ok" ? "denied" : "not_pending");
+    return outcome === "ok" ? json(200, { ok: true }) : json(409, { error: "not_pending" });
+  }
+  let body: Record<string, unknown>;
+  try {
+    body = await readJsonObject(request, MAX_BODY);
+  } catch (error) {
+    if (!(error instanceof BodyError)) throw error;
+    return json(400, { error: "invalid_body" });
+  }
+  const label = cleanLabel(body.label, MAX_LABEL);
+  const machines = parseMachines(body.machines);
+  if (label === null || machines === null) return json(400, { error: "invalid_body" });
+  const outcome = await stub.approve(account, label, machines, now);
+  log("/v1/mcp", outcome === "ok" ? "approved" : "not_pending");
+  return outcome === "ok" ? json(200, { ok: true }) : json(409, { error: "not_pending" });
+}
+
+async function connectionRoute(request: Request, env: Env, account: string, cid: string | undefined): Promise<Response> {
+  const stub = accountStub(env, account);
+  if (cid === undefined) {
+    if (request.method !== "GET") return json(405, { error: "method_not_allowed" }, { Allow: "GET" });
+    return json(200, await stub.list(Date.now()));
+  }
+  if (!ID_PATTERN.test(cid)) return json(404, { error: "not_found" });
+  if (request.method === "DELETE") {
+    const removed = await stub.revoke(cid);
+    log("/v1/mcp", removed ? "revoked" : "not_found");
+    return removed ? json(200, { ok: true }) : json(404, { error: "not_found" });
+  }
+  if (request.method === "PATCH") {
+    let body: Record<string, unknown>;
+    try {
+      body = await readJsonObject(request, MAX_BODY);
+    } catch (error) {
+      if (!(error instanceof BodyError)) throw error;
+      return json(400, { error: "invalid_body" });
+    }
+    const label = cleanLabel(body.label, MAX_LABEL);
+    if (label === null) return json(400, { error: "invalid_body" });
+    return (await stub.rename(cid, label)) ? json(200, { ok: true }) : json(404, { error: "not_found" });
+  }
+  return json(405, { error: "method_not_allowed" }, { Allow: "PATCH, DELETE" });
+}
+
+export async function handleApp(request: Request, env: Env, path: string): Promise<Response> {
+  if (request.method === "OPTIONS") return preflight(request);
+  const headers = cors(request);
+  const respond = (response: Response): Response => {
+    for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
+    return response;
+  };
+  if (!(await underLimit(env.APP_LIMIT, request))) return respond(json(429, { error: "rate_limited" }));
+  const requestMatch = REQUEST_PATH.exec(path);
+  const connectionMatch = requestMatch === null ? CONNECTION_PATH.exec(path) : null;
+  if (requestMatch === null && connectionMatch === null) return respond(json(404, { error: "not_found" }));
+  const account = await verifyAccount(env, request);
+  if (account === "unavailable") {
+    log("/v1/mcp", "accounts_unavailable");
+    return respond(json(503, { error: "accounts_unavailable" }));
+  }
+  if (account === null) return respond(json(401, { error: "invalid_token" }, { "WWW-Authenticate": "Bearer" }));
+  if (requestMatch !== null) return respond(await requestRoute(request, env, account, requestMatch[1]!, requestMatch[2]));
+  return respond(await connectionRoute(request, env, account, connectionMatch![1]));
+}

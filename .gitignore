@@ -39,3 +39,8 @@ GuestRelay/.dev.vars
 AccountService/node_modules/
 AccountService/.wrangler/
 AccountService/.dev.vars
+
+# McpGateway (Cloudflare Worker): dependencies, wrangler state, local secrets.
+McpGateway/node_modules/
+McpGateway/.wrangler/
+McpGateway/.dev.vars
