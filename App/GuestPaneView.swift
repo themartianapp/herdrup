@@ -396,8 +396,8 @@ struct GuestPaneView: View {
                     viewer: .guest(name: access.guestName, ownerName: access.ownerName),
                     presents: showingChat, guestTools: guestToolsCapable, onOpenTerminal: { tab = .terminal })
         .onPreferenceChange(ChatCoveredKey.self) { paneCovered = $0 }
-        .task(id: scenePhase == .active) {
-            guard scenePhase == .active else { return }
+        .task(id: scenePhase.mountsChat) {
+            guard scenePhase.mountsChat else { return }
             await pollLoop()
         }
         // Once the host's features are known: register for push (or explain it, when iOS
@@ -423,11 +423,11 @@ struct GuestPaneView: View {
         .task(id: [displayAccess.agentTarget, topicsCapable ? "topics" : "",
                    ChatPreference.isOmp(matchedAgent?.agent) ? "omp" : "",
                    availability == .running ? "running" : "",
-                   scenePhase == .active ? "active" : "",
+                   scenePhase.mountsChat ? "shown" : "",
                    matchedAgent?.agentStatus ?? "",
                    (matchedAgent?.topicSessions ?? []).map(\.topicID).joined(separator: ",")]) {
             guard topicsCapable, ChatPreference.isOmp(matchedAgent?.agent), availability == .running,
-                  scenePhase == .active, !topicsModel.offered else { return }
+                  scenePhase.mountsChat, !topicsModel.offered else { return }
             await topicsModel.discover(client: client)
         }
         // The session file's topics fill the list until the agent's first list answers, so a

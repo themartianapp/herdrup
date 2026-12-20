@@ -693,7 +693,7 @@ private struct ComposerSendingIcon: View {
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        TimelineView(.animation(paused: reduceMotion || scenePhase != .active || !AppMotion.allowed)) { timeline in
+        TimelineView(.animation(paused: reduceMotion || scenePhase == .background || !AppMotion.allowed)) { timeline in
             Image("ComposerSending").resizable().renderingMode(.template)
                 .frame(width: 18, height: 18)
                 .rotationEffect(reduceMotion || !AppMotion.allowed ? .zero : ClockSpin.angle(at: timeline.date, period: 1.2))
@@ -1003,7 +1003,7 @@ struct TransferRing: View {
                     .rotationEffect(.degrees(-90))
                     .animation(reduceMotion || !AppMotion.allowed ? nil : .linear(duration: 0.2), value: progress)
             } else {
-                TimelineView(.animation(paused: reduceMotion || scenePhase != .active || !AppMotion.allowed)) { timeline in
+                TimelineView(.animation(paused: reduceMotion || scenePhase == .background || !AppMotion.allowed)) { timeline in
                     Circle().trim(from: 0, to: 0.23)
                         .stroke(Palette.text, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                         .rotationEffect(reduceMotion || !AppMotion.allowed ? .degrees(-90)

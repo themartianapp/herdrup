@@ -3569,12 +3569,12 @@ struct TerminalHomeView: View {
         // interval, so a dropped stream falls back to the 5 s cadence on the next tick
         // rather than after a full backstop. Without the stream this is the plain
         // 5 s poll it always was.
-        .task(id: scenePhase == .active) {
-            guard scenePhase == .active else { return }
+        .task(id: scenePhase.mountsChat) {
+            guard scenePhase.mountsChat else { return }
             await load()
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: agentListPollIntervalNanoseconds)
-                guard !Task.isCancelled, scenePhase == .active else { return }
+                guard !Task.isCancelled, scenePhase.mountsChat else { return }
                 if liveEvents.backstop.isDue(
                     streaming: liveEvents.streaming,
                     interval: .nanoseconds(Int64(agentListBackstopIntervalNanoseconds)),
@@ -3605,11 +3605,12 @@ struct TerminalHomeView: View {
             rosterNow = Self.rosterClockNow()
         }
         // The live status stream (herdr events v2): one all-panes `events.subscribe`
-        // held while the app is active and the daemon advertises `events_v2`. Keyed on
-        // both, so leaving `.active` cancels the task, closing the SSH channel, and
-        // returning reopens it; leaving the view cancels it too.
+        // held while the app is not backgrounded and the daemon advertises `events_v2`.
+        // Keyed on both, so backgrounding cancels the task, closing the SSH channel, and
+        // returning reopens it; leaving the view cancels it too. `.inactive` keeps it: a
+        // visible but unfocused window (Mac, iPad multitasking) still shows live statuses.
         .task(id: liveEventsTaskKey) {
-            guard liveEventsSupported, scenePhase == .active else { return }
+            guard liveEventsSupported, scenePhase.mountsChat else { return }
             await runLiveEvents()
         }
         // Ambient unread-gram poll for the tab badge, running ONLY while the app is
@@ -3617,7 +3618,7 @@ struct TerminalHomeView: View {
         // visible and writes the count on load / mark-read. Keyed on selectedTab and
         // scenePhase so it idles on Gram and in the background: exactly one poller is live.
         .task(id: gramBadgePollKey) {
-            guard selectedTab != .gram, scenePhase == .active else { return }
+            guard selectedTab != .gram, scenePhase.mountsChat else { return }
             // The digest of the last answer. Reset on every restart of this task, so the
             // first poll after a tab change always carries a count.
             var digest: String?
@@ -3664,13 +3665,13 @@ struct TerminalHomeView: View {
             seedFromSessionCache()
             seedFromContentCache()
         }
-        .task(id: scenePhase == .active) {
-            guard scenePhase == .active else { return }
+        .task(id: scenePhase.mountsChat) {
+            guard scenePhase.mountsChat else { return }
             await watchSessions()
         }
         // Prompt history: initial fetch, live `prompt_log.changed` stream, and 30 s backstop poll.
-        .task(id: scenePhase == .active) {
-            guard scenePhase == .active else { return }
+        .task(id: scenePhase.mountsChat) {
+            guard scenePhase.mountsChat else { return }
             if let saved = try? await client.machineStatuses() {
                 promptLogSavedMachines = saved
             }
@@ -4677,7 +4678,7 @@ struct TerminalHomeView: View {
             displayed: displayedRoster,
             pending: pendingRoster.snapshot,
             isScrolling: rosterScroll.isScrolling,
-            isSceneActive: scenePhase == .active
+            isSceneActive: scenePhase.mountsChat
         )
     }
 
@@ -4719,40 +4720,41 @@ struct TerminalHomeView: View {
         onAgentListScrollPhaseChange?(next.isScrolling)
     }
 
-    /// The live status stream task's identity: 0 (not running) unless the app is active
-    /// and the daemon streams events, else one value per advertised feature set so a
+    /// The live status stream task's identity: 0 (not running) when backgrounded or the
+    /// daemon does not stream events, else one value per advertised feature set so a
     /// capability change restarts the subscription. Its own property: inline, the
     /// conditional sum pushed `body` past the type checker's time limit.
     private var liveEventsTaskKey: Int {
-        guard liveEventsSupported, scenePhase == .active else { return 0 }
+        guard liveEventsSupported, scenePhase.mountsChat else { return 0 }
         return 1 + (backgroundWorkSupported ? 2 : 0) + (hibernationSupported ? 4 : 0)
     }
 
     /// The ambient unread-gram poll's identity: the selected tab while it should run
-    /// (app active, Gram not showing), else nil.
+    /// (app not backgrounded, Gram not showing), else nil.
     private var gramBadgePollKey: HomeTab? {
-        selectedTab != .gram && scenePhase == .active ? selectedTab : nil
+        selectedTab != .gram && scenePhase.mountsChat ? selectedTab : nil
     }
 
-    /// Leaving `.active` stops coalesced flushes and event-driven reloads at once, so
-    /// backgrounding or process exit never triggers a SwiftUI graph update; returning
-    /// promotes any roster buffered meanwhile.
+    /// Backgrounding stops coalesced flushes and event-driven reloads at once, so the
+    /// background or process exit never triggers a SwiftUI graph update; coming back
+    /// (to `.inactive` or `.active`) promotes any roster buffered meanwhile. `.inactive`
+    /// is visible (an unfocused Mac window), so it keeps publishing.
     @MainActor
     private func sceneActivityChanged(_ phase: ScenePhase) {
-        guard phase == .active else {
+        if phase != .active { setAgentListScrolling(false) }
+        guard phase.mountsChat else {
             rosterPublish.flushTask?.cancel()
             rosterPublish.flushTask = nil
             liveEvents.reloadTask?.cancel()
             liveEvents.reloadTask = nil
             liveEvents.reloadAgain = false
-            setAgentListScrolling(false)
             return
         }
         promotePendingRosterIfActive()
     }
 
-    /// Promotes any roster buffered while the scene was inactive/backgrounded, once
-    /// the app returns to `.active`.
+    /// Promotes any roster buffered while the scene was backgrounded, once the app
+    /// returns to the foreground.
     @MainActor
     private func promotePendingRosterIfActive() {
         let current = AgentRosterRefreshState(
@@ -4813,13 +4815,10 @@ struct TerminalHomeView: View {
     private func submitRoster(agents: [AgentInfo], accounts: [CredentialAccount], coalesce: Bool) {
         let update = AgentRosterCoalescer.Update(agents: agents, accounts: accounts)
         let buffer = rosterPublish
-        guard scenePhase == .active else {
-            buffer.flushTask?.cancel()
-            buffer.flushTask = nil
-            receiveRoster(agents: update.agents, accounts: update.accounts)
-            return
-        }
-        guard coalesce else {
+        // Backgrounded: nothing is scheduled; `receiveRoster` buffers it for the return.
+        // Through `publishImmediately`, so the coalescer never holds an update older than
+        // the buffered one, to be flushed over it on the way back.
+        guard coalesce, scenePhase.mountsChat else {
             buffer.flushTask?.cancel()
             buffer.flushTask = nil
             let published = buffer.coalescer.publishImmediately(update, at: .now)
@@ -5699,7 +5698,7 @@ struct TerminalHomeView: View {
         // refreshes silently — stale-while-revalidate — instead of blanking to a spinner.
         if agents.isEmpty, !loading { loading = true }
         defer {
-            if rosterLoadGate.accepts(loadToken), loading, scenePhase == .active { loading = false }
+            if rosterLoadGate.accepts(loadToken), loading, scenePhase.mountsChat { loading = false }
         }
         // accounts.list and the once-per-home ping leave WITH agent.list, not after it:
         // one round trip for the three instead of three in a row (~1 s on 3G). Their
@@ -5722,7 +5721,7 @@ struct TerminalHomeView: View {
         let sentAfter = firstLoad ? startedAt - .seconds(10) : startedAt
         do {
             let listing = try await client.agentListing(sentAfter: sentAfter)
-            guard rosterLoadGate.accepts(loadToken), scenePhase == .active else { return }
+            guard rosterLoadGate.accepts(loadToken), scenePhase.mountsChat else { return }
             if let origin = listing.originCapabilities {
                 setLiveEventsSupported(origin.eventsV2)
                 if origin.agentBackgroundWork != backgroundWorkSupported {
@@ -5766,12 +5765,12 @@ struct TerminalHomeView: View {
             // post-await generation check prevents a stalled older load from replacing
             // either the visible or pending snapshot after a newer load completes.
             if let fetchedAccounts = await accountsFetch.value {
-                guard rosterLoadGate.accepts(loadToken), scenePhase == .active else { return }
+                guard rosterLoadGate.accepts(loadToken), scenePhase.mountsChat else { return }
                 // Replayed again: live updates may have landed during this await.
                 submitRoster(agents: liveEvents.ledger.replay(onto: listing.agents, after: liveMark),
                              accounts: fetchedAccounts, coalesce: coalesce)
             } else {
-                guard rosterLoadGate.accepts(loadToken), scenePhase == .active else { return }
+                guard rosterLoadGate.accepts(loadToken), scenePhase.mountsChat else { return }
             }
 
             // Ping once per connected HomeView to feature-detect the transactional
@@ -5781,7 +5780,7 @@ struct TerminalHomeView: View {
             if let capabilitiesFetch, !checkedSessionTransferCapability {
                 do {
                     let capabilities = try await capabilitiesFetch.value.get()
-                    guard rosterLoadGate.accepts(loadToken), scenePhase == .active else { return }
+                    guard rosterLoadGate.accepts(loadToken), scenePhase.mountsChat else { return }
                     if listing.originCapabilities == nil {
                         setLiveEventsSupported(capabilities?.eventsV2 == true)
                         let bgSupported = capabilities?.agentBackgroundWork == true
@@ -5842,7 +5841,7 @@ struct TerminalHomeView: View {
         } catch {
             // A stale failure must not replace a newer success, clear its deep link,
             // or turn a recovered connection back into an error screen.
-            guard rosterLoadGate.accepts(loadToken), scenePhase == .active else { return }
+            guard rosterLoadGate.accepts(loadToken), scenePhase.mountsChat else { return }
             liveEvents.backstop.loadFailed()
             let rejected: String?
             var notInstalled = false
@@ -5997,7 +5996,7 @@ struct TerminalHomeView: View {
     /// load in flight plus at most one queued behind it.
     @MainActor
     private func requestRosterReload() {
-        guard scenePhase == .active else { return }
+        guard scenePhase.mountsChat else { return }
         guard liveEvents.reloadTask == nil else {
             liveEvents.reloadAgain = true
             return
@@ -7783,11 +7782,11 @@ struct TerminalPaneContent: View {
         // switched session); an `agent.topics.changed` for this pane restarts it too. The
         // Topics view keeps the list current after that.
         .task(id: [topicsCapable ? "topics" : "", ChatPreference.isOmp(agent?.agent) ? "omp" : "",
-                   isForeground ? "front" : "", scenePhase == .active ? "active" : "",
+                   isForeground ? "front" : "", scenePhase.mountsChat ? "shown" : "",
                    agent?.agentStatus ?? "",
                    (agent?.topicSessions ?? []).map(\.topicID).joined(separator: ",")]) {
             guard topicsCapable, ChatPreference.isOmp(agent?.agent), isForeground,
-                  scenePhase == .active, !topicsModel.offered else { return }
+                  scenePhase.mountsChat, !topicsModel.offered else { return }
             await topicsModel.discover(client: client, eventsPaneID: paneID)
         }
         // The session file's topics fill the list until the agent's first list answers, so a
@@ -7807,8 +7806,8 @@ struct TerminalPaneContent: View {
         // starts, then less often, and at once when its status changes (its first turn writes
         // the session). Front only; a success clears `unsupported`, which ends the loop.
         .task(id: [chatRecoveryNeeded ? "retry" : "", isForeground ? "front" : "",
-                   scenePhase == .active ? "active" : "", agent?.agentStatus ?? ""]) {
-            guard chatRecoveryNeeded, isForeground, scenePhase == .active else { return }
+                   scenePhase.mountsChat ? "shown" : "", agent?.agentStatus ?? ""]) {
+            guard chatRecoveryNeeded, isForeground, scenePhase.mountsChat else { return }
             await chatModel.refresh(client: client)
             var attempt = 0
             while chatModel.unsupportedRecoverable, !Task.isCancelled {
