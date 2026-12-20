@@ -5,7 +5,7 @@
     <!-- The relay's policy for /web/ (owner-approved 2026-11-03), less frame-ancestors, which a meta
          policy cannot set: the relay's header sends it. No inline script anywhere in this build.
          The relays in connect-src come from internal/webrelay/relays.json (vite.web.config.ts). -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self' wss://guest.herdrup.app wss://guest.herdrup.themartian.app https://accounts.herdrup.app; base-uri 'none'; form-action 'none'" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; font-src 'self'; connect-src 'self' wss://guest.herdrup.app wss://guest.herdrup.themartian.app https://accounts.herdrup.app; base-uri 'none'; form-action 'none'" />
     <meta name="referrer" content="no-referrer" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>HerdrUp</title>
@@ -26,9 +26,9 @@
     <meta property="og:image:height" content="630" />
     <meta property="og:image:alt" content="HerdrUp" />
     <meta name="twitter:card" content="summary_large_image" />
-    <script type="module" crossorigin src="/web/assets/index-Cj3BX_KG.js"></script>
-    <link rel="modulepreload" crossorigin href="/web/assets/preload-helper-dRwDAMpE.js">
-    <link rel="modulepreload" crossorigin href="/web/assets/guestAccept-BPIKdINu.js">
+    <script type="module" crossorigin src="/web/assets/index-DPcA7Vk9.js"></script>
+    <link rel="modulepreload" crossorigin href="/web/assets/preload-helper-BzekQb8L.js">
+    <link rel="modulepreload" crossorigin href="/web/assets/guestAccept-BXnBIhDF.js">
     <link rel="stylesheet" crossorigin href="/web/assets/guestAccept-BzjStHFp.css">
     <link rel="stylesheet" crossorigin href="/web/assets/index-DlofRyQR.css">
   </head>
