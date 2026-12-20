@@ -5535,16 +5535,14 @@ struct TerminalHomeView: View {
             showsBackgroundWork: backgroundWorkSupported,
             // `rosterNow` is one shared clock advanced by successful idle polls, rather
             // than a separate TimelineView and timer for every off-screen agent row.
-            age: row.info.isHibernated
-                ? (AgentHibernation.rowAgeLabel(sinceUnixMs: row.info.hibernatedSinceUnixMs, now: rosterNow)
-                   ?? compactTimeInState(
-                       sinceUnixMs: row.info.statusSinceUnixMs,
-                       nowUnixMs: UInt64(rosterNow.timeIntervalSince1970 * 1000)
-                   ))
-                : compactTimeInState(
-                    sinceUnixMs: row.info.statusSinceUnixMs,
-                    nowUnixMs: UInt64(rosterNow.timeIntervalSince1970 * 1000)
-                ),
+            // A sleeping agent's age counts from when it went to sleep, in the same compact
+            // form as every other row ("2d"); its moon icon says what the age is of.
+            age: compactTimeInState(
+                sinceUnixMs: row.info.isHibernated
+                    ? row.info.hibernatedSinceUnixMs ?? row.info.statusSinceUnixMs
+                    : row.info.statusSinceUnixMs,
+                nowUnixMs: UInt64(rosterNow.timeIntervalSince1970 * 1000)
+            ),
             account: accountDisplayLabel(accountID: row.info.account, accounts: accounts),
             textScale: Typography.scale
         )
@@ -6260,18 +6258,7 @@ private struct AgentRosterCard: View, Equatable {
                     .accessibilityLabel(Text("status not confirmed on the last poll"))
             }
             if !row.info.isUnreachable && row.info.isHibernated {
-                HStack(spacing: DesignTokens.Space.stackSmall) {
-                    StatusDot(.idle)
-                    Text("Sleeping")
-                        .font(Typography.app(DesignTokens.Text.MarkerPill.size, DesignTokens.Text.MarkerPill.weight))
-                        .foregroundStyle(Palette.textDim)
-                }
-                .padding(.horizontal, 8).padding(.vertical, 3)
-                .background(Capsule().fill(Palette.surfaceRaised))
-                .overlay(Capsule().stroke(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("agent-row-sleeping-\(row.info.paneID)")
-                .accessibilityLabel(Text(AgentHibernation.headerLabel(sinceUnixMs: row.info.hibernatedSinceUnixMs)))
+                AgentSleepingIcon(info: row.info)
             }
     }
 
@@ -6288,6 +6275,21 @@ private struct AgentRosterCard: View, Equatable {
         case let (nil, a?): return a
         case (nil, nil): return info.paneID
         }
+    }
+}
+
+/// A sleeping (hibernated) agent's row marker: one moon icon after the name, no pill, so a
+/// narrow row never wraps it. VoiceOver reads the full "Sleeping · since 06:11".
+struct AgentSleepingIcon: View {
+    let info: AgentInfo
+
+    var body: some View {
+        Image(systemName: "moon.zzz.fill")
+            .font(.system(size: 13 * Typography.scale, weight: .semibold))
+            .foregroundStyle(Palette.textDim)
+            .accessibilityElement()
+            .accessibilityIdentifier("agent-row-sleeping-\(info.paneID)")
+            .accessibilityLabel(Text(AgentHibernation.headerLabel(sinceUnixMs: info.hibernatedSinceUnixMs)))
     }
 }
 
