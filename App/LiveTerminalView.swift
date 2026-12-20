@@ -1237,7 +1237,7 @@ struct LiveTerminalView: UIViewRepresentable {
         /// host showed for the coordinator it replaced.
         private var historyPaging: TerminalHistoryPaging? {
             didSet {
-                guard historyPaging != oldValue, let state = historyPaging else { return }
+                guard !sceneBackgrounded, historyPaging != oldValue, let state = historyPaging else { return }
                 let publish = onHistoryPagingChange
                 DispatchQueue.main.async { publish?(state) }
             }
@@ -2283,7 +2283,7 @@ struct LiveTerminalView: UIViewRepresentable {
             // While a retained frame is on screen the reader has decided nothing: the
             // clamps UIKit performs mid-resize, and a temporarily borrowed alternate
             // screen, are not user intent. The actual state is published on reveal.
-            guard !tailPublishHeld else { return }
+            guard !tailPublishHeld, !sceneBackgrounded else { return }
             var atTail = atTail
             // For guests too, deliberately (#472 review f3): on the alt screen SwiftTerm pins
             // contentOffset to yDisp*cell on every frame and its scroll delegate reports
@@ -2913,6 +2913,10 @@ struct LiveTerminalView: UIViewRepresentable {
             } else if foreground {
                 reclaimGeometry()
                 syncInputStreamForTransportGeneration(onlyOnNewGeneration: false)
+                if let state = historyPaging {
+                    let publish = onHistoryPagingChange
+                    DispatchQueue.main.async { publish?(state) }
+                }
             }
         }
 
