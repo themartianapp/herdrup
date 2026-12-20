@@ -272,7 +272,7 @@ enum PairReachability {
         #if DEBUG
         // A mock run opens no socket: every host answers but those listed.
         if ScreenshotMock.mode != nil {
-            let unreachable = ProcessInfo.processInfo.environment["HERDR_MOCK_PAIR_UNREACHABLE"] ?? ""
+            let unreachable = UITestConfig.environment["HERDR_MOCK_PAIR_UNREACHABLE"] ?? ""
             return !unreachable.split(separator: ",").contains { $0 == host }
         }
         #endif

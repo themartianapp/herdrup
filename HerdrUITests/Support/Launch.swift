@@ -35,10 +35,14 @@ extension XCUIApplication {
     /// previous app, waiting for idle), so tests that share a launch key (the mock and the
     /// exact environment, `HERDR_NO_ANIMATIONS` included: it cannot change in a running app)
     /// share one app. The app this launched (`HERDR_UITEST_REUSE=<token>`) draws the probe
-    /// `uitest-generation`, `<token>:<resets>`. When the running app is that one, in front,
-    /// launched with that key and nothing else launched or changed its environment since,
-    /// this posts the app's reset notification (App/UITestReset.swift) and returns only once
-    /// the probe reads the next generation: the reset finished. Otherwise, or with `fresh`,
+    /// `uitest-generation`, `<token>:<resets>@<digest of its configuration>`. When the running
+    /// app is that one, in front, launched with that key and nothing else launched or changed
+    /// its environment since, this leaves the configuration for the next generation in the
+    /// simulator's shared resources directory (`UITestNotification.Config`), posts the app's
+    /// reset notification (App/UITestReset.swift) and returns only once the probe reads the
+    /// next generation with that configuration's digest: the reset finished and the app runs
+    /// what this test asked for. A probe of this app reading another configuration fails the
+    /// test. Otherwise, or with `fresh`,
     /// a fresh launch. A reset that failed closed (the probe reads `:dirty`, work of the test
     /// before still running past the drain's bound) fails this test, so a regression that
     /// dirties every reset shows instead of passing as slower fresh launches (herdr-app's
@@ -58,16 +62,22 @@ extension XCUIApplication {
             let probe = last.app.descendants(matching: .any)
                 .matching(NSPredicate(format: "identifier == %@", "uitest-generation"))
                 .firstMatch
-            if probe.exists, probe.label == "\(last.token):\(last.generation)" {
+            let digest = UITestNotification.configDigest(last.launchEnvironment)
+            let current = UITestNotification.probeLabel(token: last.token, generation: last.generation, digest: digest)
+            let shown = probe.exists ? probe.label : ""
+            if shown != current, shown.hasPrefix("\(last.token):") {
+                XCTFail("the reused app runs another configuration than it was given: probe says \(shown), expected \(current)")
+            }
+            if shown == current, sendConfig(last.launchEnvironment, generation: last.generation + 1, token: last.token) {
                 ReusedApp.last = nil
                 // The simulator's apps and this runner share one Darwin notification center.
                 CFNotificationCenterPostNotification(
                     CFNotificationCenterGetDarwinNotifyCenter(),
                     CFNotificationName(UITestNotification.reset(token: last.token) as CFString),
                     nil, nil, true)
-                duringReset?(probe, "\(last.token):\(last.generation)")
-                let next = "\(last.token):\(last.generation + 1)"
-                let dirty = "\(last.token):\(last.generation):dirty"
+                duringReset?(probe, current)
+                let next = UITestNotification.probeLabel(token: last.token, generation: last.generation + 1, digest: digest)
+                let dirty = "\(current):dirty"
                 var label = ""
                 _ = poll(15, every: 0.1) {
                     label = probe.exists ? probe.label : "nothing"
@@ -95,6 +105,27 @@ extension XCUIApplication {
         ReusedApp.last = ReusedApp(app: app, mock: mock, environment: environment,
                                    launchEnvironment: app.launchEnvironment, token: token, generation: 0)
         return app
+    }
+
+    /// Leaves `environment` (its `HERDR_*` entries) for the reset to `generation` of the app
+    /// launched with `token`; false, and the test failed, when the file cannot be written.
+    private static func sendConfig(_ environment: [String: String], generation: Int, token: String) -> Bool {
+        guard let directory = ProcessInfo.processInfo.environment["SIMULATOR_SHARED_RESOURCES_DIRECTORY"] else {
+            XCTFail("no SIMULATOR_SHARED_RESOURCES_DIRECTORY to hand the reused app its configuration")
+            return false
+        }
+        let config = UITestNotification.Config(
+            generation: generation, environment: environment.filter { $0.key.hasPrefix("HERDR_") })
+        let file = UITestNotification.configFile(token: token, in: directory)
+        do {
+            try FileManager.default.createDirectory(
+                at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(config).write(to: file, options: .atomic)
+            return true
+        } catch {
+            XCTFail("could not hand the reused app its configuration at \(file.path): \(error)")
+            return false
+        }
     }
 
     /// Holds or releases the resize gate of the app `reused` launched last, or of the one it is

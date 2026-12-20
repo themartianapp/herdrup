@@ -15,7 +15,7 @@ import UIKit
 enum UITestMotion {
     static let off: Bool = {
         #if DEBUG
-        return ProcessInfo.processInfo.environment["HERDR_NO_ANIMATIONS"] == "1"
+        return UITestConfig.environment["HERDR_NO_ANIMATIONS"] == "1"
         #else
         return false
         #endif

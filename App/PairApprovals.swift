@@ -162,7 +162,7 @@ struct PairApprovalEntry: Identifiable {
 enum PairApprovalMachines {
     static func current() -> [PairApprovalEntry] {
         #if DEBUG
-        if ProcessInfo.processInfo.environment["HERDR_MOCK_ACCOUNT_PAIR"] == "approver" {
+        if UITestConfig.environment["HERDR_MOCK_ACCOUNT_PAIR"] == "approver" {
             return PairMachinesMock.entries()
         }
         #endif

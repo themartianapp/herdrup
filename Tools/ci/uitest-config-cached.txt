@@ -1,0 +1,103 @@
+# Configuration reads captured once per process (Tools/ci/uitest_config_lint.py rule 3).
+# Today's sites only: this list may shrink, never grow. Each entry is 'path: declaration'.
+App/AccountMock.swift: private init() {
+App/AccountMock.swift: private let env = UITestConfig.environment
+App/AccountMock.swift: private let sharesMock = UITestConfig.environment["HERDR_MOCK_ACCOUNT_SHARES"] != nil
+App/AgentAvatarMock.swift: static let enabled = UITestConfig.environment["HERDR_MOCK_AVATARS"] != nil
+App/AgentAvatarMock.swift: private static let reset: Void = {
+App/AgentFoldersMock.swift: static let prepared: Void = {
+App/CachedHomeMock.swift: private static let listFailures = FailureSequence(UITestConfig.environment["HERDR_MOCK_LIST_FAIL"])
+App/ChatMockAskForm.swift: static let enabled = ["1", "3"].contains(UITestConfig.environment["HERDR_MOCK_CHAT_FORM"])
+App/ChatMockAskForm.swift: static let advertised = UITestConfig.environment["HERDR_MOCK_CHAT_FORM_CAPABILITY"] != "0"
+App/ChatMockAskForm.swift: static let refusal = UITestConfig.environment["HERDR_MOCK_CHAT_FORM_ANSWER"]
+App/ChatMockAskForm.swift: static let endedStatus = UITestConfig.environment["HERDR_MOCK_CHAT_FORM_STATUS"]
+App/ChatMockAskForm.swift: static let hasTextarea = UITestConfig.environment["HERDR_MOCK_CHAT_FORM_TEXTAREA"] == "1"
+App/ChatMockAskForm.swift: static let hasOptionalRadio = UITestConfig.environment["HERDR_MOCK_CHAT_FORM_OPTIONAL"] == "1"
+App/ChatMockAskForm.swift: static let contextTable = UITestConfig.environment["HERDR_MOCK_CHAT_FORM_CONTEXT"] == "table"
+App/ChatMockAskForm.swift: static let threeQuestions = UITestConfig.environment["HERDR_MOCK_CHAT_FORM"] == "3"
+App/ChatMockTranscript.swift: private static let freshPreference: Void = {
+App/ChatMockTranscript.swift: static let enabled = UITestConfig.environment["HERDR_MOCK_PROMPT_LOG"] == "1"
+App/ChatMockTranscript.swift: static let answerRefusal = UITestConfig.environment["HERDR_MOCK_CHAT_ANSWER"]
+App/ChatMockTranscript.swift: private static let answeredAtLaunch = UITestConfig.environment["HERDR_MOCK_CHAT_ANSWERED"]
+App/ChatMockTranscript.swift: static let dismissable = UITestConfig.environment["HERDR_MOCK_CHAT_DISMISS"] == "1"
+App/ChatMockTranscript.swift: static let dismissRefusal = UITestConfig.environment["HERDR_MOCK_CHAT_DISMISS_ANSWER"]
+App/ChatMockTranscript.swift: static let math = UITestConfig.environment["HERDR_MOCK_CHAT_MATH"] == "1"
+App/ChatMockTranscript.swift: static let callouts = UITestConfig.environment["HERDR_MOCK_CHAT_CALLOUTS"] == "1"
+App/ChatMockTranscript.swift: static let imagesMode = UITestConfig.environment["HERDR_MOCK_CHAT_IMAGES"]
+App/ChatMockTranscript.swift: static let compactingSeconds: TimeInterval? = UITestConfig.environment["HERDR_MOCK_CHAT_COMPACTING"]
+App/ChatMockTranscript.swift: static let reviewLateVerdict = UITestConfig.environment["HERDR_CHAT_UX_REVIEW_LATE_VERDICT"] == "1"
+App/ChatMockTranscript.swift: private static let growthPerRefresh = UITestConfig.environment["HERDR_MOCK_CHAT_GROWTH"]
+App/ChatMockTranscript.swift: static let origins = UITestConfig.environment["HERDR_MOCK_CHAT_ORIGINS"]
+App/ChatMockTranscript.swift: private static let startupErrors = ScriptedCodes(
+App/ChatMockTranscript.swift: private static let olderDelay = UITestConfig.environment["HERDR_MOCK_CHAT_OLDER_DELAY"]
+App/ChatMockTranscript.swift: private static let refusal = RefuseAfter(
+App/ChatMockTranscript.swift: private static let sleepingMode = UITestConfig.environment["HERDR_MOCK_CHAT_SLEEPING"]
+App/ChatMockTranscript.swift: private static let still = UITestConfig.environment["HERDR_MOCK_STILL"] == "1"
+App/ConversationColumn.swift: private static let readoutHold: Duration = {
+App/CrashReportsLaunch.swift: private static let reporter: CrashReporter? = {
+App/DesktopReferenceMock.swift: static let state = State(
+App/DesktopReferenceMock.swift: static let agentList: String? = UITestConfig.environment["HERDR_DESKTOPREF_AGENT_LIST"]
+App/DesktopReferenceMock.swift: static let served = Served(UITestConfig.environment["HERDR_DESKTOPREF_SERVED"])
+App/DesktopReferenceMock.swift: static let pinned: Date? = UITestConfig.environment["HERDR_MOCK_NOW"]
+App/GuestMockTransport.swift: static let features: GuestFeatures? = {
+App/GuestMockTransport.swift: static let chat = UITestConfig.environment["HERDR_MOCK_GUEST_CHAT"] != nil
+App/GuestMockTransport.swift: static let guestTools = UITestConfig.environment["HERDR_MOCK_GUEST_TOOLS"] == "1"
+App/GuestMockTransport.swift: static let ownerOnlyAnswers = UITestConfig.environment["HERDR_MOCK_GUEST_OWNER_ANSWERS"] != nil
+App/GuestMockTransport.swift: static let pausesAfterFirstKey = UITestConfig.environment["HERDR_MOCK_GUEST_KEYS_PAUSE_AFTER_FIRST"] != nil
+App/GuestMockTransport.swift: private static let freshGuestSettings: Void = {
+App/GuestMockTransport.swift: static let homeAccess = UITestConfig.environment["HERDR_MOCK_GUEST_FOLDER"] == "1"
+App/GuestMockTransport.swift: static let invite = GuestInvite(
+App/GuestMockTransport.swift: static let machineAccesses = [access, share("g-enyo-a", target: "w2-4"), share("g-enyo-b", target: "w2-9")]
+App/GuestMockTransport.swift: private static let still = UITestConfig.environment["HERDR_MOCK_STILL"] == "1"
+App/GuestShareMock.swift: static let agentStatus = UITestConfig.environment["HERDR_MOCK_STILL"] == "1" ? "idle" : "working"
+App/GuestShareMock.swift: static let folderShare = UITestConfig.environment["HERDR_MOCK_FOLDER_SHARE"] == "1"
+App/GuestShareMock.swift: private let auditFails = UITestConfig.environment["HERDR_MOCK_AUDIT_FAIL"] == "1"
+App/GuestShareMock.swift: private let goesDown = UITestConfig.environment["HERDR_MOCK_GOES_DOWN"] == "1"
+App/GuestShareMock.swift: private init() {
+App/HerdrApp.swift: static let mockOwnerSession = UITestConfig.environment["HERDR_MOCK_OWNER_SESSION"] == "1"
+App/HerdrApp.swift: init(remaining: Int = Int(UITestConfig.environment["HERDR_MOCK_GRAM_POST_FAIL"] ?? "") ?? 0) {
+App/HerdrApp.swift: init(enabled: Bool = UITestConfig.environment["HERDR_MOCK_GRAM_LIST_FAIL"] == "1") {
+App/HerdrApp.swift: init(enabled: Bool = UITestConfig.environment["HERDR_MOCK_GRAM_MARK_READ_FAIL"] == "1") {
+App/HerdrApp.swift: init(enabled: Bool = UITestConfig.environment["HERDR_MOCK_GRAM_WARM_ARRIVAL"] == "1") {
+App/HerdrApp.swift: static let keyframeRows =
+App/LiveEventsHarness.swift: static let shared = LiveEventsDriver(
+App/LiveTerminalView.swift: private static let steadyCaret: Bool = {
+App/LiveTerminalView.swift: private static let hiddenClaimGraceNanos: UInt64 = {
+App/Motion.swift: static let allowed: Bool = {
+App/NeedsYouMock.swift: static let manualWaiting = UITestConfig.environment["HERDR_MOCK_WAITING_MANUAL"] == "1"
+App/SavedGramStore.swift: init() {
+App/SendFolderMotion.swift: private let sendFolderMotionAllowed: Bool = {
+App/SnapshotStress.swift: static let rounds = UITestConfig.environment["HERDR_SNAPSHOT_STRESS"].flatMap(Int.init)
+App/SnapshotStress.swift: private static let every = UITestConfig.environment["HERDR_SNAPSHOT_STRESS_EVERY"]
+App/SnapshotStress.swift: private static let dwell = UITestConfig.environment["HERDR_SNAPSHOT_STRESS_DWELL"]
+App/TerminalInteractionHarness.swift: static let echoDelayNanos: UInt64? = {
+App/TerminalInteractionHarness.swift: private let layoutTransitions = UITestConfig.environment["HERDR_LAYOUT_TRANSITIONS"] == "1"
+App/TopicsMock.swift: static let enabled = UITestConfig.environment["HERDR_MOCK_TOPICS"] != nil
+App/TopicsMock.swift: private static let goesUnreachable = UITestConfig.environment["HERDR_MOCK_TOPICS_UNREACHABLE"] != nil
+App/TopicsMock.swift: private static let failsFirst = UITestConfig.environment["HERDR_MOCK_TOPICS_FAIL_FIRST"]
+App/TopicsMock.swift: private static let failCode = UITestConfig.environment["HERDR_MOCK_TOPICS_FAIL_CODE"]
+App/TopicsMock.swift: static let sessions = UITestConfig.environment["HERDR_MOCK_TOPICS_SESSIONS"] != nil
+App/TopicsMock.swift: private static let goneAt = Set((UITestConfig.environment["HERDR_MOCK_TOPICS_GONE_AT"] ?? "")
+App/TopicsMock.swift: private static let sendDelay = UITestConfig.environment["HERDR_MOCK_TOPICS_SEND_DELAY"]
+App/TopicsMock.swift: static let suggests = UITestConfig.environment["HERDR_MOCK_TOPICS_SUGGEST"] != nil
+App/TopicsMock.swift: static let switchable = UITestConfig.environment["HERDR_MOCK_TOPICS_SWITCH"] != nil
+App/TopicsMock.swift: static let switchStatus: String? = {
+App/TopicsMock.swift: private static let switchPendingAtLaunch =
+App/TopicsMock.swift: static let switchWhenIdle =
+App/TopicsMock.swift: static let applyAfter = UITestConfig.environment["HERDR_MOCK_TOPICS_SWITCH_APPLY_AFTER"]
+App/TopicsMock.swift: private static let applySilently =
+App/TopicsMock.swift: static let listOnly = UITestConfig.environment["HERDR_MOCK_TOPICS_SUGGEST_LIST_ONLY"] != nil
+App/TopicsMock.swift: static let acceptReverts = UITestConfig.environment["HERDR_MOCK_TOPICS_ACCEPT_REVERTS"] != nil
+App/TopicsMock.swift: static let seedTooLarge = UITestConfig.environment["HERDR_MOCK_TOPICS_SEED_TOO_LARGE"] != nil
+App/TopicsMock.swift: static let startFailsAfter = UITestConfig.environment["HERDR_MOCK_TOPICS_START_FAILS"]
+App/TopicsMock.swift: private static let suggestAfter = UITestConfig.environment["HERDR_MOCK_TOPICS_SUGGEST_AFTER"]
+App/TopicsMock.swift: private static let transcriptTopic = UITestConfig.environment["HERDR_MOCK_TOPICS_NO_TRANSCRIPT_TOPIC"] == nil
+App/TopicsMock.swift: private static let relays = UITestConfig.environment["HERDR_MOCK_TOPICS_RELAY"] != nil
+App/TopicsMock.swift: private static let long = UITestConfig.environment["HERDR_MOCK_TOPICS_LONG"] != nil
+App/UITestMotion.swift: static let off: Bool = {
+App/UITestReset.swift: nonisolated static let token: String? = {
+App/UsagePingLaunch.swift: private static let pinger: UsagePing? = {
+App/VoiceCommandCenter.swift: private static let mockTranscript = UITestConfig.environment["HERDR_MOCK_VOICE_TRANSCRIPT"]
+App/VoiceCommandCenter.swift: private static let mockHoldsListening = UITestConfig.environment["HERDR_MOCK_VOICE_HOLD"] == "1"
+App/VoiceCommandCenter.swift: private static let mockWaitsForTrigger = UITestConfig.environment["HERDR_MOCK_VOICE_MANUAL"] == "1"
+App/VoiceInput.swift: private static let timeoutFixture = ScreenshotMock.mode == .chatView &&

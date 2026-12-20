@@ -62,7 +62,7 @@ final class SavedGramStore: ObservableObject {
         #if DEBUG
         // `HERDR_MOCK_GRAM_SAVED=N`: N saved messages in memory only (gs1 oldest), for the
         // Saved paging UI test. Three lines each, so a window of them overfills any screen.
-        if let count = ProcessInfo.processInfo.environment["HERDR_MOCK_GRAM_SAVED"].flatMap(Int.init), count > 0 {
+        if let count = UITestConfig.environment["HERDR_MOCK_GRAM_SAVED"].flatMap(Int.init), count > 0 {
             let seeded = (1...count).reversed().map { n in
                 SavedGram(id: "gs\(n)", text: "Saved note \(n).\nLine two.\nLine three.",
                           from: n.isMultiple(of: 2) ? "owner" : "vetrina", fromAgent: !n.isMultiple(of: 2),
@@ -73,7 +73,7 @@ final class SavedGramStore: ObservableObject {
             persists = false
             return
         }
-        if ProcessInfo.processInfo.environment["HERDR_SCREENSHOT_MOCK"] != nil {
+        if UITestConfig.environment["HERDR_SCREENSHOT_MOCK"] != nil {
             saved = []
             ids = []
             persists = false

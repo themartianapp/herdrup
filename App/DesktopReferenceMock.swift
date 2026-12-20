@@ -35,7 +35,7 @@ enum DesktopReferenceMock {
     static let holdsStill = ScreenshotMock.mode == .desktopReference
 
     static let state = State(
-        rawValue: ProcessInfo.processInfo.environment["HERDR_DESKTOPREF_STATE"] ?? ""
+        rawValue: UITestConfig.environment["HERDR_DESKTOPREF_STATE"] ?? ""
     ) ?? .populated
 
     /// The glyph field's seed (SplitMix64, `FieldDice` in SelectAgentField.swift).
@@ -58,7 +58,7 @@ enum DesktopReferenceMock {
     }()
 
     /// The served `agent.list` result, verbatim, or nil when the test passed none.
-    static let agentList: String? = ProcessInfo.processInfo.environment["HERDR_DESKTOPREF_AGENT_LIST"]
+    static let agentList: String? = UITestConfig.environment["HERDR_DESKTOPREF_AGENT_LIST"]
 
     /// A served state's answers (`HERDR_DESKTOPREF_SERVED`). Keys:
     /// - `ping`, `agent.list`, `agent.groups.get`: each method's `result`.
@@ -88,7 +88,7 @@ enum DesktopReferenceMock {
         }
     }
 
-    static let served = Served(ProcessInfo.processInfo.environment["HERDR_DESKTOPREF_SERVED"])
+    static let served = Served(UITestConfig.environment["HERDR_DESKTOPREF_SERVED"])
 }
 
 /// The daemon behind `desktopref`. For `populated`, `empty` and `loading`, its ping
@@ -415,7 +415,7 @@ struct DesktopReferenceProbe: UIViewRepresentable {
 /// A screenshot mock's pinned "now": `HERDR_MOCK_NOW` as ISO 8601 (e.g.
 /// `2026-10-28T09:41:00Z`). nil when unset, and then every clock reads the real time.
 enum MockClock {
-    static let pinned: Date? = ProcessInfo.processInfo.environment["HERDR_MOCK_NOW"]
+    static let pinned: Date? = UITestConfig.environment["HERDR_MOCK_NOW"]
         .flatMap { ISO8601DateFormatter().date(from: $0) }
 }
 #endif

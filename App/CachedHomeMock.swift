@@ -24,7 +24,7 @@ enum CachedHomeMock {
     static let keptScreen = "$ cargo test\n   Compiling charlie v0.1.0\n\(keptScreenMarker)\ntest result: ok. 42 passed\n$ "
 
     private static func seconds(_ key: String, default value: Double) -> Double {
-        ProcessInfo.processInfo.environment[key].flatMap(Double.init) ?? value
+        UITestConfig.environment[key].flatMap(Double.init) ?? value
     }
     static var listDelaySeconds: Double { seconds("HERDR_MOCK_LIST_DELAY", default: 6) }
     static var streamDelaySeconds: Double { seconds("HERDR_MOCK_STREAM_DELAY", default: 0) }
@@ -55,7 +55,7 @@ enum CachedHomeMock {
             }
         }
     }
-    private static let listFailures = FailureSequence(ProcessInfo.processInfo.environment["HERDR_MOCK_LIST_FAIL"])
+    private static let listFailures = FailureSequence(UITestConfig.environment["HERDR_MOCK_LIST_FAIL"])
 
     static func client() -> HerdrClient {
         let root = FileManager.default.temporaryDirectory

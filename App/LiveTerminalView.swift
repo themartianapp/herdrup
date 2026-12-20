@@ -219,7 +219,7 @@ struct LiveTerminalView: UIViewRepresentable {
     /// idle" finish (60 s a tap).
     private static let steadyCaret: Bool = {
         #if DEBUG
-        return ProcessInfo.processInfo.environment["HERDR_STEADY_CARET"] != nil || UITestMotion.off
+        return UITestConfig.environment["HERDR_STEADY_CARET"] != nil || UITestMotion.off
         #else
         return false
         #endif
@@ -1479,7 +1479,7 @@ struct LiveTerminalView: UIViewRepresentable {
         private static let hiddenClaimGraceNanos: UInt64 = {
             #if DEBUG
             return TerminalSizeClaim.hiddenGraceNanos(
-                overrideMillis: ProcessInfo.processInfo.environment["HERDR_CLAIM_GRACE_MS"])
+                overrideMillis: UITestConfig.environment["HERDR_CLAIM_GRACE_MS"])
             #else
             return TerminalSizeClaim.hiddenGraceNanos
             #endif
@@ -2473,7 +2473,7 @@ struct LiveTerminalView: UIViewRepresentable {
         /// because this cannot exist outside a DEBUG build fed by the canned mock transport.
         fileprivate func publishSelectionProbe(_ publisher: String) {
             #if DEBUG
-            guard ProcessInfo.processInfo.environment["HERDR_SCREENSHOT_MOCK"] != nil,
+            guard UITestConfig.environment["HERDR_SCREENSHOT_MOCK"] != nil,
                   let view else { return }
             let probe: UIView
             if let existing = selectionProbe {
@@ -2562,7 +2562,7 @@ struct LiveTerminalView: UIViewRepresentable {
         /// Release, inert without `HERDR_SCREENSHOT_MOCK`, and only ever fed canned mock output.
         fileprivate func publishTopRowProbe() {
             #if DEBUG
-            guard viewOnly, ProcessInfo.processInfo.environment["HERDR_SCREENSHOT_MOCK"] != nil,
+            guard viewOnly, UITestConfig.environment["HERDR_SCREENSHOT_MOCK"] != nil,
                   let view else { return }
             let probe: UIView
             if let existing = topRowProbe {
@@ -2585,7 +2585,7 @@ struct LiveTerminalView: UIViewRepresentable {
         /// Gated exactly like `publishTopRowProbe`.
         fileprivate func publishGridProbe() {
             #if DEBUG
-            guard viewOnly, ProcessInfo.processInfo.environment["HERDR_SCREENSHOT_MOCK"] != nil,
+            guard viewOnly, UITestConfig.environment["HERDR_SCREENSHOT_MOCK"] != nil,
                   let view, let surface else { return }
             let probe: UIView
             if let existing = gridProbe {

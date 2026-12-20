@@ -112,12 +112,12 @@ final class VoiceCommandCenter: ObservableObject {
     /// capture, as a DJI Mic press's "Tap to dictate" notification does, that hears `<text>`
     /// without the microphone (`beginMockCapture`). Its notices stay until dismissed or
     /// replaced, so a screenshot never races their expiry.
-    private static let mockTranscript = ProcessInfo.processInfo.environment["HERDR_MOCK_VOICE_TRANSCRIPT"]
+    private static let mockTranscript = UITestConfig.environment["HERDR_MOCK_VOICE_TRANSCRIPT"]
     /// `HERDR_MOCK_VOICE_HOLD=1`: the mock capture keeps listening until Done or Cancel.
-    private static let mockHoldsListening = ProcessInfo.processInfo.environment["HERDR_MOCK_VOICE_HOLD"] == "1"
+    private static let mockHoldsListening = UITestConfig.environment["HERDR_MOCK_VOICE_HOLD"] == "1"
     /// `HERDR_MOCK_VOICE_MANUAL=1`: no capture is requested by itself; a real trigger (the
     /// keyboard shortcut) starts one, which then hears the mock transcript.
-    private static let mockWaitsForTrigger = ProcessInfo.processInfo.environment["HERDR_MOCK_VOICE_MANUAL"] == "1"
+    private static let mockWaitsForTrigger = UITestConfig.environment["HERDR_MOCK_VOICE_MANUAL"] == "1"
     private var mockRequested = false
     #endif
 

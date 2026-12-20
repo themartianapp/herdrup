@@ -255,7 +255,7 @@ final class DJIMicController: ObservableObject {
 
         let created: DJIMicMonitor
         #if DEBUG
-        if ProcessInfo.processInfo.environment["HERDR_MOCK_DJI_MIC"] == "devices" {
+        if UITestConfig.environment["HERDR_MOCK_DJI_MIC"] == "devices" {
             created = DJIMicMonitor(
                 transport: MockDJIMicBLETransport(),
                 autoReconnect: true,

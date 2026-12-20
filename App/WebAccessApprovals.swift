@@ -110,7 +110,7 @@ final class WebAccessApprovals: ObservableObject {
 enum WebAccessMachines {
     static func current() -> [WebAccessMachine] {
         #if DEBUG
-        if ProcessInfo.processInfo.environment["HERDR_MOCK_ACCOUNT_APPROVAL"] == "1" {
+        if UITestConfig.environment["HERDR_MOCK_ACCOUNT_APPROVAL"] == "1" {
             return OwnerAccessMock.machines
         }
         #endif
@@ -130,7 +130,7 @@ enum WebAccessMachines {
     /// Saved machines this device can't open now (no secret here), for the sheet's footnote.
     static func unavailable() -> [String] {
         #if DEBUG
-        if ProcessInfo.processInfo.environment["HERDR_MOCK_ACCOUNT_APPROVAL"] == "1" { return [] }
+        if UITestConfig.environment["HERDR_MOCK_ACCOUNT_APPROVAL"] == "1" { return [] }
         #endif
         let store = SavedHostsStore.shared
         return store.hosts.filter {

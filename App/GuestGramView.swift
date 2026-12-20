@@ -141,7 +141,7 @@ struct GuestGramProbes: View {
         }
         .frame(width: 1, height: 1)
         .overlay(alignment: .topLeading) {
-            if ProcessInfo.processInfo.environment["HERDR_MOCK_GUEST_GRAM_ARRIVAL"] != nil {
+            if UITestConfig.environment["HERDR_MOCK_GUEST_GRAM_ARRIVAL"] != nil {
                 Button("Gram arrives") {
                     GuestMockTransport.deliverGram()
                     PushCenter.shared.guestGramArrived(hostID: hostID)

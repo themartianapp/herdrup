@@ -95,7 +95,7 @@ final class ReplyListener: ObservableObject {
     #if DEBUG
     private var fixtureFailedOnce = false
     private static var fixtureMode: String? {
-        let raw = ProcessInfo.processInfo.environment["HERDR_LISTEN_FIXTURE"]?
+        let raw = UITestConfig.environment["HERDR_LISTEN_FIXTURE"]?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard let raw, !raw.isEmpty, raw != "0" else { return nil }
         return raw

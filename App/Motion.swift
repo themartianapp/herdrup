@@ -12,7 +12,7 @@ enum AppMotion {
     static let allowed: Bool = {
         #if DEBUG
         return !DesktopReferenceMock.holdsStill && !UITestMotion.off
-            && ProcessInfo.processInfo.environment["HERDR_DESKTOPREF_CAPTURE"] != "1"
+            && UITestConfig.environment["HERDR_DESKTOPREF_CAPTURE"] != "1"
         #else
         return true
         #endif

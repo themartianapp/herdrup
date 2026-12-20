@@ -73,7 +73,7 @@ enum ChatUXSmoke {
     }
 
     static func file(_ path: String) -> Data? {
-        guard ProcessInfo.processInfo.environment["HERDR_CHAT_UX_TOOLS"] == "1", path == document else { return nil }
+        guard UITestConfig.environment["HERDR_CHAT_UX_TOOLS"] == "1", path == document else { return nil }
         return releaseNotesData
     }
 
@@ -81,7 +81,7 @@ enum ChatUXSmoke {
     private static let timestamp = UInt64(Date().timeIntervalSince1970 * 1000)
 
     static func reply(_ line: String) async -> String? {
-        let environment = ProcessInfo.processInfo.environment
+        let environment = UITestConfig.environment
         guard environment["HERDR_CHAT_UX_SMOKE"] == "1" || environment["HERDR_CHAT_UX_TOOLS"] == "1" else { return nil }
         let request = ChatMockConversation.requestObject(line)
         let method = request["method"] as? String
@@ -103,7 +103,7 @@ enum ChatUXSmoke {
         responses += 1
         if responses > 1 {
             try? await Task.sleep(for: .seconds(3))
-            if ProcessInfo.processInfo.environment["HERDR_CHAT_UX_FAIL_REFRESH"] == "1" {
+            if UITestConfig.environment["HERDR_CHAT_UX_FAIL_REFRESH"] == "1" {
                 return ChatMockConversation.error(id: id, code: "transcript_unavailable", message: "Smoke refresh unavailable")
             }
         }
@@ -125,14 +125,14 @@ enum ChatUXSmoke {
                         "text": "**Check the table**\n\nUse *wrapped* cells and `literal` code.\n\n- Keep the caption\n- Preserve Unicode: café\n- Find literal `.*[x]` safely.", "ts_ms": timestamp + 1])
         entries.append(["id": "ux-reply", "kind": "reply", "final": true,
                         "text": "## Wrapped table\n\n| Metric | Description | Result |\n| --- | --- | --- |\n| Latency | A deliberately long description that must wrap within its column | +12% |\n| Unicode | café 東京 résumé | 42 |\n\nA complete fixture response.", "ts_ms": timestamp + 2])
-        if ProcessInfo.processInfo.environment["HERDR_CHAT_UX_COPY"] == "1" {
+        if UITestConfig.environment["HERDR_CHAT_UX_COPY"] == "1" {
             entries.append(["id": "ux-copy", "kind": "reply", "final": true,
                             "text": "Copy **this** reply, then *paste* it.\n\n```swift\nlet copied = true\nprint(copied)\n```",
                             "ts_ms": timestamp + 2])
         }
         // omp's theme colours (#550): steps with their tool names, headings, and code blocks
         // in known languages and in one the highlighter does not know.
-        if ProcessInfo.processInfo.environment["HERDR_CHAT_UX_COLOURS"] == "1" {
+        if UITestConfig.environment["HERDR_CHAT_UX_COLOURS"] == "1" {
             for (n, step) in [("read", "Reading the sort in AgentList.swift"), ("search", "Searching for scrollPosition"),
                               ("edit", "Anchoring the list on the visible row"), ("bash", "Running the scroll tests")].enumerated() {
                 entries.append(["id": "ux-colours-s\(n)", "kind": "step", "tool": step.0, "intent": step.1, "status": "ok",
@@ -166,13 +166,13 @@ enum ChatUXSmoke {
         }
         // A diagram reply (#523 item 1), only when a test asks for it: its row grows once the
         // offscreen renderer finishes, which the tail and history-position tests must not see.
-        if ProcessInfo.processInfo.environment["HERDR_CHAT_UX_MERMAID"] == "1" {
+        if UITestConfig.environment["HERDR_CHAT_UX_MERMAID"] == "1" {
             entries.append(["id": "ux-mermaid", "kind": "reply", "final": true,
                             "text": "Here is the flow:\n\n```mermaid\ngraph TD\n  A[Request] --> B{Cached?}\n  B -->|yes| C[Show image]\n  B -->|no| D[Render offscreen]\n  D --> C\n```\n\nThat is the whole pipeline.", "ts_ms": timestamp + 2])
         }
         // The owner's ```svg block (round 4), drawn as an image, then a broken one that must
         // stay code. Only when a test asks: its row grows once the renderer finishes.
-        if ProcessInfo.processInfo.environment["HERDR_CHAT_UX_SVG"] == "1" {
+        if UITestConfig.environment["HERDR_CHAT_UX_SVG"] == "1" {
             entries.append(["id": "ux-svg", "kind": "reply", "final": true,
                             "text": "The discovery board:\n\n```svg\n\(ownerSVG)\n```\n\nAnd a broken one:\n\n```svg\n<svg viewBox=\"0 0 10 10\"><rect width=\"4\"></svg>\n```",
                             "ts_ms": timestamp + 2])
@@ -190,12 +190,12 @@ enum ChatUXSmoke {
                             "text": "Incoming update \(responses).\n\n" + String(repeating: "More streamed content.\n\n", count: responses), "ts_ms": timestamp + 4])
         }
         result["entries"] = entries
-        if ProcessInfo.processInfo.environment["HERDR_CHAT_UX_PENDING_QUESTION"] != "1" {
+        if UITestConfig.environment["HERDR_CHAT_UX_PENDING_QUESTION"] != "1" {
             result["pending_ask"] = NSNull()
         }
         result["working"] = NSNull()
         result["model"] = ["provider": "fixture", "id": "fixture-model", "thinking_level": "high"]
-        result["plan"] = plan(ProcessInfo.processInfo.environment["HERDR_CHAT_UX_PLAN"])
+        result["plan"] = plan(UITestConfig.environment["HERDR_CHAT_UX_PLAN"])
         result["recap"] = ["turn_id": "ux-reply", "text": "Fixture recap only: typography is ready for inspection."]
         return ChatMockConversation.encode(id: id, result: result)
     }

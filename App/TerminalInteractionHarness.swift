@@ -194,7 +194,7 @@ final class TerminalInteractionDriver: @unchecked Sendable {
 
     /// `HERDR_ECHO_DELAY_MS`, nil when unset or 0.
     static let echoDelayNanos: UInt64? = {
-        guard let raw = ProcessInfo.processInfo.environment["HERDR_ECHO_DELAY_MS"],
+        guard let raw = UITestConfig.environment["HERDR_ECHO_DELAY_MS"],
               let ms = UInt64(raw), ms > 0 else { return nil }
         return ms * 1_000_000
     }()
@@ -372,10 +372,10 @@ final class TerminalInteractionDriver: @unchecked Sendable {
     private func seed() {
         var body = "\u{1b}[?25l"
         if !control {
-            let recordCount = ProcessInfo.processInfo.environment["HERDR_LONG_HISTORY"] == "1" ? 400 : 100
+            let recordCount = UITestConfig.environment["HERDR_LONG_HISTORY"] == "1" ? 400 : 100
             for n in 0..<recordCount {
                 let marker = n == 20 ? "ANCHOR020" : String(format: "RECORD%03d", n)
-                if n == 20 && ProcessInfo.processInfo.environment["HERDR_HISTORY_BOX"] == "1" {
+                if n == 20 && UITestConfig.environment["HERDR_HISTORY_BOX"] == "1" {
                     body += "\u{1b}[48;2;35;30;50m"
                     body += "╭─ ANCHOR020 " + String(repeating: "─", count: 66) + "╮\r\n"
                     body += "│" + String(repeating: " ", count: 69) + "RIGHTEND │\r\n"
@@ -711,7 +711,7 @@ final class TerminalInteractionHarness: ObservableObject {
     /// guest pane's) into the same pick.
     static func pickedFiles() -> [URL]? {
         let optedIn = ScreenshotMock.mode != nil
-            && ProcessInfo.processInfo.environment["HERDR_MOCK_PICKED_FILE"] != nil
+            && UITestConfig.environment["HERDR_MOCK_PICKED_FILE"] != nil
         guard enabled || optedIn else { return nil }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("picked-notes.txt")
         guard (try? Data("picked through the paperclip".utf8).write(to: url, options: .atomic)) != nil
@@ -1164,7 +1164,7 @@ struct TerminalInteractionRoot: View {
     let control: Bool
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var compactLayout = false
-    private let layoutTransitions = ProcessInfo.processInfo.environment["HERDR_LAYOUT_TRANSITIONS"] == "1"
+    private let layoutTransitions = UITestConfig.environment["HERDR_LAYOUT_TRANSITIONS"] == "1"
     /// ONLY the spacer, never the harness itself: the probe's ten-per-second tick would
     /// otherwise re-render the pane under test (see `KeyboardSpacerBox`).
     @ObservedObject private var spacer = TerminalInteractionHarness.shared.spacer

@@ -154,7 +154,7 @@ struct RootView: View {
     @State private var mockShareClosed = false
     /// `HERDR_MOCK_OWNER_SESSION=1`: the `guest`/`guestmachine` mock keeps an owner session
     /// under its share, so closing the share shows the owner's home.
-    static let mockOwnerSession = ProcessInfo.processInfo.environment["HERDR_MOCK_OWNER_SESSION"] == "1"
+    static let mockOwnerSession = UITestConfig.environment["HERDR_MOCK_OWNER_SESSION"] == "1"
     #endif
     /// Whether launch already decided to open the only shared machine.
     @State private var didAutoOpenGuest = false
@@ -180,7 +180,7 @@ struct RootView: View {
         return Group {
             #if DEBUG
             if let mock = ScreenshotMock.mode {
-                if ProcessInfo.processInfo.environment["HERDR_DESKTOPREF_CAPTURE"] == "1" {
+                if UITestConfig.environment["HERDR_DESKTOPREF_CAPTURE"] == "1" {
                     let _ = DesktopReferenceMock.prepared
                     mockView(mock)
                         .transaction { $0.disablesAnimations = true; $0.animation = nil }
@@ -4550,7 +4550,7 @@ struct TerminalHomeView: View {
     private var showStarPrompt: Bool {
         // Screenshot mocks and UI tests keep their pixels unless they opt in.
         #if DEBUG
-        if ScreenshotMock.mode != nil, !GitHubStarPrompt.mockShowsCard(ProcessInfo.processInfo.environment) {
+        if ScreenshotMock.mode != nil, !GitHubStarPrompt.mockShowsCard(UITestConfig.environment) {
             return false
         }
         #endif
@@ -7656,7 +7656,7 @@ struct TerminalPaneContent: View {
         #if DEBUG
         .onChange(of: shownMode, initial: true) { _, value in
             if value == .chat, isForeground, ScreenshotMock.mode == .chatView,
-               ProcessInfo.processInfo.environment["HERDR_CHAT_TOOLS_SHOT"] == "1" {
+               UITestConfig.environment["HERDR_CHAT_TOOLS_SHOT"] == "1" {
                 openChatFile(ChatUXSmoke.document)
             }
         }
@@ -12260,8 +12260,8 @@ enum ScreenshotMock {
     case promptLog
 
     static var mode: ScreenshotMock? {
-        let env = ProcessInfo.processInfo.environment["HERDR_SCREENSHOT_MOCK"]?.lowercased()
-        let arg = ProcessInfo.processInfo.arguments.contains("-herdrScreenshotMock")
+        let env = UITestConfig.environment["HERDR_SCREENSHOT_MOCK"]?.lowercased()
+        let arg = UITestConfig.arguments.contains("-herdrScreenshotMock")
         guard env != nil || arg else { return nil }
         switch env {
         case "resize": return .resize
@@ -12576,13 +12576,13 @@ struct MockTransport: HerdrTransport {
         }
         // `HERDR_MOCK_BACKGROUND_WORK=1`: a herdr advertising `agent_background_work` whose
         // idle agents carry running background work (option D UI test).
-        if ProcessInfo.processInfo.environment["HERDR_MOCK_BACKGROUND_WORK"] == "1",
+        if UITestConfig.environment["HERDR_MOCK_BACKGROUND_WORK"] == "1",
            requestLine.contains(#""method":"ping""#) {
             return #"{"id":"mock","result":{"type":"pong","version":"0.9.9","protocol":22,"capabilities":{"agent_background_work":true}}}"#
         }
         // `HERDR_MOCK_TURN_ORIGIN=1`: a herdr that keeps turn origins, so Settings' "Only my
         // requests" has no fallback note. Unset, the mock's ping predates capabilities.
-        if ProcessInfo.processInfo.environment["HERDR_MOCK_TURN_ORIGIN"] == "1",
+        if UITestConfig.environment["HERDR_MOCK_TURN_ORIGIN"] == "1",
            requestLine.contains(#""method":"ping""#) {
             return #"{"id":"mock","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"turn_origin":true}}}"#
         }
@@ -12592,7 +12592,7 @@ struct MockTransport: HerdrTransport {
             if let rosterDriver {
                 return try await rosterDriver.nextAgentList()
             }
-            let baseList = ProcessInfo.processInfo.environment["HERDR_MOCK_BACKGROUND_WORK"] == "1"
+            let baseList = UITestConfig.environment["HERDR_MOCK_BACKGROUND_WORK"] == "1"
                 ? MockWireFixtures.agentListWithBackgroundWork
                 : MockWireFixtures.agentList
             return AgentAvatarMockServer.overlay(baseList)
@@ -12847,7 +12847,7 @@ struct MockTransport: HerdrTransport {
     /// answer: a status `state` (default `relay_ready`), or `legacy` for a daemon that predates
     /// the method and rejects the request line. Both shapes are decoded in PushRelayTests.
     static var notificationsStatus: String {
-        let state = ProcessInfo.processInfo.environment["HERDR_MOCK_PUSH_STATE"] ?? "relay_ready"
+        let state = UITestConfig.environment["HERDR_MOCK_PUSH_STATE"] ?? "relay_ready"
         if state == "legacy" {
             return #"{"id":"","error":{"code":"invalid_request","message":"invalid request: unknown variant `notifications.status`"}}"#
         }
@@ -12864,7 +12864,7 @@ struct MockTransport: HerdrTransport {
     /// `gramOldestRows` (one row, the end). Mirrored in MockWireFixtureTests, where every
     /// answer is machine-checked to decode and page contiguously.
     static var gramPaged: Bool {
-        ProcessInfo.processInfo.environment["HERDR_MOCK_GRAM_PAGED"] == "1"
+        UITestConfig.environment["HERDR_MOCK_GRAM_PAGED"] == "1"
     }
 
     static func gramPagedList(_ requestLine: String) -> String {
@@ -12920,7 +12920,7 @@ struct MockTransport: HerdrTransport {
     /// saved one with its file as `expired_file` (herdr#298). A copy saved while its file was
     /// live must then stop offering it in Saved.
     static var gramExpiresSaved: Bool {
-        ProcessInfo.processInfo.environment["HERDR_MOCK_GRAM_EXPIRE_SAVED"] == "1"
+        UITestConfig.environment["HERDR_MOCK_GRAM_EXPIRE_SAVED"] == "1"
     }
 
     @MainActor
@@ -13007,7 +13007,7 @@ struct MockTransport: HerdrTransport {
     /// before Read all is then in flight across the pass and lands after it, as a slow
     /// round trip can.
     static var gramHoldsPollAcrossRead: Bool {
-        ProcessInfo.processInfo.environment["HERDR_MOCK_GRAM_HOLD_POLL"] == "1"
+        UITestConfig.environment["HERDR_MOCK_GRAM_HOLD_POLL"] == "1"
     }
 
     /// The page's own refresh: not Read all's `unread_only` fetch, not an older page.
@@ -13024,7 +13024,7 @@ struct MockTransport: HerdrTransport {
     /// `HERDR_MOCK_GRAM_FILE_DELAY=g3=10`: seconds `gram.get_file` waits before answering
     /// for that id (comma-separated pairs), so a UI test can hold a download in flight.
     private static func gramFileDelay(for id: String) -> Double? {
-        guard let spec = ProcessInfo.processInfo.environment["HERDR_MOCK_GRAM_FILE_DELAY"] else { return nil }
+        guard let spec = UITestConfig.environment["HERDR_MOCK_GRAM_FILE_DELAY"] else { return nil }
         for pair in spec.split(separator: ",") {
             let parts = pair.split(separator: "=", maxSplits: 1)
             if parts.count == 2, parts[0] == id, let seconds = Double(parts[1]) { return seconds }
@@ -13039,7 +13039,7 @@ struct MockTransport: HerdrTransport {
     static var gramNewer: Bool { gramNewerSetting == "1" || gramNewerSetting == "unread" }
 
     private static var gramNewerSetting: String? {
-        ProcessInfo.processInfo.environment["HERDR_MOCK_GRAM_NEWER"]
+        UITestConfig.environment["HERDR_MOCK_GRAM_NEWER"]
     }
 
     static var gramListWithNewer: String {
@@ -13079,7 +13079,7 @@ struct MockTransport: HerdrTransport {
     /// `HERDR_MOCK_GRAM_READ=1`: every message in `gram.list` answers read, so the feed has
     /// nothing unread and opens at the newest message.
     static var gramAllRead: Bool {
-        ProcessInfo.processInfo.environment["HERDR_MOCK_GRAM_READ"] == "1"
+        UITestConfig.environment["HERDR_MOCK_GRAM_READ"] == "1"
     }
 
     private static func markingAllRead(_ list: String) -> String {
@@ -13089,7 +13089,7 @@ struct MockTransport: HerdrTransport {
     /// `HERDR_MOCK_GRAM_HTML=1`: `gram.list` answers `gramList` with `gramHtmlRow` above its
     /// newest message: an HTML file, which opens in the web viewer rather than QuickLook.
     static var gramHtml: Bool {
-        ProcessInfo.processInfo.environment["HERDR_MOCK_GRAM_HTML"] == "1"
+        UITestConfig.environment["HERDR_MOCK_GRAM_HTML"] == "1"
     }
 
     static var gramListWithHtml: String {
@@ -13100,7 +13100,7 @@ struct MockTransport: HerdrTransport {
     /// `gram.get_file` answers the g3 PNG) above its newest message, each followed by a
     /// three-line text, so a scroll through the feed keeps carrying pictures on and off screen.
     static var gramImageCount: Int {
-        Int(ProcessInfo.processInfo.environment["HERDR_MOCK_GRAM_IMAGES"] ?? "") ?? 0
+        Int(UITestConfig.environment["HERDR_MOCK_GRAM_IMAGES"] ?? "") ?? 0
     }
 
     static var gramListWithImages: String {
@@ -13224,7 +13224,7 @@ final class GramPostFailureCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var remaining: Int
 
-    init(remaining: Int = Int(ProcessInfo.processInfo.environment["HERDR_MOCK_GRAM_POST_FAIL"] ?? "") ?? 0) {
+    init(remaining: Int = Int(UITestConfig.environment["HERDR_MOCK_GRAM_POST_FAIL"] ?? "") ?? 0) {
         self.remaining = remaining
     }
 
@@ -13264,7 +13264,7 @@ final class GramListFailureGate: @unchecked Sendable {
     private let enabled: Bool
     private var headLists = 0
 
-    init(enabled: Bool = ProcessInfo.processInfo.environment["HERDR_MOCK_GRAM_LIST_FAIL"] == "1") {
+    init(enabled: Bool = UITestConfig.environment["HERDR_MOCK_GRAM_LIST_FAIL"] == "1") {
         self.enabled = enabled
     }
 
@@ -13287,7 +13287,7 @@ final class GramMarkReadFailureGate: @unchecked Sendable {
     private let enabled: Bool
     private var failedOnce: Set<String> = []
 
-    init(enabled: Bool = ProcessInfo.processInfo.environment["HERDR_MOCK_GRAM_MARK_READ_FAIL"] == "1") {
+    init(enabled: Bool = UITestConfig.environment["HERDR_MOCK_GRAM_MARK_READ_FAIL"] == "1") {
         self.enabled = enabled
     }
 
@@ -13308,7 +13308,7 @@ final class GramWarmArrivalGate: @unchecked Sendable {
     let isEnabled: Bool
     private var headLists = 0
 
-    init(enabled: Bool = ProcessInfo.processInfo.environment["HERDR_MOCK_GRAM_WARM_ARRIVAL"] == "1") {
+    init(enabled: Bool = UITestConfig.environment["HERDR_MOCK_GRAM_WARM_ARRIVAL"] == "1") {
         self.isEnabled = enabled
     }
 
@@ -13785,7 +13785,7 @@ final class HistoryPagingDriver: @unchecked Sendable {
     static let requests = RequestLog()
     static let totalRows = 2300
     static let keyframeRows =
-        ProcessInfo.processInfo.environment["HERDR_MOCK_HISTORY_KEYFRAME_ROWS"].flatMap(Int.init) ?? 300
+        UITestConfig.environment["HERDR_MOCK_HISTORY_KEYFRAME_ROWS"].flatMap(Int.init) ?? 300
     static let heldPageNanos: UInt64 = 2_000_000_000
     /// The mock pane's terminal, for `scrollToTop`. Every DEBUG attach registers; only this
     /// mock keeps it.
