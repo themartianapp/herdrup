@@ -365,7 +365,7 @@ enum ChatUXSmoke {
     private static var nextShell = 20
 
     private static func gramToolsReply(method: String?, id: String, params: [String: Any]) async -> String? {
-        let includeLargeMedia = ProcessInfo.processInfo.environment["HERDR_CHAT_UX_LARGE_MEDIA"] == "1"
+        let includeLargeMedia = UITestConfig.environment["HERDR_CHAT_UX_LARGE_MEDIA"] == "1"
         switch method {
         case "pane.split":
             nextShell += 1
