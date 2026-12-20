@@ -47,18 +47,18 @@ struct GuestMockTransport: HerdrTransport {
     /// `agent_transcript_review`, and `agent_transcript_ci`, answers `fs.read_file` and
     /// `prompt_log.list` scoped to the granted pane, and allows Gram file reads for the
     /// Chat tools panel. Unset, the host predates `guest_tools` and keeps the legacy guest UI.
-    static let guestTools = UITestConfig.environment["HERDR_MOCK_GUEST_TOOLS"] == "1"
+    static var guestTools: Bool { UITestConfig.environment["HERDR_MOCK_GUEST_TOOLS"] == "1" }
 
     /// `HERDR_MOCK_GUEST_OWNER_ANSWERS`: a host older than guest answers. Its transcript
     /// withholds `answerable` from the guest and it refuses `agent.answer`,
     /// `agent.answer_form` and `pane.send_keys` with `guest_forbidden`. Unset, the host lets
     /// the guest answer (`agent.answer`, and the menu keys while the agent is blocked).
-    static let ownerOnlyAnswers = UITestConfig.environment["HERDR_MOCK_GUEST_OWNER_ANSWERS"] != nil
+    static var ownerOnlyAnswers: Bool { UITestConfig.environment["HERDR_MOCK_GUEST_OWNER_ANSWERS"] != nil }
 
     /// `HERDR_MOCK_GUEST_KEYS_PAUSE_AFTER_FIRST`: the host takes the guest's first menu key,
     /// then refuses the next with `guest_forbidden` while the agent still shows its menu: the
     /// pause after a committing key, before detection sees the menu close.
-    static let pausesAfterFirstKey = UITestConfig.environment["HERDR_MOCK_GUEST_KEYS_PAUSE_AFTER_FIRST"] != nil
+    static var pausesAfterFirstKey: Bool { UITestConfig.environment["HERDR_MOCK_GUEST_KEYS_PAUSE_AFTER_FIRST"] != nil }
 
     /// The keys a guest may press while the agent waits on a menu, as the host's guest gate.
     static let menuKeys: Set<String> = [
@@ -506,7 +506,7 @@ struct GuestMockTransport: HerdrTransport {
 
     /// `HERDR_MOCK_STILL=1`: the running agent reads idle. The WORKING pill and the home row's
     /// spinner animate forever, which keeps XCUITest from ever seeing the app idle.
-    private static let still = UITestConfig.environment["HERDR_MOCK_STILL"] == "1"
+    private static var still: Bool { UITestConfig.environment["HERDR_MOCK_STILL"] == "1" }
 
     /// The blocked agent waits on its question until the guest answers it in the chat.
     private var awaitingMenu: Bool {

@@ -34,7 +34,7 @@ enum GuestShareMock {
     static let agentStatus = UITestConfig.environment["HERDR_MOCK_STILL"] == "1" ? "idle" : "working"
 
     /// `HERDR_MOCK_FOLDER_SHARE=1`, and the folder it shares.
-    static let folderShare = UITestConfig.environment["HERDR_MOCK_FOLDER_SHARE"] == "1"
+    static var folderShare: Bool { UITestConfig.environment["HERDR_MOCK_FOLDER_SHARE"] == "1" }
     static let folderID = "research"
     static let folderName = "Research"
     static let folderMembers = ["llm-opt", "bench"]

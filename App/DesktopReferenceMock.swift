@@ -58,7 +58,7 @@ enum DesktopReferenceMock {
     }()
 
     /// The served `agent.list` result, verbatim, or nil when the test passed none.
-    static let agentList: String? = UITestConfig.environment["HERDR_DESKTOPREF_AGENT_LIST"]
+    static var agentList: String? { UITestConfig.environment["HERDR_DESKTOPREF_AGENT_LIST"] }
 
     /// A served state's answers (`HERDR_DESKTOPREF_SERVED`). Keys:
     /// - `ping`, `agent.list`, `agent.groups.get`: each method's `result`.

@@ -23,7 +23,7 @@ struct NeedsYouMockTransport: HerdrTransport {
         return min(max(raw ?? 3, 0), waitingNames.count)
     }
 
-    static let manualWaiting = UITestConfig.environment["HERDR_MOCK_WAITING_MANUAL"] == "1"
+    static var manualWaiting: Bool { UITestConfig.environment["HERDR_MOCK_WAITING_MANUAL"] == "1" }
     private static let waitingGate = WaitingGate()
 
     // The UI opens the gate; transport requests may read it off the main thread.

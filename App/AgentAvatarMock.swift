@@ -11,7 +11,7 @@ import HerdrKit
 /// The plain `list` mock advertises `agent_avatar` only under `HERDR_MOCK_AVATARS`, so
 /// other receipts keep their ping answer; the `chatview` mock always does.
 enum AgentAvatarMockServer {
-    static let enabled = UITestConfig.environment["HERDR_MOCK_AVATARS"] != nil
+    static var enabled: Bool { UITestConfig.environment["HERDR_MOCK_AVATARS"] != nil }
 
     private static let storeKey = "mock.agentAvatars.descriptors"
     private static let blobKey = "mock.agentAvatars.blobs"
