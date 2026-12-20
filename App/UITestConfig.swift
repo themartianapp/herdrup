@@ -23,12 +23,42 @@ enum UITestConfig {
     /// configuration (`UITestNotification.configFile`), or nil outside a simulator.
     static var sharedDirectory: String? { ProcessInfo.processInfo.environment["SIMULATOR_SHARED_RESOURCES_DIRECTORY"] }
 
-    /// Replaces every `HERDR_*` entry with `herdr`'s, keeping the process's others (the
-    /// simulator's and the system's). Only the reuse reset calls this, with the view tree down.
-    static func apply(herdr: [String: String]) {
-        let base = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("HERDR_") }
-        let next = base.merging(herdr.filter { $0.key.hasPrefix("HERDR_") }) { _, new in new }
-        lock.withLock { current = next }
+    /// Values derived from the configuration, by the line that derives them (`cached`).
+    private static var derived: [String: Any] = [:]
+    /// Applies so far: a value made from an earlier configuration is not kept.
+    private static var applied = 0
+
+    /// Replaces the configuration (`UITestNotification.Config.entries`) with `config`'s,
+    /// keeping the process's other entries (the simulator's and the system's), and forgets
+    /// every `cached` value. Only the reuse reset calls this, with the view tree down.
+    static func apply(_ config: UITestNotification.Config) {
+        let others = ProcessInfo.processInfo.environment.filter { !UITestNotification.Config.isEntry($0.key) }
+        let next = others.merging(UITestNotification.Config.entries(of: config.environment)) { _, new in new }
+        lock.withLock {
+            current = next
+            derived = [:]
+            applied += 1
+        }
+    }
+
+    /// `make()`'s value, made once per configuration: the first read after launch or after a
+    /// reset's `apply` makes it, later reads get the same value. For what a fresh process makes
+    /// once from its launch environment (a failure counter, a one-time defaults reset) and a
+    /// reused app must make again for the next test's configuration. Write it inside a computed
+    /// property or function, never a `static let`: the lint (Tools/ci/uitest_config_lint.py)
+    /// sees the read there as made each time, which is what this keeps true across resets.
+    static func cached<T>(file: String = #fileID, line: Int = #line, _ make: () -> T) -> T {
+        let key = "\(file):\(line)"
+        let (known, epoch) = lock.withLock { (derived[key], applied) }
+        if let value = known as? T { return value }
+        // Made outside the lock: `make` may read the configuration or another cached value.
+        let value = make()
+        return lock.withLock {
+            guard applied == epoch else { return value }
+            if let first = derived[key] as? T { return first }
+            derived[key] = value
+            return value
+        }
     }
 }
 #endif

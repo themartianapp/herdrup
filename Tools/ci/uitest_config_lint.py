@@ -10,9 +10,17 @@ A reused app gets each test's configuration through UITestConfig (the key-agnost
      a type in a file with a `static let shared` - outside the list in
      Tools/ci/uitest-config-cached.txt. The read's enclosing `{` scopes decide: the first
      function, accessor, computed property or type body met walking out means it is read each
-     time. Line-based, not a Swift parser: it over-reports rather than misses. Such a value
-     would keep the first test's configuration after a reconfigure. The list holds today's
-     sites and may only shrink.
+     time. Such a value would keep the first test's configuration after a reconfigure. The
+     list holds today's sites and may only shrink. A value that must be made once per
+     configuration goes through `UITestConfig.cached`, which a reset clears.
+
+     Line-based, not a Swift parser, and it sees only the text `UITestConfig.`: it misses a
+     once-per-process value that reads the configuration through something else (a `static
+     let` of a computed property that reads it, an object a `static let` in another file
+     makes, a singleton not called `shared`, a read in a function that runs once per
+     process such as `application(_:didFinishLaunchingWithOptions:)`). Those are caught by
+     the comparison runs (each switched class run reused, fresh and in reverse order) and
+     by the classes that stay fresh.
 
 Run by test_uitest_config.py (Tools/ci/check.sh). `python3 uitest_config_lint.py --list-cached`
 prints the cached sites in the allowlist's format.

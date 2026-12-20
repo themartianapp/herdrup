@@ -36,6 +36,21 @@ enum UITestNotification {
     struct Config: Codable, Equatable {
         var generation: Int
         var environment: [String: String]
+
+        /// The configuration in `environment`: its `HERDR_*` entries. The one place that
+        /// decides what counts; the digest, the test's send and the app's apply all use it.
+        init(generation: Int, environment: [String: String]) {
+            self.generation = generation
+            self.environment = Self.entries(of: environment)
+        }
+
+        static func entries(of environment: [String: String]) -> [String: String] {
+            environment.filter { isEntry($0.key) }
+        }
+
+        static func isEntry(_ key: String) -> Bool {
+            key.hasPrefix("HERDR_")
+        }
     }
 
     /// The file `Config` for the app launched with `token` travels in, under `directory`
@@ -48,15 +63,21 @@ enum UITestNotification {
     /// probe shows the applied configuration's, and the test compares it with the one it
     /// launched or sent: a configuration that did not arrive whole fails the test.
     static func configDigest(_ environment: [String: String]) -> String {
-        let lines = environment.keys.filter { $0.hasPrefix("HERDR_") }.sorted()
-            .map { "\($0)=\(environment[$0] ?? "")" }.joined(separator: "\n")
+        let entries = Config.entries(of: environment)
+        let lines = entries.keys.sorted().map { "\($0)=\(entries[$0] ?? "")" }.joined(separator: "\n")
         return SHA256.hash(data: Data(lines.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     /// The probe's label: `<token>:<generation>@<digest>`, then `:dirty <why>` when the last
     /// reset failed closed. One spelling for both sides.
-    static func probeLabel(token: String, generation: Int, digest: String) -> String {
-        "\(token):\(generation)@\(digest)"
+    static func probeLabel(token: String, generation: Int, digest: String, failure: String? = nil) -> String {
+        let label = "\(token):\(generation)@\(digest)"
+        return failure.map { dirtyPrefix(of: label) + " \($0)" } ?? label
+    }
+
+    /// What every failed-closed label after a probe reading `label` starts with.
+    static func dirtyPrefix(of label: String) -> String {
+        "\(label):dirty"
     }
 }
 #endif

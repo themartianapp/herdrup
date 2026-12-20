@@ -77,7 +77,7 @@ extension XCUIApplication {
                     nil, nil, true)
                 duringReset?(probe, current)
                 let next = UITestNotification.probeLabel(token: last.token, generation: last.generation + 1, digest: digest)
-                let dirty = "\(current):dirty"
+                let dirty = UITestNotification.dirtyPrefix(of: current)
                 var label = ""
                 _ = poll(15, every: 0.1) {
                     label = probe.exists ? probe.label : "nothing"
@@ -114,8 +114,7 @@ extension XCUIApplication {
             XCTFail("no SIMULATOR_SHARED_RESOURCES_DIRECTORY to hand the reused app its configuration")
             return false
         }
-        let config = UITestNotification.Config(
-            generation: generation, environment: environment.filter { $0.key.hasPrefix("HERDR_") })
+        let config = UITestNotification.Config(generation: generation, environment: environment)
         let file = UITestNotification.configFile(token: token, in: directory)
         do {
             try FileManager.default.createDirectory(
