@@ -43,6 +43,35 @@ enum ChatUXSmoke {
         return out
     }()
 
+    /// 5 s valid 16x16 H.264 baseline MP4 (`-movflags +faststart`, 1,555 bytes).
+    /// Appended with a trailing ISO-BMFF `free` box to reach 34 MiB (> old 32 MiB cap)
+    /// without changing `moov`/`stco` offsets or holding 34 MiB in memory.
+    static let largeVideoGramID = "ux-gram-large-video"
+    static let largeVideoName = "Videos/Demo.mp4"
+    static let largeVideoSize = 34 * 1024 * 1024
+
+    private static let smokeMP4Prefix: Data = {
+        let base = Data(base64Encoded:
+            "AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAM3bW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAE4gAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAmF0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAE4gAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAABAAAAAQAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAABOIAAAAAAABAAAAAAHZbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAABAAAABQABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAABhG1pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAURzdGJsAAAAuHN0c2QAAAAAAAAAAQAAAKhhdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAABAAEABIAAAASAAAAAAAAAABFUxhdmM2MC4zMS4xMDIgbGlieDI2NAAAAAAAAAAAAAAAGP//AAAALmF2Y0MBQsAK/+EAFmdCwArZHsBEAAADAAQAAAMACDxImSABAAVoy4PLIAAAABBwYXNwAAAAAQAAAAEAAAAUYnRydAAAAAAAAARGAAAERgAAABhzdHRzAAAAAAAAAAEAAAAFAABAAAAAABRzdHNzAAAAAAAAAAEAAAABAAAAHHN0c2MAAAAAAAAAAQAAAAEAAAAFAAAAAQAAAChzdHN6AAAAAAAAAAAAAAAFAAAChgAAAAoAAAAKAAAACQAAAAkAAAAUc3RjbwAAAAAAAAABAAADZwAAAGJ1ZHRhAAAAWm1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAG1kaXJhcHBsAAAAAAAAAAAAAAAALWlsc3QAAAAlqXRvbwAAAB1kYXRhAAAAAQAAAABMYXZmNjAuMTYuMTAwAAAACGZyZWUAAAK0bWRhdAAAAnAGBf//bNxF6b3m2Ui3lizYINkj7u94MjY0IC0gY29yZSAxNjQgcjMxMDggMzFlMTlmOSAtIEguMjY0L01QRUctNCBBVkMgY29kZWMgLSBDb3B5bGVmdCAyMDAzLTIwMjMgLSBodHRwOi8vd3d3LnZpZGVvbGFuLm9yZy94MjY0Lmh0bWwgLSBvcHRpb25zOiBjYWJhYz0wIHJlZj0zIGRlYmxvY2s9MTowOjAgYW5hbHlzZT0weDE6MHgxMTEgbWU9aGV4IHN1Ym1lPTcgcHN5PTEgcHN5X3JkPTEuMDA6MC4wMCBtaXhlZF9yZWY9MSBtZV9yYW5nZT0xNiBjaHJvbWFfbWU9MSB0cmVsbGlzPTEgOHg4ZGN0PTAgY3FtPTAgZGVhZHpvbmU9MjEsMTEgZmFzdF9wc2tpcD0xIGNocm9tYV9xcF9vZmZzZXQ9LTIgdGhyZWFkcz0xIGxvb2thaGVhZF90aHJlYWRzPTEgc2xpY2VkX3RocmVhZHM9MCBucj0wIGRlY2ltYXRlPTEgaW50ZXJsYWNlZD0wIGJsdXJheV9jb21wYXQ9MCBjb25zdHJhaW5lZF9pbnRyYT0wIGJmcmFtZXM9MCB3ZWlnaHRwPTAga2V5aW50PTI1MCBrZXlpbnRfbWluPTEgc2NlbmVjdXQ9NDAgaW50cmFfcmVmcmVzaD0wIHJjX2xvb2thaGVhZD00MCByYz1jcmYgbWJ0cmVlPTEgY3JmPTIzLjAgcWNvbXA9MC42MCBxcG1pbj0wIHFwbWF4PTY5IHFwc3RlcD00IGlwX3JhdGlvPTEuNDAgYXE9MToxLjAwAIAAAAAOZYiEBf///w9FAAFXn4AAAAAGQZo4C/qAAAAABkGaVAL+oAAAAAVBmmAW9QAAAAVBmoAV9Q=="
+        ) ?? Data()
+        let padSize = UInt32(largeVideoSize - base.count)
+        var out = base
+        var bigEndianSize = padSize.bigEndian
+        withUnsafeBytes(of: &bigEndianSize) { out.append(contentsOf: $0) }
+        out.append(contentsOf: [0x66, 0x72, 0x65, 0x65]) // "free"
+        return out
+    }()
+
+    private static func largeVideoChunk(offset: Int, length: Int) -> Data {
+        var chunk = Data(count: length)
+        let prefixCount = smokeMP4Prefix.count
+        if offset < prefixCount {
+            let copyCount = min(length, prefixCount - offset)
+            chunk.replaceSubrange(0..<copyCount, with: smokeMP4Prefix[offset..<(offset + copyCount)])
+        }
+        return chunk
+    }
+
     static func file(_ path: String) -> Data? {
         guard ProcessInfo.processInfo.environment["HERDR_CHAT_UX_TOOLS"] == "1", path == document else { return nil }
         return releaseNotesData
@@ -60,7 +89,7 @@ enum ChatUXSmoke {
         let params = request["params"] as? [String: Any] ?? [:]
 
         if environment["HERDR_CHAT_UX_TOOLS"] == "1",
-           let gramReply = gramToolsReply(method: method, id: id, params: params) {
+           let gramReply = await gramToolsReply(method: method, id: id, params: params) {
             return gramReply
         }
 
@@ -335,14 +364,15 @@ enum ChatUXSmoke {
 
     private static var nextShell = 20
 
-    private static func gramToolsReply(method: String?, id: String, params: [String: Any]) -> String? {
+    private static func gramToolsReply(method: String?, id: String, params: [String: Any]) async -> String? {
+        let includeLargeMedia = ProcessInfo.processInfo.environment["HERDR_CHAT_UX_LARGE_MEDIA"] == "1"
         switch method {
         case "pane.split":
             nextShell += 1
             return ChatMockConversation.encode(id: id, result: ["pane": ["pane_id": "w9:p\(nextShell)"]])
         case "gram.list":
             let beforeID = params["before_id"] as? String
-            let messages: [[String: Any]]
+            var messages: [[String: Any]]
             if beforeID != nil {
                 messages = []
             } else {
@@ -433,6 +463,22 @@ enum ChatUXSmoke {
                         ],
                     ],
                 ]
+                if includeLargeMedia {
+                    messages.insert([
+                        "id": largeVideoGramID,
+                        "direction": "agent_to_owner",
+                        "from": "herdr-app",
+                        "text": "Large demo video",
+                        "created_unix_ms": timestamp + 1_000,
+                        "read_by_owner": true,
+                        "file": [
+                            "name": largeVideoName,
+                            "size": largeVideoSize,
+                            "mime": "video/mp4",
+                            "sha256": "ux-large-video-sha256",
+                        ],
+                    ], at: 0)
+                }
             }
             return ChatMockConversation.encode(id: id, result: [
                 "type": "gram_list",
@@ -457,11 +503,27 @@ enum ChatUXSmoke {
             ])
 
         case "gram.get_file_chunk":
-            guard let messageID = params["id"] as? String,
-                  let entry = toolsGramFiles[messageID] else {
+            guard let messageID = params["id"] as? String else {
                 return ChatMockConversation.error(id: id, code: "not_found", message: "Attachment not found")
             }
             let offset = (params["offset"] as? Int) ?? (params["offset"] as? NSNumber)?.intValue ?? 0
+            if includeLargeMedia && messageID == largeVideoGramID {
+                try? await Task.sleep(for: .milliseconds(20))
+                let clampedOffset = min(max(offset, 0), largeVideoSize)
+                let chunkEnd = min(clampedOffset + HerdrClient.gramMaxChunkBytes, largeVideoSize)
+                let slice = largeVideoChunk(offset: clampedOffset, length: chunkEnd - clampedOffset)
+                return ChatMockConversation.encode(id: id, result: [
+                    "type": "gram_file_chunk",
+                    "name": largeVideoName,
+                    "mime": "video/mp4",
+                    "size": largeVideoSize,
+                    "offset": clampedOffset,
+                    "data_base64": slice.base64EncodedString(),
+                ])
+            }
+            guard let entry = toolsGramFiles[messageID] else {
+                return ChatMockConversation.error(id: id, code: "not_found", message: "Attachment not found")
+            }
             let clampedOffset = min(max(offset, 0), entry.data.count)
             let chunkEnd = min(clampedOffset + HerdrClient.gramMaxChunkBytes, entry.data.count)
             let slice = entry.data.subdata(in: clampedOffset..<chunkEnd)

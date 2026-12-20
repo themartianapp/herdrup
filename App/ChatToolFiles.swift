@@ -41,29 +41,61 @@ struct ChatToolFiles: View {
     }
 
     /// Loads `message`'s attachment bytes from `GramFileCache` when already on disk, or
-    /// downloads once via `gram.get_file` (or `gram.get_file_chunk` for guests) and stores
-    /// in the shared download cache.
-    static func data(_ message: GramMessage, client: HerdrClient, downloads: GramDownloadStore, isGuest: Bool = false) async throws -> Data {
+    /// streams once to disk via `gramDownloadFile` and memory-maps the cached file.
+    static func data(
+        _ message: GramMessage,
+        client: HerdrClient,
+        downloads: GramDownloadStore,
+        isGuest: Bool = false,
+        onProgress: (@MainActor (Int, Int) -> Void)? = nil
+    ) async throws -> Data {
         guard let file = message.file else { throw GramError.invalidFileData }
         if let cached = await cachedOffMain(message.id) {
             return try await Task.detached(priority: .userInitiated) {
                 try Data(contentsOf: cached.url, options: .mappedIfSafe)
             }.value
         }
-        return try await downloads.fetch(id: message.id, transfer: transfer(message.id, client: client, expectedSize: file.size, isGuest: isGuest)).data
+        let fetched = try await downloads.fetch(
+            id: message.id,
+            expectedBytes: Int(file.size),
+            onProgress: onProgress,
+            transfer: transfer(message.id, client: client, expectedSize: file.size, isGuest: isGuest)
+        )
+        if !fetched.data.isEmpty {
+            return fetched.data
+        }
+        if let cached = fetched.cached {
+            return try await Task.detached(priority: .userInitiated) {
+                try Data(contentsOf: cached.url, options: .mappedIfSafe)
+            }.value
+        }
+        return fetched.data
     }
 
-    /// Resolves `message`'s attachment to a local file URL in `GramFileCache` (downloading
-    /// once if needed, or falling back to a temp preview file if caching failed). Avoids
-    /// loading already-cached audio/video bytes into memory on the main actor.
-    static func cachedFile(_ message: GramMessage, client: HerdrClient, downloads: GramDownloadStore, isGuest: Bool = false) async throws -> URL {
+    /// Resolves `message`'s attachment to a local file URL in `GramFileCache` (streaming
+    /// to disk once if needed, never holding large audio/video payloads in memory).
+    static func cachedFile(
+        _ message: GramMessage,
+        client: HerdrClient,
+        downloads: GramDownloadStore,
+        isGuest: Bool = false,
+        onProgress: (@MainActor (Int, Int) -> Void)? = nil
+    ) async throws -> URL {
         guard let file = message.file else { throw GramError.invalidFileData }
         if let cached = await cachedOffMain(message.id) {
             return cached.url
         }
-        let fetched = try await downloads.fetch(id: message.id, transfer: transfer(message.id, client: client, expectedSize: file.size, isGuest: isGuest))
+        let fetched = try await downloads.fetch(
+            id: message.id,
+            expectedBytes: Int(file.size),
+            onProgress: onProgress,
+            transfer: transfer(message.id, client: client, expectedSize: file.size, isGuest: isGuest)
+        )
         if let url = fetched.cached?.url {
             return url
+        }
+        guard !fetched.data.isEmpty else {
+            throw CancellationError()
         }
         return try GramPreviewRouter.preview(data: fetched.data, name: file.name, mime: file.mime, cachedAt: nil).fileURL
     }
@@ -71,18 +103,32 @@ struct ChatToolFiles: View {
     static func transfer(_ id: String, client: HerdrClient, expectedSize: UInt64? = nil, isGuest: Bool = false) -> GramDownloadStore.Transfer {
         return { report in
             let epoch = GramView.Downloads.currentEpoch
-            let (name, mime, data): (String, String, Data)
-            if isGuest {
-                (name, mime, data) = try await client.gramGetFileChunked(
-                    id: id, expectedSize: expectedSize, onProgress: { received, _ in report(received) })
-            } else {
-                (name, mime, data) = try await client.gramGetFile(id: id, onBytesReceived: report)
-            }
+            let tempURL = GramView.Downloads.makeStagingURL()
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+            let (name, mime, size) = try await client.gramDownloadFile(
+                id: id,
+                to: tempURL,
+                expectedSize: expectedSize,
+                isGuest: isGuest,
+                onProgress: { received, _ in report(received) }
+            )
             try Task.checkCancellation()
             let cached = await Task.detached(priority: .userInitiated) {
-                GramView.Downloads.store(data, id: id, name: name, mime: mime, epoch: epoch)
+                GramView.Downloads.store(movingFile: tempURL, id: id, name: name, mime: mime, epoch: epoch)
             }.value
-            return (name, mime, data, cached)
+            if let cached {
+                return (name, mime, Data(), cached)
+            }
+            guard GramView.Downloads.currentEpoch == epoch else {
+                throw CancellationError()
+            }
+            if size == 0 {
+                return (name, mime, Data(), nil)
+            }
+            let data = try await Task.detached(priority: .userInitiated) {
+                try Data(contentsOf: tempURL, options: .mappedIfSafe)
+            }.value
+            return (name, mime, data, nil)
         }
     }
 
@@ -637,7 +683,9 @@ private struct ChatToolFileItem: View {
         guard let fetched = try? await downloads.fetch(id: message.id, transfer: ChatGramAttachment.transfer(message.id, client: client, expectedSize: file.size, isGuest: isGuest)) else {
             return nil
         }
-        return fetched.data
+        if !fetched.data.isEmpty { return fetched.data }
+        if let cached = fetched.cached { return await Self.readPrefixOffMain(from: cached.url) }
+        return nil
     }
 
     nonisolated private static func readPrefixOffMain(from url: URL) async -> Data? {

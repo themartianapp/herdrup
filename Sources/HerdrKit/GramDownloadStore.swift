@@ -102,6 +102,9 @@ public final class GramDownloadStore {
     @MainActor
     private final class Entry {
         var waiters: [UUID: CheckedContinuation<Fetched?, Error>] = [:]
+        var progressObservers: [UUID: @MainActor (Int, Int) -> Void] = [:]
+        var expectedBytes: Int?
+        var progress: (received: Int, total: Int)?
         var task: Task<Void, Never>?
         /// The reader started or adopted it: it runs whether or not anyone waits.
         var kept = false
@@ -130,6 +133,9 @@ public final class GramDownloadStore {
     public func start(id: String, purpose: Purpose, expectedBytes: Int?, transfer: @escaping Transfer) -> Bool {
         guard storedHeld == nil else { return false }
         let entry = entries[id] ?? begin(id: id, transfer: transfer)
+        if entry.expectedBytes == nil, let expectedBytes, expectedBytes > 0 {
+            entry.expectedBytes = expectedBytes
+        }
         entry.kept = true
         heldEntry = entry
         unreported = nil
@@ -140,11 +146,21 @@ public final class GramDownloadStore {
     /// Waits on the transfer running for `id`, starting it with `transfer` if none is. A
     /// cancelled caller stops waiting at once (CancellationError); the transfer is cancelled
     /// when no caller is left waiting on it, unless the reader's open or save keeps it.
-    public func fetch(id: String, transfer: @escaping Transfer) async throws -> Fetched {
+    public func fetch(
+        id: String,
+        expectedBytes: Int? = nil,
+        onProgress: (@MainActor (Int, Int) -> Void)? = nil,
+        transfer: @escaping Transfer
+    ) async throws -> Fetched {
         try Task.checkCancellation()
         // Never nil: the transfer is started when none runs.
         let entry = entries[id] ?? begin(id: id, transfer: transfer)
-        guard let fetched = try await wait(entry: entry, id: id, joining: false) else { throw CancellationError() }
+        if entry.expectedBytes == nil, let expectedBytes, expectedBytes > 0 {
+            entry.expectedBytes = expectedBytes
+        }
+        guard let fetched = try await wait(entry: entry, id: id, joining: false, onProgress: onProgress) else {
+            throw CancellationError()
+        }
         return fetched
     }
 
@@ -179,7 +195,12 @@ public final class GramDownloadStore {
 
     // MARK: - Transfers
 
-    private func wait(entry: Entry?, id: String, joining: Bool) async throws -> Fetched? {
+    private func wait(
+        entry: Entry?,
+        id: String,
+        joining: Bool,
+        onProgress: (@MainActor (Int, Int) -> Void)? = nil
+    ) async throws -> Fetched? {
         let waiter = UUID()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Fetched?, Error>) in
@@ -201,6 +222,12 @@ public final class GramDownloadStore {
                 }
                 entry.waiters[waiter] = continuation
                 if joining { entry.joined.insert(waiter) }
+                if let onProgress {
+                    entry.progressObservers[waiter] = onProgress
+                    if let current = entry.progress {
+                        onProgress(current.received, current.total)
+                    }
+                }
             }
         } onCancel: {
             Task { @MainActor in
@@ -244,6 +271,7 @@ public final class GramDownloadStore {
         }
         let waiters = entry.waiters
         entry.waiters = [:]
+        entry.progressObservers = [:]
         for continuation in waiters.values { continuation.resume(with: result) }
     }
 
@@ -257,6 +285,7 @@ public final class GramDownloadStore {
     /// A cancelled caller stops waiting; the last one out ends a transfer nobody keeps.
     private func leave(_ waiter: UUID, entry: Entry, id: String) {
         let continuation = entry.waiters.removeValue(forKey: waiter)
+        entry.progressObservers.removeValue(forKey: waiter)
         entry.joined.remove(waiter)
         continuation?.resume(throwing: CancellationError())
         // Cancellation may win before registration. No continuation does not imply
@@ -276,6 +305,22 @@ public final class GramDownloadStore {
     ///   of which would redraw the page. One percent of the file is the smallest step worth
     ///   a redraw; the final chunk always lands so the bar reaches its end.
     private func report(_ received: Int, for entry: Entry) {
+        if let total = entry.expectedBytes, total > 0 {
+            let clamped = min(received, total)
+            let shouldUpdate: Bool
+            if let shown = entry.progress {
+                shouldUpdate = clamped > shown.received
+                    && (clamped >= shown.received + total / 100 || clamped >= total)
+            } else {
+                shouldUpdate = true
+            }
+            if shouldUpdate {
+                entry.progress = (clamped, total)
+                for observer in entry.progressObservers.values {
+                    observer(clamped, total)
+                }
+            }
+        }
         guard heldEntry === entry, var current = storedHeld,
               let total = current.expectedBytes, total > 0 else { return }
         let clamped = min(received, total)
