@@ -130,6 +130,14 @@ class CachedReadTests(unittest.TestCase):
             }
             """), ["singleton property"])
 
+    def test_a_shared_made_per_configuration_is_not_a_singleton(self):
+        self.assertEqual(self.kinds("""
+            final class Store {
+                static var shared: Store { UITestConfig.cached { Store() } }
+                private let fails = UITestConfig.environment["HERDR_X"] == "1"
+            }
+            """), [])
+
     def test_a_one_line_type_still_shows_its_static(self):
         self.assertEqual(self.kinds("""
             enum M { static let on = UITestConfig.environment["HERDR_X"] == "1" }

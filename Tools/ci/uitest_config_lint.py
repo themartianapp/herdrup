@@ -42,7 +42,9 @@ MODIFIERS = (r"\s*(?:@\w+(?:\([^)]*\))?\s+)*"
 DECL = re.compile(MODIFIERS + r"(?P<static>static\s+|class\s+)?(?P<lazy>lazy\s+)?"
                   r"(?P<kind>let|var|func|init|deinit|case|subscript|get|set|willSet|didSet)\b")
 TYPE_DECL = re.compile(MODIFIERS + r"(?:struct|class|enum|extension|actor|protocol)\s+\w")
-SINGLETON = re.compile(r"\bstatic\s+(?:let|var)\s+shared\b")
+# A stored `shared` (`static let shared = ...`, `static var shared: T = ...`); a computed one
+# (`static var shared: T { UITestConfig.cached { T() } }`) makes a new one per configuration.
+SINGLETON = re.compile(r"\bstatic\s+(?:let\s+shared\b|var\s+shared\s*(?::[^={]*)?=)")
 STRING = re.compile(r'"(?:\\.|[^"\\])*"')
 
 

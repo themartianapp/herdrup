@@ -31,7 +31,7 @@ enum GuestShareMock {
     /// `agent.list` names it; only `machine.status` does.
     static let savedPeerAlias = "5b7e1d20c4a94f3e8d6b0a1c2e3f4a5b"
 
-    static let agentStatus = UITestConfig.environment["HERDR_MOCK_STILL"] == "1" ? "idle" : "working"
+    static var agentStatus: String { UITestConfig.environment["HERDR_MOCK_STILL"] == "1" ? "idle" : "working" }
 
     /// `HERDR_MOCK_FOLDER_SHARE=1`, and the folder it shares.
     static var folderShare: Bool { UITestConfig.environment["HERDR_MOCK_FOLDER_SHARE"] == "1" }
@@ -39,8 +39,10 @@ enum GuestShareMock {
     static let folderName = "Research"
     static let folderMembers = ["llm-opt", "bench"]
 
-    static let agent: AgentInfo = decodeAgent(
-        #"{"pane_id":"w1:p1","terminal_id":"t-llm","name":"llm-opt","agent":"omp","agent_status":"\#(agentStatus)","cwd":"/Users/jerry/repos"}"#)
+    static var agent: AgentInfo {
+        decodeAgent(
+            #"{"pane_id":"w1:p1","terminal_id":"t-llm","name":"llm-opt","agent":"omp","agent_status":"\#(agentStatus)","cwd":"/Users/jerry/repos"}"#)
+    }
 
     /// A federated agent, so Settings reads a second guest store through the coordinator.
     static let peerAgent: AgentInfo = decodeAgent(
@@ -51,18 +53,17 @@ enum GuestShareMock {
         try! JSONDecoder().decode(AgentInfo.self, from: Data(json.utf8))
     }
 
-    /// Applies the launch environment to the app's own storage, once per process.
+    /// Applies the launch environment to the app's own storage, once per configuration
+    /// (`UITestConfig.cached`): at launch, and again after a reused app's reset.
     @MainActor static func prepare() {
-        guard !prepared else { return }
-        prepared = true
-        let env = UITestConfig.environment
-        switch env["HERDR_MOCK_OWNER_NAME"] {
-        case "-"?: UserDefaults.standard.removeObject(forKey: GuestOwnerName.storageKey)
-        case let name?: UserDefaults.standard.set(name, forKey: GuestOwnerName.storageKey)
-        case nil: break
+        UITestConfig.cached {
+            switch UITestConfig.environment["HERDR_MOCK_OWNER_NAME"] {
+            case "-"?: UserDefaults.standard.removeObject(forKey: GuestOwnerName.storageKey)
+            case let name?: UserDefaults.standard.set(name, forKey: GuestOwnerName.storageKey)
+            case nil: break
+            }
         }
     }
-    @MainActor private static var prepared = false
 
     @MainActor
     static func paneView() -> some View {
@@ -98,7 +99,9 @@ enum GuestShareMock {
 /// agent-derived peer) starts empty; mcb-air, a saved machine with NO agents, holds `sam`
 /// when `HERDR_MOCK_SAVED_PEER_GUEST=1`.
 final class GuestShareMockStore: @unchecked Sendable {
-    static let shared = GuestShareMockStore()
+    /// One store per configuration (`UITestConfig.cached`): a reused app's next test starts
+    /// from the stores as written, with its own `HERDR_MOCK_AUDIT_FAIL`/`GOES_DOWN`.
+    static var shared: GuestShareMockStore { UITestConfig.cached { GuestShareMockStore() } }
 
     private struct Machine {
         var guests: [[String: Any]] = []
@@ -431,16 +434,18 @@ struct GuestShareMockTransport: HerdrTransport {
     """#
 
     /// bench, Research's second member, runs only under `HERDR_MOCK_FOLDER_SHARE=1`.
-    private static let benchAgent = GuestShareMock.folderShare
-        ? #"{"pane_id":"w1:p2","terminal_id":"t-bench","name":"bench","agent":"claude","agent_status":"idle","cwd":"/Users/jerry/repos/bench"},"#
-        : ""
+    private static var benchAgent: String {
+        GuestShareMock.folderShare
+            ? #"{"pane_id":"w1:p2","terminal_id":"t-bench","name":"bench","agent":"claude","agent_status":"idle","cwd":"/Users/jerry/repos/bench"},"#
+            : ""
+    }
 
-    private static let agentList = #"""
+    private static var agentList: String { #"""
     {"id":"mock","result":{"type":"agent_list","agents":[
       {"pane_id":"w1:p1","terminal_id":"t-llm","name":"llm-opt","agent":"omp","agent_status":"\#(GuestShareMock.agentStatus)","cwd":"/Users/jerry/repos"},\#(benchAgent)
       {"pane_id":"2cc0ffe3a0753cafcf28f46a7bb29351/w1:p2","terminal_id":"2cc0ffe3a0753cafcf28f46a7bb29351/t-voice","name":"2cc0ffe3a0753cafcf28f46a7bb29351/voice","machine_id":"2cc0ffe3a0753cafcf28f46a7bb29351","machine_label":"pi-burj","agent":"claude","agent_status":"idle","cwd":"/home/pi/voice"}
     ]}}
-    """#
+    """# }
 
     /// llm-opt's screen from the design: the guest's labelled prompt, then the agent at work.
     private static var resetFrame: String {

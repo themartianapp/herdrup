@@ -30,18 +30,19 @@ struct GuestMockTransport: HerdrTransport {
     }
 
     /// What this launch's host advertises; nil for a host that predates `features`.
-    static let features: GuestFeatures? = {
+    static var features: GuestFeatures? {
         guard let raw = UITestConfig.environment["HERDR_MOCK_GUEST_FEATURES"] else { return nil }
         let parts = Set(raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
         return GuestFeatures(gram: parts.contains("gram"), push: parts.contains("push"))
-    }()
+    }
 
     /// The host serves guests the shared agent's transcript (#482): its pong advertises
     /// `agent_transcript` and `agent.transcript` answers with the synthetic guest
     /// conversation. On under `HERDR_MOCK_GUEST_CHAT` or the `guestchat` mock; otherwise
     /// the host predates it and the Chat tab stays hidden.
-    static let chat = UITestConfig.environment["HERDR_MOCK_GUEST_CHAT"] != nil
-        || ScreenshotMock.mode == .guestChat
+    static var chat: Bool {
+        UITestConfig.environment["HERDR_MOCK_GUEST_CHAT"] != nil || ScreenshotMock.mode == .guestChat
+    }
 
     /// `HERDR_MOCK_GUEST_TOOLS=1`: the host advertises `guest_tools`, `fs_read_file`,
     /// `agent_transcript_review`, and `agent_transcript_ci`, answers `fs.read_file` and
@@ -72,13 +73,16 @@ struct GuestMockTransport: HerdrTransport {
     /// Each launch starts from the default text sizes, the guest's and the owner's kept under
     /// the share (`HERDR_MOCK_OWNER_SESSION`), and from the "omp agents open in" named by
     /// `HERDR_MOCK_CHAT_OPENS_IN` (`chat` unless set), so one test's A+ or Terminal can't
-    /// leak into the next. Once per process: the view that builds this transport re-renders.
-    private static let freshGuestSettings: Void = {
-        UserDefaults.standard.removeObject(forKey: GuestTerminalSize.storageKey)
-        UserDefaults.standard.removeObject(forKey: "terminal.fontSize")
-        UserDefaults.standard.set(UITestConfig.environment["HERDR_MOCK_CHAT_OPENS_IN"] ?? ChatPreference.chat,
-                                  forKey: ChatPreference.key)
-    }()
+    /// leak into the next. Once per configuration (`UITestConfig.cached`, so again after a
+    /// reused app's reset), not per transport: the view that builds this transport re-renders.
+    private static var freshGuestSettings: Void {
+        UITestConfig.cached {
+            UserDefaults.standard.removeObject(forKey: GuestTerminalSize.storageKey)
+            UserDefaults.standard.removeObject(forKey: "terminal.fontSize")
+            UserDefaults.standard.set(UITestConfig.environment["HERDR_MOCK_CHAT_OPENS_IN"] ?? ChatPreference.chat,
+                                      forKey: ChatPreference.key)
+        }
+    }
 
     static let access = GuestAccess(
         guestID: "g-7f2c",
@@ -101,12 +105,13 @@ struct GuestMockTransport: HerdrTransport {
         acceptedAt: access.acceptedAt, folderID: "research", folderName: "Research")
 
     /// The share the `guest` screenshot mode seeds: Research under `HERDR_MOCK_GUEST_FOLDER=1`.
-    static let homeAccess = UITestConfig.environment["HERDR_MOCK_GUEST_FOLDER"] == "1"
-        ? folderAccess : access
+    static var homeAccess: GuestAccess {
+        UITestConfig.environment["HERDR_MOCK_GUEST_FOLDER"] == "1" ? folderAccess : access
+    }
 
     /// `HERDR_MOCK_GUEST_ACCT=1`: the host takes HerdrUp accounts (`"acct": 1`), so Accept
     /// offers 2A (Add to my account / Only this device).
-    static let invite = GuestInvite(
+    static var invite: GuestInvite { GuestInvite(
         relay: access.endpoint.relay,
         hostID: access.endpoint.hostID,
         hostPublicKey: access.endpoint.hostPublicKey,
@@ -117,7 +122,7 @@ struct GuestMockTransport: HerdrTransport {
         agentName: access.agentName,
         guestName: access.guestName,
         expires: Date(timeIntervalSince1970: 4_102_444_800),
-        acceptsAccount: UITestConfig.environment["HERDR_MOCK_GUEST_ACCT"] == "1")
+        acceptsAccount: UITestConfig.environment["HERDR_MOCK_GUEST_ACCT"] == "1") }
 
     /// What the `guestaccept` mock's Accept redeems: `access`, or bound to the account with a
     /// host-shaped guest id (22 b64url characters, as the `shares` collection requires), so
@@ -142,8 +147,10 @@ struct GuestMockTransport: HerdrTransport {
     /// named enyo-ui. The first enyo-ui is listed and idle; the second's terminal is gone, so
     /// its row reads "Agent unavailable" while the share itself still exists. Under
     /// `HERDR_MOCK_GUEST_FOLDER=1` the folder share Research (llm-opt and enyo-ui) follows.
-    static let machineAccesses = [access, share("g-enyo-a", target: "w2-4"), share("g-enyo-b", target: "w2-9")]
-        + (UITestConfig.environment["HERDR_MOCK_GUEST_FOLDER"] == "1" ? [folderAccess] : [])
+    static var machineAccesses: [GuestAccess] {
+        [access, share("g-enyo-a", target: "w2-4"), share("g-enyo-b", target: "w2-9")]
+            + (UITestConfig.environment["HERDR_MOCK_GUEST_FOLDER"] == "1" ? [folderAccess] : [])
+    }
 
     private static func share(_ guestID: String, target: String) -> GuestAccess {
         GuestAccess(guestID: guestID, guestName: access.guestName, machineLabel: access.machineLabel,
@@ -181,21 +188,23 @@ struct GuestMockTransport: HerdrTransport {
     static let gramMethods: Set<String> = ["gram.list", "gram.get_file_chunk", "gram.mark_read"]
     static let pushMethods: Set<String> = ["notifications.register_device", "notifications.unregister_device"]
 
-    private static let recorder = CallRecorder()
-    private static let hostRecorder = CallRecorder()
-    private static let streamRecorder = CallRecorder()
+    // The host's state below is one per configuration (`UITestConfig.cached`): a reused app's
+    // next test starts with no calls recorded, a fresh PTY and the Grams as written.
+    private static var recorder: CallRecorder { UITestConfig.cached { CallRecorder() } }
+    private static var hostRecorder: CallRecorder { UITestConfig.cached { CallRecorder() } }
+    private static var streamRecorder: CallRecorder { UITestConfig.cached { CallRecorder() } }
     /// How many `pane.stream`s the guest opened (a reconnect opens another). Read by UI tests
     /// via GuestPaneView's `guest-stream-opens` probe.
     static var streamOpens: Int { streamRecorder.calls.count }
-    /// The shared agent's PTY: one per process, like the host's, whichever transport value
-    /// a re-rendered view built.
-    private static let pty = MockPTY()
+    /// The shared agent's PTY: one per process (per configuration in a reused app), like the
+    /// host's, whichever transport value a re-rendered view built.
+    private static var pty: MockPTY { UITestConfig.cached { MockPTY() } }
     /// The guest's Gram and read marks: one per grant and process, like the host's store.
     /// llm-opt's is the scripted conversation; the `guestmachine` mock's listed enyo-ui has
     /// its own two Grams, so the combined inbox (#697) merges two agents; the gone one has none.
-    private static let gram = MockGram()
-    private static let enyoGram = MockGram(agent: "enyo-ui")
-    private static let emptyGram = MockGram(agent: nil)
+    private static var gram: MockGram { UITestConfig.cached { MockGram() } }
+    private static var enyoGram: MockGram { UITestConfig.cached { MockGram(agent: "enyo-ui") } }
+    private static var emptyGram: MockGram { UITestConfig.cached { MockGram(agent: nil) } }
     private var gram: MockGram {
         switch share.agentTarget {
         case Self.access.agentTarget: Self.gram

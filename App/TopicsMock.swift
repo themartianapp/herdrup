@@ -8,10 +8,10 @@ import Foundation
 ///
 /// One board per process for the owner (`herdr-app`) and one for the guest (`llm-opt`).
 final class TopicsMock: @unchecked Sendable {
-    static var enabled: Bool { UITestConfig.environment["HERDR_MOCK_TOPICS"] != nil }
+    static let enabled = UITestConfig.environment["HERDR_MOCK_TOPICS"] != nil
     /// `HERDR_MOCK_TOPICS_UNREACHABLE=1`: after the first list, every list call answers
     /// `topics_unreachable`, so the view keeps its last list and says the agent can't be reached.
-    private static var goesUnreachable: Bool { UITestConfig.environment["HERDR_MOCK_TOPICS_UNREACHABLE"] != nil }
+    private static let goesUnreachable = UITestConfig.environment["HERDR_MOCK_TOPICS_UNREACHABLE"] != nil
     /// `HERDR_MOCK_TOPICS_FAIL_FIRST=<n>`: the first `n` list calls answer `topics_unreachable`
     /// (an agent that offers its topics only a moment later), so discovery has to retry.
     private static let failsFirst = UITestConfig.environment["HERDR_MOCK_TOPICS_FAIL_FIRST"]
@@ -23,7 +23,7 @@ final class TopicsMock: @unchecked Sendable {
         ?? "topics_unreachable"
     /// `HERDR_MOCK_TOPICS_SESSIONS=1`: herdr-app's `agent.list` row carries `topic_sessions`,
     /// the board's topics as the session file records them (id, title, created).
-    static var sessions: Bool { UITestConfig.environment["HERDR_MOCK_TOPICS_SESSIONS"] != nil }
+    static let sessions = UITestConfig.environment["HERDR_MOCK_TOPICS_SESSIONS"] != nil
     /// `HERDR_MOCK_TOPICS_GONE_AT=<n>[,<n>…]`: those list calls (counted from 1) answer
     /// `agent_not_found`, as an agent that restarts and leaves its pane without one for a moment
     /// (herdrup#777).
@@ -42,10 +42,10 @@ final class TopicsMock: @unchecked Sendable {
     /// `HERDR_MOCK_TOPICS_SUGGEST=1`: the pong advertises `agent_topic_suggestions`, the list
     /// carries `suggestions`, the Inbox opens with one open suggestion, and Organise proposes
     /// three topics. Accept and dismiss work for the owner and the guest.
-    static var suggests: Bool { UITestConfig.environment["HERDR_MOCK_TOPICS_SUGGEST"] != nil }
+    static let suggests = UITestConfig.environment["HERDR_MOCK_TOPICS_SUGGEST"] != nil
     /// `HERDR_MOCK_TOPICS_SWITCH=1`: the pong advertises `agent_topics_switch`, herdr-app lists
     /// `topics_enabled` (off at launch), and `agent.topics.set_enabled` flips it (owner only).
-    static var switchable: Bool { UITestConfig.environment["HERDR_MOCK_TOPICS_SWITCH"] != nil }
+    static let switchable = UITestConfig.environment["HERDR_MOCK_TOPICS_SWITCH"] != nil
     /// `HERDR_MOCK_TOPICS_SWITCH_BUSY=1`: herdr-app is working; `HERDR_MOCK_TOPICS_SWITCH_IDLE=1`:
     /// it is idle. A working (or blocked) agent answers `set_enabled` with `when_idle` as
     /// `scheduled` and lists `topics_switch_pending` instead of switching.
@@ -76,15 +76,15 @@ final class TopicsMock: @unchecked Sendable {
         UITestConfig.environment["HERDR_MOCK_TOPICS_SWITCH_APPLY_SILENT"] != nil
     /// `HERDR_MOCK_TOPICS_SUGGEST_LIST_ONLY=1`: open suggestions are in `agent.topics.list` but
     /// not yet in the Inbox's transcript, as while the Inbox's turn is still running.
-    static var listOnly: Bool { UITestConfig.environment["HERDR_MOCK_TOPICS_SUGGEST_LIST_ONLY"] != nil }
+    static let listOnly = UITestConfig.environment["HERDR_MOCK_TOPICS_SUGGEST_LIST_ONLY"] != nil
     /// `HERDR_MOCK_TOPICS_ACCEPT_REVERTS=1`: `accept_suggestion` answers accepted, but the topic
     /// never starts, so the suggestion stays open in the list (and transcript), as omp puts it
     /// back when a seeded topic's start fails.
-    static var acceptReverts: Bool { UITestConfig.environment["HERDR_MOCK_TOPICS_ACCEPT_REVERTS"] != nil }
+    static let acceptReverts = UITestConfig.environment["HERDR_MOCK_TOPICS_ACCEPT_REVERTS"] != nil
     /// `HERDR_MOCK_TOPICS_SEED_TOO_LARGE=1`: `accept_suggestion` answers `seed_too_large` (the
     /// earlier messages are too big to copy, even trimmed); no topic starts and the suggestion
     /// stays open (herdr#494).
-    static var seedTooLarge: Bool { UITestConfig.environment["HERDR_MOCK_TOPICS_SEED_TOO_LARGE"] != nil }
+    static let seedTooLarge = UITestConfig.environment["HERDR_MOCK_TOPICS_SEED_TOO_LARGE"] != nil
     /// `HERDR_MOCK_TOPICS_START_FAILS=<seconds>`: `accept_suggestion` starts the topic, then that
     /// long after the topic ends before its first turn: it leaves the list, the suggestion is
     /// open again, and the owner's `agent.topics.changed` stream (served only under this flag)
@@ -112,7 +112,7 @@ final class TopicsMock: @unchecked Sendable {
 
     /// `HERDR_MOCK_TOPICS_NO_TRANSCRIPT_TOPIC=1`: a server that lists topics but does not
     /// advertise `agent_transcript_topic`, so the app must not ask for a topic's transcript.
-    private static var transcriptTopic: Bool { UITestConfig.environment["HERDR_MOCK_TOPICS_NO_TRANSCRIPT_TOPIC"] == nil }
+    private static let transcriptTopic = UITestConfig.environment["HERDR_MOCK_TOPICS_NO_TRANSCRIPT_TOPIC"] == nil
 
     /// The pong's capabilities, after the other capabilities: topics, and `topic` honoured on
     /// `agent.transcript` unless `HERDR_MOCK_TOPICS_NO_TRANSCRIPT_TOPIC`.
@@ -134,10 +134,10 @@ final class TopicsMock: @unchecked Sendable {
 
     /// `HERDR_MOCK_TOPICS_RELAY=1`: Diokan's conversation ends with a long message the Inbox
     /// handed it (`relay`), as a herdr that recognises omp's handover wrapper sends it.
-    private static var relays: Bool { UITestConfig.environment["HERDR_MOCK_TOPICS_RELAY"] != nil }
+    private static let relays = UITestConfig.environment["HERDR_MOCK_TOPICS_RELAY"] != nil
     /// `HERDR_MOCK_TOPICS_LONG=1`: Diokan's conversation goes on for 24 more exchanges after its
     /// first, so its opening message scrolls out of a tall pane (a scrolled transcript's place).
-    private static var long: Bool { UITestConfig.environment["HERDR_MOCK_TOPICS_LONG"] != nil }
+    private static let long = UITestConfig.environment["HERDR_MOCK_TOPICS_LONG"] != nil
     private static let relayText = """
     Nicola asked for the lender comparison before Friday. Please cover:
 
