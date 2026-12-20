@@ -151,12 +151,12 @@ final class ChatMockConversation: @unchecked Sendable {
     /// `HERDR_MOCK_CHAT_ATTACHMENTS=1`: adds two finished owner turns with sent Gram
     /// attachments (a 2-image prompt and a 5-attachment prompt with 3 images + 2 files)
     /// to exercise the 7B thumbnail strip, "+N files" expansion, and 1C image viewer.
-    static let attachments = ProcessInfo.processInfo.environment["HERDR_MOCK_CHAT_ATTACHMENTS"] == "1"
+    static var attachments: Bool { UITestConfig.environment["HERDR_MOCK_CHAT_ATTACHMENTS"] == "1" }
     /// `HERDR_MOCK_CHAT_GITMOOT=1` (or `unsupported`): adds a turn with a single-message
     /// and a multi-message Gitmoot note. `1` advertises `gitmoot_message_show` and serves
     /// full messages (including one `gitmoot_message_not_found` error); `unsupported` omits
     /// the capability to exercise the fallback sheet.
-    static let gitmootMode = ProcessInfo.processInfo.environment["HERDR_MOCK_CHAT_GITMOOT"]
+    static var gitmootMode: String? { UITestConfig.environment["HERDR_MOCK_CHAT_GITMOOT"] }
     static var gitmoot: Bool { gitmootMode == "1" || gitmootMode == "unsupported" }
     static var gitmootCapability: String { gitmootMode == "1" ? #","gitmoot_message_show":true"# : "" }
     /// `HERDR_MOCK_CHAT_COMPACTING=<seconds>`: serves a transcript with `compacting` active
