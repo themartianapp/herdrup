@@ -266,6 +266,65 @@ final class LiveEventsTests: XCTestCase {
         XCTAssertEqual(row(app, "w1:p049").value as? String, "needs you")
     }
 
+    /// The build-312 background process-exit watchdog (0x8BADF00D, 5.0 s exit timeout):
+    /// while backgrounded, the agent-list poll sped up to 5 s (because `liveEvents`
+    /// closed), `wasBackgrounded = true` triggered an extra body pass on every kept-alive
+    /// pane, and `controlBar` (16 `ComposerQuickKeyLabel`s per pane) stayed mounted in
+    /// every warm pane. With 3 warm terminal panes and live events + poll window firing in
+    /// the background, none of those may poll or re-evaluate home/pane/quick-key bodies
+    /// while backgrounded.
+    func testBackgroundedAppWithLiveEventsDoesNotPollOrRedrawHomePanesOrQuickKeys() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "Panes are kept behind the list on iPhone")
+        let app = XCUIApplication.launched(mock: "rosterlive")
+        let first = row(app, "w1:p000")
+        XCTAssertTrue(first.exists(within: 15), "the 105-agent roster should be listed")
+        _ = waitForSettledSubscription(app)
+
+        // Warm 3 terminal panes, leaving the 3rd fronted (with its quick-key bar visible).
+        let back = app.buttons["Back"].firstMatch
+        for pane in ["w1:p000", "w1:p001"] {
+            let agent = row(app, pane)
+            XCTAssertTrue(poll(5, every: 0.25) { agent.isHittable }, "\(pane) on the list")
+            agent.tap()
+            XCTAssertTrue(back.exists(within: 10), "\(pane)'s pane should open")
+            back.tap()
+        }
+        let third = row(app, "w1:p002")
+        XCTAssertTrue(poll(5, every: 0.25) { third.isHittable }, "w1:p002 on the list")
+        third.tap()
+        XCTAssertTrue(back.exists(within: 10), "w1:p002's pane should stay fronted")
+        // Kept: let the pane's initial renders and 250 ms counter sample settle.
+        Thread.sleep(forTimeInterval: 1.0)
+        let before = backgroundMetrics(app)
+        XCTAssertGreaterThan(before.quickKeys, 0, "the fronted terminal's quick keys were counted: \(before)")
+
+        // Arm the delayed burst (fires after 1.5 s) and immediately background the app.
+        app.buttons["live-emit-bg-burst"].tap()
+        XCUIDevice.shared.press(.home)
+        // Kept: stay in the background past the 1.5 s burst delay, the 2 s burst, and one
+        // full 5 s agent.list poll interval.
+        Thread.sleep(forTimeInterval: 7.0)
+
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15),
+                      "the app should return to the foreground")
+        XCTAssertTrue(back.exists(within: 10), "the fronted pane should still be up")
+        // Kept: let the 250 ms probe refresh its label after returning to foreground.
+        Thread.sleep(forTimeInterval: 0.75)
+        let after = backgroundMetrics(app)
+
+        XCTAssertEqual(after.bgList, 0,
+                       "no 5 s agent.list poll may fire while backgrounded: \(after)")
+        XCTAssertEqual(after.bgPub, 0,
+                       "no roster publication may mutate @State while backgrounded: \(after)")
+        XCTAssertEqual(after.bgHome, 0,
+                       "TerminalHomeView.body must not re-evaluate while backgrounded: \(after)")
+        XCTAssertEqual(after.bgPanes, 0,
+                       "kept-alive TerminalPaneContent.body must not re-evaluate while backgrounded: \(after)")
+        XCTAssertEqual(after.bgQuickKeys, 0,
+                       "ComposerQuickKeyLabel.body must not evaluate while backgrounded: \(after)")
+    }
+
     // MARK: - Helpers
 
     private func renders(_ app: XCUIApplication)
@@ -319,5 +378,19 @@ final class LiveEventsTests: XCTestCase {
             if parts.count == 2, let value = Int(parts[1]) { values[String(parts[0])] = value }
         }
         return (values["list"] ?? -1, values["subscribe"] ?? -1)
+    }
+
+    private func backgroundMetrics(_ app: XCUIApplication)
+        -> (quickKeys: Int, bgPub: Int, bgHome: Int, bgPanes: Int, bgQuickKeys: Int, bgList: Int) {
+        var values: [String: Int] = [:]
+        for id in ["roster-render-counters", "live-events-counters"] {
+            let label = app.staticTexts[id].label
+            for pair in label.split(separator: " ") {
+                let parts = pair.split(separator: "=")
+                if parts.count == 2, let value = Int(parts[1]) { values[String(parts[0])] = value }
+            }
+        }
+        return (values["quickKeys"] ?? -1, values["bgPub"] ?? -1, values["bgHome"] ?? -1,
+                values["bgPanes"] ?? -1, values["bgQuickKeys"] ?? -1, values["bgList"] ?? -1)
     }
 }
