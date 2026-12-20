@@ -256,4 +256,47 @@ final class GramReadTrackerTests: XCTestCase {
         tracker.resetBackoff()
         XCTAssertNil(tracker.nextRetryDelay(visibleIDs: visible, messages: messages, now: t0 + 1.5))
     }
+
+    func testCanAutoMarkReadBlocksSearchOffscreenSavedAndUnlanded() {
+        XCTAssertTrue(GramReadTracker.canAutoMarkRead(
+            didInitialScroll: true, isTabActive: true, mountsChat: true, showingSaved: false, isSearching: false
+        ))
+        XCTAssertFalse(GramReadTracker.canAutoMarkRead(
+            didInitialScroll: false, isTabActive: true, mountsChat: true, showingSaved: false, isSearching: false
+        ))
+        XCTAssertFalse(GramReadTracker.canAutoMarkRead(
+            didInitialScroll: true, isTabActive: false, mountsChat: true, showingSaved: false, isSearching: false
+        ))
+        XCTAssertFalse(GramReadTracker.canAutoMarkRead(
+            didInitialScroll: true, isTabActive: true, mountsChat: false, showingSaved: false, isSearching: false
+        ))
+        XCTAssertFalse(GramReadTracker.canAutoMarkRead(
+            didInitialScroll: true, isTabActive: true, mountsChat: true, showingSaved: true, isSearching: false
+        ))
+        XCTAssertFalse(GramReadTracker.canAutoMarkRead(
+            didInitialScroll: true, isTabActive: true, mountsChat: true, showingSaved: false, isSearching: true
+        ))
+    }
+
+    func testNewerTipAndFollowPolicyHandleBurstsAndSameMillisecondArrivals() {
+        XCTAssertTrue(GramReadTracker.isNewerTip(
+            oldID: "g1", oldUnixMs: 1_000, newID: "gb1", newUnixMs: 1_001
+        ))
+        XCTAssertTrue(GramReadTracker.isNewerTip(
+            oldID: "gb1", oldUnixMs: 1_001, newID: "gb2", newUnixMs: 1_001
+        ), "distinct message arriving in the same millisecond still advances the tip")
+        XCTAssertFalse(GramReadTracker.isNewerTip(
+            oldID: "gb2", oldUnixMs: 1_001, newID: "gb2", newUnixMs: 1_001
+        ), "same message id is not a new arrival")
+        XCTAssertFalse(GramReadTracker.isNewerTip(
+            oldID: "gb2", oldUnixMs: 1_001, newID: "g1", newUnixMs: 1_000
+        ), "older tip after a delete must not trigger bottom-follow")
+
+        // Stays pinned while a prior arrival's bottom-follow settle is in flight even if
+        // newly inserted rows momentarily pushed the bottom marker off-screen (`atBottom == false`).
+        XCTAssertTrue(GramReadTracker.shouldFollowNewTip(atBottom: true, followingBottom: false, isPendingPost: false))
+        XCTAssertTrue(GramReadTracker.shouldFollowNewTip(atBottom: false, followingBottom: true, isPendingPost: false))
+        XCTAssertTrue(GramReadTracker.shouldFollowNewTip(atBottom: false, followingBottom: false, isPendingPost: true))
+        XCTAssertFalse(GramReadTracker.shouldFollowNewTip(atBottom: false, followingBottom: false, isPendingPost: false))
+    }
 }

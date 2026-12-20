@@ -228,6 +228,10 @@ struct GramView: View {
     /// header-aware `openAt` settle loop so the feed lands on the first unread row instead of
     /// jumping past it to the bottom.
     @State private var reopenUnreadToken = 0
+    /// Bumped when a new message arrives while the reader is pinned at the bottom, driving
+    /// `WindowedBottomFeed`'s bounded bottom settle loop so bursts of tall caption+file rows
+    /// stay scrolled to the bottom and mark visible arrivals read without a scroll event.
+    @State private var followBottomToken = 0
     /// Suppresses `onChange(of: feedTip)`'s jump-to-bottom for the single live load that
     /// triggered `reopenUnreadToken`, so it does not fight the header-aware unread open scroll.
     @State private var suppressNextFeedTipScroll = false
@@ -575,6 +579,9 @@ struct GramView: View {
             // During a search only the reader's own arrival at the top searches older
             // history: a short result list shows the sentinel at once, which asks nothing.
             feedVisibility.pageArmed = new.isEmpty
+            // Clearing a search returns to the unfiltered inbox; sweep visible unread rows
+            // once layout settles so rows already on screen mark read without a scroll event.
+            if new.isEmpty { schedulePostLayoutReadSweep() }
         }
         // Reset the expanded render window, unread-rule capture, and read-retry backoff when
         // going to `.background` or leaving the tab so returning never remounts hundreds of
@@ -585,6 +592,8 @@ struct GramView: View {
                 unreadRuleCaptured = false
                 hasLoadedLiveThisVisit = false
                 reopenUnreadToken = 0
+                followBottomToken = 0
+                feedVisibility.followHold = nil
                 suppressNextFeedTipScroll = false
                 cancelReadTasks()
                 replyJump.clearPending()
@@ -605,6 +614,8 @@ struct GramView: View {
                 unreadRuleCaptured = false
                 hasLoadedLiveThisVisit = false
                 reopenUnreadToken = 0
+                followBottomToken = 0
+                feedVisibility.followHold = nil
                 suppressNextFeedTipScroll = false
                 cancelReadTasks()
                 replyJump.clearPending()
@@ -661,6 +672,8 @@ struct GramView: View {
             unreadRuleCaptured = false
             hasLoadedLiveThisVisit = false
             reopenUnreadToken = 0
+            followBottomToken = 0
+            feedVisibility.followHold = nil
             suppressNextFeedTipScroll = false
             cancelReadTasks()
             readTracker.resetBackoff()
@@ -1350,6 +1363,7 @@ struct GramView: View {
                 anchorID: $pageAnchorID,
                 newestRequest: newestToken,
                 openRequest: reopenUnreadToken,
+                followBottomRequest: followBottomToken,
                 onOpen: {
                     if inboxStore.inbox.isMissingUnread {
                         await loadUnreadIntoWindow()
@@ -1398,15 +1412,23 @@ struct GramView: View {
             // message, and only when it is newer than the last one, so a delete or an older
             // page never moves the reader (a search change scrolls on its own, in the feed).
             .onChange(of: feedTip) { old, new in
-                guard didInitialScroll, let new, new.createdUnixMs > (old?.createdUnixMs ?? 0) else { return }
+                guard didInitialScroll, let new,
+                      GramReadTracker.isNewerTip(
+                          oldID: old?.id,
+                          oldUnixMs: old?.createdUnixMs,
+                          newID: new.id,
+                          newUnixMs: new.createdUnixMs
+                      ) else { return }
                 if suppressNextFeedTipScroll {
                     suppressNextFeedTipScroll = false
                     return
                 }
-                if feedVisibility.atBottom || pendingPosts.contains(where: { $0.id == new.id }) {
-                    trimWindowIfAtBottom()
-                    feed.scrollTo(Self.feedBottomID, anchor: .bottom)
-                    schedulePostLayoutReadSweep()
+                if GramReadTracker.shouldFollowNewTip(
+                    atBottom: feedVisibility.atBottom,
+                    followingBottom: feedVisibility.followingBottom,
+                    isPendingPost: pendingPosts.contains(where: { $0.id == new.id })
+                ) {
+                    requestFollowBottom()
                 } else {
                     showingNewMessages = true
                 }
@@ -2533,6 +2555,11 @@ struct GramView: View {
                 limit: min(max(Self.pageSize, inboxStore.inbox.messages.count),
                            Self.maxRefreshLimit),
                 keepsForColdStart: true)
+            // Capture pinned-at-bottom state and tip BEFORE `apply` mutates `messages` so a
+            // burst of tall incoming rows cannot push `bottomID` off-screen and flip `atBottom`
+            // to `false` before `onChange(of: feedTip)` runs.
+            let previousTip = feedTip
+            let wasPinnedAtBottom = feedVisibility.atBottom || feedVisibility.followingBottom
             let changed = inboxStore.inbox.apply(answer, readStamp: readStamp)
             // A saved copy whose file the store has since expired stops offering it.
             savedGrams.expireFiles(in: answer.messages ?? [])
@@ -2561,11 +2588,22 @@ struct GramView: View {
             // If the feed mounted on stale warm/cached 0-unread data before this first live
             // snapshot arrived with unread messages, re-run `WindowedBottomFeed`'s header-aware
             // open scroll so it lands on the first unread row instead of jumping past it.
-            if !hadLoadedLive, inboxStore.inbox.unreadCount > 0, unreadRule == nil {
+            let willReopenUnread = !hadLoadedLive && inboxStore.inbox.unreadCount > 0 && unreadRule == nil
+            if willReopenUnread {
                 unreadRuleCaptured = false
                 didInitialScroll = false
                 suppressNextFeedTipScroll = true
+                feedVisibility.followHold = nil
                 reopenUnreadToken += 1
+            } else if didInitialScroll, wasPinnedAtBottom, search.isEmpty,
+                      let updatedTip = feedTip,
+                      GramReadTracker.isNewerTip(
+                          oldID: previousTip?.id,
+                          oldUnixMs: previousTip?.createdUnixMs,
+                          newID: updatedTip.id,
+                          newUnixMs: updatedTip.createdUnixMs
+                      ) {
+                requestFollowBottom()
             }
             // Drop optimistic posts the server now reflects; unconfirmed ones stay
             // visible via `messages` (gram.post writes synchronously, so any in-flight
@@ -3300,9 +3338,15 @@ struct GramView: View {
 
     /// Sweeps currently on-screen unread rows through `readTracker`, retrying any whose
     /// earlier `gram.mark_read` failed transiently once their cooldown has elapsed (or after
-    /// `resetBackoff()`). Only runs once the feed has landed and the inbox is actively shown.
+    /// `resetBackoff()`). Only runs once the feed has landed and the unfiltered inbox is active.
     private func markVisibleUnreadIfNeeded() {
-        guard didInitialScroll, isTabActive, scenePhase.mountsChat, !showingSaved else { return }
+        guard GramReadTracker.canAutoMarkRead(
+            didInitialScroll: didInitialScroll,
+            isTabActive: isTabActive,
+            mountsChat: scenePhase.mountsChat,
+            showingSaved: showingSaved,
+            isSearching: !search.isEmpty
+        ) else { return }
         for message in readTracker.dueForMarkRead(visibleIDs: feedVisibility.rows, messages: messages) {
             markReadIfNeeded(message)
         }
@@ -3315,7 +3359,13 @@ struct GramView: View {
     private func scheduleReadRetryIfNeeded() {
         readRetryTask?.cancel()
         readRetryTask = nil
-        guard didInitialScroll, isTabActive, scenePhase.mountsChat, !showingSaved else { return }
+        guard GramReadTracker.canAutoMarkRead(
+            didInitialScroll: didInitialScroll,
+            isTabActive: isTabActive,
+            mountsChat: scenePhase.mountsChat,
+            showingSaved: showingSaved,
+            isSearching: !search.isEmpty
+        ) else { return }
         guard let delay = readTracker.nextRetryDelay(visibleIDs: feedVisibility.rows, messages: messages) else {
             return
         }
@@ -3326,6 +3376,15 @@ struct GramView: View {
             readRetryTask = nil
             markVisibleUnreadIfNeeded()
         }
+    }
+
+    /// Arms `WindowedBottomFeed`'s bounded bottom-follow settle task so newly arriving rows
+    /// while pinned at the bottom stay scrolled into view and mark read without a scroll event.
+    private func requestFollowBottom() {
+        trimWindowIfAtBottom()
+        followBottomToken += 1
+        feedVisibility.followHold = followBottomToken
+        schedulePostLayoutReadSweep()
     }
 
     /// Sweeps visible unread rows once SwiftUI finishes laying out newly inserted or scrolled
@@ -3440,7 +3499,13 @@ struct GramView: View {
     }
 
     private func markReadIfNeeded(_ message: GramMessage) {
-        guard isTabActive, scenePhase.mountsChat, !showingSaved else { return }
+        guard GramReadTracker.canAutoMarkRead(
+            didInitialScroll: true,
+            isTabActive: isTabActive,
+            mountsChat: scenePhase.mountsChat,
+            showingSaved: showingSaved,
+            isSearching: !search.isEmpty
+        ) else { return }
         if !unreadRuleCaptured { captureUnreadRule() }
         // Skip if already read, currently in flight, or inside its transient-failure cooldown.
         guard message.isUnread, readTracker.begin(message.id) else { return }

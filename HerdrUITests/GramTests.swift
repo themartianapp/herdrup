@@ -386,6 +386,31 @@ final class GramTests: XCTestCase {
                       "visible unread messages must retry and clear automatically after a transient mark_read failure without tapping Read all")
     }
 
+    /// When the reader is already sitting at the bottom of the Gram feed (0 unread) and a
+    /// burst of new caption+file (MP3) messages arrives via poll without any user scroll, the
+    /// feed must settle at the bottom so every arriving row enters view, marks itself read,
+    /// and clears the unread badge without scrolling or tapping Read all.
+    func testNewCaptionFileMessagesArrivingWhileAtBottomMarkReadWithoutScrolling() {
+        let app = launchGram(environment: ["HERDR_MOCK_GRAM_BOTTOM_ARRIVAL": "1"])
+        let initialBottom = app.descendants(matching: .any)["gram-bubble-g1"]
+        XCTAssertTrue(initialBottom.exists(within: 10), "initial all-read inbox should load")
+        XCTAssertTrue(waitForPredicate(NSPredicate(format: "hittable == true"), object: initialBottom, timeout: 5),
+                      "feed should open pinned at the newest read message")
+        XCTAssertFalse(app.descendants(matching: .any)["gram-unread-rule"].exists,
+                       "nothing is unread on initial open")
+
+        // Without scrolling, wait for the 6 s poll to deliver `gb1`–`gb4` (caption+MP3 cards).
+        let newestArrival = app.descendants(matching: .any)["gram-bubble-gb4"]
+        XCTAssertTrue(newestArrival.exists(within: 12),
+                      "next poll should deliver the new caption+file messages while at the bottom")
+        XCTAssertTrue(waitForPredicate(NSPredicate(format: "hittable == true"), object: newestArrival, timeout: 5),
+                      "feed pinned at the bottom must settle onto the newest caption+file arrival without scrolling")
+        XCTAssertFalse(app.buttons["gram-new-messages"].exists,
+                       "staying pinned at the bottom must not show the New messages pill")
+        XCTAssertTrue(waitUntilUnreadBadgeClears(app, timeout: 8),
+                      "all visible caption+file arrivals must be marked read and clear the badge without scrolling")
+    }
+
     /// Unread indicator:
     /// iPad/Mac: the sidebar "Read all" button only renders while unread > 0.
     /// iPhone: the header capsule (`gram-unread-count`), which renders only while unread > 0

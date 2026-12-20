@@ -93,6 +93,44 @@ public struct GramReadTracker: Sendable, Equatable {
         }
     }
 
+    /// Whether automatic visibility-based read marking is permitted for the current feed state.
+    /// Enforces #1311's guarantees: the feed must have landed, the Gram tab must be active and
+    /// mounted, Saved must not be showing, and an active search filter must never mark rows read.
+    public static func canAutoMarkRead(
+        didInitialScroll: Bool,
+        isTabActive: Bool,
+        mountsChat: Bool,
+        showingSaved: Bool,
+        isSearching: Bool
+    ) -> Bool {
+        didInitialScroll && isTabActive && mountsChat && !showingSaved && !isSearching
+    }
+
+    /// Whether a feed tip change represents a newer arrival (including same-millisecond
+    /// arrivals with a distinct message ID) that should trigger bottom-follow / new-messages
+    /// handling.
+    public static func isNewerTip(
+        oldID: String?,
+        oldUnixMs: UInt64?,
+        newID: String,
+        newUnixMs: UInt64
+    ) -> Bool {
+        guard newID != oldID else { return false }
+        return newUnixMs >= (oldUnixMs ?? 0)
+    }
+
+    /// Whether a new tip arrival should keep the feed pinned at the bottom (via a bounded
+    /// settle scroll) rather than showing the "New messages" pill. True when the reader is
+    /// already at the bottom, a previous arrival's bottom-follow settle is still in flight,
+    /// or the arrival is an optimistic post the owner just sent.
+    public static func shouldFollowNewTip(
+        atBottom: Bool,
+        followingBottom: Bool,
+        isPendingPost: Bool
+    ) -> Bool {
+        atBottom || followingBottom || isPendingPost
+    }
+
     /// Shortest remaining failure cooldown among unread messages currently visible on screen
     /// (`visibleIDs`) that are not already in flight, or `nil` when no visible unread message
     /// is waiting on a retry cooldown. Returns `0` when a failed visible message is already
