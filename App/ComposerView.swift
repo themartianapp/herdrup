@@ -632,6 +632,9 @@ struct ComposerQuickKeyLabel: View {
     }
 
     var body: some View {
+        #if DEBUG
+        let _ = RosterRenderCounts.recordQuickKey()
+        #endif
         HStack(spacing: 4) {
             if armed {
                 Circle()
