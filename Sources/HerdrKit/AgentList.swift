@@ -635,22 +635,16 @@ public struct AgentRosterRefreshState: Equatable, Sendable {
     public private(set) var displayed: AgentRosterSnapshot
     public private(set) var pending: AgentRosterSnapshot?
     public private(set) var isScrolling: Bool
-    public private(set) var isSceneActive: Bool
 
     public init(
         displayed: AgentRosterSnapshot = AgentRosterSnapshot(),
         pending: AgentRosterSnapshot? = nil,
-        isScrolling: Bool = false,
-        isSceneActive: Bool = true
+        isScrolling: Bool = false
     ) {
         self.displayed = displayed
         self.pending = pending
         self.isScrolling = isScrolling
-        self.isSceneActive = isSceneActive
     }
-
-    /// True while visible list publication must wait (active scroll or inactive/background scene).
-    public var defersPublication: Bool { isScrolling || !isSceneActive }
 
     /// The freshest successfully-fetched value, whether or not it is on screen yet.
     /// Callers use this to preserve newer account data when a later best-effort
@@ -659,7 +653,7 @@ public struct AgentRosterRefreshState: Equatable, Sendable {
 
     public func receiving(_ snapshot: AgentRosterSnapshot) -> AgentRosterRefreshState {
         var next = self
-        if defersPublication {
+        if isScrolling {
             next.pending = snapshot == displayed ? nil : snapshot
         } else {
             next.pending = nil
@@ -672,18 +666,7 @@ public struct AgentRosterRefreshState: Equatable, Sendable {
         guard scrolling != isScrolling else { return self }
         var next = self
         next.isScrolling = scrolling
-        if !next.defersPublication {
-            if let pending, pending != displayed { next.displayed = pending }
-            next.pending = nil
-        }
-        return next
-    }
-
-    public func settingSceneActive(_ active: Bool) -> AgentRosterRefreshState {
-        guard active != isSceneActive else { return self }
-        var next = self
-        next.isSceneActive = active
-        if !next.defersPublication {
+        if !scrolling {
             if let pending, pending != displayed { next.displayed = pending }
             next.pending = nil
         }
