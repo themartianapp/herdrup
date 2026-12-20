@@ -312,6 +312,11 @@ To run a shard on macserve at a commit, submit a job to its API with the shard's
 ```
 
 The `ipad` shard uses `com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB`.
+The `captures` shard runs only on demand, never on a PR: it holds the capture-only classes
+(`ChatScreenshotTests`, `StoreScreenshotTests`, `WidgetGalleryTests`), which attach
+screenshots and assert little. Submit it like the iPhone shards above with `"shard":"captures"`
+and collect the attachments from its result bundle. `Tools/ci/test_macserve_shards.py`
+allows no other class there.
 `settings-stack` and `desktop-refs` use `"kind":"simulator_script"`,
 `"profile":"org-ios-sim-script-v1"` and the iPhone 18 Pro.
 
