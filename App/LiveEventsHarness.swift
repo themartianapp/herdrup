@@ -1,6 +1,5 @@
 #if DEBUG
 import SwiftUI
-import UIKit
 import HerdrKit
 
 /// A stand-in daemon for the home list's live status stream receipt
@@ -106,7 +105,6 @@ final class LiveEventsDriver: ObservableObject {
     /// The ~80-agent foldered roster (`HERDR_MOCK_ROSTER_FOLDERS=1` on `rosterlive`).
     let rosterFolders: Bool
     @Published private(set) var agentListCalls = 0
-    @Published private(set) var bgAgentListCalls = 0
     @Published private(set) var subscriptions = 0
 
     private var statuses: [String: String]
@@ -152,7 +150,6 @@ final class LiveEventsDriver: ObservableObject {
         }
         if requestLine.contains(#""method":"agent.list""#) {
             agentListCalls += 1
-            if RosterRenderCounts.inBackground { bgAgentListCalls += 1 }
             return agentList()
         }
         if rosterFolders, requestLine.contains(#""method":"agent.groups.get""#) {
@@ -195,23 +192,6 @@ final class LiveEventsDriver: ObservableObject {
                 self.seq += 1
                 self.continuation?.yield(#"{"seq":\#(self.seq),"event":"pane.agent_status_changed","data":{"pane_id":"\#(pane)","workspace_id":"w1","agent_status":"blocked","input_pending":true,"input_prompt_kind":"confirm","agent":"codex","turn":2,"turn_epoch":1}}"#)
                 try? await Task.sleep(for: .milliseconds(20))
-            }
-        }
-    }
-
-    /// Background-exit watchdog shape: waits briefly so the caller can press Home, then
-    /// updates statuses and emits streamed events while the app is backgrounded.
-    func emitBackgroundBurst() {
-        burst?.cancel()
-        burst = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(1500))
-            for index in 0..<Self.rosterLiveBurst {
-                guard let self, !Task.isCancelled else { return }
-                let pane = Self.rosterLivePane(index)
-                self.statuses[pane] = "blocked"
-                self.seq += 1
-                self.continuation?.yield(#"{"seq":\#(self.seq),"event":"pane.agent_status_changed","data":{"pane_id":"\#(pane)","workspace_id":"w1","agent_status":"blocked","input_pending":true,"input_prompt_kind":"confirm","agent":"codex","turn":2,"turn_epoch":1}}"#)
-                try? await Task.sleep(for: .milliseconds(40))
             }
         }
     }
@@ -320,7 +300,6 @@ struct LiveEventsHarness: View {
                 HStack(spacing: 6) {
                     if driver.rosterLive {
                         control("burst", id: "live-emit-burst", action: driver.emitBurst)
-                        control("bg-burst", id: "live-emit-bg-burst", action: driver.emitBackgroundBurst)
                     } else {
                         control("status", id: "live-emit-status", action: driver.emitRemoteBlocked)
                         control("lagged", id: "live-emit-lagged", action: driver.emitLagged)
@@ -334,19 +313,6 @@ struct LiveEventsHarness: View {
             .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 8))
             .padding(.leading, 12)
             .padding(.bottom, 96)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
-            // Start counting on the next runloop turn after background entry so the
-            // single scenePhase=.background unmount pass is not confused with steady-state
-            // background invalidations (extra @State writes, 5 s polls, 1 Hz timers, bursts).
-            DispatchQueue.main.async {
-                if UIApplication.shared.applicationState == .background {
-                    RosterRenderCounts.setBackground(true)
-                }
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
-            RosterRenderCounts.setBackground(false)
         }
     }
 
@@ -365,15 +331,14 @@ private struct LiveEventsCounters: View {
     @ObservedObject var driver: LiveEventsDriver
 
     var body: some View {
-        Text("list=\(driver.agentListCalls) bgList=\(driver.bgAgentListCalls) subscribe=\(driver.subscriptions)")
+        Text("list=\(driver.agentListCalls) subscribe=\(driver.subscriptions)")
             .accessibilityIdentifier("live-events-counters")
     }
 }
 
 /// For the UI tests: how much of the roster redraws. Roster publications (the displayed
-/// roster changing), agent row bodies, avatar bodies, mounted pane bodies, and quick-key
-/// labels, so a test can hold a burst of live events or a background stay to a render
-/// budget (`roster-render-counters`).
+/// roster changing), agent row bodies, avatar bodies, and mounted pane bodies, so a test can
+/// hold a burst of live events to a render budget (`roster-render-counters`).
 @MainActor
 enum RosterRenderCounts {
     private(set) static var publications = 0
@@ -383,39 +348,29 @@ enum RosterRenderCounts {
     private(set) static var home = 0
     private(set) static var folders = 0
     private(set) static var filters = 0
-    private(set) static var quickKeys = 0
-    private(set) static var inBackground = false
-    private(set) static var bgPublications = 0
-    private(set) static var bgPanes = 0
-    private(set) static var bgHome = 0
-    private(set) static var bgQuickKeys = 0
 
-    static func setBackground(_ value: Bool) { inBackground = value }
-    static func recordPublication() { publications += 1; if inBackground { bgPublications += 1 } }
+    static func recordPublication() { publications += 1 }
     static func recordRow() { rows += 1 }
     static func recordAvatar() { avatars += 1 }
-    static func recordPane() { panes += 1; if inBackground { bgPanes += 1 } }
-    static func recordHome() { home += 1; if inBackground { bgHome += 1 } }
+    static func recordPane() { panes += 1 }
+    static func recordHome() { home += 1 }
     static func recordFolder() { folders += 1 }
     static func recordFilter() { filters += 1 }
-    static func recordQuickKey() { quickKeys += 1; if inBackground { bgQuickKeys += 1 } }
 
     static var summary: String {
-        "pub=\(publications) rows=\(rows) avatars=\(avatars) panes=\(panes) home=\(home) folders=\(folders) filters=\(filters) quickKeys=\(quickKeys) bgPub=\(bgPublications) bgHome=\(bgHome) bgPanes=\(bgPanes) bgQuickKeys=\(bgQuickKeys)"
+        "pub=\(publications) rows=\(rows) avatars=\(avatars) panes=\(panes) home=\(home) folders=\(folders) filters=\(filters)"
     }
 }
 
 /// The `roster-render-counters` probe: `RosterRenderCounts` as its text, polled. Its own view
 /// and state, so the poll re-renders this probe alone, never the list whose rows it counts.
 private struct RosterRenderProbe: View {
-    @Environment(\.scenePhase) private var scenePhase
     @State private var summary = ""
 
     var body: some View {
         Text(summary)
             .accessibilityIdentifier("roster-render-counters")
-            .task(id: scenePhase == .active) {
-                guard scenePhase == .active else { return }
+            .task {
                 while !Task.isCancelled {
                     let next = RosterRenderCounts.summary
                     if next != summary { summary = next }

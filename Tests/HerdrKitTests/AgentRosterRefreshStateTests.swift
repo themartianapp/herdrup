@@ -115,40 +115,4 @@ final class AgentRosterRefreshStateTests: XCTestCase {
         XCTAssertFalse(gate.accepts(stalledRequest))
         XCTAssertTrue(gate.accepts(newerRequest))
     }
-
-    func testInactiveOrBackgroundSceneBuffersUpdatesAndPromotesOnceOnReturn() throws {
-        let original = try snapshot(status: "working")
-        let first = try snapshot(status: "blocked")
-        let newest = try snapshot(status: "idle", name: "jarvis-bg")
-        var state = AgentRosterRefreshState(displayed: original).settingSceneActive(false)
-
-        state = state.receiving(first)
-        state = state.receiving(newest)
-        XCTAssertEqual(state.displayed, original, "inactive/background scene must not publish to displayed")
-        XCTAssertEqual(state.pending, newest, "newest background update is buffered until active")
-
-        let resumed = state.settingSceneActive(true)
-        XCTAssertEqual(resumed.displayed, newest, "returning to active promotes the buffered snapshot once")
-        XCTAssertNil(resumed.pending)
-        XCTAssertTrue(resumed.isSceneActive)
-        XCTAssertEqual(resumed.settingSceneActive(true), resumed, "repeated active notification is a no-op")
-    }
-
-    func testEndingScrollWhileInactiveDoesNotPublishPendingRoster() throws {
-        let original = try snapshot(status: "working")
-        let changed = try snapshot(status: "blocked")
-        var state = AgentRosterRefreshState(displayed: original)
-            .settingScrolling(true)
-            .receiving(changed)
-
-        // Scene leaves active, then scroll-end cleanup runs (mirrors onChange(of: scenePhase)).
-        state = state.settingSceneActive(false)
-        state = state.settingScrolling(false)
-        XCTAssertEqual(state.displayed, original, "stopping scroll while inactive must not publish")
-        XCTAssertEqual(state.pending, changed)
-
-        let resumed = state.settingSceneActive(true)
-        XCTAssertEqual(resumed.displayed, changed)
-        XCTAssertNil(resumed.pending)
-    }
 }

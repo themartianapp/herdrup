@@ -396,10 +396,7 @@ struct GuestPaneView: View {
                     viewer: .guest(name: access.guestName, ownerName: access.ownerName),
                     presents: showingChat, guestTools: guestToolsCapable, onOpenTerminal: { tab = .terminal })
         .onPreferenceChange(ChatCoveredKey.self) { paneCovered = $0 }
-        .task(id: scenePhase == .active) {
-            guard scenePhase == .active else { return }
-            await pollLoop()
-        }
+        .task { await pollLoop() }
         // Once the host's features are known: register for push (or explain it, when iOS
         // hasn't asked yet).
         .task(id: features.current) {
@@ -422,12 +419,10 @@ struct GuestPaneView: View {
         // when the agent's status changes. The Topics tab then polls the list every 15 s.
         .task(id: [displayAccess.agentTarget, topicsCapable ? "topics" : "",
                    ChatPreference.isOmp(matchedAgent?.agent) ? "omp" : "",
-                   availability == .running ? "running" : "",
-                   scenePhase == .active ? "active" : "",
-                   matchedAgent?.agentStatus ?? "",
+                   availability == .running ? "running" : "", matchedAgent?.agentStatus ?? "",
                    (matchedAgent?.topicSessions ?? []).map(\.topicID).joined(separator: ",")]) {
             guard topicsCapable, ChatPreference.isOmp(matchedAgent?.agent), availability == .running,
-                  scenePhase == .active, !topicsModel.offered else { return }
+                  !topicsModel.offered else { return }
             await topicsModel.discover(client: client)
         }
         // The session file's topics fill the list until the agent's first list answers, so a
@@ -1034,16 +1029,14 @@ struct GuestPaneView: View {
                         } else {
                             VStack(spacing: 0) {
                                 noteRow.padding(.top, 2).padding(.bottom, showsMenuKeys ? 4 : 10)
-                                if showsMenuKeys, scenePhase.mountsChat {
+                                if showsMenuKeys {
                                     GuestMenuKeyBar(enabled: canCompose, send: sendMenuKey)
                                         .padding(.bottom, 6)
                                 }
                             }
                         }
                     }
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                        if scenePhase.mountsChat { bottomChromeHeight = height }
-                    }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomChromeHeight = $0 }
                     ChatListenComposerSwap(
                         enabled: showingChat,
                         hasDraft: !reply.isEmpty,
