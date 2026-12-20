@@ -307,7 +307,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.jerryfane.herdr
         SWIFT_OBJC_BRIDGING_HEADER: App/VoiceAudioExceptionTrap.h
-        MARKETING_VERSION: "1.3.25"
+        MARKETING_VERSION: "1.3.70"
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "5.9"
         GENERATE_INFOPLIST_FILE: NO
@@ -464,7 +464,7 @@ targets:
         # Shared/DictateToHerdrUpIntent.swift compiles here too (a control's action must be an
         # intent the extension knows) but acts only in the app.
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) HERDR_WIDGET_EXTENSION"
-        MARKETING_VERSION: "1.3.25"
+        MARKETING_VERSION: "1.3.70"
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "5.9"
         GENERATE_INFOPLIST_FILE: NO
@@ -510,7 +510,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.jerryfane.herdr.notificationservice
         # Bump with the app's and the widget's: an extension's version must match its app's.
-        MARKETING_VERSION: "1.3.25"
+        MARKETING_VERSION: "1.3.70"
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "5.9"
         GENERATE_INFOPLIST_FILE: NO
@@ -556,7 +556,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.jerryfane.herdr.share
-        MARKETING_VERSION: "1.3.25"
+        MARKETING_VERSION: "1.3.70"
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "5.9"
         GENERATE_INFOPLIST_FILE: NO
