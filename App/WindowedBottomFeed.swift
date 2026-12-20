@@ -64,6 +64,11 @@ where Item.ID == String {
     /// mounted on stale 0-unread data). Keyed on `.task(id:)` so it cancels any stale
     /// initial bottom scroll and uses the same header-aware `openAt` settle loop.
     var openRequest: Int = 0
+    /// Bumped by the owner to keep a reader pinned at the bottom when new messages arrive.
+    /// Uses `settleBottomScroll()` after layout settles (unlike a single synchronous `scrollTo`),
+    /// so bursts of tall caption+file rows cannot push the bottom marker off-screen and drop
+    /// follow mode or skip marking visible arrivals read.
+    var followBottomRequest: Int = 0
     /// Runs as the feed opens, before the initial scroll is issued. Awaited, so the owner can
     /// fetch what the opening row needs first (the inbox's older unread messages); rows that
     /// appear meanwhile are not read, since the feed has not landed.
@@ -323,6 +328,36 @@ where Item.ID == String {
             }
             if reached { onBottomReached() }
         }
+        // New message arrival while pinned at the bottom: wait for newly inserted rows (and
+        // any unread rule) to lay out, then run the bounded bottom settle loop so bursts of
+        // tall caption+file cards never land short or drop `atBottom`, and sweep visible
+        // unread rows once settled.
+        .task(id: followBottomRequest) {
+            guard let shown = visibility.shownFollowBottomRequest else {
+                visibility.shownFollowBottomRequest = followBottomRequest
+                return
+            }
+            guard shown != followBottomRequest else { return }
+            visibility.shownFollowBottomRequest = followBottomRequest
+            guard followBottomRequest > 0 else {
+                visibility.followHold = nil
+                return
+            }
+            visibility.followHold = followBottomRequest
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            let ownedBeforeSettle = visibility.followHold == followBottomRequest
+            guard !Task.isCancelled else {
+                if ownedBeforeSettle { visibility.followHold = nil }
+                return
+            }
+            let reached = await settleBottomScroll()
+            let owned = visibility.followHold == followBottomRequest
+            if owned { visibility.followHold = nil }
+            guard owned, !Task.isCancelled else { return }
+            if reached || visibility.atBottom {
+                onBottomReached()
+            }
+        }
         // Before the `.task` below, so the scroll loop already sees fresh reports.
         .onAppear { appearance += 1 }
         // Oldest at the top, newest at the bottom: open at the newest, or at the owner's
@@ -335,6 +370,8 @@ where Item.ID == String {
             // Left while the owner was fetching: the next appearance opens afresh.
             guard !Task.isCancelled else { return }
             if openRequest > 0 {
+                // Reopening at the first unread row supersedes any in-flight bottom follow.
+                visibility.followHold = nil
                 // Let newly inserted rows and `openMarkerID` lay out before scrolling.
                 try? await Task.sleep(nanoseconds: 50_000_000)
                 guard !Task.isCancelled else { return }
@@ -415,11 +452,13 @@ where Item.ID == String {
             // sentinel in (see the page's `onChange(of: search)`).
             visibility.pageArmed = armedOnReturn()
             visibility.newestHold = nil
+            visibility.followHold = nil
             // The phase is reported on transitions only: a feed that left mid-glide must not
             // come back still "moving".
             visibility.scrollMoving = false
             visibility.shownSearch = nil
             visibility.shownNewestRequest = nil
+            visibility.shownFollowBottomRequest = nil
             onLeave()
             visibility.shrinkJump?.cancel()
             visibility.placeRestore?.cancel()
@@ -549,6 +588,11 @@ final class FeedVisibility {
     /// The re-tap (its `newestRequest` token) whose scroll down to the newest message runs.
     var newestHold: Int?
     var goingNewest: Bool { newestHold != nil }
+    /// The bottom-follow arrival (`followBottomRequest` token) currently settling at the
+    /// bottom so concurrent arrivals do not see a momentary off-screen bottom marker as
+    /// scrolling away.
+    var followHold: Int?
+    var followingBottom: Bool { followHold != nil }
     /// Paging waits: while a place restore or a re-tap's scroll to the newest moves the feed,
     /// the sentinel's visibility flickers and must not arm or fetch. Each keeps its own hold,
     /// so paging resumes only once neither runs.
@@ -586,6 +630,9 @@ final class FeedVisibility {
     /// The `newestRequest` token the feed last saw, so a CHANGE of it (not initial appearance)
     /// triggers the bounded bottom-scroll settle task. nil until the feed has appeared.
     var shownNewestRequest: Int?
+    /// The `followBottomRequest` token the feed last saw, so only a change triggers a follow
+    /// settle task. nil until the feed has appeared.
+    var shownFollowBottomRequest: Int?
     /// The inbox's running older-messages fetch (the sentinel's, or the no-matches button's),
     /// so a new or cleared search cancels it.
     var olderFetch: Task<Void, Never>?

@@ -12633,6 +12633,12 @@ struct MockTransport: HerdrTransport {
                     ? Self.markingAllRead(MockWireFixtures.gramList)
                     : Self.gramListWithWarmArrivalUnread
             }
+            else if Self.gramBottomArrival.isEnabled, Self.isGramHeadPoll(requestLine), !Self.isForkProbe(requestLine) {
+                let arrived = Self.gramBottomArrival.nextPollHasArrivals()
+                list = arrived
+                    ? Self.gramListWithBottomArrivalCaptionFiles
+                    : Self.markingAllRead(MockWireFixtures.gramList)
+            }
             else { list = Self.gramNewer ? Self.gramListWithNewer : MockWireFixtures.gramList }
             let answer = Self.applyingOwnerReads(reads, to: Self.gramAllRead ? Self.markingAllRead(list) : list)
             if Self.gramHoldsPollAcrossRead, Self.isGramHeadPoll(requestLine) {
@@ -12962,6 +12968,12 @@ struct MockTransport: HerdrTransport {
     /// delivers 7 new unread messages spanning more than one screen.
     private static let gramWarmArrival = GramWarmArrivalGate()
 
+    /// `HERDR_MOCK_GRAM_BOTTOM_ARRIVAL=1`: first head `gram.list` answers all-read (0 unread)
+    /// so the feed opens pinned at the bottom (`g1`), then the next poll delivers 4 consecutive
+    /// unread caption+MP3 messages from `explainer` (~440 pt total, well past `slack: 24` yet
+    /// fitting on screen on both iPhone and iPad) without any user scroll.
+    private static let gramBottomArrival = GramBottomArrivalGate()
+
     /// The refusal `HERDR_MOCK_GRAM_LIST_FAIL` answers a head list with.
     static let gramListRefused =
         #"{"id":"mock","error":{"code":"internal","message":"The gram store is unreachable."}}"#
@@ -13040,6 +13052,28 @@ struct MockTransport: HerdrTransport {
         markingAllRead(MockWireFixtures.gramList).replacingOccurrences(
             of: #""messages":["#,
             with: #""messages":["# + gramNewerRows(unread: true) + ",")
+    }
+
+    static var gramListWithBottomArrivalCaptionFiles: String {
+        markingAllRead(MockWireFixtures.gramList).replacingOccurrences(
+            of: #""messages":["#,
+            with: #""messages":["# + gramBottomArrivalRows + ",")
+    }
+
+    /// Four consecutive caption+MP3 unread messages from `explainer` (`gb1`–`gb4`, newest first),
+    /// matching the multi-file burst reported on iPad while fitting on one screen on both iPhone
+    /// and iPad once settled at the bottom.
+    private static var gramBottomArrivalRows: String {
+        let specs: [(id: String, caption: String, file: String, size: Int, offsetMs: UInt64)] = [
+            ("gb4", "EXPLAINER: speed test D-brisk-direction-speed-1.15", "D-brisk-direction-speed-1.15.mp3", 488_448, 240_000),
+            ("gb3", "EXPLAINER: speed test C-brisk-direction-speed-1.05", "C-brisk-direction-speed-1.05.mp3", 532_480, 180_000),
+            ("gb2", "EXPLAINER: speed test B-speed-1.25", "B-speed-1.25.mp3", 454_656, 120_000),
+            ("gb1", "EXPLAINER: speed test A-speed-1.15", "A-speed-1.15.mp3", 482_304, 60_000),
+        ]
+        return specs.map { spec in
+            let at = 1723041360000 + spec.offsetMs
+            return #"{"id":"\#(spec.id)","direction":"agent_to_owner","from":"explainer","text":"\#(spec.caption)","created_unix_ms":\#(at),"read_by_owner":false,"file":{"name":"\#(spec.file)","size":\#(spec.size),"mime":"audio/mpeg","sha256":"9f2c0a1b7d3e4f5061728394a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e"}}"#
+        }.joined(separator: ",")
     }
 
     /// `HERDR_MOCK_GRAM_READ=1`: every message in `gram.list` answers read, so the feed has
@@ -13290,6 +13324,28 @@ final class GramWarmArrivalGate: @unchecked Sendable {
     func reset() { lock.withLock { headLists = 0 } }
 }
 
+/// `HERDR_MOCK_GRAM_BOTTOM_ARRIVAL=1` gate: serves an all-read head list on the first head
+/// poll (so the feed opens pinned at the bottom), then serves 4 new unread caption+MP3
+/// messages on the second and subsequent head polls without requiring any user scroll.
+final class GramBottomArrivalGate: @unchecked Sendable {
+    private let lock = NSLock()
+    let isEnabled: Bool
+    private var headLists = 0
+
+    init(enabled: Bool = ProcessInfo.processInfo.environment["HERDR_MOCK_GRAM_BOTTOM_ARRIVAL"] == "1") {
+        self.isEnabled = enabled
+    }
+
+    func nextPollHasArrivals() -> Bool {
+        lock.withLock {
+            headLists += 1
+            return headLists >= 2
+        }
+    }
+
+    func reset() { lock.withLock { headLists = 0 } }
+}
+
 /// The mock daemon's read state: the ids `gram.mark_read` marked, which later `gram.list`
 /// answers report read (`MockTransport.applyingOwnerReads`), plus what
 /// `HERDR_MOCK_GRAM_HOLD_POLL` needs to hold a poll across the next mark.
@@ -13388,6 +13444,7 @@ extension MockTransport {
         gramListFailures.reset()
         gramMarkReadFailures.reset()
         gramWarmArrival.reset()
+        gramBottomArrival.reset()
         GramPostFailureCounter.resetForUITest()
         GramPagingMock.shared.reset()
     }
