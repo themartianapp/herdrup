@@ -1,13 +1,15 @@
 // The HerdrUp apps' API: show a pending request, approve or deny it with the machines the owner
 // picked, and list, rename and remove the account's connections. Every call carries the app's
 // account bearer, which AccountService verifies (GET /v1/account); the account it names is the
-// one the connection belongs to. The app creates and revokes the herdr grants itself.
+// one the connection belongs to. The app creates and revokes the herdr grants itself, so a
+// connection that ends here stays listed (ended_ms) until the app has revoked them and deletes
+// it. Approving needs the human code the authorize page shows, which the owner types in the app.
 
-import type { McpAccount } from "./accounts";
+import { accountStub } from "./accounts";
 import { b64url, fromB64url, ID_PATTERN } from "./bytes";
 import { redirectHost } from "./clients";
 import { APP_ORIGIN, MAX_MACHINES, RELAY_ORIGINS, type Env } from "./env";
-import { BodyError, bearer, clientIp, isRecord, json, log, readJsonObject, underLimit } from "./http";
+import { BodyError, bearer, cleanText, clientIp, isRecord, json, log, readJsonObject, underLimit } from "./http";
 import type { ApprovedMachine } from "./requests";
 import { ConfigError, Keyring, noisePublic } from "./seal";
 
@@ -16,6 +18,15 @@ const MAX_MACHINE_LABEL = 128;
 const MAX_AGENT_COUNT = 1000;
 const MAX_BODY = 16 * 1024;
 const ACCOUNT_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const HUMAN_CODE = /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{8}$/;
+
+/** The human code as the owner typed it: any case, spaces and dashes ignored. Null when it
+ *  cannot be a code, which spends no attempt. */
+function parseHumanCode(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > 32) return null;
+  const code = value.toUpperCase().replace(/[\s-]/g, "");
+  return HUMAN_CODE.test(code) ? code : null;
+}
 
 const REQUEST_PATH = /^\/v1\/mcp\/requests\/([^/]+)(?:\/(approve|deny))?$/;
 const CONNECTION_PATH = /^\/v1\/mcp\/connections(?:\/([^/]+))?$/;
@@ -58,9 +69,8 @@ async function verifyAccount(env: Env, request: Request): Promise<string | null 
 }
 
 function cleanLabel(value: unknown, max: number): string | null {
-  if (typeof value !== "string") return null;
-  const label = value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, "").trim();
-  return label.length === 0 || label.length > max ? null : label;
+  const label = cleanText(value);
+  return label === null || label.length === 0 || label.length > max ? null : label;
 }
 
 /** The machines of an approval: 1..16, each fully formed, each host once, each reachable
@@ -85,8 +95,6 @@ function parseMachines(value: unknown): ApprovedMachine[] | null {
   return machines;
 }
 
-const accountStub = (env: Env, account: string): DurableObjectStub<McpAccount> => env.ACCOUNTS.get(env.ACCOUNTS.idFromName(account));
-
 async function requestRoute(request: Request, env: Env, account: string, rid: string, action: string | undefined): Promise<Response> {
   if (!ID_PATTERN.test(rid)) return json(404, { error: "not_found" });
   const stub = env.REQUESTS.get(env.REQUESTS.idFromName(rid));
@@ -109,7 +117,6 @@ async function requestRoute(request: Request, env: Env, account: string, rid: st
       client_name: view.client_name,
       redirect_host: redirectHost(view.redirect_uri),
       device_pub: b64url(noisePublic(secret)),
-      code: view.human_code,
       expires_ms: view.expires_ms,
     });
   }
@@ -128,10 +135,18 @@ async function requestRoute(request: Request, env: Env, account: string, rid: st
   }
   const label = cleanLabel(body.label, MAX_LABEL);
   const machines = parseMachines(body.machines);
-  if (label === null || machines === null) return json(400, { error: "invalid_body" });
-  const outcome = await stub.approve(account, label, machines, now);
-  log("/v1/mcp", outcome === "ok" ? "approved" : "not_pending");
-  return outcome === "ok" ? json(200, { ok: true }) : json(409, { error: "not_pending" });
+  const code = parseHumanCode(body.code);
+  if (label === null || machines === null || code === null) return json(400, { error: "invalid_body" });
+  const approved = await stub.approve(account, label, machines, code, now);
+  log("/v1/mcp", approved.outcome === "ok" ? "approved" : approved.outcome);
+  switch (approved.outcome) {
+    case "ok":
+      return json(200, { ok: true });
+    case "wrong_code":
+      return json(403, { error: "wrong_code", attempts_left: approved.attempts_left });
+    case "not_pending":
+      return json(409, { error: "not_pending" });
+  }
 }
 
 async function connectionRoute(request: Request, env: Env, account: string, cid: string | undefined): Promise<Response> {
@@ -142,7 +157,7 @@ async function connectionRoute(request: Request, env: Env, account: string, cid:
   }
   if (!ID_PATTERN.test(cid)) return json(404, { error: "not_found" });
   if (request.method === "DELETE") {
-    const removed = await stub.revoke(cid);
+    const removed = await stub.remove(cid);
     log("/v1/mcp", removed ? "revoked" : "not_found");
     return removed ? json(200, { ok: true }) : json(404, { error: "not_found" });
   }

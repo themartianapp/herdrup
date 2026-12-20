@@ -16,21 +16,28 @@ export function json(status: number, body: unknown, headers: Record<string, stri
 
 export const clientIp = (request: Request): string => request.headers.get("CF-Connecting-IP") ?? "unknown";
 
-/** True when the caller is under `limiter`'s per-IP limit; checked before any Durable Object or
- *  service call. */
-export async function underLimit(limiter: RateLimit, request: Request): Promise<boolean> {
-  const { success } = await limiter.limit({ key: clientIp(request) });
+/** True when the caller is under `limiter`'s limit for `key` (the caller's IP unless the
+ *  endpoint has a better key); checked before any Durable Object or service call. */
+export async function underLimit(limiter: RateLimit, key: Request | string): Promise<boolean> {
+  const { success } = await limiter.limit({ key: typeof key === "string" ? key : clientIp(key) });
   return success;
+}
+
+// Controls, C1 controls, line and paragraph separators, and bidi overrides and isolates.
+const UNSAFE_TEXT = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
+
+/** Text a client or the app chose, as the gateway shows or stores it: unsafe characters
+ *  removed and trimmed. Null when it is not a string. Callers cap the length. */
+export function cleanText(value: unknown): string | null {
+  return typeof value === "string" ? value.replace(UNSAFE_TEXT, "").trim() : null;
 }
 
 export class BodyError extends Error {}
 
-/** Reads at most `max` bytes of the body as text; throws BodyError past that. */
-export async function readText(request: Request, max: number): Promise<string> {
-  const declared = Number(request.headers.get("Content-Length") ?? "0");
-  if (declared > max) throw new BodyError("body too large");
-  if (request.body === null) return "";
-  const reader = request.body.getReader();
+/** Reads at most `max` bytes of a stream; cancels it and throws BodyError past that. */
+export async function readCapped(body: ReadableStream<Uint8Array> | null, max: number): Promise<Uint8Array<ArrayBuffer>> {
+  if (body === null) return new Uint8Array(0);
+  const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let length = 0;
   for (;;) {
@@ -49,8 +56,16 @@ export async function readText(request: Request, max: number): Promise<string> {
     out.set(chunk, at);
     at += chunk.length;
   }
+  return out;
+}
+
+/** Reads at most `max` bytes of the body as text; throws BodyError past that. */
+export async function readText(request: Request, max: number): Promise<string> {
+  const declared = Number(request.headers.get("Content-Length") ?? "0");
+  if (declared > max) throw new BodyError("body too large");
+  const bytes = await readCapped(request.body, max);
   try {
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(out);
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes);
   } catch {
     throw new BodyError("body is not UTF-8");
   }

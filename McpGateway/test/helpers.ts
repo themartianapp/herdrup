@@ -48,7 +48,8 @@ export class Responder {
   }
 }
 
-export type Answer = { result: Record<string, unknown> } | { error: { code: string; message: string } };
+/** A reply, or `drop`: the machine closes the socket without answering. */
+export type Answer = { result: Record<string, unknown> } | { error: { code: string; message: string } } | "drop";
 
 /** A scripted herdr on one machine. */
 export interface FakeHost {
@@ -63,7 +64,9 @@ export interface FakeHost {
   calls: { method: string; params: Record<string, unknown> }[];
   /** The device keys and hellos of every handshake. */
   hellos: { guestPublic: string; hello: unknown }[];
-  /** CF-Connecting-IP of every upgrade. */
+  /** The account header (X-Herdr-Mcp-Account) of every upgrade. */
+  relayAccounts: (string | null)[];
+  /** CF-Connecting-IP of every upgrade: the gateway sends none. */
   ips: (string | null)[];
   /** Refuse the upgrade itself: accept and close with this code, as the relay does. */
   refuseWith?: number;
@@ -79,6 +82,7 @@ export function fakeHost(answer: FakeHost["answer"]): FakeHost {
     answer,
     calls: [],
     hellos: [],
+    relayAccounts: [],
     ips: [],
   };
 }
@@ -107,6 +111,7 @@ export class MockRelay {
       server.addEventListener("message", () => server.close(code, code === 4429 ? "rate_limited" : code === 4504 ? "host_busy" : "host_offline"));
       return new Response(null, { status: 101, webSocket: client });
     }
+    host.relayAccounts.push(request.headers.get("X-Herdr-Mcp-Account"));
     host.ips.push(request.headers.get("CF-Connecting-IP"));
     const responder = new Responder(host.hostId, host.secret);
     let ciphers: { send: CipherState; receive: CipherState } | null = null;
@@ -141,6 +146,10 @@ export class MockRelay {
           const request = JSON.parse(line) as { id: string; method: string; params: Record<string, unknown> };
           host.calls.push({ method: request.method, params: request.params });
           const answer = await host.answer(request.method, request.params);
+          if (answer === "drop") {
+            server.close(1011, "gone");
+            return;
+          }
           server.send(ciphers.send.encryptWithAd(new Uint8Array(0), utf8(JSON.stringify({ id: request.id, ...answer }) + "\n")));
         }
       });
@@ -246,10 +255,17 @@ export function machineFor(host: FakeHost, agentCount = 2) {
   };
 }
 
-export async function approve(pending: Pending, appToken: string, hosts: FakeHost[], label = "Claude on Mac"): Promise<Response> {
+/** The human code the authorize page shows, which the owner types into the app. */
+export function humanCodeOf(pending: Pending): string {
+  const code = /<p class="code">([A-Z0-9]{8})<\/p>/.exec(pending.html)?.[1];
+  expect(code).toBeDefined();
+  return code!;
+}
+
+export async function approve(pending: Pending, appToken: string, hosts: FakeHost[], label = "Claude on Mac", code = humanCodeOf(pending)): Promise<Response> {
   return appFetch(`/v1/mcp/requests/${pending.rid}/approve`, appToken, {
     method: "POST",
-    body: JSON.stringify({ label, machines: hosts.map((host) => machineFor(host)) }),
+    body: JSON.stringify({ label, code, machines: hosts.map((host) => machineFor(host)) }),
   });
 }
 

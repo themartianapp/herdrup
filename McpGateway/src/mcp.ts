@@ -3,7 +3,8 @@
 
 import type { Env } from "./env";
 import { RESOURCE_METADATA_URL } from "./env";
-import { BodyError, bearer, clientIp, isRecord, json, log, readText, underLimit } from "./http";
+import { accountStub } from "./accounts";
+import { BodyError, bearer, isRecord, json, log, readText, underLimit } from "./http";
 import { ConfigError, Keyring } from "./seal";
 import { callTool, realClock, TOOLS, type Clock } from "./tools";
 import type { AccessToken } from "./tokens";
@@ -42,7 +43,7 @@ function originAllowed(env: Env, origin: string | null): boolean {
 
 const validId = (id: unknown): boolean => typeof id === "string" || (typeof id === "number" && Number.isFinite(id));
 
-async function dispatch(message: RpcMessage, token: AccessToken, env: Env, ip: string, clock: Clock): Promise<object | null> {
+async function dispatch(message: RpcMessage, token: AccessToken, env: Env, clock: Clock): Promise<object | null> {
   const isRequest = "id" in message && message.id !== null && message.id !== undefined;
   if (typeof message.method !== "string") {
     // A response to a server request (this server sends none) or junk.
@@ -68,7 +69,7 @@ async function dispatch(message: RpcMessage, token: AccessToken, env: Env, ip: s
     case "tools/call": {
       if (typeof params.name !== "string") return rpcFailure(message.id, -32602, "params.name is required");
       const args = isRecord(params.arguments) ? params.arguments : {};
-      const result = await callTool({ env, token, clientIp: ip, clock }, params.name, args);
+      const result = await callTool({ env, token, clock }, params.name, args);
       if (result === null) return rpcFailure(message.id, -32602, `Unknown tool: ${params.name}`);
       log("/mcp", result.isError === true ? "tool_error" : "tool_ok");
       return rpcResult(message.id, result);
@@ -86,10 +87,13 @@ export async function handleMcp(request: Request, env: Env, clock: Clock = realC
   }
   const version = request.headers.get("MCP-Protocol-Version");
   if (version !== null && !PROTOCOL_VERSIONS.includes(version)) return json(400, rpcFailure(null, -32600, `Unsupported MCP-Protocol-Version: ${version}`));
-  if (!(await underLimit(env.MCP_LIMIT, request))) return json(429, rpcFailure(null, -32000, "rate limited"), { "Retry-After": "60" });
+  const limited = (): Response => json(429, rpcFailure(null, -32000, "rate limited"), { "Retry-After": "60" });
 
   const text = bearer(request);
-  if (text === null) return unauthorized(false);
+  if (text === null) {
+    if (!(await underLimit(env.MCP_LIMIT, request))) return limited();
+    return unauthorized(false);
+  }
   let keys: Keyring;
   try {
     keys = Keyring.fromEnv(env);
@@ -99,12 +103,15 @@ export async function handleMcp(request: Request, env: Env, clock: Clock = realC
     return json(500, rpcFailure(null, -32603, "server misconfigured"));
   }
   const token = await keys.unseal<AccessToken>("at", text);
+  // A token that opens has a budget of its own connection: every user of one AI app calls from
+  // the app's shared addresses. Anything else spends the caller's IP's.
+  if (!(await underLimit(env.MCP_LIMIT, token === null ? request : `cid:${token.cid}`))) return limited();
   const now = clock.now();
   if (token === null || token.exp <= now) {
     log("/mcp", "bad_token");
     return unauthorized(true);
   }
-  if (!(await env.ACCOUNTS.get(env.ACCOUNTS.idFromName(token.acct)).use(token.cid, now))) {
+  if (!(await accountStub(env, token.acct).use(token.cid, now))) {
     log("/mcp", "revoked");
     return unauthorized(true);
   }
@@ -118,10 +125,9 @@ export async function handleMcp(request: Request, env: Env, clock: Clock = realC
   const batch = Array.isArray(body);
   const messages: unknown[] = Array.isArray(body) ? body : [body];
   if (messages.length === 0) return json(400, rpcFailure(null, -32600, "Invalid Request"));
-  const ip = clientIp(request);
   const replies: object[] = [];
   for (const message of messages) {
-    const reply = isRecord(message) ? await dispatch(message, token, env, ip, clock) : rpcFailure(null, -32600, "Invalid Request");
+    const reply = isRecord(message) ? await dispatch(message, token, env, clock) : rpcFailure(null, -32600, "Invalid Request");
     if (reply !== null) replies.push(reply);
   }
   if (replies.length === 0) return new Response(null, { status: 202 });

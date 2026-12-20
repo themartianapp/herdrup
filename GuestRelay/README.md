@@ -107,7 +107,7 @@ isn't an upgrade still gets 426, and the host endpoint keeps its HTTP errors.
 | 401 | `unauthorized` | Host socket and invite `PUT`/`DELETE`. The bearer is missing or malformed (refused in the Worker, before any Durable Object), or its hash doesn't match the stored one. For invite `PUT`/`DELETE`, also a `host_id` with no stored hash yet. |
 | close 4503 | `host_offline` | Guest only. No host socket is connected. |
 | close 4504 | `host_busy` | Guest only. The host already has 32 open sessions. |
-| close 4429 | `rate_limited` | Guest. More than 30 guest connects from one `CF-Connecting-IP` in 60 s. Checked in the Worker before any Durable Object is reached. |
+| close 4429 | `rate_limited` | Guest. More than 30 guest connects from one `CF-Connecting-IP` in 60 s, or, on the MCP gateway's entrypoint, more than 120 from one HerdrUp account. Checked in the Worker before any Durable Object is reached. |
 | 429 | `rate_limited` | Keyed by `CF-Connecting-IP`: more than 10 host connects and invite `PUT`/`DELETE` together in 60 s, checked in the Worker before any Durable Object is reached. Also more than 60 pings in 60 s, and more than 10 crash reports in 60 s, each on a separate budget that never spends the connect limits. |
 | 426 | `upgrade_required` | Either role. The request isn't a WebSocket upgrade. |
 | 404 | `not_found` | Any other method or path, or a malformed `host_id` or invite `id`. Also `GET /v1/invite/<id>` when the blob is absent or expired, and the crash admin reads when `CRASH_ADMIN_TOKEN` isn't set or the key is malformed or absent. |
@@ -308,6 +308,19 @@ without the secret they are 404 and with another bearer 401. They spend no rate 
 CRASH_ADMIN_TOKEN=… Tools/crash/symbolicate.py --prefix v1/2026-11-13/ --out /tmp/crashes
 ```
 
+## MCP gateway entrypoint
+
+The hosted MCP gateway (`McpGateway/`, herdrup-mcp) opens its guest sockets through a service
+binding to the named entrypoint `McpGatewayRelay`, not the public route. The entrypoint serves
+only the guest upgrade `GET /v1/guest/<host_id>` and is otherwise the same as a browser guest:
+the same Durable Object, the same Noise session admitted by the host, the same close-code
+refusals. What differs is the limit. The gateway calls from the AI apps' shared server
+addresses, so instead of `CF-Connecting-IP` it is keyed by the HerdrUp account the gateway
+names in `X-Herdr-Mcp-Account` (`[A-Za-z0-9_-]{1,128}`, else 400 `bad_request`), on its own
+`GATEWAY_CONNECT_LIMIT`. No route reaches a named entrypoint, only a service binding from a
+Worker on this Cloudflare account, so a browser can't name an account; on the public route the
+header is ignored and the per-IP limit applies.
+
 ## Bindings
 
 | Binding | Kind | Purpose |
@@ -315,6 +328,7 @@ CRASH_ADMIN_TOKEN=… Tools/crash/symbolicate.py --prefix v1/2026-11-13/ --out /
 | `HOSTS` | Durable Object `HostRelay` (SQLite, migration `v1`) | One object per `host_id` |
 | `INVITES` | Durable Object `InviteBlob` (SQLite, migration `v2`) | One object per short invite `id` |
 | `GUEST_CONNECT_LIMIT` | Rate limit, 30 per 60 s | Guest connects, keyed by `CF-Connecting-IP` |
+| `GATEWAY_CONNECT_LIMIT` | Rate limit, 120 per 60 s | Guest connects from herdrup-mcp through the `McpGatewayRelay` entrypoint, keyed by the HerdrUp account it names. See [MCP gateway entrypoint](#mcp-gateway-entrypoint). |
 | `HOST_CONNECT_LIMIT` | Rate limit, 10 per 60 s | Host connects plus invite `PUT`/`DELETE`, keyed by `CF-Connecting-IP` |
 | `PING_LIMIT` | Rate limit, 60 per 60 s | `POST /v1/ping`, keyed by `CF-Connecting-IP`; its own budget, apart from the connect limits |
 | `USAGE` | Analytics Engine dataset `herdrup_usage` | One data point per accepted ping. Analytics Engine creates the dataset on the first write. |

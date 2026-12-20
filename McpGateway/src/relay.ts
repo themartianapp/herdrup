@@ -11,6 +11,8 @@ import { Initiator, MAX_NOISE_MESSAGE, MAX_NOISE_PLAINTEXT, type NoiseSession } 
 import type { TokenMachine } from "./tokens";
 
 export const RPC_TIMEOUT_MS = 20_000;
+/** herdrup-guest's GATEWAY_ACCOUNT_HEADER: which account's connect budget a relay upgrade spends. */
+export const GATEWAY_ACCOUNT_HEADER = "X-Herdr-Mcp-Account";
 const HELLO = utf8(JSON.stringify({ v: 1, mode: "mcp" }));
 const REVOKED = "access was revoked in HerdrUp";
 
@@ -172,8 +174,9 @@ class McpSession implements Session {
 }
 
 export interface OpenOptions {
-  /** The MCP client's IP, for the relay's per-IP guest limit. */
-  clientIp: string;
+  /** The HerdrUp account the connection belongs to. herdrup-guest's McpGatewayRelay entrypoint
+   *  (the RELAY binding) limits gateway connects per account, not per the AI app's shared IP. */
+  account: string;
   timeoutMs?: number;
 }
 
@@ -185,7 +188,7 @@ export async function openSession(env: Env, machine: TokenMachine, secret: Uint8
   let response: Response;
   try {
     response = await env.RELAY.fetch(`${machine.relay_url}/v1/guest/${machine.host_id}`, {
-      headers: { Upgrade: "websocket", "CF-Connecting-IP": options.clientIp },
+      headers: { Upgrade: "websocket", [GATEWAY_ACCOUNT_HEADER]: options.account },
     });
   } catch {
     log("relay", "unreachable");

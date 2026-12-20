@@ -26,13 +26,6 @@ export interface RefreshToken extends AccessToken {
   ch: string;
 }
 
-/** A DCR client id (RFC 7591 without server state): the registered metadata itself. */
-export interface ClientToken {
-  name: string;
-  redirect_uris: string[];
-  iat: number;
-}
-
 /** A one-time authorization code: the pending request it redeems, and the code's own id. */
 export interface CodeToken {
   rid: string;

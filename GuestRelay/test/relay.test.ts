@@ -1,5 +1,6 @@
 import {
   SELF,
+  createExecutionContext,
   env,
   evictDurableObject,
   listDurableObjectIds,
@@ -8,7 +9,9 @@ import {
 } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { accountInvite, accountLink, addAccountLink, browserLink, browserRedeems, checkSignedIn, FOLDER_ELSEWHERE_LEAD, installTarget, invitePayload, inviteSummary, isRelay, landingActions, openShortInvite, REFRESH_LOCK, shortInvite, tintIndex, validInvite } from "../public/static/invite.js";
+import { McpGatewayRelay } from "../src/index";
 import { InviteBlob } from "../src/invite";
+import { GATEWAY_ACCOUNT_HEADER, type Env as RelayEnv } from "../src/relay";
 
 // Everything here runs against the real Worker and Durable Object in workerd. Each test
 // uses its own host_id and client IPs, so storage never collides. The rate-limit bindings
@@ -129,10 +132,20 @@ function hostRequest(hostId: string, authorization?: string, upgrade = true, ip 
   return SELF.fetch(`${ORIGIN}/v1/host/${hostId}`, { headers });
 }
 
-function guestRequest(hostId: string, ip = freshIp(), upgrade = true): Promise<Response> {
-  const headers: Record<string, string> = { "CF-Connecting-IP": ip };
+function guestRequest(hostId: string, ip = freshIp(), upgrade = true, extra: Record<string, string> = {}): Promise<Response> {
+  const headers: Record<string, string> = { "CF-Connecting-IP": ip, ...extra };
   if (upgrade) headers.Upgrade = "websocket";
   return SELF.fetch(`${ORIGIN}/v1/guest/${hostId}`, { headers });
+}
+
+/** A guest connect as herdrup-mcp makes it: through its service binding to McpGatewayRelay, from
+ *  the AI app's shared address, naming the account. */
+function gatewayRequest(hostId: string, account: string | null, ip: string, upgrade = true): Promise<Response> {
+  const headers: Record<string, string> = { "CF-Connecting-IP": ip };
+  if (upgrade) headers.Upgrade = "websocket";
+  if (account !== null) headers[GATEWAY_ACCOUNT_HEADER] = account;
+  const entrypoint = new McpGatewayRelay(createExecutionContext(), env as unknown as RelayEnv);
+  return entrypoint.fetch(new Request(`${ORIGIN}/v1/guest/${hostId}`, { headers }));
 }
 
 async function connectHost(hostId: string, secret: string): Promise<Peer> {
@@ -642,6 +655,38 @@ describe("limits", () => {
     for (let i = 0; i < 30; i++) await expectRefusal(await guestRequest(hostId, ip), 4503, "host_offline");
     await expectRefusal(await guestRequest(hostId, ip), 4429, "rate_limited");
     await expectRefusal(await guestRequest(hostId, freshIp()), 4503, "host_offline");
+  });
+
+  it("limits MCP gateway connects per account, not per the gateway's shared IP", async () => {
+    // Every Claude.ai or ChatGPT user reaches the gateway from the same few addresses: one
+    // shared IP must not put all of them on one 30-connect budget.
+    const hostId = newHostId();
+    const sharedIp = freshIp();
+    for (let i = 0; i < 120; i++) await expectRefusal(await gatewayRequest(hostId, "acct-a", sharedIp), 4503, "host_offline");
+    await expectRefusal(await gatewayRequest(hostId, "acct-a", sharedIp), 4429, "rate_limited");
+    await expectRefusal(await gatewayRequest(hostId, "acct-b", sharedIp), 4503, "host_offline");
+    // The gateway's budget is its own: a browser guest at that address is unaffected.
+    await expectRefusal(await guestRequest(hostId, sharedIp), 4503, "host_offline");
+  });
+
+  it("ignores the gateway account header on the public guest route", async () => {
+    const hostId = newHostId();
+    const ip = freshIp();
+    for (let i = 0; i < 30; i++) {
+      await expectRefusal(await guestRequest(hostId, ip, true, { [GATEWAY_ACCOUNT_HEADER]: `acct-${i}` }), 4503, "host_offline");
+    }
+    await expectRefusal(await guestRequest(hostId, ip, true, { [GATEWAY_ACCOUNT_HEADER]: "acct-fresh" }), 4429, "rate_limited");
+  });
+
+  it("refuses a gateway connect that names no well-formed account", async () => {
+    const hostId = newHostId();
+    await expectError(await gatewayRequest(hostId, null, freshIp()), 400, "bad_request");
+    await expectError(await gatewayRequest(hostId, "not an id", freshIp()), 400, "bad_request");
+    await expectError(await gatewayRequest(hostId, "acct-a", freshIp(), false), 426, "upgrade_required");
+    const host = await connectHost(hostId, newSecret());
+    const response = await gatewayRequest(hostId, "acct-c", freshIp());
+    expect(response.status).toBe(101);
+    expect((await host.nextFrame()).type).toBe(OPEN);
   });
 
   it("closes a rate-limited guest before any Durable Object is reached", async () => {

@@ -1,9 +1,9 @@
-// OAuth clients: redirect URI rules, dynamic registration (RFC 7591) with a stateless sealed
-// client id, and Client ID Metadata Documents (an https client id the gateway fetches).
+// OAuth clients: redirect URI rules, dynamic registration (RFC 7591) with a stateless client id
+// that is the registered metadata itself, and Client ID Metadata Documents (an https client id
+// the gateway fetches).
 
-import { isRecord } from "./http";
-import type { Keyring } from "./seal";
-import type { ClientToken } from "./tokens";
+import { b64url, fromB64url, fromUtf8, randomId, utf8 } from "./bytes";
+import { BodyError, cleanText, isRecord, readCapped } from "./http";
 
 export interface Client {
   client_id: string;
@@ -15,6 +15,8 @@ export const MAX_REDIRECT_URIS = 10;
 export const MAX_REDIRECT_URI_LENGTH = 2048;
 const MAX_CLIENT_NAME = 100;
 const MAX_CLIENT_ID_LENGTH = 8192;
+/** A DCR client id: this prefix, then base64url of the JSON of RegisteredClient. */
+const DCR_PREFIX = "c1.";
 const CIMD_MAX_BYTES = 5 * 1024;
 const CIMD_TIMEOUT_MS = 5_000;
 const LOOPBACK_HOSTS: Record<string, true> = { "127.0.0.1": true, "[::1]": true, localhost: true };
@@ -58,8 +60,7 @@ export function redirectMatches(registered: readonly string[], requested: string
 }
 
 function cleanName(value: unknown, fallback: string): string {
-  if (typeof value !== "string") return fallback;
-  const name = value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, "").trim().slice(0, MAX_CLIENT_NAME);
+  const name = cleanText(value)?.slice(0, MAX_CLIENT_NAME) ?? "";
   return name === "" ? fallback : name;
 }
 
@@ -89,12 +90,28 @@ function checkMetadata(body: Record<string, unknown>): { name: string; redirect_
   return { name: cleanName(body.client_name, redirectHost(redirect_uris[0]!)), redirect_uris };
 }
 
-/** RFC 7591 registration. The client id is the sealed metadata, so nothing is stored. */
-export async function register(keys: Keyring, body: Record<string, unknown>, now: number): Promise<Record<string, unknown>> {
+/** What a DCR client id carries. `n` makes each registration's id its own, so a refresh token
+ *  bound to it (RefreshToken.ch) is bound to that registration. */
+interface RegisteredClient {
+  name: string;
+  redirect_uris: string[];
+  iat: number;
+  n: string;
+}
+
+/**
+ * RFC 7591 registration. Nothing is stored and nothing is sealed: the client id is the checked
+ * metadata, encoded, and resolveClient checks it again on every use. Registration is open, so an
+ * id someone writes by hand is no more than registering it, and the id depends on no gateway key:
+ * rotating SEAL_KEYS never strands a registered client.
+ */
+export function register(body: Record<string, unknown>, now: number): Record<string, unknown> {
   const { name, redirect_uris } = checkMetadata(body);
-  const client: ClientToken = { name, redirect_uris, iat: Math.floor(now / 1000) };
+  const client: RegisteredClient = { name, redirect_uris, iat: Math.floor(now / 1000), n: randomId() };
+  const client_id = DCR_PREFIX + b64url(utf8(JSON.stringify(client)));
+  if (client_id.length > MAX_CLIENT_ID_LENGTH) throw new ClientError("client metadata is too long");
   return {
-    client_id: await keys.seal("client", client),
+    client_id,
     client_id_issued_at: client.iat,
     client_name: name,
     redirect_uris,
@@ -102,6 +119,19 @@ export async function register(keys: Keyring, body: Record<string, unknown>, now
     response_types: ["code"],
     token_endpoint_auth_method: "none",
   };
+}
+
+function decodeRegistered(clientId: string): Client {
+  const bytes = clientId.startsWith(DCR_PREFIX) ? fromB64url(clientId.slice(DCR_PREFIX.length)) : null;
+  let body: unknown = null;
+  try {
+    body = bytes === null ? null : JSON.parse(fromUtf8(bytes));
+  } catch {
+    body = null;
+  }
+  if (!isRecord(body) || typeof body.iat !== "number" || typeof body.n !== "string") throw new ClientError("unknown client_id");
+  const { name, redirect_uris } = checkMetadata({ client_name: body.name, redirect_uris: body.redirect_uris });
+  return { client_id: clientId, name, redirect_uris };
 }
 
 /** A Client ID Metadata Document URL: https, a path, no fragment, credentials, IP literal or
@@ -120,30 +150,6 @@ export function cimdUrl(clientId: string): URL | null {
   return url;
 }
 
-async function readCapped(response: Response, max: number): Promise<string> {
-  if (response.body === null) return "";
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let length = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    length += value.length;
-    if (length > max) {
-      await reader.cancel();
-      throw new ClientError("client metadata document is too large");
-    }
-    chunks.push(value);
-  }
-  const bytes = new Uint8Array(length);
-  let at = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, at);
-    at += chunk.length;
-  }
-  return new TextDecoder().decode(bytes);
-}
-
 async function fetchMetadataDocument(url: URL): Promise<Client> {
   let response: Response;
   try {
@@ -157,9 +163,9 @@ async function fetchMetadataDocument(url: URL): Promise<Client> {
   }
   let body: unknown;
   try {
-    body = JSON.parse(await readCapped(response, CIMD_MAX_BYTES));
+    body = JSON.parse(fromUtf8(await readCapped(response.body, CIMD_MAX_BYTES)));
   } catch (error) {
-    if (error instanceof ClientError) throw error;
+    if (error instanceof BodyError) throw new ClientError("client metadata document is too large");
     throw new ClientError("client metadata document is not JSON");
   }
   if (!isRecord(body)) throw new ClientError("client metadata document is not an object");
@@ -168,15 +174,13 @@ async function fetchMetadataDocument(url: URL): Promise<Client> {
   return { client_id: url.href, name, redirect_uris };
 }
 
-/** The client a client_id names: a sealed DCR id, or a metadata document URL. */
-export async function resolveClient(keys: Keyring, clientId: string): Promise<Client> {
+/** The client a client_id names: a DCR id, or a metadata document URL. */
+export async function resolveClient(clientId: string): Promise<Client> {
   if (clientId.length === 0 || clientId.length > MAX_CLIENT_ID_LENGTH) throw new ClientError("unknown client_id");
   if (clientId.startsWith("https://")) {
     const url = cimdUrl(clientId);
     if (url === null || url.href !== clientId) throw new ClientError("client_id is not an allowed metadata document URL");
     return fetchMetadataDocument(url);
   }
-  const client = await keys.unseal<ClientToken>("client", clientId);
-  if (client === null) throw new ClientError("unknown client_id");
-  return { client_id: clientId, name: client.name, redirect_uris: client.redirect_uris };
+  return decodeRegistered(clientId);
 }

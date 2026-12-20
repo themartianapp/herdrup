@@ -9,6 +9,8 @@ export interface Env {
   /** herdrup-accounts: GET /v1/account verifies an app's account bearer. */
   ACCOUNTS_SVC: Fetcher;
   OAUTH_LIMIT: RateLimit;
+  TOKEN_LIMIT: RateLimit;
+  REGISTER_LIMIT: RateLimit;
   STATUS_LIMIT: RateLimit;
   APP_LIMIT: RateLimit;
   MCP_LIMIT: RateLimit;

@@ -4,14 +4,13 @@
 // stay in MCP_SEAL_KEYS until the tokens they sealed have expired, so rotation logs no one out.
 //
 // The gateway keeps no token state of its own: access and refresh tokens carry the connection's
-// machines and its Noise private key, DCR client ids carry the client's metadata, and an
-// authorization code carries the pending request's id.
+// machines and its Noise private key, and an authorization code carries the pending request's id.
 
 import { x25519 } from "@noble/curves/ed25519.js";
 import { b64url, fromB64any, fromB64url, fromUtf8, randomBytes, utf8 } from "./bytes";
 import type { Env } from "./env";
 
-export type TokenType = "at" | "rt" | "client" | "code";
+export type TokenType = "at" | "rt" | "code";
 
 const VERSION = "v1";
 const KID = /^[A-Za-z0-9_-]{1,32}$/;

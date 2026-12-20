@@ -150,7 +150,8 @@ describe("tools over the relay", () => {
     const one = scriptedHost();
     const two = scriptedHost();
     const offline = fakeHost(() => ({ result: {} }));
-    const { tokens, devicePub } = await connect(accounts, [one, two, offline]);
+    const account = `acct-${crypto.randomUUID()}`;
+    const { tokens, devicePub } = await connect(accounts, [one, two, offline], account);
     const result = await callTool(tokens.access_token, "list_agents");
     expect(result.isError).toBeUndefined();
     const content = result.structuredContent as { agents: Record<string, unknown>[]; errors: Record<string, unknown>[] };
@@ -170,7 +171,10 @@ describe("tools over the relay", () => {
     expect(content.errors).toEqual([{ machine: machineFor(offline).machine_label, host_id: offline.hostId, message: "the machine is offline" }]);
     for (const host of [one, two]) {
       expect(host.hellos).toEqual([{ guestPublic: devicePub, hello: { v: 1, mode: "mcp" } }]);
-      expect(host.ips).toEqual(["198.51.100.7"]);
+      // The relay limits gateway connects per account: the MCP client's IP (shared by every
+      // user of one AI app) is not forwarded.
+      expect(host.relayAccounts).toEqual([account]);
+      expect(host.ips).toEqual([null]);
     }
     expect(JSON.parse(result.content[0]!.text)).toEqual(content);
   });
@@ -249,6 +253,43 @@ describe("tools over the relay", () => {
     expect(sent.isError).toBeUndefined();
   });
 
+  it("send_message: a connection lost after the prompt was written reports unknown delivery and never resends", async () => {
+    let drop = true;
+    const host = scriptedHost({
+      "agent.prompt": () => (drop ? "drop" : { result: { delivery: "submitted" } }),
+    });
+    const { tokens } = await connect(accounts, [host]);
+    const agent = `${host.hostId}/t1`;
+    const prompts = () => host.calls.filter((call) => call.method === "agent.prompt");
+    const first = await callTool(tokens.access_token, "send_message", { agent, message: "hi", client_turn_id: "k" });
+    expect(first.isError).toBeUndefined();
+    expect(first.structuredContent).toMatchObject({ agent, turn_id: "turn-9", delivery: "unknown" });
+    drop = false;
+    const retry = await callTool(tokens.access_token, "send_message", { agent, message: "hi", client_turn_id: "k" });
+    expect(retry.structuredContent).toEqual(first.structuredContent);
+    expect(prompts()).toHaveLength(1);
+
+    drop = true;
+    const untracked = await callTool(tokens.access_token, "send_message", { agent, message: "hi" });
+    expect(untracked.isError).toBeUndefined();
+    expect(untracked.structuredContent).toMatchObject({ delivery: "unknown" });
+  });
+
+  it("send_message: a connection lost before the prompt was written can be retried", async () => {
+    let drop = true;
+    const host = scriptedHost({
+      "agent.transcript": () => (drop ? "drop" : { result: { type: "agent_transcript", entries: [], after: "turn-3" } }),
+    });
+    const { tokens } = await connect(accounts, [host]);
+    const agent = `${host.hostId}/t1`;
+    const failed = await callTool(tokens.access_token, "send_message", { agent, message: "hi", client_turn_id: "k" });
+    expect(failed.isError).toBe(true);
+    drop = false;
+    const sent = await callTool(tokens.access_token, "send_message", { agent, message: "hi", client_turn_id: "k" });
+    expect(sent.structuredContent).toEqual({ agent, turn_id: "turn-3", delivery: "submitted" });
+    expect(host.calls.filter((call) => call.method === "agent.prompt")).toHaveLength(1);
+  });
+
   it("answer_question: an option or form values for the pending ask", async () => {
     const host = scriptedHost();
     const { tokens } = await connect(accounts, [host]);
@@ -295,7 +336,7 @@ describe("tools over the relay", () => {
         now += ms;
       },
     };
-    const result = await runTool({ env, token: token!, clientIp: "198.51.100.7", clock }, "wait_for_reply", { agent: `${host.hostId}/t1`, turn_id: "turn-1", timeout_seconds: 600 });
+    const result = await runTool({ env, token: token!, clock }, "wait_for_reply", { agent: `${host.hostId}/t1`, turn_id: "turn-1", timeout_seconds: 600 });
     expect(result?.structuredContent).toMatchObject({ status: "waiting", agent_status: "working", turn_id: "turn-1" });
     expect(now - 1_000_000).toBeLessThanOrEqual(MAX_WAIT_SECONDS * 1000);
     expect(now - 1_000_000).toBeGreaterThan(MAX_WAIT_SECONDS * 1000 - 2 * POLL_INTERVAL_MS);

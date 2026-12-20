@@ -4,7 +4,7 @@
 // call fits a Worker request. Agents are "<host_id>/<terminal_id>". Each machine call is one
 // Noise session over the relay, closed when the tool call ends.
 
-import type { McpAccount } from "./accounts";
+import { accountStub } from "./accounts";
 import { fromB64url, utf8 } from "./bytes";
 import type { Env } from "./env";
 import { isRecord } from "./http";
@@ -130,7 +130,6 @@ export const realClock: Clock = {
 export interface ToolContext {
   env: Env;
   token: AccessToken;
-  clientIp: string;
   clock: Clock;
 }
 
@@ -180,7 +179,7 @@ function resolveAgent(ctx: ToolContext, args: Record<string, unknown>): Target {
 async function withSession<T>(ctx: ToolContext, machine: TokenMachine, body: (session: Session) => Promise<T>): Promise<T> {
   const secret = fromB64url(ctx.token.priv);
   if (secret === null || secret.length !== 32) throw new ToolError("this connection is damaged; reconnect it in HerdrUp");
-  const session = await openSession(ctx.env, machine, secret, { clientIp: ctx.clientIp });
+  const session = await openSession(ctx.env, machine, secret, { account: ctx.token.acct });
   try {
     return await body(session);
   } catch (error) {
@@ -344,15 +343,21 @@ async function sendMessage(ctx: ToolContext, args: Record<string, unknown>): Pro
   const clientTurnId = str(args, "client_turn_id");
   if (clientTurnId !== undefined && (clientTurnId === "" || clientTurnId.length > MAX_TURN_ID)) throw new ToolError(`client_turn_id must be 1 to ${MAX_TURN_ID} characters`);
 
-  const account: DurableObjectStub<McpAccount> | null = clientTurnId === undefined ? null : ctx.env.ACCOUNTS.get(ctx.env.ACCOUNTS.idFromName(ctx.token.acct));
+  const account = clientTurnId === undefined ? null : accountStub(ctx.env, ctx.token.acct);
   const turnKey = `${target.agent}\n${clientTurnId}`;
   if (account !== null) {
     const begun = await account.beginTurn(ctx.token.cid, turnKey, ctx.clock.now());
     if (begun.state === "done") return JSON.parse(begun.result) as Record<string, unknown>;
     if (begun.state === "pending") throw new ToolError("a message with this client_turn_id is still being sent; call again shortly");
+    if (begun.state === "unknown") return deliveryUnknown(target.agent, null);
   }
+  // Until agent.prompt is written, a failure means herdr never had the message: the turn is
+  // forgotten and a retry sends it. After that, only herdr's own refusal (an RPC error) means
+  // the same; a timeout or a dropped socket may follow a delivery, so the call reports that it
+  // doesn't know and the turn keeps that answer: a retry never sends the message twice.
+  let result: Record<string, unknown>;
   try {
-    const result = await withSession(ctx, target.machine, async (session) => {
+    result = await withSession(ctx, target.machine, async (session) => {
       let turnId: string | null = null;
       try {
         const page = await transcript(session, target.terminal, { limit: 1 });
@@ -360,7 +365,14 @@ async function sendMessage(ctx: ToolContext, args: Record<string, unknown>): Pro
       } catch (error) {
         if (!isUnsupported(error)) throw error;
       }
-      const prompted = await session.call("agent.prompt", { target: target.terminal, text: message, wait: PROMPT_WAIT });
+      if (account !== null) await account.markTurnSent(ctx.token.cid, turnKey);
+      let prompted: Record<string, unknown>;
+      try {
+        prompted = await session.call("agent.prompt", { target: target.terminal, text: message, wait: PROMPT_WAIT });
+      } catch (error) {
+        if (error instanceof RpcError) throw error;
+        return deliveryUnknown(target.agent, turnId);
+      }
       const delivery = typeof prompted.delivery === "string" ? prompted.delivery : "submitted";
       return {
         agent: target.agent,
@@ -369,12 +381,22 @@ async function sendMessage(ctx: ToolContext, args: Record<string, unknown>): Pro
         ...(delivery === "written_to_pty" ? { note: "Sent to terminal; agent submission not verified" } : {}),
       };
     });
-    if (account !== null) await account.finishTurn(ctx.token.cid, turnKey, JSON.stringify(result));
-    return result;
   } catch (error) {
     if (account !== null) await account.abortTurn(ctx.token.cid, turnKey);
     throw error;
   }
+  if (account !== null) await account.finishTurn(ctx.token.cid, turnKey, JSON.stringify(result));
+  return result;
+}
+
+/** send_message's answer when the message was written to herdr but no reply came back. */
+function deliveryUnknown(agent: string, turnId: string | null): Record<string, unknown> {
+  return {
+    agent,
+    turn_id: turnId,
+    delivery: "unknown",
+    note: "The machine stopped answering after the message was sent, so it may have reached the agent. It was not sent again: read the agent before sending it again.",
+  };
 }
 
 async function waitForReply(ctx: ToolContext, args: Record<string, unknown>): Promise<Record<string, unknown>> {

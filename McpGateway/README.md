@@ -18,17 +18,17 @@ grant and serves only the MCP method set on the granted agents.
 |---|---|
 | `GET /.well-known/oauth-protected-resource` (also `…/mcp`) | RFC 9728 metadata: resource `https://mcp.herdrup.app/mcp` |
 | `GET /.well-known/oauth-authorization-server` (also `…/mcp`) | RFC 8414 metadata: S256 only, code flow, `none` client auth, DCR, CIMD |
-| `POST /oauth/register` | RFC 7591, public clients only. The `client_id` is the sealed client metadata, so nothing is stored |
-| `GET /oauth/authorize` | The approval page. It shows the human code, links `herdrup://mcp-connect?gateway=…&request=R` and polls `GET /oauth/authorize/R/status`. |
+| `POST /oauth/register` | RFC 7591, public clients only. The `client_id` is `c1.` and the base64url client metadata `{name, redirect_uris, iat, n}`, so nothing is stored and no key is involved |
+| `GET /oauth/authorize` | The approval page. It shows the human code the owner types into the app, links `herdrup://mcp-connect?gateway=…&request=R` and polls `GET /oauth/authorize/R/status`. |
 | `GET /oauth/authorize/R/continue` | Bound to the cookie. Once approved: 302 to `redirect_uri?code&state&iss`. Once denied: `error=access_denied`. |
-| `POST /oauth/token` | `authorization_code` (PKCE S256; client, redirect and resource must match; single use; 60 s) and `refresh_token` (rotating) |
-| `POST /oauth/revoke` | RFC 7009: revokes the connection of an access or refresh token. Always 200 |
-| `GET /v1/mcp/requests/R` | App bearer: `{client_name, redirect_host, device_pub, code, expires_ms}` |
-| `POST /v1/mcp/requests/R/approve` | App bearer: `{label, machines: [{host_id, node_pub, relay_url, grant_id, machine_label, agent_count}]}` (1–16 machines) |
+| `POST /oauth/token` | `authorization_code` (PKCE S256; client, redirect and resource must match; single use; 60 s) and `refresh_token` (rotating; `client_id` required and must be the client the token was issued to) |
+| `POST /oauth/revoke` | RFC 7009: ends the connection of an access or refresh token. Always 200 |
+| `GET /v1/mcp/requests/R` | App bearer: `{client_name, redirect_host, device_pub, expires_ms}`. The human code is deliberately absent |
+| `POST /v1/mcp/requests/R/approve` | App bearer: `{code, label, machines: [{host_id, node_pub, relay_url, grant_id, machine_label, agent_count}]}` (1–16 machines). A wrong `code` is 403 `{error: "wrong_code", attempts_left}`; the fifth wrong code denies the request. 409 once the request is no longer pending |
 | `POST /v1/mcp/requests/R/deny` | App bearer |
-| `GET /v1/mcp/connections` | App bearer: `[{cid, label, client_name, machines, created_ms, last_used_ms}]` |
+| `GET /v1/mcp/connections` | App bearer: `[{cid, label, client_name, machines, created_ms, last_used_ms, ended_ms, end_reason}]`, live and ended |
 | `PATCH /v1/mcp/connections/:cid` | App bearer: `{label}` |
-| `DELETE /v1/mcp/connections/:cid` | App bearer: revokes the connection. The app revokes the herdr grants itself. |
+| `DELETE /v1/mcp/connections/:cid` | App bearer: deletes the connection, live or ended, and with it every token that names it. The app revokes the herdr grants itself first. |
 | `POST /mcp` | MCP Streamable HTTP, stateless, JSON responses. `GET /mcp` is 405 |
 
 The app API accepts the HerdrUp account bearer. The gateway verifies it with AccountService
@@ -45,6 +45,10 @@ these additions:
 
 - `send_message` accepts `client_turn_id`. A repeat with the same id within 10 minutes returns
   the first result and does not send again.
+- If the machine stops answering after `send_message` has written `agent.prompt`, the result is
+  `delivery: "unknown"`: the message may have reached the agent. It is not an error, and a repeat
+  with the same `client_turn_id` returns the same answer instead of sending again. Failures before
+  the prompt is written are errors, and such a repeat sends.
 - `wait_for_reply` waits at most 25 s. If the agent is still working, it returns
   `status: "waiting"`.
 - `answer_question` is new.
@@ -68,19 +72,25 @@ npx wrangler deploy
 `wrangler.toml` defines the following:
 
 - The route `mcp.herdrup.app` as a custom domain, with `workers_dev` off.
-- Two service bindings, `RELAY` to `herdrup-guest` and `ACCOUNTS_SVC` to `herdrup-accounts`. Both
-  Workers must already be deployed on the same account.
+- Two service bindings, `RELAY` to `herdrup-guest`'s `McpGatewayRelay` entrypoint and
+  `ACCOUNTS_SVC` to `herdrup-accounts`. Both Workers must already be deployed on the same account,
+  and `herdrup-guest` must already export `McpGatewayRelay`: deploy it first.
 - The SQLite Durable Object classes `McpAccount` and `McpRequest` (migration `v1`).
-- Four per-IP rate limits, all over 60 s:
+- Six rate limits, all over 60 s. Calls an AI app makes from its servers are keyed by the
+  connection or request their token names, because one app's few egress addresses carry all of
+  its users. Everything else, and a token that does not open, is keyed by `CF-Connecting-IP`:
 
-  | Binding | Namespace | Limit |
-  |---|---|---|
-  | `OAUTH_LIMIT` | 3201 | 30 |
-  | `STATUS_LIMIT` | 3202 | 60 |
-  | `APP_LIMIT` | 3203 | 60 |
-  | `MCP_LIMIT` | 3204 | 600 |
+  | Binding | Namespace | Limit | Key |
+  |---|---|---|---|
+  | `OAUTH_LIMIT` | 3201 | 30 | IP: `/oauth/authorize`, `/continue`, and token or revoke calls whose token does not open |
+  | `TOKEN_LIMIT` | 3205 | 10 | `/oauth/token` and `/oauth/revoke`: the code's request or the token's connection |
+  | `REGISTER_LIMIT` | 3206 | 300 | IP: `/oauth/register`, which stores nothing |
+  | `STATUS_LIMIT` | 3202 | 60 | IP: the approval page's status poll |
+  | `APP_LIMIT` | 3203 | 60 | IP: the apps' `/v1/mcp/*` API |
+  | `MCP_LIMIT` | 3204 | 600 | `/mcp`: the access token's connection, or IP without a token that opens |
 
-  Every handler checks its limit before any Durable Object work.
+  Every handler checks its limit before any Durable Object work. A limited OAuth endpoint answers
+  429 `{"error": "temporarily_unavailable"}` with `Retry-After: 60`.
 
 The worker uses no KV, D1, R2 or other new product.
 
@@ -93,29 +103,49 @@ decide whether to offer AI app connections.
    tokens sealed under the old kid still open.
 2. Remove the old kid 90 days later, when the last refresh token sealed under it has expired.
 
-The connection's Noise key is derived from the key of the kid that was current at authorization.
-Removing a kid therefore retires its connections: the owner reconnects them.
+Client ids depend on no key, so registered clients survive any rotation. Removing a kid
+invalidates only what is still sealed under it: pending requests and codes (minutes), and refresh
+tokens not refreshed since the rotation. A connection's Noise secret is derived once, at
+redemption, from the kid current when the request started; it travels inside the tokens, so a
+connection that refreshed after the rotation keeps working. One that did not reconnects. A code
+whose request's kid was removed is refused and recorded as `redemption_failed`.
 
 ## Storage and logging
 
-`McpAccount` is one Durable Object per account id. For each connection it stores the label, the
-client name, a hash of the `client_id`, and the machines as `host_id`, `machine_label`,
-`grant_id` and `agent_count`. It also stores the refresh generation, the creation time and the
-last-use time. Last use is written at most once a minute.
+`McpAccount` is one Durable Object per account id. A connection's id is the id of the request
+that created it. For each connection it stores the label, the client name, a hash of the
+`client_id`, and the machines as `host_id`, `machine_label`, `grant_id` and `agent_count`. It also
+stores the refresh generation, the creation time, the last-use time and, once it ended, when and
+why. Last use is written at most once a minute.
 
-It also keeps `send_message` results for `client_turn_id` for 10 minutes. Deleting a connection
-deletes its row, so any token that names it is revoked. Connections unused for 90 days are pruned,
-and an account holds at most 50 connections.
+Every approval the app makes created herdr grants, so every way an approval ends without the app
+deleting it leaves a row with `ended_ms` and `end_reason`, which the app lists and from which it
+revokes the grants before it deletes the row:
+
+| `end_reason` | When |
+|---|---|
+| `revoked_by_client` | The AI app called `/oauth/revoke` |
+| `refresh_reused` | A spent refresh token was presented again |
+| `idle` | Unused for 90 days, the refresh token's lifetime |
+| `redemption_failed` | The code was redeemed with the wrong client, redirect, resource or verifier, or its kid was removed |
+| `expired_unredeemed` | The approved request expired before its code was redeemed |
+| `too_many_connections` | The account already had 50 live connections |
+
+An ended row's tokens no longer work, and it does not count toward the 50. Only the app's
+`DELETE` removes a row.
+
+It also keeps `send_message` results for `client_turn_id` for 10 minutes, with a flag set just
+before `agent.prompt` is written, so a send whose outcome is unknown is never repeated.
 
 `McpRequest` is one Durable Object per pending authorization. It stores the following:
 
 - the client id and name, the redirect URI, the resource, the PKCE challenge and the state;
-- a SHA-256 hash of the browser cookie, and the 8-character human code;
+- a SHA-256 hash of the browser cookie, the 8-character human code and the count of wrong codes;
 - the seal kid;
 - once approved, the account and the machines.
 
-The request expires after 15 minutes. An alarm erases it then, and it is also erased when its code
-is redeemed.
+The request expires after 15 minutes. An alarm erases it then, first recording an approved request
+in `McpAccount` as `expired_unredeemed`. It is also erased when its code is redeemed.
 
 Neither object stores a token or a Noise private key. A test dumps every table after a full flow
 and checks this.
@@ -127,7 +157,6 @@ Tokens are AES-256-GCM envelopes `v1.<kid>.<nonce>.<ciphertext>`, with the token
 | Access | 1 h | `{cid, acct, exp, priv, machines}` |
 | Refresh | 90 d | the access fields, `gen` and `ch` (hash of the client id) |
 | Code | 60 s | `{rid, jti, exp}` |
-| Client id | — | `{name, redirect_uris, iat}` |
 
 `priv` is the connection's X25519 secret: `HKDF-SHA256(seal key, salt = request id, info =
 "herdrup-mcp noise v1")`. The approval page's `device_pub` is its public key.
@@ -147,12 +176,23 @@ message text.
 - **The relay cannot read or forge traffic.** Each session is Noise IK to the host key the owner
   approved (`node_pub` from the grant). A machine that does not hold that key cannot complete the
   handshake.
-- **Refresh tokens rotate.** If a spent refresh token is presented again, the whole connection is
-  revoked. A refresh by another client is refused.
+- **Refresh tokens rotate and are bound to their client.** If a spent refresh token is presented
+  again, the connection ends (`refresh_reused`). A refresh must send `client_id`, and it must be
+  the client the token was issued to; otherwise it is refused and the token stays usable by its
+  owner.
 - **Authorization is bound to the browser that started it.** The code is only issued to the
-  browser holding the request's `__Host-` cookie. The owner compares the human code shown in the
-  app with the one on the page. Errors that occur before the redirect URI is validated render
-  HTML and never redirect.
+  browser holding the request's `__Host-` cookie. Errors that occur before the redirect URI is
+  validated render HTML and never redirect.
+- **Approval needs the code from the page.** An attacker can start an authorization and send the
+  owner its `herdrup://` link; approving it would hand the attacker's browser a connection. The
+  app API therefore never returns the human code: the owner types the code they see on the page
+  into the app, and the gateway compares it in constant time. Five wrong codes deny the request.
+  An attacker who also persuades the owner to type a code the attacker relays remains a phishing
+  risk the code cannot remove; the app says where the code must come from.
+- **App contract (slices 3 and 4).** The app asks for the code before it creates any herdr grant,
+  sends it with the approval, and when the approval fails (wrong code, denied, expired) revokes
+  the grants it just created. It lists ended connections, revokes their grants and then deletes
+  them.
 - **CIMD fetches are constrained.** Client metadata documents are fetched only from public
   `https` hostnames, without redirects, within 5 s and 5 KB, and must name their own URL as
   `client_id`.
@@ -161,19 +201,17 @@ message text.
 - **Pages are locked down.** The approval and error pages use a nonce CSP with `default-src 'none'`
   and load no external scripts or styles.
 
-### The relay's per-IP guest limit
+### The relay's guest limit
 
-`herdrup-guest` counts each guest WebSocket against `GUEST_CONNECT_LIMIT` (30 per 60 s), keyed by
-`CF-Connecting-IP`, or `"unknown"` when the header is absent. A service-binding request carries no
-client IP of its own.
+`herdrup-guest` counts each browser guest WebSocket against `GUEST_CONNECT_LIMIT` (30 per 60 s),
+keyed by `CF-Connecting-IP`. Claude and ChatGPT call from shared egress addresses, so keying the
+gateway's sessions by the MCP client's IP would make every user of one AI app share 30 sessions a
+minute.
 
-Without the header, every MCP session would share the single `"unknown"` bucket. The gateway
-therefore forwards the MCP client's `CF-Connecting-IP` on every relay upgrade, and on the
-AccountService call. The relay's limit then applies per MCP client exactly as it does per browser
-guest; it is not bypassed.
-
-Claude and ChatGPT call from shared egress addresses. Each tool call opens one session per machine
-it touches, and `list_agents` touches every machine. Heavy use from one of those apps can
-therefore hit the 30/min limit, and the tool reports "too many connections to the machine right
-now". Raising this limit for the gateway would need a change in GuestRelay, for example a
-separate limit for service-binding traffic.
+The gateway therefore does not use the public guest route. `RELAY` binds to `herdrup-guest`'s
+`McpGatewayRelay` entrypoint, which only a service binding can reach. Each upgrade names the
+connection's account in `X-Herdr-Mcp-Account`, and the relay counts it against
+`GATEWAY_CONNECT_LIMIT` (120 per 60 s) per account. The gateway forwards no client IP. The public
+route ignores that header, so a browser cannot choose its bucket. Each tool call opens one
+session per machine it touches; if an account exceeds its limit, the tool reports "too many
+connections to the machine right now".

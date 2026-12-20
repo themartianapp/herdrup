@@ -67,8 +67,9 @@ export interface ApprovalView {
   humanCode: string;
 }
 
-/** The page the client opens: what is connecting, how to approve it in HerdrUp, and a poll that
- *  continues to the client once the app approves. */
+/** The page the client opens: what is connecting, the human code to type in HerdrUp (proof that
+ *  whoever approves is looking at this page), and a poll that continues to the client once the
+ *  app approves. */
 export function approvalPage(view: ApprovalView): Response {
   const appLink = `herdrup://mcp-connect?gateway=${encodeURIComponent(ISSUER)}&request=${encodeURIComponent(view.rid)}`;
   const statusUrl = `/oauth/authorize/${view.rid}/status`;
@@ -77,7 +78,7 @@ export function approvalPage(view: ApprovalView): Response {
 <p><strong>${escape(view.clientName)}</strong> (returns to <strong>${escape(view.redirectHost)}</strong>) wants to read and message agents you choose.</p>
 <p>Open HerdrUp on your Mac, iPhone or iPad to choose the agents.</p>
 <p><a class="button" href="${escape(appLink)}">Open HerdrUp</a></p>
-<p>Check that HerdrUp shows this code:</p>
+<p>HerdrUp asks for this code before it connects anything. Type it there:</p>
 <p class="code">${escape(view.humanCode)}</p>
 <p id="status" class="muted" role="status">Waiting for approval in HerdrUp…</p>
 <noscript><p><a class="button" href="${escape(continueUrl)}">I approved it in HerdrUp, continue</a></p></noscript>`;

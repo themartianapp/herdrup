@@ -2,13 +2,13 @@
 // the authorize page, the code and refresh grants, and revocation. Authorization happens in
 // HerdrUp: the browser only waits on the page while the owner picks the agents in the app.
 
-import type { McpAccount } from "./accounts";
+import { accountStub } from "./accounts";
 import { b64url, constantTimeEqual, ID_PATTERN, randomBytes, randomId, sha256b64 } from "./bytes";
 import { ClientError, redirectHost, redirectMatches, register, resolveClient, type Client } from "./clients";
 import { ACCESS_TTL_MS, CODE_TTL_MS, ISSUER, REFRESH_TTL_MS, REQUEST_TTL_MS, RESOURCE, type Env } from "./env";
-import { BodyError, json, log, readJsonObject, readText, underLimit, type Endpoint } from "./http";
+import { BodyError, clientIp, json, log, readJsonObject, readText, underLimit, type Endpoint } from "./http";
 import { approvalPage, errorPage, notYetPage } from "./pages";
-import type { Redeemed } from "./requests";
+import { connectionInput, type Redeemed } from "./requests";
 import { Keyring } from "./seal";
 import type { AccessToken, CodeToken, RefreshToken, TokenMachine } from "./tokens";
 
@@ -48,6 +48,11 @@ export function authorizationServerMetadata(): Response {
 const oauthError = (status: number, error: string, description?: string): Response =>
   json(status, description === undefined ? { error } : { error, error_description: description });
 
+/** A rate-limited token, revocation or registration call (RFC 6749 §5.2 shape). MCP clients
+ *  treat temporarily_unavailable as transient: they keep their tokens and retry. */
+const limited = (): Response =>
+  json(429, { error: "temporarily_unavailable", error_description: "too many requests; retry in a minute" }, { "Retry-After": "60" });
+
 /** The resource parameter names this server's MCP endpoint (RFC 8707); a trailing slash is
  *  tolerated because clients derive it from the URL they were given. */
 const isOurResource = (resource: string): boolean => resource === RESOURCE || resource === `${RESOURCE}/`;
@@ -83,9 +88,7 @@ function keyring(env: Env, endpoint: Endpoint): Keyring | Response {
 
 export async function handleRegister(request: Request, env: Env): Promise<Response> {
   if (request.method !== "POST") return json(405, { error: "method_not_allowed" }, { Allow: "POST" });
-  if (!(await underLimit(env.OAUTH_LIMIT, request))) return oauthError(429, "slow_down");
-  const keys = keyring(env, "/oauth/register");
-  if (keys instanceof Response) return keys;
+  if (!(await underLimit(env.REGISTER_LIMIT, request))) return limited();
   let body: Record<string, unknown>;
   try {
     body = await readJsonObject(request, MAX_FORM_BYTES);
@@ -93,7 +96,7 @@ export async function handleRegister(request: Request, env: Env): Promise<Respon
     return oauthError(400, "invalid_client_metadata", "the body must be a JSON object");
   }
   try {
-    const registered = await register(keys, body, Date.now());
+    const registered = register(body, Date.now());
     log("/oauth/register", "registered");
     return json(201, registered);
   } catch (error) {
@@ -125,7 +128,7 @@ export async function handleAuthorize(request: Request, env: Env): Promise<Respo
   if (clientId === null) return errorPage(400, "The request has no client_id.");
   let client: Client;
   try {
-    client = await resolveClient(keys, clientId);
+    client = await resolveClient(clientId);
   } catch (error) {
     if (!(error instanceof ClientError)) throw error;
     log("/oauth/authorize", "bad_client");
@@ -228,8 +231,6 @@ async function readForm(request: Request): Promise<URLSearchParams | null> {
   }
 }
 
-const accountStub = (env: Env, account: string): DurableObjectStub<McpAccount> => env.ACCOUNTS.get(env.ACCOUNTS.idFromName(account));
-
 async function tokenResponse(keys: Keyring, base: Omit<AccessToken, "exp">, gen: number, clientHash: string, now: number): Promise<Response> {
   const access: AccessToken = { ...base, exp: now + ACCESS_TTL_MS };
   const refresh: RefreshToken = { ...base, exp: now + REFRESH_TTL_MS, gen, ch: clientHash };
@@ -253,9 +254,14 @@ async function checkRedeemed(redeemed: Redeemed, form: URLSearchParams): Promise
   return null;
 }
 
-async function codeGrant(env: Env, keys: Keyring, form: URLSearchParams, now: number): Promise<Response> {
-  const codeText = form.get("code");
-  const code = codeText === null ? null : await keys.unseal<CodeToken>("code", codeText);
+/** The token's rate-limit key: the connection or request it names, so every user behind one AI
+ *  app's shared address has a budget of their own. A token that doesn't open spends the
+ *  caller's per-IP OAUTH_LIMIT instead. */
+async function tokenUnderLimit(env: Env, request: Request, key: string | null): Promise<boolean> {
+  return key === null ? underLimit(env.OAUTH_LIMIT, clientIp(request)) : underLimit(env.TOKEN_LIMIT, key);
+}
+
+async function codeGrant(env: Env, keys: Keyring, code: CodeToken | null, form: URLSearchParams, now: number): Promise<Response> {
   if (code === null || code.exp <= now || !ID_PATTERN.test(code.rid)) {
     log("/oauth/token", "bad_code");
     return oauthError(400, "invalid_grant", "the code is invalid or expired");
@@ -265,69 +271,82 @@ async function codeGrant(env: Env, keys: Keyring, form: URLSearchParams, now: nu
     log("/oauth/token", "code_used");
     return oauthError(400, "invalid_grant", "the code is invalid, expired or already used");
   }
+  // The request is gone now, so from here every refusal records the approval as an ended
+  // connection: the app created herdr grants for it.
+  const input = await connectionInput(redeemed);
+  const account = accountStub(env, redeemed.account);
   const mismatch = await checkRedeemed(redeemed, form);
   if (mismatch !== null) {
     log("/oauth/token", "code_mismatch");
+    await account.recordEnded(redeemed.rid, input, "redemption_failed", now);
     return oauthError(400, "invalid_grant", mismatch);
   }
   const secret = await keys.noiseSecret(redeemed.kid, redeemed.rid);
   if (secret === null) {
     log("/oauth/token", "kid_retired");
+    await account.recordEnded(redeemed.rid, input, "redemption_failed", now);
     return oauthError(400, "invalid_grant", "the authorization expired");
   }
-  const clientHash = await sha256b64(redeemed.client_id);
-  const created = await accountStub(env, redeemed.account).create(
-    {
-      label: redeemed.label,
-      client_name: redeemed.client_name,
-      client_hash: clientHash,
-      machines: redeemed.machines.map(({ host_id, machine_label, grant_id, agent_count }) => ({ host_id, machine_label, grant_id, agent_count })),
-    },
-    now,
-  );
+  const created = await account.create(redeemed.rid, input, now);
   if (created === null) {
     log("/oauth/token", "too_many_connections");
     return oauthError(400, "invalid_grant", "this HerdrUp account has too many AI app connections; remove one in HerdrUp");
   }
   const machines: TokenMachine[] = redeemed.machines.map(({ host_id, node_pub, relay_url, grant_id, machine_label }) => ({ host_id, node_pub, relay_url, grant_id, machine_label }));
   log("/oauth/token", "issued");
-  return tokenResponse(keys, { cid: created.cid, acct: redeemed.account, priv: b64url(secret), machines }, created.gen, clientHash, now);
+  return tokenResponse(keys, { cid: created.cid, acct: redeemed.account, priv: b64url(secret), machines }, created.gen, input.client_hash, now);
 }
 
-async function refreshGrant(env: Env, keys: Keyring, form: URLSearchParams, now: number): Promise<Response> {
-  const text = form.get("refresh_token");
-  const refresh = text === null ? null : await keys.unseal<RefreshToken>("rt", text);
+async function refreshGrant(env: Env, keys: Keyring, refresh: RefreshToken | null, form: URLSearchParams, now: number): Promise<Response> {
   if (refresh === null || refresh.exp <= now) {
     log("/oauth/token", "bad_refresh");
     return oauthError(400, "invalid_grant", "the refresh token is invalid or expired");
   }
   const resource = form.get("resource");
   if (resource !== null && !isOurResource(resource)) return oauthError(400, "invalid_target");
+  // A public client authenticates nothing but its id (RFC 6749 §6), so the refresh token is
+  // bound to the id it was issued to and the id is required.
   const clientId = form.get("client_id");
-  const clientHash = clientId === null ? null : await sha256b64(clientId);
+  if (clientId === null) return oauthError(400, "invalid_request", "client_id is required");
+  const clientHash = await sha256b64(clientId);
+  if (!constantTimeEqual(clientHash, refresh.ch)) {
+    log("/oauth/token", "refresh_wrong_client");
+    return oauthError(400, "invalid_grant", "the refresh token was issued to another client");
+  }
   const gen = await accountStub(env, refresh.acct).rotate(refresh.cid, refresh.gen, clientHash, now);
   if (gen === null) {
     log("/oauth/token", "refresh_refused");
     return oauthError(400, "invalid_grant", "the connection was revoked or the refresh token was already used");
   }
   log("/oauth/token", "refreshed");
-  return tokenResponse(keys, { cid: refresh.cid, acct: refresh.acct, priv: refresh.priv, machines: refresh.machines }, gen, refresh.ch, now);
+  return tokenResponse(keys, { cid: refresh.cid, acct: refresh.acct, priv: refresh.priv, machines: refresh.machines }, gen, clientHash, now);
 }
 
 export async function handleToken(request: Request, env: Env): Promise<Response> {
   if (request.method !== "POST") return json(405, { error: "method_not_allowed" }, { Allow: "POST" });
-  if (!(await underLimit(env.OAUTH_LIMIT, request))) return oauthError(429, "slow_down");
   const keys = keyring(env, "/oauth/token");
   if (keys instanceof Response) return keys;
   const form = await readForm(request);
-  if (form === null) return oauthError(400, "invalid_request", "the body must be application/x-www-form-urlencoded");
+  if (form === null) {
+    if (!(await underLimit(env.OAUTH_LIMIT, request))) return limited();
+    return oauthError(400, "invalid_request", "the body must be application/x-www-form-urlencoded");
+  }
   const now = Date.now();
   switch (form.get("grant_type")) {
-    case "authorization_code":
-      return codeGrant(env, keys, form, now);
-    case "refresh_token":
-      return refreshGrant(env, keys, form, now);
+    case "authorization_code": {
+      const text = form.get("code");
+      const code = text === null ? null : await keys.unseal<CodeToken>("code", text);
+      if (!(await tokenUnderLimit(env, request, code === null ? null : `rid:${code.rid}`))) return limited();
+      return codeGrant(env, keys, code, form, now);
+    }
+    case "refresh_token": {
+      const text = form.get("refresh_token");
+      const refresh = text === null ? null : await keys.unseal<RefreshToken>("rt", text);
+      if (!(await tokenUnderLimit(env, request, refresh === null ? null : `cid:${refresh.cid}`))) return limited();
+      return refreshGrant(env, keys, refresh, form, now);
+    }
     default:
+      if (!(await underLimit(env.OAUTH_LIMIT, request))) return limited();
       return oauthError(400, "unsupported_grant_type");
   }
 }
@@ -336,22 +355,24 @@ export async function handleToken(request: Request, env: Env): Promise<Response>
  *  the answer says nothing about the token. */
 export async function handleRevoke(request: Request, env: Env): Promise<Response> {
   if (request.method !== "POST") return json(405, { error: "method_not_allowed" }, { Allow: "POST" });
-  if (!(await underLimit(env.OAUTH_LIMIT, request))) return oauthError(429, "slow_down");
   const keys = keyring(env, "/oauth/revoke");
   if (keys instanceof Response) return keys;
   const form = await readForm(request);
-  if (form === null) return oauthError(400, "invalid_request", "the body must be application/x-www-form-urlencoded");
-  const token = form.get("token");
+  const token = form?.get("token") ?? null;
+  let payload: AccessToken | null = null;
   if (token !== null) {
-    const hint = form.get("token_type_hint");
+    const hint = form?.get("token_type_hint");
     const order: ("at" | "rt")[] = hint === "access_token" ? ["at", "rt"] : ["rt", "at"];
     for (const typ of order) {
-      const payload = await keys.unseal<AccessToken>(typ, token);
-      if (payload === null) continue;
-      await accountStub(env, payload.acct).revoke(payload.cid);
-      log("/oauth/revoke", "revoked");
-      break;
+      payload = await keys.unseal<AccessToken>(typ, token);
+      if (payload !== null) break;
     }
+  }
+  if (!(await tokenUnderLimit(env, request, payload === null ? null : `cid:${payload.cid}`))) return limited();
+  if (form === null) return oauthError(400, "invalid_request", "the body must be application/x-www-form-urlencoded");
+  if (payload !== null) {
+    await accountStub(env, payload.acct).end(payload.cid, "revoked_by_client", Date.now());
+    log("/oauth/revoke", "revoked");
   }
   return new Response(null, { status: 200, headers: { "Cache-Control": "no-store" } });
 }

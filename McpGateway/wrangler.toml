@@ -49,10 +49,13 @@ class_name = "McpRequest"
 tag = "v1"
 new_sqlite_classes = ["McpAccount", "McpRequest"]
 
-# The relay (GuestRelay, herdrup-guest): each tool call opens /v1/guest/:host_id through it.
+# The relay (GuestRelay, herdrup-guest): each tool call opens /v1/guest/:host_id through it. The
+# McpGatewayRelay entrypoint limits these connects per HerdrUp account instead of per IP; deploy
+# a herdrup-guest that exports it first.
 [[services]]
 binding = "RELAY"
 service = "herdrup-guest"
+entrypoint = "McpGatewayRelay"
 
 # The account service (AccountService, herdrup-accounts): GET /v1/account verifies an app's
 # account bearer for the /v1/mcp/* API.
@@ -60,12 +63,30 @@ service = "herdrup-guest"
 binding = "ACCOUNTS_SVC"
 service = "herdrup-accounts"
 
-# Every limit is keyed by CF-Connecting-IP and checked before any Durable Object or service call.
-# OAUTH_LIMIT: /oauth/register, /oauth/authorize (and /continue), /oauth/token, /oauth/revoke.
+# Every limit is checked before any Durable Object or service call. Calls that come from an AI
+# app's servers (token, revoke, /mcp) are keyed by the connection or request their token names
+# when it opens, because one app's few addresses carry all its users; everything else, and a
+# token that doesn't open, is keyed by CF-Connecting-IP.
+# OAUTH_LIMIT: /oauth/authorize (and /continue) per IP, and /oauth/token and /oauth/revoke calls
+# whose token doesn't open.
 [[ratelimits]]
 name = "OAUTH_LIMIT"
 namespace_id = "3201"
 simple = { limit = 30, period = 60 }
+
+# /oauth/token and /oauth/revoke, keyed by the code's request or the token's connection. A
+# connection refreshes about once an hour.
+[[ratelimits]]
+name = "TOKEN_LIMIT"
+namespace_id = "3205"
+simple = { limit = 10, period = 60 }
+
+# /oauth/register per IP. Registration stores nothing, and AI apps register from shared
+# addresses, often once per user.
+[[ratelimits]]
+name = "REGISTER_LIMIT"
+namespace_id = "3206"
+simple = { limit = 300, period = 60 }
 
 # The approval page polls /oauth/authorize/:id/status every 2 seconds.
 [[ratelimits]]
@@ -79,8 +100,7 @@ name = "APP_LIMIT"
 namespace_id = "3203"
 simple = { limit = 60, period = 60 }
 
-# POST /mcp. MCP clients such as Claude and ChatGPT call from their own servers, so one IP
-# carries many users: this limit only bounds a flood.
+# POST /mcp, keyed by the access token's connection, or by IP without a token that opens.
 [[ratelimits]]
 name = "MCP_LIMIT"
 namespace_id = "3204"

@@ -75,7 +75,39 @@ describe("dynamic client registration", () => {
     expect(response.status).toBe(201);
     const body = (await response.json()) as Record<string, unknown>;
     expect(body).toMatchObject({ client_name: "Claude", token_endpoint_auth_method: "none" });
-    expect(String(body.client_id).startsWith("v1.")).toBe(true);
+    expect(String(body.client_id).startsWith("c1.")).toBe(true);
+  });
+
+  it("issues client_ids that outlive the seal key current at registration", async () => {
+    const bindings = env as unknown as Record<string, string>;
+    const saved = { keys: bindings.MCP_SEAL_KEYS!, kid: bindings.MCP_SEAL_KID! };
+    const clientId = await registerClient();
+    try {
+      // Rotate twice: the key that was current at registration is gone.
+      bindings.MCP_SEAL_KEYS = JSON.stringify({ k2: "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8" });
+      bindings.MCP_SEAL_KID = "k2";
+      const host = idle();
+      accounts.tokens.set("app-a", crypto.randomUUID());
+      const pending = await startAuthorization(clientId);
+      expect((await approve(pending, "app-a", [host])).status).toBe(200);
+      expect((await redeemCode(pending, await continueToCode(pending))).status).toBe(200);
+    } finally {
+      bindings.MCP_SEAL_KEYS = saved.keys;
+      bindings.MCP_SEAL_KID = saved.kid;
+    }
+  });
+
+  it("has its own per-IP budget, apart from the token endpoint", async () => {
+    const ip = { "Content-Type": "application/json", "CF-Connecting-IP": "192.0.2.44" };
+    const body = JSON.stringify({ redirect_uris: [REDIRECT] });
+    for (let i = 0; i < 300; i++) {
+      const response = await SELF.fetch(`${ORIGIN}/oauth/register`, { method: "POST", headers: ip, body });
+      expect(response.status).toBe(201);
+    }
+    const limited = await SELF.fetch(`${ORIGIN}/oauth/register`, { method: "POST", headers: ip, body });
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("Retry-After")).toBe("60");
+    expect(await limited.json()).toMatchObject({ error: "temporarily_unavailable" });
   });
 
   it.each([
@@ -355,6 +387,40 @@ describe("refresh tokens", () => {
     expect(other.status).toBe(400);
     const own = await tokenRequest({ grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: pending.clientId });
     expect(own.status).toBe(200);
+  });
+
+  it("requires the client_id, without spending the refresh token", async () => {
+    const host = idle();
+    const { tokens, pending } = await connect(accounts, [host]);
+    const missing = await tokenRequest({ grant_type: "refresh_token", refresh_token: tokens.refresh_token });
+    expect(missing.status).toBe(400);
+    expect(await missing.json()).toMatchObject({ error: "invalid_request" });
+    const other = await tokenRequest({ grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: await registerClient() });
+    expect(await other.json()).toMatchObject({ error: "invalid_grant" });
+    const own = await tokenRequest({ grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: pending.clientId });
+    expect(own.status).toBe(200);
+    const rotated = (await own.json()) as { refresh_token: string };
+    // The rotated token stays bound to the same client.
+    const stolen = await tokenRequest({ grant_type: "refresh_token", refresh_token: rotated.refresh_token, client_id: await registerClient() });
+    expect(await stolen.json()).toMatchObject({ error: "invalid_grant" });
+    expect((await tokenRequest({ grant_type: "refresh_token", refresh_token: rotated.refresh_token, client_id: pending.clientId })).status).toBe(200);
+  });
+
+  it("limits each connection, not the IP every user of one AI app shares", async () => {
+    const host = idle();
+    const a = await connect(accounts, [host]);
+    const b = await connect(accounts, [host]);
+    const stranger = await registerClient();
+    for (let i = 0; i < 10; i++) {
+      const response = await tokenRequest({ grant_type: "refresh_token", refresh_token: a.tokens.refresh_token, client_id: stranger });
+      expect(response.status).toBe(400);
+    }
+    const limited = await tokenRequest({ grant_type: "refresh_token", refresh_token: a.tokens.refresh_token, client_id: a.pending.clientId });
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("Retry-After")).toBe("60");
+    expect(await limited.json()).toMatchObject({ error: "temporarily_unavailable" });
+    // Same IP, another connection: unaffected.
+    expect((await tokenRequest({ grant_type: "refresh_token", refresh_token: b.tokens.refresh_token, client_id: b.pending.clientId })).status).toBe(200);
   });
 
   it("refuses an access token as a refresh token", async () => {
