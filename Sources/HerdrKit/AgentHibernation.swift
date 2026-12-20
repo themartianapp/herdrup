@@ -229,21 +229,6 @@ public enum AgentHibernation {
         return "Sleeping · since \(time)"
     }
 
-    /// Trailing age text on a sleeping agent's roster row: `"since 06:11"` or nil.
-    public static func rowAgeLabel(
-        sinceUnixMs: UInt64?,
-        now: Date = Date(),
-        calendar: Calendar = .current,
-        locale: Locale = .current,
-        timeZone: TimeZone = .current
-    ) -> String? {
-        guard let time = sinceTimeLabel(sinceUnixMs: sinceUnixMs, now: now,
-                                        calendar: calendar, locale: locale, timeZone: timeZone) else {
-            return nil
-        }
-        return "since \(time)"
-    }
-
     /// Uppercase guest status pill label: `"SLEEPING · SINCE 06:11"` or `"SLEEPING"`.
     public static func guestPillLabel(
         sinceUnixMs: UInt64?,

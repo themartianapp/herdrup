@@ -181,15 +181,9 @@ final class AgentHibernationTests: XCTestCase {
             timeZone: utc.timeZone)
         XCTAssertEqual(note, "Sleeping since 06:11. Sending a message wakes it.")
 
-        let age = AgentHibernation.rowAgeLabel(
-            sinceUnixMs: sinceMs, now: nowSameDay, calendar: utc, locale: locale,
-            timeZone: utc.timeZone)
-        XCTAssertEqual(age, "since 06:11")
-
         // Without timestamp
         XCTAssertEqual(AgentHibernation.headerLabel(sinceUnixMs: nil), "Sleeping")
         XCTAssertEqual(AgentHibernation.chatNote(sinceUnixMs: nil),
                        "Sleeping. Sending a message wakes it.")
-        XCTAssertNil(AgentHibernation.rowAgeLabel(sinceUnixMs: nil))
     }
 }
