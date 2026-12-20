@@ -64,7 +64,7 @@ final class MockAccountService: AccountProviderSignIn, @unchecked Sendable {
     let syncOffline: Bool
 
     private init() {
-        let env = ProcessInfo.processInfo.environment
+        let env = UITestConfig.environment
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [MockAccountURLProtocol.self]
         config.urlCache = nil
@@ -104,7 +104,7 @@ final class MockAccountService: AccountProviderSignIn, @unchecked Sendable {
 /// devices and its sync items.
 final class MockAccountServer: @unchecked Sendable {
     private let lock = NSLock()
-    private let env = ProcessInfo.processInfo.environment
+    private let env = UITestConfig.environment
     fileprivate var signedIn = false
     private var counter = 0
     private var rev = 0
@@ -599,7 +599,7 @@ struct AccountMockRoot: View {
     @ObservedObject private var devicePairing = DevicePairing.shared
     @State private var showSettings = false
     @State private var openShare: GuestAccess?
-    private let sharesMock = ProcessInfo.processInfo.environment["HERDR_MOCK_ACCOUNT_SHARES"] != nil
+    private let sharesMock = UITestConfig.environment["HERDR_MOCK_ACCOUNT_SHARES"] != nil
 
     var body: some View {
         if let openShare {
@@ -634,7 +634,7 @@ struct AccountMockRoot: View {
                 .overlay(alignment: .topLeading) {
                     // `HERDR_MOCK_ACCOUNT_PAIR=new`: the code the mock approver computes from its
                     // side, which the code this device shows must equal (re-read as the request moves).
-                    if ProcessInfo.processInfo.environment["HERDR_MOCK_ACCOUNT_PAIR"] == "new" {
+                    if UITestConfig.environment["HERDR_MOCK_ACCOUNT_PAIR"] == "new" {
                         Color.clear.frame(width: 1, height: 1)
                             .accessibilityElement()
                             .accessibilityIdentifier("fixture-pair-expected-code")
@@ -656,7 +656,7 @@ extension HerdrUpAccount {
     /// MacBook Air, or "Jerry's new iPhone" asking the mock "Jerry's iPhone". Nil otherwise.
     static var mockDeviceName: String? {
         guard ScreenshotMock.mode != nil else { return nil }
-        switch ProcessInfo.processInfo.environment["HERDR_MOCK_ACCOUNT_PAIR"] {
+        switch UITestConfig.environment["HERDR_MOCK_ACCOUNT_PAIR"] {
         case "approver": return "Jerry's \(deviceKind)"
         case "new": return "Jerry's new \(deviceKind)"
         default: return nil

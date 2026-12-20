@@ -386,7 +386,7 @@ struct WebAccessApprovalSheet: View {
     @ViewBuilder
     private var mockFixture: some View {
         #if DEBUG
-        if ProcessInfo.processInfo.environment["HERDR_MOCK_ACCOUNT_APPROVAL"] == "1" {
+        if UITestConfig.environment["HERDR_MOCK_ACCOUNT_APPROVAL"] == "1" {
             // The code the mock browser shows, for the UI test to type (re-read as the phase moves).
             Color.clear.frame(width: 1, height: 1)
                 .accessibilityElement()

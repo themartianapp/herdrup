@@ -42,7 +42,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         // UI tests can't tap a real notification: `HERDR_MOCK_PUSH_TAP` carries a payload's JSON,
         // routed exactly as a tap on it would be.
         if ScreenshotMock.mode != nil,
-           let json = ProcessInfo.processInfo.environment["HERDR_MOCK_PUSH_TAP"],
+           let json = UITestConfig.environment["HERDR_MOCK_PUSH_TAP"],
            let userInfo = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] {
             Self.routeTap(userInfo: userInfo)
         }

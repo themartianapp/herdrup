@@ -13,7 +13,7 @@ import HerdrKit
 enum UsagePingLaunch {
     private static let pinger: UsagePing? = {
         #if DEBUG
-        guard let stub = ProcessInfo.processInfo.environment["HERDR_USAGE_PING_URL"],
+        guard let stub = UITestConfig.environment["HERDR_USAGE_PING_URL"],
               let endpoint = URL(string: stub)
         else { return nil }
         return UsagePing(endpoint: endpoint)

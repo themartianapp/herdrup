@@ -175,7 +175,7 @@ private struct ConversationColumnResizer: View {
     private static let readoutHold: Duration = {
         #if DEBUG
         // UI tests read the readout after XCUITest releases the drag.
-        if let seconds = ProcessInfo.processInfo.environment["HERDR_COLUMN_WIDTH_READOUT_HOLD"].flatMap(Double.init) {
+        if let seconds = UITestConfig.environment["HERDR_COLUMN_WIDTH_READOUT_HOLD"].flatMap(Double.init) {
             return .milliseconds(Int(seconds * 1000))
         }
         #endif

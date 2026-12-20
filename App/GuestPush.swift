@@ -196,7 +196,7 @@ extension GuestPushSystem {
     /// fixed token; the relay is never contacted (its capability is canned); calls go to
     /// the mock host.
     static var mock: GuestPushSystem {
-        let authorization = MockAuthorization(ProcessInfo.processInfo.environment["HERDR_MOCK_PUSH_AUTH"])
+        let authorization = MockAuthorization(UITestConfig.environment["HERDR_MOCK_PUSH_AUTH"])
         return GuestPushSystem(
             authorization: { authorization.value },
             requestAuthorization: {

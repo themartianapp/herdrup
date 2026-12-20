@@ -16,7 +16,7 @@ final class LiveEventsDriver: ObservableObject {
         eventsV2: ScreenshotMock.mode != .liveEventsLegacy,
         rosterLive: ScreenshotMock.mode == .rosterLive,
         rosterFolders: ScreenshotMock.mode == .rosterLive
-            && ProcessInfo.processInfo.environment["HERDR_MOCK_ROSTER_FOLDERS"] == "1"
+            && UITestConfig.environment["HERDR_MOCK_ROSTER_FOLDERS"] == "1"
     )
 
     /// The `rosterlive` roster: 105 agents, the first 60 working, the rest idle.

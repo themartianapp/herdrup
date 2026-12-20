@@ -1557,7 +1557,7 @@ struct ChatView: View {
     /// out. Every loaded row stays searchable; a hit above the window widens it.
     static var renderWindow: Int {
         #if DEBUG
-        if let override = ProcessInfo.processInfo.environment["HERDR_CHAT_RENDER_WINDOW"].flatMap(Int.init),
+        if let override = UITestConfig.environment["HERDR_CHAT_RENDER_WINDOW"].flatMap(Int.init),
            override > 0 { return override }
         #endif
         return 40

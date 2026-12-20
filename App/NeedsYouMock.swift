@@ -19,11 +19,11 @@ struct NeedsYouMockTransport: HerdrTransport {
     ]
 
     static var waitingCount: Int {
-        let raw = ProcessInfo.processInfo.environment["HERDR_MOCK_WAITING"].flatMap(Int.init)
+        let raw = UITestConfig.environment["HERDR_MOCK_WAITING"].flatMap(Int.init)
         return min(max(raw ?? 3, 0), waitingNames.count)
     }
 
-    static let manualWaiting = ProcessInfo.processInfo.environment["HERDR_MOCK_WAITING_MANUAL"] == "1"
+    static let manualWaiting = UITestConfig.environment["HERDR_MOCK_WAITING_MANUAL"] == "1"
     private static let waitingGate = WaitingGate()
 
     // The UI opens the gate; transport requests may read it off the main thread.

@@ -277,7 +277,7 @@ struct WidgetActivityProbe: View {
         for a in Activity<AgentActivityAttributes>.activities {
             await a.end(nil, dismissalPolicy: .immediate)
         }
-        if ProcessInfo.processInfo.environment["HERDR_WIDGET_ACTIVITY"] == "end" { return "ended" }
+        if UITestConfig.environment["HERDR_WIDGET_ACTIVITY"] == "end" { return "ended" }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return "disabled" }
         guard let sample = WidgetGallery.lockScreenSample else { return "no sample" }
         do {

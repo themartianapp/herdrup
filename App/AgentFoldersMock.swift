@@ -20,11 +20,11 @@ struct AgentFoldersMockTransport: HerdrTransport {
     private let base = MockTransport()
 
     static var advertisesGroups: Bool {
-        ProcessInfo.processInfo.environment["HERDR_MOCK_GROUPS"] != "off"
+        UITestConfig.environment["HERDR_MOCK_GROUPS"] != "off"
     }
 
     static var advertisesBackgroundWork: Bool {
-        ProcessInfo.processInfo.environment["HERDR_MOCK_BACKGROUND_WORK"] == "1"
+        UITestConfig.environment["HERDR_MOCK_BACKGROUND_WORK"] == "1"
     }
 
     /// `background_work` by name, under `HERDR_MOCK_BACKGROUND_WORK=1`: enyo-scout (idle) runs
@@ -93,7 +93,7 @@ struct AgentFoldersMockTransport: HerdrTransport {
     /// list, unless `HERDR_MOCK_KEEP_OPEN_FOLDERS=1` (a relaunch that checks they were kept).
     /// The mock home has no host key, so its open folders are kept under the empty one.
     static let prepared: Void = {
-        guard ProcessInfo.processInfo.environment["HERDR_MOCK_KEEP_OPEN_FOLDERS"] != "1" else { return }
+        guard UITestConfig.environment["HERDR_MOCK_KEEP_OPEN_FOLDERS"] != "1" else { return }
         UserDefaults.standard.removeObject(forKey: AgentGroupsStore.openFoldersKey(host: ""))
     }()
 

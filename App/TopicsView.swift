@@ -97,7 +97,7 @@ final class TopicsModel: ObservableObject {
     /// `HERDR_MOCK_TOPICS_DISCOVERY_SECONDS` shortens it, so a retry lands inside a test.
     static var discoverySchedule: [UInt64] {
         #if DEBUG
-        if let seconds = ProcessInfo.processInfo.environment["HERDR_MOCK_TOPICS_DISCOVERY_SECONDS"]
+        if let seconds = UITestConfig.environment["HERDR_MOCK_TOPICS_DISCOVERY_SECONDS"]
             .flatMap(UInt64.init) { return [seconds] }
         #endif
         return TopicsDiscoveryBackoff.delays
@@ -107,7 +107,7 @@ final class TopicsModel: ObservableObject {
     /// have no topics event stream), so a list change lands inside a test.
     static var mockPollSeconds: UInt64? {
         #if DEBUG
-        return ProcessInfo.processInfo.environment["HERDR_MOCK_TOPICS_POLL_SECONDS"].flatMap(UInt64.init)
+        return UITestConfig.environment["HERDR_MOCK_TOPICS_POLL_SECONDS"].flatMap(UInt64.init)
         #else
         return nil
         #endif
@@ -132,7 +132,7 @@ final class TopicsModel: ObservableObject {
     /// earlier run on the same simulator folded, so each test starts from the same page.
     private static var restoresColumn: Bool {
         #if DEBUG
-        return ProcessInfo.processInfo.environment["HERDR_SCREENSHOT_MOCK"] == nil
+        return UITestConfig.environment["HERDR_SCREENSHOT_MOCK"] == nil
         #else
         return true
         #endif
@@ -462,7 +462,7 @@ final class TopicsModel: ObservableObject {
         let draft = TopicDraft()
         #if DEBUG
         // UI tests: a caption this many bytes long, too long to type (herdrup#863).
-        if let bytes = ProcessInfo.processInfo.environment["HERDR_MOCK_TOPICS_DRAFT_BYTES"].flatMap(Int.init) {
+        if let bytes = UITestConfig.environment["HERDR_MOCK_TOPICS_DRAFT_BYTES"].flatMap(Int.init) {
             draft.reply = String(repeating: "x", count: bytes)
         }
         #endif
@@ -524,7 +524,7 @@ final class TopicsModel: ObservableObject {
     /// Organise's timeout. DEBUG: the UI tests' `HERDR_MOCK_TOPICS_ORGANISE_SECONDS` shortens it.
     static var organiseTimeout: TimeInterval {
         #if DEBUG
-        if let seconds = ProcessInfo.processInfo.environment["HERDR_MOCK_TOPICS_ORGANISE_SECONDS"]
+        if let seconds = UITestConfig.environment["HERDR_MOCK_TOPICS_ORGANISE_SECONDS"]
             .flatMap(TimeInterval.init) { return seconds }
         #endif
         return TopicsOrganiseWait.defaultTimeout

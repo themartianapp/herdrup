@@ -12,7 +12,7 @@ enum DebugTouchRedraw {
     @MainActor static func installIfEnabled() {
         #if DEBUG
         guard ScreenshotMock.mode != nil,
-              ProcessInfo.processInfo.environment["HERDR_REDRAW_ON_TOUCH"] != nil else { return }
+              UITestConfig.environment["HERDR_REDRAW_ON_TOUCH"] != nil else { return }
         for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
             for window in scene.windows
             where !(window.gestureRecognizers ?? []).contains(where: { $0 is TouchDownProbe }) {

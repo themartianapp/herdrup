@@ -1661,7 +1661,7 @@ struct GuestPaneView: View {
         }
         .frame(width: 1, height: 1)
         .overlay(alignment: .topLeading) {
-            if ProcessInfo.processInfo.environment["HERDR_MOCK_DELAYED_DROP"] == "1" {
+            if UITestConfig.environment["HERDR_MOCK_DELAYED_DROP"] == "1" {
                 HStack {
                     Button("Drop file") {
                         let provider = NSItemProvider()

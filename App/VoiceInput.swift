@@ -149,7 +149,7 @@ final class SpeechDictator: ObservableObject {
             activeEngine = .openRouter
             state = .recording
             pcmBuffer.appendFloat32(Self.testAudio, sampleRate: Double(VoiceWAVEncoder.sampleRate))
-            if let words = ProcessInfo.processInfo.environment["HERDR_DICTATION_PREVIEW"] {
+            if let words = UITestConfig.environment["HERDR_DICTATION_PREVIEW"] {
                 accumulator.begin(segment: segment)
                 accumulator.result(words, segment: segment, isFinal: false, audio: nil)
                 publishWords()
@@ -502,7 +502,7 @@ final class SpeechDictator: ObservableObject {
 
     #if DEBUG
     private static let timeoutFixture = ScreenshotMock.mode == .chatView &&
-        ProcessInfo.processInfo.environment["HERDR_DICTATION_TIMEOUT"] == "1"
+        UITestConfig.environment["HERDR_DICTATION_TIMEOUT"] == "1"
     private static let testAudio = [Float](repeating: 0.125, count: VoiceWAVEncoder.sampleRate)
     #endif
 

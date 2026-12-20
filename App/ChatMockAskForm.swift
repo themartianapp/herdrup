@@ -21,13 +21,13 @@ import Foundation
 /// - `HERDR_MOCK_CHAT_FORM_CONTEXT=table`: herdr also sends the context as Markdown
 ///   (`intro_markdown`): the comparison table and bold labels of the 2026-11-17 enyo ask.
 enum ChatMockAskForm {
-    static let enabled = ["1", "3"].contains(ProcessInfo.processInfo.environment["HERDR_MOCK_CHAT_FORM"])
-    static let advertised = ProcessInfo.processInfo.environment["HERDR_MOCK_CHAT_FORM_CAPABILITY"] != "0"
-    static let refusal = ProcessInfo.processInfo.environment["HERDR_MOCK_CHAT_FORM_ANSWER"]
-    static let endedStatus = ProcessInfo.processInfo.environment["HERDR_MOCK_CHAT_FORM_STATUS"]
-    static let hasTextarea = ProcessInfo.processInfo.environment["HERDR_MOCK_CHAT_FORM_TEXTAREA"] == "1"
-    static let hasOptionalRadio = ProcessInfo.processInfo.environment["HERDR_MOCK_CHAT_FORM_OPTIONAL"] == "1"
-    static let contextTable = ProcessInfo.processInfo.environment["HERDR_MOCK_CHAT_FORM_CONTEXT"] == "table"
+    static let enabled = ["1", "3"].contains(UITestConfig.environment["HERDR_MOCK_CHAT_FORM"])
+    static let advertised = UITestConfig.environment["HERDR_MOCK_CHAT_FORM_CAPABILITY"] != "0"
+    static let refusal = UITestConfig.environment["HERDR_MOCK_CHAT_FORM_ANSWER"]
+    static let endedStatus = UITestConfig.environment["HERDR_MOCK_CHAT_FORM_STATUS"]
+    static let hasTextarea = UITestConfig.environment["HERDR_MOCK_CHAT_FORM_TEXTAREA"] == "1"
+    static let hasOptionalRadio = UITestConfig.environment["HERDR_MOCK_CHAT_FORM_OPTIONAL"] == "1"
+    static let contextTable = UITestConfig.environment["HERDR_MOCK_CHAT_FORM_CONTEXT"] == "table"
 
     /// What herdr reports as `form_answerable` for a viewer who may answer.
     static var answerable: Bool { advertised }
@@ -94,7 +94,7 @@ enum ChatMockAskForm {
 
     /// `HERDR_MOCK_CHAT_FORM=3`: the form guest Nike was asked on 16 Nov (herdrup#714): three
     /// radios, each with omp's Other row.
-    static let threeQuestions = ProcessInfo.processInfo.environment["HERDR_MOCK_CHAT_FORM"] == "3"
+    static let threeQuestions = UITestConfig.environment["HERDR_MOCK_CHAT_FORM"] == "3"
 
     static let threeQuestionsIntro = "For Nicola. Three decisions are yours. Nothing changes until you answer."
 

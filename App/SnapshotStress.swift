@@ -27,11 +27,11 @@ import WebKit
 /// (`{"background_block_ms":…}`): the real snapshot's relayout, as the simulator does it.
 @MainActor
 enum SnapshotStress {
-    static let rounds = ProcessInfo.processInfo.environment["HERDR_SNAPSHOT_STRESS"].flatMap(Int.init)
-    private static let every = ProcessInfo.processInfo.environment["HERDR_SNAPSHOT_STRESS_EVERY"]
+    static let rounds = UITestConfig.environment["HERDR_SNAPSHOT_STRESS"].flatMap(Int.init)
+    private static let every = UITestConfig.environment["HERDR_SNAPSHOT_STRESS_EVERY"]
         .flatMap(Int.init) ?? 5
     /// How long each fronted screen stays up, in seconds.
-    private static let dwell = ProcessInfo.processInfo.environment["HERDR_SNAPSHOT_STRESS_DWELL"]
+    private static let dwell = UITestConfig.environment["HERDR_SNAPSHOT_STRESS_DWELL"]
         .flatMap(Double.init) ?? 2.5
     private static let panes = [ChatMockTransport.paneID, "w9:p3", "w9:p2"]
 

@@ -20,7 +20,7 @@ enum CrashReportsLaunch {
 
     private static let reporter: CrashReporter? = {
         #if DEBUG
-        guard let stub = ProcessInfo.processInfo.environment["HERDR_CRASH_REPORT_URL"],
+        guard let stub = UITestConfig.environment["HERDR_CRASH_REPORT_URL"],
               let endpoint = URL(string: stub)
         else { return nil }
         return CrashReporter(directory: queueDirectory, endpoint: endpoint)
@@ -35,7 +35,7 @@ enum CrashReportsLaunch {
         guard let reporter else { return }
         MXMetricManager.shared.add(subscriber)
         #if DEBUG
-        if let path = ProcessInfo.processInfo.environment["HERDR_MOCK_METRICKIT_PAYLOAD"],
+        if let path = UITestConfig.environment["HERDR_MOCK_METRICKIT_PAYLOAD"],
            let json = FileManager.default.contents(atPath: path) {
             let diagnostics = CrashReport.diagnostics(fromPayload: json)
             Task { await reporter.receive(diagnostics) }

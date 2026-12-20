@@ -439,7 +439,7 @@ struct GramView: View {
     /// 80 messages: two pages and change, a few screens of history, cheap to lay out.
     static var renderWindow: Int {
         #if DEBUG
-        if let override = ProcessInfo.processInfo.environment["HERDR_GRAM_RENDER_WINDOW"].flatMap(Int.init),
+        if let override = UITestConfig.environment["HERDR_GRAM_RENDER_WINDOW"].flatMap(Int.init),
            override > 0 { return override }
         #endif
         return 80

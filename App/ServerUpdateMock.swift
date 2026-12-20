@@ -31,7 +31,7 @@ enum ServerUpdateMock {
     static let host = "mac-mini"
 
     static var scenario: Scenario {
-        Scenario(rawValue: ProcessInfo.processInfo.environment["HERDR_MOCK_UPDATE"]?.lowercased() ?? "")
+        Scenario(rawValue: UITestConfig.environment["HERDR_MOCK_UPDATE"]?.lowercased() ?? "")
             ?? .available
     }
 

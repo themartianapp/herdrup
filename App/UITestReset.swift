@@ -20,13 +20,17 @@ import UIKit
 ///    test holding that work can tell the drain has started. If its work does not drain in
 ///    time the reset stops right there: the
 ///    tree stays down, the generation does not move, and the probe reads
-///    `<token>:<generation>:dirty <what was still running>`, so the waiting test fails
-///    rather than run on a dirty app (fail closed). Then every process-lifetime holder
+///    `<token>:<generation>@<digest>:dirty <what was still running>`, so the waiting test fails
+///    rather than run on a dirty app (fail closed). Then the configuration the test left in
+///    the simulator's shared resources directory (`UITestNotification.Config`) becomes
+///    `UITestConfig.environment`; one missing, unreadable or for another generation fails
+///    closed the same way (`:dirty bad-config ...`). Then every process-lifetime holder
 ///    a test can change is reset (`holders`), and the launch-time resets run again
 ///    (`launchResets`).
 /// 3. The tree is built again under a new identity, and the generation probe
-///    (`uitest-generation`, label `<token>:<generation>`) moves on. The test acts only once
-///    it reads the new value (XCUIApplication.reused, HerdrUITests/Support/Launch.swift).
+///    (`uitest-generation`, label `<token>:<generation>@<digest of the configuration>`) moves
+///    on. The test acts only once it reads the new value with the digest of the configuration
+///    it sent (XCUIApplication.reused, HerdrUITests/Support/Launch.swift).
 ///
 /// Only in DEBUG builds, only in a mock run (`ScreenshotMock.mode`), and only when the test
 /// launched the app with `HERDR_UITEST_REUSE=<token>`: a dev build on a real host, or any
@@ -68,7 +72,7 @@ final class UITestReset: ObservableObject {
     /// The launch's `HERDR_UITEST_REUSE` token, or nil when this run does not reuse.
     nonisolated static let token: String? = {
         guard ScreenshotMock.mode != nil else { return nil }
-        let token = ProcessInfo.processInfo.environment["HERDR_UITEST_REUSE"] ?? ""
+        let token = UITestConfig.environment["HERDR_UITEST_REUSE"] ?? ""
         return token.isEmpty ? nil : token
     }()
 
@@ -122,11 +126,11 @@ final class UITestReset: ObservableObject {
         GramView.Downloads.invalidate()
         // The default column width, so one test's choice can't leak into the next, unless
         // `HERDR_MOCK_COLUMN_WIDTH=keep` (a relaunch checking the width is remembered).
-        if ProcessInfo.processInfo.environment["HERDR_MOCK_COLUMN_WIDTH"] != "keep" {
+        if UITestConfig.environment["HERDR_MOCK_COLUMN_WIDTH"] != "keep" {
             UserDefaults.standard.removeObject(forKey: ConversationColumnWidth.storageKey)
         }
         // No prompts sent and no star card answered, unless `HERDR_MOCK_STAR_PROMPT=keep`.
-        GitHubStarPrompt.resetForMockLaunch(ProcessInfo.processInfo.environment, in: .standard)
+        GitHubStarPrompt.resetForMockLaunch(UITestConfig.environment, in: .standard)
         // The default voice shortcut (⇧⌘Space), so a recorded one can't leak into the next test.
         VoiceKeyboardShortcutStore.shared.resetForMockLaunch()
     }
@@ -181,12 +185,46 @@ final class UITestReset: ObservableObject {
             failure = busy
             return
         }
+        switch nextConfig() {
+        case .success(let config):
+            UITestConfig.apply(herdr: config.environment)
+        case .failure(let why):
+            failure = "bad-config \(why.message)"
+            return
+        }
         Self.holders()
         Self.launchResets()
         rootID = UUID()
         failure = nil
         resetting = false
         generation += 1
+    }
+
+    private struct ConfigError: Error {
+        let message: String
+    }
+
+    /// The configuration the test left for this reset, read once: the file is removed, so a
+    /// later reset cannot apply it again.
+    private func nextConfig() -> Result<UITestNotification.Config, ConfigError> {
+        guard let token = Self.token, let directory = UITestConfig.sharedDirectory else {
+            return .failure(ConfigError(message: "no shared resources directory"))
+        }
+        let file = UITestNotification.configFile(token: token, in: directory)
+        defer { try? FileManager.default.removeItem(at: file) }
+        guard let data = try? Data(contentsOf: file) else {
+            return .failure(ConfigError(message: "no file at \(file.path)"))
+        }
+        guard let config = try? JSONDecoder().decode(UITestNotification.Config.self, from: data) else {
+            return .failure(ConfigError(message: "unreadable \(file.lastPathComponent)"))
+        }
+        guard config.generation == generation + 1 else {
+            return .failure(ConfigError(message: "for generation \(config.generation), not \(generation + 1)"))
+        }
+        guard config.environment["HERDR_UITEST_REUSE"] == token else {
+            return .failure(ConfigError(message: "for another app's token"))
+        }
+        return .success(config)
     }
 }
 
@@ -224,9 +262,12 @@ struct UITestResetHost<Content: View>: View {
         }
     }
 
-    /// `<token>:<generation>`, with `:dirty <why>` after it when the last reset failed.
+    /// `<token>:<generation>@<digest>`, with `:dirty <why>` after it when the last reset failed.
+    /// The digest is of the configuration in effect, read here: the generation moves after
+    /// every apply, so the probe is redrawn with it.
     @MainActor private func probeLabel(token: String) -> String {
-        let label = "\(token):\(reset.generation)"
+        let digest = UITestNotification.configDigest(UITestConfig.environment)
+        let label = UITestNotification.probeLabel(token: token, generation: reset.generation, digest: digest)
         guard let failure = reset.failure else { return label }
         return label + ":dirty \(failure)"
     }

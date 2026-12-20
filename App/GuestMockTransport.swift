@@ -31,7 +31,7 @@ struct GuestMockTransport: HerdrTransport {
 
     /// What this launch's host advertises; nil for a host that predates `features`.
     static let features: GuestFeatures? = {
-        guard let raw = ProcessInfo.processInfo.environment["HERDR_MOCK_GUEST_FEATURES"] else { return nil }
+        guard let raw = UITestConfig.environment["HERDR_MOCK_GUEST_FEATURES"] else { return nil }
         let parts = Set(raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
         return GuestFeatures(gram: parts.contains("gram"), push: parts.contains("push"))
     }()
@@ -40,25 +40,25 @@ struct GuestMockTransport: HerdrTransport {
     /// `agent_transcript` and `agent.transcript` answers with the synthetic guest
     /// conversation. On under `HERDR_MOCK_GUEST_CHAT` or the `guestchat` mock; otherwise
     /// the host predates it and the Chat tab stays hidden.
-    static let chat = ProcessInfo.processInfo.environment["HERDR_MOCK_GUEST_CHAT"] != nil
+    static let chat = UITestConfig.environment["HERDR_MOCK_GUEST_CHAT"] != nil
         || ScreenshotMock.mode == .guestChat
 
     /// `HERDR_MOCK_GUEST_TOOLS=1`: the host advertises `guest_tools`, `fs_read_file`,
     /// `agent_transcript_review`, and `agent_transcript_ci`, answers `fs.read_file` and
     /// `prompt_log.list` scoped to the granted pane, and allows Gram file reads for the
     /// Chat tools panel. Unset, the host predates `guest_tools` and keeps the legacy guest UI.
-    static let guestTools = ProcessInfo.processInfo.environment["HERDR_MOCK_GUEST_TOOLS"] == "1"
+    static let guestTools = UITestConfig.environment["HERDR_MOCK_GUEST_TOOLS"] == "1"
 
     /// `HERDR_MOCK_GUEST_OWNER_ANSWERS`: a host older than guest answers. Its transcript
     /// withholds `answerable` from the guest and it refuses `agent.answer`,
     /// `agent.answer_form` and `pane.send_keys` with `guest_forbidden`. Unset, the host lets
     /// the guest answer (`agent.answer`, and the menu keys while the agent is blocked).
-    static let ownerOnlyAnswers = ProcessInfo.processInfo.environment["HERDR_MOCK_GUEST_OWNER_ANSWERS"] != nil
+    static let ownerOnlyAnswers = UITestConfig.environment["HERDR_MOCK_GUEST_OWNER_ANSWERS"] != nil
 
     /// `HERDR_MOCK_GUEST_KEYS_PAUSE_AFTER_FIRST`: the host takes the guest's first menu key,
     /// then refuses the next with `guest_forbidden` while the agent still shows its menu: the
     /// pause after a committing key, before detection sees the menu close.
-    static let pausesAfterFirstKey = ProcessInfo.processInfo.environment["HERDR_MOCK_GUEST_KEYS_PAUSE_AFTER_FIRST"] != nil
+    static let pausesAfterFirstKey = UITestConfig.environment["HERDR_MOCK_GUEST_KEYS_PAUSE_AFTER_FIRST"] != nil
 
     /// The keys a guest may press while the agent waits on a menu, as the host's guest gate.
     static let menuKeys: Set<String> = [
@@ -76,7 +76,7 @@ struct GuestMockTransport: HerdrTransport {
     private static let freshGuestSettings: Void = {
         UserDefaults.standard.removeObject(forKey: GuestTerminalSize.storageKey)
         UserDefaults.standard.removeObject(forKey: "terminal.fontSize")
-        UserDefaults.standard.set(ProcessInfo.processInfo.environment["HERDR_MOCK_CHAT_OPENS_IN"] ?? ChatPreference.chat,
+        UserDefaults.standard.set(UITestConfig.environment["HERDR_MOCK_CHAT_OPENS_IN"] ?? ChatPreference.chat,
                                   forKey: ChatPreference.key)
     }()
 
@@ -101,7 +101,7 @@ struct GuestMockTransport: HerdrTransport {
         acceptedAt: access.acceptedAt, folderID: "research", folderName: "Research")
 
     /// The share the `guest` screenshot mode seeds: Research under `HERDR_MOCK_GUEST_FOLDER=1`.
-    static let homeAccess = ProcessInfo.processInfo.environment["HERDR_MOCK_GUEST_FOLDER"] == "1"
+    static let homeAccess = UITestConfig.environment["HERDR_MOCK_GUEST_FOLDER"] == "1"
         ? folderAccess : access
 
     /// `HERDR_MOCK_GUEST_ACCT=1`: the host takes HerdrUp accounts (`"acct": 1`), so Accept
@@ -117,7 +117,7 @@ struct GuestMockTransport: HerdrTransport {
         agentName: access.agentName,
         guestName: access.guestName,
         expires: Date(timeIntervalSince1970: 4_102_444_800),
-        acceptsAccount: ProcessInfo.processInfo.environment["HERDR_MOCK_GUEST_ACCT"] == "1")
+        acceptsAccount: UITestConfig.environment["HERDR_MOCK_GUEST_ACCT"] == "1")
 
     /// What the `guestaccept` mock's Accept redeems: `access`, or bound to the account with a
     /// host-shaped guest id (22 b64url characters, as the `shares` collection requires), so
@@ -143,7 +143,7 @@ struct GuestMockTransport: HerdrTransport {
     /// its row reads "Agent unavailable" while the share itself still exists. Under
     /// `HERDR_MOCK_GUEST_FOLDER=1` the folder share Research (llm-opt and enyo-ui) follows.
     static let machineAccesses = [access, share("g-enyo-a", target: "w2-4"), share("g-enyo-b", target: "w2-9")]
-        + (ProcessInfo.processInfo.environment["HERDR_MOCK_GUEST_FOLDER"] == "1" ? [folderAccess] : [])
+        + (UITestConfig.environment["HERDR_MOCK_GUEST_FOLDER"] == "1" ? [folderAccess] : [])
 
     private static func share(_ guestID: String, target: String) -> GuestAccess {
         GuestAccess(guestID: guestID, guestName: access.guestName, machineLabel: access.machineLabel,
@@ -506,7 +506,7 @@ struct GuestMockTransport: HerdrTransport {
 
     /// `HERDR_MOCK_STILL=1`: the running agent reads idle. The WORKING pill and the home row's
     /// spinner animate forever, which keeps XCUITest from ever seeing the app idle.
-    private static let still = ProcessInfo.processInfo.environment["HERDR_MOCK_STILL"] == "1"
+    private static let still = UITestConfig.environment["HERDR_MOCK_STILL"] == "1"
 
     /// The blocked agent waits on its question until the guest answers it in the chat.
     private var awaitingMenu: Bool {
@@ -651,12 +651,12 @@ struct GuestMockTransport: HerdrTransport {
         private var staged: [String: Int] = [:]
         /// `HERDR_MOCK_GUEST_STALE_UPLOAD`: the host has lost the first upload a post names, so
         /// that post is refused as one is after an earlier post already used its upload.
-        private var loseNextUpload = ProcessInfo.processInfo.environment["HERDR_MOCK_GUEST_STALE_UPLOAD"] != nil
+        private var loseNextUpload = UITestConfig.environment["HERDR_MOCK_GUEST_STALE_UPLOAD"] != nil
         /// `HERDR_MOCK_GUEST_POST_IN_PROGRESS=N`: the first N posts are refused with
         /// `upload_in_progress`, as the host does while it has not yet reaped the upload
         /// connection. The upload stays staged, so asking again succeeds.
         private var inProgressPosts =
-            Int(ProcessInfo.processInfo.environment["HERDR_MOCK_GUEST_POST_IN_PROGRESS"] ?? "") ?? 0
+            Int(UITestConfig.environment["HERDR_MOCK_GUEST_POST_IN_PROGRESS"] ?? "") ?? 0
 
         /// Whether this post is one `HERDR_MOCK_GUEST_POST_IN_PROGRESS` refuses.
         func refusesAsInProgress() -> Bool {
@@ -673,7 +673,7 @@ struct GuestMockTransport: HerdrTransport {
         /// fillers (gm-f1 newest), so the feed is taller than any screen and the older page is
         /// asked for only once the reader scrolls up to the top, as in a real Gram.
         private let olderPage: [[String: Any]]
-        private var failOlderPage = ProcessInfo.processInfo.environment["HERDR_MOCK_GUEST_OLDER_PAGE_FAILS_ONCE"] != nil
+        private var failOlderPage = UITestConfig.environment["HERDR_MOCK_GUEST_OLDER_PAGE_FAILS_ONCE"] != nil
 
         /// Another grant's store: two Grams from `agent` (interleaved in time with llm-opt's),
         /// or none for nil.
@@ -719,12 +719,12 @@ struct GuestMockTransport: HerdrTransport {
             ]
             // `HERDR_MOCK_GUEST_GRAM_ONE_MS_PAGE`: the first page holds only the newest Gram, the
             // rest are the older page, so the strict floor hides every row of the first page.
-            if ProcessInfo.processInfo.environment["HERDR_MOCK_GUEST_GRAM_ONE_MS_PAGE"] != nil {
+            if UITestConfig.environment["HERDR_MOCK_GUEST_GRAM_ONE_MS_PAGE"] != nil {
                 olderPage = Array(messages.dropFirst())
                 messages = Array(messages.prefix(1))
                 return
             }
-            guard ProcessInfo.processInfo.environment["HERDR_MOCK_GUEST_OLDER_PAGE_FAILS_ONCE"] != nil else {
+            guard UITestConfig.environment["HERDR_MOCK_GUEST_OLDER_PAGE_FAILS_ONCE"] != nil else {
                 olderPage = []
                 return
             }

@@ -31,10 +31,10 @@ enum GuestShareMock {
     /// `agent.list` names it; only `machine.status` does.
     static let savedPeerAlias = "5b7e1d20c4a94f3e8d6b0a1c2e3f4a5b"
 
-    static let agentStatus = ProcessInfo.processInfo.environment["HERDR_MOCK_STILL"] == "1" ? "idle" : "working"
+    static let agentStatus = UITestConfig.environment["HERDR_MOCK_STILL"] == "1" ? "idle" : "working"
 
     /// `HERDR_MOCK_FOLDER_SHARE=1`, and the folder it shares.
-    static let folderShare = ProcessInfo.processInfo.environment["HERDR_MOCK_FOLDER_SHARE"] == "1"
+    static let folderShare = UITestConfig.environment["HERDR_MOCK_FOLDER_SHARE"] == "1"
     static let folderID = "research"
     static let folderName = "Research"
     static let folderMembers = ["llm-opt", "bench"]
@@ -55,7 +55,7 @@ enum GuestShareMock {
     @MainActor static func prepare() {
         guard !prepared else { return }
         prepared = true
-        let env = ProcessInfo.processInfo.environment
+        let env = UITestConfig.environment
         switch env["HERDR_MOCK_OWNER_NAME"] {
         case "-"?: UserDefaults.standard.removeObject(forKey: GuestOwnerName.storageKey)
         case let name?: UserDefaults.standard.set(name, forKey: GuestOwnerName.storageKey)
@@ -110,9 +110,9 @@ final class GuestShareMockStore: @unchecked Sendable {
     private var machines: [String: Machine] = [:]
     private var inviteSeq = 0
     /// `HERDR_MOCK_AUDIT_FAIL=1`: the connected machine's `guest.audit` fails.
-    private let auditFails = ProcessInfo.processInfo.environment["HERDR_MOCK_AUDIT_FAIL"] == "1"
+    private let auditFails = UITestConfig.environment["HERDR_MOCK_AUDIT_FAIL"] == "1"
     /// `HERDR_MOCK_GOES_DOWN=1`, and whether the connected machine has dropped.
-    private let goesDown = ProcessInfo.processInfo.environment["HERDR_MOCK_GOES_DOWN"] == "1"
+    private let goesDown = UITestConfig.environment["HERDR_MOCK_GOES_DOWN"] == "1"
     private var down = false
 
     private static let fingerprint = "SHA256:9f3a·e71c·04bd·c21e"
@@ -126,7 +126,7 @@ final class GuestShareMockStore: @unchecked Sendable {
     ]
 
     private init() {
-        let env = ProcessInfo.processInfo.environment
+        let env = UITestConfig.environment
         let now = Date()
         let nowMs = Self.ms(now)
         // Today's 11:40 / 11:42 / 11:44, as in the design, so the log reads like it.
