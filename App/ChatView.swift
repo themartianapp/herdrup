@@ -3897,7 +3897,7 @@ private struct ChatSheets: ViewModifier {
     private func sheetContent(_ sheet: ChatPresentation.Sheet) -> some View {
         switch sheet {
         case .note(let note):
-            ChatNoteSheet(note: note)
+            ChatNoteSheet(note: note, client: client, viewer: viewer)
         case .question(let id):
             ChatQuestionSheet(client: client, model: model, viewer: viewer, questionID: id) {
                 presentation.sheet = nil
@@ -4601,30 +4601,99 @@ private struct ChatRowView: View, Equatable {
 
     private func noteCard(_ note: TranscriptNote, tsMs: UInt64) -> some View {
         Button { actions.openNote(note) } label: {
-            HStack(spacing: 10) {
-                Image(systemName: ChatNoteStyle.icon(note.source))
-                    .font(.system(size: 14, weight: .medium)).foregroundStyle(Palette.textDim)
-                    .frame(width: 30, height: 30)
-                    .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.tile).fill(Palette.surfaceRaised))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(ChatNoteStyle.kicker(note, tsMs: tsMs))
-                        .font(Typography.machine(10.5 * textScale, .semibold)).tracking(1.2)
-                        .foregroundStyle(Palette.textFaint).lineLimit(1)
-                    Text(ChatNoteStyle.title(note)).font(Typography.app(14.5 * textScale)).foregroundStyle(Palette.text).lineLimit(1)
+            if note.source == .gitmoot {
+                gitmootNoteCardBody(note, tsMs: tsMs)
+            } else {
+                HStack(spacing: 10) {
+                    Image(systemName: ChatNoteStyle.icon(note.source))
+                        .font(.system(size: 14, weight: .medium)).foregroundStyle(Palette.textDim)
+                        .frame(width: 30, height: 30)
+                        .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.tile).fill(Palette.surfaceRaised))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(ChatNoteStyle.kicker(note, tsMs: tsMs))
+                            .font(Typography.machine(10.5 * textScale, .semibold)).tracking(1.2)
+                            .foregroundStyle(Palette.textFaint).lineLimit(1)
+                        Text(ChatNoteStyle.title(note)).font(Typography.app(14.5 * textScale)).foregroundStyle(Palette.text).lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Palette.textFaint)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Palette.textFaint)
+                .padding(.horizontal, 12).padding(.vertical, 10)
+                .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).fill(Palette.surface))
+                .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
+                .contentShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.card))
             }
-            .padding(.horizontal, 12).padding(.vertical, 10)
-            .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).fill(Palette.surface))
-            .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).strokeBorder(Palette.hairline, lineWidth: 1))
-            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.card))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(ChatNoteStyle.sourceName(note.source)) note: \(note.title)")
+        .accessibilityLabel(ChatNoteStyle.accessibilityLabel(note))
         .accessibilityHint("Opens the full message")
         .accessibilityIdentifier("chat-note")
+    }
+
+    private func gitmootNoteCardBody(_ note: TranscriptNote, tsMs: UInt64) -> some View {
+        let parsed = GitmootNoteParser.parse(note)
+        let sender = parsed.senderLabel(fallbackTitle: note.title)
+        let meta = ChatNoteStyle.gitmootMeta(note, parsed: parsed, tsMs: tsMs)
+        return HStack(spacing: DesignTokens.Space.stackLarge) {
+            Image(systemName: "envelope")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(Palette.textDim)
+                .frame(width: 30, height: 30)
+                .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.tile).fill(Palette.surfaceRaised))
+                .overlay(
+                    RoundedRectangle(cornerRadius: DesignTokens.Radius.tile)
+                        .strokeBorder(Palette.hairlineQuiet, lineWidth: DesignTokens.Size.hairline)
+                )
+            VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
+                HStack(spacing: DesignTokens.Space.stackSmall) {
+                    Text(sender)
+                        .font(Typography.app(13.5 * textScale, .semibold))
+                        .foregroundStyle(Palette.text)
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                    if !meta.isEmpty {
+                        Text(meta)
+                            .font(Typography.machine(11.5 * textScale))
+                            .foregroundStyle(Palette.textFaint)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+                if !parsed.cardExcerpt.isEmpty {
+                    Text(parsed.cardExcerpt)
+                        .font(Typography.app(13.5 * textScale))
+                        .foregroundStyle(Palette.textDim)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if parsed.messageCount > 1 {
+                Text("\(parsed.messageCount)")
+                    .font(Typography.machine(11 * textScale, .semibold))
+                    .foregroundStyle(Palette.text)
+                    .padding(.horizontal, 7)
+                    .frame(minWidth: 22, minHeight: 22)
+                    .background(Capsule().fill(Palette.surfaceRaised))
+                    .overlay(Capsule().strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
+                    .accessibilityLabel("\(parsed.messageCount) messages")
+                    .accessibilityIdentifier("chat-note-count")
+            }
+
+            Image(systemName: "chevron.right")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Palette.textFaint)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).fill(Palette.surface))
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.card)
+                .strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.card))
     }
 
     static func chevron(open: Bool, color: Color) -> some View {
@@ -4957,30 +5026,332 @@ enum ChatNoteStyle {
         guard let from = note.from, !from.isEmpty else { return note.title }
         return "\(note.title) · from \(from)"
     }
+
+    static func shortTime(_ tsMs: UInt64) -> String? {
+        guard tsMs > 0 else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(tsMs) / 1000)
+            .formatted(date: .omitted, time: .shortened)
+    }
+
+    /// Quiet row-1 metadata for the 8B Gitmoot card: `"→ to · kind · time"`.
+    static func gitmootMeta(_ note: TranscriptNote, parsed: ParsedGitmootNote, tsMs: UInt64) -> String {
+        var parts: [String] = []
+        if let to = parsed.to, !to.isEmpty {
+            parts.append("→ \(to)")
+        }
+        if let kind = parsed.kind, !kind.isEmpty {
+            parts.append(kind)
+        } else if parsed.messages.isEmpty, note.from != nil, !note.title.isEmpty {
+            parts.append(note.title)
+        }
+        if let time = shortTime(tsMs) {
+            parts.append(time)
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    static func accessibilityLabel(_ note: TranscriptNote) -> String {
+        if note.source == .gitmoot {
+            let parsed = GitmootNoteParser.parse(note)
+            let sender = parsed.senderLabel(fallbackTitle: note.title)
+            let count = parsed.messageCount > 1 ? ", \(parsed.messageCount) messages" : ""
+            return "Gitmoot note from \(sender)\(count): \(parsed.cardExcerpt)"
+        }
+        return "\(sourceName(note.source)) note: \(note.title)"
+    }
+}
+
+/// Session-scoped cache of full Gitmoot messages fetched via `gitmoot.message.show`.
+@MainActor
+private final class GitmootMessageCache {
+    static let shared = GitmootMessageCache()
+    private var messages: [String: GitmootMessage] = [:]
+
+    func message(for id: String) -> GitmootMessage? {
+        messages[id]
+    }
+
+    func store(_ message: GitmootMessage) {
+        messages[message.id] = message
+    }
 }
 
 /// The full text of a note card. Notes never notify; this is the only place they open.
+/// Gitmoot notes open the 8B stacked-message sheet and fetch full message markdown via
+/// `gitmoot.message.show` when the server advertises `gitmoot_message_show` (owner only).
 private struct ChatNoteSheet: View {
     let note: TranscriptNote
+    let client: HerdrClient
+    let viewer: ChatViewer
     @Environment(\.chatTextScale) private var textScale
 
     var body: some View {
         ChatContentSheet {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(ChatNoteStyle.title(note))
-                    .font(Typography.app(18 * textScale, .semibold))
-                    .foregroundStyle(Palette.text)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(ChatNoteStyle.kicker(note, tsMs: 0))
-                    .font(Typography.machine(10.5 * textScale, .semibold))
-                    .foregroundStyle(Palette.textFaint)
-                DisclosureGroup("Show context") {
-                    ChatMarkdownView(markdown: note.body).textSelection(.enabled)
+            if note.source == .gitmoot {
+                GitmootNoteSheetBody(note: note, client: client, viewer: viewer)
+            } else {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(ChatNoteStyle.title(note))
+                        .font(Typography.app(18 * textScale, .semibold))
+                        .foregroundStyle(Palette.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(ChatNoteStyle.kicker(note, tsMs: 0))
+                        .font(Typography.machine(10.5 * textScale, .semibold))
+                        .foregroundStyle(Palette.textFaint)
+                    DisclosureGroup("Show context") {
+                        ChatMarkdownView(markdown: note.body).textSelection(.enabled)
+                    }
+                    .font(Typography.app(14 * textScale))
                 }
-                .font(Typography.app(14 * textScale))
             }
         }
         .accessibilityIdentifier("chat-note-sheet")
+    }
+}
+
+private struct GitmootNoteSheetBody: View {
+    let note: TranscriptNote
+    let client: HerdrClient
+    let viewer: ChatViewer
+
+    private enum MessageLoadState: Equatable {
+        case loading
+        case loaded(GitmootMessage)
+        case fallback(String)
+    }
+
+    @State private var states: [String: MessageLoadState] = [:]
+    @Environment(\.chatTextScale) private var textScale
+
+    private var parsed: ParsedGitmootNote { GitmootNoteParser.parse(note) }
+
+    private var sheetTitle: String {
+        let count = parsed.messageCount
+        if count > 1 { return "Gitmoot · \(count) messages" }
+        if count == 1 { return "Gitmoot · 1 message" }
+        return "Gitmoot"
+    }
+
+    var body: some View {
+        let parsed = self.parsed
+        let slots = parsed.resolvedMessages
+        VStack(alignment: .leading, spacing: DesignTokens.Space.stackLarge) {
+            VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
+                Text(sheetTitle)
+                    .font(Typography.app(17 * textScale, .semibold))
+                    .foregroundStyle(Palette.text)
+                    .accessibilityIdentifier("chat-note-sheet-title")
+                if let to = parsed.to, !to.isEmpty {
+                    Text("to \(to)")
+                        .font(Typography.machine(12 * textScale))
+                        .foregroundStyle(Palette.textFaint)
+                        .accessibilityIdentifier("chat-note-sheet-subtitle")
+                }
+            }
+
+            Rectangle()
+                .fill(Palette.hairlineQuiet)
+                .frame(height: DesignTokens.Size.hairline)
+
+            if slots.isEmpty {
+                VStack(alignment: .leading, spacing: DesignTokens.Space.stackMedium) {
+                    if let from = note.from, !from.isEmpty {
+                        Text(from)
+                            .font(Typography.app(14.5 * textScale, .semibold))
+                            .foregroundStyle(Palette.text)
+                    }
+                    if !note.title.isEmpty {
+                        Text(note.title)
+                            .font(Typography.app(14 * textScale, .medium))
+                            .foregroundStyle(Palette.textDim)
+                    }
+                    if !note.body.isEmpty {
+                        ChatMarkdownView(markdown: note.body)
+                            .textSelection(.enabled)
+                    }
+                }
+            } else {
+                ForEach(Array(slots.enumerated()), id: \.element.id) { index, slot in
+                    if index > 0 {
+                        Rectangle()
+                            .fill(Palette.hairlineQuiet)
+                            .frame(height: DesignTokens.Size.hairline)
+                    }
+                    messageSection(slot: slot, state: states[slot.id])
+                }
+            }
+        }
+        .task(id: note) {
+            await loadMessages(parsed: parsed)
+        }
+    }
+
+    @ViewBuilder
+    private func messageSection(slot: GitmootNoteMessage, state: MessageLoadState?) -> some View {
+        let loaded: GitmootMessage? = {
+            if case .loaded(let msg) = state { return msg }
+            return nil
+        }()
+        let sender = loaded?.from.isEmpty == false ? loaded!.from : (slot.from ?? note.from ?? "Gitmoot")
+        let kind = loaded?.kind.isEmpty == false ? loaded!.kind : slot.kind
+        let thread = loaded?.threadID ?? slot.thread
+        let replyTo = loaded?.replyTo
+        let timestamp = loaded?.createdAt ?? ""
+
+        VStack(alignment: .leading, spacing: DesignTokens.Space.stackMedium) {
+            HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.stackSmall) {
+                Text(sender)
+                    .font(Typography.app(14.5 * textScale, .semibold))
+                    .foregroundStyle(Palette.text)
+                    .lineLimit(1)
+
+                if let kind, !kind.isEmpty {
+                    Text(kind)
+                        .font(Typography.machine(10.5 * textScale, .medium))
+                        .foregroundStyle(Palette.textDim)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Palette.surfaceRaised))
+                        .overlay(Capsule().strokeBorder(Palette.hairlineQuiet, lineWidth: DesignTokens.Size.hairline))
+                }
+
+                Spacer(minLength: DesignTokens.Space.stackSmall)
+
+                if !timestamp.isEmpty {
+                    Text(timestamp)
+                        .font(Typography.machine(11 * textScale))
+                        .foregroundStyle(Palette.textFaint)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
+            }
+
+            Text(idMetaLine(id: slot.id, thread: thread, replyTo: replyTo))
+                .font(Typography.machine(11 * textScale))
+                .foregroundStyle(Palette.textFaint)
+                .textSelection(.enabled)
+
+            switch state {
+            case .loaded(let msg):
+                ChatMarkdownView(markdown: msg.message)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("chat-note-message-\(slot.id)")
+
+            case .loading:
+                VStack(alignment: .leading, spacing: DesignTokens.Space.stackSmall) {
+                    if !slot.excerpt.isEmpty {
+                        ChatMarkdownView(markdown: slot.excerpt)
+                            .opacity(0.65)
+                    }
+                    HStack(spacing: DesignTokens.Space.stackSmall) {
+                        Spinner(label: "Loading full message")
+                        Text("Loading full message…")
+                            .font(Typography.app(12 * textScale))
+                            .foregroundStyle(Palette.textFaint)
+                    }
+                }
+
+            case .fallback(let reason):
+                fallbackBody(slot: slot, reason: reason)
+
+            case nil:
+                if !slot.excerpt.isEmpty {
+                    ChatMarkdownView(markdown: slot.excerpt)
+                        .textSelection(.enabled)
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat-note-entry-\(slot.id)")
+    }
+
+    private func idMetaLine(id: String, thread: String?, replyTo: String?) -> String {
+        var parts = ["#\(id)"]
+        if let thread, !thread.isEmpty { parts.append("thread #\(thread)") }
+        if let replyTo, !replyTo.isEmpty { parts.append("reply-to #\(replyTo)") }
+        return parts.joined(separator: " · ")
+    }
+
+    @ViewBuilder
+    private func fallbackBody(slot: GitmootNoteMessage, reason: String) -> some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.stackSmall) {
+            if !slot.excerpt.isEmpty {
+                ChatMarkdownView(markdown: slot.excerpt)
+                    .textSelection(.enabled)
+            } else if !note.body.isEmpty {
+                ChatMarkdownView(markdown: note.body)
+                    .textSelection(.enabled)
+            }
+            Text("Full message could not be loaded: \(reason)")
+                .font(Typography.app(12 * textScale))
+                .foregroundStyle(Palette.textFaint)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("chat-note-fallback-\(slot.id)")
+        }
+    }
+
+    private func loadMessages(parsed: ParsedGitmootNote) async {
+        let ids = parsed.messageIDs
+        guard !ids.isEmpty else { return }
+
+        // Guests never call gitmoot.message.show.
+        if viewer.isGuest {
+            for id in ids {
+                states[id] = .fallback("Full Gitmoot messages are only available to the owner.")
+            }
+            return
+        }
+
+        // Hydrate from session cache first; collect uncached IDs.
+        var toFetch: [String] = []
+        for id in ids {
+            if let cached = GitmootMessageCache.shared.message(for: id) {
+                states[id] = .loaded(cached)
+            } else {
+                states[id] = .loading
+                toFetch.append(id)
+            }
+        }
+        guard !toFetch.isEmpty else { return }
+
+        let supported = await client.advertisesGitmootMessageShow()
+        guard !Task.isCancelled else { return }
+        guard supported else {
+            let reason = GitmootMessageError.unsupported.plainReason
+            for id in toFetch {
+                states[id] = .fallback(reason)
+            }
+            return
+        }
+
+        await withTaskGroup(of: (String, Result<GitmootMessage, Error>).self) { group in
+            for id in toFetch {
+                group.addTask {
+                    do {
+                        let msg = try await client.gitmootMessageShow(id: id)
+                        return (id, .success(msg))
+                    } catch {
+                        return (id, .failure(error))
+                    }
+                }
+            }
+            for await (id, result) in group {
+                guard !Task.isCancelled else { return }
+                switch result {
+                case .success(let msg):
+                    GitmootMessageCache.shared.store(msg)
+                    states[id] = .loaded(msg)
+                case .failure(let error):
+                    if let gmError = error as? GitmootMessageError {
+                        states[id] = .fallback(gmError.plainReason)
+                    } else if let apiError = error as? APIError {
+                        states[id] = .fallback(GitmootMessageError.from(apiError).plainReason)
+                    } else {
+                        states[id] = .fallback(error.localizedDescription)
+                    }
+                }
+            }
+        }
     }
 }
 

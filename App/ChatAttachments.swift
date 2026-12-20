@@ -1,10 +1,32 @@
 import HerdrKit
+import ImageIO
 import SwiftUI
+import UIKit
 
-/// A chat attachment opens through the same authenticated Gram API, download cache and
-/// viewer as Gram. Parsed command text supplies only an ID; the server still decides file
-/// access. A file this device sent, or one already opened, opens from the cache with no
-/// request (`GramFileCache.open`).
+/// In-memory thumbnail cache for sent chat attachment images so scrolling or re-rendering
+/// does not flash placeholders once a Gram attachment has been decoded.
+@MainActor
+private enum ChatAttachmentThumbnailCache {
+    private static let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 128
+        return c
+    }()
+
+    static func image(for id: String) -> UIImage? {
+        cache.object(forKey: id as NSString)
+    }
+
+    static func store(_ image: UIImage, for id: String) {
+        cache.setObject(image, forKey: id as NSString)
+    }
+}
+
+/// 7B sent attachments strip (owner pick 2026-12-20): right-aligned single row of square
+/// image thumbnails and compact file tiles under the user bubble, capped at 3 visible items
+/// plus a quiet "+N files" tile that expands into a right-aligned wrapped grid (collapsible
+/// again). Every image and file opens through the existing authenticated Gram download/cache
+/// path (`GramFileCache.open`).
 struct ChatAttachmentBundle: View {
     let files: [TranscriptAttachment]
     let client: HerdrClient
@@ -18,74 +40,67 @@ struct ChatAttachmentBundle: View {
 
     @Environment(\.chatTextScale) private var textScale
     @Environment(\.chatSearchQuery) private var searchQuery
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private var showingFiles: Bool {
-        expanded || (!searchQuery.isEmpty && files.contains { $0.name.localizedCaseInsensitiveContains(searchQuery) })
+
+    private static let collapsedLimit = 3
+
+    private var isRegular: Bool { sizeClass == .regular }
+    private var tileHeight: CGFloat { isRegular ? 68 : 58 }
+    private var fileTileWidth: CGFloat { isRegular ? 132 : 108 }
+    private var tileRadius: CGFloat { isRegular ? DesignTokens.Radius.selection : DesignTokens.Radius.tile }
+
+    private var hasOverflow: Bool { files.count > Self.collapsedLimit }
+
+    private var showingAll: Bool {
+        expanded || (hasOverflow && !searchQuery.isEmpty
+            && files.dropFirst(Self.collapsedLimit).contains { $0.name.localizedCaseInsensitiveContains(searchQuery) })
+    }
+
+    private var visibleFiles: ArraySlice<TranscriptAttachment> {
+        showingAll ? files[...] : files.prefix(Self.collapsedLimit)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Button {
-                withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
-                    expanded.toggle()
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "paperclip")
-                    Text("\(files.count) attachment\(files.count == 1 ? "" : "s")")
-                    Spacer(minLength: 8)
-                    Image(systemName: "chevron.right")
-                        .font(Typography.app(11 * textScale, .semibold))
-                        .rotationEffect(.degrees(showingFiles ? 90 : 0))
-                        .animation(AgentFolderMotion.chevron(reduceMotion: reduceMotion), value: showingFiles)
-                }
-                .font(Typography.app(14 * textScale, .medium))
-                .foregroundStyle(Palette.text)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityValue(showingFiles ? "Expanded" : "Collapsed")
-            .accessibilityIdentifier("chat-attachment-bundle")
-
-            if showingFiles {
-                ForEach(files) { file in
-                    Button { open(file) } label: {
-                        HStack(spacing: 9) {
-                            Image(systemName: file.isImage ? "photo" : "doc")
-                                .font(Typography.app(20 * textScale))
-                            Text(ChatSearch.highlighted(file.name, query: searchQuery))
-                                .font(Typography.app(14 * textScale, .medium))
-                                .multilineTextAlignment(.leading)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 0)
-                            if downloadingID == file.id {
-                                Spinner()
-                            } else if file.messageID != nil {
-                                Image(systemName: "arrow.down.circle")
-                            }
-                        }
-                        .foregroundStyle(file.messageID == nil ? Palette.textFaint : Palette.text)
-                        .contentShape(Rectangle())
+        VStack(alignment: .trailing, spacing: DesignTokens.Space.stackSmall) {
+            if showingAll {
+                TrailingFlowLayout(spacing: DesignTokens.Space.stackSmall) {
+                    ForEach(Array(files.enumerated()), id: \.element.id) { index, file in
+                        attachmentTile(file, index: index)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(file.messageID == nil || downloadingID != nil)
-                    .accessibilityHint(file.messageID == nil ? "Upload not complete" : "Open attachment")
+                    if hasOverflow {
+                        collapseTile
+                    }
                 }
-                .transition(AppMotion.opacityTransition)
+            } else {
+                HStack(spacing: DesignTokens.Space.stackSmall) {
+                    ForEach(Array(visibleFiles.enumerated()), id: \.element.id) { index, file in
+                        attachmentTile(file, index: index)
+                    }
+                    if hasOverflow {
+                        overflowTile(remaining: files.count - Self.collapsedLimit)
+                    }
+                }
             }
+
             if let progress, progress.total > 0 {
-                ProgressBar(label: "Downloading attachment",
-                            fraction: Double(progress.received) / Double(progress.total))
+                ProgressBar(
+                    label: "Downloading attachment",
+                    fraction: Double(progress.received) / Double(progress.total)
+                )
+                .frame(maxWidth: 200)
             }
             if let failure {
-                Text(failure).font(Typography.app(12 * textScale)).foregroundStyle(Palette.textDim)
+                Text(failure)
+                    .font(Typography.app(12 * textScale))
+                    .foregroundStyle(Palette.textDim)
+                    .multilineTextAlignment(.trailing)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(12)
-        .background(Palette.surface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card))
-        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card)
-            .strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
+        .accessibilityElement(children: .contain)
+        .accessibilityValue(hasOverflow ? (showingAll ? "Expanded" : "Collapsed") : "")
+        .accessibilityIdentifier("chat-attachment-bundle")
         .gramFileViewer($preview)
         .fullScreenCover(item: $imageViewerSession) { session in
             ChatImageViewer(items: session.items, initialIndex: session.initialIndex)
@@ -93,7 +108,113 @@ struct ChatAttachmentBundle: View {
         .onDisappear { openTask?.cancel() }
     }
 
-    private func open(_ file: TranscriptAttachment) {
+    @ViewBuilder
+    private func attachmentTile(_ file: TranscriptAttachment, index: Int) -> some View {
+        if file.isImage {
+            ChatAttachmentImageTile(
+                file: file,
+                client: client,
+                size: tileHeight,
+                fileTileWidth: fileTileWidth,
+                cornerRadius: tileRadius,
+                searchQuery: searchQuery,
+                textScale: textScale,
+                isDownloading: downloadingID == file.id,
+                onTap: { openImage(file) }
+            )
+            .disabled(file.messageID == nil || downloadingID != nil)
+            .accessibilityLabel(file.name)
+            .accessibilityHint(file.messageID == nil ? "Upload not complete" : "Open attachment")
+            .accessibilityIdentifier("chat-attachment-image-\(index)")
+        } else {
+            Button { openFile(file) } label: {
+                ChatAttachmentFileTileLabel(
+                    name: file.name,
+                    width: fileTileWidth,
+                    height: tileHeight,
+                    cornerRadius: tileRadius,
+                    searchQuery: searchQuery,
+                    textScale: textScale,
+                    isDisabled: file.messageID == nil,
+                    isDownloading: downloadingID == file.id
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(file.messageID == nil || downloadingID != nil)
+            .accessibilityLabel(file.name)
+            .accessibilityHint(file.messageID == nil ? "Upload not complete" : "Open attachment")
+            .accessibilityIdentifier("chat-attachment-file-\(index)")
+        }
+    }
+
+    private func overflowTile(remaining: Int) -> some View {
+        Button {
+            withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
+                expanded = true
+            }
+        } label: {
+            VStack(spacing: DesignTokens.Space.stackTight) {
+                Text("+\(remaining)")
+                    .font(Typography.machine(14 * textScale, .semibold))
+                    .foregroundStyle(Palette.text)
+                Text(remaining == 1 ? "file" : "files")
+                    .font(Typography.app(10 * textScale))
+                    .foregroundStyle(Palette.textDim)
+            }
+            .frame(width: tileHeight, height: tileHeight)
+            .background(Palette.surfaceRaised, in: RoundedRectangle(cornerRadius: tileRadius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: tileRadius, style: .continuous)
+                    .strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: tileRadius, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Show \(remaining) more \(remaining == 1 ? "file" : "files")")
+        .accessibilityIdentifier("chat-attachment-more")
+    }
+
+    private var collapseTile: some View {
+        Button {
+            withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
+                expanded = false
+            }
+        } label: {
+            VStack(spacing: DesignTokens.Space.stackTight) {
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Palette.textDim)
+                Text("Less")
+                    .font(Typography.app(10 * textScale))
+                    .foregroundStyle(Palette.textDim)
+            }
+            .frame(width: tileHeight, height: tileHeight)
+            .background(Palette.surfaceRaised, in: RoundedRectangle(cornerRadius: tileRadius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: tileRadius, style: .continuous)
+                    .strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: tileRadius, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Show fewer attachments")
+        .accessibilityIdentifier("chat-attachment-less")
+    }
+
+    private func openImage(_ tapped: TranscriptAttachment) {
+        guard tapped.messageID != nil else { return }
+        failure = nil
+        let imageFiles = files.filter { $0.isImage && $0.messageID != nil }
+        guard !imageFiles.isEmpty else { return }
+        let items: [ChatImageViewerItem] = imageFiles.compactMap { file in
+            guard let messageID = file.messageID else { return nil }
+            return .gramAttachment(id: file.id, messageID: messageID, name: file.name, client: client)
+        }
+        let initialIndex = imageFiles.firstIndex(where: { $0.id == tapped.id }) ?? 0
+        imageViewerSession = ChatImageViewerSession(items: items, initialIndex: initialIndex)
+    }
+
+    private func openFile(_ file: TranscriptAttachment) {
         guard let messageID = file.messageID, downloadingID == nil else { return }
         downloadingID = file.id
         progress = nil
@@ -103,7 +224,8 @@ struct ChatAttachmentBundle: View {
             do {
                 let epoch = GramView.Downloads.currentEpoch
                 let opened = try await GramFileCache.open(
-                    id: messageID, in: GramView.Downloads.root,
+                    id: messageID,
+                    in: GramView.Downloads.root,
                     download: {
                         try await client.gramGetFileChunked(id: messageID) { received, total in
                             Task { @MainActor in progress = (received, total) }
@@ -111,33 +233,16 @@ struct ChatAttachmentBundle: View {
                     },
                     store: { data, name, mime in
                         GramView.Downloads.store(data, id: messageID, name: name, mime: mime, epoch: epoch)
-                    })
+                    }
+                )
                 try Task.checkCancellation()
                 switch opened {
                 case .cached(let hit):
-                    // QuickLook takes the cached file by URL; only a markdown or web
-                    // document is rendered from its bytes.
                     let data = GramPreviewRouter.needsBytes(name: hit.name, mime: hit.mime)
                         ? try Data(contentsOf: hit.url, options: .mappedIfSafe) : nil
-                    let routed = try GramPreviewRouter.preview(data: data, name: hit.name, mime: hit.mime, cachedAt: hit.url)
-                    if file.isImage, case .quickLook(let url) = routed {
-                        imageViewerSession = ChatImageViewerSession(
-                            items: [.local(id: file.id, url: url, name: hit.name)],
-                            initialIndex: 0
-                        )
-                    } else {
-                        preview = routed
-                    }
+                    preview = try GramPreviewRouter.preview(data: data, name: hit.name, mime: hit.mime, cachedAt: hit.url)
                 case .downloaded(let name, let mime, let data, let cached):
-                    let routed = try GramPreviewRouter.preview(data: data, name: name, mime: mime, cachedAt: cached?.url)
-                    if file.isImage, case .quickLook(let url) = routed {
-                        imageViewerSession = ChatImageViewerSession(
-                            items: [.local(id: file.id, url: url, name: name)],
-                            initialIndex: 0
-                        )
-                    } else {
-                        preview = routed
-                    }
+                    preview = try GramPreviewRouter.preview(data: data, name: name, mime: mime, cachedAt: cached?.url)
                 }
             } catch is CancellationError {
             } catch {
@@ -148,5 +253,289 @@ struct ChatAttachmentBundle: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - Image Thumbnail Tile
+
+private struct ChatAttachmentImageTile: View {
+    let file: TranscriptAttachment
+    let client: HerdrClient
+    let size: CGFloat
+    let fileTileWidth: CGFloat
+    let cornerRadius: CGFloat
+    let searchQuery: String
+    let textScale: CGFloat
+    let isDownloading: Bool
+    let onTap: () -> Void
+
+    @State private var thumbnail: UIImage?
+    @State private var failed = false
+
+    private var matchesSearch: Bool {
+        !searchQuery.isEmpty && file.name.localizedCaseInsensitiveContains(searchQuery)
+    }
+
+    var body: some View {
+        Button(action: onTap) {
+            if failed {
+                ChatAttachmentFileTileLabel(
+                    name: file.name,
+                    width: fileTileWidth,
+                    height: size,
+                    cornerRadius: cornerRadius,
+                    searchQuery: searchQuery,
+                    textScale: textScale,
+                    isDisabled: file.messageID == nil,
+                    isDownloading: isDownloading
+                )
+            } else {
+                ZStack(alignment: .bottom) {
+                    if let thumbnail {
+                        Image(uiImage: thumbnail)
+                            .resizable()
+                            .interpolation(.high)
+                            .scaledToFill()
+                            .frame(width: size, height: size)
+                            .clipped()
+                    } else {
+                        ZStack {
+                            Palette.surface
+                            if file.messageID == nil {
+                                Image(systemName: "photo")
+                                    .font(.system(size: 16))
+                                    .foregroundStyle(Palette.textFaint)
+                            } else {
+                                Spinner(label: "Loading thumbnail")
+                            }
+                        }
+                        .frame(width: size, height: size)
+                    }
+
+                    if matchesSearch {
+                        Text(ChatSearch.highlighted(file.name, query: searchQuery))
+                            .font(Typography.app(10 * textScale, .medium))
+                            .foregroundStyle(Palette.text)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 2)
+                            .frame(maxWidth: .infinity)
+                            .background(Palette.groundMachine.opacity(0.85))
+                    }
+                }
+                .frame(width: size, height: size)
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline)
+                )
+                .opacity(file.messageID == nil ? 0.55 : 1)
+                .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            }
+        }
+        .buttonStyle(.plain)
+        .task(id: file.messageID) {
+            await loadThumbnail()
+        }
+    }
+
+    private func loadThumbnail() async {
+        guard let messageID = file.messageID else { return }
+        if let cached = ChatAttachmentThumbnailCache.image(for: messageID) {
+            thumbnail = cached
+            return
+        }
+        let maxPx = Int(size * 3)
+        if let hit = GramFileCache.cached(id: messageID, in: GramView.Downloads.root),
+           let decoded = await Self.decodeThumbnail(url: hit.url, maxPixelSize: maxPx) {
+            ChatAttachmentThumbnailCache.store(decoded, for: messageID)
+            thumbnail = decoded
+            return
+        }
+        do {
+            let epoch = GramView.Downloads.currentEpoch
+            let opened = try await GramFileCache.open(
+                id: messageID,
+                in: GramView.Downloads.root,
+                download: { try await client.gramGetFileChunked(id: messageID) },
+                store: { data, name, mime in
+                    GramView.Downloads.store(data, id: messageID, name: name, mime: mime, epoch: epoch)
+                }
+            )
+            try Task.checkCancellation()
+            let decoded: UIImage?
+            switch opened {
+            case .cached(let hit):
+                decoded = await Self.decodeThumbnail(url: hit.url, maxPixelSize: maxPx)
+            case .downloaded(_, _, let data, let cached):
+                if let cached {
+                    decoded = await Self.decodeThumbnail(url: cached.url, maxPixelSize: maxPx)
+                } else {
+                    decoded = await Self.decodeThumbnail(data: data, maxPixelSize: maxPx)
+                }
+            }
+            if let decoded {
+                ChatAttachmentThumbnailCache.store(decoded, for: messageID)
+                thumbnail = decoded
+            } else {
+                failed = true
+            }
+        } catch is CancellationError {
+        } catch {
+            failed = true
+        }
+    }
+
+    private static func decodeThumbnail(url: URL, maxPixelSize: Int) async -> UIImage? {
+        await Task.detached(priority: .utility) {
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+                return UIImage(contentsOfFile: url.path)
+            }
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+            ]
+            if let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                return UIImage(cgImage: cg)
+            }
+            return UIImage(contentsOfFile: url.path)
+        }.value
+    }
+
+    private static func decodeThumbnail(data: Data, maxPixelSize: Int) async -> UIImage? {
+        await Task.detached(priority: .utility) {
+            guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+                return UIImage(data: data)
+            }
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+            ]
+            if let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                return UIImage(cgImage: cg)
+            }
+            return UIImage(data: data)
+        }.value
+    }
+}
+
+// MARK: - Compact Neutral File Tile
+
+private struct ChatAttachmentFileTileLabel: View {
+    let name: String
+    let width: CGFloat
+    let height: CGFloat
+    let cornerRadius: CGFloat
+    let searchQuery: String
+    let textScale: CGFloat
+    let isDisabled: Bool
+    let isDownloading: Bool
+
+    private var extensionBadge: String {
+        let ext = URL(fileURLWithPath: name).pathExtension.uppercased()
+        if ext.isEmpty { return "FILE" }
+        return String(ext.prefix(5))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
+            HStack(spacing: DesignTokens.Space.stackSmall) {
+                Text(extensionBadge)
+                    .font(Typography.machine(9.5 * textScale, .semibold))
+                    .foregroundStyle(Palette.textDim)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(Palette.surfaceRaised, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.badgeSquare, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DesignTokens.Radius.badgeSquare, style: .continuous)
+                            .strokeBorder(Palette.hairlineQuiet, lineWidth: DesignTokens.Size.hairline)
+                    )
+                Spacer(minLength: 0)
+                if isDownloading {
+                    Spinner()
+                }
+            }
+            Spacer(minLength: 0)
+            Text(ChatSearch.highlighted(name, query: searchQuery))
+                .font(Typography.app(12 * textScale, .medium))
+                .foregroundStyle(isDisabled ? Palette.textFaint : Palette.text)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .padding(.horizontal, DesignTokens.Space.stackMedium)
+        .padding(.vertical, DesignTokens.Space.stackSmall)
+        .frame(width: width, height: height, alignment: .leading)
+        .background(Palette.surface, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+    }
+}
+
+// MARK: - Right-Aligned Wrapped Grid Layout
+
+private struct TrailingFlowLayout: Layout {
+    let spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        let rows = computeRows(maxWidth: maxWidth, subviews: subviews)
+        let totalHeight = rows.reduce(CGFloat(0)) { acc, row in
+            acc + row.height
+        } + CGFloat(max(rows.count - 1, 0)) * spacing
+        let width = rows.map(\.width).max() ?? 0
+        return CGSize(width: min(width, maxWidth), height: totalHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let rows = computeRows(maxWidth: bounds.width, subviews: subviews)
+        var y = bounds.minY
+        for row in rows {
+            var x = bounds.maxX - row.width
+            for item in row.items {
+                item.subview.place(
+                    at: CGPoint(x: x, y: y + (row.height - item.size.height) * 0.5),
+                    proposal: ProposedViewSize(item.size)
+                )
+                x += item.size.width + spacing
+            }
+            y += row.height + spacing
+        }
+    }
+
+    private struct RowItem {
+        let subview: LayoutSubview
+        let size: CGSize
+    }
+
+    private struct Row {
+        var items: [RowItem] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    private func computeRows(maxWidth: CGFloat, subviews: Subviews) -> [Row] {
+        var rows: [Row] = []
+        var current = Row()
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            let needed = current.items.isEmpty ? size.width : current.width + spacing + size.width
+            if !current.items.isEmpty && needed > maxWidth {
+                rows.append(current)
+                current = Row()
+            }
+            current.width = current.items.isEmpty ? size.width : current.width + spacing + size.width
+            current.height = max(current.height, size.height)
+            current.items.append(RowItem(subview: subview, size: size))
+        }
+        if !current.items.isEmpty { rows.append(current) }
+        return rows
     }
 }

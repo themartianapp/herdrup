@@ -219,12 +219,22 @@ public struct TranscriptNote: Sendable, Equatable {
     public let title: String
     public let from: String?
     public let body: String
+    /// Referenced Gitmoot message IDs (`message_ids`, jerryfane/herdr #943).
+    /// Empty when absent on older servers or non-Gitmoot notes.
+    public let messageIDs: [String]
 
-    public init(source: TranscriptNoteSource, title: String, from: String? = nil, body: String) {
+    public init(
+        source: TranscriptNoteSource,
+        title: String,
+        from: String? = nil,
+        body: String,
+        messageIDs: [String] = []
+    ) {
         self.source = source
         self.title = title
         self.from = from
         self.body = body
+        self.messageIDs = messageIDs
     }
 }
 
@@ -727,11 +737,20 @@ public struct TranscriptEntry: Decodable, Sendable, Equatable, Identifiable {
         case "note":
             let source = (try c.decodeIfPresent(String.self, forKey: .source))
                 .flatMap(TranscriptNoteSource.init(rawValue:)) ?? .other
+            let rawIDs: [String]
+            if let stringIDs = try? c.decode([String].self, forKey: .messageIDs) {
+                rawIDs = stringIDs
+            } else if let intIDs = try? c.decode([UInt64].self, forKey: .messageIDs) {
+                rawIDs = intIDs.map(String.init)
+            } else {
+                rawIDs = []
+            }
             kind = .note(TranscriptNote(
                 source: source,
                 title: try c.decodeIfPresent(String.self, forKey: .title) ?? "",
                 from: try c.decodeIfPresent(String.self, forKey: .from),
-                body: try c.decodeIfPresent(String.self, forKey: .body) ?? ""))
+                body: try c.decodeIfPresent(String.self, forKey: .body) ?? "",
+                messageIDs: rawIDs))
         case "plan":
             kind = .plan(try c.decodeIfPresent([TranscriptPlanItem].self, forKey: .items) ?? [])
         case "ask":

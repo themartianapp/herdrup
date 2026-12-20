@@ -490,6 +490,7 @@ enum ChatUXSmoke {
             ])
 
         case "gram.get_file":
+            if ChatMockAttachments.handles(params["id"] as? String) { return nil }
             guard let messageID = params["id"] as? String,
                   let entry = toolsGramFiles[messageID] else {
                 return ChatMockConversation.error(id: id, code: "not_found", message: "Attachment not found")
@@ -503,6 +504,7 @@ enum ChatUXSmoke {
             ])
 
         case "gram.get_file_chunk":
+            if ChatMockAttachments.handles(params["id"] as? String) { return nil }
             guard let messageID = params["id"] as? String else {
                 return ChatMockConversation.error(id: id, code: "not_found", message: "Attachment not found")
             }

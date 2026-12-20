@@ -148,6 +148,17 @@ final class ChatMockConversation: @unchecked Sendable {
     static let imagesMode = UITestConfig.environment["HERDR_MOCK_CHAT_IMAGES"]
     static var images: Bool { imagesMode == "1" || imagesMode == "unsupported" }
     static var imagesCapability: String { imagesMode == "1" ? #","transcript_images":true"# : "" }
+    /// `HERDR_MOCK_CHAT_ATTACHMENTS=1`: adds two finished owner turns with sent Gram
+    /// attachments (a 2-image prompt and a 5-attachment prompt with 3 images + 2 files)
+    /// to exercise the 7B thumbnail strip, "+N files" expansion, and 1C image viewer.
+    static let attachments = ProcessInfo.processInfo.environment["HERDR_MOCK_CHAT_ATTACHMENTS"] == "1"
+    /// `HERDR_MOCK_CHAT_GITMOOT=1` (or `unsupported`): adds a turn with a single-message
+    /// and a multi-message Gitmoot note. `1` advertises `gitmoot_message_show` and serves
+    /// full messages (including one `gitmoot_message_not_found` error); `unsupported` omits
+    /// the capability to exercise the fallback sheet.
+    static let gitmootMode = ProcessInfo.processInfo.environment["HERDR_MOCK_CHAT_GITMOOT"]
+    static var gitmoot: Bool { gitmootMode == "1" || gitmootMode == "unsupported" }
+    static var gitmootCapability: String { gitmootMode == "1" ? #","gitmoot_message_show":true"# : "" }
     /// `HERDR_MOCK_CHAT_COMPACTING=<seconds>`: serves a transcript with `compacting` active
     /// for `<seconds>` seconds from the first transcript read, then clears `compacting` and
     /// appends a `summary` entry with token counts (`163k → 35k`).
@@ -857,8 +868,85 @@ final class ChatMockConversation: @unchecked Sendable {
         if Self.math { result.append(math) }
         if Self.callouts { result.append(Self.calloutsTurn(at: Self.today(15, 30))) }
         if Self.images { result.append(Self.imagesTurn(at: Self.today(15, 45), author: "owner", authorName: nil)) }
+        if Self.attachments { result += Self.attachmentsTurns(at: Self.today(15, 50)) }
+        if Self.gitmoot { result.append(Self.gitmootTurn(at: Self.today(16, 0))) }
         result.append(second)
         return result
+    }
+
+    private static func attachmentsTurns(at ts: UInt64) -> [[[String: Any]]] {
+        let twoPrompt = GramAttachmentPrompt.text(
+            "Check these two captures — the minimap overlaps the inventory button and panning drops frames.",
+            delivered: [
+                GramAttachmentPrompt.Delivered(name: "world-hud-overlap.png", isImage: true, messageID: "gram-att-hud"),
+                GramAttachmentPrompt.Delivered(name: "fast-pan-frame-drop.png", isImage: true, messageID: "gram-att-perf"),
+            ]
+        )
+        let fivePrompt = GramAttachmentPrompt.text(
+            "Here is the frame trace, HUD notes, and 3 captures from the sunset pass.",
+            delivered: [
+                GramAttachmentPrompt.Delivered(name: "village-pass.png", isImage: true, messageID: "gram-att-hud2"),
+                GramAttachmentPrompt.Delivered(name: "frame-timing.png", isImage: true, messageID: "gram-att-perf2"),
+                GramAttachmentPrompt.Delivered(name: "water-shader.png", isImage: true, messageID: "gram-att-water"),
+                GramAttachmentPrompt.Delivered(name: "frame-trace.json", isImage: false, messageID: "gram-att-trace"),
+                GramAttachmentPrompt.Delivered(name: "hud-notes.md", isImage: false, messageID: "gram-att-notes"),
+            ]
+        )
+        let first: [[String: Any]] = [
+            Self.entry("att2u", ts, ["kind": "user", "author": "owner", "text": twoPrompt]),
+            Self.entry("att2r", ts + 20_000, [
+                "kind": "reply", "final": true,
+                "text": "Got both captures — the minimap overlaps the Inventory button at 1280×800, and chunk rebuilds spike to 48.6 ms during fast pans.",
+            ]),
+            Self.entry("att2e", ts + 21_000, ["kind": "turn_end", "status": "done"]),
+        ]
+        let second: [[String: Any]] = [
+            Self.entry("att5u", ts + 60_000, ["kind": "user", "author": "owner", "text": fivePrompt]),
+            Self.entry("att5r", ts + 80_000, [
+                "kind": "reply", "final": true,
+                "text": "Loaded all 5 attachments from the sunset pass. I'll profile `frame-trace.json` next.",
+            ]),
+            Self.entry("att5e", ts + 81_000, ["kind": "turn_end", "status": "done"]),
+        ]
+        return [first, second]
+    }
+
+    private static func gitmootTurn(at ts: UInt64) -> [[String: Any]] {
+        let singleBody = """
+        gitmoot reply event for org-reply:herdr-app: New inbox activity; message 702409 [message] thread 701636 from fleetup; gitmoot message show 702409: FLEETUP: Both are rolled to 0.9.5-preview.2026-12-20-791967ab6da0 by live handoff, with no restart.
+
+        Message ID: 702409.
+        """
+        let multiBody = """
+        gitmoot reply event for org-reply:herdr-app: New inbox activity; gitmoot message inbox. 3 messages: 702409, 702411, 702424. message 702409 [message] thread 701636 from fleetup; gitmoot message show 702409: FLEETUP: Both are rolled to 0.9.5-preview.2026-12-20-791967ab6da0 by live handoff... message 702411 [message] thread 702411 from herdrup-ci; gitmoot message show 702411: herdrup-ci: profiled iphone-app (the critical path, ~31 min) from its xcresult...
+
+        Message IDs: 702409, 702411, 702424. Read with `gitmoot message show 702409`, `gitmoot message show 702411`, `gitmoot message show 702424`.
+        """
+        return [
+            Self.entry("gm1u", ts, [
+                "kind": "user", "author": "owner",
+                "text": "Check whether fleetup finished the live handoff and whether herdrup-ci sent the iPhone test timing breakdown.",
+            ]),
+            Self.entry("gm1n1", ts + 10_000, [
+                "kind": "note",
+                "source": "gitmoot",
+                "title": "gitmoot reply event for org-reply:herdr-app",
+                "body": singleBody,
+                "message_ids": ["702409"],
+            ]),
+            Self.entry("gm1n2", ts + 15_000, [
+                "kind": "note",
+                "source": "gitmoot",
+                "title": "gitmoot reply event for org-reply:herdr-app",
+                "body": multiBody,
+                "message_ids": ["702409", "702411", "702424"],
+            ]),
+            Self.entry("gm1r", ts + 25_000, [
+                "kind": "reply", "final": true,
+                "text": "Both hosts are rolled to `791967ab6da0` with zero restarts, and herdrup-ci isolated 20.2 min of iPhone launch overhead in `#702411`.",
+            ]),
+            Self.entry("gm1e", ts + 26_000, ["kind": "turn_end", "status": "done"]),
+        ]
     }
 
     private static func calloutsTurn(at ts: UInt64) -> [[String: Any]] {
@@ -1110,7 +1198,7 @@ struct ChatMockTransport: HerdrTransport {
             // A host that keeps turn origins whenever the conversation carries them.
             let turnOrigin = ChatMockConversation.origins == nil ? "" : #","turn_origin":true"#
             let hibernation = Self.sleepingMode == nil ? "" : #","pane_hibernation":true"#
-            return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_transcript":true,"agent_answer":true,"agent_avatar":true,"agent_transcript_review":true\#(turnOrigin)\#(ChatMockAskForm.capability)\#(TopicsMock.capability)\#(ChatMockPromptLog.capability)\#(ChatMockConversation.imagesCapability)\#(ChatMockConversation.compactingCapability)\#(hibernation)}}}"#
+            return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_transcript":true,"agent_answer":true,"agent_avatar":true,"agent_transcript_review":true\#(turnOrigin)\#(ChatMockAskForm.capability)\#(TopicsMock.capability)\#(ChatMockPromptLog.capability)\#(ChatMockConversation.imagesCapability)\#(ChatMockConversation.gitmootCapability)\#(ChatMockConversation.compactingCapability)\#(hibernation)}}}"#
         case "prompt_log.list" where ChatMockPromptLog.enabled:
             return ChatMockPromptLog.shared.list(id: id)
         case "prompt_log.mark_read" where ChatMockPromptLog.enabled:
@@ -1149,6 +1237,12 @@ struct ChatMockTransport: HerdrTransport {
             return ChatMockConversation.owner.transcript(id: id, params: params)
         case "agent.transcript.image":
             return ChatMockReplyImages.handle(id: id, params: params)
+        case "gitmoot.message.show":
+            return ChatMockGitmootMessages.handle(id: id, params: params)
+        case "gram.get_file" where ChatMockAttachments.handles(params["id"] as? String):
+            return ChatMockAttachments.getFile(id: id, params: params)
+        case "gram.get_file_chunk" where ChatMockAttachments.handles(params["id"] as? String):
+            return ChatMockAttachments.getFileChunk(id: id, params: params)
         case "agent.answer":
             return ChatMockConversation.owner.answer(id: id, params: params)
         case "agent.answer_form":
@@ -1285,6 +1379,126 @@ enum ChatMockReplyImages {
         default:
             return ChatMockConversation.error(id: id, code: "image_not_referenced",
                                               message: "image is not referenced in assistant replies")
+        }
+    }
+}
+
+/// Mock `gram.get_file` / `gram.get_file_chunk` responder for sent 7B attachments
+/// (`HERDR_MOCK_CHAT_ATTACHMENTS=1`).
+enum ChatMockAttachments {
+    private static let pngData = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAUAAAACgCAIAAADywSLLAAACn0lEQVR42u3dMU4CQRiAUTEeAEJCOAMnMEQbKgorE2O0pfACdNR2XIDCVmJIrCiobDTGo9DBESylWzO7zM6w7/X+DLP5srPRrK1ub3AG5OncFoCAAQEDAgYBAwIGBAwIGAQMCBgQMAgYEDAgYEDAIGBAwICAAQGDgAEBAwIGAQMCBgQMCBgEDAgYEDAgYBAwIGBAwCBgQMDAcV2U+eF2p28Hobz9bltDwMGfCjhCg4CBZj4DQ1JuXu6qHbierBL/yq1ub+DCI91MM3aEBs/AcKK33wjzBQzuwICAAQEDxfweOHUN/N0mApZuwVgZO0IDAibi7TfafAQMCBgEDAgYEDAgYBAwIGBAwCBgQMCAgAEBg4ABAQMChqbzSp0/4+ePagduZiO7ioDzS/dwrIxxhAYEHPH2G20+jtCB2p2+Hcx3o1y+dPZqv9vWEHDwpzZNmhvl8p3AXjlCg2dgILtnYBrr6eG72oGL5dCuCpj80j0cK2NHaBAwRLz9RpsvYEDAgIBBwICAAQEDAgYBAwIGBAwIGAQMCBgQMAgYEDAgYEDAcNrqeamddxpClgF7pyE4QgPRA/ZOQ3AHBgQMAgYEDAgYBAzkotQfcrQ7/dS+T4JLsiqrKrTfbWsIOPhTE9wIq7Kq7FblCA2egQEBAwIGAQMCBgQMCBgEDAgYEDAIGBAwIGBAwCBgQMCAgAEBg4ABAQMCBgEDAgYEDAgYBAwIGMg54MVymOD8zWx01FWFzV9PVkddVdj8NK9gmnvlDgwUaHV7g+AfDv6nqffj92q/xtvmtvyQy+lrtav6mT+WH3I1v652VV/Tz/JD0ryCae7VfwT/+9JSAQOO0ICAQcCAgAEBAwIGAQMCBgQMCBgEDAgYEDAIGBAwIGBAwCBgIB2/qMp/0WExPM0AAAAASUVORK5CYII=") ?? Data()
+    private static let traceData = Data(#"{"frame_ms":48.6,"chunk_mesh_rebuild_ms":29.4,"water_reflection_ms":11.8}"#.utf8)
+    private static let notesData = Data("# HUD Notes\n\n- Minimap overlaps Inventory button at 1280x800.\n- Panning triggers full chunk mesh rebuild.\n".utf8)
+
+    private static let files: [String: (name: String, mime: String, data: Data)] = [
+        "gram-att-hud": ("world-hud-overlap.png", "image/png", pngData),
+        "gram-att-perf": ("fast-pan-frame-drop.png", "image/png", pngData),
+        "gram-att-hud2": ("village-pass.png", "image/png", pngData),
+        "gram-att-perf2": ("frame-timing.png", "image/png", pngData),
+        "gram-att-water": ("water-shader.png", "image/png", pngData),
+        "gram-att-trace": ("frame-trace.json", "application/json", traceData),
+        "gram-att-notes": ("hud-notes.md", "text/markdown", notesData),
+    ]
+
+    static func handles(_ messageID: String?) -> Bool {
+        guard let messageID else { return false }
+        return files[messageID] != nil
+    }
+
+    static func getFile(id: String, params: [String: Any]) -> String {
+        guard let messageID = params["id"] as? String, let entry = files[messageID] else {
+            return ChatMockConversation.error(id: id, code: "not_found", message: "Attachment not found")
+        }
+        return ChatMockConversation.encode(id: id, result: [
+            "type": "gram_file_content",
+            "name": entry.name,
+            "mime": entry.mime,
+            "size": entry.data.count,
+            "data_base64": entry.data.base64EncodedString(),
+        ])
+    }
+
+    static func getFileChunk(id: String, params: [String: Any]) -> String {
+        guard let messageID = params["id"] as? String, let entry = files[messageID] else {
+            return ChatMockConversation.error(id: id, code: "not_found", message: "Attachment not found")
+        }
+        let offset = (params["offset"] as? Int) ?? (params["offset"] as? NSNumber)?.intValue ?? 0
+        let clampedOffset = min(max(offset, 0), entry.data.count)
+        let chunkEnd = min(clampedOffset + HerdrClient.gramMaxChunkBytes, entry.data.count)
+        let slice = entry.data.subdata(in: clampedOffset..<chunkEnd)
+        return ChatMockConversation.encode(id: id, result: [
+            "type": "gram_file_chunk",
+            "name": entry.name,
+            "mime": entry.mime,
+            "size": entry.data.count,
+            "offset": clampedOffset,
+            "data_base64": slice.base64EncodedString(),
+        ])
+    }
+}
+
+/// Mock `gitmoot.message.show` responder (`HERDR_MOCK_CHAT_GITMOOT=1`).
+/// Includes two full markdown messages (`702409`, `702411`) and one error (`702424`) so
+/// tests cover both full rendering and per-message error fallback.
+enum ChatMockGitmootMessages {
+    static func handle(id: String, params: [String: Any]) -> String {
+        guard ChatMockConversation.gitmootMode == "1" else {
+            return ChatMockConversation.error(
+                id: id,
+                code: "invalid_request",
+                message: "unknown variant `gitmoot.message.show`"
+            )
+        }
+        guard let msgID = params["id"] as? String else {
+            return ChatMockConversation.error(id: id, code: "invalid_params", message: "missing id")
+        }
+        switch msgID {
+        case "702409":
+            return ChatMockConversation.encode(id: id, result: [
+                "type": "gitmoot_message",
+                "id": 702409,
+                "thread_id": 701636,
+                "reply_to": 702393,
+                "from": "fleetup",
+                "to": "herdr-app",
+                "kind": "message",
+                "created_at": "2026-12-20 14:33:11",
+                "message": """
+                FLEETUP: Both are rolled to `0.9.5-preview.2026-12-20-791967ab6da0` (`791967ab6da0`) by live handoff, with no restart.
+
+                - **hetzner2**: waited until load stayed under 16 (it was 3.2), then handed off. Server pid 614633 → 1663273.
+                - **pi-tv**: server pid 1078 → 145574, panes `w1:p1` and `w1:p3` kept.
+
+                Rollback on each host: the old binary is kept at `/usr/local/bin/herdr.fleetup-prev`.
+                """,
+            ])
+        case "702411":
+            return ChatMockConversation.encode(id: id, result: [
+                "type": "gitmoot_message",
+                "id": 702411,
+                "thread_id": 702411,
+                "from": "herdrup-ci",
+                "to": "herdr-app",
+                "kind": "message",
+                "created_at": "2026-12-20 14:35:00",
+                "message": """
+                herdrup-ci: profiled `iphone-app` (the critical path, ~31 min) from its xcresult (`j_5d8d0a25`, 256 tests, 49.3 test-min over 2 clones).
+
+                App launches are 41% of it: 261 launches × 4.7 s = 20.2 min. A key-agnostic reset would save roughly -8 min on `iphone-app` wall.
+                """,
+            ])
+        case "702424":
+            return ChatMockConversation.error(
+                id: id,
+                code: "gitmoot_message_not_found",
+                message: "message 702424 not found"
+            )
+        default:
+            return ChatMockConversation.error(
+                id: id,
+                code: "gitmoot_message_not_found",
+                message: "message \(msgID) not found"
+            )
         }
     }
 }

@@ -1460,6 +1460,118 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(compacting.gone(within: 4), "compacting row should clear once summary arrives")
     }
 
+    // MARK: - 7B Sent Attachments & 8B Gitmoot Notes
+
+    /// 7B: right-aligned single row capped at 3 slots + "+N files" tile. Tapping "+N" expands
+    /// into a wrapped grid (collapsible again); tapping an image opens the 1C image viewer at
+    /// that image with all of that prompt's images in the filmstrip.
+    func testSentAttachmentsStripExpandsAndOpensImageViewerAtTappedImage() {
+        let device = UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
+        let app = launch("chatview", ["HERDR_MOCK_CHAT_ATTACHMENTS": "1"])
+        openAgent("herdr-app", in: app)
+        let chat = app.descendants(matching: .any)["chat-view"].firstMatch
+        XCTAssertTrue(chat.exists(within: 10))
+        XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
+
+        let moreButton = app.buttons["chat-attachment-more"].firstMatch
+        for _ in 0..<12 where !moreButton.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
+        XCTAssertTrue(moreButton.waitForHittable(timeout: 3), "5-attachment prompt should show +2 files tile")
+        XCTAssertFalse(app.buttons["chat-attachment-file-3"].exists,
+                       "4th attachment should stay hidden until +N is tapped")
+        moreButton.waitForSettledFrame()
+        attach(app, "chat-7b-collapsed-\(device)")
+
+        moreButton.tap()
+        let fourthFile = app.buttons["chat-attachment-file-3"].firstMatch
+        let lessButton = app.buttons["chat-attachment-less"].firstMatch
+        XCTAssertTrue(fourthFile.exists(within: 5), "tapping +N should reveal the remaining files")
+        XCTAssertTrue(lessButton.exists(within: 3), "expanded grid should offer collapse")
+        fourthFile.waitForSettledFrame()
+        attach(app, "chat-7b-expanded-\(device)")
+
+        lessButton.tap()
+        XCTAssertTrue(moreButton.exists(within: 5), "tapping Less should collapse back to 3 + +N")
+
+        // Tap the 2nd image thumbnail in the 5-attachment prompt -> opens 1C viewer at index 1.
+        let bundleImages = app.buttons.matching(identifier: "chat-attachment-image-1")
+        let secondImage = bundleImages.allElementsBoundByIndex.last(where: { $0.isHittable }) ?? bundleImages.firstMatch
+        XCTAssertTrue(secondImage.waitForHittable(timeout: 4), "2nd image thumbnail should be tappable")
+        secondImage.tap()
+
+        let viewer = app.descendants(matching: .any)["chat-image-viewer"].firstMatch
+        XCTAssertTrue(viewer.exists(within: 5), "tapping an attachment image opens the 1C image viewer")
+        XCTAssertTrue(app.descendants(matching: .any)["chat-image-viewer-filmstrip"].exists(within: 3),
+                      "multi-image prompt shows the bottom filmstrip")
+        let secondThumb = app.buttons["chat-image-viewer-thumb-1"]
+        XCTAssertTrue(secondThumb.exists(within: 3))
+        XCTAssertTrue(secondThumb.isSelected, "1C viewer should open starting at the tapped image (index 1)")
+
+        app.buttons["chat-image-viewer-close"].tap()
+        XCTAssertTrue(viewer.gone(within: 5), "Close dismisses the 1C image viewer")
+    }
+
+    /// 8B: compact 2-row Gitmoot note card with count badge for multi-message notes; tapping
+    /// opens the stacked sheet showing full messages fetched via `gitmoot.message.show` and
+    /// per-message error fallback when one message fails.
+    func testGitmootNoteCardOpensSheetWithFullMessagesAndPerMessageErrorFallback() {
+        let device = UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
+        let app = launch("chatview", ["HERDR_MOCK_CHAT_GITMOOT": "1"])
+        openAgent("herdr-app", in: app)
+        let chat = app.descendants(matching: .any)["chat-view"].firstMatch
+        XCTAssertTrue(chat.exists(within: 10))
+        XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
+
+        let countBadge = app.staticTexts["chat-note-count"].firstMatch
+        for _ in 0..<12 where !countBadge.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
+        XCTAssertTrue(countBadge.exists(within: 5), "multi-message Gitmoot note should show count badge")
+        countBadge.waitForSettledFrame()
+        attach(app, "chat-8b-card-\(device)")
+
+        countBadge.tap()
+        let sheet = app.descendants(matching: .any)["chat-note-sheet"].firstMatch
+        XCTAssertTrue(sheet.exists(within: 5), "tapping the Gitmoot note card should open the sheet")
+        XCTAssertTrue(app.staticTexts["Gitmoot · 3 messages"].exists(within: 5),
+                      "sheet title should show Gitmoot · 3 messages")
+        XCTAssertTrue(app.staticTexts["to herdr-app"].exists(within: 3),
+                      "sheet subtitle should show recipient role")
+        XCTAssertTrue(app.descendants(matching: .any)["chat-note-message-702409"].exists(within: 6),
+                      "full message 702409 should load via gitmoot.message.show")
+        XCTAssertTrue(app.descendants(matching: .any)["chat-note-message-702411"].exists(within: 6),
+                      "full message 702411 should load in parallel")
+        XCTAssertTrue(app.descendants(matching: .any)["chat-note-fallback-702424"].exists(within: 6),
+                      "failed message 702424 should show plain-language fallback line")
+        sheet.waitForSettledFrame()
+        attach(app, "chat-8b-sheet-\(device)")
+
+        app.buttons["chat-note-done"].tap()
+        XCTAssertTrue(sheet.gone(within: 5))
+    }
+
+    /// 8B capability off: when the server does not advertise `gitmoot_message_show`, the sheet
+    /// does not call the RPC and renders the parsed excerpt plus a quiet fallback line.
+    func testGitmootNoteSheetShowsFallbackWhenCapabilityOff() {
+        let app = launch("chatview", ["HERDR_MOCK_CHAT_GITMOOT": "unsupported"])
+        openAgent("herdr-app", in: app)
+        let chat = app.descendants(matching: .any)["chat-view"].firstMatch
+        XCTAssertTrue(chat.exists(within: 10))
+        XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
+
+        let countBadge = app.staticTexts["chat-note-count"].firstMatch
+        for _ in 0..<12 where !countBadge.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
+        XCTAssertTrue(countBadge.exists(within: 5))
+        countBadge.tap()
+
+        let sheet = app.descendants(matching: .any)["chat-note-sheet"].firstMatch
+        XCTAssertTrue(sheet.exists(within: 5))
+        let fallback = app.descendants(matching: .any)["chat-note-fallback-702409"].firstMatch
+        XCTAssertTrue(fallback.exists(within: 5), "capability off should show fallback reason")
+        XCTAssertFalse(app.descendants(matching: .any)["chat-note-message-702409"].exists,
+                       "capability off must not show fetched full message")
+
+        app.buttons["chat-note-done"].tap()
+        XCTAssertTrue(sheet.gone(within: 5))
+    }
+
     // MARK: - Screenshots
 
     /// The mockups' four screens (iPhone/iPad × own/shared), for the visual comparison.
