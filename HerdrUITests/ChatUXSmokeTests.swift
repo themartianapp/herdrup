@@ -91,8 +91,20 @@ final class ChatUXSmokeTests: XCTestCase {
             handle.doubleTap()
         }
         record(app, "Chat tools - conversation files", fullScreen: true)
+        // 5C: Files tab supports Grid and List views.
+        let listToggle = app.buttons["chat-tools-files-view-list"].firstMatch
+        let gridToggle = app.buttons["chat-tools-files-view-grid"].firstMatch
+        XCTAssertTrue(listToggle.exists(within: 5), app.debugDescription)
+        listToggle.tap()
+        XCTAssertTrue(listToggle.isSelected)
+        gridToggle.tap()
+        XCTAssertTrue(gridToggle.isSelected)
         file.tap()
         XCTAssertTrue(app.staticTexts["Release notes"].firstMatch.exists(within: 5), app.debugDescription)
+        // 3C: Markdown preview shows open-doc tabs and quiet footer, never browser controls.
+        XCTAssertTrue(element(app, "chat-preview-doctabs").exists(within: 5), app.debugDescription)
+        XCTAssertTrue(element(app, "chat-preview-footer").exists(within: 5), app.debugDescription)
+        XCTAssertFalse(element(app, "chat-preview-browser-bar").exists)
         if wide && initialWidth >= 600 {
             XCTAssertTrue(chat.exists)
             XCTAssertLessThanOrEqual(chat.frame.maxX, element(app, "chat-tools-panel").frame.minX + 1)
@@ -102,6 +114,16 @@ final class ChatUXSmokeTests: XCTestCase {
         record(app, "Chat tools - document", fullScreen: true)
         app.buttons["Raw"].firstMatch.tap()
         XCTAssertTrue(element(app, "chat-preview-source").exists(within: 5))
+        // 3C: HTML preview gets browser controls; iPhone hides the viewport toggle.
+        app.buttons["chat-tool-files"].tap()
+        let htmlFile = app.buttons["Preview.html"].firstMatch
+        XCTAssertTrue(htmlFile.exists(within: 8), app.debugDescription)
+        htmlFile.tap()
+        XCTAssertTrue(element(app, "chat-preview-browser-bar").exists(within: 5), app.debugDescription)
+        if !wide {
+            XCTAssertFalse(element(app, "chat-preview-viewport-toggle").exists,
+                           "iPhone must not show the phone/desktop viewport toggle")
+        }
         app.buttons["chat-tool-terminal"].tap()
         XCTAssertTrue(element(app, "terminal-surface").exists(within: 5))
         record(app, "Chat tools - terminal", fullScreen: true)

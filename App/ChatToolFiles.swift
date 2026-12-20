@@ -15,7 +15,9 @@ private typealias FilesText = DesignTokens.Text
 struct ChatToolFiles: View {
     let client: HerdrClient
     let agent: AgentInfo?
+    var isGuest: Bool = false
     @Binding var query: String
+    @Binding var viewMode: ChatFilesViewMode
     let open: (GramMessage) -> Void
 
     private struct Scope: Hashable {
@@ -23,12 +25,13 @@ struct ChatToolFiles: View {
         let agentID: String?
         let name: String?
         let machineID: String?
+        let isGuest: Bool
     }
 
     var body: some View {
         // A cancelled request from the old scope cannot hold the new list's loading flag.
-        ChatToolFileList(client: client, agent: agent, query: $query, open: open)
-            .id(Scope(client: ObjectIdentifier(client), agentID: agent?.id, name: agent?.name, machineID: agent?.machineID))
+        ChatToolFileList(client: client, agent: agent, isGuest: isGuest, query: $query, viewMode: $viewMode, open: open)
+            .id(Scope(client: ObjectIdentifier(client), agentID: agent?.id, name: agent?.name, machineID: agent?.machineID, isGuest: isGuest))
     }
 }
 
@@ -38,36 +41,43 @@ struct ChatToolFiles: View {
     }
 
     /// Loads `message`'s attachment bytes from `GramFileCache` when already on disk, or
-    /// downloads once via `gram.get_file` and stores in the shared download cache.
-    static func data(_ message: GramMessage, client: HerdrClient, downloads: GramDownloadStore) async throws -> Data {
-        guard message.file != nil else { throw GramError.invalidFileData }
+    /// downloads once via `gram.get_file` (or `gram.get_file_chunk` for guests) and stores
+    /// in the shared download cache.
+    static func data(_ message: GramMessage, client: HerdrClient, downloads: GramDownloadStore, isGuest: Bool = false) async throws -> Data {
+        guard let file = message.file else { throw GramError.invalidFileData }
         if let cached = await cachedOffMain(message.id) {
             return try await Task.detached(priority: .userInitiated) {
                 try Data(contentsOf: cached.url, options: .mappedIfSafe)
             }.value
         }
-        return try await downloads.fetch(id: message.id, transfer: transfer(message.id, client: client)).data
+        return try await downloads.fetch(id: message.id, transfer: transfer(message.id, client: client, expectedSize: file.size, isGuest: isGuest)).data
     }
 
     /// Resolves `message`'s attachment to a local file URL in `GramFileCache` (downloading
     /// once if needed, or falling back to a temp preview file if caching failed). Avoids
     /// loading already-cached audio/video bytes into memory on the main actor.
-    static func cachedFile(_ message: GramMessage, client: HerdrClient, downloads: GramDownloadStore) async throws -> URL {
+    static func cachedFile(_ message: GramMessage, client: HerdrClient, downloads: GramDownloadStore, isGuest: Bool = false) async throws -> URL {
         guard let file = message.file else { throw GramError.invalidFileData }
         if let cached = await cachedOffMain(message.id) {
             return cached.url
         }
-        let fetched = try await downloads.fetch(id: message.id, transfer: transfer(message.id, client: client))
+        let fetched = try await downloads.fetch(id: message.id, transfer: transfer(message.id, client: client, expectedSize: file.size, isGuest: isGuest))
         if let url = fetched.cached?.url {
             return url
         }
         return try GramPreviewRouter.preview(data: fetched.data, name: file.name, mime: file.mime, cachedAt: nil).fileURL
     }
 
-    static func transfer(_ id: String, client: HerdrClient) -> GramDownloadStore.Transfer {
+    static func transfer(_ id: String, client: HerdrClient, expectedSize: UInt64? = nil, isGuest: Bool = false) -> GramDownloadStore.Transfer {
         return { report in
             let epoch = GramView.Downloads.currentEpoch
-            let (name, mime, data) = try await client.gramGetFile(id: id, onBytesReceived: report)
+            let (name, mime, data): (String, String, Data)
+            if isGuest {
+                (name, mime, data) = try await client.gramGetFileChunked(
+                    id: id, expectedSize: expectedSize, onProgress: { received, _ in report(received) })
+            } else {
+                (name, mime, data) = try await client.gramGetFile(id: id, onBytesReceived: report)
+            }
             try Task.checkCancellation()
             let cached = await Task.detached(priority: .userInitiated) {
                 GramView.Downloads.store(data, id: id, name: name, mime: mime, epoch: epoch)
@@ -81,7 +91,9 @@ struct ChatToolFiles: View {
 private struct ChatToolFileList: View {
     let client: HerdrClient
     let agent: AgentInfo?
+    let isGuest: Bool
     @Binding var query: String
+    @Binding var viewMode: ChatFilesViewMode
     let open: (GramMessage) -> Void
     @Environment(\.gramDownloads) private var downloads
     @State private var inbox = GramInbox()
@@ -122,10 +134,41 @@ private struct ChatToolFileList: View {
     @FocusState private var focused: Bool
 
     private var searchBar: some View {
-        InlineSearchField(placeholder: "Search files", text: $query, focus: $focused, identifierPrefix: "chat-tools-files")
-        .padding(.horizontal, FilesSpace.screenInset)
+        HStack(spacing: FilesSpace.stackSmall) {
+            InlineSearchField(placeholder: "Search files…", text: $query, focus: $focused, identifierPrefix: "chat-tools-files")
+            HStack(spacing: 2) {
+                ForEach(ChatFilesViewMode.allCases, id: \.self) { mode in
+                    let active = viewMode == mode
+                    Button { viewMode = mode } label: {
+                        Text(mode.rawValue)
+                            .font(Typography.app(FilesText.CardSubtitle.size, .medium))
+                            .foregroundStyle(active ? Palette.text : Palette.textDim)
+                            .padding(.horizontal, 10)
+                            .frame(height: 28)
+                            .background(active ? Palette.surfaceRaised : .clear,
+                                        in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityAddTraits(active ? .isSelected : [])
+                    .accessibilityIdentifier("chat-tools-files-view-" + mode.rawValue.lowercased())
+                }
+            }
+            .buttonStyle(.plain)
+            .padding(2)
+            .background(Palette.groundMachine, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Palette.hairlineQuiet, lineWidth: FilesSize.hairline)
+            )
+        }
+        .padding(.horizontal, FilesSpace.stackLarge)
         .padding(.vertical, FilesSpace.stackMedium)
     }
+
+    private static let gridColumns = [
+        GridItem(.flexible(), spacing: 10),
+        GridItem(.flexible(), spacing: 10)
+    ]
 
     @ViewBuilder private var content: some View {
         if agent == nil {
@@ -153,27 +196,57 @@ private struct ChatToolFileList: View {
             .padding(FilesSpace.screenInset)
         } else {
             ScrollView {
-                LazyVStack(spacing: 0) {
+                VStack(spacing: 0) {
                     if matches.isEmpty {
                         emptyState(
                             trimmedQuery.isEmpty
                                 ? "Files sent to or from this agent will appear here."
                                 : (loadingOlder ? "Searching older files…" : "No matching files.")
                         )
-                    } else {
-                        ForEach(matches) { message in
-                            if let file = message.file {
-                                ChatToolFileRow(
-                                    message: message,
-                                    file: file,
-                                    client: client,
-                                    downloads: downloads,
-                                    prefetchSlots: prefetchSlots,
-                                    open: { open(message) }
-                                )
-                                Divider()
+                    } else if viewMode == .grid {
+                        LazyVGrid(columns: Self.gridColumns, spacing: 10) {
+                            ForEach(matches) { message in
+                                if let file = message.file {
+                                    ChatToolFileItem(
+                                        message: message,
+                                        file: file,
+                                        viewMode: .grid,
+                                        client: client,
+                                        isGuest: isGuest,
+                                        downloads: downloads,
+                                        prefetchSlots: prefetchSlots,
+                                        open: { open(message) }
+                                    )
+                                }
                             }
                         }
+                        .padding(.horizontal, FilesSpace.stackLarge)
+                        .padding(.top, 4)
+                        .padding(.bottom, 14)
+                        .accessibilityIdentifier("chat-tools-files-grid")
+                    } else {
+                        LazyVStack(spacing: 0) {
+                            ForEach(matches) { message in
+                                if let file = message.file {
+                                    ChatToolFileItem(
+                                        message: message,
+                                        file: file,
+                                        viewMode: .list,
+                                        client: client,
+                                        isGuest: isGuest,
+                                        downloads: downloads,
+                                        prefetchSlots: prefetchSlots,
+                                        open: { open(message) }
+                                    )
+                                    Rectangle()
+                                        .fill(Palette.hairlineQuiet)
+                                        .frame(height: FilesSize.hairline)
+                                        .padding(.horizontal, FilesSpace.stackLarge)
+                                }
+                            }
+                        }
+                        .padding(.bottom, 14)
+                        .accessibilityIdentifier("chat-tools-files-list")
                     }
                     footer
                 }
@@ -243,6 +316,16 @@ private struct ChatToolFileList: View {
 
     // MARK: - Paging
 
+    private func fetchPage(beforeID: String? = nil) async throws -> GramListAnswer {
+        if isGuest {
+            let page = try await client.guestGramList(limit: Self.pageSize, beforeID: beforeID)
+            let agentName = agent?.name ?? ""
+            let messages = page.messages.map { $0.gramMessage(agent: agentName) }
+            return GramListAnswer(messages: messages, digest: nil, storeID: nil, hasMore: page.hasMore)
+        }
+        return try await client.gramList(limit: Self.pageSize, beforeID: beforeID)
+    }
+
     private func loadInitial() async {
         guard !loadingInitial else { return }
         loadingInitial = true
@@ -251,7 +334,7 @@ private struct ChatToolFileList: View {
         defer { loadingInitial = false }
 
         do {
-            let answer = try await client.gramList(limit: Self.pageSize)
+            let answer = try await fetchPage()
             guard !Task.isCancelled else { return }
             inbox.apply(answer)
         } catch is CancellationError {
@@ -296,7 +379,7 @@ private struct ChatToolFileList: View {
 
         let generation = inbox.generation
         do {
-            let answer = try await client.gramList(limit: Self.pageSize, beforeID: cursor)
+            let answer = try await fetchPage(beforeID: cursor)
             guard !Task.isCancelled else { return false }
             return inbox.appendPage(answer, generation: generation)
         } catch is CancellationError {
@@ -310,12 +393,14 @@ private struct ChatToolFileList: View {
 
 }
 
-// MARK: - Row
+// MARK: - Grid tile & List row (5C)
 
-private struct ChatToolFileRow: View {
+private struct ChatToolFileItem: View {
     let message: GramMessage
     let file: GramFile
+    let viewMode: ChatFilesViewMode
     let client: HerdrClient
+    let isGuest: Bool
     let downloads: GramDownloadStore
     let prefetchSlots: AsyncSlots
     let open: () -> Void
@@ -332,6 +417,12 @@ private struct ChatToolFileRow: View {
         GramAgentFiles.fileTypeLabel(for: file)
     }
 
+    private var shortBadge: String {
+        let ext = ChatPreviewKind.fileExtension(for: file.name)
+        if !ext.isEmpty && ext.count <= 4 { return ext.uppercased() }
+        return String(typeLabel.prefix(4)).uppercased()
+    }
+
     private var formattedDate: String {
         message.createdAt.formatted(date: .abbreviated, time: .shortened)
     }
@@ -341,6 +432,10 @@ private struct ChatToolFileRow: View {
         return message.isFromAgent ? base : "\(base) · You"
     }
 
+    private var gridSubtitle: String {
+        "\(typeLabel) · \(file.displaySize)"
+    }
+
     private var fallbackCaption: String? {
         let trimmed = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
@@ -348,74 +443,118 @@ private struct ChatToolFileRow: View {
 
     var body: some View {
         Button(action: open) {
-            HStack(alignment: .top, spacing: FilesSpace.avatarGap) {
-                leadingPreview
-                VStack(alignment: .leading, spacing: FilesSpace.stackTight) {
-                    Text(file.name)
-                        .font(Typography.app(FilesText.PillName.size, .semibold))
-                        .foregroundStyle(Palette.text)
-                        .lineLimit(2)
-                        .truncationMode(.middle)
-                        .multilineTextAlignment(.leading)
-
-                    if let secondary = snippet ?? fallbackCaption {
-                        Text(secondary)
-                            .font(Typography.app(FilesText.PillDetail.size))
-                            .foregroundStyle(Palette.textDim)
-                            .lineLimit(2)
-                            .truncationMode(.tail)
-                            .multilineTextAlignment(.leading)
-                    }
-
-                    Text(metadataLine)
-                        .font(Typography.machine(FilesText.CardSubtitle.size))
-                        .foregroundStyle(Palette.textFaint)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                Image(systemName: "chevron.right")
-                    .font(.system(size: FilesText.MarkerPill.size, weight: .semibold))
-                    .foregroundStyle(Palette.textFaint)
-                    .padding(.top, FilesSpace.stackTight)
-                    .accessibilityHidden(true)
+            if viewMode == .grid {
+                gridTile
+            } else {
+                listRow
             }
-            .padding(.horizontal, FilesSpace.screenInset)
-            .padding(.vertical, FilesSpace.stackLarge)
-            .frame(minHeight: FilesSize.disclosureRow, alignment: .leading)
-            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(file.name)
         .accessibilityValue(metadataLine)
         .accessibilityHint("Open file in preview")
-        .task(id: message.id) {
+        .task(id: "\(message.id)-\(viewMode.rawValue)") {
             await loadLazyPreview()
         }
     }
 
-    @ViewBuilder private var leadingPreview: some View {
-        let shape = RoundedRectangle(cornerRadius: FilesRadius.tile, style: .continuous)
+    /// 5C neutral preview tile: 1pt hairline border, 82pt groundMachine preview box, filename + type/size.
+    private var gridTile: some View {
+        let shape = RoundedRectangle(cornerRadius: FilesRadius.card, style: .continuous)
         let shownThumbnail = thumbnail ?? GramThumbnails.cached(id: message.id)
-        Group {
-            if let shownThumbnail {
-                Image(uiImage: shownThumbnail)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                ZStack {
-                    Palette.surface
+        return VStack(alignment: .leading, spacing: 0) {
+            ZStack {
+                Palette.groundMachine
+                if let shownThumbnail {
+                    Image(uiImage: shownThumbnail)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(maxWidth: .infinity, maxHeight: 82)
+                        .clipped()
+                } else if let previewText = snippet ?? (previewKind == .text ? fallbackCaption : nil) {
+                    Text(previewText)
+                        .font(Typography.machine(10.5))
+                        .foregroundStyle(Palette.textFaint)
+                        .lineLimit(4)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .padding(8)
+                } else {
                     Image(systemName: symbolName)
-                        .font(.system(size: FilesSize.icon))
-                        .foregroundStyle(Palette.textDim)
+                        .font(.system(size: 20, weight: .regular))
+                        .foregroundStyle(Palette.textFaint)
                 }
             }
+            .frame(maxWidth: .infinity)
+            .frame(height: 82)
+            .clipped()
+            .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: FilesSpace.stackTight) {
+                Text(file.name)
+                    .font(Typography.app(FilesText.PillDetail.size, .medium))
+                    .foregroundStyle(Palette.text)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(gridSubtitle)
+                    .font(Typography.machine(FilesText.CardSubtitle.size))
+                    .foregroundStyle(Palette.textFaint)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(width: FilesSize.avatarSidebar, height: FilesSize.avatarSidebar)
+        .background(Palette.surfaceRaised, in: shape)
         .clipShape(shape)
         .overlay(shape.strokeBorder(Palette.hairline, lineWidth: FilesSize.hairline))
-        .accessibilityHidden(true)
+        .contentShape(shape)
+    }
+
+    /// 5C compact list row: 28x28 rounded badge, filename, and metadata subtitle.
+    private var listRow: some View {
+        let badgeShape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        let shownThumbnail = thumbnail ?? GramThumbnails.cached(id: message.id)
+        return HStack(spacing: 10) {
+            Group {
+                if let shownThumbnail {
+                    Image(uiImage: shownThumbnail)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    ZStack {
+                        Palette.groundMachine
+                        Text(shortBadge)
+                            .font(Typography.machine(9.5, .semibold))
+                            .foregroundStyle(Palette.textDim)
+                            .lineLimit(1)
+                    }
+                }
+            }
+            .frame(width: 28, height: 28)
+            .clipShape(badgeShape)
+            .overlay(badgeShape.strokeBorder(Palette.hairlineQuiet, lineWidth: FilesSize.hairline))
+            .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: FilesSpace.stackTight) {
+                Text(file.name)
+                    .font(Typography.app(FilesText.PillDetail.size, .medium))
+                    .foregroundStyle(Palette.text)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(metadataLine)
+                    .font(Typography.machine(FilesText.CardSubtitle.size))
+                    .foregroundStyle(Palette.textFaint)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, FilesSpace.stackLarge)
+        .padding(.vertical, 10)
+        .frame(minHeight: FilesSize.disclosureRow, alignment: .leading)
+        .contentShape(Rectangle())
     }
 
     private var symbolName: String {
@@ -439,7 +578,9 @@ private struct ChatToolFileRow: View {
             }
             guard let cached = await ensureCachedForPrefetch() else { return }
             guard !Task.isCancelled else { return }
-            let spec = CGSize(width: FilesSize.avatarSidebar, height: FilesSize.avatarSidebar)
+            let spec = viewMode == .grid
+                ? CGSize(width: 180, height: 82)
+                : CGSize(width: FilesSize.avatarSidebar, height: FilesSize.avatarSidebar)
             let decoded = await GramThumbnails.load(
                 id: message.id,
                 url: cached.url,
@@ -477,7 +618,7 @@ private struct ChatToolFileRow: View {
         }
         defer { prefetchSlots.release() }
         if let hit = await ChatGramAttachment.cachedOffMain(message.id) { return hit }
-        guard let fetched = try? await downloads.fetch(id: message.id, transfer: ChatGramAttachment.transfer(message.id, client: client)) else {
+        guard let fetched = try? await downloads.fetch(id: message.id, transfer: ChatGramAttachment.transfer(message.id, client: client, expectedSize: file.size, isGuest: isGuest)) else {
             return nil
         }
         return fetched.cached
@@ -493,7 +634,7 @@ private struct ChatToolFileRow: View {
         if let hit = await ChatGramAttachment.cachedOffMain(message.id) {
             return await Self.readPrefixOffMain(from: hit.url)
         }
-        guard let fetched = try? await downloads.fetch(id: message.id, transfer: ChatGramAttachment.transfer(message.id, client: client)) else {
+        guard let fetched = try? await downloads.fetch(id: message.id, transfer: ChatGramAttachment.transfer(message.id, client: client, expectedSize: file.size, isGuest: isGuest)) else {
             return nil
         }
         return fetched.data

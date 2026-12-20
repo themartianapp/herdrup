@@ -545,8 +545,12 @@ func testDictationStartDisarmsEvenIfPermissionIsDenied() throws {
         // BY NAME, not by counting elements carrying the chip identifier: SwiftUI
         // propagates an identifier to every child of the chip, so a count there reports
         // glyph + label + remove button per attachment, not attachments.
-        let photoChip = app.staticTexts.matching(
-            NSPredicate(format: "label BEGINSWITH %@", "photo-")).firstMatch
+        // A photo stages as a thumbnail tile (one image element labelled with its name);
+        // a file stages as a tile whose name is text. Any element type, but not the
+        // "photo-pasteboard" fixture button, whose label also starts with "photo-".
+        let photoChip = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label BEGINSWITH %@ AND NOT (identifier BEGINSWITH %@)",
+                        "photo-", "fixture-")).firstMatch
         let fileChip = app.staticTexts.matching(
             NSPredicate(format: "label BEGINSWITH %@", "file-")).firstMatch
 

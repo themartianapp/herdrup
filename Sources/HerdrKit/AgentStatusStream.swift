@@ -18,6 +18,9 @@ public enum AgentStatusStreamLine: Sendable, Equatable {
     case statusChanged(AgentStatusChange)
     case turnCompleted(AgentTurnCompletion)
     case backgroundWorkChanged(AgentBackgroundWorkChange)
+    case paneHibernated(PaneHibernatedEvent)
+    case paneWoke(PaneWokeEvent)
+    case paneWakeFailed(PaneWakeFailedEvent)
     case paneCreated(paneID: String?, seq: UInt64?)
     case paneClosed(paneID: String, seq: UInt64?)
     case paneExited(paneID: String, seq: UInt64?)
@@ -35,7 +38,8 @@ public enum AgentStatusStreamLine: Sendable, Equatable {
         switch self {
         case .paneCreated, .paneClosed, .paneExited, .agentDetected, .lagged:
             return true
-        case .started, .statusChanged, .turnCompleted, .backgroundWorkChanged, .heartbeat, .unknown:
+        case .started, .statusChanged, .turnCompleted, .backgroundWorkChanged,
+             .paneHibernated, .paneWoke, .paneWakeFailed, .heartbeat, .unknown:
             return false
         }
     }
@@ -46,6 +50,9 @@ public enum AgentStatusStreamLine: Sendable, Equatable {
         case .statusChanged(let change): return .status(change)
         case .turnCompleted(let completion): return .turn(completion)
         case .backgroundWorkChanged(let change): return .backgroundWork(change)
+        case .paneHibernated(let event): return .hibernated(event)
+        case .paneWoke(let event): return .woke(event)
+        case .paneWakeFailed(let event): return .wakeFailed(event)
         default: return nil
         }
     }
@@ -113,6 +120,20 @@ public enum AgentStatusStreamLine: Sendable, Equatable {
             guard let p = payload(BackgroundWorkPayload.self) else { return .unknown(raw: line) }
             return .backgroundWorkChanged(AgentBackgroundWorkChange(
                 seq: probe.seq, paneID: p.paneID, backgroundWork: p.backgroundWork))
+        case "pane_hibernated":
+            guard let p = payload(PaneHibernatedPayload.self) else { return .unknown(raw: line) }
+            return .paneHibernated(PaneHibernatedEvent(
+                seq: probe.seq, paneID: p.paneID, workspaceID: p.workspaceID,
+                agent: p.agent, hibernatedSinceUnixMs: p.hibernatedSinceUnixMs))
+        case "pane_woke":
+            guard let p = payload(PaneWokePayload.self) else { return .unknown(raw: line) }
+            return .paneWoke(PaneWokeEvent(
+                seq: probe.seq, paneID: p.paneID, workspaceID: p.workspaceID, agent: p.agent))
+        case "pane_wake_failed":
+            guard let p = payload(PaneWakeFailedPayload.self) else { return .unknown(raw: line) }
+            return .paneWakeFailed(PaneWakeFailedEvent(
+                seq: probe.seq, paneID: p.paneID, workspaceID: p.workspaceID,
+                agent: p.agent, error: p.error, attempts: p.attempts))
         default:
             return .unknown(raw: line)
         }
@@ -192,17 +213,76 @@ public struct AgentBackgroundWorkChange: Sendable, Equatable {
     }
 }
 
+/// `pane.hibernated`: a pane entered hibernation after idle.
+public struct PaneHibernatedEvent: Sendable, Equatable {
+    public let seq: UInt64?
+    public let paneID: String
+    public let workspaceID: String?
+    public let agent: String?
+    public let hibernatedSinceUnixMs: UInt64?
+
+    public init(seq: UInt64?, paneID: String, workspaceID: String? = nil,
+                agent: String? = nil, hibernatedSinceUnixMs: UInt64? = nil) {
+        self.seq = seq
+        self.paneID = paneID
+        self.workspaceID = workspaceID
+        self.agent = agent
+        self.hibernatedSinceUnixMs = hibernatedSinceUnixMs
+    }
+}
+
+/// `pane.woke`: a hibernated pane finished waking up.
+public struct PaneWokeEvent: Sendable, Equatable {
+    public let seq: UInt64?
+    public let paneID: String
+    public let workspaceID: String?
+    public let agent: String?
+
+    public init(seq: UInt64?, paneID: String, workspaceID: String? = nil, agent: String? = nil) {
+        self.seq = seq
+        self.paneID = paneID
+        self.workspaceID = workspaceID
+        self.agent = agent
+    }
+}
+
+/// `pane.wake_failed`: a hibernated pane could not be woken.
+public struct PaneWakeFailedEvent: Sendable, Equatable {
+    public let seq: UInt64?
+    public let paneID: String
+    public let workspaceID: String?
+    public let agent: String?
+    public let error: String
+    public let attempts: Int?
+
+    public init(seq: UInt64?, paneID: String, workspaceID: String? = nil,
+                agent: String? = nil, error: String, attempts: Int? = nil) {
+        self.seq = seq
+        self.paneID = paneID
+        self.workspaceID = workspaceID
+        self.agent = agent
+        self.error = error
+        self.attempts = attempts
+    }
+}
+
 /// A change `AgentInfo` rows can absorb without reloading `agent.list`.
 public enum AgentLiveUpdate: Sendable, Equatable {
     case status(AgentStatusChange)
     case turn(AgentTurnCompletion)
     case backgroundWork(AgentBackgroundWorkChange)
+    case hibernated(PaneHibernatedEvent)
+    case woke(PaneWokeEvent)
+    case wakeFailed(PaneWakeFailedEvent)
 
     public var paneID: String {
         switch self {
         case .status(let change): return change.paneID
         case .turn(let completion): return completion.paneID
         case .backgroundWork(let change): return change.paneID
+        case .hibernated(let event): return event.paneID
+        case .woke(let event): return event.paneID
+        case .wakeFailed(let event): return event.paneID
         }
     }
 
@@ -213,6 +293,9 @@ public enum AgentLiveUpdate: Sendable, Equatable {
         case .status(let change): return change.agent
         case .turn(let completion): return completion.agent
         case .backgroundWork: return nil
+        case .hibernated(let event): return event.agent
+        case .woke(let event): return event.agent
+        case .wakeFailed(let event): return event.agent
         }
     }
 }
@@ -254,6 +337,16 @@ extension AgentInfo {
                 completedUnixMs: completion.completedUnixMs ?? lastCompletedTurn?.completedUnixMs)
         case .backgroundWork(let change):
             next.backgroundWork = change.backgroundWork
+        case .hibernated(let event):
+            next.hibernated = true
+            next.hibernatedSinceUnixMs = event.hibernatedSinceUnixMs
+                ?? UInt64(max(0, receivedAt.timeIntervalSince1970 * 1000))
+        case .woke:
+            next.hibernated = false
+            next.hibernatedSinceUnixMs = nil
+        case .wakeFailed:
+            // Wake failed; the pane remains hibernated. Failure details live in AgentWakeTracker.
+            break
         }
         return next
     }
@@ -572,5 +665,45 @@ private struct BackgroundWorkPayload: Decodable {
     enum CodingKeys: String, CodingKey {
         case paneID = "pane_id"
         case backgroundWork = "background_work"
+    }
+}
+
+private struct PaneHibernatedPayload: Decodable {
+    let paneID: String
+    let workspaceID: String?
+    let agent: String?
+    let hibernatedSinceUnixMs: UInt64?
+
+    enum CodingKeys: String, CodingKey {
+        case agent
+        case paneID = "pane_id"
+        case workspaceID = "workspace_id"
+        case hibernatedSinceUnixMs = "hibernated_since_unix_ms"
+    }
+}
+
+private struct PaneWokePayload: Decodable {
+    let paneID: String
+    let workspaceID: String?
+    let agent: String?
+
+    enum CodingKeys: String, CodingKey {
+        case agent
+        case paneID = "pane_id"
+        case workspaceID = "workspace_id"
+    }
+}
+
+private struct PaneWakeFailedPayload: Decodable {
+    let paneID: String
+    let workspaceID: String?
+    let agent: String?
+    let error: String
+    let attempts: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case agent, error, attempts
+        case paneID = "pane_id"
+        case workspaceID = "workspace_id"
     }
 }

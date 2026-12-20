@@ -13,6 +13,7 @@ struct ChatAttachmentBundle: View {
     @State private var progress: (received: Int, total: Int)?
     @State private var failure: String?
     @State private var preview: GramPreview?
+    @State private var imageViewerSession: ChatImageViewerSession?
     @State private var openTask: Task<Void, Never>?
 
     @Environment(\.chatTextScale) private var textScale
@@ -86,6 +87,9 @@ struct ChatAttachmentBundle: View {
         .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card)
             .strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
         .gramFileViewer($preview)
+        .fullScreenCover(item: $imageViewerSession) { session in
+            ChatImageViewer(items: session.items, initialIndex: session.initialIndex)
+        }
         .onDisappear { openTask?.cancel() }
     }
 
@@ -115,9 +119,25 @@ struct ChatAttachmentBundle: View {
                     // document is rendered from its bytes.
                     let data = GramPreviewRouter.needsBytes(name: hit.name, mime: hit.mime)
                         ? try Data(contentsOf: hit.url, options: .mappedIfSafe) : nil
-                    preview = try GramPreviewRouter.preview(data: data, name: hit.name, mime: hit.mime, cachedAt: hit.url)
+                    let routed = try GramPreviewRouter.preview(data: data, name: hit.name, mime: hit.mime, cachedAt: hit.url)
+                    if file.isImage, case .quickLook(let url) = routed {
+                        imageViewerSession = ChatImageViewerSession(
+                            items: [.local(id: file.id, url: url, name: hit.name)],
+                            initialIndex: 0
+                        )
+                    } else {
+                        preview = routed
+                    }
                 case .downloaded(let name, let mime, let data, let cached):
-                    preview = try GramPreviewRouter.preview(data: data, name: name, mime: mime, cachedAt: cached?.url)
+                    let routed = try GramPreviewRouter.preview(data: data, name: name, mime: mime, cachedAt: cached?.url)
+                    if file.isImage, case .quickLook(let url) = routed {
+                        imageViewerSession = ChatImageViewerSession(
+                            items: [.local(id: file.id, url: url, name: name)],
+                            initialIndex: 0
+                        )
+                    } else {
+                        preview = routed
+                    }
                 }
             } catch is CancellationError {
             } catch {

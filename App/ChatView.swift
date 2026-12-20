@@ -43,6 +43,7 @@ struct ChatSuggestionProblem: Equatable {
 final class ChatModel: ObservableObject {
     @Published private(set) var turns: [TranscriptTurn] = []
     @Published private(set) var working: TranscriptWorking?
+    @Published private(set) var compacting: TranscriptCompacting?
     @Published private(set) var outgoing: [TranscriptOutgoingMessage] = []
     /// Outgoing message IDs positively matched against real user entries in the transcript.
     @Published private(set) var matchedOutgoingIDs: Set<String> = []
@@ -622,7 +623,7 @@ final class ChatModel: ObservableObject {
             } else if hasPendingSend && Date() < fastPollUntil {
                 delayMs = Self.fastPollSeconds * 1_000
                 isFastColdWait = false
-            } else if store.isWorking {
+            } else if store.isWorking || store.isCompacting {
                 delayMs = 3_000
                 isFastColdWait = false
             } else if store.review != nil {
@@ -766,6 +767,7 @@ final class ChatModel: ObservableObject {
         if turnsChanged || outgoingChanged { rebuildRows() }
         assign(\.matchedOutgoingIDs, store.outbox.matchedOutgoingIDs)
         assign(\.working, store.working)
+        assign(\.compacting, store.compacting)
         // A follow-up queued during a long turn paused its 60 s unseen clock while the agent
         // worked; once the turn ends, keep fast polling alive through the post-turn window.
         if wasWorking && store.working == nil && hasPendingSend {
@@ -862,6 +864,8 @@ final class ChatModel: ObservableObject {
         if hasNewColdCi,
            !pollWaitIsFastCold,
            pollWaitDelayMs > Self.fastPollSeconds * 1_000 {
+            pollWait?.cancel()
+        } else if store.isCompacting, pollWaitDelayMs > 3_000 {
             pollWait?.cancel()
         }
     }
@@ -1010,7 +1014,9 @@ private enum ChatRow: Identifiable, Equatable {
             switch item {
             case .work(let work):
                 return (work.thoughts + work.steps.map { $0.intent + "\n" + ($0.detail ?? "") }).joined(separator: "\n")
-            case .reply(_, let reply, _), .summary(_, let reply): return reply
+            case .reply(_, let reply, _): return reply
+            case .summary(_, let text, let tokensBefore, let tokensAfter):
+                return TranscriptTokens.summaryLabel(text: text, tokensBefore: tokensBefore, tokensAfter: tokensAfter)
             case .note(_, _, let note): return note.title + "\n" + note.body
             case .plan(_, let items):
                 return items.map { [$0.phase, $0.text].compactMap { $0 }.joined(separator: "\n") }.joined(separator: "\n")
@@ -1472,6 +1478,10 @@ struct ChatView: View {
     let live: Bool
     /// The agent's status as the page knows it: a change prompts a refresh.
     let agentStatus: String?
+    /// The agent's hibernation / wake lifecycle (sleeping, waking, wakeFailed, or awake).
+    var wakePhase: AgentWakePhase = .awake
+    /// Called when the user taps Wake or Retry on the inline sleeping note.
+    var onWake: (() -> Void)? = nil
     /// The pane's agent harness (`"omp"`, `"agy"`, etc.), used as a fallback prefix for the
     /// model footer when an older herdr does not yet include `model.harness`.
     var agentKind: String? = nil
@@ -1493,6 +1503,9 @@ struct ChatView: View {
     /// sit below it. 0 where nothing floats over the chat.
     var topInset: CGFloat = 0
     var onOpenFile: ((String) -> Void)? = nil
+    /// Host advertised `guest_tools`: guests may open subagent/review conversations and CI
+    /// check details/links on the granted pane. False on older hosts.
+    var guestTools: Bool = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(ChatTextSize.storageKey) private var chatFontSize = ChatTextSize.defaultPoints
@@ -1768,7 +1781,10 @@ struct ChatView: View {
                     ChatSkeleton()
                         .transition(AppMotion.opacityTransition)
                         .accessibilityIdentifier("chat-loading")
-                } else if model.rows.isEmpty, model.failure == nil {
+                } else if showsSleepingFallback {
+                    sleepingFallback
+                        .transition(AppMotion.opacityTransition)
+                } else if model.rows.isEmpty, model.failure == nil, wakePhase.isAwake {
                     Text("No messages yet").font(Typography.app(14 * textScale)).foregroundStyle(Palette.textFaint)
                         .transition(AppMotion.opacityTransition)
                 }
@@ -2008,9 +2024,18 @@ struct ChatView: View {
         if !model.subagents.isEmpty { subagentsCard(model.subagents) }
         if !model.reviews.isEmpty { reviewsCard(model.reviews) }
         if !model.ciChecks.isEmpty { ciChecksCard(model.ciChecks) }
-        if live, model.failure == nil,
-           agentStatus == "working" || model.working != nil {
-            ChatWorkingDots(intent: model.working?.intent)
+        if live, model.failure == nil {
+            if let compacting = model.compacting {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    let nowMs = UInt64(max(context.date.timeIntervalSince1970 * 1000, 0))
+                    let elapsed = compacting.sinceMs > 0 && nowMs > compacting.sinceMs
+                        ? TranscriptDuration.format(ms: nowMs - compacting.sinceMs) : nil
+                    let label = elapsed.map { "Compacting context… · \($0)" } ?? "Compacting context…"
+                    ChatWorkingDots(intent: label, accessibilityID: "chat-compacting", accessibilityPrefix: nil)
+                }
+            } else if agentStatus == "working" || model.working != nil {
+                ChatWorkingDots(intent: model.working?.intent)
+            }
         }
         recapDivider
         if let sessionModel = model.sessionModel {
@@ -2026,10 +2051,131 @@ struct ChatView: View {
                 .frame(maxWidth: .infinity)
                 .accessibilityIdentifier("chat-failure")
         }
+        if !wakePhase.isAwake, !showsSleepingFallback {
+            sleepingNote
+        }
+    }
+
+    private var showsSleepingFallback: Bool {
+        !wakePhase.isAwake && model.rows.isEmpty && model.unsupported
+    }
+
+    /// Inline sleeping / waking / wake-failed note below the chat history (neutral card,
+    /// single small dot or spinner, Wake / Retry action).
+    @ViewBuilder private var sleepingNote: some View {
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
+        HStack(spacing: DesignTokens.Space.stackLarge) {
+            switch wakePhase {
+            case .awake:
+                EmptyView()
+            case .sleeping(let since):
+                StatusDot(.idle)
+                Text(AgentHibernation.chatNote(sinceUnixMs: since))
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size * textScale))
+                    .foregroundStyle(Palette.textDim)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("chat-sleeping-note")
+                Spacer(minLength: DesignTokens.Space.stackSmall)
+                if let onWake {
+                    Button("Wake", action: onWake)
+                        .buttonStyle(.capsule(.text, .compact))
+                        .accessibilityIdentifier("chat-wake-button")
+                }
+            case .waking:
+                Spinner(diameter: 12, lineWidth: 1.5).foregroundStyle(Palette.textDim)
+                Text("Waking…")
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size * textScale))
+                    .foregroundStyle(Palette.textDim)
+                    .accessibilityIdentifier("chat-waking-note")
+                Spacer(minLength: 0)
+            case .wakeFailed(_, let error, _):
+                StatusDot(.died)
+                Text(AgentHibernation.wakeFailedMessage(error: error))
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size * textScale))
+                    .foregroundStyle(Palette.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("chat-wake-failed-note")
+                Spacer(minLength: DesignTokens.Space.stackSmall)
+                if let onWake {
+                    Button("Retry", action: onWake)
+                        .buttonStyle(.capsule(.text, .compact))
+                        .accessibilityIdentifier("chat-wake-retry-button")
+                }
+            }
+        }
+        .padding(.leading, DesignTokens.Space.rowTrail)
+        .padding(.trailing, onWake == nil ? DesignTokens.Space.rowTrail : DesignTokens.Space.stackSmall)
+        .padding(.vertical, DesignTokens.Space.stackLarge)
+        .background(shape.fill(Palette.surface))
+        .overlay(shape.strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
+        .padding(.top, DesignTokens.Space.stackSmall)
+    }
+
+    /// Clean degradation when an older server refuses `agent.transcript` while the agent is
+    /// hibernated: clear Sleeping state with Wake / Retry rather than a blank or dead screen.
+    private var sleepingFallback: some View {
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
+        return VStack(spacing: DesignTokens.Space.stackLarge) {
+            HStack(spacing: DesignTokens.Space.stackSmall) {
+                switch wakePhase {
+                case .waking:
+                    Spinner(diameter: 12, lineWidth: 1.5).foregroundStyle(Palette.textDim)
+                    Text("Waking…")
+                        .font(Typography.app(DesignTokens.Text.RowName.size * textScale, .semibold))
+                        .foregroundStyle(Palette.text)
+                        .accessibilityIdentifier("chat-waking-note")
+                case .wakeFailed:
+                    StatusDot(.died)
+                    Text("Wake failed")
+                        .font(Typography.app(DesignTokens.Text.RowName.size * textScale, .semibold))
+                        .foregroundStyle(Palette.text)
+                case .sleeping(let since):
+                    StatusDot(.idle)
+                    Text(AgentHibernation.headerLabel(sinceUnixMs: since))
+                        .font(Typography.app(DesignTokens.Text.RowName.size * textScale, .semibold))
+                        .foregroundStyle(Palette.text)
+                case .awake:
+                    EmptyView()
+                }
+            }
+            switch wakePhase {
+            case .sleeping(let since):
+                Text("\(AgentHibernation.chatNote(sinceUnixMs: since)) History will load once awake.")
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size * textScale))
+                    .foregroundStyle(Palette.textDim)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("chat-sleeping-note")
+                if let onWake {
+                    Button("Wake", action: onWake)
+                        .buttonStyle(.capsule(.secondary, .compact))
+                        .accessibilityIdentifier("chat-wake-button")
+                }
+            case .wakeFailed(_, let error, _):
+                Text(AgentHibernation.wakeFailedMessage(error: error))
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size * textScale))
+                    .foregroundStyle(Palette.textDim)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("chat-wake-failed-note")
+                if let onWake {
+                    Button("Retry", action: onWake)
+                        .buttonStyle(.capsule(.secondary, .compact))
+                        .accessibilityIdentifier("chat-wake-retry-button")
+                }
+            case .waking, .awake:
+                EmptyView()
+            }
+        }
+        .padding(DesignTokens.Space.screenInset)
+        .frame(maxWidth: 320)
+        .background(shape.fill(Palette.surface))
+        .overlay(shape.strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
+        .padding(.horizontal, DesignTokens.Space.screenInset)
     }
 
     @ViewBuilder private var recapDivider: some View {
-        if let recap = model.recap, model.working == nil,
+        if let recap = model.recap, model.working == nil, model.compacting == nil,
            agentStatus != "working", !model.hasPendingSend {
             VStack(alignment: .leading, spacing: 8) {
                 Rectangle().fill(Palette.hairline).frame(height: 1).accessibilityHidden(true)
@@ -2896,7 +3042,7 @@ struct ChatView: View {
 
     private func subagentRow(_ subagent: TranscriptSubagent) -> some View {
         ChatSubagentRow(subagent: subagent,
-                        opens: !viewer.isGuest && subagent.hasTranscript && model.store.topic == nil) {
+                        opens: (!viewer.isGuest || guestTools) && subagent.hasTranscript && model.store.topic == nil) {
             model.presentation.sheet = .subagent(subagent)
         }
         .equatable()
@@ -2964,7 +3110,7 @@ struct ChatView: View {
 
     private func reviewRow(_ review: TranscriptReview) -> some View {
         ChatReviewRow(review: review,
-                      opens: !viewer.isGuest && review.hasTranscript && model.store.topic == nil) {
+                      opens: (!viewer.isGuest || guestTools) && review.hasTranscript && model.store.topic == nil) {
             model.presentation.sheet = .review(review)
         }
         .equatable()
@@ -3032,7 +3178,7 @@ struct ChatView: View {
     private func ciCheckRow(_ check: TranscriptCiCheck, isActivelyChecking: Bool) -> some View {
         ChatCiCheckRow(check: check,
                        isActivelyChecking: isActivelyChecking,
-                       opens: TranscriptCiAccessPolicy.canOpenDetail(isGuest: viewer.isGuest)) {
+                       opens: TranscriptCiAccessPolicy.canOpenDetail(isGuest: viewer.isGuest, guestTools: guestTools)) {
             model.presentation.sheet = .ciCheck(id: check.id, initial: check)
         }
         .equatable()
@@ -3454,6 +3600,7 @@ private struct ChatCiCheckRow: View, Equatable {
 private struct ChatCiCheckSheet: View {
     @ObservedObject var model: ChatModel
     let viewer: ChatViewer
+    let guestTools: Bool
     let checkID: String
     @State private var lastKnown: TranscriptCiCheck
 
@@ -3462,9 +3609,10 @@ private struct ChatCiCheckSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
 
-    init(model: ChatModel, viewer: ChatViewer, checkID: String, initialCheck: TranscriptCiCheck) {
+    init(model: ChatModel, viewer: ChatViewer, guestTools: Bool = false, checkID: String, initialCheck: TranscriptCiCheck) {
         self.model = model
         self.viewer = viewer
+        self.guestTools = guestTools
         self.checkID = checkID
         _lastKnown = State(initialValue: initialCheck)
     }
@@ -3478,7 +3626,7 @@ private struct ChatCiCheckSheet: View {
         )
         let check = resolved.check
         let rows = resolved.jobRows
-        let checkURL = TranscriptCiAccessPolicy.externalURL(for: check.url, isGuest: viewer.isGuest)
+        let checkURL = TranscriptCiAccessPolicy.externalURL(for: check.url, isGuest: viewer.isGuest, guestTools: guestTools)
 
         NavigationStack {
             ScrollView {
@@ -3614,7 +3762,7 @@ private struct ChatCiCheckSheet: View {
                                 .frame(height: DesignTokens.Size.hairline)
                                 .padding(.vertical, DesignTokens.Space.stackMedium)
                         }
-                        ChatCiJobRowView(row: row, isGuest: viewer.isGuest) { url in
+                        ChatCiJobRowView(row: row, isGuest: viewer.isGuest, guestTools: guestTools) { url in
                             openURL(url)
                         }
                         .equatable()
@@ -3633,27 +3781,28 @@ private struct ChatCiCheckSheet: View {
 private struct ChatCiJobRowView: View, Equatable {
     let row: TranscriptCiJobRow
     let isGuest: Bool
+    var guestTools: Bool = false
     let onOpenURL: (URL) -> Void
 
     @Environment(\.chatTextScale) private var textScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     nonisolated static func == (lhs: ChatCiJobRowView, rhs: ChatCiJobRowView) -> Bool {
-        lhs.row == rhs.row && lhs.isGuest == rhs.isGuest
+        lhs.row == rhs.row && lhs.isGuest == rhs.isGuest && lhs.guestTools == rhs.guestTools
     }
 
     var body: some View {
-        let link = row.externalURL(isGuest: isGuest)
+        let link = row.externalURL(isGuest: isGuest, guestTools: guestTools)
         if let link {
             Button { onOpenURL(link) } label: { content(hasLink: true) }
                 .buttonStyle(.plain)
-                .accessibilityLabel(row.spokenLabel(isGuest: isGuest))
+                .accessibilityLabel(row.spokenLabel(isGuest: isGuest, guestTools: guestTools))
                 .accessibilityHint("Opens check on GitHub")
                 .accessibilityIdentifier("chat-ci-job-row")
         } else {
             content(hasLink: false)
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel(row.spokenLabel(isGuest: isGuest))
+                .accessibilityLabel(row.spokenLabel(isGuest: isGuest, guestTools: guestTools))
                 .accessibilityIdentifier("chat-ci-job-row")
         }
     }
@@ -3716,9 +3865,9 @@ extension View {
     /// `presents`: the page shows this chat; once it stops (another pane, the Terminal), an
     /// open sheet closes, as it did with the ChatView that presented it.
     func chatSheets(client: HerdrClient, model: ChatModel, viewer: ChatViewer, presents: Bool,
-                    onOpenTerminal: @escaping () -> Void) -> some View {
+                    guestTools: Bool = false, onOpenTerminal: @escaping () -> Void) -> some View {
         modifier(ChatSheets(client: client, model: model, presentation: model.presentation, viewer: viewer,
-                            presents: presents, onOpenTerminal: onOpenTerminal))
+                            presents: presents, guestTools: guestTools, onOpenTerminal: onOpenTerminal))
     }
 }
 
@@ -3728,6 +3877,7 @@ private struct ChatSheets: ViewModifier {
     @ObservedObject var presentation: ChatPresentation
     let viewer: ChatViewer
     let presents: Bool
+    let guestTools: Bool
     let onOpenTerminal: () -> Void
     @AppStorage(ChatTextSize.storageKey) private var chatFontSize = ChatTextSize.defaultPoints
 
@@ -3760,7 +3910,7 @@ private struct ChatSheets: ViewModifier {
         case .review(let review):
             ChatReadOnlySheet(client: client, target: model.target, source: .review(review))
         case .ciCheck(let id, let initial):
-            ChatCiCheckSheet(model: model, viewer: viewer, checkID: id, initialCheck: initial)
+            ChatCiCheckSheet(model: model, viewer: viewer, guestTools: guestTools, checkID: id, initialCheck: initial)
         }
     }
 }
@@ -3904,12 +4054,14 @@ extension ChatView: Equatable {
                 && lhs.isActive == rhs.isActive
                 && lhs.live == rhs.live
                 && lhs.agentStatus == rhs.agentStatus
+                && lhs.wakePhase == rhs.wakePhase
                 && lhs.agentKind == rhs.agentKind
                 && lhs.ground == rhs.ground
                 && lhs.findRequest == rhs.findRequest
                 && lhs.reportsSeenReplies == rhs.reportsSeenReplies
                 && (lhs.onOpenFile == nil) == (rhs.onOpenFile == nil)
                 && lhs.topInset == rhs.topInset
+                && lhs.guestTools == rhs.guestTools
         }
     }
 }
@@ -4104,7 +4256,7 @@ private struct ChatRowView: View, Equatable {
                                 onDismiss: { actions.dismissAsk(id) },
                                 onReviewOpened: actions.formReviewOpened,
                                 onReviewLaidOut: actions.formReviewLaidOut)
-                    .frame(maxWidth: sizeClass == .regular ? 520 : .infinity, alignment: .leading)
+                    .frame(maxWidth: sizeClass == .regular ? 460 : .infinity, alignment: .leading)
             } else {
                 VStack(alignment: .leading, spacing: 6) {
                     askCard(id: id, ask: ask, pending: pending)
@@ -4128,14 +4280,16 @@ private struct ChatRowView: View, Equatable {
             }
             .foregroundStyle(status == .aborted ? Palette.textFaint : Palette.text)
             .accessibilityIdentifier("chat-turn-failed")
-        case .summary(_, let text):
+        case .summary(_, let text, let tokensBefore, let tokensAfter):
+            let label = TranscriptTokens.summaryLabel(text: text, tokensBefore: tokensBefore, tokensAfter: tokensAfter)
             HStack(spacing: 10) {
                 Rectangle().fill(Palette.hairlineQuiet).frame(height: 1)
-                Text(text).font(Typography.app(13 * textScale)).foregroundStyle(Palette.textFaint).fixedSize()
+                Text(label).font(Typography.app(13 * textScale)).foregroundStyle(Palette.textFaint).fixedSize()
                 Rectangle().fill(Palette.hairlineQuiet).frame(height: 1)
             }
             .padding(.vertical, 4)
-            .accessibilityIdentifier("chat-summary")
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("chat-compacted")
         case .topicSuggestion(let id, let suggestion):
             ChatTopicSuggestionCard(id: id, suggestion: suggestion, busy: suggestionBusy, problem: suggestionProblem,
                                     interactive: actions.canAnswer,

@@ -14,8 +14,14 @@ enum ChatTool: String, CaseIterable {
     }
 }
 
-/// One per owner pane. Only explicit opens read from the machine. Switching tabs,
-/// folding the phone and restoring the app never re-read a file.
+/// The tools panel each agent had open, by pane, for this run of the app. A pane's page is
+/// rebuilt when the reader goes to another agent and back; the panel comes back as it was.
+@MainActor enum ChatToolsMemory {
+    static var open: [String: ChatTool] = [:]
+}
+
+/// One per pane (owner or guest with `guest_tools`). Only explicit opens read from the
+/// machine. Switching tabs, folding the phone and restoring the app never re-read a file.
 @MainActor @Observable
 final class ChatTools {
     var selection: ChatTool? {
@@ -23,6 +29,7 @@ final class ChatTools {
     }
     private(set) var lastSelection: ChatTool = .files
     var fileQuery = ""
+    var filesViewMode: ChatFilesViewMode = .grid
     var promptQuery = ""
     private(set) var path: String?
     private(set) var attachment: (message: GramMessage, downloads: GramDownloadStore)?
@@ -30,6 +37,9 @@ final class ChatTools {
     private(set) var loading = false
     private(set) var versions: [Version] = []
     var versionID: UUID?
+    private(set) var openDocuments: [OpenDocument] = []
+    private(set) var activeDocumentID: String?
+    @ObservationIgnored private var documentCache: [String: CachedDocument] = [:]
     var nativePreview: GramPreview?
     private(set) var inlineMedia: ChatInlineMedia?
     /// The one player for `inlineMedia`, owned here so rebuilding the Preview view (tab switch,
@@ -55,27 +65,97 @@ final class ChatTools {
         let data: Data
     }
 
+    struct OpenDocument: Identifiable, Equatable {
+        let id: String
+        let path: String
+        var displayName: String { (path as NSString).lastPathComponent }
+    }
+
+    private struct CachedDocument {
+        let path: String
+        let directory: String?
+        let attachment: (message: GramMessage, downloads: GramDownloadStore)?
+        var versions: [Version]
+        var versionID: UUID?
+        var failure: String?
+    }
+
+    private static let maxOpenDocuments = 8
+
+    private static func documentID(path: String, directory: String?, attachmentID: String?) -> String {
+        "\(directory ?? "")|\(attachmentID ?? "")|\(path)"
+    }
+
+    private func snapshotCurrentDocument() {
+        guard let activeDocumentID, let path, inlineMedia == nil else { return }
+        documentCache[activeDocumentID] = CachedDocument(
+            path: path,
+            directory: directory,
+            attachment: attachment,
+            versions: versions,
+            versionID: versionID,
+            failure: failure
+        )
+    }
+
+    private func registerDocument(id: String, path: String) {
+        if !openDocuments.contains(where: { $0.id == id }) {
+            openDocuments.append(OpenDocument(id: id, path: path))
+            while openDocuments.count > Self.maxOpenDocuments {
+                let removed = openDocuments.removeFirst()
+                if removed.id != id {
+                    documentCache.removeValue(forKey: removed.id)
+                }
+            }
+        }
+        activeDocumentID = id
+    }
+
+    /// Switches to a previously opened document tab without re-reading from the machine.
+    func selectDocument(_ id: String) {
+        guard id != activeDocumentID || inlineMedia != nil else { return }
+        request?.cancel()
+        snapshotCurrentDocument()
+        replaceInlineMedia(with: nil)
+        guard let cached = documentCache[id] else { return }
+        activeDocumentID = id
+        path = cached.path
+        directory = cached.directory
+        attachment = cached.attachment
+        versions = cached.versions
+        versionID = cached.versionID
+        failure = cached.failure
+        loading = false
+    }
+
     /// A file the chat names, read from the agent's machine. A Gram download path from
     /// an attachment prompt that is not there (the agent saved it elsewhere, or `/tmp`
     /// was cleaned) is read from the Gram message instead.
-    private static func read(_ path: String, agent: AgentInfo, client: HerdrClient) async throws -> Data {
+    private static func read(_ path: String, agent: AgentInfo, client: HerdrClient, isGuest: Bool = false) async throws -> Data {
         do {
             return try await client.chatFile(path: path, agent: agent)
         } catch ChatFileError.notFound {
             guard let id = GramAttachmentPrompt.messageID(forDownloadPath: path) else { throw ChatFileError.notFound }
-            return try await client.gramGetFile(id: id).data
+            return isGuest ? try await client.gramGetFileChunked(id: id).data : try await client.gramGetFile(id: id).data
+        } catch ChatFileError.unavailableForGuest {
+            guard let id = GramAttachmentPrompt.messageID(forDownloadPath: path) else { throw ChatFileError.unavailableForGuest }
+            return try await client.gramGetFileChunked(id: id).data
         }
     }
 
     func open(_ path: String, agent: AgentInfo?, client: HerdrClient,
-              attachment: (message: GramMessage, downloads: GramDownloadStore)? = nil) {
+              attachment: (message: GramMessage, downloads: GramDownloadStore)? = nil,
+              isGuest: Bool = false) {
         request?.cancel()
+        snapshotCurrentDocument()
         replaceInlineMedia(with: nil)
+        let targetID = Self.documentID(path: path, directory: agent?.cwd, attachmentID: attachment?.message.id)
         if self.path != path || directory != agent?.cwd || self.attachment?.message.id != attachment?.message.id {
-            versions.removeAll()
+            versions = documentCache[targetID]?.versions ?? []
             self.path = path
             directory = agent?.cwd
         }
+        registerDocument(id: targetID, path: path)
         self.attachment = attachment
         failure = nil
         versionID = nil
@@ -83,11 +163,13 @@ final class ChatTools {
         if let file = attachment?.message.file, file.size > limit {
             loading = false
             failure = "This file is too large to preview here. Open it in Gram."
+            snapshotCurrentDocument()
             return
         }
         guard let agent else {
             loading = false
             failure = "This agent is no longer available."
+            snapshotCurrentDocument()
             return
         }
         loading = true
@@ -95,22 +177,23 @@ final class ChatTools {
             do {
                 let data: Data
                 if let attachment {
-                    data = try await ChatGramAttachment.data(attachment.message, client: client, downloads: attachment.downloads)
+                    data = try await ChatGramAttachment.data(attachment.message, client: client, downloads: attachment.downloads, isGuest: isGuest)
                 } else {
                     #if DEBUG
                     if ScreenshotMock.mode == .chatView, let fixture = ChatUXSmoke.file(path) {
                         data = fixture
                     } else {
-                        data = try await Self.read(path, agent: agent, client: client)
+                        data = try await Self.read(path, agent: agent, client: client, isGuest: isGuest)
                     }
                     #else
-                    data = try await Self.read(path, agent: agent, client: client)
+                    data = try await Self.read(path, agent: agent, client: client, isGuest: isGuest)
                     #endif
                 }
                 guard !Task.isCancelled, let self else { return }
                 guard data.count <= limit else {
                     failure = "This file is too large to preview here."
                     loading = false
+                    snapshotCurrentDocument()
                     return
                 }
                 if versions.first?.data != data {
@@ -131,16 +214,18 @@ final class ChatTools {
                     versionID = versions.first?.id
                 }
                 loading = false
+                snapshotCurrentDocument()
             } catch {
                 guard !Task.isCancelled, let self else { return }
                 failure = error.localizedDescription
                 loading = false
+                snapshotCurrentDocument()
             }
         }
     }
 
     func openMedia(_ message: GramMessage, agent: AgentInfo?, client: HerdrClient,
-                   downloads: GramDownloadStore) {
+                   downloads: GramDownloadStore, isGuest: Bool = false) {
         guard let file = message.file,
               let kind = ChatMediaKind.classify(name: file.name, mime: file.mime) else { return }
         request?.cancel()
@@ -165,7 +250,7 @@ final class ChatTools {
         loading = true
         request = Task { [weak self] in
             do {
-                let url = try await ChatGramAttachment.cachedFile(message, client: client, downloads: downloads)
+                let url = try await ChatGramAttachment.cachedFile(message, client: client, downloads: downloads, isGuest: isGuest)
                 guard !Task.isCancelled, let self else { return }
                 nativePreview = nil
                 replaceInlineMedia(with: ChatInlineMedia.make(message: message, file: file, url: url, kind: kind))
@@ -192,6 +277,7 @@ struct ChatToolsPanel<Terminal: View>: View {
     let agent: AgentInfo?
     let isDocked: Bool
     let isPlaybackAllowed: Bool
+    var isGuest: Bool = false
     @Namespace private var toolSelection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let select: (ChatTool?) -> Void
@@ -264,16 +350,16 @@ struct ChatToolsPanel<Terminal: View>: View {
                 case .prompts:
                     ChatToolHistory(tools: tools, model: model, client: client, jump: jump, reuse: reuse)
                 case .files:
-                    ChatToolFiles(client: client, agent: agent, query: $tools.fileQuery) { message in
+                    ChatToolFiles(client: client, agent: agent, isGuest: isGuest, query: $tools.fileQuery, viewMode: $tools.filesViewMode) { message in
                         guard let file = message.file else { return }
                         // Media plays in the Preview tab whether the panel sits beside the chat
                         // or covers it; it never jumps to a full-screen viewer.
                         if ChatMediaKind.classify(name: file.name, mime: file.mime) != nil {
                             select(.preview)
-                            tools.openMedia(message, agent: agent, client: client, downloads: downloads)
+                            tools.openMedia(message, agent: agent, client: client, downloads: downloads, isGuest: isGuest)
                         } else {
                             select(.preview)
-                            tools.open(file.name, agent: agent, client: client, attachment: (message, downloads))
+                            tools.open(file.name, agent: agent, client: client, attachment: (message, downloads), isGuest: isGuest)
                         }
                     }
                 }
@@ -295,44 +381,20 @@ struct ChatToolsPanel<Terminal: View>: View {
             }
             .id(media.id)
         } else if let path = tools.path {
+            let isHTML = ChatPreviewKind.classify(path: path).showsBrowserBar
             VStack(spacing: 0) {
-                HStack(spacing: Space.stackSmall) {
-                    Text(path).font(Typography.app(TypeStyle.PillDetail.size)).lineLimit(1).truncationMode(.middle)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityIdentifier("chat-preview-path")
-                    if tools.versions.count > 1 || (tools.failure != nil && !tools.versions.isEmpty) {
-                        Menu {
-                            ForEach(tools.versions) { version in
-                                Button {
-                                    tools.versionID = version.id
-                                } label: {
-                                    let title = version.date.formatted(date: .abbreviated, time: .standard)
-                                    if tools.versionID == version.id { Label(title, systemImage: "checkmark") }
-                                    else { Text(title) }
-                                }
-                            }
-                        } label: {
-                            Image(systemName: "clock.arrow.circlepath").frame(width: Size.topBarRow, height: Size.topBarRow)
-                        }
-                        .accessibilityLabel("Versions opened here")
-                        .disabled(tools.loading)
-                    }
-                    Button { tools.open(path, agent: agent, client: client, attachment: tools.attachment) } label: {
-                        Image(systemName: "arrow.clockwise").frame(width: Size.control, height: Size.control)
-                            .gramGlass(Circle())
-                    }
-                    .accessibilityLabel("Reload file").disabled(tools.loading)
-                }
-                .padding(.horizontal, Space.stackLarge)
-                .padding(.vertical, Space.stackSmall)
-                Divider()
+                openDocumentTabs(activePath: path, isHTML: isHTML)
                 if let version = tools.versions.first(where: { $0.id == tools.versionID }) {
                     if version.id != tools.versions.first?.id || tools.failure != nil {
                         Text("Saved preview · \(version.date.formatted())")
                             .font(Typography.app(TypeStyle.PillDetail.size)).foregroundStyle(Palette.textDim)
+                            .padding(.vertical, Space.stackTight)
                     }
-                    ChatFilePreview(path: path, data: version.data).id(version.id)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    ChatFilePreview(path: path, data: version.data, isLoading: tools.loading) {
+                        tools.open(path, agent: agent, client: client, attachment: tools.attachment)
+                    }
+                    .id(version.id)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let failure = tools.failure {
                     ChatToolMessage(text: failure)
                 } else {
@@ -348,6 +410,66 @@ struct ChatToolsPanel<Terminal: View>: View {
             .font(Typography.app(TypeStyle.PillName.size))
             .padding(Space.screenInset)
         }
+    }
+
+    /// Open-document tab strip (3C): filename tabs with 2pt active bottom underline,
+    /// plus the version history menu when a reloaded file has earlier snapshots.
+    private func openDocumentTabs(activePath: String, isHTML: Bool) -> some View {
+        HStack(spacing: 0) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 2) {
+                    ForEach(tools.openDocuments) { doc in
+                        let active = doc.id == tools.activeDocumentID
+                        Button { tools.selectDocument(doc.id) } label: {
+                            Text(doc.displayName)
+                                .font(Typography.app(TypeStyle.CardSubtitle.size, .medium))
+                                .foregroundStyle(active ? Palette.text : Palette.textDim)
+                                .lineLimit(1)
+                                .padding(.horizontal, 10)
+                                .frame(height: 32)
+                                .overlay(alignment: .bottom) {
+                                    Rectangle()
+                                        .fill(active ? Palette.text : .clear)
+                                        .frame(height: 2)
+                                }
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel(doc.path)
+                        .accessibilityAddTraits(active ? .isSelected : [])
+                        .accessibilityIdentifier(active && !isHTML ? "chat-preview-path" : "chat-preview-tab-" + doc.displayName)
+                    }
+                }
+                .padding(.horizontal, 10)
+            }
+            if tools.versions.count > 1 || (tools.failure != nil && !tools.versions.isEmpty) {
+                Menu {
+                    ForEach(tools.versions) { version in
+                        Button {
+                            tools.versionID = version.id
+                        } label: {
+                            let title = version.date.formatted(date: .abbreviated, time: .standard)
+                            if tools.versionID == version.id { Label(title, systemImage: "checkmark") }
+                            else { Text(title) }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Palette.textDim)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Versions opened here")
+                .disabled(tools.loading)
+                .padding(.trailing, Space.stackSmall)
+            }
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Palette.hairlineQuiet).frame(height: Size.hairline)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat-preview-doctabs")
     }
 }
 
@@ -391,21 +513,27 @@ private struct ChatToolHistory: View {
 
     var body: some View {
         let matches = prompts
+        let now = Date()
         VStack(spacing: 0) {
-            InlineSearchField(placeholder: "Search prompts", text: $tools.promptQuery, focus: $focused,
+            InlineSearchField(placeholder: "Search prompts…", text: $tools.promptQuery, focus: $focused,
                               identifierPrefix: "chat-tools-prompts")
-                .padding(.horizontal, Space.screenInset)
-                .padding(.vertical, Space.stackMedium)
+                .padding(.horizontal, Space.stackLarge)
+                .padding(.top, 4)
+                .padding(.bottom, Space.stackMedium)
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: Space.stackMedium) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(matches) { item in
                         if item.startsDay {
-                            Text(item.date.formatted(.dateTime.weekday(.wide).month().day().year()))
-                                .font(Typography.app(TypeStyle.PillDetail.size, .semibold))
-                                .foregroundStyle(Palette.textDim)
-                                .padding(.top, Space.stackMedium)
+                            Text(ChatPromptFormatting.dayGroupTitle(for: item.date, now: now))
+                                .font(Typography.microLabel)
+                                .tracking(DesignTokens.Text.MicroLabel.tracking)
+                                .textCase(.uppercase)
+                                .foregroundStyle(Palette.textFaint)
+                                .padding(.top, 10)
+                                .padding(.bottom, 6)
+                                .padding(.horizontal, 6)
                         }
-                        row(item)
+                        row(item, now: now)
                     }
                     if model.hasOlder {
                         if stalled || model.olderFailed {
@@ -413,6 +541,7 @@ private struct ChatToolHistory: View {
                                 stalled = false
                                 Task { await page() }
                             }.padding(Space.stackMedium).gramGlass(Capsule())
+                                .padding(.top, Space.stackLarge)
                         } else {
                             // Filtered lists keep paging until results fill the viewport or history ends.
                             ProgressView().frame(maxWidth: .infinity).padding()
@@ -436,31 +565,47 @@ private struct ChatToolHistory: View {
         if !Task.isCancelled && model.hasOlder && revision == model.turnsRevision { stalled = true }
     }
 
-    private func row(_ item: Prompt) -> some View {
-        HStack(spacing: Space.stackMedium) {
-            Button { jump(item.id) } label: {
-                VStack(alignment: .leading, spacing: Space.stackSmall) {
-                    Text(item.text).font(Typography.app(TypeStyle.PillName.size, .medium))
-                        .lineLimit(3).multilineTextAlignment(.leading)
-                    Text(item.date, format: .dateTime.hour().minute())
-                        .font(Typography.machine(TypeStyle.PillDetail.size)).foregroundStyle(Palette.textDim)
+    /// Flat hairline row (4A): 2-line prompt text, compact relative age, and quiet `+` reuse button.
+    private func row(_ item: Prompt, now: Date) -> some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .top, spacing: 10) {
+                Button { jump(item.id) } label: {
+                    Text(item.text)
+                        .font(Typography.app(TypeStyle.PillDetail.size))
+                        .foregroundStyle(Palette.text)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .accessibilityHint("Jump to prompt")
-            if !item.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Button { reuse(item.draft) } label: {
-                    Image(systemName: "plus.bubble").frame(width: Size.control, height: Size.control)
-                        .gramGlass(Circle())
+                .accessibilityHint("Jump to prompt")
+
+                HStack(spacing: 4) {
+                    Text(ChatPromptFormatting.compactAge(for: item.date, now: now))
+                        .font(Typography.machine(TypeStyle.CardSubtitle.size))
+                        .foregroundStyle(Palette.textFaint)
+                        .monospacedDigit()
+                    if !item.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Button { reuse(item.draft) } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(Palette.textDim)
+                                .frame(width: 28, height: 28)
+                                .contentShape(Rectangle())
+                        }
+                        .hoverEffect(.highlight)
+                        .accessibilityLabel("Add to draft")
+                        .accessibilityIdentifier("chat-tools-reuse-" + item.id)
+                    }
                 }
-                .accessibilityLabel("Add to draft")
-                .accessibilityIdentifier("chat-tools-reuse-" + item.id)
             }
+            .buttonStyle(.plain)
+            .padding(.vertical, 10)
+            .padding(.horizontal, 8)
+            Rectangle()
+                .fill(Palette.hairlineQuiet)
+                .frame(height: Size.hairline)
         }
-        .buttonStyle(.plain)
-        .padding(Space.stackLarge)
-        .background(Palette.surface, in: RoundedRectangle(cornerRadius: Space.stackLarge))
     }
 }
 

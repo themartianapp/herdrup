@@ -660,7 +660,7 @@ public struct TranscriptEntry: Decodable, Sendable, Equatable, Identifiable {
         case plan([TranscriptPlanItem])
         case ask(TranscriptAsk)
         case turnEnd(status: TranscriptTurnEndStatus, error: String?)
-        case summary(text: String)
+        case summary(text: String, tokensBefore: UInt64? = nil, tokensAfter: UInt64? = nil)
         /// The agent suggests starting a topic with messages it picked (`topic_suggestion`). Its
         /// newest state wins: an `after` page re-sends it under the same id when it changes.
         case topicSuggestion(TranscriptTopicSuggestion)
@@ -691,6 +691,8 @@ public struct TranscriptEntry: Decodable, Sendable, Equatable, Identifiable {
         case messageIDs = "message_ids"
         case messageCount = "message_count"
         case topicID = "topic_id"
+        case tokensBefore = "tokens_before"
+        case tokensAfter = "tokens_after"
     }
 
     public init(from decoder: Decoder) throws {
@@ -747,7 +749,11 @@ public struct TranscriptEntry: Decodable, Sendable, Equatable, Identifiable {
                 .flatMap(TranscriptTurnEndStatus.init(rawValue:)) ?? .done
             kind = .turnEnd(status: status, error: try c.decodeIfPresent(String.self, forKey: .error))
         case "summary":
-            kind = .summary(text: try text())
+            kind = .summary(
+                text: try text(),
+                tokensBefore: try c.decodeIfPresent(UInt64.self, forKey: .tokensBefore),
+                tokensAfter: try c.decodeIfPresent(UInt64.self, forKey: .tokensAfter)
+            )
         case "topic_suggestion":
             let ids = (try? c.decodeIfPresent([String].self, forKey: .messageIDs)) ?? nil
             let count = (try? c.decodeIfPresent(UInt64.self, forKey: .messageCount)) ?? nil
@@ -848,6 +854,56 @@ public struct TranscriptWorking: Decodable, Sendable, Equatable {
         tool = try c.decodeIfPresent(String.self, forKey: .tool) ?? ""
         intent = try c.decodeIfPresent(String.self, forKey: .intent) ?? tool
         sinceMs = try c.decodeIfPresent(UInt64.self, forKey: .sinceMs) ?? 0
+    }
+}
+
+/// The agent is compacting its context (`compacting` on `agent.transcript`).
+public struct TranscriptCompacting: Decodable, Sendable, Equatable {
+    public let sinceMs: UInt64
+    public let reason: String?
+    public let manual: Bool
+
+    public init(sinceMs: UInt64, reason: String? = nil, manual: Bool = false) {
+        self.sinceMs = sinceMs
+        self.reason = reason
+        self.manual = manual
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case reason, manual
+        case sinceMs = "since_ms"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sinceMs = try c.decodeIfPresent(UInt64.self, forKey: .sinceMs) ?? 0
+        reason = try c.decodeIfPresent(String.self, forKey: .reason)
+        manual = try c.decodeIfPresent(Bool.self, forKey: .manual) ?? false
+    }
+}
+
+/// Human-readable token count formatting for compaction summaries (e.g. `163k → 35k`).
+public enum TranscriptTokens {
+    public static func format(_ count: UInt64) -> String {
+        if count < 1_000 { return "\(count)" }
+        if count < 999_500 {
+            let thousands = (count + 500) / 1_000
+            return "\(thousands)k"
+        }
+        let tenthsOfMillion = (count + 50_000) / 100_000
+        let whole = tenthsOfMillion / 10
+        let frac = tenthsOfMillion % 10
+        return frac == 0 ? "\(whole)M" : "\(whole).\(frac)M"
+    }
+
+    public static func summaryLabel(text: String, tokensBefore: UInt64?, tokensAfter: UInt64?) -> String {
+        if let before = tokensBefore, let after = tokensAfter {
+            return "Context compacted · \(format(before)) → \(format(after))"
+        }
+        if let before = tokensBefore {
+            return "Context compacted · \(format(before))"
+        }
+        return text
     }
 }
 
@@ -1076,6 +1132,7 @@ public struct AgentTranscriptPage: Decodable, Sendable, Equatable {
     public let after: String?
     public let pendingAsk: TranscriptPendingAsk?
     public let working: TranscriptWorking?
+    public let compacting: TranscriptCompacting?
     public let model: TranscriptModel?
     public let plan: [TranscriptPlanItem]?
     public let recap: TranscriptRecap?
@@ -1098,6 +1155,7 @@ public struct AgentTranscriptPage: Decodable, Sendable, Equatable {
     public init(agent: String? = nil, paneID: String? = nil, sessionID: String? = nil,
                 entries: [TranscriptEntry], before: String? = nil, after: String? = nil,
                 pendingAsk: TranscriptPendingAsk? = nil, working: TranscriptWorking? = nil,
+                compacting: TranscriptCompacting? = nil,
                 model: TranscriptModel? = nil, plan: [TranscriptPlanItem]? = nil,
                 recap: TranscriptRecap? = nil, subagents: [TranscriptSubagent]? = nil,
                 reviews: [TranscriptReview]? = nil, ciChecks: [TranscriptCiCheck]? = nil,
@@ -1110,6 +1168,7 @@ public struct AgentTranscriptPage: Decodable, Sendable, Equatable {
         self.after = after
         self.pendingAsk = pendingAsk
         self.working = working
+        self.compacting = compacting
         self.model = model
         self.plan = plan
         self.recap = recap
@@ -1120,7 +1179,7 @@ public struct AgentTranscriptPage: Decodable, Sendable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case agent, entries, before, after, working, model, plan, recap, subagents, reviews, resent
+        case agent, entries, before, after, working, compacting, model, plan, recap, subagents, reviews, resent
         case paneID = "pane_id"
         case sessionID = "session_id"
         case pendingAsk = "pending_ask"

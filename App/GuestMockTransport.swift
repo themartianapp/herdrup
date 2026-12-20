@@ -43,6 +43,12 @@ struct GuestMockTransport: HerdrTransport {
     static let chat = ProcessInfo.processInfo.environment["HERDR_MOCK_GUEST_CHAT"] != nil
         || ScreenshotMock.mode == .guestChat
 
+    /// `HERDR_MOCK_GUEST_TOOLS=1`: the host advertises `guest_tools`, `fs_read_file`,
+    /// `agent_transcript_review`, and `agent_transcript_ci`, answers `fs.read_file` and
+    /// `prompt_log.list` scoped to the granted pane, and allows Gram file reads for the
+    /// Chat tools panel. Unset, the host predates `guest_tools` and keeps the legacy guest UI.
+    static let guestTools = ProcessInfo.processInfo.environment["HERDR_MOCK_GUEST_TOOLS"] == "1"
+
     /// `HERDR_MOCK_GUEST_OWNER_ANSWERS`: a host older than guest answers. Its transcript
     /// withholds `answerable` from the guest and it refuses `agent.answer`,
     /// `agent.answer_form` and `pane.send_keys` with `guest_forbidden`. Unset, the host lets
@@ -199,10 +205,16 @@ struct GuestMockTransport: HerdrTransport {
     }
 
     private func allows(_ method: String) -> Bool {
-        if Self.gramMethods.contains(method) { return Self.features?.gram == true }
+        if Self.gramMethods.contains(method) {
+            if Self.guestTools && (method == "gram.list" || method == "gram.get_file_chunk") { return true }
+            return Self.features?.gram == true
+        }
         if Self.pushMethods.contains(method) { return Self.features?.push == true }
         if Self.answerMethods.contains(method) { return !Self.ownerOnlyAnswers }
         if method == "agent.transcript" { return Self.chat }
+        if Self.guestTools && (method == "fs.read_file" || method == "fs.list_dir" || method == "prompt_log.list") {
+            return true
+        }
         // The owner's guests see and use the shared agent's topics (`HERDR_MOCK_TOPICS`).
         if method.hasPrefix("agent.topics.") { return TopicsMock.enabled }
         return Self.allowlist.contains(method) && !(scenario == .oldHost && method == "pane.set_pty_size")
@@ -265,9 +277,49 @@ struct GuestMockTransport: HerdrTransport {
         switch method {
         case "ping":
             if Self.chat {
-                return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_transcript":true\#(ChatMockAskForm.capability)\#(TopicsMock.capability)\#(ChatMockConversation.imagesCapability)}}}"#
+                let toolsCap = Self.guestTools
+                    ? #","guest_tools":true,"fs_read_file":true,"agent_transcript_review":true,"agent_transcript_ci":true"#
+                    : ""
+                return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_transcript":true\#(toolsCap)\#(ChatMockAskForm.capability)\#(TopicsMock.capability)\#(ChatMockConversation.imagesCapability)\#(ChatMockConversation.compactingCapability)}}}"#
             }
             return #"{"id":"\#(id)","result":{"type":"pong"}}"#
+        case "fs.read_file":
+            let path = params["path"] as? String ?? ""
+            if let target = params["target"] as? String, target != share.agentTarget {
+                Self.recorder.append(method)
+                return Self.errorLine(id: id, code: "guest_forbidden", message: "not your agent")
+            }
+            if path.contains("..") || path.hasPrefix("/etc") {
+                Self.recorder.append(method)
+                return Self.errorLine(id: id, code: "guest_forbidden", message: "path outside project folder")
+            }
+            if path == "results/tensorfold-q5.md" || path == "/workspace/llm-opt/results/tensorfold-q5.md" {
+                let data = Data(MockGram.resultsMarkdown.utf8)
+                Self.hostRecorder.append("fs.read_file:\(path)")
+                return Self.encode(id: id, result: [
+                    "type": "file_read",
+                    "path": "/workspace/llm-opt/results/tensorfold-q5.md",
+                    "name": "tensorfold-q5.md",
+                    "size": data.count,
+                    "data_base64": data.base64EncodedString(),
+                ])
+            }
+            return Self.errorLine(id: id, code: "not_found", message: "\(path) not found")
+        case "prompt_log.list":
+            Self.hostRecorder.append("prompt_log.list")
+            let asked = UInt64(Date().timeIntervalSince1970 * 1000) - 600_000
+            let entry: [String: Any] = [
+                "id": "gpl-1", "created_unix_ms": asked, "pane_id": share.agentTarget,
+                "agent": "omp", "agent_name": share.agentName, "author": "guest",
+                "author_name": share.guestName, "via": "chat",
+                "text": "Can you rerun the TensorFold bench against our Q5 build and send me the table?",
+                "text_truncated": false, "state": "replied", "replied_unix_ms": asked + 362_000,
+                "reply": "Here are the Q5 numbers against the last baseline.",
+                "read": true, "needs_you": false,
+            ]
+            return Self.encode(id: id, result: [
+                "entries": [entry], "open": 0, "unread": 0, "revision": 1,
+            ])
         case "agent.transcript":
             if let topic = params["topic"] as? String {
                 return TopicsMock.guest.transcript(id: id, topic: topic,
@@ -275,7 +327,7 @@ struct GuestMockTransport: HerdrTransport {
             }
             return ChatMockConversation.guest.transcript(id: id, params: params)
         case "agent.transcript.image":
-            guard params["subagent"] == nil, params["review"] == nil else {
+            guard Self.guestTools || (params["subagent"] == nil && params["review"] == nil) else {
                 Self.recorder.append(method)
                 return Self.errorLine(id: id, code: "guest_forbidden", message: "guests cannot read subagent or review images")
             }
@@ -774,7 +826,7 @@ struct GuestMockTransport: HerdrTransport {
                     "data_base64": file.data[offset..<end].base64EncodedString()]
         }
 
-        private static var resultsMarkdown: String {
+        static var resultsMarkdown: String {
             var rows = ["# TensorFold · Q5 build", "", "| pass | decode tok/s | prefill tok/s |", "|---|---|---|"]
             for pass in 1...120 {
                 rows.append("| \(pass) | \(41 + pass % 3).\(pass % 10) | 1,1\(80 + pass % 9) |")
