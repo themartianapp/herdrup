@@ -1474,9 +1474,8 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
 
         // Single-attachment prompt: tile trailing edge must align with its bubble's trailing edge.
-        let singleTile = app.buttons.matching(
-            NSPredicate(format: "identifier == 'chat-attachment-image-0' AND label == %@", "single-hud-capture.png")
-        ).firstMatch
+        let singleBundle = app.descendants(matching: .any)["chat-attachment-bundle-att1u"].firstMatch
+        let singleTile = singleBundle.buttons["chat-attachment-image-0"].firstMatch
         let singleBubble = app.descendants(matching: .any).matching(
             NSPredicate(format: "identifier == 'chat-user-bubble' AND label CONTAINS %@", "Single capture from the HUD pass.")
         ).firstMatch

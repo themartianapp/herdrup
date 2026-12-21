@@ -4329,7 +4329,7 @@ private struct ChatRowView: View, Equatable {
             }
             if let attachment = prompt.attachment {
                 if !attachment.caption.isEmpty { promptText(attachment.caption) }
-                ChatAttachmentBundle(files: attachment.files, client: client)
+                ChatAttachmentBundle(files: attachment.files, client: client, bundleID: prompt.id)
                     .frame(maxWidth: sizeClass == .regular ? 480 : 296, alignment: .trailing)
             } else {
                 promptText(prompt.text)
@@ -4410,7 +4410,7 @@ private struct ChatRowView: View, Equatable {
         return VStack(alignment: .trailing, spacing: 4) {
             if !message.text.isEmpty { promptText(message.text) }
             if !message.files.isEmpty {
-                ChatAttachmentBundle(files: message.files, client: client)
+                ChatAttachmentBundle(files: message.files, client: client, bundleID: message.id)
                     .frame(maxWidth: sizeClass == .regular ? 480 : 296, alignment: .trailing)
             }
             Text(receipt).font(Typography.app(11 * textScale)).foregroundStyle(Palette.textFaint)
