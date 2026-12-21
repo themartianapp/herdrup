@@ -2157,9 +2157,13 @@ struct TerminalHomeView: View {
     @State private var hibernationSupported = false
     /// Shared hibernation / wake phases across the roster and open panes.
     @State private var wakeStore = PaneWakeStore()
-    /// One shared time source for every status-age badge. It updates at most once
-    /// per production poll interval, never once per row. `rosterClockNow` is its clock.
-    @State private var rosterNow = TerminalHomeView.rosterClockNow()
+    /// One shared time source for every status-age badge, owned outside `TerminalHomeView`'s
+    /// `@State` so advancing it on a backstop poll or scroll-end invalidates only the roster
+    /// rows that read it — never `TerminalHomeView.body`, `TabView`, `PaneKeepAliveContainer`,
+    /// `GramView`, `SettingsView`, or `SectionTopBar`.
+    @State private var rosterClock = RosterClock()
+    /// Bumped at each touch-down under the `HERDR_REDRAW_ON_TOUCH` mock knob (`DebugTouchRedraw`).
+    @State private var touchRedrawTick = 0
     private var agents: [AgentInfo] { displayedRoster.agents }
     private var accounts: [CredentialAccount] { displayedRoster.accounts }
     @State private var error: String?
@@ -2201,7 +2205,6 @@ struct TerminalHomeView: View {
     /// `TerminalHomeView.body`, `TabView`, `PaneKeepAliveContainer`, `GramView`, `SettingsView`,
     /// or `SectionTopBar`.
     @State private var agentSearch = AgentSearchModel()
-    @FocusState private var searchFocused: Bool
     /// Measured height of the floating Agents `SectionTopBar`, used as the scroll content's
     /// top margin and the top offset of `NeedsYouPill`, `CachedContentBadge`, skeleton, and
     /// error views so nothing starts under the glass bar. Initialised to the bar's standard
@@ -2812,7 +2815,7 @@ struct TerminalHomeView: View {
                 .onChange(of: sidebarCollapsed) { _, collapsed in
                     guard collapsed else { return }
                     gramSearchFocusRequest = nil
-                    searchFocused = false
+                    agentSearch.requestBlur()
                     gramSearchFocused = false
                 }
                 .sheet(isPresented: $showShortcuts) {
@@ -3521,6 +3524,7 @@ struct TerminalHomeView: View {
         // Observe the text-size setting so the home re-renders at the new
         // `Typography.scale` on change (identity unchanged → @State preserved).
         let _ = uiFontScale
+        let _ = touchRedrawTick
         return adaptiveLayout
         #if DEBUG
         .overlay(alignment: .topLeading) {
@@ -3599,7 +3603,7 @@ struct TerminalHomeView: View {
         // DEBUG mock knob: a home redraw at every touch-down (DebugTouchRedraw).
         .onAppear { DebugTouchRedraw.installIfEnabled() }
         .onReceive(NotificationCenter.default.publisher(for: DebugTouchRedraw.touchDown)) { _ in
-            rosterNow = Self.rosterClockNow()
+            touchRedrawTick &+= 1
         }
         // The live status stream (herdr events v2): one all-panes `events.subscribe`
         // held while the app is not backgrounded and the daemon advertises
@@ -4185,7 +4189,7 @@ struct TerminalHomeView: View {
                 agentSearch.isOpen = true
             }
             needsYouSight.scrollToTop()
-            searchFocused = true
+            agentSearch.requestFocus()
         }
     }
 
@@ -4194,7 +4198,7 @@ struct TerminalHomeView: View {
             agentSearch.isOpen = false
             agentSearch.query = ""
         }
-        searchFocused = false
+        agentSearch.requestBlur()
     }
 
     /// One bar on every device: a small centred "Agents" title, Back and the Search / Prompt
@@ -4381,9 +4385,10 @@ struct TerminalHomeView: View {
     /// collapsing and clearing it. No mic: the owner found dictating a name to filter the list
     /// useless.
     private var searchField: some View {
-        let binding = Binding(get: { agentSearch.query }, set: { agentSearch.query = $0 })
-        return sidebarSearchField(text: binding, focus: $searchFocused, identifier: "agent-search",
-                                  outlined: true, onEscape: { closeAgentSearch() })
+        AgentSearchField(search: agentSearch) { text, focus in
+            sidebarSearchField(text: text, focus: focus, identifier: "agent-search",
+                               outlined: true, onEscape: { closeAgentSearch() })
+        }
     }
 
     /// A sidebar search field: magnifier, text, and Clear once there is text. Shared by the
@@ -4707,7 +4712,7 @@ struct TerminalHomeView: View {
         if next.displayed != displayedRoster { displayedRoster = next.displayed }
         rosterScroll.isScrolling = next.isScrolling
         if !next.isScrolling {
-            rosterNow = Self.rosterClockNow()
+            rosterClock.advanceIfDue()
             updateLiveAgentBookkeeping()
         }
         onAgentListScrollPhaseChange?(next.isScrolling)
@@ -4727,10 +4732,8 @@ struct TerminalHomeView: View {
         let next = current.receiving(snapshot)
         pendingRoster.snapshot = next.pending
         if next.displayed != displayedRoster { displayedRoster = next.displayed }
-        let now = Self.rosterClockNow()
-        if !rosterScroll.isScrolling,
-           now.timeIntervalSince(rosterNow) >= 5 {
-            rosterNow = now
+        if !rosterScroll.isScrolling {
+            rosterClock.advanceIfDue()
         }
     }
 
@@ -5458,6 +5461,9 @@ struct TerminalHomeView: View {
     private func card(_ row: AgentRow, separator: Bool = true, starred: Bool = false,
                       indented: Bool = false) -> some View {
         let sidebar = hSizeClass == .regular
+        let statusSince = row.info.isHibernated
+            ? row.info.hibernatedSinceUnixMs ?? row.info.statusSinceUnixMs
+            : row.info.statusSinceUnixMs
         return AgentRosterCard(
             row: row,
             separator: separator,
@@ -5466,16 +5472,16 @@ struct TerminalHomeView: View {
             sidebar: sidebar,
             isOpen: sidebar && frontID == row.info.paneID,
             showsBackgroundWork: backgroundWorkSupported,
-            // `rosterNow` is one shared clock advanced by successful idle polls, rather
+            // `rosterClock` is one shared clock advanced by successful idle polls, rather
             // than a separate TimelineView and timer for every off-screen agent row.
             // A sleeping agent's age counts from when it went to sleep, in the same compact
             // form as every other row ("2d"); its moon icon says what the age is of.
-            age: compactTimeInState(
-                sinceUnixMs: row.info.isHibernated
-                    ? row.info.hibernatedSinceUnixMs ?? row.info.statusSinceUnixMs
-                    : row.info.statusSinceUnixMs,
-                nowUnixMs: UInt64(rosterNow.timeIntervalSince1970 * 1000)
-            ),
+            age: statusSince.flatMap {
+                compactTimeInState(
+                    sinceUnixMs: $0,
+                    nowUnixMs: UInt64(rosterClock.now.timeIntervalSince1970 * 1000)
+                )
+            },
             account: accountDisplayLabel(accountID: row.info.account, accounts: accounts),
             textScale: Typography.scale
         )
@@ -5943,6 +5949,22 @@ struct TerminalHomeView: View {
     }
 }
 
+/// Shared status-age clock for agent rows, owned outside `TerminalHomeView`'s `@State`.
+/// Advancing it on a backstop poll or scroll-end invalidates only the roster body that
+/// formats row ages — never `TerminalHomeView.body`, `TabView`, `PaneKeepAliveContainer`,
+/// `GramView`, `SettingsView`, or `SectionTopBar`.
+@MainActor @Observable
+private final class RosterClock {
+    var now = TerminalHomeView.rosterClockNow()
+
+    func advanceIfDue() {
+        let current = TerminalHomeView.rosterClockNow()
+        if current.timeIntervalSince(now) >= 5 {
+            now = current
+        }
+    }
+}
+
 /// Owns the Agents list's search text and open flag outside `TerminalHomeView`'s `@State`.
 /// Only the narrow subviews that actually read its properties re-evaluate when typing:
 /// `TerminalHomeView.body`, `TabView`, `PaneKeepAliveContainer`, `GramView`, `SettingsView`,
@@ -5960,12 +5982,41 @@ private final class AgentSearchModel {
     private(set) var isFieldOpen = false
     /// True while `query` is non-empty; flips only on empty ↔ non-empty.
     private(set) var hasQuery = false
+    /// Monotonic focus/blur requests for `AgentSearchField`, keeping `@FocusState` off
+    /// `TerminalHomeView`.
+    private(set) var focusRequest = 0
+    private(set) var blurRequest = 0
+
+    func requestFocus() { focusRequest &+= 1 }
+    func requestBlur() { blurRequest &+= 1 }
 
     private func syncFlags() {
         let fieldOpen = isOpen || !query.isEmpty
         if fieldOpen != isFieldOpen { isFieldOpen = fieldOpen }
         let nonEmpty = !query.isEmpty
         if nonEmpty != hasQuery { hasQuery = nonEmpty }
+    }
+}
+
+/// Owns `@FocusState` for the collapsible Agents search field so focusing, typing,
+/// clearing, or blurring the field never invalidates `TerminalHomeView.body`.
+private struct AgentSearchField<Content: View>: View {
+    let search: AgentSearchModel
+    @ViewBuilder let content: (Binding<String>, FocusState<Bool>.Binding) -> Content
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        let binding = Binding(get: { search.query }, set: { search.query = $0 })
+        content(binding, $focused)
+            .onAppear {
+                if search.isOpen { focused = true }
+            }
+            .onChange(of: search.focusRequest) { _, _ in
+                focused = true
+            }
+            .onChange(of: search.blurRequest) { _, _ in
+                focused = false
+            }
     }
 }
 
