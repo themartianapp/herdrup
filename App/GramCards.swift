@@ -904,20 +904,9 @@ struct GramCardDownload: Equatable {
     /// "Downloading, 1.2 MB of 3.4 MB", or "Downloading" while the total is unknown.
     var spoken: String
 
-    /// The owner's download: `gram.get_file`'s ONE base64 reply, so `progress` counts reply
-    /// bytes, about 4/3 of the file (`GramFile.downloadedLabel` scales the spoken figure back).
-    /// No measurement spins the ring rather than drawing a share that nothing drives.
-    static func reply(_ progress: (received: Int, total: Int)?, fileSize: UInt64) -> GramCardDownload {
-        guard let p = progress,
-              let label = GramFile.downloadedLabel(received: p.received, total: p.total, fileSize: fileSize)
-        else {
-            return GramCardDownload(fraction: nil, spoken: "Downloading")
-        }
-        return GramCardDownload(fraction: min(1, Double(p.received) / Double(p.total)),
-                                spoken: "Downloading, \(label)")
-    }
-
-    /// The guest's download: `gram.get_file_chunk` pieces, so `progress` is in file bytes.
+    /// Chunked download progress (`gram.get_file_chunk` pieces, or scaled fallback),
+    /// measured in file bytes. No measurement spins the ring rather than drawing a share
+    /// that nothing drives.
     static func chunked(_ progress: (received: Int, total: Int)?) -> GramCardDownload {
         guard let p = progress, p.total > 0 else {
             return GramCardDownload(fraction: nil, spoken: "Downloading")
