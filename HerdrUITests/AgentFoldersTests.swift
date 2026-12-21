@@ -214,8 +214,17 @@ final class AgentFoldersTests: XCTestCase {
         XCTAssertFalse(trendScout.label.contains("starred"))
 
         let star = swipeAction("agent-swipe-star", on: trendScout, in: app)
-        XCTAssertTrue(element(app, "agent-swipe-move").exists, "the swipe offers Move to folder too")
+        let move = element(app, "agent-swipe-move")
+        XCTAssertTrue(move.exists, "the swipe offers Move to folder too")
         star.waitForSettledFrame()
+        // Messages' row swipe: named round buttons beside the row, not row-tall colour blocks.
+        XCTAssertEqual(star.label, "Star")
+        XCTAssertEqual(move.label, "Move")
+        for action in [star, move] {
+            XCTAssertLessThanOrEqual(action.frame.height, 45, "a compact circle's touch target, not the row's height")
+            XCTAssertLessThanOrEqual(action.frame.width, 45)
+        }
+        XCTAssertLessThan(star.frame.maxX, move.frame.minX, "Star, then Move")
         attach(app, "agent-folders-swipe")
         star.tap()
 

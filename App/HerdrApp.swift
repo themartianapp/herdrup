@@ -2315,15 +2315,34 @@ struct TerminalHomeView: View {
     static let sidebarWidthKey = "ui.sidebarWidth"
     /// Floating panel inset from the window's top, leading and bottom edges (v3 spec: 8 pt).
     private static let sidebarInset: CGFloat = DesignTokens.Space.stackMedium
-    /// Whether the floating sidebar is currently visible on screen.
+    /// Whether the floating sidebar is currently visible on screen: over the pane while the
+    /// overlay is out, or beside it unless the user minimized it.
     private var sidebarVisible: Bool {
-        hSizeClass == .regular && !sidebarMinimized
+        guard hSizeClass == .regular else { return false }
+        return sidebarOverlays ? sidebarOverlayOpen : !sidebarMinimized
     }
-    /// Whether the floating sidebar is shown collapsed: a regular-width window whose sidebar is
-    /// minimized. Compact width has no floating sidebar, whatever the stored choice says.
+    /// Whether the floating sidebar is put away in a regular-width window. Compact width has no
+    /// floating sidebar, whatever the stored choice says.
     private var sidebarCollapsed: Bool {
-        hSizeClass == .regular && sidebarMinimized
+        hSizeClass == .regular && !sidebarVisible
     }
+    /// The sidebar stands beside the pane and takes its room: a wide regular window, sidebar out.
+    private var sidebarTiled: Bool {
+        hSizeClass == .regular && !sidebarOverlays && !sidebarMinimized
+    }
+    /// The pane header carries the round Show sidebar button: always while the sidebar floats
+    /// over the pane (under the dim while it is out, so opening it moves nothing in the pane),
+    /// and while a tiled sidebar is minimized.
+    private var detailShowsSidebarButton: Bool {
+        hSizeClass == .regular && (sidebarOverlays || sidebarMinimized)
+    }
+    /// A window narrower than `sidebarOverlayBelow` (an unfolded phone, a portrait iPad): the
+    /// sidebar floats over the pane, as Messages' does, instead of narrowing it. Mirrors the
+    /// width `adaptiveLayout` reads.
+    @State private var sidebarOverlays = false
+    /// Whether the overlay sidebar is out. Not remembered: it comes out when the pane has
+    /// nothing to show (no agent open) and goes away when something is chosen in it.
+    @State private var sidebarOverlayOpen = false
     /// Whether the floating sidebar is collapsed, remembered across launches.
     /// Remember deliberate changes across launches, never system adaptation.
     @AppStorage(Self.sidebarMinimizedKey) private var sidebarMinimized = false
@@ -2550,6 +2569,7 @@ struct TerminalHomeView: View {
         // open path (row tap, deep-link, spawn, swipe-paging) consistent.
         selectedTab = .agents
         frontID = slot.paneID
+        setSidebarOverlay(false)
     }
 
     /// Open a fresh plain-shell terminal: `pane.split` with NO `agent.start` yields a booting
@@ -2758,12 +2778,14 @@ struct TerminalHomeView: View {
 
     private static func disclosureKey(_ group: AgentGroup) -> String { "disclosure:\(group)" }
 
-    /// The iPad (regular-width) layout: an iMessage-style floating sidebar panel beside the
-    /// detail column on `groundMachine`, with drag-to-resize on the panel's trailing edge and
-    /// smooth collapse/expand. Compact width (iPhone) keeps `detailColumn` full-screen with
-    /// its system tab bar and terminal overlay unchanged.
+    /// The iPad (regular-width) layout: an iMessage-style floating sidebar panel on
+    /// `groundMachine`. In a wide window it stands beside the detail column, with drag-to-resize
+    /// on its trailing edge and smooth collapse/expand; below `sidebarOverlayBelow` it floats
+    /// over the full-width pane, dimming it (`SidebarSlide`). Compact width (iPhone) keeps
+    /// `detailColumn` full-screen with its system tab bar and terminal overlay unchanged.
     private var adaptiveLayout: AnyView {
         AnyView(GeometryReader { geometry in
+            let windowWidth = geometry.size.width + geometry.safeAreaInsets.leading + geometry.safeAreaInsets.trailing
             agentActions(
                 ZStack(alignment: .topLeading) {
                     Palette.groundMachine.ignoresSafeArea()
@@ -2774,7 +2796,7 @@ struct TerminalHomeView: View {
                             // Created only while collapsed: kept at zero opacity it stayed in the
                             // accessibility tree over the pane header's Back button, so a tap meant
                             // for it closed the pane.
-                            if hSizeClass == .regular && sidebarMinimized {
+                            if detailShowsSidebarButton {
                                 showSidebarButton(in: geometry)
                                     .transition(reduceMotion || !AppMotion.allowed
                                         ? .opacity
@@ -2792,10 +2814,24 @@ struct TerminalHomeView: View {
 
                     if hSizeClass == .regular {
                         floatingSidebar(in: geometry)
-                        sidebarResizeHandle(in: geometry)
+                        if !sidebarOverlays {
+                            sidebarResizeHandle(in: geometry)
+                        }
                     }
                 }
                 .tint(Palette.brand)
+                // Floating over the pane below `sidebarOverlayBelow`. Entering that mode, the
+                // sidebar comes out only when the pane has nothing to show.
+                .onChange(of: windowWidth < DesignTokens.Size.sidebarOverlayBelow, initial: true) { _, overlays in
+                    guard sidebarOverlays != overlays else { return }
+                    sidebarOverlays = overlays
+                    sidebarOverlayOpen = overlays && selectedTab == .agents && frontID == nil
+                }
+                // Closing the agent open in the pane brings the overlay sidebar back to pick the
+                // next one (Gram's own push leaves Agents, so it stays away).
+                .onChange(of: frontID) { _, id in
+                    if id == nil && selectedTab == .agents && sidebarOverlays { setSidebarOverlay(true) }
+                }
                 // Hardware-keyboard shortcuts (iPad): ⌘K hides/shows the sidebar, ⌘/ opens the
                 // shortcut reference. Hidden zero-size buttons carry the key bindings.
                 .background { keyboardShortcuts }
@@ -2858,15 +2894,21 @@ struct TerminalHomeView: View {
     /// Where, in window coordinates, the sidebar's resize strip stops taking touches: it
     /// straddles the panel's edge, so its outer half lies over the pane beside it. 0 when no
     /// strip is drawn or hit-tests.
+    /// Over the pane, the closed sidebar's leading pull strip (`SidebarSlide.edgeWidth`) takes
+    /// that band instead.
     private func sidebarResizeEdge(in geometry: GeometryProxy) -> CGFloat {
-        guard hSizeClass == .regular, !sidebarMinimized else { return 0 }
+        if hSizeClass == .regular && sidebarOverlays {
+            return sidebarOverlayOpen ? 0 : geometry.safeAreaInsets.leading + SidebarSlide.edgeWidth
+        }
+        guard sidebarTiled else { return 0 }
         return Self.sidebarInset + effectiveSidebarWidth(in: geometry) + Self.sidebarHandleHitWidth / 2
     }
 
     /// Leading padding applied to `detailColumn` on regular width so it sits beside the floating
-    /// panel (`inset + panelWidth`) when expanded and fills the window (`0`) when collapsed.
+    /// panel (`inset + panelWidth`) when expanded and fills the window (`0`) when collapsed or
+    /// when the panel floats over it.
     private func detailLeadingPadding(in geometry: GeometryProxy) -> CGFloat {
-        guard sidebarVisible else { return 0 }
+        guard sidebarTiled else { return 0 }
         return max(0, Self.sidebarInset + effectiveSidebarWidth(in: geometry) - geometry.safeAreaInsets.leading)
     }
 
@@ -2879,10 +2921,10 @@ struct TerminalHomeView: View {
         return 0
     }
 
-    /// Leading clearance `PaneHeaderBackButton` adds when the floating sidebar is collapsed so
-    /// the round glass "Show sidebar" button sits cleanly at the detail header's leading edge.
+    /// Leading clearance `PaneHeaderBackButton` adds while the round glass "Show sidebar" button
+    /// sits at the detail header's leading edge (`detailShowsSidebarButton`).
     private func detailLeadingSidebarClearance(in geometry: GeometryProxy) -> CGFloat {
-        guard hSizeClass == .regular && sidebarMinimized else { return 0 }
+        guard detailShowsSidebarButton else { return 0 }
         let cornerLeading = windowCornerLeading(in: geometry)
         let extraForWindowControls = cornerLeading > 0 ? max(0, cornerLeading - DesignTokens.Space.stackMedium) : 0
         return DesignTokens.Size.topBarRow + DesignTokens.Space.stackLarge + extraForWindowControls
@@ -2903,7 +2945,7 @@ struct TerminalHomeView: View {
         let panelShape = RoundedRectangle(cornerRadius: DesignTokens.Radius.group, style: .continuous)
         let topSafe = max(0, geometry.safeAreaInsets.top - inset)
         let leadingSafe = max(0, geometry.safeAreaInsets.leading - inset)
-        let slideOut = -(panelWidth + inset + 24)
+        let overlays = sidebarOverlays
 
         return AnyView(
             ZStack {
@@ -2936,14 +2978,16 @@ struct TerminalHomeView: View {
             }
             .padding(EdgeInsets(top: inset, leading: inset, bottom: inset, trailing: 0))
             .ignoresSafeArea(.container, edges: [.top, .bottom, .leading])
-            .offset(x: sidebarMinimized && !reduceMotion ? slideOut : 0)
-            .opacity(sidebarMinimized && reduceMotion ? 0 : 1)
-            .allowsHitTesting(!sidebarMinimized)
-            .accessibilityHidden(sidebarMinimized)
-            .animation(
-                draggingSidebarWidth == nil ? AppMotion.sidebar(reduceMotion: reduceMotion) : nil,
-                value: sidebarMinimized
-            )
+            .modifier(SidebarSlide(
+                shown: sidebarVisible,
+                overlays: overlays,
+                travel: panelWidth + inset + 24,
+                reduceMotion: reduceMotion,
+                animation: overlays
+                    ? AppMotion.sidebarOverlay(reduceMotion: reduceMotion)
+                    : (draggingSidebarWidth == nil ? AppMotion.sidebar(reduceMotion: reduceMotion) : nil),
+                mayDragClosed: { !rowSwipes.isEngaged },
+                setShown: { setSidebarOverlay($0) }))
         )
     }
 
@@ -3048,6 +3092,8 @@ struct TerminalHomeView: View {
         .hoverEffect(.highlight)
         .accessibilityLabel("Show sidebar")
         .accessibilityIdentifier("terminal-sidebar-toggle")
+        // Under the dim while the overlay sidebar is out: its Hide button is the one toggle.
+        .accessibilityHidden(sidebarVisible)
         .help("Show sidebar (⌘K)")
         .padding(.leading, leadingPad)
         .padding(.top, DesignTokens.Space.stackSmall)
@@ -3188,7 +3234,11 @@ struct TerminalHomeView: View {
             canReconnect: rejectedFingerprint == nil,
             onReconnect: onReconnect,
             serverUpdate: serverUpdate,
-            sidebarSelection: $settingsAnchor)
+            // A page chosen over the pane puts the overlay sidebar away to show it.
+            sidebarSelection: Binding(get: { settingsAnchor }, set: {
+                settingsAnchor = $0
+                setSidebarOverlay(false)
+            }))
     }
 
     /// Gram's sidebar column, as the design draws it: the shared section bar (Back, the small
@@ -3217,7 +3267,11 @@ struct TerminalHomeView: View {
                 sidebarSearchField(text: $gramSearch, focus: $gramSearchFocused,
                                    identifier: "gram-search-field", outlined: true)
                     .padding(.top, 2)
-                GramSidebarConversations(showingSaved: $gramShowingSaved, unreadCount: count)
+                // A conversation chosen over the pane puts the overlay sidebar away to show it.
+                GramSidebarConversations(showingSaved: Binding(get: { gramShowingSaved }, set: {
+                    gramShowingSaved = $0
+                    setSidebarOverlay(false)
+                }), unreadCount: count)
                     .padding(.horizontal, 8)
                     .padding(.top, 6)
                 Spacer(minLength: 0)
@@ -3461,9 +3515,24 @@ struct TerminalHomeView: View {
 
     /// Collapses or expands the floating sidebar with `AppMotion.sidebar` (`smooth(0.3)`,
     /// honouring Reduce Motion). Only explicit user actions change the persisted choice.
+    /// Over the pane (`sidebarOverlays`) it brings the overlay out or puts it away instead,
+    /// leaving the remembered choice for wide windows alone.
     private func toggleSidebar() {
+        if hSizeClass == .regular && sidebarOverlays {
+            setSidebarOverlay(!sidebarOverlayOpen)
+            return
+        }
         withAnimation(AppMotion.sidebar(reduceMotion: reduceMotion)) {
             sidebarMinimized.toggle()
+        }
+    }
+
+    /// Brings the overlay sidebar out or puts it away with `AppMotion.sidebarOverlay`. No effect
+    /// while the sidebar stands beside the pane.
+    private func setSidebarOverlay(_ open: Bool) {
+        guard sidebarOverlays, sidebarOverlayOpen != open else { return }
+        withAnimation(AppMotion.sidebarOverlay(reduceMotion: reduceMotion)) {
+            sidebarOverlayOpen = open
         }
     }
 
@@ -5351,7 +5420,7 @@ struct TerminalHomeView: View {
                 groups.apply(.setStar(name, !starred))
             },
             RowSwipeAction(title: "Move", systemImage: "folder.fill", tint: Palette.brand,
-                           identifier: "agent-swipe-move") {
+                           ink: Palette.onAccent, identifier: "agent-swipe-move") {
                 moveCandidate = row
             },
         ]

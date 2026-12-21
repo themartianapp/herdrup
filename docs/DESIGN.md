@@ -506,10 +506,28 @@ off the adaptive navigation stack. The `settings-stack` shard checks resize/resu
 with a device-sized 1008 KiB main stack, and rejects attached crashes even if XCTest reports a pass.
 
 iPhone Duo uses the same continuous layout when open or partly folded: regular
-width exposes the agent sidebar, which can collapse to a rail or hide; compact
-width keeps the single-pane phone layout. Geometry and size class, not device
-idiom, choose the layout. Phones support landscape, and custom bars account for
-the Duo cover's side status area and the inner display's taller top inset.
+width exposes the agent sidebar; compact width keeps the single-pane phone layout.
+Geometry and size class, not device idiom, choose the layout. Phones support
+landscape, and custom bars account for the Duo cover's side status area and the
+inner display's taller top inset.
+
+The regular-width sidebar is one panel with two placements, chosen by window width
+(`size.sidebarOverlayBelow`, 1000 pt). In a wider window it stands beside the pane,
+which narrows to make room, and can be resized or hidden; that choice is remembered.
+In a narrower one (the unfolded Duo, a portrait 11-inch iPad, Split View) it floats
+over the pane as Messages' does: the pane keeps its full width and layout, the panel
+springs in over it (`AppMotion.sidebarOverlay`), and the pane dims beneath it
+(`sidebarScrimOpacity`). A tap on the dimmed pane, a leftward drag on the panel,
+choosing an agent, a Gram conversation or a Settings page, ⌘K or the Hide button put
+it away; the pane header's Show button or a drag from the leading edge brings it back.
+It comes out by itself only when the pane has nothing to show. A drag moves only the
+panel's offset and the dim, so its cost does not grow with the roster.
+
+Row swipe actions (Star/Unstar and Move on agent rows, Mark read and Open in the
+prompt log) follow Messages: the row slides onto a raised rounded fill and the actions
+appear beside it as `swipeActionCircle` circles, each named for VoiceOver inside a 44 pt
+target. Colour is only on the circles. Agent rows swipe right; a leftward swipe on a
+closed row is the overlay sidebar's close drag.
 
 Compact and regular home layouts share one split-view detail tree. The persistent
 Agents tab owns the terminal container, isolating its controls from Gram and Settings

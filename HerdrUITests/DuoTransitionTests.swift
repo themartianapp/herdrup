@@ -35,6 +35,56 @@ final class DuoTransitionTests: TerminalInteractionTestCase {
                        "Only the front pane's editor may be the reply input \(when)", file: file, line: line)
     }
 
+    /// Where the front pane is drawn: its terminal surfaces and its reply editor.
+    private func paneFrames() -> [CGRect] {
+        var frames = app.descendants(matching: .any).matching(identifier: "terminal-surface")
+            .allElementsBoundByIndex.map(\.frame)
+        frames.append(app.textViews["terminal-reply-input"].frame)
+        return frames
+    }
+
+    /// The unfolded phone's window (regular width in 669 pt): the sidebar floats over the pane,
+    /// as Messages' does, instead of narrowing it. Opening it leaves the pane exactly where it
+    /// was and dims it; a tap on the dimmed pane puts the sidebar away, and so does choosing an
+    /// agent in it.
+    func testDuoSidebarFloatsOverThePaneWithoutMovingIt() throws {
+        try start()
+        transition("duo")
+        _ = try editor("terminal-reply-input")
+        let scrim = app.descendants(matching: .any)["sidebar-scrim"]
+        let bravo = app.descendants(matching: .any)["agent-row-ix:b"]
+        XCTAssertFalse(scrim.exists, "With an agent open the sidebar starts away")
+        let show = try XCTUnwrap(onscreen("Show sidebar", requiringHittable: true),
+                                 "The pane header offers the sidebar")
+        let before = paneFrames()
+        attach("duo-sidebar-closed")
+
+        show.tap()
+        XCTAssertTrue(scrim.exists(within: 5), "The pane dims under the sidebar")
+        XCTAssertTrue(bravo.waitForHittable(timeout: 5), "The roster comes out over the pane")
+        bravo.waitForSettledFrame()
+        XCTAssertNotNil(onscreen("Hide sidebar", requiringHittable: true), "The sidebar offers to go away")
+        XCTAssertEqual(paneFrames(), before, "Opening the sidebar must not move or narrow the pane")
+        attach("duo-sidebar-open")
+
+        // A tap on the dimmed pane, past the panel, puts it away.
+        scrim.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        XCTAssertTrue(poll(5, every: 0.1) { !scrim.exists }, "A tap outside closes the sidebar")
+        XCTAssertNotNil(onscreen("Show sidebar", requiringHittable: true), "The pane's own toggle is back")
+        XCTAssertFalse(bravo.isHittable, "The roster has left the screen")
+        XCTAssertEqual(paneFrames(), before, "Closing the sidebar must not move the pane")
+        attach("duo-sidebar-tapped-away")
+
+        // Choosing an agent fronts it and puts the sidebar away.
+        try XCTUnwrap(onscreen("Show sidebar", requiringHittable: true)).tap()
+        XCTAssertTrue(bravo.waitForHittable(timeout: 5))
+        bravo.tap()
+        XCTAssertTrue(poll(5, every: 0.1) { !scrim.exists }, "Choosing an agent closes the sidebar")
+        XCTAssertTrue(poll(5, every: 0.1) { (self.probe()["pane"] as? String) == "ix:b" },
+                      "The chosen agent is in the pane: \(probe())")
+        attach("duo-sidebar-picked-agent")
+    }
+
     func testTerminalDraftAndStreamSurviveCompactRegularTransitions() throws {
         try start()
         let draft = "Keep this unsent terminal reply"

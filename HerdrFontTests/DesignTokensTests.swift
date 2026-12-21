@@ -48,11 +48,12 @@ final class DesignTokensTests: XCTestCase {
     }
 
     /// Component colours: the highlight inside raised surfaces is the hairline, the modal
-    /// scrim is groundMachine at 0.72.
+    /// scrim is groundMachine at 0.72, and at 0.5 under the overlay sidebar (Messages' dim).
     func testComponentColoursArePinned() {
         XCTAssertEqual(DesignTokens.Color.Dark.highlight, 0x2E3358)
         XCTAssertEqual(DesignTokens.Color.Dark.scrim, 0x0B0D1C)
         XCTAssertEqual(DesignTokens.Color.Dark.scrimOpacity, 0.72)
+        XCTAssertEqual(DesignTokens.Color.Dark.sidebarScrimOpacity, 0.5)
     }
 
     func testAgentGradientsAreUnchanged() {
@@ -149,6 +150,8 @@ final class DesignTokensTests: XCTestCase {
             ("size.tabBarMaxWidth", DesignTokens.Size.tabBarMaxWidth, 320),
             ("size.sidebarMin", DesignTokens.Size.sidebarMin, 320),
             ("size.sidebarMax", DesignTokens.Size.sidebarMax, 460),
+            ("size.sidebarOverlayBelow", DesignTokens.Size.sidebarOverlayBelow, 1000),
+            ("size.swipeActionCircle", DesignTokens.Size.swipeActionCircle, 36),
             ("size.rail", DesignTokens.Size.rail, 64),
             ("size.hairline", DesignTokens.Size.hairline, 1),
             ("size.control", DesignTokens.Size.control, 36),

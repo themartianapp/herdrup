@@ -49,6 +49,9 @@ enum Palette {
     static let highlight = Color(hex: Dark.highlight)
     /// The dim layer under a modal panel: `groundMachine` ink at its token opacity.
     static let scrim = Color(hex: Dark.scrim).opacity(Dark.scrimOpacity)
+    /// The lighter dim over the pane while the overlay sidebar is out (Messages dims its
+    /// conversation to about half under the floating list).
+    static let sidebarScrim = Color(hex: Dark.scrim).opacity(Dark.sidebarScrimOpacity)
     /// Pure black, ONLY for the voice-command island (`VoiceIslandHUD`): it grows out of the
     /// Dynamic Island and must merge with the hardware. Never a ground or a surface.
     static let island = Color(hex: Dark.island)

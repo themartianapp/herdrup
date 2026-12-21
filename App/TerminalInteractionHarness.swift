@@ -1163,7 +1163,13 @@ final class TerminalInteractionHarness: ObservableObject {
 struct TerminalInteractionRoot: View {
     let control: Bool
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @State private var compactLayout = false
+    /// The window the home view is drawn in: the device's own (regular), an iPhone (compact,
+    /// 390 pt) or an unfolded phone (duo: regular width in 669 pt, where the sidebar floats
+    /// over the pane).
+    private enum FixtureLayout: String {
+        case regular, compact, duo
+    }
+    @State private var layout = FixtureLayout.regular
     private let layoutTransitions = UITestConfig.environment["HERDR_LAYOUT_TRANSITIONS"] == "1"
     /// ONLY the spacer, never the harness itself: the probe's ten-per-second tick would
     /// otherwise re-render the pane under test (see `KeyboardSpacerBox`).
@@ -1174,11 +1180,13 @@ struct TerminalInteractionRoot: View {
             TerminalInteractionControls()
             if layoutTransitions {
                 HStack {
-                    Button("Compact") { compactLayout = true }
+                    Button("Compact") { layout = .compact }
                         .accessibilityIdentifier("fixture-layout-compact")
-                    Button("Regular") { compactLayout = false }
+                    Button("Regular") { layout = .regular }
                         .accessibilityIdentifier("fixture-layout-regular")
-                    Text(compactLayout ? "compact" : "regular")
+                    Button("Duo") { layout = .duo }
+                        .accessibilityIdentifier("fixture-layout-duo")
+                    Text(layout.rawValue)
                         .accessibilityIdentifier("fixture-layout-state")
                 }
                 .buttonStyle(.bordered)
@@ -1191,9 +1199,9 @@ struct TerminalInteractionRoot: View {
             } else {
                 TerminalHomeView(client: client, onDisconnect: {}, onTrustHostKey: { _ in false },
                                  livePaneIDs: ["ix:a", "ix:b"])
-                    .frame(width: layoutTransitions && compactLayout ? 390 : nil)
+                    .frame(width: layoutTransitions ? fixtureWidth : nil)
                     .environment(\.horizontalSizeClass,
-                                 layoutTransitions ? (compactLayout ? .compact : .regular) : sizeClass)
+                                 layoutTransitions ? (layout == .compact ? .compact : .regular) : sizeClass)
             }
         }
         // The keyboard's share of the pane, animated by `sweepKeyboard`. SwiftUI's own
@@ -1208,6 +1216,14 @@ struct TerminalInteractionRoot: View {
         // and focus never moved. That cost two rounds and looked like a SwiftUI focus
         // bug. Stacking it above the pane leaves the reply bar and the keyboard region
         // untouched.
+    }
+
+    private var fixtureWidth: CGFloat? {
+        switch layout {
+        case .regular: nil
+        case .compact: 390
+        case .duo: 669
+        }
     }
 }
 

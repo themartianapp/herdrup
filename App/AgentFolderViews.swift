@@ -164,7 +164,8 @@ enum RowSwipeEdge {
     case trailing
 }
 
-/// One action behind a row, revealed by swiping.
+/// One action behind a row, revealed by swiping: a small `tint` circle with its icon in `ink`,
+/// named `title` for VoiceOver.
 struct RowSwipeAction: Identifiable {
     let title: String
     let systemImage: String
@@ -191,14 +192,22 @@ extension View {
     }
 }
 
+/// Messages' row swipe: the row slides on a raised rounded fill and its actions come up beside
+/// it as small circles (`swipeActionCircle`, each in a 44 pt touch target), the colour only on
+/// the circles. No full-height coloured blocks.
 private struct RowSwipeActionsModifier: ViewModifier {
     let edge: RowSwipeEdge
     let actions: [RowSwipeAction]
     let id: String
     let swipes: RowSwipeController
 
-    private static let actionWidth: CGFloat = 76
-    private var revealWidth: CGFloat { CGFloat(actions.count) * Self.actionWidth }
+    private static let touch = DesignTokens.Size.topBarRow
+    private static let spacing = DesignTokens.Space.stackTight
+    private static let inset = DesignTokens.Space.stackMedium
+    private var revealWidth: CGFloat {
+        let count = CGFloat(actions.count)
+        return count * Self.touch + (count - 1) * Self.spacing + 2 * Self.inset
+    }
 
     func body(content: Content) -> some View {
         if actions.isEmpty {
@@ -213,32 +222,43 @@ private struct RowSwipeActionsModifier: ViewModifier {
                 max(min(0, (box.revealed ? -width : 0) + box.drag), -(width + 24))
             }
             let revealedNow = edge == .leading ? offset > 0 : offset < 0
-            // The actions sit behind the row, as tall as it, and show as it slides.
+            // How far the row has uncovered its actions: the circles grow and fade in with it.
+            let progress = min(1, abs(offset) / width)
+            // The row lifts onto a rounded raised fill while it is off its place, and the
+            // actions sit behind it, centred on its height, showing as it slides.
             content
+                .background {
+                    if revealedNow {
+                        RoundedRectangle(cornerRadius: DesignTokens.Radius.selection, style: .continuous)
+                            .fill(Palette.surfaceRaised)
+                    }
+                }
                 .offset(x: offset)
                 .background(alignment: edge == .leading ? .leading : .trailing) {
                     if revealedNow || box.revealed {
-                        HStack(spacing: 0) {
+                        HStack(spacing: Self.spacing) {
                             ForEach(actions) { action in
                                 Button {
                                     swipes.close(id)
                                     action.action()
                                 } label: {
-                                    VStack(spacing: 4) {
-                                        Image(systemName: action.systemImage)
-                                            .font(.system(size: 17, weight: .semibold))
-                                        Text(action.title)
-                                            .font(Typography.app(12, .semibold))
-                                    }
-                                    .foregroundStyle(action.ink)
-                                    .frame(width: Self.actionWidth)
-                                    .frame(maxHeight: .infinity)
-                                    .background(action.tint)
+                                    Image(systemName: action.systemImage)
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(action.ink)
+                                        .frame(width: DesignTokens.Size.swipeActionCircle,
+                                               height: DesignTokens.Size.swipeActionCircle)
+                                        .background(Circle().fill(action.tint))
+                                        .scaleEffect(0.6 + 0.4 * progress)
+                                        .opacity(progress)
+                                        .frame(width: Self.touch, height: Self.touch)
+                                        .contentShape(Circle())
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel(action.title)
                                 .accessibilityIdentifier(action.identifier)
                             }
                         }
+                        .padding(.horizontal, Self.inset)
                     }
                 }
                 .overlay {
@@ -305,6 +325,12 @@ final class RowSwipeController: NSObject, UIGestureRecognizerDelegate {
         let box = Box()
         boxes[id] = box
         return box
+    }
+
+    /// Whether a row is being swiped or has its actions open: a sideways drag in the list is
+    /// the rows' then (`SidebarSlide` leaves the overlay sidebar in place for it).
+    var isEngaged: Bool {
+        swiping != nil || boxes.values.contains { $0.revealed || $0.drag != 0 }
     }
 
     func add(_ marker: RowSwipeMarkerView) { markers.add(marker) }
@@ -400,12 +426,16 @@ final class RowSwipeController: NSObject, UIGestureRecognizerDelegate {
 
     // MARK: UIGestureRecognizerDelegate
 
-    /// Only a sideways swipe that starts on a row with actions; anything else stays the list's.
+    /// Only a sideways swipe that starts on a row with actions, toward its actions (or back, on
+    /// a row already open); anything else stays the list's, and a swipe the other way on a
+    /// closed row is left to the overlay sidebar's close drag.
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard gestureRecognizer === pan, let pan, let view = pan.view else { return false }
         let velocity = pan.velocity(in: view)
-        guard abs(velocity.x) > abs(velocity.y) * 1.5 else { return false }
-        return row(at: pan.location(in: view), in: view) != nil
+        guard abs(velocity.x) > abs(velocity.y) * 1.5,
+              let marker = row(at: pan.location(in: view), in: view) else { return false }
+        let opening = edge == .leading ? velocity.x > 0 : velocity.x < 0
+        return opening || boxes[marker.rowID]?.revealed == true
     }
 
     /// The scroll view's own pan is left exactly as it is.
