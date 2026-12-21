@@ -172,6 +172,9 @@ final class UITestReset: ObservableObject {
             try? await Task.sleep(nanoseconds: 100_000_000)
             waits += 1
         }
+        // The next test's configuration, taken now so the file is gone whatever happens next
+        // (a reset that fails closed at the drain would otherwise leave it on the device).
+        let next = nextConfig()
         resetting = true
         // Let the tree's removal cancel its tasks and the mock's in-flight answers land.
         try? await Task.sleep(nanoseconds: 300_000_000)
@@ -185,13 +188,11 @@ final class UITestReset: ObservableObject {
             failure = busy
             return
         }
-        switch nextConfig() {
-        case .success(let config):
-            UITestConfig.apply(herdr: config.environment)
-        case .failure(let why):
-            failure = "bad-config \(why.message)"
+        guard let config = next.config else {
+            failure = "bad-config \(next.problem ?? "")"
             return
         }
+        UITestConfig.apply(config)
         Self.holders()
         Self.launchResets()
         rootID = UUID()
@@ -200,31 +201,27 @@ final class UITestReset: ObservableObject {
         generation += 1
     }
 
-    private struct ConfigError: Error {
-        let message: String
-    }
-
-    /// The configuration the test left for this reset, read once: the file is removed, so a
-    /// later reset cannot apply it again.
-    private func nextConfig() -> Result<UITestNotification.Config, ConfigError> {
+    /// The configuration the test left for this reset, or why there is none to apply. Read
+    /// once: the file is removed, so a later reset cannot apply it again.
+    private func nextConfig() -> (config: UITestNotification.Config?, problem: String?) {
         guard let token = Self.token, let directory = UITestConfig.sharedDirectory else {
-            return .failure(ConfigError(message: "no shared resources directory"))
+            return (nil, "no shared resources directory")
         }
         let file = UITestNotification.configFile(token: token, in: directory)
         defer { try? FileManager.default.removeItem(at: file) }
         guard let data = try? Data(contentsOf: file) else {
-            return .failure(ConfigError(message: "no file at \(file.path)"))
+            return (nil, "no file at \(file.path)")
         }
         guard let config = try? JSONDecoder().decode(UITestNotification.Config.self, from: data) else {
-            return .failure(ConfigError(message: "unreadable \(file.lastPathComponent)"))
+            return (nil, "unreadable \(file.lastPathComponent)")
         }
         guard config.generation == generation + 1 else {
-            return .failure(ConfigError(message: "for generation \(config.generation), not \(generation + 1)"))
+            return (nil, "for generation \(config.generation), not \(generation + 1)")
         }
         guard config.environment["HERDR_UITEST_REUSE"] == token else {
-            return .failure(ConfigError(message: "for another app's token"))
+            return (nil, "for another app's token")
         }
-        return .success(config)
+        return (config, nil)
     }
 }
 
@@ -267,9 +264,8 @@ struct UITestResetHost<Content: View>: View {
     /// every apply, so the probe is redrawn with it.
     @MainActor private func probeLabel(token: String) -> String {
         let digest = UITestNotification.configDigest(UITestConfig.environment)
-        let label = UITestNotification.probeLabel(token: token, generation: reset.generation, digest: digest)
-        guard let failure = reset.failure else { return label }
-        return label + ":dirty \(failure)"
+        return UITestNotification.probeLabel(
+            token: token, generation: reset.generation, digest: digest, failure: reset.failure)
     }
 }
 

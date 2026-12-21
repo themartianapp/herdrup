@@ -154,7 +154,7 @@ struct RootView: View {
     @State private var mockShareClosed = false
     /// `HERDR_MOCK_OWNER_SESSION=1`: the `guest`/`guestmachine` mock keeps an owner session
     /// under its share, so closing the share shows the owner's home.
-    static let mockOwnerSession = UITestConfig.environment["HERDR_MOCK_OWNER_SESSION"] == "1"
+    nonisolated static var mockOwnerSession: Bool { UITestConfig.environment["HERDR_MOCK_OWNER_SESSION"] == "1" }
     #endif
     /// Whether launch already decided to open the only shared machine.
     @State private var didAutoOpenGuest = false

@@ -501,8 +501,9 @@ final class SpeechDictator: ObservableObject {
     }
 
     #if DEBUG
-    private static let timeoutFixture = ScreenshotMock.mode == .chatView &&
-        UITestConfig.environment["HERDR_DICTATION_TIMEOUT"] == "1"
+    nonisolated private static var timeoutFixture: Bool {
+        ScreenshotMock.mode == .chatView && UITestConfig.environment["HERDR_DICTATION_TIMEOUT"] == "1"
+    }
     private static let testAudio = [Float](repeating: 0.125, count: VoiceWAVEncoder.sampleRate)
     #endif
 

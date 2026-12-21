@@ -8,10 +8,14 @@ import SwiftUI
 /// `HERDR_MOCK_CHAT_OPENS_IN` (`chat` unless set); the column width starts from its default
 /// in every mock run (`HerdrApp.init`).
 struct ChatViewMockHome: View {
-    private static let freshPreference: Void = {
-        UserDefaults.standard.set(UITestConfig.environment["HERDR_MOCK_CHAT_OPENS_IN"] ?? ChatPreference.chat,
-                                  forKey: ChatPreference.key)
-    }()
+    /// Once per configuration (`UITestConfig.cached`): a reused app's next test starts from
+    /// its own `HERDR_MOCK_CHAT_OPENS_IN`, as a fresh launch does.
+    private static var freshPreference: Void {
+        UITestConfig.cached {
+            UserDefaults.standard.set(UITestConfig.environment["HERDR_MOCK_CHAT_OPENS_IN"] ?? ChatPreference.chat,
+                                      forKey: ChatPreference.key)
+        }
+    }
 
     @State private var client: HerdrClient = {
         _ = ChatViewMockHome.freshPreference
@@ -53,8 +57,10 @@ private struct ChatMockPromptLogProbe: View {
 /// that turn's reply, so the chat drawing that reply on screen proves it seen
 /// (`PromptLogAutoRead`). `prompt_log.mark_read` records what it marks (the probe above).
 final class ChatMockPromptLog: @unchecked Sendable {
-    static let enabled = UITestConfig.environment["HERDR_MOCK_PROMPT_LOG"] == "1"
-    static let shared = ChatMockPromptLog()
+    static var enabled: Bool { UITestConfig.environment["HERDR_MOCK_PROMPT_LOG"] == "1" }
+    /// One log per configuration (`UITestConfig.cached`): a reused app's next test starts
+    /// with nothing marked read, as a fresh launch does.
+    static var shared: ChatMockPromptLog { UITestConfig.cached { ChatMockPromptLog() } }
     static let markedNotification = Notification.Name("ChatMockPromptLog.marked")
     /// The pong's capability, when enabled.
     static var capability: String { enabled ? #","prompt_log":true"# : "" }
@@ -119,33 +125,35 @@ final class ChatMockPromptLog: @unchecked Sendable {
 final class ChatMockConversation: @unchecked Sendable {
     enum Audience { case owner, guest }
 
-    static let owner = ChatMockConversation(audience: .owner)
-    static let guest = ChatMockConversation(audience: .guest)
+    /// One conversation of each per configuration (`UITestConfig.cached`): a reused app's
+    /// next test starts from the conversation as written, as a fresh launch does.
+    static var owner: ChatMockConversation { UITestConfig.cached { ChatMockConversation(audience: .owner) } }
+    static var guest: ChatMockConversation { UITestConfig.cached { ChatMockConversation(audience: .guest) } }
 
     /// `HERDR_MOCK_CHAT_ANSWER=<code>`: `agent.answer` refuses with that error code (the
     /// "Answer in Terminal" fallback); unset, it answers.
-    static let answerRefusal = UITestConfig.environment["HERDR_MOCK_CHAT_ANSWER"]
+    static var answerRefusal: String? { UITestConfig.environment["HERDR_MOCK_CHAT_ANSWER"] }
     /// `HERDR_MOCK_CHAT_ANSWERED=<option>`: the owner's question starts answered, so the
     /// agent is not blocked on a menu and a reply goes out as a prompt (`agent.prompt`).
-    private static let answeredAtLaunch = UITestConfig.environment["HERDR_MOCK_CHAT_ANSWERED"]
+    private static var answeredAtLaunch: String? { UITestConfig.environment["HERDR_MOCK_CHAT_ANSWERED"] }
     /// `HERDR_MOCK_CHAT_DISMISS=1`: the pending ask (plain or form) is `dismissable`, and
     /// `agent.dismiss_ask` cancels it. Unset, herdr is one without Dismiss.
-    static let dismissable = UITestConfig.environment["HERDR_MOCK_CHAT_DISMISS"] == "1"
+    static var dismissable: Bool { UITestConfig.environment["HERDR_MOCK_CHAT_DISMISS"] == "1" }
     /// `HERDR_MOCK_CHAT_DISMISS_ANSWER=<code>`: `agent.dismiss_ask` refuses with that code.
-    static let dismissRefusal = UITestConfig.environment["HERDR_MOCK_CHAT_DISMISS_ANSWER"]
+    static var dismissRefusal: String? { UITestConfig.environment["HERDR_MOCK_CHAT_DISMISS_ANSWER"] }
     /// `HERDR_MOCK_CHAT_MATH=1` (owner): a finished turn between the CI turn and the scroll
     /// turn whose reply holds TeX: the owner's sentence with an inline `$…$` formula, a table
     /// cell formula, a display `$$…$$` block, and prices and `$HOME` that stay prose.
-    static let math = UITestConfig.environment["HERDR_MOCK_CHAT_MATH"] == "1"
+    static var math: Bool { UITestConfig.environment["HERDR_MOCK_CHAT_MATH"] == "1" }
     /// `HERDR_MOCK_CHAT_CALLOUTS=1`: a finished owner turn whose reply holds omp block
     /// directives: a titled warning, an untitled tip around a list and code, a collapsed
     /// details block, and `::::tabs` with two `:::tab` sections.
-    static let callouts = UITestConfig.environment["HERDR_MOCK_CHAT_CALLOUTS"] == "1"
+    static var callouts: Bool { UITestConfig.environment["HERDR_MOCK_CHAT_CALLOUTS"] == "1" }
     /// `HERDR_MOCK_CHAT_IMAGES=1` (or `unsupported`): adds a finished reply turn with inline
     /// Markdown + HTML local images (PNG thumbnail, GIF `thumbnail_unavailable` fallback,
     /// `not_found` fallback chip, and a fenced code block that must not render as an image).
     /// `1` advertises `transcript_images`; `unsupported` omits it to test the legacy fallback.
-    static let imagesMode = UITestConfig.environment["HERDR_MOCK_CHAT_IMAGES"]
+    static var imagesMode: String? { UITestConfig.environment["HERDR_MOCK_CHAT_IMAGES"] }
     static var images: Bool { imagesMode == "1" || imagesMode == "unsupported" }
     static var imagesCapability: String { imagesMode == "1" ? #","transcript_images":true"# : "" }
     /// `HERDR_MOCK_CHAT_ATTACHMENTS=1`: adds two finished owner turns with sent Gram
@@ -162,15 +170,17 @@ final class ChatMockConversation: @unchecked Sendable {
     /// `HERDR_MOCK_CHAT_COMPACTING=<seconds>`: serves a transcript with `compacting` active
     /// for `<seconds>` seconds from the first transcript read, then clears `compacting` and
     /// appends a `summary` entry with token counts (`163k → 35k`).
-    static let compactingSeconds: TimeInterval? = UITestConfig.environment["HERDR_MOCK_CHAT_COMPACTING"]
-        .flatMap(Double.init)
-        .flatMap { $0 > 0 ? $0 : nil }
+    static var compactingSeconds: TimeInterval? {
+        UITestConfig.environment["HERDR_MOCK_CHAT_COMPACTING"]
+            .flatMap(Double.init)
+            .flatMap { $0 > 0 ? $0 : nil }
+    }
     static var compactingCapability: String {
         compactingSeconds != nil ? #","transcript_compacting":true"# : ""
     }
     /// `HERDR_CHAT_UX_REVIEW_LATE_VERDICT=1`: herdr serves a finished review's last cached
     /// export first and the refreshed, final one from the next read on (its verdict reply).
-    static let reviewLateVerdict = UITestConfig.environment["HERDR_CHAT_UX_REVIEW_LATE_VERDICT"] == "1"
+    static var reviewLateVerdict: Bool { UITestConfig.environment["HERDR_CHAT_UX_REVIEW_LATE_VERDICT"] == "1" }
 
     let audience: Audience
     private let lock = NSLock()
@@ -198,8 +208,9 @@ final class ChatMockConversation: @unchecked Sendable {
     /// `HERDR_MOCK_CHAT_GROWTH=<n>` (owner): omp keeps working, so each live (`after`) refresh
     /// finds `n` more turns, the way an agent left running for hours fills its transcript. The
     /// snapshot stress run (`SnapshotStress`) uses it; unset, the conversation stays as written.
-    private static let growthPerRefresh = UITestConfig.environment["HERDR_MOCK_CHAT_GROWTH"]
-        .flatMap(Int.init) ?? 0
+    private static var growthPerRefresh: Int {
+        UITestConfig.environment["HERDR_MOCK_CHAT_GROWTH"].flatMap(Int.init) ?? 0
+    }
     static var grows: Bool { growthPerRefresh > 0 }
     /// Turns of work `growthPerRefresh` appended so far.
     private var grown = 0
@@ -379,8 +390,9 @@ final class ChatMockConversation: @unchecked Sendable {
         ]
     }
 
-    /// When the mock launched: the subagents' times stay put across polls, as herdr's do.
-    private static let launchMs = ms(Date())
+    /// When the mock launched (or a reused app was reset for this test): the subagents' times
+    /// stay put across polls, as herdr's do.
+    private static var launchMs: UInt64 { UITestConfig.cached { ms(Date()) } }
 
     /// `agent.transcript` with `subagent`: that subagent's own conversation, one turn (its
     /// assignment and its answer so far). A guest is refused like a forged target.
@@ -750,7 +762,7 @@ final class ChatMockConversation: @unchecked Sendable {
     /// gitmoot's would) and 39 from a guest, so the newest page holds only the newest owner
     /// prompt; `none`: every prompt but the newest is someone else's. Unset: a host without
     /// turn origins (the ping does not advertise them).
-    static let origins = UITestConfig.environment["HERDR_MOCK_CHAT_ORIGINS"]
+    static var origins: String? { UITestConfig.environment["HERDR_MOCK_CHAT_ORIGINS"] }
 
     /// A user entry with the origin or author `origins` gives its turn; other entries as they are.
     private static func marked(_ entry: [String: Any], origins: String) -> [String: Any] {
@@ -1119,21 +1131,26 @@ struct ChatMockTransport: HerdrTransport {
     /// `HERDR_MOCK_CHAT_STARTUP=code,code,…`: herdr-app's first `agent.transcript` calls answer
     /// these error codes in order, then the conversation. A just-started omp agent answers
     /// `transcript_unsupported` until omp's integration reports a session (#604).
-    private static let startupErrors = ScriptedCodes(
-        UITestConfig.environment["HERDR_MOCK_CHAT_STARTUP"]?
-            .split(separator: ",").map(String.init) ?? [])
+    private static var startupErrors: ScriptedCodes {
+        UITestConfig.cached {
+            ScriptedCodes(UITestConfig.environment["HERDR_MOCK_CHAT_STARTUP"]?
+                .split(separator: ",").map(String.init) ?? [])
+        }
+    }
 
     /// `HERDR_MOCK_CHAT_OLDER_DELAY=<seconds>`: older pages (`before`) answer that much later,
     /// so a test can act while one is still on the way.
-    private static let olderDelay = UITestConfig.environment["HERDR_MOCK_CHAT_OLDER_DELAY"]
-        .flatMap(Double.init) ?? 0
+    private static var olderDelay: Double {
+        UITestConfig.environment["HERDR_MOCK_CHAT_OLDER_DELAY"].flatMap(Double.init) ?? 0
+    }
 
     /// `HERDR_MOCK_CHAT_REFUSE_AFTER=<n>`: herdr-app's `agent.transcript` answers the
     /// conversation n times, then `transcript_unsupported` from then on, as an agent whose
     /// session went away: the app keeps the conversation it has, Chat is refused (recoverable),
     /// and the prompt history shows its cached rows read-only.
-    private static let refusal = RefuseAfter(
-        UITestConfig.environment["HERDR_MOCK_CHAT_REFUSE_AFTER"].flatMap(Int.init))
+    private static var refusal: RefuseAfter {
+        UITestConfig.cached { RefuseAfter(UITestConfig.environment["HERDR_MOCK_CHAT_REFUSE_AFTER"].flatMap(Int.init)) }
+    }
 
     private final class RefuseAfter: @unchecked Sendable {
         private let lock = NSLock()
@@ -1162,11 +1179,15 @@ struct ChatMockTransport: HerdrTransport {
     /// `HERDR_MOCK_CHAT_SLEEPING=1` (or `unsupported`): `herdr-app` starts hibernated
     /// (`hibernated: true`, `agent_status: "idle"`). `pane.wake` and `agent.prompt` wake it.
     /// `unsupported` also refuses `agent.transcript` with `transcript_unsupported` while asleep.
-    private static let sleepingMode = UITestConfig.environment["HERDR_MOCK_CHAT_SLEEPING"]
-    private static let sleepingState = SleepingState(
-        initiallySleeping: sleepingMode == "1" || sleepingMode == "unsupported",
-        refusesTranscriptWhileSleeping: sleepingMode == "unsupported"
-    )
+    private static var sleepingMode: String? { UITestConfig.environment["HERDR_MOCK_CHAT_SLEEPING"] }
+    private static var sleepingState: SleepingState {
+        UITestConfig.cached {
+            SleepingState(
+                initiallySleeping: sleepingMode == "1" || sleepingMode == "unsupported",
+                refusesTranscriptWhileSleeping: sleepingMode == "unsupported"
+            )
+        }
+    }
 
     private final class SleepingState: @unchecked Sendable {
         private let lock = NSLock()
@@ -1284,7 +1305,7 @@ struct ChatMockTransport: HerdrTransport {
 
     /// `HERDR_MOCK_STILL=1`: no agent reads working. A working row's spinner animates
     /// forever, which keeps XCUITest from ever seeing the app idle.
-    private static let still = UITestConfig.environment["HERDR_MOCK_STILL"] == "1"
+    private static var still: Bool { UITestConfig.environment["HERDR_MOCK_STILL"] == "1" }
 
     /// herdr-app (omp, waiting on the question; working once answered), a Claude agent and a
     /// second omp agent, as in the iPad mockup's sidebar.
