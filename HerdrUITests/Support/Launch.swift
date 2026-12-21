@@ -7,9 +7,16 @@ extension XCUIApplication {
     /// "wait for the app to idle" otherwise waits out every animation, and a blinking caret
     /// or a turning ring never lets it finish (60 s a tap). A test that is about motion
     /// launches with `HERDR_NO_ANIMATIONS=0`.
+    ///
+    /// `OS_ACTIVITY_MODE=disable` turns off the unified log in the app process. Xcode streams
+    /// that log live into the result bundle, and nearly all of it is XCTest's own accessibility
+    /// server answering each query ("Fetching AX attributes ..."): ~980 MB and 8.3M lines per
+    /// iphone-app job, 0.2 MB without it. The simulator's diagnosticd shipping it burned several
+    /// cores per job.
     static func forUITest() -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["HERDR_NO_ANIMATIONS"] = "1"
+        app.launchEnvironment["OS_ACTIVITY_MODE"] = "disable"
         return app
     }
 
