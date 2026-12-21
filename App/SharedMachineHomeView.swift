@@ -20,6 +20,9 @@ struct SharedMachineHomeView: View {
     /// a name.
     @State private var statuses = GuestShareStatusBoard()
     @State private var tab: GuestHomeView.Tab = .agents
+    @State private var openingSyncedID: AccountShare.ID?
+    @State private var syncedOpenError: String?
+    @Environment(\.displayScale) private var displayScale
 
     init(access: GuestAccess, connect: @escaping (GuestAccess) throws -> GuestConnection = GuestConnection.open,
          onBack: (() -> Void)?, onConnectOwnMachine: (() -> Void)? = nil,
@@ -32,8 +35,16 @@ struct SharedMachineHomeView: View {
         _inbox = StateObject(wrappedValue: GuestGramInbox(connect: connect))
     }
 
+    private var group: SharedMachineGroup? {
+        store.groups.first { $0.id == SharedMachineGroup.Identity(access) }
+    }
+
     private var peers: [GuestAccess] {
-        store.groups.first { $0.id == SharedMachineGroup.Identity(access) }?.accesses ?? [access]
+        group?.accesses ?? [access]
+    }
+
+    private var syncedShares: [AccountShare] {
+        group?.synced ?? []
     }
 
     var body: some View {
@@ -56,7 +67,8 @@ struct SharedMachineHomeView: View {
     @ViewBuilder
     private var shell: some View {
         let peers = self.peers
-        if peers.count == 1, let only = peers.first {
+        let synced = self.syncedShares
+        if peers.count == 1, synced.isEmpty, let only = peers.first {
             GuestHomeView(access: only, connect: { try inbox.connection(for: only) }, inbox: inbox,
                           onBack: onBack, onConnectOwnMachine: onConnectOwnMachine, onLeave: leftShare)
                 .id(only.id)
@@ -82,8 +94,9 @@ struct SharedMachineHomeView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(lead.machineLabel).font(Typography.app(20, .bold))
                                     .accessibilityIdentifier("guest-home-title")
-                                let hasFolders = peers.contains(where: \.isFolder)
-                                let countLabel = hasFolders ? "\(peers.count) shares" : "\(peers.count) agents"
+                                let totalCount = peers.count + synced.count
+                                let hasFolders = peers.contains(where: \.isFolder) || synced.contains(where: \.isFolder)
+                                let countLabel = hasFolders ? "\(totalCount) shares" : "\(totalCount) agents"
                                 Text("Shared by \(lead.ownerName) · \(countLabel)")
                                     .font(Typography.app(14)).foregroundStyle(Palette.textDim)
                             }
@@ -93,6 +106,9 @@ struct SharedMachineHomeView: View {
                                               onOpenGram: { _ in tab = .gram },
                                               embedded: true, onBack: nil, onLeave: leftShare,
                                               statusBoard: statuses)
+                            }
+                            ForEach(synced) { share in
+                                syncedShareRow(share)
                             }
                         }
                     }
@@ -150,6 +166,90 @@ struct SharedMachineHomeView: View {
             .transformEnvironment(\.chatCoveredAbove) { [covered = settingsAccess != nil] in
                 $0 = $0 || covered
             }
+            .alert("Couldn't open share", isPresented: Binding(
+                get: { syncedOpenError != nil },
+                set: { if !$0 { syncedOpenError = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(syncedOpenError ?? "")
+            }
+        }
+    }
+
+    /// An unopened account-synced share on this machine: folder shares render as a folder row
+    /// ("Shared folder") with a folder glyph; agent shares render as a plain row ("From your
+    /// account"). Tapping opens it via a returning hello with the account's statement.
+    private func syncedShareRow(_ share: AccountShare) -> some View {
+        let opening = openingSyncedID == share.id
+        let subtitle = opening ? "Connecting…" : (share.isFolder ? "Shared folder" : "From your account")
+        return Button {
+            openSynced(share)
+        } label: {
+            HStack(alignment: .center, spacing: 0) {
+                Color.clear.frame(width: DesignTokens.Space.rowLead, height: 1)
+                Group {
+                    if share.isFolder {
+                        Image(systemName: "folder")
+                            .font(.system(size: 18, weight: .regular))
+                            .foregroundStyle(Palette.textDim)
+                            .frame(width: DesignTokens.Size.avatarPhone, height: DesignTokens.Size.avatarPhone)
+                            .background(Circle().fill(Palette.surfaceRaised))
+                            .overlay(Circle().stroke(Palette.hairline, lineWidth: 1))
+                    } else {
+                        AgentAvatar(name: share.displayTitle, badge: .none, badgeLabel: "From your account")
+                    }
+                }
+                .padding(.trailing, DesignTokens.Space.avatarGap)
+                VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
+                    HStack(spacing: DesignTokens.Space.stackSmall) {
+                        Text(share.displayTitle)
+                            .font(.system(size: DesignTokens.Text.RowNamePhone.size * Typography.scale,
+                                          weight: DesignTokens.Text.RowNamePhone.weight))
+                            .foregroundStyle(Palette.text)
+                            .lineLimit(1)
+                        Spacer(minLength: DesignTokens.Space.stackSmall)
+                        if opening {
+                            Spinner(diameter: 14, lineWidth: 1.75)
+                                .foregroundStyle(Palette.text)
+                        } else {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Palette.textFaint)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    Text(subtitle)
+                        .font(.system(size: DesignTokens.Text.RowPreviewPhone.size * Typography.scale))
+                        .foregroundStyle(opening ? Palette.text : Palette.textDim)
+                        .lineLimit(1)
+                }
+                .padding(.trailing, DesignTokens.Space.rowTrail)
+                .frame(maxWidth: .infinity)
+                .frame(height: DesignTokens.Size.agentRowPhone * max(1, Typography.scale), alignment: .center)
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(Palette.hairline).frame(height: 1 / displayScale)
+                        .padding(.trailing, DesignTokens.Space.rowTrail)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.listRow)
+        .disabled(openingSyncedID != nil)
+        .accessibilityIdentifier(share.isFolder ? "guest-synced-folder-row" : "guest-synced-share-row")
+    }
+
+    private func openSynced(_ share: AccountShare) {
+        guard openingSyncedID == nil else { return }
+        AppHaptics.impact(.light)
+        openingSyncedID = share.id
+        Task {
+            do {
+                _ = try await store.open(share)
+            } catch {
+                syncedOpenError = GuestDevice.describe(error, machine: share.machineLabel)
+            }
+            openingSyncedID = nil
         }
     }
 

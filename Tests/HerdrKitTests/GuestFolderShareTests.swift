@@ -523,10 +523,18 @@ final class GuestFolderShareTests: XCTestCase {
         let key = SyncKey.share(folderAccess)
         let change = try SyncChange.upsert(key, .share(syncShare))
         XCTAssertEqual(change.key, key)
+        let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: try SyncBody.share(syncShare).jsonData()) as? [String: Any])
+        XCTAssertEqual(encoded["folder_id"] as? String, "f-backend")
+        XCTAssertEqual(encoded["folder_name"] as? String, "Backend")
+        let decodedShare = try JSONDecoder().decode(SyncShare.self, from: try SyncBody.share(syncShare).jsonData())
+        XCTAssertEqual(decodedShare, syncShare)
 
-        // On a second device, AccountShare lists "Backend" and GuestSession.open promotes it
-        // back to a full folder GuestAccess from the host's hello reply.
-        let accountShare = try XCTUnwrap(AccountShare(syncShare))
+        // On a second device, AccountShare recognizes the unopened synced folder share immediately
+        // from folder_id/folder_name, and GuestSession.open promotes it to a full folder GuestAccess.
+        let accountShare = try XCTUnwrap(AccountShare(decodedShare))
+        XCTAssertTrue(accountShare.isFolder)
+        XCTAssertEqual(accountShare.folderID, "f-backend")
+        XCTAssertEqual(accountShare.folderName, "Backend")
         XCTAssertEqual(accountShare.displayTitle, "Backend")
 
         host.reply = [

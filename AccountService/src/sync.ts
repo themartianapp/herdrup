@@ -244,6 +244,8 @@ export const SCHEMAS: Record<Collection, Schema> = {
       owner_name: { check: text({ max: 64 }) },
       machine_label: { check: text({ max: 128 }) },
       share_gram: { check: bool },
+      folder_id: { check: text({ max: 128 }) },
+      folder_name: { check: text({ max: 128 }) },
     },
     cross: (id, body) => {
       const [hostId, guestId] = shareIdParts(id) ?? ["", ""];
