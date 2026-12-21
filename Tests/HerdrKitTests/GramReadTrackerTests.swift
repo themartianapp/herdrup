@@ -299,4 +299,30 @@ final class GramReadTrackerTests: XCTestCase {
         XCTAssertTrue(GramReadTracker.shouldFollowNewTip(atBottom: false, followingBottom: false, isPendingPost: true))
         XCTAssertFalse(GramReadTracker.shouldFollowNewTip(atBottom: false, followingBottom: false, isPendingPost: false))
     }
+
+    func testFeedMountTrackerPreventsStaleUnmountFromClobberingLiveMount() {
+        var tracker = FeedMountTracker()
+
+        // Normal mount -> active row/unmount sequence.
+        let mount1 = tracker.beginMount()
+        XCTAssertNotEqual(mount1, 0)
+        XCTAssertTrue(tracker.isCurrent(mount1))
+        XCTAssertFalse(tracker.isCurrent(0))
+
+        // Overlapping remount (e.g., compact <-> regular or rapid swap): mount2 appears before
+        // mount1's onDisappear fires.
+        let mount2 = tracker.beginMount()
+        XCTAssertNotEqual(mount2, mount1)
+        XCTAssertFalse(tracker.isCurrent(mount1), "stale mount must no longer own shared visibility")
+        XCTAssertTrue(tracker.isCurrent(mount2), "new mount owns shared visibility")
+
+        // Stale mount1's onDisappear must NOT reset shared state or invalidate mount2.
+        XCTAssertFalse(tracker.endMount(mount1))
+        XCTAssertTrue(tracker.isCurrent(mount2))
+
+        // Live mount2's normal unmount resets shared state once and rejects duplicate teardowns.
+        XCTAssertTrue(tracker.endMount(mount2))
+        XCTAssertFalse(tracker.isCurrent(mount2))
+        XCTAssertFalse(tracker.endMount(mount2))
+    }
 }
