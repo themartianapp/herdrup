@@ -13,6 +13,7 @@ final class MockWireFixtureTests: XCTestCase {
         func roundTrip(_ requestLine: String) async throws -> String {
             if requestLine.contains("accounts.list") { return MockWireFixtures.accountsList }
             if requestLine.contains("agent.list") { return MockWireFixtures.agentList }
+            if requestLine.contains("pane.list") { return MockWireFixtures.paneList }
             if requestLine.contains("agent.read") { return MockWireFixtures.agentRead }
             if requestLine.contains("gram.list") { return MockWireFixtures.gramList }
             if requestLine.contains("gram.post") { return MockWireFixtures.gramPosted }
@@ -53,6 +54,15 @@ final class MockWireFixtureTests: XCTestCase {
         func stream(_ requestLine: String) -> AsyncThrowingStream<String, Error> {
             AsyncThrowingStream { $0.finish() }
         }
+    }
+
+    func testMockPaneListDecodesAndFiltersPlainShells() async throws {
+        let client = HerdrClient(transport: FixtureTransport())
+        let panes = try await client.listPanes()
+        XCTAssertEqual(panes.count, 4)
+        let terminals = SessionTerminals.list(from: panes)
+        XCTAssertEqual(terminals.map(\.paneID), ["w6:p1", "w6:p2"])
+        XCTAssertEqual(terminals.map(\.label), ["Terminal 1", "build logs"])
     }
 
     func testMockAgentListDecodesRealisticStatuses() async throws {

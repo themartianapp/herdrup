@@ -2,22 +2,10 @@ import HerdrKit
 import SwiftUI
 import UIKit
 
-private struct TerminalHostKey: EnvironmentKey {
-    static let defaultValue = ""
-}
-
-extension EnvironmentValues {
-    /// Same host + named-session scope used by the home screen's Terminals list.
-    var chatTerminalHost: String {
-        get { self[TerminalHostKey.self] }
-        set { self[TerminalHostKey.self] = newValue }
-    }
-}
-
-/// The picker lists only user-opened shells. Never enumerate daemon panes: those
-/// include agent sessions and transient sign-in terminals owned by the app.
+/// Picks between the agent's pane and any plain-shell terminal on the machine's herdr session
+/// (from `pane.list`, shared across desktop, web and iOS).
 struct ChatToolTerminals<AgentTerminal: View>: View {
-    @Binding var selected: SavedTerminal.ID?
+    @Binding var selected: String?
     let client: HerdrClient
     let agentPaneID: String
     let agent: AgentInfo?
@@ -32,21 +20,20 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
     let onSwitchTerminal: () -> Void
     @ViewBuilder let agentTerminal: () -> AgentTerminal
 
-    @Environment(\.chatTerminalHost) private var host
-    @ObservedObject private var terminals = SavedTerminalsStore.shared
+    @Environment(SessionTerminalsStore.self) private var sessionTerminals: SessionTerminalsStore?
     @State private var creating = false
     @State private var failure: String?
     @State private var copied: String?
 
     private var canShare: Bool {
-        guard let agent, !client.actsAsGuest, !host.isEmpty else { return false }
+        guard let agent, !client.actsAsGuest, let sessionTerminals, sessionTerminals.supported else { return false }
         return agent.paneID == agentPaneID && agent.machineID == nil && agent.guestRunning == nil
             && agent.archived == nil && !agentPaneID.contains("/")
     }
 
     var body: some View {
-        let shells = canShare ? terminals.terminals(host: host) : []
-        let shell = shells.first { $0.id == selected }
+        let shells = canShare ? (sessionTerminals?.terminals ?? []) : []
+        let shell = shells.first { $0.paneID == selected }
         let paneID = shell?.paneID ?? agentPaneID
         VStack(spacing: DesignTokens.Space.stackSmall) {
             HStack(spacing: DesignTokens.Space.stackMedium) {
@@ -54,8 +41,8 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
                     Button { select(nil) } label: { Label("Agent", systemImage: "person") }
                         .accessibilityIdentifier("chat-tool-terminal-tab-agent")
                     ForEach(shells) { item in
-                        Button { select(item.id) } label: {
-                            Label(item.label, systemImage: selected == item.id ? "checkmark" : "terminal")
+                        Button { select(item.paneID) } label: {
+                            Label(item.label, systemImage: selected == item.paneID ? "checkmark" : "terminal")
                         }
                         .accessibilityIdentifier("chat-tool-terminal-tab-" + item.paneID)
                     }
@@ -114,7 +101,7 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
                             wasBackgrounded: wasBackgrounded, wantsFocus: wantsTerminalKeyFocus,
                             collapseToken: collapseToken, fontSize: fontSize, predictiveEcho: predictiveEcho,
                             ctrlArmed: $ctrlArmed, requestFocus: onTerminalFocusRequest)
-                    .id(shell.id)
+                    .id(shell.paneID)
             } else if selected != nil {
                 // Do not silently redirect input to the agent when a shared shell disappears.
                 Button("Terminal unavailable · Back to Agent") { select(nil) }
@@ -125,7 +112,7 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
         }
     }
 
-    private func select(_ id: SavedTerminal.ID?) {
+    private func select(_ id: String?) {
         failure = nil
         guard selected != id else { return }
         onSwitchTerminal()
@@ -133,24 +120,27 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
     }
 
     private func create() {
-        guard canShare, !creating else { return }
+        guard canShare, let sessionTerminals, !creating else { return }
         creating = true
         failure = nil
         let before = selected
         Task { @MainActor in
             defer { creating = false }
             do {
-                let pane = try await client.splitPane(cwd: agent?.cwd, focus: false)
-                let shell = terminals.add(paneID: pane, host: host)
-                if selected == before && canShare { select(shell.id) }
+                let shell = try await sessionTerminals.createTerminal(
+                    client: client,
+                    cwd: agent?.cwd,
+                    focus: false
+                )
+                if selected == before && canShare { select(shell.paneID) }
             } catch {
-                failure = error.localizedDescription
+                failure = "\(error)"
             }
         }
     }
 }
 
-/// The view identity changes with the saved terminal. No keyboard sender,
+/// The view identity changes with the selected shell pane. No keyboard sender,
 /// scroll position or history request is borrowed from the agent's pane.
 private struct SharedShell: View {
     let client: HerdrClient

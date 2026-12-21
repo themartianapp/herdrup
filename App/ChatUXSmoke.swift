@@ -363,13 +363,50 @@ enum ChatUXSmoke {
     ]
 
     private static var nextShell = 20
+    private static var shellPanes: [(paneID: String, label: String?)] = []
 
     private static func gramToolsReply(method: String?, id: String, params: [String: Any]) async -> String? {
         let includeLargeMedia = UITestConfig.environment["HERDR_CHAT_UX_LARGE_MEDIA"] == "1"
         switch method {
+        case "pane.list":
+            var panes: [[String: Any]] = [
+                [
+                    "pane_id": ChatMockTransport.paneID,
+                    "terminal_id": "t-herdr-app",
+                    "workspace_id": "w9",
+                    "tab_id": "tab-1",
+                    "agent": "omp",
+                ]
+            ]
+            for shell in shellPanes {
+                var item: [String: Any] = [
+                    "pane_id": shell.paneID,
+                    "terminal_id": "t-\(shell.paneID)",
+                    "workspace_id": "w9",
+                    "tab_id": "tab-1",
+                ]
+                if let label = shell.label {
+                    item["label"] = label
+                }
+                panes.append(item)
+            }
+            return ChatMockConversation.encode(id: id, result: ["type": "pane_list", "panes": panes])
         case "pane.split":
             nextShell += 1
-            return ChatMockConversation.encode(id: id, result: ["pane": ["pane_id": "w9:p\(nextShell)"]])
+            let paneID = "w9:p\(nextShell)"
+            shellPanes.append((paneID: paneID, label: nil))
+            return ChatMockConversation.encode(id: id, result: ["pane": ["pane_id": paneID]])
+        case "pane.rename":
+            let paneID = params["pane_id"] as? String ?? ""
+            let label = params["label"] as? String ?? ""
+            if let idx = shellPanes.firstIndex(where: { $0.paneID == paneID }) {
+                shellPanes[idx].label = label
+            }
+            return ChatMockConversation.encode(id: id, result: ["pane": ["pane_id": paneID, "label": label]])
+        case "pane.close":
+            let paneID = params["pane_id"] as? String ?? ""
+            shellPanes.removeAll { $0.paneID == paneID }
+            return ChatMockConversation.encode(id: id, result: [:])
         case "gram.list":
             let beforeID = params["before_id"] as? String
             var messages: [[String: Any]]
