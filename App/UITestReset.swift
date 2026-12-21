@@ -148,6 +148,7 @@ final class UITestReset: ObservableObject {
         MermaidRenderer.shared.resetForUITest()
         CopiedCommandReceipt.shared.resetForUITest()
         TypingLatencyRecorder.shared.reset()
+        GuestPushCenter.shared.resetForUITest()
     }
 
     private func reset() async {

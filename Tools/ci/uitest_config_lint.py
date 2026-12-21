@@ -58,7 +58,6 @@ LAUNCH_ONLY = re.compile(r"static\s+let\s+launchOnlyKeys\s*:\s*Set<String>\s*=\s
 # Keys read once per process where this lint cannot see it (its docstring's limits), by hand.
 READ_AT_LAUNCH = {
     "HERDR_MOCK_PUSH_TAP": "App/AppDelegate.swift: application(_:didFinishLaunchingWithOptions:)",
-    "HERDR_MOCK_PUSH_AUTH": "App/GuestPush.swift: GuestPushCenter.shared keeps the mock system it was made with",
 }
 
 
