@@ -1485,9 +1485,13 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(singleTile.waitForHittable(timeout: 3), "1-attachment prompt tile should be visible")
         XCTAssertTrue(singleBubble.exists(within: 3), "1-attachment prompt bubble should be visible")
         singleTile.waitForSettledFrame()
+        // The bubble's accessibility frame includes its tail, drawn 6 pt past the
+        // bubble body (`BubbleTail().offset(x: 6)` in `promptText`); the tile lines up
+        // with the body.
+        let bubbleTailOverhang: CGFloat = 6
         XCTAssertEqual(
             singleTile.frame.maxX,
-            singleBubble.frame.maxX,
+            singleBubble.frame.maxX - bubbleTailOverhang,
             accuracy: 2.0,
             "single-attachment tile trailing edge must align with the prompt bubble trailing edge"
         )
