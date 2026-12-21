@@ -7821,11 +7821,20 @@ struct TerminalPaneContent: View {
                 ctrlArmed = false
                 replyFocused = false
                 terminalInputFocused = false
+                ReplyListener.shared.handleChatHidden()
+            }
+        }
+        .onChange(of: showingChat) { _, nowShowingChat in
+            if isForeground && !nowShowingChat {
+                ReplyListener.shared.handleChatHidden()
             }
         }
         .onDisappear {
             ctrlArmed = false
             promptLog?.chatHidden(paneID: paneID)
+            if isForeground {
+                ReplyListener.shared.handleChatHidden()
+            }
         }
         .onAppear { syncSeenChat() }
         .onChange(of: chatSeen) { _, _ in syncSeenChat() }
