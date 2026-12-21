@@ -186,4 +186,28 @@ final class AgentHibernationTests: XCTestCase {
         XCTAssertEqual(AgentHibernation.chatNote(sinceUnixMs: nil),
                        "Sleeping. Sending a message wakes it.")
     }
+
+    func testChangedPaneIDsIsolatesPerPaneWakeTransitions() {
+        var tracker = AgentWakeTracker()
+        let initial = tracker
+
+        // Hibernating pane B must report ONLY pane B, never unrelated pane A.
+        let hibB: AgentStatusStreamLine = .paneHibernated(PaneHibernatedEvent(
+            seq: 1, paneID: "w1:p010", hibernatedSinceUnixMs: 1_766_000_000_000
+        ))
+        XCTAssertTrue(tracker.apply(hibB))
+        XCTAssertEqual(tracker.changedPaneIDs(from: initial), ["w1:p010"])
+        XCTAssertFalse(tracker.changedPaneIDs(from: initial).contains("w1:p000"))
+
+        // Waking pane B removes it from tracked phases and reports ONLY pane B.
+        let afterHibB = tracker
+        let wokeB: AgentStatusStreamLine = .paneWoke(PaneWokeEvent(seq: 2, paneID: "w1:p010"))
+        XCTAssertTrue(tracker.apply(wokeB))
+        XCTAssertEqual(tracker.changedPaneIDs(from: afterHibB), ["w1:p010"])
+
+        // No-op transition reports empty set.
+        let afterWokeB = tracker
+        XCTAssertFalse(tracker.apply(wokeB))
+        XCTAssertTrue(tracker.changedPaneIDs(from: afterWokeB).isEmpty)
+    }
 }
