@@ -16,9 +16,6 @@ final class SessionTerminalsStore {
 
     /// Plain-shell terminals from the latest `pane.list`, in server order.
     private(set) var terminals: [SessionTerminal] = []
-    /// All panes from the latest `pane.list`, used as fallback when choosing the next
-    /// free "Terminal N" label if an immediate pre-rename `pane.list` fails.
-    private(set) var allPanes: [PaneInfo] = []
     /// False when the server does not implement `pane.list` or forbids it (e.g. older
     /// daemon or guest); the UI hides only the terminal list.
     private(set) var supported = true
@@ -52,7 +49,6 @@ final class SessionTerminalsStore {
     /// follow-up read instead of racing.
     func refresh(client: HerdrClient) async {
         if client.actsAsGuest {
-            allPanes = []
             terminals = []
             return
         }
@@ -68,7 +64,6 @@ final class SessionTerminalsStore {
             refreshQueued = false
             do {
                 let panes = try await client.listPanes()
-                allPanes = panes
                 terminals = SessionTerminals.list(from: panes)
 
                 if !isMockMode, !hostKey.isEmpty, !migratedScopeKeys.contains(hostKey) {
@@ -80,7 +75,6 @@ final class SessionTerminalsStore {
                         livePanes: panes
                     )
                     if renamedAny, let updated = try? await client.listPanes() {
-                        allPanes = updated
                         terminals = SessionTerminals.list(from: updated)
                     }
                 }
@@ -88,7 +82,6 @@ final class SessionTerminalsStore {
                 || api.code == "guest_forbidden"
                 || api.code == "forbidden" {
                 supported = false
-                allPanes = []
                 terminals = []
                 refreshQueued = false
                 return
@@ -101,15 +94,17 @@ final class SessionTerminalsStore {
 
     /// Creates a new plain-shell terminal via `pane.split`, assigns the lowest free
     /// "Terminal N" via `pane.rename` (best-effort; keeps the pane as "Terminal" if rename
-    /// fails), and refreshes `pane.list`.
+    /// fails), and updates `terminals` from the single pre-rename `pane.list` read.
     func createTerminal(
         client: HerdrClient,
         cwd: String?,
         focus: Bool = true
     ) async throws -> SessionTerminal {
         let paneID = try await client.splitPane(cwd: cwd, focus: focus)
-        let currentPanes = (try? await client.listPanes()) ?? allPanes
-        let defaultLabel = SessionTerminals.nextDefaultLabel(in: currentPanes)
+        let preRenamePanes = try? await client.listPanes()
+        let defaultLabel = SessionTerminals.nextDefaultLabel(
+            existingLabels: preRenamePanes?.map(\.label) ?? terminals.map { $0.label as String? }
+        )
         var assignedLabel: String?
         do {
             try await client.renamePane(paneID: paneID, label: defaultLabel)
@@ -119,7 +114,25 @@ final class SessionTerminalsStore {
                 "Default rename failed for new terminal \(paneID, privacy: .public): \(String(describing: error), privacy: .public)"
             )
         }
-        await refresh(client: client)
+        if var updated = preRenamePanes {
+            if let idx = updated.firstIndex(where: { $0.paneID == paneID }) {
+                let existing = updated[idx]
+                updated[idx] = PaneInfo(
+                    paneID: existing.paneID,
+                    terminalID: existing.terminalID,
+                    workspaceID: existing.workspaceID,
+                    tabID: existing.tabID,
+                    label: assignedLabel ?? existing.label,
+                    agent: existing.agent,
+                    hasAgentSession: existing.hasAgentSession
+                )
+            } else {
+                updated.append(PaneInfo(paneID: paneID, label: assignedLabel))
+            }
+            terminals = SessionTerminals.list(from: updated)
+        } else {
+            await refresh(client: client)
+        }
         if let live = terminals.first(where: { $0.paneID == paneID }) {
             return live
         }

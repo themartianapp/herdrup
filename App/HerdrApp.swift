@@ -10239,16 +10239,22 @@ struct SettingsView: View {
         guard case .owner(let client) = mode, let configDir = account.configDir,
               let cmd = claudeLogoutCommand(kind: account.kind, configDir: configDir)
         else { return }
+        var createdPane: String?
         do {
             // Same as sign-in: a short-lived background pane the user never sees.
             let pane = try await client.splitPane(cwd: nil, focus: false)
+            createdPane = pane
             try await client.sendText(pane: pane, text: cmd)
             try await client.sendPaneKeys(pane: pane, keys: ["Enter"])
             try? await Task.sleep(nanoseconds: 2_500_000_000)
             accounts = (try? await client.accountsList()) ?? accounts
-            try? await client.closePane(paneID: pane)
         } catch let err {
             bulkResult = "Couldn't log out \(account.label): \(err)"
+        }
+        if let pane = createdPane {
+            // Unstructured task so `pane.close` still runs on failure or if the caller's
+            // task is cancelled (sheet dismissed / app backgrounded mid-logout).
+            await Task { try? await client.closePane(paneID: pane) }.value
         }
     }
 
@@ -12640,7 +12646,11 @@ struct MockTransport: HerdrTransport {
         }
         if requestLine.contains("notifications.status") { return Self.notificationsStatus }
         if requestLine.contains("accounts.list") { return MockWireFixtures.accountsList }
-        if requestLine.contains("pane.list") { return MockWireFixtures.paneList }
+        if requestLine.contains("pane.list") {
+            return UITestConfig.environment["HERDR_MOCK_TERMINALS"] == "1"
+                ? MockWireFixtures.paneList
+                : MockWireFixtures.paneListAgentsOnly
+        }
         if requestLine.contains("agent.list") {
             if let rosterDriver {
                 return try await rosterDriver.nextAgentList()

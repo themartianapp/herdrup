@@ -63,6 +63,11 @@ final class MockWireFixtureTests: XCTestCase {
         let terminals = SessionTerminals.list(from: panes)
         XCTAssertEqual(terminals.map(\.paneID), ["w6:p1", "w6:p2"])
         XCTAssertEqual(terminals.map(\.label), ["Terminal 1", "build logs"])
+
+        let agentsOnlyClient = HerdrClient(transport: RecordingTransport(reply: MockWireFixtures.paneListAgentsOnly))
+        let agentPanes = try await agentsOnlyClient.listPanes()
+        XCTAssertEqual(agentPanes.count, 2)
+        XCTAssertTrue(SessionTerminals.list(from: agentPanes).isEmpty)
     }
 
     func testMockAgentListDecodesRealisticStatuses() async throws {

@@ -131,7 +131,8 @@ public enum SessionTerminals {
     }
 
     /// Lowest free "Terminal N" (N >= 1) not used by any current pane label in the session.
-    public static func nextDefaultLabel(existingLabels: [String?], prefix: String = "Terminal ") -> String {
+    public static func nextDefaultLabel(existingLabels: [String?]) -> String {
+        let prefix = "\(fallbackLabel) "
         var used = Set<Int>()
         for raw in existingLabels {
             guard let raw else { continue }
@@ -157,11 +158,6 @@ public enum SessionTerminals {
     public struct LegacyTerminalRename: Equatable, Sendable {
         public let paneID: String
         public let label: String
-
-        public init(paneID: String, label: String) {
-            self.paneID = paneID
-            self.label = label
-        }
     }
 
     public struct LegacyMigrationPlan: Equatable, Sendable {
@@ -173,18 +169,6 @@ public enum SessionTerminals {
         public let deleteV2Key: Bool
         /// True when `legacyV1DefaultsKey` existed and should be removed.
         public let deleteV1Key: Bool
-
-        public init(
-            renames: [LegacyTerminalRename],
-            updatedV2Data: Data?,
-            deleteV2Key: Bool,
-            deleteV1Key: Bool
-        ) {
-            self.renames = renames
-            self.updatedV2Data = updatedV2Data
-            self.deleteV2Key = deleteV2Key
-            self.deleteV1Key = deleteV1Key
-        }
     }
 
     private struct LegacySavedTerminal: Codable {
@@ -202,10 +186,10 @@ public enum SessionTerminals {
 
     /// Computes the one-shot migration for `hostKey` from the retired UserDefaults blobs.
     ///
-    /// For each saved terminal in this scope whose pane still exists in `livePanes` with an
-    /// empty server label, emits a `pane.rename` to the saved local label. Always drops this
-    /// scope's local store entry (and removes the UserDefaults key once empty or corrupt) so
-    /// migration never loops.
+    /// For each saved terminal in this scope whose pane still exists in `livePanes` as a
+    /// plain shell (`isPlainShell`) with an empty server label, emits a `pane.rename` to the
+    /// saved local label. Always drops this scope's local store entry (and removes the
+    /// UserDefaults key once empty or corrupt) so migration never loops.
     public static func planLegacyMigration(
         v2Data: Data?,
         v1Data: Data?,
@@ -226,7 +210,7 @@ public enum SessionTerminals {
                 guard !seen.contains(item.paneID) else { continue }
                 let trimmed = item.label.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else { continue }
-                guard let live = liveByID[item.paneID], live.trimmedLabel == nil else { continue }
+                guard let live = liveByID[item.paneID], live.isPlainShell, live.trimmedLabel == nil else { continue }
                 seen.insert(item.paneID)
                 result.append(LegacyTerminalRename(paneID: item.paneID, label: trimmed))
             }

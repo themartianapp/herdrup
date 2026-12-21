@@ -118,6 +118,55 @@ final class SessionTerminalsTests: XCTestCase {
         XCTAssertFalse(plan.deleteV1Key)
     }
 
+    func testLegacyMigrationSkipsAgentPanesInV2AndV1() {
+        let v2JSON = #"""
+        {
+          "byHost": {
+            "box.local:22": {
+              "terminals": [
+                {"id":"00000000-0000-0000-0000-000000000001","paneID":"w1:p1","label":"Terminal 1","createdUnixMs":1000},
+                {"id":"00000000-0000-0000-0000-000000000002","paneID":"w1:p2","label":"Terminal 2","createdUnixMs":2000},
+                {"id":"00000000-0000-0000-0000-000000000003","paneID":"w1:p3","label":"Terminal 3","createdUnixMs":3000},
+                {"id":"00000000-0000-0000-0000-000000000004","paneID":"w1:p4","label":"build logs","createdUnixMs":4000}
+              ]
+            }
+          }
+        }
+        """#
+        let livePanes = [
+            PaneInfo(paneID: "w1:p1", label: nil, agent: "claude", hasAgentSession: true),
+            PaneInfo(paneID: "w1:p2", label: nil, agent: "codex", hasAgentSession: false),
+            PaneInfo(paneID: "w1:p3", label: nil, agent: nil, hasAgentSession: true),
+            PaneInfo(paneID: "w1:p4", label: nil, agent: nil, hasAgentSession: false),
+        ]
+
+        let v2Plan = SessionTerminals.planLegacyMigration(
+            v2Data: Data(v2JSON.utf8),
+            v1Data: nil,
+            hostKey: "box.local:22",
+            isDefaultSession: true,
+            livePanes: livePanes
+        )
+        XCTAssertEqual(v2Plan.renames, [.init(paneID: "w1:p4", label: "build logs")])
+        XCTAssertTrue(v2Plan.deleteV2Key)
+
+        let v1JSON = #"""
+        {"terminals":[
+          {"id":"00000000-0000-0000-0000-000000000001","paneID":"w1:p1","label":"Terminal 1","createdUnixMs":1000},
+          {"id":"00000000-0000-0000-0000-000000000004","paneID":"w1:p4","label":"legacy shell","createdUnixMs":2000}
+        ]}
+        """#
+        let v1Plan = SessionTerminals.planLegacyMigration(
+            v2Data: nil,
+            v1Data: Data(v1JSON.utf8),
+            hostKey: "box.local:22",
+            isDefaultSession: true,
+            livePanes: livePanes
+        )
+        XCTAssertEqual(v1Plan.renames, [.init(paneID: "w1:p4", label: "legacy shell")])
+        XCTAssertTrue(v1Plan.deleteV1Key)
+    }
+
     func testLegacyV2MigrationPreservesOtherHostBucketsUntilLastMigrates() throws {
         let v2JSON = #"""
         {

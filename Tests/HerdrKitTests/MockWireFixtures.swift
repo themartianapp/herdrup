@@ -68,8 +68,17 @@ enum MockWireFixtures {
         "w1:p1", "w1:p2", "w2:p2", "w3:p1", "w3:p2", "w4:p1", "w4:p2", "mcb-air/w1:p9",
     ]
 
-    /// A `pane.list` answer: the session's agent panes plus two plain-shell panes so the
-    /// Terminals section renders in mock screenshots and `MockWireFixtureTests` verifies
+    /// Default mock `pane.list` answer: agent panes only, so existing mock home screenshots
+    /// do not gain a TERMINALS section unless `HERDR_MOCK_TERMINALS=1` opts in.
+    static let paneListAgentsOnly = #"""
+    {"id":"mock","result":{"type":"pane_list","panes":[
+      {"pane_id":"w1:p1","terminal_id":"t-jarvis","workspace_id":"w1","tab_id":"tab1","agent":"claude"},
+      {"pane_id":"w1:p2","terminal_id":"t-vetrina","workspace_id":"w1","tab_id":"tab1","agent":"codex"}
+    ]}}
+    """#
+
+    /// A `pane.list` answer with two plain-shell panes (`HERDR_MOCK_TERMINALS=1`), so the
+    /// Terminals section renders when explicitly requested and `MockWireFixtureTests` verifies
     /// decoding through `HerdrClient.listPanes()`.
     static let paneList = #"""
     {"id":"mock","result":{"type":"pane_list","panes":[
