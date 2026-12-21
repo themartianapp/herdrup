@@ -159,6 +159,24 @@ class CachedReadTests(unittest.TestCase):
             }
             """), ["static"])
 
+    def test_a_cached_read_names_its_key_and_a_read_each_time_names_none(self):
+        self.assertEqual(lint.cached_keys(textwrap.dedent("""
+            enum M {
+                static let on = UITestConfig.environment["HERDR_A"] == "1"
+                static var each: Bool { UITestConfig.environment["HERDR_B"] == "1" }
+            }
+            """)), {"HERDR_A"})
+
+    def test_a_cached_whole_environment_names_every_key_of_its_file(self):
+        self.assertEqual(lint.cached_keys(textwrap.dedent("""
+            final class Store {
+                static let shared = Store()
+                private let env = UITestConfig.environment
+                var a: Bool { env["HERDR_A"] == "1" }
+                var b: String? { env["HERDR_B"] }
+            }
+            """)), {"HERDR_A", "HERDR_B"})
+
     def test_a_singletons_init_is_cached(self):
         self.assertEqual(self.kinds("""
             final class Store {

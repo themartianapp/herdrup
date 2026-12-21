@@ -7,7 +7,7 @@ final class ChatUXSmokeTests: XCTestCase {
                         longSession: Bool = false, subagents: Bool = false, reviews: Bool = false,
                         environment: [String: String] = [:]) -> XCUIApplication {
         continueAfterFailure = false
-        let app = XCUIApplication.launched(mock: "chatview", environment: [
+        let app = XCUIApplication.reused(mock: "chatview", environment: [
             "HERDR_STEADY_CARET": "1", "HERDR_MOCK_STILL": "1", "HERDR_CHAT_UX_SMOKE": "1",
             "HERDR_CHAT_UX_FAIL_REFRESH": failingRefresh ? "1" : "0",
             "HERDR_CHAT_UX_PENDING_QUESTION": pendingQuestion ? "1" : "0",
@@ -19,7 +19,7 @@ final class ChatUXSmokeTests: XCTestCase {
             "HERDR_CHAT_UX_LONG_SESSION": longSession ? "1" : "0",
             "HERDR_CHAT_UX_SUBAGENTS": subagents ? "1" : "0",
             "HERDR_CHAT_UX_REVIEWS": reviews ? "1" : "0"
-        ].merging(environment) { _, new in new })
+        ].merging(environment) { _, new in new }, acrossConfigurations: true)
         let agent = app.staticTexts["herdr-app"].firstMatch
         if !agent.exists {
             let idle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch

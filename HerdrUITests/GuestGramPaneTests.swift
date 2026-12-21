@@ -15,7 +15,7 @@ final class GuestGramPaneTests: XCTestCase {
                         environment: [String: String] = [:]) -> XCUIApplication {
         var still = ["HERDR_MOCK_STILL": "1"]
         if let features { still["HERDR_MOCK_GUEST_FEATURES"] = features }
-        return .launched(mock: mock, environment: still.merging(environment) { _, new in new })
+        return .reused(mock: mock, environment: still.merging(environment) { _, new in new }, acrossConfigurations: true)
     }
 
     private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {

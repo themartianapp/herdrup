@@ -16,7 +16,7 @@ final class ChatViewTests: XCTestCase {
     private func launch(_ mock: String, _ environment: [String: String] = [:], still: Bool = true) -> XCUIApplication {
         var quiet = ["HERDR_STEADY_CARET": "1"]
         if still { quiet["HERDR_MOCK_STILL"] = "1" }
-        return XCUIApplication.launched(mock: mock, environment: quiet.merging(environment) { _, new in new })
+        return XCUIApplication.reused(mock: mock, environment: quiet.merging(environment) { _, new in new }, acrossConfigurations: true)
     }
 
     private func openAgent(_ name: String, in app: XCUIApplication) {

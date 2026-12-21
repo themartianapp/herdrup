@@ -15,8 +15,9 @@ final class GuestShareTests: XCTestCase {
         continueAfterFailure = false
     }
 
+    /// The app stays running: the next test resets it (`XCUIApplication.reused`) or a fresh
+    /// launch replaces it.
     override func tearDown() {
-        app?.terminate()
         app = nil
     }
 
@@ -27,7 +28,7 @@ final class GuestShareTests: XCTestCase {
         var launchEnvironment = ["HERDR_MOCK_OWNER_NAME": ownerName].merging(environment) { _, new in new }
         if still { launchEnvironment["HERDR_MOCK_STILL"] = "1" }
         if pendingInvite { launchEnvironment["HERDR_MOCK_GUEST_INVITE"] = "1" }
-        app = XCUIApplication.launched(mock: mode, environment: launchEnvironment)
+        app = XCUIApplication.reused(mock: mode, environment: launchEnvironment, acrossConfigurations: true)
     }
 
     private func element(_ id: String) -> XCUIElement {

@@ -53,6 +53,48 @@ enum UITestNotification {
         }
     }
 
+    /// The keys the app reads once per process (a `static let`, a launch-time read): a reset
+    /// cannot change what they did, so an app is reused for another configuration only when
+    /// every one of these has the same value (`XCUIApplication.reused(acrossConfigurations:)`).
+    /// Tools/ci/uitest_config_lint.py keeps this exactly the keys of its cached sites plus
+    /// the launch-time reads it lists by hand.
+    static let launchOnlyKeys: Set<String> = [
+        "HERDR_CLAIM_GRACE_MS", "HERDR_COLUMN_WIDTH_READOUT_HOLD", "HERDR_CRASH_REPORT_URL",
+        "HERDR_DESKTOPREF_AGENT_LIST", "HERDR_DESKTOPREF_CAPTURE", "HERDR_DESKTOPREF_SERVED",
+        "HERDR_DESKTOPREF_STATE", "HERDR_ECHO_DELAY_MS", "HERDR_LAYOUT_TRANSITIONS",
+        "HERDR_MOCK_ACCOUNT_APPROVAL", "HERDR_MOCK_ACCOUNT_ENROL", "HERDR_MOCK_ACCOUNT_FEATURES",
+        "HERDR_MOCK_ACCOUNT_MANUAL_REVOKE", "HERDR_MOCK_ACCOUNT_PAIR",
+        "HERDR_MOCK_ACCOUNT_PROFILE_ONLY", "HERDR_MOCK_ACCOUNT_SHARES",
+        "HERDR_MOCK_ACCOUNT_SIGNED_IN", "HERDR_MOCK_ACCOUNT_STORED_HINT",
+        "HERDR_MOCK_ACCOUNT_SYNC_OFFLINE", "HERDR_MOCK_AVATARS", "HERDR_MOCK_GRAM_BOTTOM_ARRIVAL",
+        "HERDR_MOCK_GRAM_LIST_FAIL", "HERDR_MOCK_GRAM_MARK_READ_FAIL", "HERDR_MOCK_GRAM_POST_FAIL",
+        "HERDR_MOCK_GRAM_SAVED", "HERDR_MOCK_GRAM_WARM_ARRIVAL",
+        "HERDR_MOCK_HISTORY_KEYFRAME_ROWS", "HERDR_MOCK_KEEP_OPEN_FOLDERS", "HERDR_MOCK_LIST_FAIL",
+        "HERDR_MOCK_NOW", "HERDR_MOCK_PAIR_CANCEL", "HERDR_MOCK_PAIR_OUTCOME",
+        "HERDR_MOCK_PAIR_UNLISTED", "HERDR_MOCK_PUSH_AUTH", "HERDR_MOCK_PUSH_TAP",
+        "HERDR_MOCK_ROSTER_FOLDERS", "HERDR_MOCK_TOPICS", "HERDR_MOCK_TOPICS_ACCEPT_REVERTS",
+        "HERDR_MOCK_TOPICS_FAIL_CODE", "HERDR_MOCK_TOPICS_FAIL_FIRST", "HERDR_MOCK_TOPICS_GONE_AT",
+        "HERDR_MOCK_TOPICS_LONG", "HERDR_MOCK_TOPICS_NO_TRANSCRIPT_TOPIC",
+        "HERDR_MOCK_TOPICS_RELAY", "HERDR_MOCK_TOPICS_SEED_TOO_LARGE",
+        "HERDR_MOCK_TOPICS_SEND_DELAY", "HERDR_MOCK_TOPICS_SEND_REFUSE",
+        "HERDR_MOCK_TOPICS_SESSIONS", "HERDR_MOCK_TOPICS_START_FAILS", "HERDR_MOCK_TOPICS_SUGGEST",
+        "HERDR_MOCK_TOPICS_SUGGEST_AFTER", "HERDR_MOCK_TOPICS_SUGGEST_LIST_ONLY",
+        "HERDR_MOCK_TOPICS_SWITCH", "HERDR_MOCK_TOPICS_SWITCH_APPLY_AFTER",
+        "HERDR_MOCK_TOPICS_SWITCH_APPLY_SILENT", "HERDR_MOCK_TOPICS_SWITCH_BUSY",
+        "HERDR_MOCK_TOPICS_SWITCH_IDLE", "HERDR_MOCK_TOPICS_SWITCH_NO_WHEN_IDLE",
+        "HERDR_MOCK_TOPICS_SWITCH_PENDING", "HERDR_MOCK_TOPICS_TRANSCRIPT_STARTUP",
+        "HERDR_MOCK_TOPICS_UNREACHABLE", "HERDR_MOCK_VOICE_HOLD", "HERDR_MOCK_VOICE_MANUAL",
+        "HERDR_MOCK_VOICE_TRANSCRIPT", "HERDR_MOCK_WAITING_MANUAL", "HERDR_NO_ANIMATIONS",
+        "HERDR_SCREENSHOT_MOCK", "HERDR_SNAPSHOT_STRESS", "HERDR_SNAPSHOT_STRESS_DWELL",
+        "HERDR_SNAPSHOT_STRESS_EVERY", "HERDR_STEADY_CARET", "HERDR_UITEST_REUSE",
+        "HERDR_USAGE_PING_URL"
+    ]
+
+    /// The entries of `environment` a reset cannot change (`launchOnlyKeys`).
+    static func launchOnly(_ environment: [String: String]) -> [String: String] {
+        environment.filter { launchOnlyKeys.contains($0.key) }
+    }
+
     /// The file `Config` for the app launched with `token` travels in, under `directory`
     /// (each side's `SIMULATOR_SHARED_RESOURCES_DIRECTORY`).
     static func configFile(token: String, in directory: String) -> URL {
