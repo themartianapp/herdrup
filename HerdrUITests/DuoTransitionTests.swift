@@ -152,8 +152,11 @@ final class DuoTransitionTests: TerminalInteractionTestCase {
     /// themselves read (clearing the sidebar Read-all indicator) without scrolling.
     func testGramUnreadAtBottomMarksReadAcrossCompactRegularTransition() throws {
         try start(environment: ["HERDR_MOCK_GRAM_BOTTOM_ARRIVAL": "1"])
-        transition("compact")
+        // Open Gram in the launch layout, as the sibling tests do, then fold: on the iPad shard
+        // no hittable "Gram" section button was found right after switching to compact
+        // (mac-evidence j_ff22a4e6f7). Gram stays selected across transitions.
         try XCTUnwrap(onscreen("Gram", requiringHittable: true)).tap()
+        transition("compact")
 
         let initialBottom = app.descendants(matching: .any)["gram-bubble-g1"]
         XCTAssertTrue(initialBottom.exists(within: 10), "initial all-read inbox should load in compact")
