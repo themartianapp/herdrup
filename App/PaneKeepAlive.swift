@@ -15,7 +15,7 @@ import HerdrKit
 final class PaneWakeStore {
     @MainActor
     @Observable
-    private final class Entry {
+    fileprivate final class Entry {
         var phase: AgentWakePhase?
         init(phase: AgentWakePhase? = nil) { self.phase = phase }
     }
