@@ -15,6 +15,8 @@ export interface Env {
   HOSTS: DurableObjectNamespace<HostRelay>;
   INVITES: DurableObjectNamespace<InviteBlob>;
   GUEST_CONNECT_LIMIT?: RateLimit;
+  /** Guest connects from the MCP gateway (McpGatewayRelay), keyed by HerdrUp account. */
+  GATEWAY_CONNECT_LIMIT?: RateLimit;
   HOST_CONNECT_LIMIT?: RateLimit;
   PING_LIMIT?: RateLimit;
   USAGE?: AnalyticsEngineDataset;
@@ -46,6 +48,13 @@ export const BEARER = /^Bearer ([A-Za-z0-9_-]{43})$/;
 // 22-character key (34 characters). A typical invite is under 1 KB; the cap leaves room for
 // four 128-character labels in any script.
 const INVITE_PATH = /^\/i\/[A-Za-z0-9_-]{1,4096}$/;
+// A guest socket path on McpGatewayRelay, which serves nothing else.
+const GUEST_PATH = /^\/v1\/guest\/([A-Za-z0-9_-]{22})$/;
+/** The HerdrUp account a gateway relay upgrade is for. Only McpGatewayRelay reads it, and only
+ *  a service binding reaches that entrypoint: on the public routes it means nothing. */
+export const GATEWAY_ACCOUNT_HEADER = "X-Herdr-Mcp-Account";
+// herdrup-accounts' account ids, as herdrup-mcp checks them.
+const GATEWAY_ACCOUNT = /^[A-Za-z0-9_-]{1,128}$/;
 // A short invite's blob, by id only (9 random bytes as b64url), never the key.
 const INVITE_BLOB_PATH = /^\/v1\/invite\/([A-Za-z0-9_-]{12})$/;
 // The browser guest (public/web, built by herdrup-desktop). Its files are served before the
@@ -107,6 +116,41 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
     return await env.HOSTS.get(env.HOSTS.idFromName(hostId)).fetch(request);
   } catch {
     // The error itself is deliberately not logged: it may echo request content.
+    log({ endpoint, outcome: "internal_error" });
+    return errorResponse(500, "internal_error");
+  }
+}
+
+/**
+ * A guest upgrade from the MCP gateway (herdrup-mcp), through its RELAY service binding to the
+ * McpGatewayRelay entrypoint. The gateway calls from the AI apps' shared server addresses, so
+ * the per-IP guest limit would make every user of one app share one budget. Here the limit is
+ * GATEWAY_CONNECT_LIMIT keyed by the HerdrUp account the gateway names, which it can do
+ * because nothing but a service binding reaches this entrypoint. The session itself is the
+ * same as a browser guest's: Noise end to end, admitted by the host.
+ */
+export async function handleGatewayRequest(request: Request, env: Env): Promise<Response> {
+  const endpoint: Endpoint = "/v1/guest";
+  const match = request.method === "GET" ? GUEST_PATH.exec(new URL(request.url).pathname) : null;
+  if (match === null) return errorResponse(404, "not_found");
+  try {
+    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+      log({ endpoint, outcome: "upgrade_required" });
+      return errorResponse(426, "upgrade_required", { Upgrade: "websocket" });
+    }
+    const account = request.headers.get(GATEWAY_ACCOUNT_HEADER);
+    if (account === null || !GATEWAY_ACCOUNT.test(account)) {
+      log({ endpoint, outcome: "bad_request" });
+      return errorResponse(400, "bad_request");
+    }
+    const limiter = env.GATEWAY_CONNECT_LIMIT;
+    if (limiter === undefined) {
+      log({ endpoint, outcome: "not_configured" });
+      return errorResponse(500, "not_configured");
+    }
+    if (!(await limiter.limit({ key: account })).success) return refuseGuest("rate_limited");
+    return await env.HOSTS.get(env.HOSTS.idFromName(match[1]!)).fetch(request);
+  } catch {
     log({ endpoint, outcome: "internal_error" });
     return errorResponse(500, "internal_error");
   }

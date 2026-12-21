@@ -8,7 +8,7 @@ The matrix is skipped only when every changed file is one of:
   or its packages build from (BUILD_DIRS), LICENSE, the top-level .gitignore, or
   .github/ISSUE_TEMPLATE/;
 - a part of the repository the app build never reads (NO_UI_PREFIXES): the Cloudflare
-  Workers GuestRelay/ and AccountService/ (their tests run in ci.yml's Linux jobs), the
+  Workers GuestRelay/, AccountService/ and McpGateway/ (their tests run in ci.yml's Linux jobs), the
   crash symbolication tools in Tools/crash/, and the GitHub workflows in .github/workflows/.
   The one exception is ci.yml, whose `scope` job runs this script: a ci.yml change skips
   the matrix only when every line its diff hunks change is inside one of its other jobs,
@@ -54,7 +54,7 @@ DOCS_FILES = {"LICENSE", ".gitignore"}
 DOCS_PREFIXES = ("docs/", ".github/ISSUE_TEMPLATE/")
 # Paths project.yml, Package.swift and the build never read; test_ci_scope.py fails if
 # project.yml or Package.swift names one. Owner's decision, 2026-11-19.
-NO_UI_PREFIXES = ("AccountService/", "GuestRelay/", "Tools/crash/", ".github/workflows/")
+NO_UI_PREFIXES = ("AccountService/", "GuestRelay/", "McpGateway/", "Tools/crash/", ".github/workflows/")
 CI_WORKFLOW = ".github/workflows/ci.yml"
 SCOPE_JOB = "scope"
 PROJECT_FILE = "project.yml"

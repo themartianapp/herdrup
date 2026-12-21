@@ -236,6 +236,7 @@ class UiReasonTests(unittest.TestCase):
         self.write("GuestRelay/test/relay.test.ts", "test\n")
         self.write("AccountService/src/index.ts", "export const accounts = 2;\n")
         self.write("AccountService/wrangler.toml", "name = 'accounts'\n")
+        self.write("McpGateway/src/mcp.ts", "export const mcp = 2;\n")
         self.write("Tools/crash/symbolicate.py", "print('changed')\n")
         self.write(".gitignore", "AccountService/node_modules/\n")
         self.commit("services")

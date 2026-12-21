@@ -1,0 +1,107 @@
+name = "herdrup-mcp"
+main = "src/index.ts"
+compatibility_date = "2026-08-01"
+# One origin only: MCP clients store https://mcp.herdrup.app/mcp as the server URL and the OAuth
+# issuer, so no workers.dev URL may answer for it. The herdrup.app zone must be on the deploying
+# account.
+workers_dev = false
+routes = [
+  { pattern = "mcp.herdrup.app", custom_domain = true },
+]
+# Never push request logs anywhere: see [observability] below.
+logpush = false
+
+# Request URLs carry OAuth codes, states and authorization request ids, and bodies carry tokens,
+# so nothing may record them. Workers Logs (whose invocation logs hold every request URL),
+# traces and Logpush (logpush = false above) stay off, whatever the account default. Stated
+# rather than omitted: wrangler leaves the remote setting alone when [observability] is missing.
+[observability]
+enabled = false
+
+[observability.logs]
+enabled = false
+invocation_logs = false
+
+[observability.traces]
+enabled = false
+
+[vars]
+# Browser origins that may call POST /mcp. A request without Origin (every server-side MCP
+# client: Claude, ChatGPT, omp) is always allowed; one with any other Origin is refused (MCP
+# Streamable HTTP's DNS-rebinding guard). Comma-separated, exact origins.
+MCP_ALLOWED_ORIGINS = "https://claude.ai,https://chatgpt.com"
+
+# One object per HerdrUp account id: its AI app connections (label, client, machine metadata,
+# refresh generation, revocation, last use) and the send_message idempotency window. Never a
+# Noise key or a token.
+[[durable_objects.bindings]]
+name = "ACCOUNTS"
+class_name = "McpAccount"
+
+# One object per pending authorization (the request id the browser and the app share), for at
+# most 15 minutes: the client, redirect, PKCE challenge, the browser binding's hash, and once
+# approved the account and machines. An alarm deletes it at expiry.
+[[durable_objects.bindings]]
+name = "REQUESTS"
+class_name = "McpRequest"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["McpAccount", "McpRequest"]
+
+# The relay (GuestRelay, herdrup-guest): each tool call opens /v1/guest/:host_id through it. The
+# McpGatewayRelay entrypoint limits these connects per HerdrUp account instead of per IP; deploy
+# a herdrup-guest that exports it first.
+[[services]]
+binding = "RELAY"
+service = "herdrup-guest"
+entrypoint = "McpGatewayRelay"
+
+# The account service (AccountService, herdrup-accounts): GET /v1/account verifies an app's
+# account bearer for the /v1/mcp/* API.
+[[services]]
+binding = "ACCOUNTS_SVC"
+service = "herdrup-accounts"
+
+# Every limit is checked before any Durable Object or service call. Calls that come from an AI
+# app's servers (token, revoke, /mcp) are keyed by the connection or request their token names
+# when it opens, because one app's few addresses carry all its users; everything else, and a
+# token that doesn't open, is keyed by CF-Connecting-IP.
+# OAUTH_LIMIT: /oauth/authorize (and /continue) per IP, and /oauth/token and /oauth/revoke calls
+# whose token doesn't open.
+[[ratelimits]]
+name = "OAUTH_LIMIT"
+namespace_id = "3201"
+simple = { limit = 30, period = 60 }
+
+# /oauth/token and /oauth/revoke, keyed by the code's request or the token's connection. A
+# connection refreshes about once an hour.
+[[ratelimits]]
+name = "TOKEN_LIMIT"
+namespace_id = "3205"
+simple = { limit = 10, period = 60 }
+
+# /oauth/register per IP. Registration stores nothing, and AI apps register from shared
+# addresses, often once per user.
+[[ratelimits]]
+name = "REGISTER_LIMIT"
+namespace_id = "3206"
+simple = { limit = 300, period = 60 }
+
+# The approval page polls /oauth/authorize/:id/status every 2 seconds.
+[[ratelimits]]
+name = "STATUS_LIMIT"
+namespace_id = "3202"
+simple = { limit = 60, period = 60 }
+
+# The apps' /v1/mcp/* API.
+[[ratelimits]]
+name = "APP_LIMIT"
+namespace_id = "3203"
+simple = { limit = 60, period = 60 }
+
+# POST /mcp, keyed by the access token's connection, or by IP without a token that opens.
+[[ratelimits]]
+name = "MCP_LIMIT"
+namespace_id = "3204"
+simple = { limit = 600, period = 60 }
