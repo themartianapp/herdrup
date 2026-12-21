@@ -117,9 +117,7 @@ final class SettingsTests: XCTestCase {
         for _ in 0..<8 where !typing.isHittableOnScreen { app.swipeUp() }
         XCTAssertTrue(typing.waitForHittable(timeout: 5), "Preferences should offer Instant typing")
         XCTAssertEqual(typing.value as? String, "Auto", "an unknown stored value must read as the default")
-        let menuContainer = MenuContainer(app)
-        typing.tap()
-        XCTAssertTrue(menuContainer.waitForOpen(), "Instant typing should open a menu")
+        let menuContainer = try XCTUnwrap(MenuContainer.open(by: typing, in: app), "Instant typing should open a menu")
         // The menu's Auto, found as testAgentFinishesOffersOnlyMyRequestsWithAFallbackNote finds
         // its items: not the picker, not a static text.
         let auto = app.descendants(matching: .any).matching(NSPredicate(

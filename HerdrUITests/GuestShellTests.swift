@@ -150,9 +150,7 @@ final class GuestShellTests: XCTestCase {
         XCTAssertEqual(menus.count, 0, "nothing should offer Chat and Terminal before the menu opens")
         // The menu itself, not its items: a menu still open with a changed item list would no
         // longer match the query above, and pass for closed.
-        let menu = MenuContainer(app)
-        picker.tap()
-        XCTAssertTrue(menu.waitForOpen(), "the omp picker should open a menu")
+        let menu = try XCTUnwrap(MenuContainer.open(by: picker, in: app), "the omp picker should open a menu")
         XCTAssertTrue(poll(5, every: 0.2) { menus.count == 1 && menuItem("Terminal") != nil && menuItem("Chat") != nil },
                       "the menu should offer Chat and Terminal")
         attach(app, "guest-settings-omp-menu-open-index")
