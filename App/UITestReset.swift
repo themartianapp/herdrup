@@ -155,6 +155,8 @@ final class UITestReset: ObservableObject {
         ChatToolsMemory.open = [:]
         GitmootMessagesForUITest.reset()
         DictationRecoveryStore.shared.resetForUITest()
+        SharedMachinesStore.shared.resetForUITest()
+        GuestInviteRouter.shared.resetForUITest()
     }
 
     private func reset() async {
