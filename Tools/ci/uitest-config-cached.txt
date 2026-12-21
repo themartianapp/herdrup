@@ -59,4 +59,3 @@ App/UsagePingLaunch.swift: private static let pinger: UsagePing? = {
 App/VoiceCommandCenter.swift: private static let mockTranscript = UITestConfig.environment["HERDR_MOCK_VOICE_TRANSCRIPT"]
 App/VoiceCommandCenter.swift: private static let mockHoldsListening = UITestConfig.environment["HERDR_MOCK_VOICE_HOLD"] == "1"
 App/VoiceCommandCenter.swift: private static let mockWaitsForTrigger = UITestConfig.environment["HERDR_MOCK_VOICE_MANUAL"] == "1"
-App/VoiceInput.swift: private static let timeoutFixture = ScreenshotMock.mode == .chatView &&
