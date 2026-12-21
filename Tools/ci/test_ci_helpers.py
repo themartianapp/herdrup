@@ -603,5 +603,77 @@ class SimStateTests(unittest.TestCase):
         self.assertIn("NOT MOUNTED", out)
 
 
+class BuildProgressTests(unittest.TestCase):
+    """Tools/ci/build-progress.py: streams output and emits CPU-gated progress lines during
+    long, quiet builds without masking a genuinely hung process."""
+
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("build_progress", HERE / "build-progress.py")
+        cls.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.mod)
+
+    def test_parse_cputime_formats(self):
+        self.assertAlmostEqual(self.mod.parse_cputime("00:05"), 5.0)
+        self.assertAlmostEqual(self.mod.parse_cputime("12:34.56"), 754.56)
+        self.assertAlmostEqual(self.mod.parse_cputime("01:02:03"), 3723.0)
+        self.assertAlmostEqual(self.mod.parse_cputime("2-01:00:00"), 176400.0)
+        self.assertIsNone(self.mod.parse_cputime(""))
+        self.assertIsNone(self.mod.parse_cputime("invalid"))
+
+    def test_select_build_cpu_includes_descendants_and_match(self):
+        rows = self.mod.parse_ps_output(
+            "100 1 00:00:01 xcodebuild build-for-testing\n"
+            "101 100 00:00:02 swift-driver\n"
+            "200 1 00:01:30 swift-frontend -o /ws/.build-dd-settings-stack/Herdr.o\n"
+            "300 1 00:05:00 unrelated-process\n"
+        )
+        picked = self.mod.select_build_cpu(rows, root_pid=100, match=".build-dd-settings-stack")
+        self.assertEqual(set(picked.keys()), {100, 101, 200})
+        self.assertAlmostEqual(picked[200], 90.0)
+
+    def test_cpu_delta_counts_only_positive_per_pid_advances(self):
+        self.assertAlmostEqual(self.mod.cpu_delta({10: 5.0, 20: 10.0}, {10: 8.0, 30: 2.5}), 5.5)
+        self.assertAlmostEqual(self.mod.cpu_delta({10: 5.0}, {10: 5.0}), 0.0)
+
+    def test_quiet_cpu_busy_command_emits_progress_and_preserves_exit_code(self):
+        code, out, err = run(
+            "build-progress.py",
+            [
+                "--label", "test-build",
+                "--interval", "0.4",
+                "--",
+                sys.executable, "-c",
+                "import time; end=time.monotonic()+1.6; x=0\n"
+                "while time.monotonic()<end: x+=1\n"
+                "print('done'); raise SystemExit(7)",
+            ],
+        )
+        self.assertEqual(code, 7, err)
+        self.assertIn("[test-build] compiling (elapsed", out)
+        self.assertIn("done\n", out)
+
+    def test_quiet_idle_command_does_not_emit_progress(self):
+        code, out, err = run(
+            "build-progress.py",
+            [
+                "--label", "hung-build",
+                "--interval", "0.3",
+                "--",
+                sys.executable, "-c", "import time; time.sleep(1.0)",
+            ],
+        )
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("[hung-build] compiling", out)
+
+    def test_ui_shard_disables_on_failure_simctl_diagnostics(self):
+        script = (HERE / "ui-shard.sh").read_text()
+        calls = re.findall(r"xcodebuild test-without-building[\s\S]*?-test-timeouts-enabled YES", script)
+        self.assertGreaterEqual(len(calls), 6)
+        for call in calls:
+            self.assertIn("-collect-test-diagnostics never", call)
+
+
 if __name__ == "__main__":
     unittest.main()

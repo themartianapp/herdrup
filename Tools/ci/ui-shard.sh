@@ -42,6 +42,7 @@ shard="${1:?usage: ui-shard.sh iphone-terminal|iphone-app|ipad|settings-stack|de
 TERMINAL_CLASSES=(TerminalControlTests TerminalResizeTests TerminalSearchTests TerminalSelectionTests TerminalDropTests)
 SIM_STATE="$(cd "$(dirname "$0")" && pwd)/sim-state.py"
 XCRESULT_TESTS="$(dirname "$SIM_STATE")/xcresult-tests.py"
+BUILD_PROGRESS="$(dirname "$SIM_STATE")/build-progress.py"
 mkdir -p TestReceipts
 SIM_TMP=$(mktemp -d)
 
@@ -509,6 +510,7 @@ first_run() {
   watched_test_run "TestReceipts/$label-first.log" "$budget" xcodebuild test-without-building "${PROJECT[@]}" \
       -destination "platform=iOS Simulator,id=$udid" \
       -parallel-testing-enabled NO \
+      -collect-test-diagnostics never \
       -test-timeouts-enabled YES \
       -default-test-execution-time-allowance 300 \
       -maximum-test-execution-time-allowance 600 \
@@ -626,6 +628,7 @@ retry_failed_tests() {
   watched_test_run "TestReceipts/$label-retry.log" 10m xcodebuild test-without-building "${PROJECT[@]}" \
       -destination "platform=iOS Simulator,id=$udid" \
       -parallel-testing-enabled NO \
+      -collect-test-diagnostics never \
       -test-timeouts-enabled YES \
       -default-test-execution-time-allowance 300 \
       -maximum-test-execution-time-allowance 600 \
@@ -720,6 +723,7 @@ infra_rerun() {
   watched_test_run "TestReceipts/$label-infra-rerun.log" 15m xcodebuild test-without-building "${PROJECT[@]}" \
       -destination "platform=iOS Simulator,id=$udid" \
       -parallel-testing-enabled NO \
+      -collect-test-diagnostics never \
       -test-timeouts-enabled YES \
       -default-test-execution-time-allowance 300 \
       -maximum-test-execution-time-allowance 600 \
@@ -850,6 +854,7 @@ PY
     if ! "$TIMEOUT_BIN" --signal=INT --kill-after=60s 15m xcodebuild test-without-building -scheme "$scheme" \
         -destination "platform=iOS Simulator,id=$udid" \
         -parallel-testing-enabled NO \
+        -collect-test-diagnostics never \
         -test-timeouts-enabled YES \
         -only-testing:SwiftTermTests/TerminalViewGeometryTests \
         -derivedDataPath ../../.build-dd-swiftterm \
@@ -860,6 +865,7 @@ PY
       "$TIMEOUT_BIN" --signal=INT --kill-after=60s 15m xcodebuild test-without-building -scheme "$scheme" \
           -destination "platform=iOS Simulator,id=$udid" \
           -parallel-testing-enabled NO \
+          -collect-test-diagnostics never \
           -test-timeouts-enabled YES \
           -only-testing:SwiftTermTests/TerminalViewGeometryTests \
           -derivedDataPath ../../.build-dd-swiftterm \
@@ -1032,8 +1038,12 @@ case "$shard" in
     # check: macserve's UI-test template builds only the scheme's Debug configuration. Then
     # the SwiftTerm UIKit API tests, below.
     # The optimized build first, before the simulator boots: compiler and simulator compete
-    # for the Mac's CPUs.
+    # for the Mac's CPUs. Whole-module SwiftCompile of target Herdr can run silently for
+    # 4-10+ min on a busy host and trip macserve's 10m stall watchdog (j_99824224,
+    # j_7d74484e); build-progress.py emits a line every 2m only while CPU time advances.
     "$TIMEOUT_BIN" --signal=INT --kill-after=15s 40m \
+        python3 "$BUILD_PROGRESS" --label settings-device-stack-build --interval 120 \
+        --match .build-dd-settings-stack -- \
         xcodebuild build-for-testing "${SETTINGS_PROJECT[@]}" \
         -destination "platform=iOS Simulator,id=$IPAD_UDID" \
         -only-testing:HerdrUITests/SettingsTests/testCompactSettingsSurviveResizeAndResume \
@@ -1070,10 +1080,16 @@ case "$shard" in
     elif ! prepare_round settings-device-stack "$IPAD_UDID" "$SETTINGS_APP_UNDER_TEST" settings_device_setup; then
       failed=1
     else
+      # -collect-test-diagnostics never: on a simulator launch failure (e.g. j_445b9a4c,
+      # j_6ec65d95, j_c0873b4c), Xcode's default on-failure `simctl diagnose` copies 100+ MB
+      # of host CoreSimulator logs into Staging/1_Test/Diagnostics/simctl_diagnostics/
+      # silently for >10m until macserve's stall watchdog kills the job before xcresult
+      # finalizes. App crash reports (.ips) remain attached to the test action.
       watched_test_run TestReceipts/settings-device-stack.log 40m \
           xcodebuild test-without-building -xctestrun "${settings_runs[0]}" \
           -destination "platform=iOS Simulator,id=$IPAD_UDID" \
           -parallel-testing-enabled NO \
+          -collect-test-diagnostics never \
           -test-timeouts-enabled YES \
           -default-test-execution-time-allowance 300 \
           -maximum-test-execution-time-allowance 600 \
