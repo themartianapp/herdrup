@@ -2136,7 +2136,7 @@ struct TerminalHomeView: View {
     /// Whether the waiting rows are scrolled out of sight. Held, not observed: only the
     /// needs-you pill redraws when it flips (#551).
     @State private var needsYouSight = NeedsYouSight()
-    /// The agent rows' swipe-right actions (#552): one pan on the list's scroll view. Held,
+    /// The agent rows' swipe-left actions (#552): one pan on the list's scroll view. Held,
     /// never observed; each row observes only its own swipe.
     @State private var rowSwipes = RowSwipeController()
     @State private var liveEvents = AgentRosterLiveEventsBuffer()
@@ -2336,9 +2336,9 @@ struct TerminalHomeView: View {
     private var detailShowsSidebarButton: Bool {
         hSizeClass == .regular && (sidebarOverlays || sidebarMinimized)
     }
-    /// A window narrower than `sidebarOverlayBelow` (an unfolded phone, a portrait iPad): the
-    /// sidebar floats over the pane, as Messages' does, instead of narrowing it. Mirrors the
-    /// width `adaptiveLayout` reads.
+    /// A portrait window or one narrower than `sidebarOverlayBelow` (an unfolded phone, any
+    /// portrait iPad): the sidebar floats over the pane, as Messages' does, instead of narrowing
+    /// it (`SidebarSlide.overlays(in:)`). Mirrors the window `adaptiveLayout` reads.
     @State private var sidebarOverlays = false
     /// Whether the overlay sidebar is out. Not remembered: it comes out when the pane has
     /// nothing to show (no agent open) and goes away when something is chosen in it.
@@ -2780,12 +2780,15 @@ struct TerminalHomeView: View {
 
     /// The iPad (regular-width) layout: an iMessage-style floating sidebar panel on
     /// `groundMachine`. In a wide window it stands beside the detail column, with drag-to-resize
-    /// on its trailing edge and smooth collapse/expand; below `sidebarOverlayBelow` it floats
-    /// over the full-width pane, dimming it (`SidebarSlide`). Compact width (iPhone) keeps
+    /// on its trailing edge and smooth collapse/expand; in a portrait window or one narrower
+    /// than `sidebarOverlayBelow` it floats over the full-width pane, dimming it
+    /// (`SidebarSlide.overlays(in:)`). Compact width (iPhone) keeps
     /// `detailColumn` full-screen with its system tab bar and terminal overlay unchanged.
     private var adaptiveLayout: AnyView {
         AnyView(GeometryReader { geometry in
-            let windowWidth = geometry.size.width + geometry.safeAreaInsets.leading + geometry.safeAreaInsets.trailing
+            let window = CGSize(
+                width: geometry.size.width + geometry.safeAreaInsets.leading + geometry.safeAreaInsets.trailing,
+                height: geometry.size.height + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom)
             agentActions(
                 ZStack(alignment: .topLeading) {
                     Palette.groundMachine.ignoresSafeArea()
@@ -2820,9 +2823,9 @@ struct TerminalHomeView: View {
                     }
                 }
                 .tint(Palette.brand)
-                // Floating over the pane below `sidebarOverlayBelow`. Entering that mode, the
-                // sidebar comes out only when the pane has nothing to show.
-                .onChange(of: windowWidth < DesignTokens.Size.sidebarOverlayBelow, initial: true) { _, overlays in
+                // Floating over the pane in a portrait or narrow window (iPadOS' rule). Entering
+                // that mode, the sidebar comes out only when the pane has nothing to show.
+                .onChange(of: SidebarSlide.overlays(in: window), initial: true) { _, overlays in
                     guard sidebarOverlays != overlays else { return }
                     sidebarOverlays = overlays
                     sidebarOverlayOpen = overlays && selectedTab == .agents && frontID == nil
@@ -2986,7 +2989,9 @@ struct TerminalHomeView: View {
                 animation: overlays
                     ? AppMotion.sidebarOverlay(reduceMotion: reduceMotion)
                     : (draggingSidebarWidth == nil ? AppMotion.sidebar(reduceMotion: reduceMotion) : nil),
-                mayDragClosed: { !rowSwipes.isEngaged },
+                // A drag that starts on a swipeable row is the row's (its actions), not the
+                // sidebar's; nor while a row's actions are open or moving.
+                mayDragClosed: { !rowSwipes.isEngaged && !rowSwipes.startsOnRow(at: $0) },
                 setShown: { setSidebarOverlay($0) }))
         )
     }
@@ -5176,7 +5181,7 @@ struct TerminalHomeView: View {
         }
     }
 
-    /// One agent in the list: tap opens its pane, swipe right stars it or moves it to a
+    /// One agent in the list: tap opens its pane, swipe left stars it or moves it to a
     /// folder (#552), long-press offers every quick action.
     private func agentRowButton(_ row: AgentRow, starred: Bool, indented: Bool,
                                 aboveOpen: String?, siblings: [AgentInfo]) -> some View {
@@ -5327,9 +5332,9 @@ struct TerminalHomeView: View {
                 stopCandidate = row
             }
         }
-        // Swipe right: Star / Unstar and Move to folder, on a server with folders.
+        // Swipe left: Star / Unstar and Move to folder, on a server with folders.
         // Outermost, so the row's identifier and value stay on the row itself.
-        .leadingSwipeActions(folderSwipeActions(row, starred: starred), id: row.id, in: rowSwipes)
+        .trailingSwipeActions(folderSwipeActions(row, starred: starred), id: row.id, in: rowSwipes)
     }
 
     // MARK: folders and stars (#552)
@@ -5409,8 +5414,9 @@ struct TerminalHomeView: View {
 
     private static func folderKey(_ folderID: String) -> String { "folder:\(folderID)" }
 
-    /// The swipe-right actions of an agent row: Star or Unstar, and Move to folder. None on a
-    /// server without folders, and none for an agent with no name to file it under.
+    /// The swipe-left actions of an agent row, from the row outward: Star or Unstar, then Move
+    /// to folder. None on a server without folders, and none for an agent with no name to file
+    /// it under.
     private func folderSwipeActions(_ row: AgentRow, starred: Bool) -> [RowSwipeAction] {
         guard groups.document != nil, let name = row.info.name else { return [] }
         return [

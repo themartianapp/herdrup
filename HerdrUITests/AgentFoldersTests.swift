@@ -40,14 +40,15 @@ final class AgentFoldersTests: XCTestCase {
         XCTAssertTrue(element.waitForHittable(timeout: 3), "\(element) never came on screen")
     }
 
-    /// Swipes right on `row` until its swipe actions show; returns the action `identifier`.
+    /// Swipes left on `row` until its swipe actions show on its trailing side, as in Messages;
+    /// returns the action `identifier`.
     private func swipeAction(_ identifier: String, on row: XCUIElement, in app: XCUIApplication) -> XCUIElement {
         let action = element(app, identifier)
         for _ in 0..<3 where !action.exists {
-            row.swipeRight()
+            row.swipeLeft()
             _ = action.exists(within: 2)
         }
-        XCTAssertTrue(action.waitForHittable(timeout: 3), "swiping right did not reveal \(identifier)")
+        XCTAssertTrue(action.waitForHittable(timeout: 3), "swiping left did not reveal \(identifier)")
         return action
     }
 
@@ -224,7 +225,11 @@ final class AgentFoldersTests: XCTestCase {
             XCTAssertLessThanOrEqual(action.frame.height, 45, "a compact circle's touch target, not the row's height")
             XCTAssertLessThanOrEqual(action.frame.width, 45)
         }
-        XCTAssertLessThan(star.frame.maxX, move.frame.minX, "Star, then Move")
+        // Messages and Mail: a left swipe uncovers them on the trailing side, the first next to
+        // the row and the rest outward.
+        XCTAssertLessThan(star.frame.maxX, move.frame.minX, "Star next to the row, then Move")
+        let roster = app.scrollViews["agent-roster-scroll"].frame
+        XCTAssertGreaterThan(star.frame.minX, roster.midX, "the actions sit on the row's trailing side")
         attach(app, "agent-folders-swipe")
         star.tap()
 

@@ -1714,12 +1714,19 @@ final class GramTests: XCTestCase {
         saved.tap()
         XCTAssertTrue(app.staticTexts["clientloop"].gone(within: 5),
                       "selecting Saved should replace the Gram feed")
+        // A floating sidebar (portrait iPad) goes away on the choice, as Messages' does:
+        // bring it back to read the selection.
+        if app.showSidebarIfHidden() {
+            XCTAssertTrue(saved.waitForHittable(timeout: 5), "the floating sidebar comes back with its rows")
+        }
         XCTAssertTrue(saved.isSelected, "Saved should read as selected")
         XCTAssertFalse(gram.isSelected)
 
         gram.tap()
         XCTAssertTrue(app.staticTexts["clientloop"].exists(within: 5),
                       "selecting Gram should bring the feed back")
+        app.showSidebarIfHidden()
+        XCTAssertTrue(gram.exists(within: 5))
         XCTAssertTrue(gram.isSelected)
     }
 

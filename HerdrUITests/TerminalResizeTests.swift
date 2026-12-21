@@ -356,15 +356,33 @@ final class TerminalResizeTests: TerminalInteractionTestCase {
         command("natural") { $0["naturalFit"] as? Bool == true }; settled()
         command("history"); anchor()
         let opens = probe()["opens"] as? Int
-        for orientation in [UIDeviceOrientation.landscapeLeft, .portrait] {
-            onscreen("terminal-sidebar-toggle")?.tap()
-            settled(); anchor(); attach("sidebar-\(orientation.rawValue)")
+        for orientation in [UIDeviceOrientation.portrait, .landscapeLeft, .portrait] {
             XCUIDevice.shared.orientation = orientation
             settled(); anchor(); attach("orientation-\(orientation.rawValue)")
-            // Hidden, the panel and its toggle are off screen: the round Show sidebar button
-            // at the detail's leading edge brings it back.
-            onscreen("Show sidebar", requiringHittable: true)?.tap()
-            settled(); anchor()
+            if orientation.isPortrait {
+                // Portrait floats the sidebar over the pane (iPadOS's rule): with the agent
+                // open it is away, and bringing it out must not touch the grid.
+                XCTAssertFalse(app.sidebarScrim.exists, "Portrait keeps the sidebar away while an agent is open")
+                let columns = try XCTUnwrap(probe()["cols"] as? Int)
+                try XCTUnwrap(onscreen("Show sidebar", requiringHittable: true),
+                              "Portrait offers the floating sidebar").tap()
+                XCTAssertTrue(app.sidebarScrim.exists(within: 5), "The sidebar floats over the pane")
+                settled(cols: columns); anchor(); attach("sidebar-over-\(orientation.rawValue)")
+                app.dismissOverlaySidebar()
+                settled(cols: columns); anchor()
+            } else {
+                // A wide landscape window sets the sidebar beside the pane: hiding and showing
+                // it resizes the real grid.
+                XCTAssertFalse(app.sidebarScrim.exists, "Landscape sets the sidebar beside the pane, undimmed")
+                // Out beside the pane unless an earlier run minimised it.
+                if app.showSidebarIfHidden() { settled(); anchor() }
+                try XCTUnwrap(app.sidebarToggle("Hide sidebar"), "The side-by-side sidebar offers Hide").tap()
+                settled(); anchor(); attach("sidebar-hidden-\(orientation.rawValue)")
+                // Hidden, the panel and its toggle are off screen: the round Show sidebar
+                // button at the detail's leading edge brings it back.
+                try XCTUnwrap(onscreen("Show sidebar", requiringHittable: true)).tap()
+                settled(); anchor(); attach("sidebar-beside-\(orientation.rawValue)")
+            }
         }
         let originalColumns = try XCTUnwrap(probe()["cols"] as? Int)
         let originalFont = try XCTUnwrap(probe()["fontPoints"] as? Double)

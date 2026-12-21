@@ -105,8 +105,16 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(up.exists(within: 8))
         let handle = app.descendants(matching: .any)["chat-width-handle-right"].firstMatch
         XCTAssertTrue(handle.exists(within: 5))
+        func arrowInBand() -> Bool { handle.frame.contains(CGPoint(x: up.frame.midX, y: up.frame.midY)) }
+        // A portrait iPad floats the sidebar over the chat, so the chat has the whole window and
+        // Wide (1000) no longer fills it: drag the edge out to Full, where the arrow is in the band.
+        if !arrowInBand() {
+            let start = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            start.press(forDuration: 0.2, thenDragTo: start.withOffset(CGVector(dx: 20, dy: 0)))
+            _ = poll(5, every: 0.2) { arrowInBand() }
+        }
         // The case under test: the arrow's centre is inside the handle's band.
-        XCTAssertTrue(handle.frame.contains(CGPoint(x: up.frame.midX, y: up.frame.midY)),
+        XCTAssertTrue(arrowInBand(),
                       "precondition: the arrow (\(up.frame)) sits in the resize band (\(handle.frame))")
 
         let target = app.staticTexts["Synthetic question 37: is check 37 green?"].firstMatch

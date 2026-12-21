@@ -511,23 +511,28 @@ Geometry and size class, not device idiom, choose the layout. Phones support
 landscape, and custom bars account for the Duo cover's side status area and the
 inner display's taller top inset.
 
-The regular-width sidebar is one panel with two placements, chosen by window width
-(`size.sidebarOverlayBelow`, 1000 pt). In a wider window it stands beside the pane,
-which narrows to make room, and can be resized or hidden; that choice is remembered.
-In a narrower one (the unfolded Duo, a portrait 11-inch iPad, Split View) it floats
-over the pane as Messages' does: the pane keeps its full width and layout, the panel
-springs in over it (`AppMotion.sidebarOverlay`), and the pane dims beneath it
-(`sidebarScrimOpacity`). A tap on the dimmed pane, a leftward drag on the panel,
-choosing an agent, a Gram conversation or a Settings page, ⌘K or the Hide button put
-it away; the pane header's Show button or a drag from the leading edge brings it back.
-It comes out by itself only when the pane has nothing to show. A drag moves only the
-panel's offset and the dim, so its cost does not grow with the roster.
+The regular-width sidebar is one panel with two placements, chosen by the window as
+iPadOS does: it stands beside the pane only in a landscape window at least
+`size.sidebarOverlayBelow` (1000 pt) wide, where the pane narrows to make room and the
+sidebar can be resized or hidden; that choice is remembered. In any portrait window
+(every portrait iPad, the 13-inch's 1032 pt included) or a narrower one (the unfolded
+Duo, Split View) it floats over the pane as Messages' does: the pane keeps its full
+width and layout, the panel springs in over it (`AppMotion.sidebarOverlay`), and the
+pane dims beneath it (`sidebarScrimOpacity`). On the Mac only the width counts. A tap
+on the dimmed pane, a leftward drag on the panel off its rows (header, search, section
+headers, empty space) or on the dim, choosing an agent, a Gram conversation or a
+Settings page, ⌘K or the Hide button put it away; the pane header's Show button or a
+drag from the leading edge brings it back. It comes out by itself only when the pane
+has nothing to show. A drag moves only the panel's offset and the dim, so its cost
+does not grow with the roster.
 
 Row swipe actions (Star/Unstar and Move on agent rows, Mark read and Open in the
-prompt log) follow Messages: the row slides onto a raised rounded fill and the actions
-appear beside it as `swipeActionCircle` circles, each named for VoiceOver inside a 44 pt
-target. Colour is only on the circles. Agent rows swipe right; a leftward swipe on a
-closed row is the overlay sidebar's close drag.
+prompt log) follow Messages and Mail in every width: a left swipe slides the row onto
+a raised rounded fill and the actions appear on its trailing side as
+`swipeActionCircle` circles, the first next to the row and the rest outward, each
+named for VoiceOver inside a 44 pt target. Colour is only on the circles. A sideways
+drag that starts on a row is always the row's, never the overlay sidebar's close
+drag; a mostly vertical drag stays the list's scroll.
 
 Compact and regular home layouts share one split-view detail tree. The persistent
 Agents tab owns the terminal container, isolating its controls from Gram and Settings

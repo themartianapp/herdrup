@@ -2,12 +2,15 @@ import SwiftUI
 
 /// Puts the regular-width sidebar panel out or away, in one of two ways:
 ///
-/// - Beside the pane (`overlays == false`, a wide window): the panel slides out of the way and
-///   the pane, padded by its owner, takes the room.
-/// - Over the pane (`overlays == true`, an unfolded phone or a portrait iPad), as Messages does:
-///   the pane keeps its full width and layout, the panel slides over it, and the pane is dimmed.
-///   A tap on the dimmed pane puts the panel away; a sideways drag on the panel follows the
-///   finger to close it, and one from the window's leading edge pulls it out.
+/// - Beside the pane (`overlays == false`, a wide landscape window): the panel slides out of
+///   the way and the pane, padded by its owner, takes the room.
+/// - Over the pane (`overlays == true`, any portrait window or a narrow one: an unfolded
+///   phone, a portrait iPad, Split View), as Messages does: the pane keeps its full width and
+///   layout, the panel slides over it, and the pane is dimmed. A tap on the dimmed pane puts
+///   the panel away; a leftward drag on the panel off its rows (header, search, section
+///   headers, empty space) or on the dim follows the finger to close it, and one from the
+///   window's leading edge pulls it out. A sideways drag that starts on a row is the row's
+///   swipe.
 ///
 /// The finger's position is this modifier's own gesture state, so a drag redraws only the
 /// offset and the dim: the panel's content (the roster) and the pane are not re-evaluated, and
@@ -22,20 +25,41 @@ struct SidebarSlide: ViewModifier {
     let reduceMotion: Bool
     /// The curve for a change of `shown`; nil while another gesture (the resize drag) drives it.
     let animation: Animation?
-    /// Whether a sideways drag on the panel may start closing it. False while a row's swipe
-    /// actions are open or moving: the same leftward drag puts those away first.
-    let mayDragClosed: () -> Bool
+    /// Whether a sideways drag starting at this point (`.global`) may close the panel. False
+    /// on a row with swipe actions, whose drag is the row's, and while a row's actions are open
+    /// or moving: the same leftward drag puts those away first.
+    let mayDragClosed: (CGPoint) -> Bool
     let setShown: (Bool) -> Void
 
-    /// The finger's sideways travel while it drives the panel; nil at rest. Reset with the
-    /// spring, so a released drag that does not cross half way springs back from the finger.
-    @GestureState private var drag: CGFloat?
-    /// Whether the drag in progress was claimed for closing (sideways and leftward when it
-    /// started). A reference, so claiming it invalidates nothing.
+    /// iPadOS' rule for a regular-width window: the sidebar floats over the pane whenever the
+    /// window is portrait (taller than wide) or narrower than `sidebarOverlayBelow`, and stands
+    /// beside it only in a landscape window at least that wide. So every portrait iPad (the
+    /// 13-inch's 1032 pt too) and the unfolded phone overlay. A Mac window has no orientation,
+    /// so there only its width counts, as in Messages on the Mac.
+    static func overlays(in window: CGSize,
+                         onMac: Bool = ProcessInfo.processInfo.isiOSAppOnMac) -> Bool {
+        window.width < DesignTokens.Size.sidebarOverlayBelow || (!onMac && window.height > window.width)
+    }
+
+    /// A drag on or toward the panel. Gesture state, so SwiftUI puts it back to `idle` when a
+    /// drag ends or is cancelled: every drag starts undecided.
+    enum DragPhase: Equatable {
+        case idle
+        /// Looked at and left alone: mostly vertical, rightward, or on a row.
+        case declined
+        /// The finger's sideways travel while it drives the panel.
+        case following(CGFloat)
+    }
+
+    /// The drag in progress. Reset with the spring, so a released drag that does not cross
+    /// half way springs back from the finger.
+    @GestureState private var drag = DragPhase.idle
+    /// Whether the drag that just ended was the close drag, for `onEnded` (which runs after
+    /// the gesture state is gone). A reference, so setting it invalidates nothing.
     @State private var claim = DragClaim()
 
     init(shown: Bool, overlays: Bool, travel: CGFloat, reduceMotion: Bool, animation: Animation?,
-         mayDragClosed: @escaping () -> Bool, setShown: @escaping (Bool) -> Void) {
+         mayDragClosed: @escaping (CGPoint) -> Bool, setShown: @escaping (Bool) -> Void) {
         self.shown = shown
         self.overlays = overlays
         self.travel = max(1, travel)
@@ -43,7 +67,7 @@ struct SidebarSlide: ViewModifier {
         self.animation = animation
         self.mayDragClosed = mayDragClosed
         self.setShown = setShown
-        _drag = GestureState(wrappedValue: nil, resetTransaction: Transaction(animation: animation))
+        _drag = GestureState(wrappedValue: .idle, resetTransaction: Transaction(animation: animation))
     }
 
     /// The leading strip that pulls the closed panel out: narrow, so the pane's own leading
@@ -51,10 +75,11 @@ struct SidebarSlide: ViewModifier {
     static let edgeWidth = DesignTokens.Space.stackMedium
 
     func body(content: Content) -> some View {
-        let offset = min(0, max(-travel, (shown ? 0 : -travel) + (drag ?? 0)))
+        let following: CGFloat? = if case .following(let x) = drag { x } else { nil }
+        let offset = min(0, max(-travel, (shown ? 0 : -travel) + (following ?? 0)))
         let progress = 1 + offset / travel
         return ZStack(alignment: .topLeading) {
-            if overlays && (shown || drag != nil) {
+            if overlays && (shown || following != nil) {
                 Palette.sidebarScrim
                     .opacity(progress)
                     .ignoresSafeArea()
@@ -89,7 +114,7 @@ struct SidebarSlide: ViewModifier {
     private var openDrag: some Gesture {
         DragGesture(minimumDistance: DesignTokens.Space.stackMedium, coordinateSpace: .global)
             .updating($drag) { value, state, _ in
-                state = max(0, value.translation.width)
+                state = .following(max(0, value.translation.width))
             }
             .onEnded { value in
                 if max(value.translation.width, value.predictedEndTranslation.width) > travel / 2 {
@@ -98,19 +123,27 @@ struct SidebarSlide: ViewModifier {
             }
     }
 
-    /// On the panel or the dim: a sideways, leftward drag takes the panel with it, and puts it
-    /// away past half way (or when flicked). A vertical drag stays the list's scroll.
+    /// On the panel off its rows, or on the dim: a sideways, leftward drag takes the panel with
+    /// it, and puts it away past half way (or when flicked). Decided once, at the drag's first
+    /// `minimumDistance`: a mostly vertical drag stays the list's scroll for good, even if it
+    /// later turns sideways, and one starting on a row stays the row's swipe.
     private var closeDrag: some Gesture {
         DragGesture(minimumDistance: DesignTokens.Space.stackLarge, coordinateSpace: .global)
             .updating($drag) { value, state, _ in
-                // Nil state: a new drag, or one not claimed yet (a cancelled drag never ends).
-                if state == nil { claim.claimed = false }
-                if !claim.claimed {
+                switch state {
+                case .declined:
+                    return
+                case .idle:
                     let dx = value.translation.width, dy = value.translation.height
-                    guard dx < 0, abs(dx) > abs(dy) * 1.5, mayDragClosed() else { return }
-                    claim.claimed = true
+                    claim.claimed = dx < 0 && abs(dx) > abs(dy) * 1.5 && mayDragClosed(value.startLocation)
+                    guard claim.claimed else {
+                        state = .declined
+                        return
+                    }
+                case .following:
+                    break
                 }
-                state = min(0, value.translation.width)
+                state = .following(min(0, value.translation.width))
             }
             .onEnded { value in
                 guard claim.claimed else { return }

@@ -15,6 +15,9 @@ final class GramColumnTests: XCTestCase {
         let tab = app.buttons["Gram"].firstMatch
         XCTAssertTrue(tab.exists(within: 10), app.debugDescription)
         tab.tap()
+        // A portrait iPad floats the sidebar over Gram (out at launch, no agent open): put it
+        // away so the column is measured and captured as it is read.
+        app.dismissOverlaySidebar()
         return app
     }
 
@@ -141,9 +144,12 @@ final class GramColumnTests: XCTestCase {
                       "iPhone shows the result in the pill's sheet (GramTests)")
         let app = launchGram()
         XCTAssertTrue(app.staticTexts["clientloop"].exists(within: 10), app.debugDescription)
+        app.showSidebarIfHidden()
         let refresh = app.buttons["Refresh"].firstMatch
-        XCTAssertTrue(refresh.exists(within: 5), "the sidebar should offer Refresh")
+        XCTAssertTrue(refresh.waitForHittable(timeout: 5), "the sidebar should offer Refresh")
         refresh.tap()
+        // The banner is under the column: a floating sidebar's dim covers it until put away.
+        app.dismissOverlaySidebar()
         let status = app.staticTexts["gram-refresh-status"]
         let finished = NSPredicate(format: "exists == true AND label IN %@", ["Up to date", "Refreshed"])
         let settled = poll(15, every: 0.2) { finished.evaluate(with: status) }
