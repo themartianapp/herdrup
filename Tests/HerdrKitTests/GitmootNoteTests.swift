@@ -296,6 +296,29 @@ final class GitmootNoteTests: XCTestCase {
         }
     }
 
+    // MARK: - GitmootMessage.parseCreatedAt
+
+    func testParseCreatedAtHandlesRFC3339AndSQLiteUTC() throws {
+        // 2026-12-20T14:33:11Z
+        let expected = Date(timeIntervalSince1970: 1_797_777_191)
+
+        let rfcUTC = try XCTUnwrap(GitmootMessage.parseCreatedAt("2026-12-20T14:33:11Z"))
+        XCTAssertEqual(rfcUTC.timeIntervalSince1970, expected.timeIntervalSince1970, accuracy: 0.001)
+
+        let rfcFrac = try XCTUnwrap(GitmootMessage.parseCreatedAt("2026-12-20T14:33:11.500Z"))
+        XCTAssertEqual(rfcFrac.timeIntervalSince1970, expected.timeIntervalSince1970 + 0.5, accuracy: 0.001)
+
+        let rfcOffset = try XCTUnwrap(GitmootMessage.parseCreatedAt("2026-12-20T15:33:11+01:00"))
+        XCTAssertEqual(rfcOffset.timeIntervalSince1970, expected.timeIntervalSince1970, accuracy: 0.001)
+
+        let sqlite = try XCTUnwrap(GitmootMessage.parseCreatedAt("2026-12-20 14:33:11"))
+        XCTAssertEqual(sqlite.timeIntervalSince1970, expected.timeIntervalSince1970, accuracy: 0.001)
+
+        XCTAssertNil(GitmootMessage.parseCreatedAt(""))
+        XCTAssertNil(GitmootMessage.parseCreatedAt("   "))
+        XCTAssertNil(GitmootMessage.parseCreatedAt("not-a-timestamp"))
+    }
+
     // MARK: - Helpers
 
     private static func encodeResult(_ result: [String: Any]) -> String {

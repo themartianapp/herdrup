@@ -1473,6 +1473,27 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(chat.exists(within: 10))
         XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
 
+        // Single-attachment prompt: tile trailing edge must align with its bubble's trailing edge.
+        let singleTile = app.buttons.matching(
+            NSPredicate(format: "identifier == 'chat-attachment-image-0' AND label == %@", "single-hud-capture.png")
+        ).firstMatch
+        let singleBubble = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier == 'chat-user-bubble' AND label CONTAINS %@", "Single capture from the HUD pass.")
+        ).firstMatch
+        for _ in 0..<12 where !(singleTile.isHittableOnScreen && singleBubble.isHittableOnScreen) {
+            chat.swipeDown(velocity: .slow)
+        }
+        XCTAssertTrue(singleTile.waitForHittable(timeout: 3), "1-attachment prompt tile should be visible")
+        XCTAssertTrue(singleBubble.exists(within: 3), "1-attachment prompt bubble should be visible")
+        singleTile.waitForSettledFrame()
+        XCTAssertEqual(
+            singleTile.frame.maxX,
+            singleBubble.frame.maxX,
+            accuracy: 2.0,
+            "single-attachment tile trailing edge must align with the prompt bubble trailing edge"
+        )
+        attach(app, "chat-7b-single-\(device)")
+
         let moreButton = app.buttons["chat-attachment-more"].firstMatch
         for _ in 0..<12 where !moreButton.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
         XCTAssertTrue(moreButton.waitForHittable(timeout: 3), "5-attachment prompt should show +2 files tile")
@@ -1536,10 +1557,20 @@ final class ChatViewTests: XCTestCase {
                       "sheet subtitle should show recipient role")
         XCTAssertTrue(app.descendants(matching: .any)["chat-note-message-702409"].exists(within: 6),
                       "full message 702409 should load via gitmoot.message.show")
+        let loadedTime = app.staticTexts["chat-note-time-702409"].firstMatch
+        XCTAssertTrue(loadedTime.exists(within: 3),
+                      "loaded message 702409 should show a formatted received time")
+        XCTAssertFalse(loadedTime.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        XCTAssertFalse(loadedTime.label.contains("T14:33:11Z"),
+                       "loaded message time should be formatted, not raw RFC3339")
         XCTAssertTrue(app.descendants(matching: .any)["chat-note-message-702411"].exists(within: 6),
                       "full message 702411 should load in parallel")
         XCTAssertTrue(app.descendants(matching: .any)["chat-note-fallback-702424"].exists(within: 6),
                       "failed message 702424 should show plain-language fallback line")
+        let fallbackTime = app.staticTexts["chat-note-time-702424"].firstMatch
+        XCTAssertTrue(fallbackTime.exists(within: 3),
+                      "not_found fallback message 702424 should show a time label from note ts_ms")
+        XCTAssertFalse(fallbackTime.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         sheet.waitForSettledFrame()
         attach(app, "chat-8b-sheet-\(device)")
 

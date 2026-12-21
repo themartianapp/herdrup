@@ -882,7 +882,7 @@ final class ChatModel: ObservableObject {
 @MainActor
 final class ChatPresentation: ObservableObject {
     enum Sheet: Identifiable {
-        case note(TranscriptNote)
+        case note(TranscriptNote, tsMs: UInt64)
         case question(id: String)
         case selectText(ChatSelectableText)
         case subagent(TranscriptSubagent)
@@ -891,7 +891,7 @@ final class ChatPresentation: ObservableObject {
 
         var id: String {
             switch self {
-            case .note(let note): "note:\(note.title)\n\(note.body)"
+            case .note(let note, _): "note:\(note.title)\n\(note.body)"
             case .question(let id): "question:\(id)"
             case .selectText(let text): "text:\(text.id)"
             case .subagent(let subagent): "subagent:\(subagent.id)"
@@ -2271,7 +2271,7 @@ struct ChatView: View {
             toggle: { key in
                 withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) { toggle(key) }
             },
-            openNote: { note in model.presentation.sheet = .note(note) },
+            openNote: { note, tsMs in model.presentation.sheet = .note(note, tsMs: tsMs) },
             openQuestion: { id in model.presentation.sheet = .question(id: id) },
             answer: { id, option in Task { await model.answer(client: client, askID: id, option: option) } },
             dismissAsk: { id in Task { await model.dismissAsk(client: client, askID: id) } },
@@ -3896,8 +3896,8 @@ private struct ChatSheets: ViewModifier {
     @ViewBuilder
     private func sheetContent(_ sheet: ChatPresentation.Sheet) -> some View {
         switch sheet {
-        case .note(let note):
-            ChatNoteSheet(note: note, client: client, viewer: viewer)
+        case .note(let note, let tsMs):
+            ChatNoteSheet(note: note, tsMs: tsMs, client: client, viewer: viewer)
         case .question(let id):
             ChatQuestionSheet(client: client, model: model, viewer: viewer, questionID: id) {
                 presentation.sheet = nil
@@ -4070,7 +4070,7 @@ extension ChatView: Equatable {
 /// the row as its inputs; they never draw, so rows are compared without them.
 private struct ChatRowActions {
     let toggle: (String) -> Void
-    let openNote: (TranscriptNote) -> Void
+    let openNote: (TranscriptNote, UInt64) -> Void
     let openQuestion: (String) -> Void
     let answer: (_ askID: String, _ option: String) -> Void
     /// Dismiss the pending ask (`agent.dismiss_ask`).
@@ -4330,7 +4330,7 @@ private struct ChatRowView: View, Equatable {
             if let attachment = prompt.attachment {
                 if !attachment.caption.isEmpty { promptText(attachment.caption) }
                 ChatAttachmentBundle(files: attachment.files, client: client)
-                    .frame(maxWidth: sizeClass == .regular ? 480 : 296)
+                    .frame(maxWidth: sizeClass == .regular ? 480 : 296, alignment: .trailing)
             } else {
                 promptText(prompt.text)
             }
@@ -4411,7 +4411,7 @@ private struct ChatRowView: View, Equatable {
             if !message.text.isEmpty { promptText(message.text) }
             if !message.files.isEmpty {
                 ChatAttachmentBundle(files: message.files, client: client)
-                    .frame(maxWidth: sizeClass == .regular ? 480 : 296)
+                    .frame(maxWidth: sizeClass == .regular ? 480 : 296, alignment: .trailing)
             }
             Text(receipt).font(Typography.app(11 * textScale)).foregroundStyle(Palette.textFaint)
                 .padding(.trailing, 6)
@@ -4600,7 +4600,7 @@ private struct ChatRowView: View, Equatable {
     }
 
     private func noteCard(_ note: TranscriptNote, tsMs: UInt64) -> some View {
-        Button { actions.openNote(note) } label: {
+        Button { actions.openNote(note, tsMs) } label: {
             if note.source == .gitmoot {
                 gitmootNoteCardBody(note, tsMs: tsMs)
             } else {
@@ -5081,6 +5081,7 @@ private final class GitmootMessageCache {
 /// `gitmoot.message.show` when the server advertises `gitmoot_message_show` (owner only).
 private struct ChatNoteSheet: View {
     let note: TranscriptNote
+    let tsMs: UInt64
     let client: HerdrClient
     let viewer: ChatViewer
     @Environment(\.chatTextScale) private var textScale
@@ -5088,14 +5089,14 @@ private struct ChatNoteSheet: View {
     var body: some View {
         ChatContentSheet {
             if note.source == .gitmoot {
-                GitmootNoteSheetBody(note: note, client: client, viewer: viewer)
+                GitmootNoteSheetBody(note: note, tsMs: tsMs, client: client, viewer: viewer)
             } else {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(ChatNoteStyle.title(note))
                         .font(Typography.app(18 * textScale, .semibold))
                         .foregroundStyle(Palette.text)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(ChatNoteStyle.kicker(note, tsMs: 0))
+                    Text(ChatNoteStyle.kicker(note, tsMs: tsMs))
                         .font(Typography.machine(10.5 * textScale, .semibold))
                         .foregroundStyle(Palette.textFaint)
                     DisclosureGroup("Show context") {
@@ -5111,6 +5112,7 @@ private struct ChatNoteSheet: View {
 
 private struct GitmootNoteSheetBody: View {
     let note: TranscriptNote
+    let tsMs: UInt64
     let client: HerdrClient
     let viewer: ChatViewer
 
@@ -5196,40 +5198,41 @@ private struct GitmootNoteSheetBody: View {
         let kind = loaded?.kind.isEmpty == false ? loaded!.kind : slot.kind
         let thread = loaded?.threadID ?? slot.thread
         let replyTo = loaded?.replyTo
-        let timestamp = loaded?.createdAt ?? ""
+        let receivedTime = formattedReceivedTime(loaded: loaded)
 
         VStack(alignment: .leading, spacing: DesignTokens.Space.stackMedium) {
-            HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.stackSmall) {
-                Text(sender)
-                    .font(Typography.app(14.5 * textScale, .semibold))
-                    .foregroundStyle(Palette.text)
-                    .lineLimit(1)
+            VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
+                HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.stackSmall) {
+                    Text(sender)
+                        .font(Typography.app(14.5 * textScale, .semibold))
+                        .foregroundStyle(Palette.text)
+                        .lineLimit(1)
 
-                if let kind, !kind.isEmpty {
-                    Text(kind)
-                        .font(Typography.machine(10.5 * textScale, .medium))
-                        .foregroundStyle(Palette.textDim)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(Palette.surfaceRaised))
-                        .overlay(Capsule().strokeBorder(Palette.hairlineQuiet, lineWidth: DesignTokens.Size.hairline))
+                    if let kind, !kind.isEmpty {
+                        Text(kind)
+                            .font(Typography.machine(10.5 * textScale, .medium))
+                            .foregroundStyle(Palette.textDim)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Palette.surfaceRaised))
+                            .overlay(Capsule().strokeBorder(Palette.hairlineQuiet, lineWidth: DesignTokens.Size.hairline))
+                    }
                 }
 
-                Spacer(minLength: DesignTokens.Space.stackSmall)
+                Text(idMetaLine(id: slot.id, thread: thread, replyTo: replyTo))
+                    .font(Typography.machine(11 * textScale))
+                    .foregroundStyle(Palette.textFaint)
+                    .textSelection(.enabled)
 
-                if !timestamp.isEmpty {
-                    Text(timestamp)
+                if let receivedTime {
+                    Text(receivedTime)
                         .font(Typography.machine(11 * textScale))
                         .foregroundStyle(Palette.textFaint)
                         .monospacedDigit()
                         .lineLimit(1)
+                        .accessibilityIdentifier("chat-note-time-\(slot.id)")
                 }
             }
-
-            Text(idMetaLine(id: slot.id, thread: thread, replyTo: replyTo))
-                .font(Typography.machine(11 * textScale))
-                .foregroundStyle(Palette.textFaint)
-                .textSelection(.enabled)
 
             switch state {
             case .loaded(let msg):
@@ -5263,6 +5266,22 @@ private struct GitmootNoteSheetBody: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-note-entry-\(slot.id)")
+    }
+
+    private func formattedReceivedTime(loaded: GitmootMessage?) -> String? {
+        #if DEBUG
+        let now = MockClock.pinned ?? Date()
+        #else
+        let now = Date()
+        #endif
+        if let date = loaded?.createdAtDate {
+            return ChatDay.shortLabel(date: date, now: now)
+        }
+        if tsMs > 0 {
+            let date = Date(timeIntervalSince1970: TimeInterval(tsMs) / 1000)
+            return ChatDay.shortLabel(date: date, now: now)
+        }
+        return nil
     }
 
     private func idMetaLine(id: String, thread: String?, replyTo: String?) -> String {
@@ -5382,6 +5401,24 @@ enum ChatDay {
             return (date.formatted(.dateTime.month(.abbreviated).day()), time)
         }
         return (date.formatted(.dateTime.month(.abbreviated).day().year()), time)
+    }
+
+    /// Compact timestamp for sheet metadata: today is time only (e.g. "09:24" / "9:24 AM"),
+    /// other days are short day + time ("Yesterday 9:24 AM", "Sun 9:24 AM", "Dec 20 9:24 AM").
+    static func shortLabel(date: Date, now: Date) -> String {
+        let calendar = Calendar.current
+        let time = date.formatted(date: .omitted, time: .shortened)
+        if calendar.isDate(date, inSameDayAs: now) { return time }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+           calendar.isDate(date, inSameDayAs: yesterday) { return "Yesterday \(time)" }
+        if let days = calendar.dateComponents([.day], from: date, to: now).day,
+           days > 0, days < 7 {
+            return "\(date.formatted(.dateTime.weekday(.abbreviated))) \(time)"
+        }
+        if calendar.component(.year, from: date) == calendar.component(.year, from: now) {
+            return "\(date.formatted(.dateTime.month(.abbreviated).day())) \(time)"
+        }
+        return "\(date.formatted(.dateTime.month(.abbreviated).day().year())) \(time)"
     }
 
     /// The collapsed thought line: its first sentence (the line truncates the rest).

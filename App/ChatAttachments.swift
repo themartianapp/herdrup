@@ -88,7 +88,7 @@ struct ChatAttachmentBundle: View {
                     label: "Downloading attachment",
                     fraction: Double(progress.received) / Double(progress.total)
                 )
-                .frame(maxWidth: 200)
+                .frame(maxWidth: 200, alignment: .trailing)
             }
             if let failure {
                 Text(failure)
