@@ -83,6 +83,15 @@ enum ChatPreference {
     }
 }
 
+#if DEBUG
+extension ChatPreference {
+    /// UITestReset: the session's switch positions go, as a relaunch forgets them.
+    @MainActor static func resetForUITest() {
+        sessionChoice = [:]
+    }
+}
+#endif
+
 /// The owner page's `Chat | Terminal` switch, `Topics | Chat | Terminal` for an omp agent with
 /// topics, `Topics | Terminal` for one whose own transcript is refused: a small centred control
 /// under the header, the outlined pill (owner picks 2026-11-24, item 7, Before; herdrup-desktop
