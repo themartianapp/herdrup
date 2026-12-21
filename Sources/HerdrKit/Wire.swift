@@ -1425,6 +1425,9 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
     /// `pane.hibernate` / `pane.wake`, `hibernated` / `hibernated_since_unix_ms` on pane and
     /// agent info, and `pane.hibernated` / `pane.woke` / `pane.wake_failed` events.
     public let paneHibernation: Bool
+    /// `gitmoot.message.show`: fetch the full text of a Gitmoot message referenced by a
+    /// transcript note (`jerryfane/herdr#943`). False on older daemons.
+    public let gitmootMessageShow: Bool
 
     enum CodingKeys: String, CodingKey {
         case liveHandoff = "live_handoff"
@@ -1463,6 +1466,7 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         case agentTranscriptCi = "agent_transcript_ci"
         case transcriptCompacting = "transcript_compacting"
         case paneHibernation = "pane_hibernation"
+        case gitmootMessageShow = "gitmoot_message_show"
     }
 
     public init(from decoder: Decoder) throws {
@@ -1506,6 +1510,7 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         agentTranscriptCi = try c.decodeIfPresent(Bool.self, forKey: .agentTranscriptCi) ?? false
         transcriptCompacting = try c.decodeIfPresent(Bool.self, forKey: .transcriptCompacting) ?? false
         paneHibernation = try c.decodeIfPresent(Bool.self, forKey: .paneHibernation) ?? false
+        gitmootMessageShow = try c.decodeIfPresent(Bool.self, forKey: .gitmootMessageShow) ?? false
     }
 }
 

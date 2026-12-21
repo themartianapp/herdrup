@@ -455,6 +455,34 @@ public actor HerdrClient {
         await supports(\.transcriptImages)
     }
 
+    /// herdr serves full Gitmoot messages (`gitmoot.message.show`, `gitmoot_message_show`).
+    /// Owner-only; guests never call it. From the per-client capability cache.
+    public func advertisesGitmootMessageShow() async -> Bool {
+        await supports(\.gitmootMessageShow)
+    }
+
+    struct GitmootMessageShowParams: Encodable {
+        let id: String
+    }
+
+    /// Fetch the full text of one Gitmoot message (`gitmoot.message.show`).
+    /// Checks the `gitmoot_message_show` capability before sending a request; older servers
+    /// throw `GitmootMessageError.unsupported`.
+    public func gitmootMessageShow(id: String) async throws -> GitmootMessage {
+        guard await supports(\.gitmootMessageShow) else {
+            throw GitmootMessageError.unsupported
+        }
+        do {
+            return try await call(
+                "gitmoot.message.show",
+                GitmootMessageShowParams(id: id),
+                as: GitmootMessage.self
+            )
+        } catch let error as APIError {
+            throw GitmootMessageError.from(error)
+        }
+    }
+
     struct AccountsCreateParams: Encodable {
         let kind: String
         let label: String

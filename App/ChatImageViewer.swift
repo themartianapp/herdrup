@@ -57,15 +57,34 @@ extension ChatMarkdownBlock {
 }
 
 /// An image shown inside `ChatImageViewer`: either an inline reply image loaded through
-/// `ChatReplyImageStore` or an already-local image file (such as a downloaded attachment).
+/// `ChatReplyImageStore`, an already-local image file, or a sent Gram image attachment
+/// loaded lazily through `GramFileCache` + `HerdrClient.gramGetFileChunked`.
 enum ChatImageViewerItem: Identifiable, Equatable {
     case reply(id: String, context: ChatReplyImageContext, path: String, alt: String)
     case local(id: String, url: URL, name: String)
+    case gramAttachment(id: String, messageID: String, name: String, client: HerdrClient)
+
+    static func == (lhs: ChatImageViewerItem, rhs: ChatImageViewerItem) -> Bool {
+        switch (lhs, rhs) {
+        case (.reply(let lID, let lCtx, let lPath, let lAlt),
+              .reply(let rID, let rCtx, let rPath, let rAlt)):
+            return lID == rID && lCtx == rCtx && lPath == rPath && lAlt == rAlt
+        case (.local(let lID, let lURL, let lName),
+              .local(let rID, let rURL, let rName)):
+            return lID == rID && lURL == rURL && lName == rName
+        case (.gramAttachment(let lID, let lMsg, let lName, _),
+              .gramAttachment(let rID, let rMsg, let rName, _)):
+            return lID == rID && lMsg == rMsg && lName == rName
+        default:
+            return false
+        }
+    }
 
     var id: String {
         switch self {
         case .reply(let id, _, _, _): return id
         case .local(let id, _, _): return id
+        case .gramAttachment(let id, _, _, _): return id
         }
     }
 
@@ -76,6 +95,8 @@ enum ChatImageViewerItem: Identifiable, Equatable {
             let base = URL(fileURLWithPath: path).lastPathComponent
             return base.isEmpty ? path : base
         case .local(_, _, let name):
+            return name
+        case .gramAttachment(_, _, let name, _):
             return name
         }
     }
@@ -385,6 +406,39 @@ private struct ChatImageViewerPage: View {
                 previewImage = loaded.image
                 onThumbnailReady(loaded.image)
             }
+        case .gramAttachment(_, let messageID, _, let client):
+            if let hit = GramFileCache.cached(id: messageID, in: GramView.Downloads.root),
+               let decoded = await Self.decodeLocal(url: hit.url, maxPixelSize: 256) {
+                previewImage = decoded
+                onThumbnailReady(decoded)
+                return
+            }
+            let epoch = GramView.Downloads.currentEpoch
+            if let opened = try? await GramFileCache.open(
+                id: messageID,
+                in: GramView.Downloads.root,
+                download: { try await client.gramGetFileChunked(id: messageID) },
+                store: { data, name, mime in
+                    GramView.Downloads.store(data, id: messageID, name: name, mime: mime, epoch: epoch)
+                }
+            ) {
+                guard !Task.isCancelled else { return }
+                switch opened {
+                case .cached(let hit):
+                    if let decoded = await Self.decodeLocal(url: hit.url, maxPixelSize: 256) {
+                        previewImage = decoded
+                        onThumbnailReady(decoded)
+                    }
+                case .downloaded(_, _, let data, let cached):
+                    if let cached, let decoded = await Self.decodeLocal(url: cached.url, maxPixelSize: 256) {
+                        previewImage = decoded
+                        onThumbnailReady(decoded)
+                    } else if let img = UIImage(data: data) {
+                        previewImage = img
+                        onThumbnailReady(img)
+                    }
+                }
+            }
         }
     }
 
@@ -444,6 +498,69 @@ private struct ChatImageViewerPage: View {
             } catch {
                 if previewImage == nil {
                     failure = ChatReplyImageView.describeError(error)
+                }
+            }
+
+        case .gramAttachment(_, let messageID, _, let client):
+            do {
+                let epoch = GramView.Downloads.currentEpoch
+                let opened = try await GramFileCache.open(
+                    id: messageID,
+                    in: GramView.Downloads.root,
+                    download: {
+                        try await client.gramGetFileChunked(id: messageID) { received, total in
+                            Task { @MainActor in
+                                progress = (received, total)
+                            }
+                        }
+                    },
+                    store: { data, name, mime in
+                        GramView.Downloads.store(data, id: messageID, name: name, mime: mime, epoch: epoch)
+                    }
+                )
+                try Task.checkCancellation()
+                switch opened {
+                case .cached(let hit):
+                    onFileReady(hit.url, false)
+                    if let decoded = await Self.decodeLocal(url: hit.url, maxPixelSize: 4096) {
+                        fullImage = decoded
+                        if previewImage == nil { onThumbnailReady(decoded) }
+                    } else {
+                        failure = "Couldn't decode image"
+                    }
+                case .downloaded(let name, let mime, let data, let cached):
+                    if let cached {
+                        onFileReady(cached.url, false)
+                        if let decoded = await Self.decodeLocal(url: cached.url, maxPixelSize: 4096) {
+                            fullImage = decoded
+                            if previewImage == nil { onThumbnailReady(decoded) }
+                        } else if let img = UIImage(data: data) {
+                            fullImage = img
+                            if previewImage == nil { onThumbnailReady(img) }
+                        } else {
+                            failure = "Couldn't decode image"
+                        }
+                    } else {
+                        let routed = try? GramPreviewRouter.preview(data: data, name: name, mime: mime, cachedAt: nil)
+                        if case .quickLook(let url) = routed {
+                            onFileReady(url, true)
+                        }
+                        if let img = UIImage(data: data) {
+                            fullImage = img
+                            if previewImage == nil { onThumbnailReady(img) }
+                        } else {
+                            failure = "Couldn't decode image"
+                        }
+                    }
+                }
+            } catch is CancellationError {
+            } catch {
+                if previewImage == nil {
+                    if GuestError.classify(error) == .forbidden {
+                        failure = "This file is not shared with you."
+                    } else {
+                        failure = "Couldn't open the file: \((error as? APIError)?.message ?? error.localizedDescription)"
+                    }
                 }
             }
         }
