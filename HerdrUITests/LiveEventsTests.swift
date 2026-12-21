@@ -186,9 +186,7 @@ final class LiveEventsTests: XCTestCase {
         let search = app.textFields["agent-search"]
         XCTAssertTrue(search.exists(within: 5), "the search field opens")
         XCTAssertTrue(app.keyboards.firstMatch.exists(within: 5), "the software keyboard opens")
-        // Kept: let the open animation and 250 ms counter sample settle before taking baseline.
-        Thread.sleep(forTimeInterval: 1.0)
-        let before = renders(app)
+        let before = settledRenders(app)
         XCTAssertGreaterThan(before.home, 0, "the probe counts home renders: \(before)")
         XCTAssertGreaterThan(before.folders, 0, "the probe counts folder renders: \(before)")
         XCTAssertGreaterThan(before.panes, 0, "the opened panes were counted: \(before)")
@@ -219,10 +217,7 @@ final class LiveEventsTests: XCTestCase {
         clear.tap()
         XCTAssertTrue(poll(5, every: 0.25) { lenscaleFolder.exists && !firstIdle.exists },
                       "clearing search restores closed folders and collapsed Idle")
-
-        // Kept: let the 250 ms counter sample land.
-        Thread.sleep(forTimeInterval: 0.75)
-        let after = renders(app)
+        let after = settledRenders(app)
 
         // Starting and clearing a query may re-lay out the home once each (CI saw 2–3);
         // before the fix every keystroke re-evaluated it (6 for this sequence).
