@@ -13332,7 +13332,7 @@ final class GramBottomArrivalGate: @unchecked Sendable {
     let isEnabled: Bool
     private var headLists = 0
 
-    init(enabled: Bool = ProcessInfo.processInfo.environment["HERDR_MOCK_GRAM_BOTTOM_ARRIVAL"] == "1") {
+    init(enabled: Bool = UITestConfig.environment["HERDR_MOCK_GRAM_BOTTOM_ARRIVAL"] == "1") {
         self.isEnabled = enabled
     }
 

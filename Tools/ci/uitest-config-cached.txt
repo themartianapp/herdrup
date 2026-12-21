@@ -59,6 +59,7 @@ App/HerdrApp.swift: init(remaining: Int = Int(UITestConfig.environment["HERDR_MO
 App/HerdrApp.swift: init(enabled: Bool = UITestConfig.environment["HERDR_MOCK_GRAM_LIST_FAIL"] == "1") {
 App/HerdrApp.swift: init(enabled: Bool = UITestConfig.environment["HERDR_MOCK_GRAM_MARK_READ_FAIL"] == "1") {
 App/HerdrApp.swift: init(enabled: Bool = UITestConfig.environment["HERDR_MOCK_GRAM_WARM_ARRIVAL"] == "1") {
+App/HerdrApp.swift: init(enabled: Bool = UITestConfig.environment["HERDR_MOCK_GRAM_BOTTOM_ARRIVAL"] == "1") {
 App/HerdrApp.swift: static let keyframeRows =
 App/LiveEventsHarness.swift: static let shared = LiveEventsDriver(
 App/LiveTerminalView.swift: private static let steadyCaret: Bool = {
