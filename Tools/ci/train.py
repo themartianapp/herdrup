@@ -16,8 +16,9 @@ commits are its only record of who is in it: `step` reads the members back from 
 
 `step` says what the batch's checks mean: waiting, green, red, studio (every failure is a test
 runner the simulator would not launch: ask for a rerun, do not split) or stale (a member moved,
-closed, went red or lost its label: start again). `main_ahead` counts the commits on main that
-the batch was not tested with. It changes nothing unless told to: --split replaces a red batch with
+closed, went red or lost its label, or main has since changed a file the batch changes or one
+that affects everything: start again). `main_ahead` counts the commits on main that the batch was
+not tested with, `overlap` names those files. It changes nothing unless told to: --split replaces a red batch with
 its two halves, --land merges a green one at exactly the tested head.
 """
 import argparse
@@ -33,6 +34,8 @@ import urllib.request
 REPO = "themartianapp/herdrup"
 LABEL = "ci:batch"
 ALONE = (".github/", ".macserve.json", "Tools/ci/")
+# A change here can affect everything, so it never counts as separate from another change.
+SHARED = re.compile(r"^(\.github/|\.macserve\.json$|Tools/ci/|project\.yml$|(.*/)?Package\.(swift|resolved)$)")
 VERSION = re.compile(r"^[+-]\s*(MARKETING_VERSION|CURRENT_PROJECT_VERSION)\b", re.M)
 FAST = ("mac-evidence/fast/smoke", "mac-evidence/org-ios-sim-build-v1", "HerdrKit and SwiftTerm (Linux)")
 FULL = "mac-evidence/full/"
@@ -151,6 +154,17 @@ def verdict(checks, required):
     return ("waiting", open_) if open_ else ("green", [])
 
 
+def overlap(git, head, main):
+    """Files that make `head` untested on top of `main`: changed on both sides since they parted,
+    or on either side and shared by everything. A rename counts as both its names."""
+    fork = git("merge-base", head, main).stdout.strip()
+    if fork == git("rev-parse", main).stdout.strip():
+        return []
+    ours, theirs = (set(git("diff", "--no-renames", "--name-only", "-z", fork, side).stdout.split("\0")) - {""}
+                    for side in (head, main))
+    return sorted(ours & theirs | {f for f in ours | theirs if SHARED.match(f)})
+
+
 def only_launch_failures(cases):
     """True when no test failed for good and only the test runner did (see DESIGN.md, `font`)."""
     outcomes = {}
@@ -248,6 +262,23 @@ class Train:
         jobs = [latest.get(name.rsplit("/", 1)[-1]) for name in failed]
         return all(jobs) and all(only_launch_failures(get(f"/jobs/{j}/results")["cases"]) for j in jobs)
 
+    def land(self, number, head, result):
+        """Merges the batch onto the main that `result` was worked out for. GitHub cannot be told
+        to refuse another main, so the merge is checked again afterwards."""
+        main = result["main"]
+        if run("git", "ls-remote", "origin", "refs/heads/main").stdout.split()[0] != main:
+            result.update(state="waiting", checks=["main moved during this step"])
+            return
+        record = f"Tested at {head}. main_ahead: {result['main_ahead']}, overlap: none, main: {main}"
+        self.gh("pr", "merge", str(number), "--merge", "--match-head-commit", head, "--body", record)
+        result["state"] = "landed"
+        run("git", "fetch", "-q", "origin", "main")
+        merge = json.loads(self.gh("pr", "view", str(number), "--json", "mergeCommit"))["mergeCommit"]["oid"]
+        onto = run("git", "rev-parse", f"{merge}^1").stdout.strip()
+        result["merge"] = merge
+        if onto != main:
+            result.update(landed_on=onto, overlap=overlap(lambda *a: run("git", *a), head, onto))
+
     def step(self, number, split, land):
         pr = self.view(number)
         head = pr["headRefOid"]
@@ -259,7 +290,10 @@ class Train:
         gone = {m["number"]: why for m in members if (why := withdrawn(m, self.view(m["number"])))}
         if gone:
             return {**result, "state": "stale", "withdrawn": gone}
-        result["main_ahead"] = int(run("git", "rev-list", "--count", f"{head}..origin/main").stdout)
+        git = lambda *a, **k: run("git", *a, **k)
+        main = git("rev-parse", "origin/main").stdout.strip()
+        result.update(main=main, main_ahead=int(git("rev-list", "--count", f"{head}..{main}").stdout),
+                      overlap=overlap(git, head, main))
         required = self.api("branches/main")["protection"]["required_status_checks"]["contexts"]
         state, names = verdict(checks_of(pr), required)
         result.update(state=state, checks=names)
@@ -282,9 +316,10 @@ class Train:
                 h.get("pull_request", "nothing (it no longer merges cleanly)") for h in result["halves"]))
         elif state == "green" and pr["mergeable"] != "MERGEABLE":
             result["state"] = "stale" if pr["mergeable"] == "CONFLICTING" else "waiting"
+        elif state == "green" and result["overlap"]:
+            result["state"] = "stale"
         elif state == "green" and land:
-            self.gh("pr", "merge", str(number), "--merge", "--match-head-commit", head)
-            result["state"] = "landed"
+            self.land(number, head, result)
         return result
 
 

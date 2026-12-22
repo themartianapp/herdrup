@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import json
 import os
 import tempfile
 import unittest
@@ -94,6 +95,9 @@ class FakeGitHub(t.Train):
     def studio_only(self, head, failed):
         return self.launch
 
+    def land_somewhere_else(self):
+        """Hook: what happens on GitHub between the last check of main and the merge."""
+
     def gh(self, *args):
         self.log.append(args)
         if args[:2] == ("pr", "create"):
@@ -107,6 +111,16 @@ class FakeGitHub(t.Train):
             self.prs[int(args[2])]["state"] = "CLOSED"
         if args[:2] == ("pr", "edit"):
             self.prs[int(args[2])]["labels"] = [{"name": args[args.index("--add-label") + 1]}]
+        if args[:2] == ("pr", "merge"):
+            self.land_somewhere_else()
+            number = int(args[2])
+            t.run("git", "fetch", "-q", "origin")
+            t.run("git", "switch", "-q", "--detach", "origin/main")
+            t.run("git", "merge", "-q", "--no-ff", "-m", "land", self.prs[number]["headRefOid"])
+            t.run("git", "push", "-q", "origin", "HEAD:refs/heads/main")
+            self.prs[number]["mergeCommit"] = {"oid": t.run("git", "rev-parse", "HEAD").stdout.strip()}
+        if args[:2] == ("pr", "view"):
+            return json.dumps(self.prs[int(args[2])])
         if args[:2] == ("pr", "diff"):
             return self.diff
         return ""
@@ -168,7 +182,9 @@ class Trains(unittest.TestCase):
         merges = lambda: [a for a in self.train.log if a[:2] == ("pr", "merge")]
         self.assertEqual(merges(), [])
         self.assertEqual(self.train.step(3, False, True)["state"], "landed")
-        self.assertEqual(merges(), [("pr", "merge", "3", "--merge", "--match-head-commit", opened["head"])])
+        (merge,) = merges()
+        self.assertEqual(merge[:6], ("pr", "merge", "3", "--merge", "--match-head-commit", opened["head"]))
+        self.assertIn("main_ahead: 0, overlap: none", merge[-1])
 
     def test_a_withdrawn_member_or_a_conflict_with_main_never_lands(self):
         red = [{**GREEN[0], "conclusion": "FAILURE"}] + GREEN[1:]
@@ -229,6 +245,54 @@ class Trains(unittest.TestCase):
         self.commit("later", "1")
         self.git("push", "-q", "origin", "main")
         self.assertEqual(self.train.step(2, False, False)["main_ahead"], 1)
+
+    def main_gains(self, name, text):
+        self.git("fetch", "-q", "origin")
+        self.git("switch", "-q", "--detach", "origin/main")
+        Path(name).parent.mkdir(parents=True, exist_ok=True)
+        self.commit(name, text)
+        self.git("push", "-q", "origin", "HEAD:refs/heads/main")
+
+    def landing(self, *members):
+        """step --land of a new green batch holding pull requests that change these files."""
+        self.train = FakeGitHub([FULL])
+        self.train.open([self.pull(n, f, t.fresh_name()) for n, f in enumerate(members, 1)], t.fresh_name())
+        number = len(members) + 1
+        self.check(number, "SUCCESS")
+        return lambda: self.train.step(number, False, True)
+
+    def test_a_batch_lands_on_a_moved_main_only_when_nothing_overlaps(self):
+        step = self.landing("a", "b")
+        self.main_gains("other", "1")
+        result = step()
+        self.assertEqual((result["state"], result["main_ahead"], result["overlap"]), ("landed", 1, []))
+        for number, name in enumerate(("a", "project.yml", ".macserve.json", "Tools/ci/x", "Vendor/V/Package.swift")):
+            self.root = self.git("rev-parse", "origin/main")
+            step = self.landing("a", "b")
+            self.main_gains(name, f"main{number}")
+            result = step()
+            self.assertEqual(result["state"], "stale", name)
+            self.assertIn(name, result["overlap"])
+            self.assertFalse([a for a in self.train.log if a[:2] == ("pr", "merge")])
+
+    def test_a_shared_file_in_the_batch_overlaps_with_any_new_main(self):
+        step = self.landing("project.yml")
+        self.main_gains("other", "1")
+        self.assertEqual(step()["overlap"], ["project.yml"])
+
+    def test_main_moving_during_the_landing_stops_it_or_is_reported(self):
+        step = self.landing("a")
+        real = t.overlap
+        t.overlap = lambda *a: self.main_gains("late", "1") or []
+        try:
+            self.assertEqual(step()["state"], "waiting")
+        finally:
+            t.overlap = real
+        self.assertFalse([a for a in self.train.log if a[:2] == ("pr", "merge")])
+        self.train.land_somewhere_else = lambda: self.main_gains("project.yml", "1")
+        result = step()
+        self.assertEqual((result["state"], result["overlap"]), ("landed", ["project.yml"]))
+        self.assertNotEqual(result["landed_on"], result["main"])
 
     def test_a_split_that_failed_halfway_can_run_again(self):
         self.train.open([self.pull(1, "a", "1"), self.pull(2, "b", "2")], "train/x")

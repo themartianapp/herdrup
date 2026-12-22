@@ -290,7 +290,10 @@ whether it is green, red, stale, or failed only because a simulator refused to l
 runner. `step --split` replaces a red train with its two halves until one pull request is left;
 `step --land` merges a green one with a merge commit at the tested head, which marks every member
 merged. Taking the label off a member stops the train. `main_ahead` in the answer of `step` is
-how many commits main gained since the train was built; the full run did not include those.
+how many commits main gained since the train was built; the full run did not include those. The
+train may land on them only when they change no file it changes, and neither side changes the
+project file, a package manifest or CI; otherwise build it again. If main's own build goes red
+after a landing, suspect the train first: separate files can still break each other.
 Pull requests at review level 3, version bumps and CI changes ride alone.
 
 **Running a shard's tests on any Mac.** [`Tools/ci/ui-shard.sh`](../Tools/ci/ui-shard.sh) runs
