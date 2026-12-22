@@ -172,6 +172,20 @@ public struct AgentWakeTracker: Equatable, Sendable {
         guard let current = phases[paneID], !current.isAwake else { return }
         phases[paneID] = current.failingWake(error: error, attempts: attempts)
     }
+
+    /// Pane IDs whose tracked wake phase differs from `previous` (added, removed, or changed).
+    /// Used by `PaneWakeStore` to notify only the affected pane's per-key observer rather than
+    /// every kept-alive pane in the app.
+    public func changedPaneIDs(from previous: AgentWakeTracker) -> Set<String> {
+        var changed: Set<String> = []
+        for (paneID, phase) in phases where previous.phases[paneID] != phase {
+            changed.insert(paneID)
+        }
+        for paneID in previous.phases.keys where phases[paneID] == nil {
+            changed.insert(paneID)
+        }
+        return changed
+    }
 }
 
 /// Shared wording and timestamp formatting for sleeping (hibernated) agents.

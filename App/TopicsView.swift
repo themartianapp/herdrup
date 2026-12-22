@@ -1625,6 +1625,7 @@ private struct TopicChat: View {
         .overlay(alignment: .topLeading) { callsProbe }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("topic-chat")
+        .onDisappear { ReplyListener.shared.handleChatHidden() }
         .chatSheets(client: client, model: chat, viewer: viewer, presents: isActive, onOpenTerminal: onOpenTerminal)
     }
 

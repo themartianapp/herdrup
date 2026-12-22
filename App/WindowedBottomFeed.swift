@@ -1,3 +1,4 @@
+import HerdrKit
 import SwiftUI
 import UIKit
 
@@ -123,13 +124,43 @@ where Item.ID == String {
         // `scene-update` / `process-exit` watchdog kills. The owner's store, composer draft,
         // staged attachments, search and sheets live outside this view and stay intact.
         if scenePhase.mountsChat && isMounted {
-            mountedBody
+            FeedMountScope(
+                visibility: visibility,
+                onMount: { appearance += 1 },
+                onUnmount: {
+                    landed = false
+                    anchorID = nil
+                    visibility.initialScrollIssued = false
+                    visibility.rows.removeAll()
+                    visibility.rowsAtTop.removeAll()
+                    visibility.rowsAtVisibleTop.removeAll()
+                    visibility.atBottom = false
+                    visibility.sentinelOnScreen = false
+                    // During a search the inbox's next feed waits for the reader to bring the
+                    // sentinel in (see the page's `onChange(of: search)`).
+                    visibility.pageArmed = armedOnReturn()
+                    visibility.newestHold = nil
+                    visibility.followHold = nil
+                    // The phase is reported on transitions only: a feed that left mid-glide must not
+                    // come back still "moving".
+                    visibility.scrollMoving = false
+                    visibility.shownSearch = nil
+                    visibility.shownNewestRequest = nil
+                    visibility.shownFollowBottomRequest = nil
+                    onLeave()
+                    visibility.shrinkJump?.cancel()
+                    visibility.placeRestore?.cancel()
+                    visibility.placeRestore = nil
+                }
+            ) { mountID in
+                mountedBody(mountID: mountID)
+            }
         } else {
             Color.clear
         }
     }
 
-    private var mountedBody: some View {
+    private func mountedBody(mountID: UInt64) -> some View {
         let opening = openAt()
         return ScrollView {
             VStack(spacing: spacing) {
@@ -159,6 +190,7 @@ where Item.ID == String {
                                 .id(appearance)
                         }
                         .onDisappear {
+                            guard visibility.mountTracker.isCurrent(mountID) else { return }
                             visibility.sentinelOnScreen = false
                             visibility.rearmIfIdle()
                         }
@@ -192,6 +224,7 @@ where Item.ID == String {
                             }
                         }
                         .onDisappear {
+                            guard visibility.mountTracker.isCurrent(mountID) else { return }
                             visibility.rows.remove(item.id)
                             visibility.rowsAtTop.remove(item.id)
                             visibility.rowsAtVisibleTop.remove(item.id)
@@ -257,7 +290,10 @@ where Item.ID == String {
                     // Not the pending shrink jump: the feed's own onDisappear cancels it
                     // (this marker leaves only with the feed, but a jump scheduled just
                     // before must still run while the feed stays).
-                    .onDisappear { visibility.atBottom = false }
+                    .onDisappear {
+                        guard visibility.mountTracker.isCurrent(mountID) else { return }
+                        visibility.atBottom = false
+                    }
             }
             .padding(16)
             // How many messages the feed holds, so VoiceOver can say how long the list is
@@ -358,8 +394,6 @@ where Item.ID == String {
                 onBottomReached()
             }
         }
-        // Before the `.task` below, so the scroll loop already sees fresh reports.
-        .onAppear { appearance += 1 }
         // Oldest at the top, newest at the bottom: open at the newest, or at the owner's
         // `openAt` row. NOT
         // `.defaultScrollAnchor(.bottom)`: with it, growing the composer (which shrinks the
@@ -444,26 +478,6 @@ where Item.ID == String {
             guard !Task.isCancelled else { return }
             visibility.rearmIfIdle()
         }
-        .onDisappear {
-            landed = false
-            anchorID = nil
-            visibility.initialScrollIssued = false
-            // During a search the inbox's next feed waits for the reader to bring the
-            // sentinel in (see the page's `onChange(of: search)`).
-            visibility.pageArmed = armedOnReturn()
-            visibility.newestHold = nil
-            visibility.followHold = nil
-            // The phase is reported on transitions only: a feed that left mid-glide must not
-            // come back still "moving".
-            visibility.scrollMoving = false
-            visibility.shownSearch = nil
-            visibility.shownNewestRequest = nil
-            visibility.shownFollowBottomRequest = nil
-            onLeave()
-            visibility.shrinkJump?.cancel()
-            visibility.placeRestore?.cancel()
-            visibility.placeRestore = nil
-        }
         // Older rows landed above: put the previously-top message back at the top, so the
         // insert does not move what the reader is looking at. If the sentinel is still on
         // screen once that settles (the drawn rows do not fill the feed), the reader can see
@@ -487,13 +501,17 @@ where Item.ID == String {
                 // jumping (up to 3 s of it in all): a jump made while it moves is not a try,
                 // and the row has landed only once the feed is still.
                 // Bounded so a feed that cannot get there (it fits on screen) never spins.
+                // One budget for all motion waits (pre-jump and after a jump the feed carried):
+                // a jump made while the feed moves does not count a try, so only this ends a
+                // feed that never stops.
+                let maxMotionWaits = 50
                 var tries = 0, waits = 0
                 while tries < 10 {
                     // Superseded (the reader asked for the newest, or the feed left), also
                     // before the first jump: that owner already took over the paging; no more
                     // jumps.
                     guard !Task.isCancelled else { return }
-                    while visibility.scrollMoving, waits < 50 {
+                    while visibility.scrollMoving, waits < maxMotionWaits {
                         waits += 1
                         try? await Task.sleep(nanoseconds: 60_000_000)
                         guard !Task.isCancelled else { return }
@@ -502,7 +520,7 @@ where Item.ID == String {
                     try? await Task.sleep(nanoseconds: 60_000_000)
                     guard !Task.isCancelled else { return }
                     // The feed moved again after the jump: wait that out and jump again.
-                    if visibility.scrollMoving, waits < 50 { continue }
+                    if visibility.scrollMoving, waits < maxMotionWaits { continue }
                     if visibility.rowsAtTop.contains(id) { break }
                     tries += 1
                 }
@@ -560,10 +578,39 @@ where Item.ID == String {
     }
 }
 
+/// Gives each mounted `WindowedBottomFeed` instance its own `@State` mount token so an
+/// outgoing mount's `onDisappear` (and its rows'/markers' `onDisappear`) cannot clobber a
+/// newer mount that has already claimed `FeedVisibility`.
+private struct FeedMountScope<Content: View>: View {
+    let visibility: FeedVisibility
+    let onMount: () -> Void
+    let onUnmount: () -> Void
+    @ViewBuilder let content: (UInt64) -> Content
+    @State private var mountID: UInt64 = 0
+
+    var body: some View {
+        content(mountID)
+            .onAppear {
+                mountID = visibility.mountTracker.beginMount()
+                onMount()
+            }
+            .onDisappear {
+                let id = mountID
+                mountID = 0
+                if visibility.mountTracker.endMount(id) {
+                    onUnmount()
+                }
+            }
+    }
+}
+
 /// What of a `WindowedBottomFeed` is on screen, from the rows' and bottom marker's
 /// appear/disappear. A class held in the owner's `@State` so the callbacks can update it
 /// without re-rendering the page.
 final class FeedVisibility {
+    /// Active mount generation for `WindowedBottomFeed` (`FeedMountScope`): prevents a stale
+    /// disappearing mount's `onDisappear` from clobbering a newly mounted feed's shared state.
+    var mountTracker = FeedMountTracker()
     /// Feed rows on screen (inside the scroll view's visible bounds, not merely built).
     var rows: Set<String> = []
     /// Feed rows whose top sits at the top of the visible bounds: where an anchor scroll

@@ -143,9 +143,12 @@ public struct SyncShare: Equatable, Codable, Sendable {
     public var ownerName: String?
     public var machineLabel: String?
     public var shareGram: Bool?
+    public var folderID: String?
+    public var folderName: String?
 
     public init(relay: String, hostID: String, nodePub: String, guestID: String, agentName: String? = nil,
-                ownerName: String? = nil, machineLabel: String? = nil, shareGram: Bool? = nil) {
+                ownerName: String? = nil, machineLabel: String? = nil, shareGram: Bool? = nil,
+                folderID: String? = nil, folderName: String? = nil) {
         self.relay = relay
         self.hostID = hostID
         self.nodePub = nodePub
@@ -154,6 +157,8 @@ public struct SyncShare: Equatable, Codable, Sendable {
         self.ownerName = ownerName
         self.machineLabel = machineLabel
         self.shareGram = shareGram
+        self.folderID = folderID
+        self.folderName = folderName
     }
 
     enum CodingKeys: String, CodingKey {
@@ -165,6 +170,8 @@ public struct SyncShare: Equatable, Codable, Sendable {
         case ownerName = "owner_name"
         case machineLabel = "machine_label"
         case shareGram = "share_gram"
+        case folderID = "folder_id"
+        case folderName = "folder_name"
     }
 }
 
@@ -478,6 +485,8 @@ enum SyncValidation {
             try field("agent_name", share.agentName.map { text($0, max: 128) })
             try field("owner_name", share.ownerName.map { text($0, max: 64) })
             try field("machine_label", share.machineLabel.map { text($0, max: 128) })
+            try field("folder_id", share.folderID.map { text($0, max: 128) })
+            try field("folder_name", share.folderName.map { text($0, max: 128) })
         }
     }
 

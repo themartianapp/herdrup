@@ -475,13 +475,7 @@ struct GramView: View {
         #if DEBUG
         let _ = debugTouchRedraws
         #endif
-        return Group {
-            if hSizeClass == .regular {
-                iPadBody
-            } else {
-                phoneBody
-            }
-        }
+        return feedBody
         .background(Palette.ground.ignoresSafeArea())
         .background { gramKeyboardShortcuts }
         #if DEBUG
@@ -556,6 +550,11 @@ struct GramView: View {
             } else {
                 readTracker.resetBackoff()
             }
+        }
+        // When unfolding/folding or resizing across compact <-> regular, bubbles change width
+        // and height so additional unread rows may enter view; sweep once layout settles.
+        .onChange(of: hSizeClass) { _, _ in
+            schedulePostLayoutReadSweep()
         }
         // An inherited sidebar query opens the compact editor. Keep that editing intent
         // after the final backspace; only the explicit close action dismisses the field.
@@ -709,21 +708,34 @@ struct GramView: View {
     /// compared in it (`onFeedPlacementChange(visibleTop:)`).
     static let feedPageSpace = "gram-page"
 
-    /// iPhone / compact width: a single column — the feed with the nav bar (back, the senders'
-    /// avatar group over the "Gram ›" pill, search and Saved) floating over its top, then the
-    /// banner and the composer.
-    private var phoneBody: some View {
+    /// Shared layout root for both compact (iPhone / iPhone Duo cover) and regular (iPhone Duo
+    /// unfolded / iPad / Mac) widths. Keeping `content`, `measuredBanner` and `composer` under
+    /// one SwiftUI structural identity ensures compact <-> regular transitions never tear down
+    /// `WindowedBottomFeed` or let an outgoing branch's `onDisappear` clobber the shared
+    /// `feedVisibility` and `didInitialScroll` state.
+    ///
+    /// `conversationColumn()` and `conversationColumnResizer()` both gate on `sizeClass == .regular`
+    /// internally (`ConversationColumn.swift`), so compact width keeps its full-width layout with
+    /// no handles, while regular width shares Chat's resizable conversation column (#541).
+    private var feedBody: some View {
         VStack(spacing: 0) {
             content
+                // Under the floating header: its trailing controls sit at the column's edge,
+                // and stay tappable there; the readout shows below it.
+                .conversationColumnResizer(.gram, readoutTop: headerBottom)
                 .gramFloatingHeader {
-                    header
+                    headerBar
+                        .conversationColumn()
                         .onGeometryChange(for: CGFloat.self) { proxy in
                             proxy.frame(in: .named(Self.feedPageSpace)).maxY
                         } action: { if abs($0 - headerBottom) > 0.5 { headerBottom = $0 } }
                 }
+            // The banner and composer share the feed's column on regular width (full width on compact).
             measuredBanner
+                .conversationColumn()
             composer
                 .environment(\.composerEditorRoom, composerRoom)
+                .conversationColumn()
                 // The composer must ALWAYS fit: it holds the only way to send. Without a
                 // priority it is just another default-priority row, so when attachments add
                 // the chips strip and the progress block the stack's minimum can exceed the
@@ -750,50 +762,19 @@ struct GramView: View {
         .coordinateSpace(.named(Self.feedPageSpace))
     }
 
+    @ViewBuilder
+    private var headerBar: some View {
+        if hSizeClass == .regular {
+            iPadHeader
+        } else {
+            header
+        }
+    }
+
     /// The banner in a stack that reports its height, 0 included (an empty view would not).
     private var measuredBanner: some View {
         VStack(spacing: 0) { bannerView }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if abs($0 - bannerHeight) > 0.5 { bannerHeight = $0 } }
-    }
-
-    /// Regular width: the message feed with the avatar-group header floating over its top,
-    /// then the composer. The Inbox/Saved selector, search, Read all and refresh are rendered
-    /// by the host in the app's real `NavigationSplitView` sidebar, exactly like the agents list.
-    ///
-    /// This page used to draw its OWN 260pt rail here, which on iPad and Mac put a second
-    /// sidebar next to the split view's own column — and that column was rendering an empty
-    /// `Spacer()` for this section, so the screen showed one empty system sidebar and one
-    /// hand-rolled one. Reuses the SAME `content` / `bannerView` / `composer` as the phone, so
-    /// every send/attach/poll behaviour is identical.
-    ///
-    /// The feed, header, banner and composer share the conversation column Chat uses
-    /// (`conversationColumn`), at the one width the reader sets from either page's edge
-    /// handles (#541). The column reads the width itself, so a drag never re-runs this body.
-    private var iPadBody: some View {
-        VStack(spacing: 0) {
-            content
-                // Under the floating header: its trailing controls sit at the column's edge,
-                // and stay tappable there; the readout shows below it.
-                .conversationColumnResizer(.gram, readoutTop: headerBottom)
-                .gramFloatingHeader {
-                    iPadHeader
-                        .conversationColumn()
-                        .onGeometryChange(for: CGFloat.self) { proxy in
-                            proxy.frame(in: .named(Self.feedPageSpace)).maxY
-                        } action: { if abs($0 - headerBottom) > 0.5 { headerBottom = $0 } }
-                }
-            // The banner and composer share the feed's column, so the field lines up under
-            // the messages instead of spanning the whole detail pane.
-            measuredBanner
-                .conversationColumn()
-            composer
-                .environment(\.composerEditorRoom, composerRoom)
-                .conversationColumn()
-                .layoutPriority(1)   // see phoneBody: the composer must always fit
-                .zIndex(1)           // see phoneBody: the @-mention list floats over the feed
-        }
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if abs($0 - pageHeight) > 0.5 { pageHeight = $0 } }
-        .coordinateSpace(.named(Self.feedPageSpace))
     }
 
     /// iPad / Mac: the same avatar group and "Gram ›" pill as the phone, centred at the top

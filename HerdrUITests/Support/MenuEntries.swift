@@ -18,18 +18,23 @@ extension XCUIApplication {
 /// before the menu opens, and the menu is closed once that count is back. Unlike its items or
 /// its opening rectangle, the count does not change while a menu that moves, resizes or swaps
 /// its items stays open (iOS 27 presents a menu as one extra collection view, iPhone and iPad).
+/// The one way to get one is `open(by:in:)`, which counts before it taps, so the baseline can
+/// never be taken with the menu already open.
 struct MenuContainer {
     let app: XCUIApplication
     private let before: Int
 
-    /// Call before the tap that opens the menu.
-    init(_ app: XCUIApplication) {
+    private init(_ app: XCUIApplication) {
         self.app = app
         before = app.collectionViews.count
     }
 
-    func waitForOpen(timeout: TimeInterval = 5) -> Bool {
-        poll(timeout, every: 0.2) { app.collectionViews.count > before }
+    /// Counts the app's collection views, taps `control` and waits for the menu's container;
+    /// nil when no menu opened in `timeout`.
+    static func open(by control: XCUIElement, in app: XCUIApplication, timeout: TimeInterval = 5) -> MenuContainer? {
+        let menu = MenuContainer(app)
+        control.tap()
+        return poll(timeout, every: 0.2) { app.collectionViews.count > menu.before } ? menu : nil
     }
 
     func waitForClosed(timeout: TimeInterval = 5) -> Bool {

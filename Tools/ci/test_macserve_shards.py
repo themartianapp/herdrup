@@ -17,6 +17,10 @@ shards above still run before merge. It may overlap them, but only as a subset: 
 selector's class runs whole in an iPhone shard, so the full tier never misses what smoke runs.
 Smoke does not count as a class's home. macserve refuses a shard with more than 32 selectors.
 
+The `captures` shard is on demand (no PR runs it): it holds the capture-only classes, which
+attach screenshots and assert little. A class there has no iPhone home, so the shard must name
+exactly CAPTURE_CLASSES: moving an ordinary class into it would silently drop it from PRs.
+
 `iphone-3` is STAGED: macserve's policy does not run it yet (phobos, gitmoot 599838). Until the
 policy revision that adds mac-evidence/full/iphone-3 is live and has posted on a canary head, its
 classes keep their homes in iphone-app/iphone-terminal, so it may only repeat whole classes
@@ -35,6 +39,12 @@ IPHONE_SHARDS = ("iphone-terminal", "iphone-app")
 SMOKE_SHARD = "smoke"
 STAGED_IPHONE_SHARD = "iphone-3"
 CAPTURES_SHARD = "captures"
+# Capture-only classes: they exist to attach screenshots, not to catch regressions.
+CAPTURE_CLASSES = {
+    "HerdrUITests/ChatScreenshotTests",
+    "HerdrUITests/StoreScreenshotTests",
+    "HerdrUITests/WidgetGalleryTests",
+}
 MAX_SELECTORS = 32
 
 
@@ -88,6 +98,10 @@ class MacserveShardTests(unittest.TestCase):
             self.assertTrue(homes or key in whole["ipad"],
                             "%s is in no shard: add it to %s, or to ipad if it is iPad-only" % (key, IPHONE_SHARDS))
         self.assertTrue(self.script_classes <= set(self.classes), "DESKTOP_REFERENCE_CLASSES names a missing class")
+
+    def test_captures_holds_exactly_the_capture_only_classes(self):
+        self.assertEqual(set(self.ui[CAPTURES_SHARD]), CAPTURE_CLASSES,
+                         "%s is on demand: only CAPTURE_CLASSES may skip the PR shards" % CAPTURES_SHARD)
 
     def test_smoke_is_a_subset_of_the_iphone_shards(self):
         smoke = self.ui[SMOKE_SHARD]
