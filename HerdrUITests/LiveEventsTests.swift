@@ -237,6 +237,13 @@ final class LiveEventsTests: XCTestCase {
                                  "each non-empty keystroke must filter at most once: \(before) → \(after)")
         XCTAssertLessThanOrEqual(after.folders - before.folders, 15,
                                  "unchanged folders must skip redraws and not rebuild across every keystroke: \(before) → \(after)")
+
+        // Left alone, the home does not redraw: a background poll that found nothing new used
+        // to, which on a slow simulator also ate the typing budget above. The wait is the
+        // measurement: it spans one 15 s session poll.
+        Thread.sleep(forTimeInterval: 17)
+        let idle = renders(app)
+        XCTAssertEqual(idle.home, after.home, "an idle home must not redraw: \(after) → \(idle)")
     }
 
     /// Bounded search cost on a 150-agent foldered roster + per-pane wake isolation:

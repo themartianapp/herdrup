@@ -4313,6 +4313,7 @@ struct TerminalHomeView: View {
     /// many agents need you in each of the others, every 15 s. A machine whose herdr has no
     /// sessions (or a failed listing) shows no pills. If the session this home is on is no
     /// longer running (stopped since it was remembered), it moves back to the default one.
+    /// State is written only when it changed: an equal value still redraws the whole home.
     @MainActor
     private func watchSessions() async {
         while !Task.isCancelled {
@@ -4322,7 +4323,7 @@ struct TerminalHomeView: View {
                     onSwitchSession(nil)
                     return
                 }
-                runningSessions = running
+                if running != runningSessions { runningSessions = running }
                 sessionCache?.setRunningSessions(running)
                 var counts: [String: Int] = [:]
                 if running.count >= 2 {
@@ -4334,8 +4335,8 @@ struct TerminalHomeView: View {
                         }
                     }
                 }
-                otherSessionsNeedYou = counts
-            } else {
+                if counts != otherSessionsNeedYou { otherSessionsNeedYou = counts }
+            } else if !runningSessions.isEmpty {
                 runningSessions = []
             }
             try? await Task.sleep(nanoseconds: 15_000_000_000)
