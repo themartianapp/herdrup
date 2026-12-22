@@ -94,7 +94,9 @@ final class LiveEventsTests: XCTestCase {
 
         app.buttons["live-emit-burst"].tap()
         let last = row(app, "w1:p049")
-        XCTAssertTrue(poll(8, every: 0.25) { last.value as? String == "needs you" },
+        // Long: on a loaded simulator one query over the 105 rows takes seconds and holds the
+        // app's main thread. The budgets below are what this test measures, not the time.
+        XCTAssertTrue(poll(30, every: 0.25) { last.value as? String == "needs you" },
                       "the burst's last event should move its row into needs you")
         XCTAssertEqual(first.value as? String, "needs you", "every event of the burst is applied")
         // Kept: the probe polls every 250 ms; the trailing publication and its renders land.
