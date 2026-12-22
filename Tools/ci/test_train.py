@@ -6,9 +6,10 @@ from pathlib import Path
 
 import train as t
 
-LABELED = {"event": "labeled", "label": {"name": t.LABEL}}
+LABELED = {"event": "labeled", "label": {"name": t.LABEL}, "created_at": "2026-12-22T10:05:00Z"}
 PUSH = {"event": "committed"}
-GREEN = [{"name": n, "conclusion": "SUCCESS"} for n in t.FAST]
+GREEN = [{"name": n, "conclusion": "SUCCESS", "startedAt": "2026-12-22T10:0%d:00Z" % i} for i, n in enumerate(t.FAST, 1)]
+FULL = t.FULL + "ipad"
 
 
 def pr(**changes):
@@ -17,21 +18,27 @@ def pr(**changes):
 
 class TrainPlan(unittest.TestCase):
     def test_a_labelled_green_pull_request_may_join(self):
-        self.assertIsNone(t.refusal(pr(), [PUSH, LABELED]))
+        self.assertIsNone(t.refusal(pr()))
+        self.assertTrue(t.labelled_head([PUSH, LABELED], GREEN))
 
     def test_a_push_or_force_push_after_the_label_refuses(self):
         for later in (PUSH, {"event": "head_ref_force_pushed"}):
-            self.assertIn("head changed", t.refusal(pr(), [PUSH, LABELED, later]))
-        self.assertIsNone(t.refusal(pr(), [LABELED, PUSH, LABELED]), "labelled again at the new head")
-        self.assertIn("head changed", t.refusal(pr(), [PUSH, {"event": "labeled", "label": {"name": "bug"}}]))
+            self.assertFalse(t.labelled_head([PUSH, LABELED, later], GREEN))
+        self.assertTrue(t.labelled_head([LABELED, PUSH, LABELED], GREEN), "labelled again at the new head")
+        self.assertFalse(t.labelled_head([PUSH, {**LABELED, "label": {"name": "bug"}}], GREEN))
+
+    def test_a_commit_older_than_the_label_but_pushed_after_it_refuses(self):
+        late = [{**c, "startedAt": "2026-12-22T10:10:00Z"} for c in GREEN]
+        self.assertFalse(t.labelled_head([PUSH, LABELED], late))
+        self.assertFalse(t.labelled_head([PUSH, LABELED], []), "no check says when the head arrived")
 
     def test_missing_failed_or_pending_fast_checks_refuse(self):
         for checks in (GREEN[1:], [{"name": t.FAST[0], "conclusion": "FAILURE"}] + GREEN[1:],
                        [{"name": t.FAST[0], "conclusion": "", "state": "PENDING"}] + GREEN[1:]):
-            self.assertIn(t.FAST[0], t.refusal(pr(statusCheckRollup=checks), [LABELED]))
+            self.assertIn(t.FAST[0], t.refusal(pr(statusCheckRollup=checks)))
 
     def test_another_base_refuses(self):
-        self.assertIn("targets", t.refusal(pr(baseRefName="release"), [LABELED]))
+        self.assertIn("targets", t.refusal(pr(baseRefName="release")))
 
     def test_who_rides_alone(self):
         self.assertIsNone(t.solo("level2_background", ["App/ChatView.swift"], "+let x = 1\n"))
@@ -50,12 +57,16 @@ class TrainPlan(unittest.TestCase):
         self.assertEqual(numbers(), [])
 
     def test_what_the_checks_mean(self):
-        required = ["a", "b"]
-        self.assertEqual(t.verdict({"a": "SUCCESS", "b": "SUCCESS", "x": "FAILURE"}, required), ("green", []))
+        required = [t.FULL + "a", "b"]
+        a = required[0]
+        self.assertEqual(t.verdict({a: "SUCCESS", "b": "SUCCESS", "x": "FAILURE"}, required), ("green", []))
         for other in ("", "PENDING", "SKIPPED", "CANCELLED", None):
-            self.assertEqual(t.verdict({"a": "SUCCESS", "b": other}, required), ("waiting", ["b"]), other)
-        self.assertEqual(t.verdict({"a": "SUCCESS"}, required), ("waiting", ["b"]))
-        self.assertEqual(t.verdict({"a": "FAILURE", "b": ""}, required), ("red", ["a"]))
+            self.assertEqual(t.verdict({a: "SUCCESS", "b": other}, required), ("waiting", ["b"]), other)
+        self.assertEqual(t.verdict({a: "SUCCESS"}, required), ("waiting", ["b"]))
+        self.assertEqual(t.verdict({a: "FAILURE", "b": ""}, required), ("red", [a]))
+        for none in ([], ["b"]):
+            with self.assertRaisesRegex(RuntimeError, "requires no"):
+                t.verdict({"b": "SUCCESS"}, none)
 
     def test_only_launch_failures(self):
         case = lambda name, outcome: {"id": name, "outcome": outcome}
@@ -69,8 +80,8 @@ class TrainPlan(unittest.TestCase):
 class FakeGitHub(t.Train):
     """Train over a real git remote, with GitHub's side held in `prs`."""
     def __init__(self, required):
-        super().__init__("o/r", None)
-        self.prs, self.required, self.log, self.launch = {}, required, [], False
+        super().__init__(None)
+        self.prs, self.required, self.log, self.launch, self.diff = {}, required, [], False, ""
 
     def view(self, number):
         return self.prs[number]
@@ -90,10 +101,14 @@ class FakeGitHub(t.Train):
             name = args[args.index("--head") + 1]
             head = t.run("git", "ls-remote", "origin", f"refs/heads/{name}").stdout.split()[0]
             self.prs[number] = {"number": number, "title": args[-1], "state": "OPEN", "mergeable": "MERGEABLE",
-                                "headRefOid": head, "headRefName": name, "baseRefName": "main", "statusCheckRollup": []}
+                                "headRefOid": head, "headRefName": name, "baseRefName": "main", "statusCheckRollup": [], "labels": []}
             return f"https://x/pull/{number}\n"
         if args[:2] == ("pr", "close"):
             self.prs[int(args[2])]["state"] = "CLOSED"
+        if args[:2] == ("pr", "edit"):
+            self.prs[int(args[2])]["labels"] = [{"name": args[args.index("--add-label") + 1]}]
+        if args[:2] == ("pr", "diff"):
+            return self.diff
         return ""
 
 
@@ -112,7 +127,7 @@ class Trains(unittest.TestCase):
         self.git("switch", "-q", "-C", "main")
         self.root = self.commit("base", "0")
         self.git("push", "-q", "origin", "main")
-        self.train = FakeGitHub(["full"])
+        self.train = FakeGitHub([FULL])
 
     def git(self, *args):
         return t.run("git", *args).stdout.strip()
@@ -131,11 +146,11 @@ class Trains(unittest.TestCase):
         self.git("push", "-q", "--force", "origin", f"HEAD:refs/heads/pr{number}")
         self.train.prs[number] = {"number": number, "title": f"title {number}", "state": "OPEN", "isDraft": True,
                                   "mergeable": "MERGEABLE", "headRefOid": head, "headRefName": f"pr{number}",
-                                  "baseRefName": "main", "statusCheckRollup": GREEN}
+                                  "baseRefName": "main", "statusCheckRollup": GREEN, "labels": [{"name": t.LABEL}]}
         return {"number": number, "title": f"title {number}", "head": head}
 
     def check(self, number, conclusion):
-        self.train.prs[number]["statusCheckRollup"] = [{"name": "full", "conclusion": conclusion}]
+        self.train.prs[number]["statusCheckRollup"] = [{"name": FULL, "conclusion": conclusion}]
 
     def test_a_conflicting_member_is_left_out_and_the_batch_records_the_rest(self):
         members = [self.pull(1, "a", "1"), self.pull(2, "a", "2"), self.pull(3, "b", "3")]
@@ -155,14 +170,17 @@ class Trains(unittest.TestCase):
         self.assertEqual(self.train.step(3, False, True)["state"], "landed")
         self.assertEqual(merges(), [("pr", "merge", "3", "--merge", "--match-head-commit", opened["head"])])
 
-    def test_a_moved_or_closed_member_or_a_conflict_with_main_never_lands(self):
-        for change in ({"headRefOid": "0" * 40}, {"state": "CLOSED"}):
-            self.train = FakeGitHub(["full"])
-            self.train.open([self.pull(1, "a", "1"), self.pull(2, "b", "2")], "train/y" + str(len(change)) + change.get("state", ""))
+    def test_a_withdrawn_member_or_a_conflict_with_main_never_lands(self):
+        red = [{**GREEN[0], "conclusion": "FAILURE"}] + GREEN[1:]
+        for change, why in (({"headRefOid": "0" * 40}, "head changed"), ({"state": "CLOSED"}, "closed"),
+                            ({"labels": []}, "was removed"), ({"statusCheckRollup": red}, "checks red")):
+            self.train = FakeGitHub([FULL])
+            self.train.open([self.pull(1, "a", "1"), self.pull(2, "b", "2")], t.fresh_name())
             self.check(3, "SUCCESS")
             self.train.prs[2].update(change)
             result = self.train.step(3, True, True)
-            self.assertEqual((result["state"], result["moved"]), ("stale", [2]))
+            self.assertEqual((result["state"], list(result["withdrawn"])), ("stale", [2]))
+            self.assertIn(why, result["withdrawn"][2])
             self.assertFalse([a for a in self.train.log if a[:2] in (("pr", "merge"), ("pr", "close"))])
             self.train.prs[2] = {**self.train.prs[1], "number": 2, "headRefOid": self.git("rev-parse", "origin/pr2")}
             for mergeable, state in (("CONFLICTING", "stale"), ("UNKNOWN", "waiting")):
@@ -192,18 +210,71 @@ class Trains(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "not one of its merges"):
             self.train.step(3, False, True)
 
-    def test_plan_takes_named_pull_requests_without_the_label(self):
-        self.pull(1, "a", "1")
-        self.pull(2, "b", "2")
-        self.train.prs[2]["statusCheckRollup"] = []
+    def test_a_merge_with_content_of_its_own_is_refused(self):
+        self.train.open([self.pull(1, "a", "1"), self.pull(2, "b", "2")], "train/x")
+        self.git("switch", "-q", "--detach", self.train.prs[3]["headRefOid"])
+        Path("extra").write_text("1")
+        self.git("add", "extra")
+        self.git("commit", "-q", "--amend", "--no-edit")
+        self.git("push", "-q", "--force", "origin", "HEAD:refs/heads/train/x")
+        self.train.prs[3]["headRefOid"] = self.git("rev-parse", "HEAD")
+        self.check(3, "SUCCESS")
+        with self.assertRaisesRegex(RuntimeError, "not a plain merge"):
+            self.train.step(3, False, True)
+
+    def test_step_says_how_far_main_moved(self):
+        self.train.open([self.pull(1, "a", "1")], "train/x")
+        self.assertEqual(self.train.step(2, False, False)["main_ahead"], 0)
+        self.git("switch", "-q", "main")
+        self.commit("later", "1")
+        self.git("push", "-q", "origin", "main")
+        self.assertEqual(self.train.step(2, False, False)["main_ahead"], 1)
+
+    def test_a_split_that_failed_halfway_can_run_again(self):
+        self.train.open([self.pull(1, "a", "1"), self.pull(2, "b", "2")], "train/x")
+        self.check(3, "FAILURE")
+        real, calls = self.train.open, []
+        def flaky(members, name):
+            calls.append(name)
+            if len(calls) == 2:
+                raise RuntimeError("GitHub is down")
+            return real(members, name)
+        self.train.open = flaky
+        with self.assertRaisesRegex(RuntimeError, "down"):
+            self.train.step(3, True, False)
+        self.assertEqual((self.train.prs[3]["state"], self.train.prs[4]["state"]), ("OPEN", "CLOSED"))
+        self.assertEqual([h["merged"] for h in self.train.step(3, True, False)["halves"]], [[1], [2]])
+
+    def test_a_member_inside_an_earlier_one_is_left_out(self):
+        first = self.pull(1, "a", "1")
+        opened = self.train.open([first, {**first, "number": 2}], "train/x")
+        self.assertEqual((opened["merged"], [o["number"] for o in opened["left_out"]]), ([1], [2]))
+
+    def leveled(self, call):
         real, t.run = t.run, lambda *a, **k: (type("R", (), {"stdout": "level: level2_background\n"})
                                              if a[0] == "gitmoot" else real(*a, **k))
         try:
-            plan = self.train.plan(4, [1, 2])
+            return call()
         finally:
             t.run = real
+
+    def test_named_pull_requests_need_no_label_and_start_adds_it(self):
+        for number, name in ((1, "a"), (2, "b")):
+            self.pull(number, name, "1")
+            self.train.prs[number]["labels"] = []
+        self.train.prs[2]["statusCheckRollup"] = []
+        plan = self.leveled(lambda: self.train.plan(4, [1, 2]))
         self.assertEqual([m["number"] for m in plan["members"]], [1])
         self.assertEqual([r["number"] for r in plan["refused"]], [2])
+        self.assertEqual(self.train.prs[1]["labels"], [], "plan changes nothing")
+        self.assertEqual(self.leveled(lambda: self.train.start(4, [1, 2]))["merged"], [1])
+        self.assertEqual(self.train.step(3, False, False)["state"], "waiting")
+
+    def test_a_file_moved_out_of_a_ci_path_rides_alone(self):
+        self.pull(1, "a", "1")
+        self.train.diff = "diff --git a/Tools/ci/x.py b/docs/x.py\nrename from Tools/ci/x.py\n"
+        plan = self.leveled(lambda: self.train.plan(4, [1]))
+        self.assertIn("Tools/ci/x.py", plan["members"][0]["solo"])
 
 
 if __name__ == "__main__":

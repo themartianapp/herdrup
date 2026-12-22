@@ -5,8 +5,8 @@
     python3 Tools/ci/train.py start [--members N N ...]     build the batch, push it, open its PR
     python3 Tools/ci/train.py step TRAIN_PR [--split] [--land]
 
-A pull request joins when it carries the `ci:batch` label (or is named with --members), targets
-main, its fast checks pass and its head is still the commit that was labelled. It rides alone
+A pull request joins when it carries the `ci:batch` label, targets main, its fast checks pass and
+its head is still the commit that was labelled. Naming it with --members labels it at its head. It rides alone
 when its review level is level3_required (or unknown), it changes a version, or it changes CI
 itself (ALONE). Members stay drafts, so only the batch's own pull request buys a full run.
 
@@ -15,23 +15,28 @@ batch lands; one that does not merge cleanly is left out, never resolved here. T
 commits are its only record of who is in it: `step` reads the members back from them.
 
 `step` says what the batch's checks mean: waiting, green, red, studio (every failure is a test
-runner the simulator would not launch: ask for a rerun, do not split) or stale (a member moved
-or closed: start again). It changes nothing unless told to: --split replaces a red batch with
+runner the simulator would not launch: ask for a rerun, do not split) or stale (a member moved,
+closed, went red or lost its label: start again). `main_ahead` counts the commits on main that
+the batch was not tested with. It changes nothing unless told to: --split replaces a red batch with
 its two halves, --land merges a green one at exactly the tested head.
 """
 import argparse
 import json
 import re
+import secrets
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.request
 
+REPO = "themartianapp/herdrup"
 LABEL = "ci:batch"
 ALONE = (".github/", ".macserve.json", "Tools/ci/")
 VERSION = re.compile(r"^[+-]\s*(MARKETING_VERSION|CURRENT_PROJECT_VERSION)\b", re.M)
 FAST = ("mac-evidence/fast/smoke", "mac-evidence/org-ios-sim-build-v1", "HerdrKit and SwiftTerm (Linux)")
+FULL = "mac-evidence/full/"
+FAILED = ("FAILURE", "ERROR", "TIMED_OUT")
 
 
 def run(*args, check=True):
@@ -41,28 +46,45 @@ def run(*args, check=True):
     return done
 
 
-def labelled_head(timeline):
-    """True when LABEL was added and the head has not moved since (a force-push is a move)."""
-    moved = True
+def checks_of(pr):
+    return {c.get("name") or c.get("context"): (c.get("conclusion") or c.get("state") or "").upper()
+            for c in pr["statusCheckRollup"]}
+
+
+def labelled_head(timeline, rollup):
+    """True when LABEL was added at the current head. GitHub lists a commit by its commit date, so
+    one pushed after the label can sit before it: the head's checks must have started first too."""
+    labelled = None
     for event in timeline:
         kind = event.get("event")
         if kind == "labeled" and event.get("label", {}).get("name") == LABEL:
-            moved = False
+            labelled = event["created_at"]
         elif kind in ("committed", "head_ref_force_pushed"):
-            moved = True
-    return not moved
+            labelled = None
+    started = [c["startedAt"] for c in rollup if c.get("startedAt")]
+    return bool(labelled and started) and min(started) < labelled
 
 
-def refusal(pr, timeline):
+def refusal(pr):
     """Why `pr` cannot join any batch now, or None."""
     if pr["baseRefName"] != "main":
         return f"targets {pr['baseRefName']}"
-    if not labelled_head(timeline):
-        return f"head changed after {LABEL} was added"
-    checks = {c.get("name") or c.get("context"): (c.get("conclusion") or c.get("state") or "").upper()
-              for c in pr["statusCheckRollup"]}
+    checks = checks_of(pr)
     waiting = [name for name in FAST if checks.get(name) != "SUCCESS"]
     return f"fast checks not green: {', '.join(waiting)}" if waiting else None
+
+
+def withdrawn(member, now):
+    """Why a batch may no longer carry `member`, whose pull request is `now`, or None."""
+    if now["state"] != "OPEN":
+        return now["state"].lower()
+    if now["headRefOid"] != member["head"]:
+        return "head changed"
+    if LABEL not in [label["name"] for label in now["labels"]]:
+        return f"{LABEL} was removed"
+    checks = checks_of(now)
+    red = [name for name in FAST if checks.get(name) in FAILED]
+    return f"fast checks red: {', '.join(red)}" if red else None
 
 
 def solo(level, files, diff):
@@ -90,9 +112,12 @@ def merge_all(members, git):
     merged, out = [], []
     for m in members:
         message = f"Merge pull request #{m['number']}: {m['title']}"
+        before = git("rev-parse", "HEAD").stdout
         if git("merge", "-q", "--no-ff", "-m", message, m["head"], check=False).returncode:
             git("merge", "--abort", check=False)
             out.append({"number": m["number"], "why": "does not merge cleanly onto the batch"})
+        elif git("rev-parse", "HEAD").stdout == before:
+            out.append({"number": m["number"], "why": "already contained in main or an earlier member"})
         else:
             merged.append(m)
     return merged, out
@@ -100,13 +125,16 @@ def merge_all(members, git):
 
 def members_of(git, base, head):
     """[{number, title, head}] read back from the batch's merge commits, oldest first. Any
-    other commit on the batch is untested by its pull requests' reviews, so it is refused."""
+    other commit, or a merge with content of its own, was in no member's review: refused."""
     members = []
     for line in git("log", "--first-parent", "--reverse", "--format=%H%x09%P%x09%s", f"{base}..{head}").stdout.splitlines():
         sha, parents, subject = line.split("\t", 2)
         found = re.match(r"Merge pull request #(\d+): (.*)$", subject)
         if not found or len(parents.split()) != 2:
             raise RuntimeError(f"{sha[:8]} on the batch is not one of its merges: {subject}")
+        clean = git("merge-tree", "--write-tree", *parents.split(), check=False)
+        if clean.returncode or clean.stdout.strip() != git("rev-parse", f"{sha}^{{tree}}").stdout.strip():
+            raise RuntimeError(f"{sha[:8]} on the batch is not a plain merge of its member: {subject}")
         members.append({"number": int(found[1]), "title": found[2], "head": parents.split()[1]})
     return members
 
@@ -114,7 +142,9 @@ def members_of(git, base, head):
 def verdict(checks, required):
     """(waiting|green|red, names). A required check that is missing, skipped or cancelled is
     neither green nor a reason to split."""
-    failed = [n for n in required if checks.get(n) in ("FAILURE", "ERROR", "TIMED_OUT")]
+    if not any(name.startswith(FULL) for name in required):
+        raise RuntimeError(f"main requires no {FULL} check, so nothing here proves a batch")
+    failed = [n for n in required if checks.get(n) in FAILED]
     if failed:
         return "red", failed
     open_ = [n for n in required if checks.get(n) != "SUCCESS"]
@@ -130,32 +160,38 @@ def only_launch_failures(cases):
     return bool(red) and all("encountered an error" in name for name in red)
 
 
+def fresh_name():
+    return time.strftime("train/%Y%m%d-%H%M%S-", time.gmtime()) + secrets.token_hex(2)
+
+
 class Train:
-    def __init__(self, repo, macserve):
-        self.repo, self.macserve = repo, macserve
+    def __init__(self, macserve):
+        self.macserve = macserve
 
     def gh(self, *args):
-        return run("gh", *args, "--repo", self.repo).stdout
+        return run("gh", *args, "--repo", REPO).stdout
 
     def api(self, path, *args):
-        return json.loads(run("gh", "api", *args, f"repos/{self.repo}/{path}").stdout)
+        return json.loads(run("gh", "api", *args, f"repos/{REPO}/{path}").stdout)
 
     def view(self, number):
-        fields = "number,title,state,isDraft,mergeable,headRefOid,headRefName,baseRefName,statusCheckRollup,createdAt"
+        fields = "number,title,state,mergeable,headRefOid,headRefName,baseRefName,statusCheckRollup,labels"
         return json.loads(self.gh("pr", "view", str(number), "--json", fields))
 
     def candidate(self, pr, labelled):
         """(candidate, None) or (None, refusal)."""
         n = pr["number"]
-        events = [e for page in self.api(f"issues/{n}/timeline?per_page=100", "--paginate", "--slurp") for e in page]
-        # Named by hand: the caller vouches for the head it has now, so it counts as labelled.
-        why = refusal(pr, events if labelled else [{"event": "labeled", "label": {"name": LABEL}}])
+        why = refusal(pr)
+        if labelled and not why:
+            pages = self.api(f"issues/{n}/timeline?per_page=100", "--paginate", "--slurp")
+            if not labelled_head([e for page in pages for e in page], pr["statusCheckRollup"]):
+                why = f"head changed after {LABEL} was added"
         if why:
             return None, {"number": n, "why": why}
-        level = run("gitmoot", "review", "level", "--repo", self.repo, "--pr", str(n), check=False).stdout
+        level = run("gitmoot", "review", "level", "--repo", REPO, "--pr", str(n), check=False).stdout
         level = re.search(r"^level: (\S+)", level, re.M)
         diff = self.gh("pr", "diff", str(n))
-        files = re.findall(r"^diff --git a/.* b/(.*)$", diff, re.M)
+        files = [f for pair in re.findall(r"^diff --git a/(.*) b/(.*)$", diff, re.M) for f in pair]
         return {"number": n, "title": pr["title"], "head": pr["headRefOid"],
                 "solo": solo(level and level[1], files, diff)}, None
 
@@ -172,6 +208,14 @@ class Train:
             (ready.append(candidate) if candidate else refused.append(why))
         members = batch(ready, size)
         return {"members": members, "waiting": [r["number"] for r in ready if r not in members], "refused": refused}
+
+    def start(self, size, named):
+        result = self.plan(size, named)
+        for m in result["members"] if named else []:
+            self.gh("pr", "edit", str(m["number"]), "--add-label", LABEL)
+        if result["members"]:
+            result.update(self.open(result["members"], fresh_name()))
+        return result
 
     def open(self, members, name):
         """Merges the members on origin/main in a scratch checkout, pushes it as `name` and
@@ -208,21 +252,16 @@ class Train:
         pr = self.view(number)
         head = pr["headRefOid"]
         run("git", "fetch", "-q", "origin", "main", head)
-        members = members_of(lambda *a: run("git", *a), "origin/main", head)
+        members = members_of(lambda *a, **k: run("git", *a, **k), "origin/main", head)
         result = {"train": number, "head": head, "members": [m["number"] for m in members]}
         if pr["state"] != "OPEN":
             return {**result, "state": pr["state"].lower()}
-        moved = []
-        for m in members:
-            now = self.view(m["number"])
-            if now["state"] != "OPEN" or now["headRefOid"] != m["head"]:
-                moved.append(m["number"])
-        if moved:
-            return {**result, "state": "stale", "moved": moved}
+        gone = {m["number"]: why for m in members if (why := withdrawn(m, self.view(m["number"])))}
+        if gone:
+            return {**result, "state": "stale", "withdrawn": gone}
+        result["main_ahead"] = int(run("git", "rev-list", "--count", f"{head}..origin/main").stdout)
         required = self.api("branches/main")["protection"]["required_status_checks"]["contexts"]
-        checks = {c.get("name") or c.get("context"): (c.get("conclusion") or c.get("state") or "").upper()
-                  for c in pr["statusCheckRollup"]}
-        state, names = verdict(checks, required)
+        state, names = verdict(checks_of(pr), required)
         result.update(state=state, checks=names)
         if state == "red" and self.studio_only(head, names):
             result["state"] = "studio"
@@ -230,8 +269,15 @@ class Train:
             result["culprit"] = members[0]["number"]
         elif state == "red" and split:
             middle = (len(members) + 1) // 2
-            result["halves"] = [self.open(half, f"{pr['headRefName']}-{part}")
-                                for part, half in (("a", members[:middle]), ("b", members[middle:]))]
+            result["halves"] = []
+            try:
+                for half in (members[:middle], members[middle:]):
+                    result["halves"].append(self.open(half, fresh_name()))
+            except Exception:   # leave the red train as it was, so that --split can run again
+                for half in result["halves"]:
+                    if "pull_request" in half:
+                        self.gh("pr", "close", half["pull_request"].rsplit("/", 1)[-1], "--comment", "The split failed.")
+                raise
             self.gh("pr", "close", str(number), "--comment", "Red: split into " + " and ".join(
                 h.get("pull_request", "nothing (it no longer merges cleanly)") for h in result["halves"]))
         elif state == "green" and pr["mergeable"] != "MERGEABLE":
@@ -244,7 +290,6 @@ class Train:
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--repo", default="themartianapp/herdrup")
     p.add_argument("--macserve", default="http://127.0.0.1:7700/herdrup-ci/macserve-builds/v1")
     commands = p.add_subparsers(dest="command", required=True)
     for name in ("plan", "start"):
@@ -256,13 +301,11 @@ def main():
     c.add_argument("--split", action="store_true")
     c.add_argument("--land", action="store_true")
     a = p.parse_args()
-    train = Train(a.repo, a.macserve)
+    train = Train(a.macserve)
     if a.command == "step":
         result = train.step(a.train, a.split, a.land)
     else:
-        result = train.plan(a.size, a.members)
-        if a.command == "start" and result["members"]:
-            result.update(train.open(result["members"], time.strftime("train/%Y%m%d-%H%M%S", time.gmtime())))
+        result = getattr(train, a.command)(a.size, a.members)
     json.dump(result, sys.stdout, indent=1)
     print()
 

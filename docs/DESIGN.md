@@ -289,7 +289,9 @@ own pull request is the one that runs the full tier. `start` builds and opens it
 whether it is green, red, stale, or failed only because a simulator refused to launch the test
 runner. `step --split` replaces a red train with its two halves until one pull request is left;
 `step --land` merges a green one with a merge commit at the tested head, which marks every member
-merged. Pull requests at review level 3, version bumps and CI changes ride alone.
+merged. Taking the label off a member stops the train. `main_ahead` in the answer of `step` is
+how many commits main gained since the train was built; the full run did not include those.
+Pull requests at review level 3, version bumps and CI changes ride alone.
 
 **Running a shard's tests on any Mac.** [`Tools/ci/ui-shard.sh`](../Tools/ci/ui-shard.sh) runs
 the same tests in its own rounds, with measured per-round budgets, an infrastructure-only rerun,
