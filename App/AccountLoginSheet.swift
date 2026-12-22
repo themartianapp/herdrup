@@ -45,6 +45,8 @@ struct AccountLoginSheet: View {
     @State private var phase: Phase = .starting
     @State private var signedIn = false
     @State private var scrapeTask: Task<Void, Never>?
+    @State private var submitTimeoutTask: Task<Void, Never>?
+    @State private var disappeared = false
     /// A code has been submitted and we are waiting on the harness. While true the input is
     /// replaced by a spinner — so it MUST be cleared on failure too, or a mistyped code
     /// leaves the user on a spinner with no way to retry.
@@ -87,11 +89,18 @@ struct AccountLoginSheet: View {
             }
         }
         .task { await start() }
+        .onAppear { disappeared = false }
         // THE ONLY PATH EVERY DISMISSAL TAKES. `finish()` covers the ✕ and a confirmed
         // success, but a SWIPE-DOWN calls neither — and that left a live
         // `claude auth login` pane running on the box, which the user could later
         // stumble onto in the terminal tab with no idea where it came from.
-        .onDisappear { cleanupPane() }
+        // Note: we deliberately do NOT close the pane when the app backgrounds during
+        // an active sign-in, because step 1 (`openURL`) switches to Safari so the user
+        // can approve OAuth and return to paste the code.
+        .onDisappear {
+            disappeared = true
+            cleanupPane()
+        }
         .onReceive(tick) { _ in
             // Only the two waiting boards show an elapsed count.
             if phase == .starting || phase == .submitting { waitedSeconds += 1 }
@@ -573,7 +582,13 @@ struct AccountLoginSheet: View {
             return
         }
         scrapeTask?.cancel()
-        if let old = paneID { try? await client.closePane(paneID: old); paneID = nil }
+        scrapeTask = nil
+        submitTimeoutTask?.cancel()
+        submitTimeoutTask = nil
+        if let old = paneID {
+            paneID = nil
+            try? await client.closePane(paneID: old)
+        }
         signInURL = nil
         signedIn = false
         submitting = false
@@ -588,13 +603,24 @@ struct AccountLoginSheet: View {
         phase = .starting
         do {
             // Background: the user never sees this pane, so it must not take focus.
+            // Because herdr `pane.list` lists plain shells, this pane may show briefly
+            // while sign-in is actively running; every exit path closes it immediately.
             let pane = try await client.splitPane(cwd: nil, focus: false)
+            if disappeared || Task.isCancelled {
+                Task { try? await client.closePane(paneID: pane) }
+                return
+            }
             paneID = pane
             try await client.sendText(pane: pane, text: cmd)
             try await client.sendPaneKeys(pane: pane, keys: ["Enter"])
+            if disappeared || Task.isCancelled {
+                cleanupPane()
+                return
+            }
             status = "Getting your sign-in link…"
             scrapeTask = Task { await scrapeLoop(pane: pane) }
         } catch {
+            closeActivePane()
             status = "Couldn't start sign-in — check the connection to your box and try again."
             phase = .unconfirmed
         }
@@ -650,6 +676,16 @@ struct AccountLoginSheet: View {
             if await pollSignedIn() { return }
             try? await Task.sleep(nanoseconds: 4_000_000_000)
         }
+        // ~10 min timeout without confirming sign-in: close the background pane so it
+        // does not linger in `pane.list` as a user terminal.
+        if !Task.isCancelled, !signedIn {
+            submitTimeoutTask?.cancel()
+            submitTimeoutTask = nil
+            closeActivePane(matching: pane)
+            submitting = false
+            status = "Sign-in timed out — try again."
+            phase = .unconfirmed
+        }
     }
 
     /// Asks the daemon whether this account's identity has appeared yet. Returns true
@@ -671,6 +707,9 @@ struct AccountLoginSheet: View {
         signedIn = true
         signedInEmail = now
         submitting = false
+        submitTimeoutTask?.cancel()
+        submitTimeoutTask = nil
+        closeActivePane()
         status = "Signed in as \(now)."
         phase = .signedIn
         // Long enough to read as an outcome — and long enough to notice WHICH identity
@@ -721,29 +760,41 @@ struct AccountLoginSheet: View {
     /// code is restored rather than discarded, so a long token does not have to be pasted
     /// again.
     private func armSubmitTimeout(for submitted: String) {
-        Task {
+        submitTimeoutTask?.cancel()
+        submitTimeoutTask = Task {
             try? await Task.sleep(nanoseconds: 45_000_000_000)
             guard !Task.isCancelled, submitting, !signedIn else { return }
             submitting = false
             if code.isEmpty { code = submitted }
+            cleanupPane()
             status = "Couldn't confirm the sign-in. Check Accounts — it may have worked."
             phase = .unconfirmed
         }
     }
 
     private func finish() {
-        // Pane teardown belongs to `cleanupPane` via `.onDisappear`, so there is ONE
-        // owner rather than two paths that must each remember. `dismiss()` triggers it.
+        // Close immediately and also rely on `.onDisappear` as the catch-all for swipe-down;
+        // `cleanupPane()` is idempotent so calling both closes the pane once.
+        cleanupPane()
         onFinished()
         dismiss()
     }
 
-    /// Cancel the scrape and close the background pane. Idempotent: it clears `paneID`
-    /// first, so being called twice (finish → dismiss → onDisappear) closes once.
-    private func cleanupPane() {
-        scrapeTask?.cancel()
+    /// Close the current background pane immediately (idempotent).
+    private func closeActivePane(matching expectedPane: String? = nil) {
         guard let pane = paneID else { return }
+        if let expectedPane, pane != expectedPane { return }
         paneID = nil
         Task { try? await client.closePane(paneID: pane) }
+    }
+
+    /// Cancel background tasks and close the background pane. Idempotent: it clears `paneID`
+    /// first, so being called twice (finish/timeout → dismiss → onDisappear) closes once.
+    private func cleanupPane() {
+        scrapeTask?.cancel()
+        scrapeTask = nil
+        submitTimeoutTask?.cancel()
+        submitTimeoutTask = nil
+        closeActivePane()
     }
 }

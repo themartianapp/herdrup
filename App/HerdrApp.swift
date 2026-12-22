@@ -2253,20 +2253,20 @@ struct TerminalHomeView: View {
     /// on the current client. The menus only set it.
     @State private var menuAction: RosterMenuAction?
     enum RosterMenuAction: Equatable {
-        case stop(AgentRow), archive(AgentRow), unarchive(AgentRow), closeTerminal(SavedTerminal)
+        case stop(AgentRow), archive(AgentRow), unarchive(AgentRow), closeTerminal(SessionTerminal)
     }
     @State private var sessionTransferHarnesses: Set<AgentSessionTransferHarness> = []
     @State private var checkedSessionTransferCapability = false
     /// A pending rename (nil = no sheet). An agent sets its daemon `name` (a resolvable mention
     /// target — `herdr agent read <name>`); a terminal sets its pane `label` (shown in
-    /// `herdr pane list`) plus the app-local row label. Identifiable so it drives a `.sheet(item:)`.
+    /// `herdr pane list`). Identifiable so it drives a `.sheet(item:)`.
     private enum RenameTarget: Identifiable {
         case agent(AgentRow)
-        case terminal(SavedTerminal)
+        case terminal(SessionTerminal)
         var id: String {
             switch self {
             case .agent(let row): return "agent:\(row.info.paneID)"
-            case .terminal(let terminal): return "terminal:\(terminal.id.uuidString)"
+            case .terminal(let terminal): return "terminal:\(terminal.paneID)"
             }
         }
     }
@@ -2468,10 +2468,9 @@ struct TerminalHomeView: View {
     /// fragile "push while dismissing a cover" no longer applies — but the deferral is kept as
     /// cheap safety).
     @State private var pendingOpenSlot: PaneSlot?
-    /// The user's opened plain-shell terminals (a singleton, so it survives this view's
-    /// `.id(session)` remount). Shell panes never appear in `agent.list`, so the app tracks
-    /// them here to relist and reopen. See `SavedTerminalsStore`.
-    @ObservedObject private var terminalsStore = SavedTerminalsStore.shared
+    /// Plain-shell terminals on the machine's herdr session, read from `pane.list` whenever
+    /// the home refreshes its agent list (shared across desktop, web and iOS).
+    @State private var sessionTerminals = SessionTerminalsStore()
     /// Re-entry guard while a `New Terminal` split is in flight (also dims the row).
     @State private var creatingTerminal = false
     private static let maxLivePanes = 3
@@ -2553,18 +2552,16 @@ struct TerminalHomeView: View {
     }
 
     /// Open a fresh plain-shell terminal: `pane.split` with NO `agent.start` yields a booting
-    /// shell PTY (the same split the new-agent flow does, minus turning it into an agent).
-    /// Remember it (so it relists — a shell pane is absent from `agent.list` by construction)
-    /// and front it. The terminal drives the shell through the SAME pane-id path as any agent
-    /// pane: raw keystrokes + the control bar (see `TerminalPaneContent`, `InputRouter`).
+    /// shell PTY, then `pane.rename` assigns the lowest free "Terminal N" label on the server
+    /// so every device shows the same name.
     private func createTerminal() async {
         guard !creatingTerminal else { return }   // re-entry invariant, not just .disabled
         creatingTerminal = true
         defer { creatingTerminal = false }
+        sessionTerminals.attach(hostKey: hostKey, isDefaultSession: session == nil)
         do {
-            let paneID = try await client.splitPane(cwd: nil)
-            let terminal = terminalsStore.add(paneID: paneID, host: hostKey)
-            open(PaneSlot(paneID: paneID, title: terminal.label, agent: nil,
+            let terminal = try await sessionTerminals.createTerminal(client: client, cwd: nil, focus: true)
+            open(PaneSlot(paneID: terminal.paneID, title: terminal.label, agent: nil,
                           initialReply: "", siblings: []))
         } catch let e {
             // `\(e)` surfaces the APIError's "code: message" (CustomStringConvertible);
@@ -2650,14 +2647,19 @@ struct TerminalHomeView: View {
         await load()
     }
 
-    /// Close a terminal: end its shell pane server-side (best-effort — it may already have
-    /// exited), unmount any live slot, and forget it. Deleting is the user's intent, so a
-    /// close that fails (a gone pane) still forgets it rather than stranding a dead row.
-    private func deleteTerminal(_ terminal: SavedTerminal) async {
-        try? await client.closePane(paneID: terminal.paneID)
+    /// Close a terminal: end its shell pane server-side (`pane.close`), unmount any live slot,
+    /// and refresh `pane.list` so it drops out of the list.
+    private func deleteTerminal(_ terminal: SessionTerminal) async {
+        do {
+            try await sessionTerminals.closeTerminal(paneID: terminal.paneID, client: client)
+        } catch let api as APIError where api.code == "pane_not_found" {
+            await sessionTerminals.refresh(client: client)
+        } catch let e {
+            error = "couldn't close terminal: \(e)"
+            await sessionTerminals.refresh(client: client)
+        }
         if frontID == terminal.paneID { frontID = nil }
         slots.removeAll { $0.paneID == terminal.paneID }
-        terminalsStore.delete(terminal.id, host: hostKey)
     }
 
     /// Front the pane a tapped push targeted (PushCenter.pendingPaneID), once the agent list has
@@ -3093,7 +3095,7 @@ struct TerminalHomeView: View {
                             onNavigate: { slot, delta in navigate(from: slot, delta: delta) },
                             promptLog: promptLog,
                             promptLogOpener: promptLogOpener)
-                            .environment(\.chatTerminalHost, hostKey)
+                            .environment(sessionTerminals)
                             .opacity(frontID != nil ? 1 : 0)
                             .offset(x: frontID != nil || reduceMotion || !AppMotion.allowed ? 0 : 40)
                             .allowsHitTesting(frontID != nil)
@@ -3646,12 +3648,8 @@ struct TerminalHomeView: View {
             guard await client.probeFork() == .notFork else { return }
             if activeCover == nil { showForkNotice = true } else { pendingForkNotice = true }
         }
-        // One-time: fold any pre-per-host (global) terminal list into THIS host on first connect, so
-        // the owner keeps their named terminals on their main box. Idempotent — a no-op after the
-        // first migration and when there's nothing legacy pending.
-        // Legacy terminals predate sessions, so they belong to the default session's bucket.
-        .task(id: hostKey) {
-            if !hostKey.isEmpty, session == nil { terminalsStore.migrateLegacyIfNeeded(host: hostKey) }
+        .onAppear {
+            sessionTerminals.attach(hostKey: hostKey, isDefaultSession: session == nil)
         }
         .onAppear {
             seedFromSessionCache()
@@ -4153,11 +4151,9 @@ struct TerminalHomeView: View {
                 normalize: { $0 }
             ) { newLabel in
                 let paneID = terminal.paneID
-                let id = terminal.id
                 Task {
                     do {
-                        try await client.renamePane(paneID: paneID, label: newLabel)
-                        terminalsStore.rename(id, to: newLabel, host: hostKey)
+                        try await sessionTerminals.renameTerminal(paneID: paneID, to: newLabel, client: client)
                     } catch let e {
                         error = "couldn't rename terminal: \(e)"
                     }
@@ -4687,7 +4683,8 @@ struct TerminalHomeView: View {
         }
         // Terminals sit BELOW the herd and only when you have some — agents
         // are the priority. Open one from the header's terminal button.
-        if !terminalsStore.terminals(host: hostKey).isEmpty {
+        // Hidden for guests, or when the server does not support `pane.list`.
+        if !client.actsAsGuest && sessionTerminals.supported && !sessionTerminals.terminals.isEmpty {
             terminalsSection
         }
     }
@@ -4865,7 +4862,7 @@ struct TerminalHomeView: View {
                     // Count shown when collapsed (so the tally is legible while shut);
                     // expanded, the rows speak for themselves.
                     Text(terminalsCollapsed
-                        ? "TERMINALS · \(terminalsStore.terminals(host: hostKey).count)" : "TERMINALS")
+                        ? "TERMINALS · \(sessionTerminals.terminals.count)" : "TERMINALS")
                         .font(Typography.microLabel).tracking(DesignTokens.Text.MicroLabel.tracking)
                         .foregroundStyle(Palette.textFaint)
                     Image(systemName: "chevron.right")
@@ -4879,7 +4876,7 @@ struct TerminalHomeView: View {
             .padding(.horizontal, DesignTokens.Space.screenInset).padding(.top, 10)
 
             if !terminalsCollapsed {
-                ForEach(terminalsStore.terminals(host: hostKey)) { terminal in
+                ForEach(sessionTerminals.terminals) { terminal in
                     Button {
                         open(PaneSlot(paneID: terminal.paneID, title: terminal.label, agent: nil,
                                       initialReply: "", siblings: []))
@@ -4891,7 +4888,7 @@ struct TerminalHomeView: View {
                     // (StableContextMenu.swift).
                     .stableContextMenu {
                         // Rename = set the pane's daemon `label` (shown in `herdr pane list`) so you
-                        // can tell an agent to check this terminal by name, + the app-local row label.
+                        // can tell an agent to check this terminal by name.
                         StableMenuItem("Rename", systemImage: "pencil") {
                             renameTarget = .terminal(terminal)
                         }
@@ -5013,7 +5010,7 @@ struct TerminalHomeView: View {
         return by
     }
 
-    private func terminalCard(_ terminal: SavedTerminal) -> some View {
+    private func terminalCard(_ terminal: SessionTerminal) -> some View {
         HStack(spacing: DesignTokens.Space.stackLarge) {
             ZStack {
                 RoundedRectangle(cornerRadius: DesignTokens.Radius.tile).fill(Palette.surfaceRaised)
@@ -5653,7 +5650,11 @@ struct TerminalHomeView: View {
         // answers are still applied after the list's, as before. Unstructured, so a
         // failed list returns at once instead of waiting for them.
         let client = client
+        sessionTerminals.attach(hostKey: hostKey, isDefaultSession: session == nil)
         let accountsFetch = Task { try? await client.accountsList() }
+        if !client.actsAsGuest {
+            Task { await sessionTerminals.refresh(client: client) }
+        }
         let capabilitiesFetch: Task<Result<ServerCapabilities?, Error>, Never>? =
             checkedSessionTransferCapability ? nil : Task {
                 do { return .success(try await client.serverCapabilities()) } catch { return .failure(error) }
@@ -7039,7 +7040,7 @@ struct TerminalPaneContent: View {
     /// ride `pane.input.stream` in order alongside direct keyboard input.
     @State private var terminalInput = TerminalInputBox()
     /// Preserve this chat's choice when the panel closes; shells belong to the host.
-    @State private var selectedToolTerminal: SavedTerminal.ID?
+    @State private var selectedToolTerminal: String?
     /// One-shot Ctrl shared by direct terminal input and the reply field. Native
     /// encoding owns direct chords; `handleReplyChange` owns reply-field chords.
     @State private var ctrlArmed = false
@@ -10328,16 +10329,22 @@ struct SettingsView: View {
         guard case .owner(let client) = mode, let configDir = account.configDir,
               let cmd = claudeLogoutCommand(kind: account.kind, configDir: configDir)
         else { return }
+        var createdPane: String?
         do {
             // Same as sign-in: a short-lived background pane the user never sees.
             let pane = try await client.splitPane(cwd: nil, focus: false)
+            createdPane = pane
             try await client.sendText(pane: pane, text: cmd)
             try await client.sendPaneKeys(pane: pane, keys: ["Enter"])
             try? await Task.sleep(nanoseconds: 2_500_000_000)
             accounts = (try? await client.accountsList()) ?? accounts
-            try? await client.closePane(paneID: pane)
         } catch let err {
             bulkResult = "Couldn't log out \(account.label): \(err)"
+        }
+        if let pane = createdPane {
+            // Unstructured task so `pane.close` still runs on failure or if the caller's
+            // task is cancelled (sheet dismissed / app backgrounded mid-logout).
+            await Task { try? await client.closePane(paneID: pane) }.value
         }
     }
 
@@ -12729,6 +12736,11 @@ struct MockTransport: HerdrTransport {
         }
         if requestLine.contains("notifications.status") { return Self.notificationsStatus }
         if requestLine.contains("accounts.list") { return MockWireFixtures.accountsList }
+        if requestLine.contains("pane.list") {
+            return UITestConfig.environment["HERDR_MOCK_TERMINALS"] == "1"
+                ? MockWireFixtures.paneList
+                : MockWireFixtures.paneListAgentsOnly
+        }
         if requestLine.contains("agent.list") {
             if let rosterDriver {
                 return try await rosterDriver.nextAgentList()

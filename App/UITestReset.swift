@@ -63,7 +63,7 @@ import UIKit
 /// | `AppActivity` | NO | Mirrors the app's real foreground state; a test that left the app inactive gets a fresh launch. |
 /// | Pasteboard, temporary files | NO | System-owned; a relaunch does not clear them either. |
 /// | `ContentCache` kept terminal screen | NO | The fixture's `HerdrClient` has no content cache, so nothing is kept or shown. |
-/// | `ChatPreference` session choice, `MuteStore`, `SavedTerminalsStore`, `PushCenter`, `LiveActivityController`, `TypingLatencyContext`, `ServerUpdateModel` | NO | Never written by the terminal fixture's tests (no session, host or push in the mock root); `TypingLatencyContext` only labels the network. |
+/// | `ChatPreference` session choice, `MuteStore`, `PushCenter`, `LiveActivityController`, `TypingLatencyContext`, `ServerUpdateModel` | NO | Never written by the terminal fixture's tests (no session, host or push in the mock root); `TypingLatencyContext` only labels the network. |
 /// | `@AppStorage` font, zoom, echo, classic-prompt and sidebar keys, `hasSeenGesturesHelp` | NO | No terminal test changes them; a relaunch would keep them too. |
 @MainActor
 final class UITestReset: ObservableObject {
