@@ -26,15 +26,17 @@ final class SelectAgentFieldTests: XCTestCase {
         let detail = CGRect(x: 2 * column - window.maxX, y: window.minY,
                             width: 2 * (window.maxX - column), height: window.height)
         var inDetail: [String] = []
+        // With the sidebar put away the column is the whole window, so SwiftUI's window-sized
+        // containers fall inside it too (at least 11 of them): never a sprite, so not counted.
         func walk(_ element: XCUIElementSnapshot) {
-            if detail.contains(element.frame), !element.frame.isEmpty {
+            if detail.contains(element.frame), !element.frame.isEmpty, element.frame != window {
                 inDetail.append("\(element.elementType.rawValue) '\(element.label)' \(element.frame)")
             }
             element.children.forEach(walk)
         }
         walk(try app.snapshot())
         // Ordinary chrome over the column measures 8 elements; with sprites published it was 631.
-        XCTAssertLessThanOrEqual(inDetail.count, 24, inDetail.prefix(12).joined(separator: " | "))
+        XCTAssertLessThanOrEqual(inDetail.count, 24, inDetail.prefix(40).joined(separator: " | "))
         app.terminate()
     }
 }
