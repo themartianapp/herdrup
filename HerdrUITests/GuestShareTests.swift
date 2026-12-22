@@ -61,6 +61,16 @@ final class GuestShareTests: XCTestCase {
         XCTAssertTrue(element("guest-share-name").exists(within: Self.actionTimeout), "share sheet did not open")
     }
 
+    /// The invite's QR is up and the sheet has stopped moving. Create invite leaves the keyboard
+    /// up for a moment, holding the sheet high; a tap or swipe aimed then misses, because the
+    /// sheet drops under it (#1389 iphone-app: j_f7ae7c61 Copy link, j_a4375f69 swipe to close).
+    private func waitForInvite(_ message: String) {
+        let qr = element("guest-invite-qr")
+        XCTAssertTrue(qr.exists(within: Self.actionTimeout), message)
+        XCTAssertTrue(app.keyboards.firstMatch.gone(within: Self.actionTimeout), "the invite must drop the keyboard")
+        qr.waitForSettledFrame()
+    }
+
     private func typeGuestName(_ name: String) {
         let field = element("guest-share-name")
         field.tap()
@@ -107,16 +117,12 @@ final class GuestShareTests: XCTestCase {
         XCTAssertTrue(create.isEnabled)
 
         create.tap()
-        XCTAssertTrue(element("guest-invite-qr").exists(within: Self.actionTimeout), "no QR code after Create invite")
+        waitForInvite("no QR code after Create invite")
         XCTAssertTrue(app.staticTexts["Invite for plotarmordev"].exists)
         XCTAssertTrue(text(containing: "Works once · expires in 24 h").exists)
         XCTAssertTrue(text(containing: "Jerry's Mac Studio").exists)
         XCTAssertTrue(element("guest-invite-send").exists, "Send… (share sheet) is missing")
-        // Create invite leaves the keyboard up for a moment, holding the sheet high. A tap aimed
-        // then lands after the sheet has dropped, above Copy link (#1389 iphone-app, j_f7ae7c61).
-        XCTAssertTrue(app.keyboards.firstMatch.gone(within: Self.actionTimeout), "the invite must drop the keyboard")
         let copy = element("guest-invite-copy")
-        copy.waitForSettledFrame()
         copy.tap()
         XCTAssertTrue(app.buttons["Copied"].exists(within: Self.actionTimeout), "Copy link gave no feedback")
     }
@@ -151,7 +157,7 @@ final class GuestShareTests: XCTestCase {
         let create = element("guest-share-create")
         XCTAssertTrue(create.isEnabled, "typing the owner's name must enable the invite")
         create.tap()
-        XCTAssertTrue(element("guest-invite-qr").exists(within: Self.actionTimeout), "creating the invite must show its QR")
+        waitForInvite("creating the invite must show its QR")
 
         // Close and share again: the name is remembered.
         app.swipeDown(velocity: .fast)
