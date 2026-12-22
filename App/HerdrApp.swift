@@ -1855,6 +1855,9 @@ private final class AgentRosterLoadGateBuffer {
 /// wrong time. The recovery task also lives here so arming it is render-free.
 private final class AgentRosterScrollBuffer {
     var isScrolling = false
+    /// `agentRosterIsVisible`, for the long-lived tasks that publish rosters: the view copy
+    /// they hold keeps the size class and scene phase of the moment it was made.
+    var isVisible = false
     var recoveryTask: Task<Void, Never>?
 
     deinit { recoveryTask?.cancel() }
@@ -4583,6 +4586,10 @@ struct TerminalHomeView: View {
         .onChange(of: groups.document) { _, doc in
             agentSearch.updateSource(rows: fullList.rows, stars: Set(doc?.stars ?? []))
         }
+        .onChange(of: agentRosterIsVisible, initial: true) { _, visible in
+            rosterScroll.isVisible = visible
+            advanceRosterClock()
+        }
         // A covered or hidden roster keeps its rows built; their working rings must not
         // keep turning behind the pane or another tab.
         .environment(\.statusMotion, agentRosterIsVisible && Self.rosterStatusMayMove)
@@ -4812,7 +4819,7 @@ struct TerminalHomeView: View {
         if next.displayed != displayedRoster { displayedRoster = next.displayed }
         rosterScroll.isScrolling = next.isScrolling
         if !next.isScrolling {
-            rosterClock.advanceIfDue()
+            advanceRosterClock()
             updateLiveAgentBookkeeping()
         }
         onAgentListScrollPhaseChange?(next.isScrolling)
@@ -4833,8 +4840,17 @@ struct TerminalHomeView: View {
         pendingRoster.snapshot = next.pending
         if next.displayed != displayedRoster { displayedRoster = next.displayed }
         if !rosterScroll.isScrolling {
-            rosterClock.advanceIfDue()
+            advanceRosterClock()
         }
+    }
+
+    /// Moves the rows' ages on, only while the list is on screen. The rows read the clock
+    /// themselves, so a write redraws them even behind an open pane, past `RosterContent`'s
+    /// gate. The list catches up when it comes back into view.
+    @MainActor
+    private func advanceRosterClock() {
+        guard rosterScroll.isVisible else { return }
+        rosterClock.advanceIfDue()
     }
 
     /// The newest roster, including one held in the coalescing window: the base the next

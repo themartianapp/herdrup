@@ -216,26 +216,15 @@ final class TopicsTests: XCTestCase {
         addTeardownBlock { XCUIDevice.shared.orientation = .portrait }
     }
 
-    /// A pane too narrow for the column and a readable Inbox beside it (the widest Agents
-    /// sidebar) lays Topics out as on iPhone: a panel over the Inbox, not a sliver beside it.
-    /// The 13-inch iPad's landscape pane keeps room for the column even then (it skips); a
-    /// landscape window just over 1000 pt does not.
+    /// A pane too narrow for the column and a readable Inbox beside it lays Topics out as on
+    /// iPhone: a panel over the Inbox, not a sliver beside it. The sidebar floats over a narrow
+    /// window's pane, so on iPad this is a small window (`HERDR_MOCK_WINDOW_WIDTH`), one point
+    /// too narrow for both.
     func testANarrowPaneLaysTopicsOutAsAPanel() throws {
         guard isPad else { throw XCTSkip("the size class is regular only on iPad") }
-        standTheSidebarBesideThePane()
-        let app = XCUIApplication.forUITest()
-        app.launchEnvironment.merge(["HERDR_STEADY_CARET": "1", "HERDR_MOCK_STILL": "1", "HERDR_MOCK_TOPICS": "1",
-                                     "HERDR_SCREENSHOT_MOCK": "chatview"]) { _, new in new }
-        app.launchArguments += ["-ui.sidebarWidth", "460"]
-        app.launch()
+        let app = launch("chatview", ["HERDR_MOCK_WINDOW_WIDTH": "\(Int(Self.columnFitWidth) - 1)"])
         openHerdrApp(app)
         _ = openTopics(app)
-        let handle = app.descendants(matching: .any)["sidebar-resize-handle"].firstMatch
-        XCTAssertTrue(handle.exists(within: 8), "the Agents sidebar's resize handle")
-        let pane = app.windows.firstMatch.frame.maxX - handle.frame.midX
-        guard pane < Self.columnFitWidth - 1 else {
-            throw XCTSkip("the widest sidebar still leaves this window's pane (\(Int(pane)) pt) room for the column")
-        }
         XCTAssertTrue(app.descendants(matching: .any)["topics-panel-scrim"].firstMatch.exists(within: 8),
                       "the topics panel lies over the Inbox")
         XCTAssertTrue(app.buttons["topics-inbox-row"].exists(within: 8), "with its list")

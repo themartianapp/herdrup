@@ -331,8 +331,10 @@ final class LiveEventsTests: XCTestCase {
         first.tap()
         let back = app.buttons["Back"].firstMatch
         XCTAssertTrue(back.exists(within: 10))
-        // Let the transition, initial pane refresh and 250 ms counter sample finish.
-        Thread.sleep(forTimeInterval: 1.5)
+        // Let the transition, initial pane refresh and 250 ms counter sample finish, and pass
+        // the 5 s after which a published roster moves the rows' ages on: the hidden rows must
+        // not redraw for that either.
+        Thread.sleep(forTimeInterval: 5.5)
         let before = renders(app)
         XCTAssertGreaterThan(before.panes, 0)
         XCTAssertGreaterThan(before.rows, 0)

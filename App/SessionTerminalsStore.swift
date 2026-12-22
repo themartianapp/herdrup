@@ -64,7 +64,9 @@ final class SessionTerminalsStore {
             refreshQueued = false
             do {
                 let panes = try await client.listPanes()
-                terminals = SessionTerminals.list(from: panes)
+                // The agent list's rows read `terminals`: an equal write would redraw them all.
+                let listed = SessionTerminals.list(from: panes)
+                if listed != terminals { terminals = listed }
 
                 if !isMockMode, !hostKey.isEmpty, !migratedScopeKeys.contains(hostKey) {
                     migratedScopeKeys.insert(hostKey)

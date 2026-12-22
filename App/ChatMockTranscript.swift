@@ -22,10 +22,16 @@ struct ChatViewMockHome: View {
         return HerdrClient(transport: ChatMockTransport())
     }()
 
+    /// `HERDR_MOCK_WINDOW_WIDTH`: the home in a narrower window than the simulator's, which a
+    /// UI test cannot resize (a small iPadOS window, still regular width).
+    private let windowWidth = UITestConfig.environment["HERDR_MOCK_WINDOW_WIDTH"].flatMap(Double.init)
+        .map { CGFloat($0) }
+
     var body: some View {
         TerminalHomeView(client: client, onDisconnect: {}, hostKey: "chat-mock",
                          onTrustHostKey: { _ in false },
                          livePaneIDs: [ChatMockTransport.paneID, "w9:p2", "w9:p3"])
+            .frame(width: windowWidth)
             // `HERDR_SNAPSHOT_STRESS`: hours of use played over this home (`SnapshotStress`).
             .task { SnapshotStress.startIfRequested() }
             .overlay(alignment: .topLeading) {
