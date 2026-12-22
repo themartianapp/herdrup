@@ -61,6 +61,83 @@ final class AccountShareSyncTests: XCTestCase {
         XCTAssertEqual(listed.endpoint.hostPublicKey, Self.endpoint.hostPublicKey)
         XCTAssertEqual(listed.endpoint.socketURL, Self.endpoint.socketURL)
         XCTAssertEqual([listed.machineLabel, listed.agentName, listed.ownerName], ["hetzner", "enyo", "jerry"])
+        XCTAssertFalse(listed.isFolder)
+        XCTAssertNil(listed.folderID)
+        XCTAssertNil(listed.folderName)
+        let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: try SyncBody.share(share).jsonData()) as? [String: Any])
+        XCTAssertNil(encoded["folder_id"], "agent shares omit folder_id")
+        XCTAssertNil(encoded["folder_name"], "agent shares omit folder_name")
+    }
+
+    func testFolderSharePushesFolderMetadataAndListsAsFolderOnSecondDevice() async throws {
+        let folder = GuestAccess(guestID: Self.orgID, guestName: "Nike", machineLabel: "hetzner", ownerName: "jerry",
+                                 agentName: "", agentTarget: "", endpoint: Self.endpoint,
+                                 acceptedAt: Date(timeIntervalSince1970: 1_795_000_000), accountBound: true,
+                                 folderID: "f-backend", folderName: "Backend")
+        let iphone = FakeShareStore(shares: [])
+        iphone.add(folder, account: Self.accountA)
+        let mac = FakeShareStore(shares: [])
+        let iphoneEngine = try engine()
+        let macEngine = try engine()
+
+        try await run(iphoneEngine, iphone)
+        let stored = try XCTUnwrap(service.body("shares", folder.id))
+        XCTAssertEqual(stored["agent_name"] as? String, "Backend")
+        XCTAssertEqual(stored["folder_id"] as? String, "f-backend")
+        XCTAssertEqual(stored["folder_name"] as? String, "Backend")
+
+        try await run(macEngine, mac)
+        let listed = try XCTUnwrap(mac.accountShares.first)
+        XCTAssertEqual(listed.id, folder.id)
+        XCTAssertTrue(listed.isFolder)
+        XCTAssertEqual(listed.folderID, "f-backend")
+        XCTAssertEqual(listed.folderName, "Backend")
+        XCTAssertEqual(listed.displayTitle, "Backend")
+    }
+
+    func testFolderShareBackfillsOldRecordMissingFolderMetadataOnce() {
+        let folder = GuestAccess(guestID: Self.orgID, guestName: "Nike", machineLabel: "hetzner", ownerName: "jerry",
+                                 agentName: "", agentTarget: "", endpoint: Self.endpoint,
+                                 acceptedAt: Date(timeIntervalSince1970: 1_795_000_000), accountBound: true,
+                                 folderID: "f-backend", folderName: "Backend")
+        let oldMirror = AccountShareMirror(live: [item(Self.orgID, agent: "Backend")])
+        let plan = AccountShareSync.plan(local: [folder], mirror: oldMirror,
+                                         ledger: ledger(owners: [folder.id: Self.accountA], held: [Self.accountA: [folder.id]]),
+                                         account: Self.accountA)
+        XCTAssertEqual(plan.push.count, 1, "backfills folder metadata onto an old-client record")
+        let updatedItem = SyncItem(key: .share(folder), rev: 2, updatedMs: 0, body: .share(SyncShare(folder)))
+        let steadyPlan = AccountShareSync.plan(local: [folder], mirror: AccountShareMirror(live: [updatedItem]),
+                                               ledger: ledger(owners: [folder.id: Self.accountA], held: [Self.accountA: [folder.id]]),
+                                               account: Self.accountA)
+        XCTAssertTrue(steadyPlan.push.isEmpty, "does not re-push once folder metadata is present")
+    }
+
+    func testSyncShareValidationBoundsFolderFields() {
+        let key = SyncKey.share(hostID: Self.hostID, guestID: Self.orgID)
+        let ok = SyncShare(relay: "https://guest.herdrup.app", hostID: Self.hostID, nodePub: Self.nodePub,
+                           guestID: Self.orgID, agentName: "Backend",
+                           folderID: String(repeating: "f", count: 128),
+                           folderName: String(repeating: "n", count: 128))
+        XCTAssertNoThrow(try SyncChange.upsert(key, .share(ok)))
+
+        let longID = SyncShare(relay: "https://guest.herdrup.app", hostID: Self.hostID, nodePub: Self.nodePub,
+                               guestID: Self.orgID, folderID: String(repeating: "f", count: 129))
+        XCTAssertThrowsError(try SyncChange.upsert(key, .share(longID))) {
+            XCTAssertEqual($0 as? SyncError, .invalid(field: "folder_id"))
+        }
+
+        let longName = SyncShare(relay: "https://guest.herdrup.app", hostID: Self.hostID, nodePub: Self.nodePub,
+                                 guestID: Self.orgID, folderID: "f-backend",
+                                 folderName: String(repeating: "n", count: 129))
+        XCTAssertThrowsError(try SyncChange.upsert(key, .share(longName))) {
+            XCTAssertEqual($0 as? SyncError, .invalid(field: "folder_name"))
+        }
+
+        let ctrlName = SyncShare(relay: "https://guest.herdrup.app", hostID: Self.hostID, nodePub: Self.nodePub,
+                                 guestID: Self.orgID, folderID: "f-backend", folderName: "a\nb")
+        XCTAssertThrowsError(try SyncChange.upsert(key, .share(ctrlName))) {
+            XCTAssertEqual($0 as? SyncError, .invalid(field: "folder_name"))
+        }
     }
 
     func testTheRelayDropsQueryFragmentAndTrailingSlashes() {

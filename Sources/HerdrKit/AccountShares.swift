@@ -51,7 +51,9 @@ public struct AccountShare: Equatable, Hashable, Sendable, Identifiable {
                   endpoint: RelayEndpoint(relay: relay, hostID: share.hostID, hostPublicKey: key),
                   agentName: text(share.agentName) ?? "agent",
                   ownerName: text(share.ownerName) ?? "the owner",
-                  machineLabel: text(share.machineLabel) ?? "Shared machine")
+                  machineLabel: text(share.machineLabel) ?? "Shared machine",
+                  folderID: text(share.folderID),
+                  folderName: text(share.folderName))
     }
 }
 
@@ -60,14 +62,18 @@ extension SyncShare {
     /// the allowlisted fields only. `relay` is the relay's canonical base (origin plus path,
     /// no trailing slash), never an invite link.
     ///
-    /// For a dynamic folder share, `agentName` carries the folder's display title so the item
-    /// stays strictly within `AccountService`'s allowlisted `shares` schema across all clients;
-    /// when another device opens the share (`GuestSession.open`), the host's hello reply
-    /// supplies the authoritative `folder: { id, name, deleted }` and `features.folder: true`.
+    /// For a dynamic folder share, `folderID` and `folderName` identify it to devices that have
+    /// not opened it yet, while `agentName` still carries the folder's display title so older
+    /// clients continue to show a sensible title. When another device opens the share
+    /// (`GuestSession.open`), the host's hello reply supplies the authoritative
+    /// `folder: { id, name, deleted }` and `features.folder: true`.
     public init(_ access: GuestAccess) {
+        let folderID = access.folderID.flatMap { $0.isEmpty ? nil : $0 }
+        let folderName = folderID != nil ? access.folderName.flatMap { $0.isEmpty ? nil : $0 } : nil
         self.init(relay: Self.relayBase(access.endpoint.relay), hostID: access.endpoint.hostID,
                   nodePub: Base64URL.encode(access.endpoint.hostPublicKey), guestID: access.guestID,
-                  agentName: access.displayTitle, ownerName: access.ownerName, machineLabel: access.machineLabel)
+                  agentName: access.displayTitle, ownerName: access.ownerName, machineLabel: access.machineLabel,
+                  folderID: folderID, folderName: folderName)
     }
 
     static func relayBase(_ url: URL) -> String {
@@ -248,7 +254,16 @@ public struct AccountShareSync {
             case account?: break
             default: continue
             }
-            if live[access.id] != nil || mirror.queued.contains(access.id) { continue }
+            if mirror.queued.contains(access.id) { continue }
+            if let existing = live[access.id] {
+                let desired = SyncShare(access)
+                if desired.folderID != nil,
+                   existing.folderID == nil
+                       || (existing.folderID == desired.folderID && existing.folderName == nil && desired.folderName != nil) {
+                    plan.push.append(desired)
+                }
+                continue
+            }
             if mirror.tombstones.contains(access.id) || held.contains(access.id) {
                 plan.removeHere.insert(access.id)
             } else {

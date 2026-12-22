@@ -438,6 +438,14 @@ describe("schemas (allowlist)", () => {
       [{ collection: "shares", id: shareId, body: { ...share, relay: "https://guest.herdrup.app/%zz" } }, "relay"],
       [{ collection: "shares", id: shareId, body: { ...share, relay: "herdrup://guest-invite" } }, "relay"],
       [{ collection: "shares", id: shareId, body: { ...share, share_gram: "true" } }, "share_gram"],
+      [{ collection: "shares", id: shareId, body: { ...share, folder_id: 123 } }, "folder_id"],
+      [{ collection: "shares", id: shareId, body: { ...share, folder_id: null } }, "folder_id"],
+      [{ collection: "shares", id: shareId, body: { ...share, folder_id: "f".repeat(129) } }, "folder_id"],
+      [{ collection: "shares", id: shareId, body: { ...share, folder_id: "a\nb" } }, "folder_id"],
+      [{ collection: "shares", id: shareId, body: { ...share, folder_name: true } }, "folder_name"],
+      [{ collection: "shares", id: shareId, body: { ...share, folder_name: null } }, "folder_name"],
+      [{ collection: "shares", id: shareId, body: { ...share, folder_name: "n".repeat(129) } }, "folder_name"],
+      [{ collection: "shares", id: shareId, body: { ...share, folder_name: "a\nb" } }, "folder_name"],
       [{ collection: "hosts", id: uuid(), base_rev: -1, body: host() }, "base_rev"],
       [{ collection: "hosts", id: uuid(), base_rev: "1", body: host() }, "base_rev"],
       [{ collection: "hosts", id: uuid(), deleted: "yes" }, "deleted"],
@@ -455,6 +463,41 @@ describe("schemas (allowlist)", () => {
         ])
       ).applied,
     ).toHaveLength(3);
+  });
+
+  it("accepts optional folder_id and folder_name on shares and round-trips them while keeping records without them valid", async () => {
+    const session = await newSession();
+    const [hostA, guestA] = [randomB64url(16), randomB64url(16)];
+    const [hostB, guestB] = [randomB64url(16), randomB64url(16)];
+    const [hostC, guestC] = [randomB64url(16), randomB64url(16)];
+    const base = (host_id: string, guest_id: string) => ({
+      relay: "https://guest.herdrup.app",
+      host_id,
+      node_pub: "n".repeat(43),
+      guest_id,
+    });
+    const idA = `${hostA}/${guestA}`;
+    const idB = `${hostB}/${guestB}`;
+    const idC = `${hostC}/${guestC}`;
+    const pushed = await push(session, [
+      { collection: "shares", id: idA, body: { ...base(hostA, guestA), agent_name: "claude" } },
+      { collection: "shares", id: idB, body: { ...base(hostB, guestB), agent_name: "Backend", folder_id: "f-backend", folder_name: "Backend" } },
+      { collection: "shares", id: idC, body: { ...base(hostC, guestC), folder_id: "f".repeat(128), folder_name: "n".repeat(128) } },
+    ]);
+    expect(pushed.applied).toHaveLength(3);
+    const pulled = new Map((await pull(session)).changes.map((item) => [item.id, item.body]));
+    expect(pulled.get(idA)).toEqual({ ...base(hostA, guestA), agent_name: "claude" });
+    expect(pulled.get(idB)).toEqual({
+      ...base(hostB, guestB),
+      agent_name: "Backend",
+      folder_id: "f-backend",
+      folder_name: "Backend",
+    });
+    expect(pulled.get(idC)).toEqual({
+      ...base(hostC, guestC),
+      folder_id: "f".repeat(128),
+      folder_name: "n".repeat(128),
+    });
   });
 
   it("stores a relay URL in its canonical form only, so dot segments can't carry an invite path in", async () => {
