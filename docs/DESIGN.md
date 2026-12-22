@@ -284,12 +284,13 @@ tier, which still gates the merge.
 
 **Merge trains (on trial, merges nothing yet).** [`Tools/ci/train.py`](../Tools/ci/train.py)
 puts up to four ready pull requests on one branch, so they share one full run. The members stay
-drafts (build and smoke only) and carry the `ci:batch` label at their reviewed head; the train's
+drafts (build and smoke only). `ready PR SHA` puts the `ci/batch` status on the reviewed commit,
+so a later push has to be marked again; the train's
 own pull request is the one that runs the full tier. `start` builds and opens it, `step` says
 whether it is green, red, stale, or failed only because a simulator refused to launch the test
 runner. `step --split` replaces a red train with its two halves until one pull request is left;
 `step --land` merges a green one with a merge commit at the tested head, which marks every member
-merged. Taking the label off a member stops the train. `main_ahead` in the answer of `step` is
+merged. `ready PR SHA --withdraw` on a member stops the train. `main_ahead` in the answer of `step` is
 how many commits main gained since the train was built; the full run did not include those. The
 train may land on them only when they change no file it changes, and neither side changes the
 project file, a package manifest or CI; otherwise build it again. If main's own build goes red
