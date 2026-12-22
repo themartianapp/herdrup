@@ -13,15 +13,14 @@ FULL = t.FULL + "ipad"
 
 
 def pr(**changes):
-    return {"baseRefName": "main", "statusCheckRollup": GREEN + [MARK], **changes}
+    return {"state": "OPEN", "baseRefName": "main", "statusCheckRollup": GREEN + [MARK], **changes}
 
 
 class TrainPlan(unittest.TestCase):
     def test_only_a_marked_green_head_may_join(self):
-        self.assertIsNone(t.refusal(pr(), True))
+        self.assertIsNone(t.refusal(pr()))
         for rollup in (GREEN, GREEN + [{**MARK, "state": "FAILURE"}]):
-            self.assertIn(t.READY, t.refusal(pr(statusCheckRollup=rollup), True))
-            self.assertIsNone(t.refusal(pr(statusCheckRollup=rollup), False), "named by hand")
+            self.assertIn(t.READY, t.refusal(pr(statusCheckRollup=rollup)))
 
     def test_the_newest_run_of_a_check_counts(self):
         run = lambda conclusion, at: {"name": "x", "conclusion": conclusion, "startedAt": at}
@@ -33,10 +32,12 @@ class TrainPlan(unittest.TestCase):
     def test_missing_failed_or_pending_fast_checks_refuse(self):
         for checks in (GREEN[1:], [{"name": t.FAST[0], "conclusion": "FAILURE"}] + GREEN[1:],
                        [{"name": t.FAST[0], "conclusion": "", "state": "PENDING"}] + GREEN[1:]):
-            self.assertIn(t.FAST[0], t.refusal(pr(statusCheckRollup=checks), False))
+            self.assertIn(t.FAST[0], t.refusal(pr(statusCheckRollup=checks + [MARK])))
 
-    def test_another_base_refuses(self):
-        self.assertIn("targets", t.refusal(pr(baseRefName="release"), True))
+    def test_another_base_or_a_closed_pull_request_neither_joins_nor_stays(self):
+        for change, why in (({"baseRefName": "release"}, "targets release"), ({"state": "CLOSED"}, "closed")):
+            now = pr(headRefOid="a", **change)
+            self.assertEqual((t.refusal(now), t.withdrawn({"head": "a"}, now)), (why, why))
 
     def test_who_rides_alone(self):
         self.assertIsNone(t.solo("level2_background", ["App/ChatView.swift"], "+let x = 1\n"))
@@ -109,7 +110,7 @@ class FakeGitHub(t.Train):
             name = args[args.index("--head") + 1]
             head = t.run("git", "ls-remote", "origin", f"refs/heads/{name}").stdout.split()[0]
             self.prs[number] = {"number": number, "title": args[-1], "state": "OPEN", "mergeable": "MERGEABLE",
-                                "headRefOid": head, "baseRefName": "main", "statusCheckRollup": []}
+                                "headRefOid": head, "headRefName": name, "baseRefName": "main", "statusCheckRollup": []}
             return f"https://x/pull/{number}\n"
         if args[:2] == ("pr", "close"):
             self.prs[int(args[2])]["state"] = "CLOSED"
@@ -159,7 +160,7 @@ class Trains(unittest.TestCase):
         # Forced: a test may make the same pull request again, one second later.
         self.git("push", "-q", "--force", "origin", f"HEAD:refs/heads/pr{number}")
         self.train.prs[number] = {"number": number, "title": f"title {number}", "state": "OPEN", "isDraft": True,
-                                  "mergeable": "MERGEABLE", "headRefOid": head,
+                                  "mergeable": "MERGEABLE", "headRefOid": head, "headRefName": f"pr{number}",
                                   "baseRefName": "main", "statusCheckRollup": GREEN + [MARK]}
         return {"number": number, "title": f"title {number}", "head": head}
 
@@ -189,7 +190,7 @@ class Trains(unittest.TestCase):
     def test_a_withdrawn_member_or_a_conflict_with_main_never_lands(self):
         red = [{**GREEN[0], "conclusion": "FAILURE"}] + GREEN[1:]
         for change, why in (({"headRefOid": "0" * 40}, "head changed"), ({"state": "CLOSED"}, "closed"),
-                            ({"statusCheckRollup": GREEN}, "was withdrawn"), ({"statusCheckRollup": red + [MARK]}, "checks red")):
+                            ({"statusCheckRollup": GREEN}, "no ci/batch mark"), ({"statusCheckRollup": red + [MARK]}, "checks red")):
             self.train = FakeGitHub([FULL])
             self.train.open([self.pull(1, "a", "1"), self.pull(2, "b", "2")], t.fresh_name())
             self.check(3, "SUCCESS")
@@ -323,16 +324,34 @@ class Trains(unittest.TestCase):
         finally:
             t.run = real
 
-    def test_named_pull_requests_need_no_mark_and_start_adds_it_to_the_head_it_saw(self):
-        for number, name in ((1, "a"), (2, "b")):
-            self.pull(number, name, "1")
-            self.train.prs[number]["statusCheckRollup"] = GREEN if number == 1 else []
-        plan = self.leveled(lambda: self.train.plan(4, [1, 2]))
-        self.assertEqual([m["number"] for m in plan["members"]], [1])
-        self.assertEqual([r["number"] for r in plan["refused"]], [2])
-        self.assertEqual(self.train.prs[1]["statusCheckRollup"], GREEN, "plan changes nothing")
-        self.assertEqual(self.leveled(lambda: self.train.start(4, [1, 2]))["merged"], [1])
-        self.assertEqual(self.train.step(3, False, False)["state"], "waiting")
+    def test_naming_a_pull_request_only_picks_it(self):
+        for number in (1, 2, 3):
+            self.pull(number, f"f{number}", "1")
+        self.train.prs[2]["statusCheckRollup"] = GREEN
+        self.train.prs[3]["statusCheckRollup"] = GREEN + [{**MARK, "state": "FAILURE"}]
+        result = self.leveled(lambda: self.train.start(4, [1, 2, 3]))
+        self.assertEqual(result["merged"], [1])
+        self.assertEqual([r["number"] for r in result["refused"]], [2, 3], "unmarked, and withdrawn")
+
+    def test_a_second_start_takes_the_next_pull_requests(self):
+        for number in (1, 2, 3):
+            self.pull(number, f"f{number}", "1")
+        self.assertEqual(self.leveled(lambda: self.train.start(2, []))["merged"], [1, 2])
+        second = self.leveled(lambda: self.train.start(2, []))
+        self.assertEqual(second["merged"], [3])
+        self.assertEqual({r["why"] for r in second["refused"]}, {"already in #4"})
+        self.train.gh("pr", "close", "4")
+        self.train.prs.pop(4)   # `pr list` shows open ones only
+        self.assertEqual(self.leveled(lambda: self.train.plan(4, []))["members"][0]["number"], 1)
+
+    def test_text_that_is_not_utf8_does_not_stop_the_plan(self):
+        self.pull(1, "a", "1")
+        Path("latin").write_bytes(b"caf\xe9\n")
+        self.git("add", "latin")
+        self.git("commit", "-q", "-m", "latin")
+        self.git("push", "-q", "origin", "HEAD:refs/heads/pr1")
+        self.train.prs[1]["headRefOid"] = self.git("rev-parse", "HEAD")
+        self.assertEqual(len(self.leveled(lambda: self.train.plan(4, []))["members"]), 1)
 
     def test_a_push_after_the_mark_does_not_inherit_it(self):
         head = self.pull(1, "a", "1")["head"]
@@ -350,7 +369,7 @@ class Trains(unittest.TestCase):
         head = self.pull(1, "a", "1")["head"]
         self.train.open([{"number": 1, "title": "t", "head": head}], "train/x")
         self.train.ready(1, head, True)
-        self.assertEqual(self.train.step(2, False, True)["withdrawn"], {1: t.READY + " was withdrawn"})
+        self.assertEqual(self.train.step(2, False, True)["withdrawn"], {1: f"no {t.READY} mark on its head"})
 
     def test_a_file_moved_out_of_a_ci_path_rides_alone(self):
         self.git("switch", "-q", "main")

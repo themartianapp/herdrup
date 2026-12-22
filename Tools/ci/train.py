@@ -7,8 +7,8 @@
     python3 Tools/ci/train.py step TRAIN_PR [--split] [--land]
 
 A pull request joins when it targets main and its head has the `ci/batch` status and green fast
-checks. The status sits on the commit, so a later push never inherits it. Naming a pull request
-with --members marks the head it has at that moment. It rides alone
+checks. The status sits on the commit, so a later push never inherits it. --members only picks
+among marked pull requests. One already in an open batch waits for it. It rides alone
 when its review level is level3_required (or unknown), it changes a version, or it changes CI
 itself (ALONE). Members stay drafts, so only the batch's own pull request buys a full run.
 
@@ -35,6 +35,7 @@ import urllib.request
 
 REPO = "themartianapp/herdrup"
 READY = "ci/batch"
+PREFIX = "train/"
 ALONE = (".github/", ".macserve.json", "Tools/ci/")
 # With ALONE, what can affect everything: never separate from another change.
 SHARED = re.compile(r"^(project\.yml|(.*/)?Package\.(swift|resolved))$")
@@ -45,7 +46,7 @@ FAILED = ("FAILURE", "ERROR", "TIMED_OUT")
 
 
 def run(*args, check=True):
-    done = subprocess.run(args, capture_output=True, text=True)
+    done = subprocess.run(args, capture_output=True, text=True, errors="replace")
     if check and done.returncode:
         raise RuntimeError(f"{' '.join(args[:4])}: {done.stderr.strip()}")
     return done
@@ -70,28 +71,29 @@ def checks_of(pr):
             for c in sorted(pr["statusCheckRollup"], key=when)}
 
 
-def refusal(pr, ready):
-    """Why `pr` cannot join any batch now, or None. `ready`: its head must have been marked."""
+def unfit(pr):
+    """Why `pr` may be in no batch, or None: it must be open, target main and have a marked head."""
+    if pr["state"] != "OPEN":
+        return pr["state"].lower()
     if pr["baseRefName"] != "main":
         return f"targets {pr['baseRefName']}"
+    return None if checks_of(pr).get(READY) == "SUCCESS" else f"no {READY} mark on its head"
+
+
+def refusal(pr):
+    """Why `pr` cannot join a batch now, or None."""
     checks = checks_of(pr)
-    if ready and checks.get(READY) != "SUCCESS":
-        return f"no {READY} status on its head"
     waiting = [name for name in FAST if checks.get(name) != "SUCCESS"]
-    return f"fast checks not green: {', '.join(waiting)}" if waiting else None
+    return unfit(pr) or (f"fast checks not green: {', '.join(waiting)}" if waiting else None)
 
 
 def withdrawn(member, now):
     """Why a batch may no longer carry `member`, whose pull request is `now`, or None."""
-    if now["state"] != "OPEN":
-        return now["state"].lower()
     if now["headRefOid"] != member["head"]:
         return "head changed"
     checks = checks_of(now)
-    if checks.get(READY) != "SUCCESS":
-        return f"{READY} was withdrawn"
     red = [name for name in FAST if checks.get(name) in FAILED]
-    return f"fast checks red: {', '.join(red)}" if red else None
+    return unfit(now) or (f"fast checks red: {', '.join(red)}" if red else None)
 
 
 def solo(level, files, diff):
@@ -177,7 +179,7 @@ def only_launch_failures(cases):
 
 
 def fresh_name():
-    return time.strftime("train/%Y%m%d-%H%M%S-", time.gmtime()) + secrets.token_hex(2)
+    return PREFIX + time.strftime("%Y%m%d-%H%M%S-", time.gmtime()) + secrets.token_hex(2)
 
 
 class Train:
@@ -205,38 +207,40 @@ class Train:
         self.mark(number, sha, "failure" if withdraw else "success")
         return {"number": number, "head": sha, "ready": not withdraw}
 
-    def candidate(self, pr, named):
+    def candidate(self, pr, trains):
         """(candidate, None) or (None, refusal)."""
         n, head = pr["number"], pr["headRefOid"]
-        why = refusal(pr, ready=not named)
+        why = refusal(pr)
+        if not why:
+            git("fetch", "-q", "origin", "main", head)
+            riding = [t["number"] for t in trains
+                      if not git("merge-base", "--is-ancestor", head, t["headRefOid"], check=False).returncode]
+            why = f"already in #{riding[0]}" if riding else None
         if why:
             return None, {"number": n, "why": why}
         level = run("gitmoot", "review", "level", "--repo", REPO, "--pr", str(n), check=False).stdout
         level = re.search(r"^level: (\S+)", level, re.M)
-        git("fetch", "-q", "origin", "main", head)
         diff = git("diff", "origin/main..." + head).stdout
         return {"number": n, "title": pr["title"], "head": head,
                 "solo": solo(level and level[1], sorted(changed("origin/main", head)), diff)}, None
 
     def plan(self, size, named):
-        if named:
-            prs = [self.view(n) for n in named]
-        else:
-            listed = json.loads(self.gh("pr", "list", "--base", "main", "--state", "open", "--limit", "100",
-                                        "--json", "number,createdAt,statusCheckRollup"))
-            prs = [self.view(p["number"]) for p in sorted(listed, key=lambda p: p["createdAt"])
-                   if READY in checks_of(p)]
+        listed = json.loads(self.gh("pr", "list", "--base", "main", "--state", "open", "--limit", "1000",
+                                    "--json", "number,createdAt,headRefName,headRefOid,statusCheckRollup"))
+        trains = [p for p in listed if p["headRefName"].startswith(PREFIX)]
+        if trains:
+            git("fetch", "-q", "origin", *[t["headRefOid"] for t in trains])
+        prs = [self.view(n) for n in named or [
+            p["number"] for p in sorted(listed, key=lambda p: p["createdAt"]) if READY in checks_of(p)]]
         ready, refused = [], []
         for pr in prs:
-            candidate, why = self.candidate(pr, bool(named))
+            candidate, why = self.candidate(pr, trains)
             (ready.append(candidate) if candidate else refused.append(why))
         members = batch(ready, size)
         return {"members": members, "waiting": [r["number"] for r in ready if r not in members], "refused": refused}
 
     def start(self, size, named):
         result = self.plan(size, named)
-        for m in result["members"] if named else []:
-            self.mark(m["number"], m["head"], "success")
         if result["members"]:
             result.update(self.open(result["members"], fresh_name()))
         return result
