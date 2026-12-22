@@ -1354,8 +1354,10 @@ final class ChatViewTests: XCTestCase {
     /// reply preview that turn's reply. A reply row lying wholly under the pane's floating header
     /// (#1114) is in the scroll view's bounds but not seen: after the dwell it is still unread.
     /// Scrolled below the header's foot it is seen, and the app marks it read on its own. The
-    /// probe (`chat-mock-prompt-log-marked`) lists what herdr was asked to mark.
-    func testAReplyUnderTheHeaderIsNotReadUntilItScrollsIntoView() throws {
+    /// probe (`chat-mock-prompt-log-marked`) lists what herdr was asked to mark, and
+    /// `chat-mock-prompt-log-reply-frame` reports the reply row's global vertical span from plain
+    /// SwiftUI geometry (independent of the seen/cover logic under test).
+    func testAReplyUnderTheHeaderIsNotReadUntilItScrollsIntoView() {
         let probe = { (app: XCUIApplication) in
             app.descendants(matching: .any)["chat-mock-prompt-log-marked"].firstMatch
         }
@@ -1380,14 +1382,35 @@ final class ChatViewTests: XCTestCase {
 
         let edge = app.descendants(matching: .any)["pane-header-edge"].firstMatch
         let headerTopProbe = app.descendants(matching: .any)["find-step-probe"].firstMatch
+        let replyFrameProbe = app.descendants(matching: .any)["chat-mock-prompt-log-reply-frame"].firstMatch
         XCTAssertTrue(edge.exists, "the pane's floating header")
-        let reply = app.staticTexts["Check 37 is green."].firstMatch
-        // The reply's text clears the header's foot by 16 pt, room for its row's own padding.
-        let margin: CGFloat = 16
+        XCTAssertTrue(replyFrameProbe.exists(within: 4), "the reply's geometry probe")
+        func replySpan() -> (minY: CGFloat, maxY: CGFloat)? {
+            let parts = replyFrameProbe.label.split(separator: ",")
+            guard parts.count == 2,
+                  let minY = Double(parts[0]),
+                  let maxY = Double(parts[1]),
+                  maxY > minY else { return nil }
+            return (CGFloat(minY), CGFloat(maxY))
+        }
+        func waitForSettledReplySpan() {
+            var previous = replySpan()
+            for _ in 0..<8 {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+                let current = replySpan()
+                if let previous, let current,
+                   abs(current.minY - previous.minY) < 0.5,
+                   abs(current.maxY - previous.maxY) < 0.5 { return }
+                previous = current
+            }
+        }
+        // The whole reply row clears the header's foot by a small margin while staying below the
+        // header's top (wholly under the floating header, not above the screen).
+        let margin: CGFloat = 4
         func underHeader() -> Bool {
+            guard let span = replySpan() else { return false }
             let top = headerTopProbe.exists ? headerTopProbe.frame.minY : chat.frame.minY
-            return reply.exists && !reply.frame.isEmpty && reply.frame.minY >= top - 0.5
-                && reply.frame.maxY <= edge.frame.maxY - margin
+            return span.minY >= top - 0.5 && span.maxY <= edge.frame.maxY - margin
         }
         // A slow drag held before it lifts moves the rows by about its length, with no fling.
         func dragRows(down dy: CGFloat) {
@@ -1397,32 +1420,41 @@ final class ChatViewTests: XCTestCase {
             start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: dy)),
                         withVelocity: .slow, thenHoldForDuration: 0.3)
         }
+        _ = poll(4, every: 0.2) { replySpan() != nil }
         // Bring the reply down from above in short steps, never past the header's foot.
         for _ in 0..<10 where !underHeader() {
-            if reply.exists, reply.frame.maxY > edge.frame.maxY - margin { break }
-            dragRows(down: reply.exists ? max(4, (edge.frame.maxY - margin - 4 - reply.frame.maxY) * 0.8) : 16)
-            if reply.exists { reply.waitForSettledFrame() }
+            // A lazy row just drawn first reports a place far below the screen. Wait for the real
+            // one; if it does not come by itself, a short drag makes the row report again.
+            func misplaced() -> Bool { replySpan().map { $0.minY > chat.frame.maxY } ?? false }
+            if misplaced(), !poll(1.5, every: 0.1, { !misplaced() }) {
+                dragRows(down: 4)
+            } else if let span = replySpan() {
+                if span.maxY > edge.frame.maxY - margin { break }
+                dragRows(down: max(4, (edge.frame.maxY - margin - 4 - span.maxY) * 0.8))
+            } else {
+                dragRows(down: 16)
+            }
+            waitForSettledReplySpan()
         }
-        // Since 2026-12-13 macserve often reports this one element ~1,700 pt below where it shows
-        // (y 1764-1842 while the screenshot has it under the header), so its
-        // place cannot be measured. A frame below the screen skips instead of failing the lane
-        // (#1271 tracks the real fix).
-        if reply.exists, reply.frame.minY >= app.frame.maxY {
-            attach(app, "chat-reply-under-header-unmeasurable")
-            throw XCTSkip("the reply's accessibility frame (\(reply.frame)) is below the screen; see #1271")
-        }
+        let headerTop = headerTopProbe.exists ? headerTopProbe.frame.minY : chat.frame.minY
         XCTAssertTrue(underHeader(),
-                      "precondition: question 37's reply lies wholly under the header (reply \(reply.frame), foot \(edge.frame))")
+                      "precondition: question 37's reply lies wholly under the header (reply \(replyFrameProbe.label), top \(headerTop), foot \(edge.frame))")
         attach(app, "chat-reply-under-header")
         XCTAssertFalse(poll(2.5, every: 0.25) { probe(app).label != "none" },
                        "a reply under the header is not seen: nothing is marked after the dwell (\(probe(app).label))")
-        XCTAssertTrue(underHeader(), "and it stayed under the header throughout")
+        XCTAssertTrue(underHeader(),
+                      "and it stayed under the header throughout (reply \(replyFrameProbe.label), top \(headerTop), foot \(edge.frame))")
 
         // Below the header's foot it shows, and once it has held for the dwell it is read.
-        dragRows(down: edge.frame.maxY - reply.frame.minY + 60)
-        reply.waitForSettledFrame()
-        XCTAssertTrue(reply.isHittableOnScreen && reply.frame.minY >= edge.frame.maxY,
-                      "the reply scrolled into view (reply \(reply.frame), foot \(edge.frame))")
+        guard let beforeDrag = replySpan() else {
+            XCTFail("reply geometry missing before scroll (\(replyFrameProbe.label))")
+            return
+        }
+        dragRows(down: edge.frame.maxY - beforeDrag.minY + 60)
+        waitForSettledReplySpan()
+        let afterDrag = replySpan()
+        XCTAssertTrue(afterDrag.map { $0.minY >= edge.frame.maxY && $0.maxY <= chat.frame.maxY } ?? false,
+                      "the reply scrolled into view (reply \(replyFrameProbe.label), foot \(edge.frame), chat \(chat.frame))")
         XCTAssertTrue(poll(6, every: 0.25) { probe(app).label == "pl-q37" },
                       "a reply in view is marked read on its own (\(probe(app).label))")
         attach(app, "chat-reply-in-view-read")

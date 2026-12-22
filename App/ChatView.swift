@@ -1449,6 +1449,34 @@ private struct ChatReplySeenProbe: ViewModifier {
     }
 }
 
+#if DEBUG
+/// For `HERDR_MOCK_PROMPT_LOG=1` UI tests: publishes the logged reply row's global vertical span
+/// from plain SwiftUI geometry (`frame(in: .global)`), without touching `ChatReplySeenProbe`,
+/// `scrollSpace`, or `PromptLogSeenViewport`.
+private struct ChatMockReplyFrameProbe: ViewModifier {
+    let active: Bool
+
+    func body(content: Content) -> some View {
+        if active {
+            content
+                .onGeometryChange(for: ChatMockPromptLog.ReplySpan?.self) { proxy in
+                    let frame = proxy.frame(in: .global)
+                    guard !frame.isEmpty else { return nil }
+                    return ChatMockPromptLog.ReplySpan(
+                        minY: (Double(frame.minY) * 10).rounded() / 10,
+                        maxY: (Double(frame.maxY) * 10).rounded() / 10
+                    )
+                } action: { span in
+                    ChatMockPromptLog.shared.setReplySpan(span)
+                }
+                .onDisappear { ChatMockPromptLog.shared.setReplySpan(nil) }
+        } else {
+            content
+        }
+    }
+}
+#endif
+
 /// The reply rows on screen (`ChatReplySeenProbe`), each with its sample. Kept by reference: a
 /// crossing redraws nothing.
 private final class ChatReplyRows {
@@ -1967,6 +1995,10 @@ struct ChatView: View {
                                                  revision: seenRevision ?? 0, space: Self.scrollSpace) { id, exposure in
                         replySeenChanged(id, exposure: exposure)
                     })
+                    #if DEBUG
+                    .modifier(ChatMockReplyFrameProbe(active: ChatMockPromptLog.enabled
+                                                      && row.replyEntryID == ChatMockPromptLog.replyEntryID))
+                    #endif
                     .id(row.id)
                     .transition(rowTransition(row))
             }

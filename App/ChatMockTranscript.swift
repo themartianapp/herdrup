@@ -40,7 +40,10 @@ struct ChatViewMockHome: View {
             // `HERDR_SNAPSHOT_STRESS`: hours of use played over this home (`SnapshotStress`).
             .task { SnapshotStress.startIfRequested() }
             .overlay(alignment: .topLeading) {
-                if ChatMockPromptLog.enabled { ChatMockPromptLogProbe() }
+                if ChatMockPromptLog.enabled {
+                    ChatMockPromptLogProbe()
+                    ChatMockPromptLogReplyFrameProbe()
+                }
                 if UITestConfig.environment["HERDR_CHAT_UX_TOOLS"] == "1" { ChatUXToolsSendProbe() }
             }
     }
@@ -81,27 +84,74 @@ private struct ChatUXToolsSendProbe: View {
     }
 }
 
+/// For the UI tests (`HERDR_MOCK_PROMPT_LOG`): the logged reply row's global vertical span
+/// (`minY,maxY`, or `"none"` when not drawn), measured by plain SwiftUI geometry
+/// (`frame(in: .global)`) and independent of `ChatReplySeenProbe` / `PromptLogSeenViewport`.
+private struct ChatMockPromptLogReplyFrameProbe: View {
+    @State private var span = ChatMockPromptLog.shared.replySpan
+
+    var body: some View {
+        Color.clear.frame(width: 1, height: 1)
+            .allowsHitTesting(false)
+            .accessibilityElement()
+            .accessibilityIdentifier("chat-mock-prompt-log-reply-frame")
+            .accessibilityLabel(label)
+            .onReceive(NotificationCenter.default.publisher(for: ChatMockPromptLog.replySpanNotification)) { _ in
+                span = ChatMockPromptLog.shared.replySpan
+            }
+    }
+
+    private var label: String {
+        guard let span else { return "none" }
+        return "\(span.minY),\(span.maxY)"
+    }
+}
+
 /// `HERDR_MOCK_PROMPT_LOG=1`: the `chatview` mock's server advertises `prompt_log` and logs one
 /// finished, unread prompt to herdr-app: question 37 of the filler, whose reply preview is
 /// that turn's reply, so the chat drawing that reply on screen proves it seen
 /// (`PromptLogAutoRead`). `prompt_log.mark_read` records what it marks (the probe above).
 final class ChatMockPromptLog: @unchecked Sendable {
+    struct ReplySpan: Equatable, Sendable {
+        let minY: Double
+        let maxY: Double
+    }
+
     static var enabled: Bool { UITestConfig.environment["HERDR_MOCK_PROMPT_LOG"] == "1" }
     /// One log per configuration (`UITestConfig.cached`): a reused app's next test starts
     /// with nothing marked read, as a fresh launch does.
     static var shared: ChatMockPromptLog { UITestConfig.cached { ChatMockPromptLog() } }
     static let markedNotification = Notification.Name("ChatMockPromptLog.marked")
+    static let replySpanNotification = Notification.Name("ChatMockPromptLog.replySpan")
     /// The pong's capability, when enabled.
     static var capability: String { enabled ? #","prompt_log":true"# : "" }
     /// The logged prompt: question 37 of the filler.
     static let question = 37
+    /// The transcript entry id of question 37's reply (`ChatMockConversation.buildTurns`).
+    static var replyEntryID: String { "f\(question)r" }
 
     private let lock = NSLock()
     private var read: [String] = []
     private var revision: UInt64 = 1
+    private var latestReplySpan: ReplySpan?
 
     /// The ids marked read so far, in order.
     var marked: [String] { lock.withLock { read } }
+
+    /// The logged reply row's global vertical span, or nil when not drawn.
+    var replySpan: ReplySpan? { lock.withLock { latestReplySpan } }
+
+    func setReplySpan(_ span: ReplySpan?) {
+        let changed = lock.withLock { () -> Bool in
+            if latestReplySpan == span { return false }
+            latestReplySpan = span
+            return true
+        }
+        guard changed else { return }
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: Self.replySpanNotification, object: nil)
+        }
+    }
 
     /// `prompt_log.list`: the one entry, read once marked.
     func list(id: String) -> String {
