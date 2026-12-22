@@ -64,6 +64,12 @@ final class DuoTransitionTests: TerminalInteractionTestCase {
 
             show.tap()
             XCTAssertTrue(scrim.exists(within: 5), "\(layout): the pane dims under the sidebar")
+            // Both fixture agents are idle, and the Idle group starts collapsed.
+            if !bravo.exists {
+                let idle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch
+                XCTAssertTrue(idle.waitForHittable(timeout: 5), "\(layout): the panel's own rows take taps")
+                idle.tap()
+            }
             XCTAssertTrue(bravo.waitForHittable(timeout: 5), "\(layout): the roster comes out over the pane")
             bravo.waitForSettledFrame()
             XCTAssertNotNil(onscreen("Hide sidebar", requiringHittable: true),

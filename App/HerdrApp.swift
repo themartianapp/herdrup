@@ -2330,9 +2330,10 @@ struct TerminalHomeView: View {
     private var sidebarTiled: Bool {
         hSizeClass == .regular && !sidebarOverlays && !sidebarMinimized
     }
-    /// The pane header carries the round Show sidebar button: always while the sidebar floats
-    /// over the pane (under the dim while it is out, so opening it moves nothing in the pane),
-    /// and while a tiled sidebar is minimized.
+    /// The pane header keeps room for the round Show sidebar button: always while the sidebar
+    /// floats over the pane (so opening it moves nothing in the pane), and while a tiled sidebar
+    /// is minimized. The button itself is there only while the sidebar is away
+    /// (`sidebarCollapsed`).
     private var detailShowsSidebarButton: Bool {
         hSizeClass == .regular && (sidebarOverlays || sidebarMinimized)
     }
@@ -2799,7 +2800,10 @@ struct TerminalHomeView: View {
                             // Created only while collapsed: kept at zero opacity it stayed in the
                             // accessibility tree over the pane header's Back button, so a tap meant
                             // for it closed the pane.
-                            if detailShowsSidebarButton {
+                            // The same goes for the overlay sidebar: hidden from accessibility
+                            // under the dim, the button still counted as a second toggle. Its
+                            // room in the header stays (`detailShowsSidebarButton`).
+                            if sidebarCollapsed {
                                 showSidebarButton(in: geometry)
                                     .transition(reduceMotion || !AppMotion.allowed
                                         ? .opacity
@@ -3097,8 +3101,6 @@ struct TerminalHomeView: View {
         .hoverEffect(.highlight)
         .accessibilityLabel("Show sidebar")
         .accessibilityIdentifier("terminal-sidebar-toggle")
-        // Under the dim while the overlay sidebar is out: its Hide button is the one toggle.
-        .accessibilityHidden(sidebarVisible)
         .help("Show sidebar (⌘K)")
         .padding(.leading, leadingPad)
         .padding(.top, DesignTokens.Space.stackSmall)

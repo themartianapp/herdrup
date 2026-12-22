@@ -85,11 +85,20 @@ struct SidebarSlide: ViewModifier {
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture { setShown(false) }
+                    .accessibilityHidden(true)
+                // The dim's accessibility element covers only the pane beside the panel. Over the
+                // whole window it lay across the panel too, and the panel's own controls read as
+                // covered (not hittable) while the sidebar was out.
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { setShown(false) }
                     .accessibilityElement()
                     .accessibilityLabel("Close sidebar")
                     .accessibilityAddTraits(.isButton)
                     .accessibilityAction { setShown(false) }
                     .accessibilityIdentifier("sidebar-scrim")
+                    .padding(.leading, travel)
+                    .ignoresSafeArea()
             }
             content
                 .offset(x: reduceMotion ? 0 : offset)
