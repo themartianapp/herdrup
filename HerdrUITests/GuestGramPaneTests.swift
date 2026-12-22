@@ -428,12 +428,11 @@ final class GuestGramPaneTests: XCTestCase {
         XCTAssertTrue(posts.first?.hasPrefix("gram.post:picked-notes.txt@") == true, "\(posts)")
         XCTAssertTrue(posts.first?.hasSuffix("=gp-1") == true, "the post should land: \(posts)")
         let prompt = calls.first { $0.hasPrefix("agent.prompt:") } ?? ""
-        XCTAssertTrue(prompt.hasPrefix("agent.prompt:summarise this"), prompt)
-        XCTAssertTrue(prompt.contains("File picked-notes.txt attached via Herdr Gram message gp-1"), prompt)
+        XCTAssertTrue(prompt.hasPrefix("agent.prompt:[File picked-notes.txt attached via Herdr Gram message gp-1"), prompt)
         XCTAssertEqual(probe(app, "guest-forbidden-calls"), "")
     }
 
-    /// Picks the harness's file through the paperclip, types "summarise this" and sends. Waits for the
+    /// Picks the harness's file through the paperclip and sends it without text. Waits for the
     /// agent's prompt, checks the composer cleared without a note, and returns the host's calls.
     private func sendWithAttachment(_ app: XCUIApplication) -> [String] {
         let paperclip = app.buttons["guest-attach-button"]
@@ -452,11 +451,8 @@ final class GuestGramPaneTests: XCTestCase {
         XCTAssertFalse(staged.contains("gram.post:"), "picking a file must not post it: \(staged)")
         XCTAssertFalse(staged.contains("agent.prompt:"), "picking a file must not prompt the agent: \(staged)")
 
-        let input = app.textViews["guest-composer-input"]
-        input.tap()
-        input.typeText("summarise this")
         let send = app.buttons["guest-send-button"]
-        XCTAssertTrue(send.exists(within: 5), "a staged file should be sendable")
+        XCTAssertTrue(send.exists(within: 5), "a staged file should be sendable without text")
         send.tap()
 
         let calls = pollLabel(app, "guest-host-calls", "the agent should be prompted with the file",
