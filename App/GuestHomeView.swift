@@ -77,6 +77,8 @@ struct GuestHomeView: View {
     /// Where the row posts its state in a word or two ("omp · idle", "unavailable"), for
     /// the machine's Settings list; nil when nothing lists it.
     let statusBoard: GuestShareStatusBoard?
+    /// Told when this share's pane opens and closes, so the machine home stays as it is under it.
+    let onPaneOpen: ((Bool) -> Void)?
     let pollInterval: Duration
     let embedded: Bool
     /// The guest's Gram inbox, for the Gram tab and the agent page's Gram button.
@@ -143,7 +145,8 @@ struct GuestHomeView: View {
          inbox: GuestGramInbox, onOpenGram: ((GuestAccess) -> Void)? = nil,
          pollInterval: Duration = .seconds(5), embedded: Bool = false,
          onBack: (() -> Void)?, onConnectOwnMachine: (() -> Void)? = nil,
-         onLeave: @escaping () -> Void, statusBoard: GuestShareStatusBoard? = nil) {
+         onLeave: @escaping () -> Void, statusBoard: GuestShareStatusBoard? = nil,
+         onPaneOpen: ((Bool) -> Void)? = nil) {
         self.access = access
         self.connect = connect
         self.inbox = inbox
@@ -154,6 +157,7 @@ struct GuestHomeView: View {
         self.onConnectOwnMachine = onConnectOwnMachine
         self.onLeave = onLeave
         self.statusBoard = statusBoard
+        self.onPaneOpen = onPaneOpen
         _folderOpen = AppStorage(wrappedValue: false, Self.folderOpenKey(access.id))
     }
 
@@ -269,6 +273,7 @@ struct GuestHomeView: View {
         .onChange(of: showingPane) {
             // Read now, not the changed value: a notification may already have reopened it.
             if !showingPane { folderNav.close() }
+            onPaneOpen?(showingPane)
         }
         .onChange(of: hasGram) { _, has in
             guard has, pendingGram else { return }
