@@ -159,8 +159,21 @@ final class UITestReset: ObservableObject {
         GuestInviteRouter.shared.resetForUITest()
     }
 
+    /// In-process reset for app-hosted UI tests (`HerdrInAppTests`): runs the exact same
+    /// teardown, drain, `UITestConfig.apply`, holder reset, `launchResets` and tree rebuild
+    /// as the Darwin-notification path, passing `environment` directly in memory.
+    /// Returns nil on success, or the failure reason when the reset stopped closed.
+    func resetInProcess(environment: [String: String]) async -> String? {
+        let config = UITestNotification.Config(generation: generation + 1, environment: environment)
+        return await performReset { (config, nil) }
+    }
+
     private func reset() async {
-        guard !running else { return }
+        _ = await performReset(next: nextConfig)
+    }
+
+    private func performReset(next: () -> (config: UITestNotification.Config?, problem: String?)) async -> String? {
+        guard !running else { return "reset already running" }
         running = true
         defer { running = false }
         // Close the keyboard and what is presented while the tree that presented it is still
@@ -183,7 +196,7 @@ final class UITestReset: ObservableObject {
         }
         // The next test's configuration, taken now so the file is gone whatever happens next
         // (a reset that fails closed at the drain would otherwise leave it on the device).
-        let next = nextConfig()
+        let next = next()
         resetting = true
         // Let the tree's removal cancel its tasks and the mock's in-flight answers land.
         try? await Task.sleep(nanoseconds: 300_000_000)
@@ -195,11 +208,12 @@ final class UITestReset: ObservableObject {
         draining = false
         if let busy {
             failure = busy
-            return
+            return busy
         }
         guard let config = next.config else {
-            failure = "bad-config \(next.problem ?? "")"
-            return
+            let problem = "bad-config \(next.problem ?? "")"
+            failure = problem
+            return problem
         }
         UITestConfig.apply(config)
         Self.holders()
@@ -208,6 +222,7 @@ final class UITestReset: ObservableObject {
         failure = nil
         resetting = false
         generation += 1
+        return nil
     }
 
     /// The configuration the test left for this reset, or why there is none to apply. Read
@@ -246,7 +261,7 @@ struct UITestResetHost<Content: View>: View {
     }
 
     var body: some View {
-        if let token = UITestReset.token {
+        if UITestReset.token != nil || UITestConfig.hostsInAppTests {
             Group {
                 if reset.resetting {
                     Color.black.ignoresSafeArea()
@@ -255,13 +270,15 @@ struct UITestResetHost<Content: View>: View {
                 }
             }
             .overlay(alignment: .topLeading) {
-                Color.clear
-                    .frame(width: 1, height: 1)
-                    .accessibilityElement()
-                    .accessibilityIdentifier("uitest-generation")
-                    .accessibilityLabel(probeLabel(token: token))
-                    .accessibilityValue(reset.draining ? UITestNotification.drainingReceipt : "")
-                    .allowsHitTesting(false)
+                if let token = UITestReset.token {
+                    Color.clear
+                        .frame(width: 1, height: 1)
+                        .accessibilityElement()
+                        .accessibilityIdentifier("uitest-generation")
+                        .accessibilityLabel(probeLabel(token: token))
+                        .accessibilityValue(reset.draining ? UITestNotification.drainingReceipt : "")
+                        .allowsHitTesting(false)
+                }
             }
         } else {
             content()

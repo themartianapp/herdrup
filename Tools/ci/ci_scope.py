@@ -40,6 +40,7 @@ BUILD_DIRS = (
     "App/",
     "AskPush/",
     "HerdrFontTests/",
+    "HerdrInAppTests/",
     "HerdrNotificationService/",
     "HerdrShareExtension/",
     "HerdrUITests/",

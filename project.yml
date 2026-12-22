@@ -76,6 +76,11 @@ packages:
   # and SwiftPM disagree over the root Package.resolved, and only one of its 13 fonts is used.
   SwiftMath:
     path: Vendor/SwiftMath
+  # In-process UI test touch/keyboard synthesis (trial). Linked to HerdrInAppTests ONLY —
+  # never to the app target (Hammer uses private APIs) and never to Package.swift.
+  Hammer:
+    url: https://github.com/lyft/Hammer.git
+    exactVersion: 2.3.7
 
 targets:
   Herdr:
@@ -189,6 +194,7 @@ targets:
     scheme:
       testTargets:
         - HerdrFontTests
+        - HerdrInAppTests
         - HerdrUITests
       storeKitConfiguration: App/Herdr.storekit
     info:
@@ -378,6 +384,26 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.jerryfane.herdr.fonttests
+        SWIFT_VERSION: "5.9"
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGNING_ALLOWED: NO
+
+  # In-process UI test bundle (Hammer trial): runs inside Herdr without relaunching
+  # between tests, reusing UITestConfig.apply and UITestReset in process. Simulator only,
+  # never signed, never archived. Hammer is linked ONLY here.
+  HerdrInAppTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: HerdrInAppTests
+    dependencies:
+      - target: Herdr
+      - package: Hammer
+        product: Hammer
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.jerryfane.herdr.inapptests
         SWIFT_VERSION: "5.9"
         GENERATE_INFOPLIST_FILE: YES
         TARGETED_DEVICE_FAMILY: "1,2"

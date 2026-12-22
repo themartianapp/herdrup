@@ -23,6 +23,12 @@ enum UITestConfig {
     /// configuration (`UITestNotification.configFile`), or nil outside a simulator.
     static var sharedDirectory: String? { ProcessInfo.processInfo.environment["SIMULATOR_SHARED_RESOURCES_DIRECTORY"] }
 
+    /// True when the app is the host of `HerdrInAppTests`, whose tests swap mock and environment
+    /// inside the running app. The app then uses the resettable root (`UITestReuseApp`) with
+    /// animations off, as UI tests do. `HerdrFontTests` keeps the plain app.
+    static let hostsInAppTests =
+        ProcessInfo.processInfo.environment["XCTestBundlePath"]?.contains("HerdrInAppTests") == true
+
     /// Values derived from the configuration, by the line that derives them (`cached`).
     private static var derived: [String: Any] = [:]
     /// Applies so far: a value made from an earlier configuration is not kept.

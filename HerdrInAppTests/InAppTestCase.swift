@@ -1,0 +1,237 @@
+import Hammer
+import UIKit
+import XCTest
+@testable import Herdr
+
+/// Base class for in-process UI tests (`HerdrInAppTests`) powered by `lyft/Hammer`.
+///
+/// Each test calls `launch(mock:environment:)`, which drives the app's existing
+/// `UITestReset.shared.resetInProcess(environment:)` path (`UITestConfig.apply` +
+/// holder resets + `launchResets` + fresh `RootView` identity) instead of relaunching
+/// the process, then attaches a Hammer `EventGenerator` to the app's key window.
+@MainActor
+class InAppTestCase: XCTestCase {
+    var hammer: EventGenerator!
+    private var animationsWereEnabled = true
+
+    var hasSidebar: Bool { UIDevice.current.userInterfaceIdiom != .phone }
+
+    override func setUp() async throws {
+        try await super.setUp()
+        continueAfterFailure = false
+        animationsWereEnabled = UIView.areAnimationsEnabled
+        UIView.setAnimationsEnabled(false)
+    }
+
+    override func tearDown() async throws {
+        if let hammer {
+            try? await hammer.finish()
+            self.hammer = nil
+        }
+        UIView.setAnimationsEnabled(animationsWereEnabled)
+        try await super.tearDown()
+    }
+
+    /// Resets the running app into `mock` with `environment` via `UITestReset` and
+    /// attaches a fresh `EventGenerator` to the key window.
+    func launch(mock: String, environment: [String: String] = [:]) async throws {
+        if let existing = hammer {
+            try? await existing.finish()
+            hammer = nil
+        }
+        guard UITestConfig.hostsInAppTests else { throw HarnessError.plainApp }
+        var env = environment
+        env["HERDR_SCREENSHOT_MOCK"] = mock
+        if let problem = await UITestReset.shared.resetInProcess(environment: env) {
+            throw HarnessError.reset(problem)
+        }
+        let window = try await activeWindow()
+        var settings = EventGenerator.settings
+        settings.waitTimeout = 10
+        settings.windowReadyTimeout = 10
+        let generator = try await EventGenerator(window: window, settings: settings)
+        generator.showTouches = false
+        hammer = generator
+        try await generator.waitUntilFrameIsRendered()
+    }
+
+    private func activeWindow(timeout: TimeInterval = 5) async throws -> UIWindow {
+        let deadline = Date().addingTimeInterval(timeout)
+        while true {
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            let activeScenes = scenes.filter { $0.activationState == .foregroundActive }
+            let candidates = (activeScenes.isEmpty ? scenes : activeScenes).flatMap(\.windows)
+            if let key = candidates.first(where: { $0.isKeyWindow && !$0.isHidden })
+                ?? candidates.first(where: { !$0.isHidden && $0.rootViewController != nil })
+            {
+                return key
+            }
+            if Date() >= deadline {
+                throw HarnessError.noWindow
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    private enum HarnessError: Error {
+        /// The app did not start with the resettable root (`UITestConfig.hostsInAppTests`).
+        case plainApp
+        case noWindow
+        case reset(String)
+    }
+
+    // MARK: - Checks on awaited values (XCTest's own take autoclosures, which cannot await)
+
+    func require<T>(_ value: T?, _ message: String = "", file: StaticString = #filePath,
+                    line: UInt = #line) throws -> T {
+        try XCTUnwrap(value, message, file: file, line: line)
+    }
+
+    func assertFound(_ node: ElementSnapshot?, _ message: String = "", file: StaticString = #filePath,
+                     line: UInt = #line) {
+        XCTAssertTrue(node != nil, message, file: file, line: line)
+    }
+
+    func assertMissing(_ node: ElementSnapshot?, _ message: String = "", file: StaticString = #filePath,
+                       line: UInt = #line) {
+        XCTAssertTrue(node == nil, message, file: file, line: line)
+    }
+
+    func assertHolds(_ condition: Bool, _ message: String = "", file: StaticString = #filePath,
+                     line: UInt = #line) {
+        XCTAssertTrue(condition, message, file: file, line: line)
+    }
+
+    func assertFails(_ condition: Bool, _ message: String = "", file: StaticString = #filePath,
+                     line: UInt = #line) {
+        XCTAssertFalse(condition, message, file: file, line: line)
+    }
+
+    /// The titles in the window's tab bar, in order; nil without a tab bar.
+    func tabBarTitles() -> [String?]? {
+        func find(_ view: UIView) -> UITabBar? {
+            if let bar = view as? UITabBar { return bar }
+            for child in view.subviews { if let bar = find(child) { return bar } }
+            return nil
+        }
+        return find(hammer.window)?.items?.map(\.title)
+    }
+
+    // MARK: - Snapshot & element helpers
+
+    /// Flattened accessibility snapshot of the app's window, back to front.
+    func allNodes() -> [ElementSnapshot] {
+        var result: [ElementSnapshot] = []
+        func walk(_ node: ElementSnapshot) {
+            result.append(node)
+            for child in node.children { walk(child) }
+        }
+        walk(hammer.elementSnapshot())
+        return result
+    }
+
+    func nodes(matching predicate: (ElementSnapshot) -> Bool) -> [ElementSnapshot] {
+        allNodes().filter(predicate)
+    }
+
+    /// Best matching node: prefers visible+hittable, then visible, then any match.
+    func node(matching predicate: (ElementSnapshot) -> Bool) -> ElementSnapshot? {
+        let matches = nodes(matching: predicate)
+        return matches.first(where: { $0.isVisible && $0.isHittable })
+            ?? matches.first(where: \.isVisible)
+            ?? matches.first
+    }
+
+    func node(id: String) -> ElementSnapshot? {
+        node { $0.identifier == id }
+    }
+
+    func node(label: String, traits: UIAccessibilityTraits = []) -> ElementSnapshot? {
+        node { $0.label == label && $0.traits.contains(traits) }
+    }
+
+    func button(id: String) -> ElementSnapshot? {
+        node { $0.identifier == id && $0.traits.contains(.button) } ?? node(id: id)
+    }
+
+    func button(label: String) -> ElementSnapshot? {
+        node { $0.label == label && $0.traits.contains(.button) }
+    }
+
+    /// Waits until a node matching `predicate` appears, returning it (or nil on timeout).
+    func waitForNode(timeout: TimeInterval = 10,
+                     matching predicate: @escaping (ElementSnapshot) -> Bool) async -> ElementSnapshot? {
+        do {
+            return try await hammer.waitUntilExists(self.node(matching: predicate), timeout: timeout)
+        } catch {
+            return nil
+        }
+    }
+
+    func waitForID(_ id: String, timeout: TimeInterval = 10) async -> ElementSnapshot? {
+        await waitForNode(timeout: timeout) { $0.identifier == id }
+    }
+
+    func waitForLabel(_ label: String, traits: UIAccessibilityTraits = [],
+                      timeout: TimeInterval = 10) async -> ElementSnapshot? {
+        await waitForNode(timeout: timeout) { $0.label == label && $0.traits.contains(traits) }
+    }
+
+    /// Waits until `condition()` returns true; returns false on timeout instead of throwing.
+    func waitUntilTrue(timeout: TimeInterval = 10,
+                       _ condition: @escaping () -> Bool) async -> Bool {
+        do {
+            try await hammer.waitUntil(condition(), timeout: timeout)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Waits until no node matches `predicate`.
+    func waitUntilGone(timeout: TimeInterval = 5,
+                       matching predicate: @escaping (ElementSnapshot) -> Bool) async -> Bool {
+        await waitUntilTrue(timeout: timeout) { self.node(matching: predicate) == nil }
+    }
+
+    func waitUntilGone(id: String, timeout: TimeInterval = 5) async -> Bool {
+        await waitUntilGone(timeout: timeout) { $0.identifier == id }
+    }
+
+    func waitUntilGone(label: String, timeout: TimeInterval = 5) async -> Bool {
+        await waitUntilGone(timeout: timeout) { $0.label == label }
+    }
+
+    /// Taps the given snapshot's underlying `AccessibilityElement`.
+    func tap(_ snapshot: ElementSnapshot) async throws {
+        try await hammer.fingerTap(at: snapshot.element)
+    }
+
+    /// Types text into the current first responder with autocorrection/smart-punctuation off
+    /// so the typed characters match literally (per Hammer's keyboard guide).
+    func type(_ text: String) async throws {
+        disableAutocorrectionOnFirstResponder()
+        try await hammer.keyType(text)
+    }
+
+    private func disableAutocorrectionOnFirstResponder() {
+        func walk(_ view: UIView) {
+            if view.isFirstResponder {
+                if let field = view as? UITextField {
+                    field.autocorrectionType = .no
+                    field.spellCheckingType = .no
+                    field.smartQuotesType = .no
+                    field.smartDashesType = .no
+                } else if let textView = view as? UITextView {
+                    textView.autocorrectionType = .no
+                    textView.spellCheckingType = .no
+                    textView.smartQuotesType = .no
+                    textView.smartDashesType = .no
+                }
+                return
+            }
+            for subview in view.subviews { walk(subview) }
+        }
+        walk(hammer.window)
+    }
+}
