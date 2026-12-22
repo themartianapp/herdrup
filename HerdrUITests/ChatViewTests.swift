@@ -1247,9 +1247,9 @@ final class ChatViewTests: XCTestCase {
     private static let promptRow = NSPredicate(format: "identifier BEGINSWITH %@", "agent-prompt-history-row-")
 
     /// Opens herdr-app in Chat, waits for its newest page, runs `beforeOpening` on the landed
-    /// chat, then opens its prompt history.
-    private func openPromptHistory(_ environment: [String: String] = [:],
-                                   beforeOpening: (XCUIApplication, XCUIElement) -> Void = { _, _ in })
+    /// chat, then opens the right toolbar's Prompts tab.
+    private func openChatToolsPrompts(_ environment: [String: String] = [:],
+                                      beforeOpening: (XCUIApplication, XCUIElement) -> Void = { _, _ in })
         -> (XCUIApplication, XCUIElement) {
         let app = launch("chatview", environment)
         openAgent("herdr-app", in: app)
@@ -1257,17 +1257,21 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(chat.exists(within: 10), "an omp agent should open in Chat")
         XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
         beforeOpening(app, chat)
-        let clock = app.buttons["pane-prompt-log-button"].firstMatch
-        XCTAssertTrue(clock.exists(within: 6), "a transcript-capable agent has its prompt history")
-        clock.tap()
-        let sheet = app.descendants(matching: .any)["agent-prompt-history-sheet"].firstMatch
-        XCTAssertTrue(sheet.exists(within: 6), "the prompt history should open")
-        return (app, sheet)
+        let toggle = app.buttons["chat-tools-toggle"].firstMatch
+        XCTAssertTrue(toggle.exists(within: 6), "Chat should offer the right tools toggle")
+        toggle.tap()
+        let panel = app.descendants(matching: .any)["chat-tools-panel"].firstMatch
+        XCTAssertTrue(panel.exists(within: 6), "the right tools panel should open")
+        let promptsTab = app.buttons["chat-tool-prompts"].firstMatch
+        XCTAssertTrue(promptsTab.exists(within: 6), "the right tools panel should offer Prompts")
+        promptsTab.tap()
+        return (app, panel)
     }
 
-    /// With Chat available the rows are buttons, and picking one jumps there in Chat: question
-    /// 38 (the fifth newest prompt, below the two mockup turns and questions 40 and 39) is
-    /// above the viewport once Chat lands at the bottom, and picking its row brings it in.
+    /// With Chat available the right toolbar's Prompts rows are buttons, and picking one jumps
+    /// there in Chat: question 38 (the fifth newest prompt, below the two mockup turns and
+    /// questions 40 and 39) is above the viewport once Chat lands at the bottom, and picking its
+    /// row brings it in.
     func testPromptHistoryRowsAreSelectableWhileChatIsAvailable() {
         let text = "Synthetic question 38: is check 38 green?"
         var chat: XCUIElement!
@@ -1281,7 +1285,7 @@ final class ChatViewTests: XCTestCase {
                 && chat.frame.contains(CGPoint(x: target.frame.midX, y: target.frame.minY + 1))
                 && target.frame.minY >= top - 1
         }
-        let (app, sheet) = openPromptHistory { app, landedChat in
+        let (app, _) = openChatToolsPrompts { app, landedChat in
             chat = landedChat
             target = app.staticTexts[text].firstMatch
             // Chat lands on the newest turn; the history opens only once it has.
@@ -1289,17 +1293,14 @@ final class ChatViewTests: XCTestCase {
                           "Chat should land at the newest turn")
             XCTAssertFalse(onScreen(app), "question 38 starts above the viewport, so only a jump can bring it in")
         }
-        let rows = app.buttons.matching(Self.promptRow)
-        XCTAssertTrue(rows.firstMatch.exists(within: 8), "the owner's prompts should list as selectable rows")
-        XCTAssertFalse(app.descendants(matching: .any)["agent-prompt-history-unavailable-banner"].exists,
-                       "nothing is withheld while Chat is available")
-        rows.firstMatch.waitForSettledFrame()
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", text)).firstMatch
+        XCTAssertTrue(row.waitForHittable(timeout: 8), "question 38 should list as a selectable row")
+        row.waitForSettledFrame()
         attach(app, "prompt-history-selectable")
 
-        let row = rows.matching(NSPredicate(format: "label BEGINSWITH %@", text)).firstMatch
-        XCTAssertTrue(row.waitForHittable(timeout: 6), "question 38 should list as a selectable row")
         row.tap()
-        XCTAssertTrue(sheet.gone(within: 6), "picking a prompt closes the history")
+        let close = app.buttons["chat-tools-close"].firstMatch
+        if close.exists && close.isHittable { close.tap() }
         XCTAssertTrue(chat.exists(within: 6), "and lands in Chat")
         XCTAssertTrue(poll(8, every: 0.3) { onScreen(app) },
                       "picking question 38 jumps Chat to it (frame \(target.frame), chat \(chat.frame))")
@@ -1317,19 +1318,19 @@ final class ChatViewTests: XCTestCase {
         let probe = { (app: XCUIApplication) in
             app.descendants(matching: .any)["chat-mock-prompt-log-marked"].firstMatch
         }
-        let (app, sheet) = openPromptHistory(["HERDR_MOCK_PROMPT_LOG": "1"]) { app, _ in
+        let (app, _) = openChatToolsPrompts(["HERDR_MOCK_PROMPT_LOG": "1"]) { app, _ in
             XCTAssertTrue(app.buttons["chat-jump-latest"].firstMatch.waitForNotHittable(timeout: 8),
                           "Chat should land at the newest turn")
             XCTAssertEqual(probe(app).label, "none", "precondition: question 37's reply is above the viewport, unread")
         }
         // Question 38 jumps to the top of the chat, below the header: question 37's reply, just
         // above it, is under the header or above the screen.
-        let rows = app.buttons.matching(Self.promptRow)
-        let row = rows.matching(NSPredicate(format: "label BEGINSWITH %@",
-                                            "Synthetic question 38: is check 38 green?")).firstMatch
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@",
+                                                   "Synthetic question 38: is check 38 green?")).firstMatch
         XCTAssertTrue(row.waitForHittable(timeout: 8), "question 38 should list as a selectable row")
         row.tap()
-        XCTAssertTrue(sheet.gone(within: 6), "picking a prompt closes the history")
+        let close = app.buttons["chat-tools-close"].firstMatch
+        if close.exists && close.isHittable { close.tap() }
         let chat = app.otherElements["chat-view"].firstMatch
         XCTAssertTrue(chat.exists(within: 6))
         let question = app.staticTexts["Synthetic question 38: is check 38 green?"].firstMatch
@@ -1387,10 +1388,33 @@ final class ChatViewTests: XCTestCase {
     }
 
     /// `HERDR_MOCK_CHAT_REFUSE_AFTER=1`: the first page loads, then the agent refuses its
-    /// transcript (recoverable). The history keeps its cached prompts, read-only, under a
-    /// banner with Retry; nothing renders as selectable while Chat is withheld.
+    /// transcript (recoverable). With Chat withheld, the right toolbar is not reachable, so
+    /// the More menu offers Agent prompt history which keeps its cached prompts read-only under
+    /// a banner with Retry; nothing renders as selectable while Chat is withheld.
     func testPromptHistoryKeepsCachedPromptsReadOnlyWhileChatRecovers() {
-        let (app, sheet) = openPromptHistory(["HERDR_MOCK_CHAT_REFUSE_AFTER": "1"])
+        let app = launch("chatview", ["HERDR_MOCK_CHAT_REFUSE_AFTER": "1"])
+        openAgent("herdr-app", in: app)
+        let chat = app.otherElements["chat-view"].firstMatch
+        XCTAssertTrue(chat.exists(within: 10), "an omp agent should open in Chat")
+        XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
+
+        // Trigger the second transcript fetch so the mock returns recoverable refusal.
+        let refresh = app.buttons["terminal-refresh"].firstMatch
+        XCTAssertTrue(refresh.exists(within: 6))
+        refresh.tap()
+        XCTAssertTrue(app.buttons["chat-tools-toggle"].firstMatch.gone(within: 10),
+                      "recoverable refusal withholds Chat and the right toolbar")
+
+        let more = app.buttons["terminal-actions"].firstMatch
+        XCTAssertTrue(more.exists(within: 6))
+        more.tap()
+        let fallback = app.buttons["Agent prompt history"].firstMatch
+        XCTAssertTrue(fallback.exists(within: 6),
+                      "More menu should offer Agent prompt history when the right toolbar is unreachable")
+        fallback.tap()
+
+        let sheet = app.descendants(matching: .any)["agent-prompt-history-sheet"].firstMatch
+        XCTAssertTrue(sheet.exists(within: 6), "the per-agent prompt history sheet should open")
         let banner = app.descendants(matching: .any)["agent-prompt-history-unavailable-banner"].firstMatch
         XCTAssertTrue(banner.exists(within: 10), "the refusal should show in the history")
         XCTAssertTrue(app.buttons["agent-prompt-history-retry"].exists(within: 4), "a recoverable refusal offers Retry")
