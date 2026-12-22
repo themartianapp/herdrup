@@ -225,9 +225,26 @@ final class DesktopGramReferenceShots: DesktopReferenceCaptureCase {
                   frame.maxY <= feed.frame.maxY else { return false }
             return element.isHittable
         }
+        // The feed replaces its placeholders and pins to the newest message just after it
+        // appears: a check during that move fails on a stale frame, or starts scrolling away
+        // from an element that was about to be in view.
+        func settle() {
+            var last = element.exists ? element.frame : .null
+            for _ in 0..<10 {
+                // Kept: two readings this far apart are the measurement.
+                Thread.sleep(forTimeInterval: 0.3)
+                let now = element.exists ? element.frame : .null
+                if now == last { return }
+                last = now
+            }
+        }
+        settle()
         for _ in 0..<18 where !visible() {
-            let start = feed.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.30))
-            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 160)))
+            // Older messages are above; one that went below the viewport is scrolled back up.
+            let below = element.exists && element.frame.maxY > feed.frame.maxY
+            let start = feed.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: below ? 0.60 : 0.30))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: below ? -160 : 160)))
+            settle()
         }
         XCTAssertTrue(visible(), "the complete reference element must be in the captured viewport")
     }
