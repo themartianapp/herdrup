@@ -237,7 +237,10 @@ final class DuoTransitionTests: TerminalInteractionTestCase {
         // Open Gram in the launch layout, as the sibling tests do, then fold: on the iPad shard
         // no hittable "Gram" section button was found right after switching to compact
         // (mac-evidence j_ff22a4e6f7). Gram stays selected across transitions.
+        app.showSidebarIfHidden()
         try XCTUnwrap(onscreen("Gram", requiringHittable: true)).tap()
+        // The feed is under the dim until the floating sidebar goes away.
+        app.dismissOverlaySidebar()
         transition("compact")
 
         let initialBottom = app.descendants(matching: .any)["gram-bubble-g1"]
@@ -257,6 +260,9 @@ final class DuoTransitionTests: TerminalInteractionTestCase {
                       "feed pinned at the bottom must settle onto the newest arrival after unfolding")
         XCTAssertFalse(app.buttons["gram-new-messages"].exists,
                        "staying pinned at the bottom must not show the New messages pill")
+        // Read all is the sidebar's: while the sidebar is away its absence proves nothing.
+        app.showSidebarIfHidden()
+        XCTAssertNotNil(app.sidebarToggle("Hide sidebar"), "the sidebar that holds Read all is out")
         let readAll = app.buttons["Read all"].firstMatch
         XCTAssertTrue(poll(8, every: 0.2) { !readAll.exists },
                       "all visible arrivals in regular width must be marked read and clear Read all without scrolling")
