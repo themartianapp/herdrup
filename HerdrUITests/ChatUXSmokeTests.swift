@@ -109,7 +109,7 @@ final class ChatUXSmokeTests: XCTestCase {
             XCTAssertTrue(chat.exists)
             XCTAssertLessThanOrEqual(chat.frame.maxX, element(app, "chat-tools-panel").frame.minX + 1)
         } else {
-            XCTAssertFalse(draft.exists && draft.isHittable, "The covered draft must not intercept touches")
+            XCTAssertFalse(draft.isHittableOnScreen, "The covered draft must not intercept touches")
         }
         record(app, "Chat tools - document", fullScreen: true)
         app.buttons["Raw"].firstMatch.tap()
@@ -273,12 +273,12 @@ final class ChatUXSmokeTests: XCTestCase {
         search.tap()
         search.typeText("Check")
         app.buttons["chat-tools-close"].tap()
-        XCTAssertTrue(poll(5, every: 0.1) { !panel.exists && draft.isHittable })
+        XCTAssertTrue(poll(5, every: 0.1) { !panel.exists && draft.isHittableOnScreen })
         toggle.tap()
         XCTAssertTrue(search.exists(within: 5))
         XCTAssertEqual(search.value as? String, "Check")
         toggle.tap()
-        XCTAssertTrue(poll(5, every: 0.1) { !panel.exists && draft.isHittable })
+        XCTAssertTrue(poll(5, every: 0.1) { !panel.exists && draft.isHittableOnScreen })
         XCTAssertEqual(draft.value as? String, "Keep this draft")
     }
 
@@ -345,7 +345,7 @@ final class ChatUXSmokeTests: XCTestCase {
         field.typeText("Draft")
         // The system keyboard also has a “Dictate” button. Keep it up while tapping ours.
         let mic = app.buttons.matching(identifier: "composer-dictation").firstMatch
-        XCTAssertTrue(mic.isHittable)
+        XCTAssertTrue(mic.isHittableOnScreen)
         XCTAssertEqual(mic.label, "Dictate")
         mic.tap()
         // Recording dismisses the keyboard and moves the control. Resolve the visible Stop
@@ -421,8 +421,8 @@ final class ChatUXSmokeTests: XCTestCase {
         guard let table = app.descendants(matching: .any).matching(identifier: "chat-markdown-table").allElementsBoundByIndex.last else {
             return XCTFail("The fixture table must be rendered: \(app.debugDescription)")
         }
-        for _ in 0..<4 where !table.isHittable { chat.swipeDown() }
-        XCTAssertTrue(table.isHittable, app.debugDescription)
+        for _ in 0..<4 where !table.isHittableOnScreen { chat.swipeDown() }
+        XCTAssertTrue(table.isHittableOnScreen, app.debugDescription)
         XCTAssertLessThanOrEqual(table.frame.maxX, chat.frame.maxX + 1)
         XCTAssertGreaterThanOrEqual(table.frame.minX, chat.frame.minX - 1)
         let description = app.staticTexts["A deliberately long description that must wrap within its column"].firstMatch
@@ -632,7 +632,7 @@ final class ChatUXSmokeTests: XCTestCase {
         // header, where a tap lands on Refresh: bring it into view the way a reader would.
         let toggle = app.buttons["chat-mermaid-toggle"]
         bringIntoView(toggle, in: app, "the diagram's code toggle")
-        XCTAssertTrue(toggle.isHittable, "\(toggle.frame)")
+        XCTAssertTrue(toggle.isHittableOnScreen, "\(toggle.frame)")
         toggle.tap()
         XCTAssertTrue(code.exists(within: 5), app.debugDescription)
         XCTAssertFalse(app.buttons["chat-mermaid-image"].exists)
@@ -690,7 +690,7 @@ final class ChatUXSmokeTests: XCTestCase {
                       "A malformed SVG falls back to its code")
 
         let chat = app.descendants(matching: .any)["chat-view"].firstMatch
-        for _ in 0..<4 where !image.isHittable {
+        for _ in 0..<4 where !image.isHittableOnScreen {
             chat.swipeDown(velocity: .slow)
         }
         record(app, "SVG reply drawn as an image")
@@ -702,7 +702,7 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertTrue(viewer.gone(within: 10))
 
         let toggle = app.buttons["chat-svg-toggle"].firstMatch
-        for _ in 0..<4 where !toggle.isHittable {
+        for _ in 0..<4 where !toggle.isHittableOnScreen {
             chat.swipeDown(velocity: .slow)
         }
         toggle.tap()
@@ -765,15 +765,15 @@ final class ChatUXSmokeTests: XCTestCase {
         // before the thought opens above it and pushes it down under the composer.
         let reply = app.staticTexts["A complete fixture response."].firstMatch
         XCTAssertTrue(reply.exists(within: 5), app.debugDescription)
-        for _ in 0..<4 where !reply.isHittable {
+        for _ in 0..<4 where !reply.isHittableOnScreen {
             chat.swipeUp(velocity: .slow)
         }
-        XCTAssertTrue(reply.isHittable, "\(reply.frame)")
+        XCTAssertTrue(reply.isHittableOnScreen, "\(reply.frame)")
         let replyInk = Self.brightest(reply.frame, in: XCUIScreen.main.screenshot().image, app: app)
         let replyHeight = reply.frame.height
         XCTAssertGreaterThan(replyInk, 0.85, "A reply line is drawn in the primary ink")
 
-        for _ in 0..<4 where !header.isHittable {
+        for _ in 0..<4 where !header.isHittableOnScreen {
             chat.swipeDown(velocity: .slow)
         }
         header.tap()
@@ -827,7 +827,7 @@ final class ChatUXSmokeTests: XCTestCase {
                             withVelocity: .default, thenHoldForDuration: 0.3)
             }
             XCTAssertTrue(poll(3, every: 0.2) {
-                element.isHittable && element.frame.minY >= top + 40 && element.frame.maxY <= bottom()
+                element.exists && element.frame.minY >= top + 40 && element.frame.maxY <= bottom() && element.isHittableOnScreen
             }, "The thought's \(name) must be on screen, clear of the top fade, the jump button and the composer: \(element.frame), clear band \(top + 40)…\(bottom())")
             var value = 0.0
             _ = poll(5, every: 0.25) {
@@ -906,8 +906,8 @@ final class ChatUXSmokeTests: XCTestCase {
         app.buttons["terminal-refresh"].tap()
         XCTAssertTrue(app.staticTexts["Refreshing chat…"].exists(within: 5))
         XCTAssertTrue(app.staticTexts["Up to date"].exists(within: 15))
-        XCTAssertTrue(app.staticTexts["Incoming café update after refresh."].isHittable)
-        XCTAssertTrue(app.staticTexts["chat-model"].isHittable, "New content must retain the tail while following")
+        XCTAssertTrue(app.staticTexts["Incoming café update after refresh."].isHittableOnScreen)
+        XCTAssertTrue(app.staticTexts["chat-model"].isHittableOnScreen, "New content must retain the tail while following")
 
         app.textViews["terminal-reply-input"].tap()
         XCTAssertTrue(app.keyboards.firstMatch.exists(within: 5))
@@ -916,15 +916,15 @@ final class ChatUXSmokeTests: XCTestCase {
         record(app, "Following latest keeps the final line above the keyboard and composer")
 
         swipeChatDown(app)
-        XCTAssertFalse(app.staticTexts["chat-model"].isHittable, "The drag must move into history before refreshing")
+        XCTAssertFalse(app.staticTexts["chat-model"].isHittableOnScreen, "The drag must move into history before refreshing")
         let incoming = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Incoming update ")).firstMatch
         let previousUpdate = incoming.label
         app.buttons["terminal-refresh"].tap()
         XCTAssertTrue(app.staticTexts["Refreshing chat…"].exists(within: 5))
         XCTAssertTrue(app.staticTexts["Up to date"].exists(within: 15))
         XCTAssertNotEqual(incoming.label, previousUpdate, "The refresh must deliver changed reply content before checking reader position")
-        XCTAssertFalse(app.staticTexts["chat-model"].isHittable, "An incoming reply must not pull the reader out of history")
-        XCTAssertTrue(app.buttons["chat-jump-latest"].isHittable)
+        XCTAssertFalse(app.staticTexts["chat-model"].isHittableOnScreen, "An incoming reply must not pull the reader out of history")
+        XCTAssertTrue(app.buttons["chat-jump-latest"].isHittableOnScreen)
         record(app, "Incoming content preserves manual history position")
     }
 
@@ -1004,7 +1004,7 @@ final class ChatUXSmokeTests: XCTestCase {
         field.typeText("Synthetic question")
         let count = app.staticTexts["terminal-find-count"]
         waitForSearchCount(app, "1/3", timeout: 5)
-        XCTAssertTrue(app.staticTexts["Searching loaded history"].isHittable)
+        XCTAssertTrue(app.staticTexts["Searching loaded history"].isHittableOnScreen)
         app.buttons["Load older"].tap()
         waitForSearchCount(app, "21/23", timeout: 10)
         app.buttons["Load older"].tap()
@@ -1245,7 +1245,7 @@ final class ChatUXSmokeTests: XCTestCase {
         field.typeText("Merge #305")
         XCTAssertTrue(app.staticTexts["chat-search-result"].firstMatch.exists(within: 5))
         app.buttons["terminal-find"].tap()
-        guard let open = app.buttons.matching(identifier: "chat-question-open").allElementsBoundByIndex.first(where: \.isHittable) else {
+        guard let open = app.buttons.matching(identifier: "chat-question-open").allElementsBoundByIndex.first(where: \.isHittableOnScreen) else {
             return XCTFail(app.debugDescription)
         }
         open.tap()
@@ -1256,7 +1256,7 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertTrue(app.buttons["Done"].exists)
         record(app, "Question sheet expands context without losing question state")
         context.tap()
-        guard let option = app.buttons.matching(identifier: "chat-ask-option-0").allElementsBoundByIndex.first(where: \.isHittable) else {
+        guard let option = app.buttons.matching(identifier: "chat-ask-option-0").allElementsBoundByIndex.first(where: \.isHittableOnScreen) else {
             return XCTFail("The pending question must remain answerable after toggling context: \(app.debugDescription)")
         }
         option.tap()

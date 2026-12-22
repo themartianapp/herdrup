@@ -68,7 +68,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(window.frame.width, 600)
         XCTAssertLessThan(window.frame.width, 800)
         XCTAssertTrue(machines.exists(within: 5))
-        XCTAssertTrue(machines.isHittable, "Narrow regular width must keep Settings navigation reachable")
+        XCTAssertTrue(machines.isHittableOnScreen, "Narrow regular width must keep Settings navigation reachable")
         attach(app, "settings-narrow-regular-width-\(Int(window.frame.width))")
         // Returning to full width must preserve that navigation too.
         window.coordinate(withNormalizedOffset: CGVector(dx: 0.997, dy: 0.997))
@@ -81,9 +81,9 @@ final class SettingsTests: XCTestCase {
                                     "The final resize must leave the narrow regular-width range")
         let settings = app.buttons["Settings"].firstMatch
         XCTAssertTrue(settings.exists(within: 5))
-        XCTAssertTrue(settings.isHittable)
+        XCTAssertTrue(settings.isHittableOnScreen)
         XCTAssertTrue(machines.exists(within: 5))
-        XCTAssertTrue(machines.isHittable)
+        XCTAssertTrue(machines.isHittableOnScreen)
         attach(app, "settings-expanded-width-\(Int(window.frame.width))")
     }
 
@@ -465,7 +465,7 @@ final class SettingsTests: XCTestCase {
                 // Frame before hittability: on an item still animating in, `isHittable`
                 // records a failure instead of answering false.
                 XCTAssertTrue(poll(5, every: 0.2) {
-                    guard choice.exists, !choice.frame.isEmpty, choice.isHittable else { return false }
+                    guard choice.isHittableOnScreen else { return false }
                     defer { lastFrame = choice.frame }
                     return choice.frame == lastFrame
                 }, "the menu should offer \(option)")

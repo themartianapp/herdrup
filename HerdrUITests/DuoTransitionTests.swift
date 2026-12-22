@@ -22,9 +22,9 @@ final class DuoTransitionTests: TerminalInteractionTestCase {
     private func editor(_ identifier: String) throws -> XCUIElement {
         let candidates = app.textViews.matching(identifier: identifier)
         XCTAssertTrue(poll(10, every: 0.1) {
-            candidates.allElementsBoundByIndex.contains { $0.isHittable }
+            candidates.allElementsBoundByIndex.contains { $0.isHittableOnScreen }
         })
-        return try XCTUnwrap(candidates.allElementsBoundByIndex.first { $0.isHittable })
+        return try XCTUnwrap(candidates.allElementsBoundByIndex.first { $0.isHittableOnScreen })
     }
 
     /// The fixture keeps RESIZE-BRAVO's pane warm behind RESIZE-ALFA's, with its own reply
@@ -190,9 +190,9 @@ final class DuoTransitionTests: TerminalInteractionTestCase {
         transition("compact")
         let compactField = app.textFields.matching(identifier: "gram-search-field")
         XCTAssertTrue(poll(5, every: 0.1) {
-            compactField.allElementsBoundByIndex.contains { $0.isHittable }
+            compactField.allElementsBoundByIndex.contains { $0.isHittableOnScreen }
         })
-        let retained = try XCTUnwrap(compactField.allElementsBoundByIndex.first { $0.isHittable })
+        let retained = try XCTUnwrap(compactField.allElementsBoundByIndex.first { $0.isHittableOnScreen })
         XCTAssertEqual(retained.value as? String, "zzzz")
         XCTAssertFalse(app.buttons["terminal-find"].exists,
                        "A hidden terminal must not expose controls over Gram")
@@ -209,10 +209,10 @@ final class DuoTransitionTests: TerminalInteractionTestCase {
         XCTAssertTrue(app.staticTexts["No matches"].exists(within: 5))
 
         let toggle = app.buttons["gram-search"]
-        XCTAssertTrue(toggle.isHittable)
+        XCTAssertTrue(toggle.isHittableOnScreen)
         toggle.tap()
         XCTAssertTrue(app.staticTexts["clientloop"].exists(within: 5))
-        XCTAssertFalse(compactField.allElementsBoundByIndex.contains { $0.isHittable })
+        XCTAssertFalse(compactField.allElementsBoundByIndex.contains { $0.isHittableOnScreen })
 
         toggle.tap()
         let reopened = compactField.firstMatch
@@ -245,7 +245,7 @@ final class DuoTransitionTests: TerminalInteractionTestCase {
 
         let initialBottom = app.descendants(matching: .any)["gram-bubble-g1"]
         XCTAssertTrue(initialBottom.exists(within: 10), "initial all-read inbox should load in compact")
-        XCTAssertTrue(poll(5, every: 0.1) { initialBottom.isHittable },
+        XCTAssertTrue(initialBottom.waitForHittable(timeout: 5),
                       "feed should open pinned at the newest read message in compact")
         XCTAssertFalse(app.descendants(matching: .any)["gram-unread-rule"].exists,
                        "nothing is unread on initial open")
@@ -256,7 +256,7 @@ final class DuoTransitionTests: TerminalInteractionTestCase {
         let newestArrival = app.descendants(matching: .any)["gram-bubble-gb4"]
         XCTAssertTrue(newestArrival.exists(within: 12),
                       "next poll should deliver the new caption+file messages in regular width")
-        XCTAssertTrue(poll(5, every: 0.1) { newestArrival.isHittable },
+        XCTAssertTrue(newestArrival.waitForHittable(timeout: 5),
                       "feed pinned at the bottom must settle onto the newest arrival after unfolding")
         XCTAssertFalse(app.buttons["gram-new-messages"].exists,
                        "staying pinned at the bottom must not show the New messages pill")

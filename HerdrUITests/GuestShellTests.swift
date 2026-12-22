@@ -74,7 +74,7 @@ final class GuestShellTests: XCTestCase {
         XCTAssertTrue(card.exists(within: 10), "guest Settings should lead with the share's card")
         card.tap()
         let leave = app.buttons["guest-leave"]
-        for _ in 0..<4 where leave.exists && !leave.isHittable { app.swipeUp() }
+        for _ in 0..<4 where leave.exists && !leave.isHittableOnScreen { app.swipeUp() }
         XCTAssertTrue(leave.exists(within: 10), "Shared with you should offer Leave share")
         XCTAssertTrue(app.staticTexts["guest-settings-fingerprint"].label.hasPrefix("SHA256:"),
                       "Settings should show this phone's key fingerprint")
@@ -122,7 +122,7 @@ final class GuestShellTests: XCTestCase {
         XCTAssertFalse(app.buttons["guest-leave"].exists, "Leave sits behind the share's card")
 
         let usage = app.buttons["settings-usage-count"]
-        for _ in 0..<5 where !usage.exists || !usage.isHittable { app.swipeUp() }
+        for _ in 0..<5 where !usage.isHittableOnScreen { app.swipeUp() }
         XCTAssertTrue(app.staticTexts["ABOUT"].exists, "Settings should end with About")
         XCTAssertTrue(usage.exists, "About should keep the usage-count switch")
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS 'Privacy Policy'")).firstMatch.exists)
@@ -132,8 +132,8 @@ final class GuestShellTests: XCTestCase {
         // the iPad shard, where the menu opens as a popover over the wide Settings. Choosing the
         // checked Chat closes it and changes nothing.
         let picker = app.buttons["settings-omp-opens-in"]
-        for _ in 0..<6 where !picker.exists || !picker.isHittable { app.swipeDown() }
-        XCTAssertTrue(picker.isHittable, "the omp picker should be on screen")
+        for _ in 0..<6 where !picker.isHittableOnScreen { app.swipeDown() }
+        XCTAssertTrue(picker.isHittableOnScreen, "the omp picker should be on screen")
         XCTAssertEqual(picker.value as? String, "Chat", "Chat should be the default")
         // The open menu is a collection view holding its Chat and Terminal items (iOS 27, iPhone
         // and iPad). None is on screen before the tap, so the app's other Chat and Terminal
@@ -183,7 +183,7 @@ final class GuestShellTests: XCTestCase {
     func testGuestTerminalTextSizeChangesTheSharedPaneOnly() {
         let app = openGuestSettings()
         let textSize = app.staticTexts["Text size"].firstMatch
-        for _ in 0..<4 where !textSize.exists || !textSize.isHittable { app.swipeUp() }
+        for _ in 0..<4 where !textSize.isHittableOnScreen { app.swipeUp() }
         XCTAssertTrue(textSize.exists(within: 10), "Preferences should offer Text size")
         textSize.tap()
 
@@ -228,7 +228,7 @@ final class GuestShellTests: XCTestCase {
             picker.tap()
             let terminalChoice = app.buttons["Terminal"].firstMatch
             XCTAssertTrue(poll(5, every: 0.2) {
-                terminalChoice.exists && !terminalChoice.frame.isEmpty && terminalChoice.isHittable
+                terminalChoice.isHittableOnScreen
             }, "the menu should offer Terminal")
             // The open menu, Chat checked, in the result bundle (#1046). This test runs on
             // iPhone; testSettingsIsTheRealIndexWithoutOwnMachineSections attaches it on iPad.

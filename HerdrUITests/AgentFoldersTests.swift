@@ -34,7 +34,7 @@ final class AgentFoldersTests: XCTestCase {
     /// Scrolls the list (down, or back `up`) until `element` is on screen, at most `swipes` times.
     private func scrollTo(_ element: XCUIElement, in app: XCUIApplication, up: Bool = false, swipes: Int = 6) {
         let scroll = app.scrollViews["agent-roster-scroll"]
-        for _ in 0..<swipes where !(element.exists && element.isHittable) {
+        for _ in 0..<swipes where !element.isHittableOnScreen {
             if up { scroll.swipeDown(velocity: .slow) } else { scroll.swipeUp(velocity: .slow) }
         }
         XCTAssertTrue(element.waitForHittable(timeout: 3), "\(element) never came on screen")
@@ -296,7 +296,7 @@ final class AgentFoldersTests: XCTestCase {
         let folders = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH 'agent-folder-'"))
         XCTAssertFalse(poll(2, every: 0.1) { folders.count > 0 }, "an older server shows no folder rows")
-        XCTAssertTrue(review.isHittable, "enyo-review is a plain row")
+        XCTAssertTrue(review.isHittableOnScreen, "enyo-review is a plain row")
         XCTAssertFalse(row(app, "w1:p2").label.contains("starred"), "and no stars")
 
         // A row with no swipe actions is a plain button (a swipe there is a tap), so the

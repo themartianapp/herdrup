@@ -97,7 +97,7 @@ final class CachedHomeTests: XCTestCase {
 
         let kept = element(app, "terminal-kept-screen")
         XCTAssertTrue(kept.exists(within: 4), "the terminal did not paint its kept screen")
-        XCTAssertTrue(kept.isHittable, "the kept screen exists but something is drawn over it")
+        XCTAssertTrue(kept.isHittableOnScreen, "the kept screen exists but something is drawn over it")
         XCTAssertTrue((kept.value as? String)?.contains("KEPT-SCREEN-FROM-LAST-LAUNCH") == true,
                       "the kept screen does not hold last launch's text")
         let frame = kept.frame

@@ -21,7 +21,7 @@ final class AgentListChromeTests: XCTestCase {
             XCTAssertTrue(window.frame.minX > 0 || window.frame.minY > 0,
                           "Back must be exercised in a system window, not just full screen")
         }
-        XCTAssertTrue(back.isHittable)
+        XCTAssertTrue(back.isHittableOnScreen)
         back.tap()
         XCTAssertTrue(app.staticTexts["connect to your machine"].exists(within: 5))
     }
@@ -58,7 +58,7 @@ final class AgentListChromeTests: XCTestCase {
         // top; the sidebar panel starts 10 pt down. The capsules match the pill instead of
         // a 44 pt capsule flush against the panel's top edge.
         assertLinesUpWithWindowControls(newAgent, in: window, "Agents")
-        XCTAssertTrue(back.isHittable)
+        XCTAssertTrue(back.isHittableOnScreen)
         // Gram's header is built from the same bar: it must sit inside the edge too.
         let refresh = app.buttons["Refresh"].firstMatch
         for _ in 0..<3 where !refresh.exists {
@@ -130,7 +130,7 @@ final class AgentListChromeTests: XCTestCase {
         let app = XCUIApplication.launched(mock: "list")
         let toggle = app.buttons["agent-search-toggle"].firstMatch
         XCTAssertTrue(toggle.exists(within: 10), "floating top bar should offer search toggle")
-        XCTAssertTrue(toggle.isHittable)
+        XCTAssertTrue(toggle.isHittableOnScreen)
 
         let search = app.textFields["agent-search"]
         XCTAssertFalse(search.exists, "agent search starts collapsed")

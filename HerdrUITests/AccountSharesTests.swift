@@ -168,7 +168,7 @@ final class AccountSharesTests: XCTestCase {
         XCTAssertTrue(card.exists(within: 10))
         card.tap()
         let leave = app.buttons["guest-leave"]
-        for _ in 0..<4 where leave.exists && !leave.isHittable { app.swipeUp() }
+        for _ in 0..<4 where leave.exists && !leave.isHittableOnScreen { app.swipeUp() }
         XCTAssertTrue(leave.exists(within: 10))
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'on all your devices'")).firstMatch.exists,
                       "leaving says it leaves every device")
