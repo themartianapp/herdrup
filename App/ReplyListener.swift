@@ -86,11 +86,29 @@ final class ReplyListener: ObservableObject {
     private var speechUtteranceLength: Int = 0
     private var progressTimer: Timer?
     private var ownsAudioSession = false
+    private var pauseInfo: (source: ReplyListenPauseSource, pausedAt: TimeInterval)?
+    private var remotePauseExpiryTask: Task<Void, Never>?
 
     private let delegateBridge = DelegateBridge()
     private var interruptionObserver: NSObjectProtocol?
     private var routeChangeObserver: NSObjectProtocol?
     private var remoteCommandTokens: [Any] = []
+
+    private var currentPhase: ReplyListenPhase {
+        switch state {
+        case .idle:
+            return .idle
+        case .preparing:
+            return .preparing
+        case .playing:
+            return .playing
+        case .paused:
+            let info = pauseInfo ?? (source: .inApp, pausedAt: ProcessInfo.processInfo.systemUptime)
+            return .paused(source: info.source, pausedAt: info.pausedAt)
+        case .failed:
+            return .failed
+        }
+    }
 
     #if DEBUG
     private var fixtureFailedOnce = false
@@ -169,7 +187,9 @@ final class ReplyListener: ObservableObject {
         do {
             apiKey = try VoicePreferencesStore.shared.loadAPIKey()
         } catch {
+            deactivatePlaybackSessionIfOwned()
             state = .failed("Couldn't read your OpenRouter API key from Keychain.")
+            syncRemoteControls()
             return
         }
 
@@ -207,15 +227,19 @@ final class ReplyListener: ObservableObject {
             } catch let speechError as ReplySpeechError {
                 guard self.generation == attempt else { return }
                 if speechError == .cancelled { return }
+                self.deactivatePlaybackSessionIfOwned()
                 self.state = .failed(speechError.userMessage)
+                self.syncRemoteControls()
             } catch {
                 guard self.generation == attempt else { return }
+                self.deactivatePlaybackSessionIfOwned()
                 self.state = .failed("Couldn't prepare audio. Try again or use device voice.")
+                self.syncRemoteControls()
             }
         }
     }
 
-    func pause() {
+    func pause(source: ReplyListenPauseSource = .inApp) {
         guard state == .playing else { return }
         if let player = audioPlayer {
             player.pause()
@@ -227,12 +251,16 @@ final class ReplyListener: ObservableObject {
             synth.pauseSpeaking(at: .word)
         }
         stopProgressTimer()
+        pauseInfo = (source: source, pausedAt: ProcessInfo.processInfo.systemUptime)
         state = .paused
-        updateNowPlayingInfo()
+        syncRemoteControls()
     }
 
     func resume() {
         guard state == .paused else { return }
+        pauseInfo = nil
+        remotePauseExpiryTask?.cancel()
+        remotePauseExpiryTask = nil
         activatePlaybackSession()
         if let player = audioPlayer {
             player.enableRate = true
@@ -240,20 +268,30 @@ final class ReplyListener: ObservableObject {
             player.play()
             startProgressTimer()
             state = .playing
-            updateNowPlayingInfo()
+            syncRemoteControls()
         } else if let synth = speechSynthesizer, synth.isPaused {
             synth.continueSpeaking()
             state = .playing
-            updateNowPlayingInfo()
+            syncRemoteControls()
+        } else {
+            stop()
         }
     }
 
     func togglePlayPause() {
         switch state {
-        case .playing: pause()
+        case .playing: pause(source: .inApp)
         case .paused: resume()
         default: break
         }
+    }
+
+    /// Called when the user navigates away from a chat view (e.g. back to the agent list or
+    /// into Terminal mode). Cancels in-flight preparation and tears down any paused/failed
+    /// session so audio cannot burst out or be resumed by Bluetooth/AirPods while off-chat.
+    func handleChatHidden() {
+        guard ReplyListenPolicy.shouldStopWhenChatHidden(phase: currentPhase) else { return }
+        stop()
     }
 
     func cycleSpeed() {
@@ -330,20 +368,23 @@ final class ReplyListener: ObservableObject {
             durationSeconds = max(0, player.duration)
             elapsedSeconds = 0
             progress = 0
+            pauseInfo = nil
             state = .playing
-            installRemoteCommands()
-            updateNowPlayingInfo()
+            syncRemoteControls()
             startProgressTimer()
         } catch {
             deactivatePlaybackSessionIfOwned()
             state = .failed("Couldn't decode audio. Try again or use device voice.")
+            syncRemoteControls()
         }
     }
 
     private func startDeviceVoice(text: String) {
         let spoken = ReplySpeechPlainText.spoken(fromMarkdown: text)
         guard !spoken.isEmpty else {
+            deactivatePlaybackSessionIfOwned()
             state = .failed(ReplySpeechError.emptyInput.userMessage)
+            syncRemoteControls()
             return
         }
         stopPlaybackOnly(deactivateSession: false)
@@ -363,9 +404,9 @@ final class ReplyListener: ObservableObject {
         durationSeconds = 0
         elapsedSeconds = 0
         progress = 0
+        pauseInfo = nil
         state = .playing
-        installRemoteCommands()
-        updateNowPlayingInfo()
+        syncRemoteControls()
         synthesizer.speak(utterance)
     }
 
@@ -392,12 +433,15 @@ final class ReplyListener: ObservableObject {
 
     private func stopPlaybackOnly(deactivateSession: Bool) {
         stopProgressTimer()
+        pauseInfo = nil
+        remotePauseExpiryTask?.cancel()
+        remotePauseExpiryTask = nil
         if let player = audioPlayer {
             player.delegate = nil
             player.stop()
             audioPlayer = nil
         }
-        if let synth = speechSynthesizer, synth.isSpeaking || synth.isPaused {
+        if let synth = speechSynthesizer {
             synth.stopSpeaking(at: .immediate)
         }
         speechUtteranceLength = 0
@@ -483,7 +527,7 @@ final class ReplyListener: ObservableObject {
                 guard let self, let typeRaw,
                       let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
                 if type == .began, self.state == .playing {
-                    self.pause()
+                    self.pause(source: .systemInterruption)
                 }
             }
         }
@@ -498,7 +542,7 @@ final class ReplyListener: ObservableObject {
                 guard let self, let reasonRaw,
                       let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw) else { return }
                 if reason == .oldDeviceUnavailable, self.state == .playing {
-                    self.pause()
+                    self.pause(source: .systemInterruption)
                 }
             }
         }
@@ -506,7 +550,57 @@ final class ReplyListener: ObservableObject {
 
     // MARK: - Lock Screen / Now Playing
 
+    private func syncRemoteControls() {
+        let now = ProcessInfo.processInfo.systemUptime
+        let phase = currentPhase
+        let commandState = ReplyListenPolicy.remoteCommandState(for: phase, now: now)
+
+        remotePauseExpiryTask?.cancel()
+        remotePauseExpiryTask = nil
+
+        if commandState.registered {
+            installRemoteCommandTargetsIfNeeded()
+            let center = MPRemoteCommandCenter.shared()
+            center.playCommand.isEnabled = commandState.playEnabled
+            center.pauseCommand.isEnabled = commandState.pauseEnabled
+            center.togglePlayPauseCommand.isEnabled = commandState.togglePlayPauseEnabled
+            center.stopCommand.isEnabled = commandState.stopEnabled
+            if ReplyListenPolicy.shouldPublishNowPlaying(for: phase, now: now) {
+                updateNowPlayingInfo()
+            }
+            if case .paused(let source, let pausedAt) = phase, source == .remote {
+                let remaining = max(0, (pausedAt + ReplyListenPolicy.remotePauseTimeout) - now)
+                remotePauseExpiryTask = Task { [weak self] in
+                    let nanos = UInt64(remaining * 1_000_000_000)
+                    try? await Task.sleep(nanoseconds: nanos)
+                    guard !Task.isCancelled else { return }
+                    self?.expireRemotePauseIfNeeded()
+                }
+            }
+        } else {
+            removeRemoteCommands()
+            clearNowPlayingInfo()
+            if !ReplyListenPolicy.shouldHoldAudioSession(for: phase, now: now) {
+                deactivatePlaybackSessionIfOwned()
+            }
+        }
+    }
+
+    private func expireRemotePauseIfNeeded() {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard case .paused = currentPhase,
+              !ReplyListenPolicy.remoteCommandState(for: currentPhase, now: now).registered else {
+            return
+        }
+        syncRemoteControls()
+    }
+
     private func updateNowPlayingInfo() {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard ReplyListenPolicy.shouldPublishNowPlaying(for: currentPhase, now: now) else {
+            clearNowPlayingInfo()
+            return
+        }
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: "Agent reply",
             MPMediaItemPropertyArtist: activeAgentName ?? "HerdrUp",
@@ -523,37 +617,63 @@ final class ReplyListener: ObservableObject {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 
-    private func installRemoteCommands() {
+    private func handleRemoteCommand(_ command: ReplyListenRemoteCommand) -> MPRemoteCommandHandlerStatus {
+        let now = ProcessInfo.processInfo.systemUptime
+        switch ReplyListenPolicy.handleRemoteCommand(command, phase: currentPhase, now: now) {
+        case .resume:
+            resume()
+            return .success
+        case .pause:
+            pause(source: .remote)
+            return .success
+        case .stop:
+            stop()
+            return .success
+        case .reject(let cleanupStaleSession):
+            if cleanupStaleSession {
+                stop()
+            } else {
+                syncRemoteControls()
+            }
+            return .noActionableNowPlayingItem
+        }
+    }
+
+    nonisolated private static func dispatchRemoteCommand(
+        _ listener: ReplyListener?,
+        command: ReplyListenRemoteCommand
+    ) -> MPRemoteCommandHandlerStatus {
+        guard let listener else { return .noActionableNowPlayingItem }
+        if Thread.isMainThread {
+            return MainActor.assumeIsolated { listener.handleRemoteCommand(command) }
+        }
+        Task { @MainActor [weak listener] in
+            _ = listener?.handleRemoteCommand(command)
+        }
+        return .noActionableNowPlayingItem
+    }
+
+    private func installRemoteCommandTargetsIfNeeded() {
         guard remoteCommandTokens.isEmpty else { return }
         let center = MPRemoteCommandCenter.shared()
 
-        center.playCommand.isEnabled = true
-        center.pauseCommand.isEnabled = true
-        center.togglePlayPauseCommand.isEnabled = true
-        center.stopCommand.isEnabled = true
-
         remoteCommandTokens = [
             center.playCommand.addTarget { [weak self] _ in
-                Task { @MainActor [weak self] in self?.resume() }
-                return .success
+                Self.dispatchRemoteCommand(self, command: .play)
             },
             center.pauseCommand.addTarget { [weak self] _ in
-                Task { @MainActor [weak self] in self?.pause() }
-                return .success
+                Self.dispatchRemoteCommand(self, command: .pause)
             },
             center.togglePlayPauseCommand.addTarget { [weak self] _ in
-                Task { @MainActor [weak self] in self?.togglePlayPause() }
-                return .success
+                Self.dispatchRemoteCommand(self, command: .togglePlayPause)
             },
             center.stopCommand.addTarget { [weak self] _ in
-                Task { @MainActor [weak self] in self?.stop() }
-                return .success
+                Self.dispatchRemoteCommand(self, command: .stop)
             },
         ]
     }
 
     private func removeRemoteCommands() {
-        guard !remoteCommandTokens.isEmpty else { return }
         let center = MPRemoteCommandCenter.shared()
         let commands = [
             center.playCommand,
@@ -561,11 +681,15 @@ final class ReplyListener: ObservableObject {
             center.togglePlayPauseCommand,
             center.stopCommand,
         ]
-        for (command, token) in zip(commands, remoteCommandTokens) {
-            command.removeTarget(token)
+        if !remoteCommandTokens.isEmpty {
+            for (command, token) in zip(commands, remoteCommandTokens) {
+                command.removeTarget(token)
+            }
+            remoteCommandTokens.removeAll()
+        }
+        for command in commands {
             command.isEnabled = false
         }
-        remoteCommandTokens.removeAll()
     }
 
     // MARK: - DEBUG Fixture

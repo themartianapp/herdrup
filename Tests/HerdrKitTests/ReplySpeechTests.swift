@@ -279,4 +279,114 @@ final class ReplySpeechTests: XCTestCase {
         XCTAssertEqual(ReplySpeechSpeed.label(for: 1.25), "1.25×")
         XCTAssertEqual(ReplySpeechSpeed.label(for: 1.5), "1.5×")
     }
+
+    func testListenPolicyIdlePreparingFailedDisableRemoteControlsAndRejectCommands() {
+        let inactivePhases: [ReplyListenPhase] = [.idle, .preparing, .failed]
+        let commands: [ReplyListenRemoteCommand] = [.play, .pause, .togglePlayPause, .stop]
+
+        for phase in inactivePhases {
+            XCTAssertEqual(ReplyListenPolicy.remoteCommandState(for: phase, now: 100), .disabled)
+            XCTAssertFalse(ReplyListenPolicy.shouldPublishNowPlaying(for: phase, now: 100))
+            XCTAssertFalse(ReplyListenPolicy.shouldHoldAudioSession(for: phase, now: 100))
+            for command in commands {
+                XCTAssertEqual(
+                    ReplyListenPolicy.handleRemoteCommand(command, phase: phase, now: 100),
+                    .reject(cleanupStaleSession: false),
+                    "Expected \(command) to be rejected in \(phase)"
+                )
+            }
+        }
+    }
+
+    func testListenPolicyPlayingEnablesPauseToggleStopNotPlay() {
+        let state = ReplyListenPolicy.remoteCommandState(for: .playing, now: 100)
+        XCTAssertTrue(state.registered)
+        XCTAssertFalse(state.playEnabled)
+        XCTAssertTrue(state.pauseEnabled)
+        XCTAssertTrue(state.togglePlayPauseEnabled)
+        XCTAssertTrue(state.stopEnabled)
+        XCTAssertTrue(ReplyListenPolicy.shouldPublishNowPlaying(for: .playing, now: 100))
+        XCTAssertTrue(ReplyListenPolicy.shouldHoldAudioSession(for: .playing, now: 100))
+
+        XCTAssertEqual(ReplyListenPolicy.handleRemoteCommand(.pause, phase: .playing, now: 100), .pause)
+        XCTAssertEqual(ReplyListenPolicy.handleRemoteCommand(.togglePlayPause, phase: .playing, now: 100), .pause)
+        XCTAssertEqual(ReplyListenPolicy.handleRemoteCommand(.stop, phase: .playing, now: 100), .stop)
+        XCTAssertEqual(
+            ReplyListenPolicy.handleRemoteCommand(.play, phase: .playing, now: 100),
+            .reject(cleanupStaleSession: false)
+        )
+    }
+
+    func testListenPolicyInAppAndSystemInterruptionPauseReleaseRemoteControls() {
+        for source in [ReplyListenPauseSource.inApp, .systemInterruption] {
+            let phase = ReplyListenPhase.paused(source: source, pausedAt: 100)
+            XCTAssertEqual(ReplyListenPolicy.remoteCommandState(for: phase, now: 101), .disabled)
+            XCTAssertFalse(ReplyListenPolicy.shouldPublishNowPlaying(for: phase, now: 101))
+            XCTAssertFalse(ReplyListenPolicy.shouldHoldAudioSession(for: phase, now: 101))
+            XCTAssertEqual(
+                ReplyListenPolicy.handleRemoteCommand(.play, phase: phase, now: 101),
+                .reject(cleanupStaleSession: false)
+            )
+            XCTAssertEqual(
+                ReplyListenPolicy.handleRemoteCommand(.togglePlayPause, phase: phase, now: 101),
+                .reject(cleanupStaleSession: false)
+            )
+        }
+    }
+
+    func testListenPolicyRemotePauseAllowsResumeWithinWindowThenExpires() {
+        let phase = ReplyListenPhase.paused(source: .remote, pausedAt: 100)
+
+        // Fresh remote pause: lock-screen Play / Toggle / Stop remain available.
+        let fresh = ReplyListenPolicy.remoteCommandState(for: phase, now: 200)
+        XCTAssertTrue(fresh.registered)
+        XCTAssertTrue(fresh.playEnabled)
+        XCTAssertFalse(fresh.pauseEnabled)
+        XCTAssertTrue(fresh.togglePlayPauseEnabled)
+        XCTAssertTrue(fresh.stopEnabled)
+        XCTAssertTrue(ReplyListenPolicy.shouldPublishNowPlaying(for: phase, now: 200))
+        XCTAssertTrue(ReplyListenPolicy.shouldHoldAudioSession(for: phase, now: 200))
+        XCTAssertEqual(ReplyListenPolicy.handleRemoteCommand(.play, phase: phase, now: 200), .resume)
+        XCTAssertEqual(ReplyListenPolicy.handleRemoteCommand(.togglePlayPause, phase: phase, now: 200), .resume)
+        XCTAssertEqual(ReplyListenPolicy.handleRemoteCommand(.stop, phase: phase, now: 200), .stop)
+        XCTAssertEqual(
+            ReplyListenPolicy.handleRemoteCommand(.pause, phase: phase, now: 200),
+            .reject(cleanupStaleSession: false)
+        )
+
+        // Exact boundary is still allowed.
+        let boundary = 100 + ReplyListenPolicy.remotePauseTimeout
+        XCTAssertEqual(ReplyListenPolicy.handleRemoteCommand(.play, phase: phase, now: boundary), .resume)
+
+        // Expired remote pause tears down and refuses Bluetooth/CarPlay auto-resume.
+        let expired = boundary + 0.1
+        XCTAssertEqual(ReplyListenPolicy.remoteCommandState(for: phase, now: expired), .disabled)
+        XCTAssertFalse(ReplyListenPolicy.shouldPublishNowPlaying(for: phase, now: expired))
+        XCTAssertFalse(ReplyListenPolicy.shouldHoldAudioSession(for: phase, now: expired))
+        XCTAssertEqual(
+            ReplyListenPolicy.handleRemoteCommand(.play, phase: phase, now: expired),
+            .reject(cleanupStaleSession: true)
+        )
+        XCTAssertEqual(
+            ReplyListenPolicy.handleRemoteCommand(.togglePlayPause, phase: phase, now: expired),
+            .reject(cleanupStaleSession: true)
+        )
+
+        // Backwards clock fails safe.
+        XCTAssertEqual(ReplyListenPolicy.remoteCommandState(for: phase, now: 99), .disabled)
+        XCTAssertEqual(
+            ReplyListenPolicy.handleRemoteCommand(.play, phase: phase, now: 99),
+            .reject(cleanupStaleSession: true)
+        )
+    }
+
+    func testListenPolicyStopsPreparingPausedAndFailedWhenChatHidden() {
+        XCTAssertTrue(ReplyListenPolicy.shouldStopWhenChatHidden(phase: .preparing))
+        XCTAssertTrue(ReplyListenPolicy.shouldStopWhenChatHidden(phase: .paused(source: .inApp, pausedAt: 100)))
+        XCTAssertTrue(ReplyListenPolicy.shouldStopWhenChatHidden(phase: .paused(source: .remote, pausedAt: 100)))
+        XCTAssertTrue(ReplyListenPolicy.shouldStopWhenChatHidden(phase: .paused(source: .systemInterruption, pausedAt: 100)))
+        XCTAssertTrue(ReplyListenPolicy.shouldStopWhenChatHidden(phase: .failed))
+        XCTAssertFalse(ReplyListenPolicy.shouldStopWhenChatHidden(phase: .playing))
+        XCTAssertFalse(ReplyListenPolicy.shouldStopWhenChatHidden(phase: .idle))
+    }
 }

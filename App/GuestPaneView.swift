@@ -512,7 +512,10 @@ struct GuestPaneView: View {
         }
         .onChange(of: tab) { _, newTab in
             if findOpen { toggleFind() }
-            if newTab != .chat { tools.selection = nil }
+            if newTab != .chat {
+                tools.selection = nil
+                ReplyListener.shared.handleChatHidden()
+            }
         }
         .onChange(of: guestToolsCapable) { _, capable in
             if !capable { tools.selection = nil }
@@ -523,7 +526,10 @@ struct GuestPaneView: View {
         ) { outcome in addPicked(outcome) }
         // Leaving the pane stops its uploads (a send waiting on one keeps it); closing it
         // for good releases the uploader, which cancels and discards them.
-        .onDisappear { uploader.pause() }
+        .onDisappear {
+            uploader.pause()
+            ReplyListener.shared.handleChatHidden()
+        }
         .onAppear { uploader.resume() }
         #if DEBUG
         .overlay(alignment: .topLeading) { debugProbes }

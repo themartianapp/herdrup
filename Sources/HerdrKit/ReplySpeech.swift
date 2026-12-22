@@ -958,3 +958,189 @@ public struct ReplySpeechLRUCache: Sendable {
         order.append(key)
     }
 }
+
+// MARK: - Listen Lifecycle & Remote Command Policy
+
+/// Where a Listen pause originated. Only a deliberate remote pause (lock screen / Control Center /
+/// headphone control while actively listening) keeps remote Play enabled briefly; an in-app pause
+/// or a system interruption / audio-route disconnect immediately releases Now Playing and remote
+/// commands so AirPods in-ear detection, car Bluetooth auto-play, or lock-screen play cannot
+/// unexpectedly resume an old reply later (including after returning to the agent list).
+public enum ReplyListenPauseSource: Equatable, Sendable {
+    case inApp
+    case remote
+    case systemInterruption
+}
+
+/// A remote media command delivered by `MPRemoteCommandCenter`.
+public enum ReplyListenRemoteCommand: Equatable, Sendable {
+    case play
+    case pause
+    case togglePlayPause
+    case stop
+}
+
+/// Which `MPRemoteCommandCenter` commands should be registered and enabled for a Listen phase.
+public struct ReplyListenRemoteCommandState: Equatable, Sendable {
+    public let registered: Bool
+    public let playEnabled: Bool
+    public let pauseEnabled: Bool
+    public let togglePlayPauseEnabled: Bool
+    public let stopEnabled: Bool
+
+    public init(
+        registered: Bool,
+        playEnabled: Bool,
+        pauseEnabled: Bool,
+        togglePlayPauseEnabled: Bool,
+        stopEnabled: Bool
+    ) {
+        self.registered = registered
+        self.playEnabled = playEnabled
+        self.pauseEnabled = pauseEnabled
+        self.togglePlayPauseEnabled = togglePlayPauseEnabled
+        self.stopEnabled = stopEnabled
+    }
+
+    public static let disabled = ReplyListenRemoteCommandState(
+        registered: false,
+        playEnabled: false,
+        pauseEnabled: false,
+        togglePlayPauseEnabled: false,
+        stopEnabled: false
+    )
+}
+
+/// Action returned when evaluating an incoming `MPRemoteCommandCenter` event.
+public enum ReplyListenRemoteAction: Equatable, Sendable {
+    case resume
+    case pause
+    case stop
+    /// Do nothing and reject the command (`.noActionableNowPlayingItem`).
+    /// When `cleanupStaleSession` is true, also stop the expired paused session and tear down
+    /// remote commands, Now Playing info, and the audio session.
+    case reject(cleanupStaleSession: Bool)
+}
+
+/// Playback lifecycle phase evaluated by `ReplyListenPolicy`.
+public enum ReplyListenPhase: Equatable, Sendable {
+    case idle
+    case preparing
+    case playing
+    case paused(source: ReplyListenPauseSource, pausedAt: TimeInterval)
+    case failed
+}
+
+/// Pure, testable rules governing when Listen may own `MPRemoteCommandCenter` / Now Playing /
+/// `AVAudioSession`, accept remote media commands, or survive leaving a chat view.
+public enum ReplyListenPolicy {
+    /// Maximum time (seconds) a lock-screen/remote pause remains resumable from remote controls.
+    /// After this window, remote Play will not wake up an old reply (e.g. on car Bluetooth connect).
+    public static let remotePauseTimeout: TimeInterval = 300
+
+    /// Returns whether a `.paused(source: .remote, ...)` phase is still within its resume window.
+    private static func isFreshRemotePause(
+        source: ReplyListenPauseSource,
+        pausedAt: TimeInterval,
+        now: TimeInterval
+    ) -> Bool {
+        guard source == .remote else { return false }
+        let elapsed = now - pausedAt
+        return elapsed >= 0 && elapsed <= remotePauseTimeout
+    }
+
+    public static func remoteCommandState(
+        for phase: ReplyListenPhase,
+        now: TimeInterval
+    ) -> ReplyListenRemoteCommandState {
+        switch phase {
+        case .idle, .preparing, .failed:
+            return .disabled
+        case .playing:
+            return ReplyListenRemoteCommandState(
+                registered: true,
+                playEnabled: false,
+                pauseEnabled: true,
+                togglePlayPauseEnabled: true,
+                stopEnabled: true
+            )
+        case .paused(let source, let pausedAt):
+            guard isFreshRemotePause(source: source, pausedAt: pausedAt, now: now) else {
+                return .disabled
+            }
+            return ReplyListenRemoteCommandState(
+                registered: true,
+                playEnabled: true,
+                pauseEnabled: false,
+                togglePlayPauseEnabled: true,
+                stopEnabled: true
+            )
+        }
+    }
+
+    public static func shouldPublishNowPlaying(
+        for phase: ReplyListenPhase,
+        now: TimeInterval
+    ) -> Bool {
+        remoteCommandState(for: phase, now: now).registered
+    }
+
+    public static func shouldHoldAudioSession(
+        for phase: ReplyListenPhase,
+        now: TimeInterval
+    ) -> Bool {
+        remoteCommandState(for: phase, now: now).registered
+    }
+
+    public static func handleRemoteCommand(
+        _ command: ReplyListenRemoteCommand,
+        phase: ReplyListenPhase,
+        now: TimeInterval
+    ) -> ReplyListenRemoteAction {
+        switch phase {
+        case .idle, .preparing, .failed:
+            return .reject(cleanupStaleSession: false)
+        case .playing:
+            switch command {
+            case .pause, .togglePlayPause:
+                return .pause
+            case .stop:
+                return .stop
+            case .play:
+                return .reject(cleanupStaleSession: false)
+            }
+        case .paused(let source, let pausedAt):
+            guard source == .remote else {
+                return .reject(cleanupStaleSession: false)
+            }
+            guard isFreshRemotePause(source: source, pausedAt: pausedAt, now: now) else {
+                return .reject(cleanupStaleSession: true)
+            }
+            switch command {
+            case .play, .togglePlayPause:
+                return .resume
+            case .stop:
+                return .stop
+            case .pause:
+                return .reject(cleanupStaleSession: false)
+            }
+        }
+    }
+
+    /// Whether leaving a chat view (e.g. returning to the agent list or switching to Terminal)
+    /// must stop the Listen session.
+    /// - `.preparing`: must cancel in-flight OpenRouter synthesis so audio cannot burst out later
+    ///   while on the agent list.
+    /// - `.paused`: must stop so an invisible paused session cannot linger off-chat or be woken
+    ///   by remote Play.
+    /// - `.failed`: clears stale error state when leaving chat.
+    /// - `.playing`: stays active so a user who deliberately started Listen can keep listening.
+    public static func shouldStopWhenChatHidden(phase: ReplyListenPhase) -> Bool {
+        switch phase {
+        case .preparing, .paused, .failed:
+            return true
+        case .idle, .playing:
+            return false
+        }
+    }
+}
