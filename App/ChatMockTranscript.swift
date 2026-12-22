@@ -887,6 +887,12 @@ final class ChatMockConversation: @unchecked Sendable {
     }
 
     private static func attachmentsTurns(at ts: UInt64) -> [[[String: Any]]] {
+        let onePrompt = GramAttachmentPrompt.text(
+            "Single capture from the HUD pass.",
+            delivered: [
+                GramAttachmentPrompt.Delivered(name: "single-hud-capture.png", isImage: true, messageID: "gram-att-single"),
+            ]
+        )
         let twoPrompt = GramAttachmentPrompt.text(
             "Check these two captures — the minimap overlaps the inventory button and panning drops frames.",
             delivered: [
@@ -920,7 +926,15 @@ final class ChatMockConversation: @unchecked Sendable {
             ]),
             Self.entry("att5e", ts + 81_000, ["kind": "turn_end", "status": "done"]),
         ]
-        return [first, second]
+        let third: [[String: Any]] = [
+            Self.entry("att1u", ts + 120_000, ["kind": "user", "author": "owner", "text": onePrompt]),
+            Self.entry("att1r", ts + 140_000, [
+                "kind": "reply", "final": true,
+                "text": "Checked the single HUD capture.",
+            ]),
+            Self.entry("att1e", ts + 141_000, ["kind": "turn_end", "status": "done"]),
+        ]
+        return [first, second, third]
     }
 
     private static func gitmootTurn(at ts: UInt64) -> [[String: Any]] {
@@ -1412,6 +1426,7 @@ enum ChatMockAttachments {
     private static let notesData = Data("# HUD Notes\n\n- Minimap overlaps Inventory button at 1280x800.\n- Panning triggers full chunk mesh rebuild.\n".utf8)
 
     private static let files: [String: (name: String, mime: String, data: Data)] = [
+        "gram-att-single": ("single-hud-capture.png", "image/png", pngData),
         "gram-att-hud": ("world-hud-overlap.png", "image/png", pngData),
         "gram-att-perf": ("fast-pan-frame-drop.png", "image/png", pngData),
         "gram-att-hud2": ("village-pass.png", "image/png", pngData),
@@ -1483,7 +1498,7 @@ enum ChatMockGitmootMessages {
                 "from": "fleetup",
                 "to": "herdr-app",
                 "kind": "message",
-                "created_at": "2026-12-20 14:33:11",
+                "created_at": "2026-12-20T14:33:11Z",
                 "message": """
                 FLEETUP: Both are rolled to `0.9.5-preview.2026-12-20-791967ab6da0` (`791967ab6da0`) by live handoff, with no restart.
 
@@ -1501,7 +1516,7 @@ enum ChatMockGitmootMessages {
                 "from": "herdrup-ci",
                 "to": "herdr-app",
                 "kind": "message",
-                "created_at": "2026-12-20 14:35:00",
+                "created_at": "2026-12-20T14:35:00Z",
                 "message": """
                 herdrup-ci: profiled `iphone-app` (the critical path, ~31 min) from its xcresult (`j_5d8d0a25`, 256 tests, 49.3 test-min over 2 clones).
 

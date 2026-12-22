@@ -2192,6 +2192,15 @@ public actor HerdrClient {
         archived.terminalID ?? archived.name ?? archived.paneID
     }
 
+    struct PaneListResult: Decodable {
+        let panes: [PaneInfo]
+    }
+
+    /// Lists every pane in the current herdr session (`pane.list`, no workspace filter).
+    public func listPanes() async throws -> [PaneInfo] {
+        try await call("pane.list", EmptyParams(), as: PaneListResult.self).panes
+    }
+
     struct PaneRenameParams: Encodable {
         let paneID: String
         let label: String
