@@ -321,6 +321,25 @@ final class ComposerUploaderTests: XCTestCase {
         XCTAssertEqual(mostRunning, 1)
     }
 
+    /// Send asks again for a finished upload the host has lost: the bytes go up a second time
+    /// and the new id is returned and written back. Nothing is discarded.
+    func testAFinishedUploadAskedForAgainIsUploadedAgain() async throws {
+        let uploader = ComposerUploader()
+        let a = try stage("a.txt")
+        start(uploader, a)
+        await until("a starts") { started == ["a.txt"] }
+        finish("a.txt", as: "u-lost")
+        await until("a lands") { uploader.phase(of: a.id) == .uploaded(uploadID: "u-lost") }
+
+        let sending = Task { try await uploader.upload(a, using: upload, uploaded: uploaded, discard: discard) }
+        await until("a starts again") { started == ["a.txt", "a.txt"] }
+        finish("a.txt", as: "u-new")
+        let uploadID = try await sending.value
+        XCTAssertEqual(uploadID, "u-new")
+        XCTAssertEqual(written[a.id], "u-new")
+        XCTAssertEqual(discarded, [])
+    }
+
     func testLeavingPausesUploadsNoSendWaitsOnAndComingBackResumesThem() async throws {
         let uploader = ComposerUploader()
         let a = try stage("a.txt")

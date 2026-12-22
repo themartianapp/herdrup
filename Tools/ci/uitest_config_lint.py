@@ -46,6 +46,19 @@ TYPE_DECL = re.compile(MODIFIERS + r"(?:struct|class|enum|extension|actor|protoc
 # (`static var shared: T { UITestConfig.cached { T() } }`) makes a new one per configuration.
 SINGLETON = re.compile(r"\bstatic\s+(?:let\s+shared\b|var\s+shared\s*(?::[^={]*)?=)")
 STRING = re.compile(r'"(?:\\.|[^"\\])*"')
+# What a cached read reads: one key (`UITestConfig.environment["HERDR_X"]`), or, for the
+# whole environment (`let env = UITestConfig.environment`, a computed subscript), every
+# `HERDR_*` key its file names.
+KEYED_READ = re.compile(r'UITestConfig\s*\.\s*environment\s*\[\s*"(HERDR_\w+)"\s*\]')
+ENV_READ = re.compile(r"UITestConfig\s*\.\s*environment\b")
+KEY = re.compile(r'"(HERDR_\w+)"')
+# The test side's copy of those keys: a reuse across configurations keeps every one equal.
+LAUNCH_ONLY_FILE = "App/UITestNotifications.swift"
+LAUNCH_ONLY = re.compile(r"static\s+let\s+launchOnlyKeys\s*:\s*Set<String>\s*=\s*\[(?P<body>[^\]]*)\]")
+# Keys read once per process where this lint cannot see it (its docstring's limits), by hand.
+READ_AT_LAUNCH = {
+    "HERDR_MOCK_PUSH_TAP": "App/AppDelegate.swift: application(_:didFinishLaunchingWithOptions:)",
+}
 
 
 def debug_only(condition: str) -> bool:
@@ -172,6 +185,30 @@ def cached_site(lines: list[str], braces: Braces, i: int, col: int, singleton: b
     return None
 
 
+def cached_keys(text: str) -> set[str]:
+    """The `HERDR_*` keys one Swift file under App/ reads once per process (rule 3's sites)."""
+    lines = text.splitlines()
+    braces = Braces(lines)
+    singleton = bool(SINGLETON.search(text))
+    keys: set[str] = set()
+    for i, line in enumerate(lines):
+        for read in CONFIG_READ.finditer(braces.code[i]):
+            if not cached_site(lines, braces, i, read.start(), singleton):
+                continue
+            keyed = KEYED_READ.match(line, read.start())
+            if keyed:
+                keys.add(keyed.group(1))
+            elif ENV_READ.match(line, read.start()):
+                keys |= set(KEY.findall(text))
+    return keys
+
+
+def launch_only_keys(root: Path = REPO) -> set[str]:
+    """The keys `UITestNotification.launchOnlyKeys` lists."""
+    match = LAUNCH_ONLY.search((root / LAUNCH_ONLY_FILE).read_text())
+    return set(KEY.findall(match.group("body"))) if match else set()
+
+
 def scan(path: Path, text: str) -> tuple[list[str], list[tuple[str, str]]]:
     """(errors, cached sites as (kind, 'path: declaration')) for one Swift file under App/."""
     rel = path.as_posix()
@@ -206,12 +243,21 @@ def lint(root: Path = REPO) -> tuple[list[str], list[str]]:
     """(errors, cached sites) for root/App, cached sites deduplicated in allowlist format."""
     errors: list[str] = []
     sites: list[str] = []
+    keys: set[str] = set()
     for path in sorted((root / "App").rglob("*.swift")):
-        e, c = scan(path.relative_to(root), path.read_text())
+        text = path.read_text()
+        e, c = scan(path.relative_to(root), text)
         errors += e
         for _, site in c:
             if site not in sites:
                 sites.append(site)
+        keys |= cached_keys(text)
+    keys |= set(READ_AT_LAUNCH)
+    listed = launch_only_keys(root)
+    for key in sorted(keys - listed):
+        errors.append(f"{LAUNCH_ONLY_FILE}: launchOnlyKeys misses {key}, read once per process")
+    for key in sorted(listed - keys):
+        errors.append(f"{LAUNCH_ONLY_FILE}: launchOnlyKeys lists {key}, which nothing reads once per process")
     return errors, sites
 
 

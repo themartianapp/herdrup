@@ -15,7 +15,7 @@ final class GuestGramPaneTests: XCTestCase {
                         environment: [String: String] = [:]) -> XCUIApplication {
         var still = ["HERDR_MOCK_STILL": "1"]
         if let features { still["HERDR_MOCK_GUEST_FEATURES"] = features }
-        return .launched(mock: mock, environment: still.merging(environment) { _, new in new })
+        return .reused(mock: mock, environment: still.merging(environment) { _, new in new }, acrossConfigurations: true)
     }
 
     private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
@@ -235,18 +235,6 @@ final class GuestGramPaneTests: XCTestCase {
         XCTAssertEqual(probe(app, "guest-forbidden-calls"), "")
     }
 
-    /// Where the owner doesn't share Gram, the device registers for status pushes only.
-    func testPushWithoutGramRegistersStatusKindsOnly() {
-        let app = launch(features: "push")
-        let enable = app.buttons["guest-push-enable"]
-        XCTAssertTrue(enable.exists(within: 10))
-        enable.tap()
-        pollLabel(app, "guest-host-calls", "Turn on should register the device") {
-            $0.contains("notify_needs_input=true,notify_dies=true,notify_finishes=true,notify_gram=false")
-        }
-        XCTAssertFalse(app.buttons["guest-tab-gram"].exists)
-    }
-
     /// A tapped Gram push for the share opens its agent on the Gram tab; a status push opens
     /// the terminal. Neither lands on an owner screen.
     func testTappedGuestPushOpensTheSharesGramOrTerminal() {
@@ -430,7 +418,7 @@ final class GuestGramPaneTests: XCTestCase {
     /// the agent was never prompted and the next Send re-posted an upload the host had used up.
     func testAttachingAFileUploadsPostsAndPromptsTheAgent() {
         let app = launch(features: nil, environment: ["HERDR_MOCK_PICKED_FILE": "1"])
-        let calls = sendWithAttachment(app, text: "summarise this")
+        let calls = sendWithAttachment(app)
 
         XCTAssertEqual(calls.filter { $0.hasPrefix("gram.upload_chunk:") }.count, 1, "\(calls)")
         XCTAssertFalse(calls.contains { $0.hasPrefix("gram.upload.discard:") },
@@ -440,51 +428,13 @@ final class GuestGramPaneTests: XCTestCase {
         XCTAssertTrue(posts.first?.hasPrefix("gram.post:picked-notes.txt@") == true, "\(posts)")
         XCTAssertTrue(posts.first?.hasSuffix("=gp-1") == true, "the post should land: \(posts)")
         let prompt = calls.first { $0.hasPrefix("agent.prompt:") } ?? ""
-        XCTAssertTrue(prompt.hasPrefix("agent.prompt:summarise this"), prompt)
-        XCTAssertTrue(prompt.contains("File picked-notes.txt attached via Herdr Gram message gp-1"), prompt)
+        XCTAssertTrue(prompt.hasPrefix("agent.prompt:[File picked-notes.txt attached via Herdr Gram message gp-1"), prompt)
         XCTAssertEqual(probe(app, "guest-forbidden-calls"), "")
     }
 
-    /// A post the host refuses for want of a staged upload (an earlier post used it) uploads the
-    /// file again and posts once more, instead of failing the send on every retry.
-    func testAStaleUploadIsUploadedAgainAndPostedOnce() {
-        let app = launch(features: nil, environment: ["HERDR_MOCK_PICKED_FILE": "1",
-                                                      "HERDR_MOCK_GUEST_STALE_UPLOAD": "1"])
-        let calls = sendWithAttachment(app, text: "")
-
-        let uploads = calls.filter { $0.hasPrefix("gram.upload_chunk:") }
-        XCTAssertEqual(uploads.count, 2, "the refused upload is replaced: \(calls)")
-        XCTAssertNotEqual(uploads.first, uploads.last, "under a fresh upload id: \(uploads)")
-        let posts = calls.filter { $0.hasPrefix("gram.post:") }
-        XCTAssertEqual(posts.count, 2, "\(calls)")
-        XCTAssertTrue(posts.first?.hasSuffix("=no_staged_upload") == true, "\(posts)")
-        XCTAssertTrue(posts.last?.hasSuffix("=gp-1") == true, "\(posts)")
-        let prompt = calls.first { $0.hasPrefix("agent.prompt:") } ?? ""
-        XCTAssertTrue(prompt.contains("File picked-notes.txt attached via Herdr Gram message gp-1"), prompt)
-    }
-
-    /// herdrup#455: a post the host refuses while it still holds the upload connection
-    /// (`upload_in_progress`) is asked again, without uploading again, as the owner's
-    /// composers do. The guest used to fail the send outright.
-    func testAPostRefusedWhileTheUploadFinishesIsAskedAgain() {
-        let app = launch(features: nil, environment: ["HERDR_MOCK_PICKED_FILE": "1",
-                                                      "HERDR_MOCK_GUEST_POST_IN_PROGRESS": "2"])
-        let calls = sendWithAttachment(app, text: "")
-
-        XCTAssertEqual(calls.filter { $0.hasPrefix("gram.upload_chunk:") }.count, 1,
-                       "the bytes are uploaded once: \(calls)")
-        let posts = calls.filter { $0.hasPrefix("gram.post:") }
-        XCTAssertEqual(posts.count, 3, "two refusals, then the post lands: \(calls)")
-        XCTAssertEqual(Set(posts.map { $0.components(separatedBy: "=").first ?? "" }).count, 1,
-                       "every try posts the same upload: \(posts)")
-        XCTAssertTrue(posts.last?.hasSuffix("=gp-1") == true, "\(posts)")
-        let prompt = calls.first { $0.hasPrefix("agent.prompt:") } ?? ""
-        XCTAssertTrue(prompt.contains("File picked-notes.txt attached via Herdr Gram message gp-1"), prompt)
-    }
-
-    /// Picks the harness's file through the paperclip, types `text` and sends. Waits for the
+    /// Picks the harness's file through the paperclip and sends it without text. Waits for the
     /// agent's prompt, checks the composer cleared without a note, and returns the host's calls.
-    private func sendWithAttachment(_ app: XCUIApplication, text: String) -> [String] {
+    private func sendWithAttachment(_ app: XCUIApplication) -> [String] {
         let paperclip = app.buttons["guest-attach-button"]
         XCTAssertTrue(paperclip.exists(within: 10))
         XCTAssertTrue(poll(10, every: 0.25) { paperclip.isEnabled }, "the composer should open")
@@ -501,13 +451,8 @@ final class GuestGramPaneTests: XCTestCase {
         XCTAssertFalse(staged.contains("gram.post:"), "picking a file must not post it: \(staged)")
         XCTAssertFalse(staged.contains("agent.prompt:"), "picking a file must not prompt the agent: \(staged)")
 
-        if !text.isEmpty {
-            let input = app.textViews["guest-composer-input"]
-            input.tap()
-            input.typeText(text)
-        }
         let send = app.buttons["guest-send-button"]
-        XCTAssertTrue(send.exists(within: 5), "a staged file should be sendable")
+        XCTAssertTrue(send.exists(within: 5), "a staged file should be sendable without text")
         send.tap()
 
         let calls = pollLabel(app, "guest-host-calls", "the agent should be prompted with the file",

@@ -11,10 +11,12 @@ final class GuestPushCoordinatorTests: XCTestCase {
         private let lock = NSLock()
         private var _calls: [String] = []
         private var _registered: Set<String> = []
+        private var _registerParams: [[String: Any]] = []
         private var failures: [String: Int] = [:]
 
         var calls: [String] { lock.withLock { _calls } }
         var registered: Set<String> { lock.withLock { _registered } }
+        var registerParams: [[String: Any]] { lock.withLock { _registerParams } }
 
         /// The next `count` calls of `method` fail.
         func fail(_ method: String, times count: Int = 1) { lock.withLock { failures[method] = count } }
@@ -31,7 +33,11 @@ final class GuestPushCoordinatorTests: XCTestCase {
                     return #"{"id":"\#(id)","error":{"code":"device_registry_save_failed","message":"disk full"}}"#
                 }
                 switch method {
-                case "notifications.register_device": _registered.insert(token)
+                case "notifications.register_device":
+                    _registered.insert(token)
+                    if let params = request["params"] as? [String: Any] {
+                        _registerParams.append(params)
+                    }
                 case "notifications.unregister_device": _registered.remove(token)
                 default: break
                 }
@@ -200,6 +206,24 @@ final class GuestPushCoordinatorTests: XCTestCase {
         let client = client(host)
         for _ in 0..<3 { await coordinator.connected(access, client: client, features: features) }
         XCTAssertEqual(host.calls, ["notifications.register_device"])
+    }
+
+    /// Without Gram sharing, the device registers status kinds only (`notify_gram: false`),
+    /// on a new connection and when the guest taps Turn on.
+    func testPushWithoutGramRegistersStatusKindsOnly() async {
+        let phone = Phone()
+        let host = Host()
+        let coordinator = makeCoordinator(phone, host)
+        let statusOnly = GuestFeatures(gram: false, push: true)
+        await coordinator.connected(access, client: client(host), features: statusOnly)
+        await coordinator.turnOn(access, client: client(host))
+        XCTAssertEqual(host.registerParams.count, 2, "\(host.calls)")
+        for params in host.registerParams {
+            XCTAssertEqual(params["notify_needs_input"] as? Bool, true)
+            XCTAssertEqual(params["notify_dies"] as? Bool, true)
+            XCTAssertEqual(params["notify_finishes"] as? Bool, true)
+            XCTAssertEqual(params["notify_gram"] as? Bool, false)
+        }
     }
 
     // MARK: The token

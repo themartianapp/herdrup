@@ -215,10 +215,11 @@ private struct ChatSelectableTextView: UIViewRepresentable {
 
 #if DEBUG
 /// For the UI tests: the text chat's Copy last wrote, kept here as it is written so a test
-/// can check the clipboard's content without anything reading the clipboard.
+/// can check the clipboard's content without anything reading the clipboard. One per
+/// configuration, so a reused app's probe reads `none` again after a reset.
 @MainActor @Observable
 final class ChatCopyRecord {
-    static let shared = ChatCopyRecord()
+    static var shared: ChatCopyRecord { UITestConfig.cached { ChatCopyRecord() } }
     var text: String?
 }
 

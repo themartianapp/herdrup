@@ -46,6 +46,12 @@ extension ChatTool {
     static func remove(_ key: ChatToolsAgentKey) {
         store.remove(key)
     }
+
+    #if DEBUG
+    static func resetForUITest() {
+        store = ChatToolsMemoryStore()
+    }
+    #endif
 }
 
 private struct ChatToolsMachineScopeKey: EnvironmentKey {

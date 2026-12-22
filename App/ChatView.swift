@@ -5076,6 +5076,22 @@ private final class GitmootMessageCache {
     }
 }
 
+#if DEBUG
+extension GitmootMessageCache {
+    func resetForUITest() {
+        messages = [:]
+    }
+}
+
+/// UITestReset: the session's fetched Gitmoot messages go, as a relaunch forgets them (the
+/// cache itself is private to this file).
+enum GitmootMessagesForUITest {
+    @MainActor static func reset() {
+        GitmootMessageCache.shared.resetForUITest()
+    }
+}
+#endif
+
 /// The full text of a note card. Notes never notify; this is the only place they open.
 /// Gitmoot notes open the 8B stacked-message sheet and fetch full message markdown via
 /// `gitmoot.message.show` when the server advertises `gitmoot_message_show` (owner only).
