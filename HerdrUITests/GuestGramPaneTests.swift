@@ -418,7 +418,7 @@ final class GuestGramPaneTests: XCTestCase {
     /// the agent was never prompted and the next Send re-posted an upload the host had used up.
     func testAttachingAFileUploadsPostsAndPromptsTheAgent() {
         let app = launch(features: nil, environment: ["HERDR_MOCK_PICKED_FILE": "1"])
-        let calls = sendWithAttachment(app, text: "summarise this")
+        let calls = sendWithAttachment(app)
 
         XCTAssertEqual(calls.filter { $0.hasPrefix("gram.upload_chunk:") }.count, 1, "\(calls)")
         XCTAssertFalse(calls.contains { $0.hasPrefix("gram.upload.discard:") },
@@ -433,9 +433,9 @@ final class GuestGramPaneTests: XCTestCase {
         XCTAssertEqual(probe(app, "guest-forbidden-calls"), "")
     }
 
-    /// Picks the harness's file through the paperclip, types `text` and sends. Waits for the
+    /// Picks the harness's file through the paperclip, types "summarise this" and sends. Waits for the
     /// agent's prompt, checks the composer cleared without a note, and returns the host's calls.
-    private func sendWithAttachment(_ app: XCUIApplication, text: String) -> [String] {
+    private func sendWithAttachment(_ app: XCUIApplication) -> [String] {
         let paperclip = app.buttons["guest-attach-button"]
         XCTAssertTrue(paperclip.exists(within: 10))
         XCTAssertTrue(poll(10, every: 0.25) { paperclip.isEnabled }, "the composer should open")
@@ -452,11 +452,9 @@ final class GuestGramPaneTests: XCTestCase {
         XCTAssertFalse(staged.contains("gram.post:"), "picking a file must not post it: \(staged)")
         XCTAssertFalse(staged.contains("agent.prompt:"), "picking a file must not prompt the agent: \(staged)")
 
-        if !text.isEmpty {
-            let input = app.textViews["guest-composer-input"]
-            input.tap()
-            input.typeText(text)
-        }
+        let input = app.textViews["guest-composer-input"]
+        input.tap()
+        input.typeText("summarise this")
         let send = app.buttons["guest-send-button"]
         XCTAssertTrue(send.exists(within: 5), "a staged file should be sendable")
         send.tap()

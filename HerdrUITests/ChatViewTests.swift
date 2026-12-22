@@ -1548,4 +1548,28 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(sheet.gone(within: 5))
     }
 
+    /// 8B capability off: when the server does not advertise `gitmoot_message_show`, the sheet
+    /// does not call the RPC and renders the parsed excerpt plus a quiet fallback line.
+    func testGitmootNoteSheetShowsFallbackWhenCapabilityOff() {
+        let app = launch("chatview", ["HERDR_MOCK_CHAT_GITMOOT": "unsupported"])
+        openAgent("herdr-app", in: app)
+        let chat = app.descendants(matching: .any)["chat-view"].firstMatch
+        XCTAssertTrue(chat.exists(within: 10))
+        XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
+
+        let countBadge = app.staticTexts["chat-note-count"].firstMatch
+        for _ in 0..<12 where !countBadge.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
+        XCTAssertTrue(countBadge.exists(within: 5))
+        countBadge.tap()
+
+        let sheet = app.descendants(matching: .any)["chat-note-sheet"].firstMatch
+        XCTAssertTrue(sheet.exists(within: 5))
+        let fallback = app.descendants(matching: .any)["chat-note-fallback-702409"].firstMatch
+        XCTAssertTrue(fallback.exists(within: 5), "capability off should show fallback reason")
+        XCTAssertFalse(app.descendants(matching: .any)["chat-note-message-702409"].exists,
+                       "capability off must not show fetched full message")
+
+        app.buttons["chat-note-done"].tap()
+        XCTAssertTrue(sheet.gone(within: 5))
+    }
 }

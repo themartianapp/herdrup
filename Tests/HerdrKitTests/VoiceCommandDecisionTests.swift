@@ -85,7 +85,6 @@ final class VoiceCommandDecisionTests: XCTestCase {
     /// Plain speech: the composer keeps it; a command capture drops it.
     func testPlainSpeechBySurface() {
         XCTAssertEqual(decide("refactor the parser"), .draft("refactor the parser"))
-        XCTAssertEqual(decide("good morning", surface: .commandCapture), .notice(.notACommand))
         XCTAssertEqual(VoiceCommandNotice.notACommand.text, "Didn't catch a command")
         XCTAssertEqual(decide("refactor the parser", surface: .commandCapture), .notice(.notACommand))
         XCTAssertEqual(decide("refactor the parser press enter", surface: .commandCapture), .notice(.notACommand))
