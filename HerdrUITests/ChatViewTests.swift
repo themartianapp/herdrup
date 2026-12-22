@@ -305,7 +305,11 @@ final class ChatViewTests: XCTestCase {
         if !pad { app.buttons["Back"].firstMatch.tap() }
         openAgent("herdr-app", in: app)
         XCTAssertTrue(chat.exists(within: 10))
-        XCTAssertTrue(panel.exists(within: 5), "herdr-app's tools panel should still be open")
+        if pad {
+            XCTAssertTrue(panel.exists(within: 5), "herdr-app's tools panel should still be open")
+        } else {
+            XCTAssertTrue(panel.gone(within: 5), "on phone width, returning must not open a covering tools panel")
+        }
     }
 
     /// A Claude agent has no Chat: no switch, the terminal as before.

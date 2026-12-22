@@ -6,6 +6,7 @@ import UIKit
 /// (from `pane.list`, shared across desktop, web and iOS).
 struct ChatToolTerminals<AgentTerminal: View>: View {
     @Binding var selected: String?
+    let memoryKey: ChatToolsAgentKey
     let client: HerdrClient
     let agentPaneID: String
     let agent: AgentInfo?
@@ -37,6 +38,23 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
         guard let agent, !client.actsAsGuest, let sessionTerminals, sessionTerminals.supported else { return false }
         return agent.paneID == agentPaneID && agent.machineID == nil && agent.guestRunning == nil
             && agent.archived == nil && !agentPaneID.contains("/")
+    }
+
+    private var terminalListState: SideTerminalListState {
+        guard let sessionTerminals else { return .unsupported }
+        if !canShare {
+            if agent == nil && !client.actsAsGuest && sessionTerminals.supported && !agentPaneID.contains("/") {
+                return .pending
+            }
+            return .unsupported
+        }
+        let ids = Set(sessionTerminals.terminals.map(\.paneID))
+        switch sessionTerminals.loadState {
+        case .pending: return .pending
+        case .failed: return .failed(known: ids)
+        case .loaded: return .loaded(ids)
+        case .unsupported: return .unsupported
+        }
     }
 
     var body: some View {
@@ -127,9 +145,14 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
                     .id(shell.paneID)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if selected != nil {
-                // Do not silently redirect input to the agent when a shared shell disappears.
-                Button("Terminal unavailable · Back to Agent") { select(nil) }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if case .pending = terminalListState {
+                    ProgressView()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    // Do not silently redirect input to the agent while the shell list failed to load.
+                    Button("Terminal unavailable · Back to Agent") { select(nil) }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             } else {
                 agentTerminal()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -153,10 +176,14 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
             )
             .background(Palette.groundMachine)
         }
+        .onChange(of: terminalListState, initial: true) { _, state in
+            reconcileRememberedTerminal(listState: state)
+        }
         .onChange(of: selected) { _, _ in
             shellExited = false
             shellJumpToTailToken = 0
             ctrlArmed = false
+            reconcileRememberedTerminal(listState: terminalListState)
         }
         .onChange(of: isInputEnabled) { _, enabled in
             if !enabled { ctrlArmed = false }
@@ -195,9 +222,18 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
 
     private func select(_ id: String?) {
         failure = nil
+        ChatToolsMemory.setSelectedTerminal(id, for: memoryKey)
         guard selected != id else { return }
         onSwitchTerminal()
         selected = id
+    }
+
+    private func reconcileRememberedTerminal(listState: SideTerminalListState) {
+        guard selected != nil else { return }
+        if case .fellBackToAgent = ChatToolsMemory.resolveTerminal(for: memoryKey, listState: listState) {
+            onSwitchTerminal()
+            selected = nil
+        }
     }
 
     private func create() {

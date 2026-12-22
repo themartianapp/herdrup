@@ -1273,10 +1273,11 @@ struct ChatMockTransport: HerdrTransport {
                 return TopicsMock.owner.transcript(id: id, topic: topic,
                                                    relayEntries: params["relay_entries"] as? Bool == true)
             }
-            // Under `HERDR_MOCK_CHAT_GROWTH` llm-opt (w9:p3) serves the same conversation, so the
-            // stress run keeps two chats open at once.
+            // Under `HERDR_MOCK_CHAT_GROWTH` or `HERDR_CHAT_UX_TOOLS`, llm-opt (w9:p3) also
+            // serves the conversation so tests can switch between two Chat-capable agents.
+            let toolsMode = UITestConfig.environment["HERDR_CHAT_UX_TOOLS"] == "1"
             let served = target == Self.paneID || target == "herdr-app"
-                || (ChatMockConversation.grows && target == "w9:p3")
+                || ((ChatMockConversation.grows || toolsMode) && (target == "w9:p3" || target == "llm-opt"))
             guard served else {
                 return ChatMockConversation.error(id: id, code: "transcript_unsupported", message: "not an omp agent")
             }

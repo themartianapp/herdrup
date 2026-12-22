@@ -145,11 +145,15 @@ struct GuestPaneView: View {
     @GestureState private var resizingTools: CGFloat?
     @State private var toolsDividerHovered = false
     private static let toolsPanelInset: CGFloat = DesignTokens.Space.stackMedium
+    private var toolsMemoryKey: ChatToolsAgentKey {
+        ChatToolsAgentKey(machine: "guest:\(displayAccess.id)", paneID: displayAccess.agentTarget)
+    }
+    private var canDockTools: Bool {
+        paneWidth >= DesignTokens.Size.sidebarMin + TopicsPane.minimumConversationWidth + Self.toolsPanelInset
+    }
     private var toolsVisible: Bool { guestToolsCapable && showingChat && tools.selection != nil }
     private var toolsWidth: CGFloat? {
-        guard toolsVisible,
-              paneWidth >= DesignTokens.Size.sidebarMin + TopicsPane.minimumConversationWidth + Self.toolsPanelInset
-        else { return nil }
+        guard toolsVisible, canDockTools else { return nil }
         return resizingTools ?? boundedToolsWidth(CGFloat(preferredToolsWidth))
     }
     private var dockedToolsTrailingInset: CGFloat {
@@ -510,15 +514,31 @@ struct GuestPaneView: View {
                 tab = showsChat ? .chat : .terminal
             }
         }
-        .onChange(of: tab) { _, newTab in
+        .onChange(of: tab, initial: true) { _, newTab in
             if findOpen { toggleFind() }
             if newTab != .chat {
                 tools.selection = nil
                 ReplyListener.shared.handleChatHidden()
+            } else {
+                restoreToolsIfNeeded()
             }
         }
         .onChange(of: guestToolsCapable) { _, capable in
-            if !capable { tools.selection = nil }
+            if !capable {
+                tools.selection = nil
+            } else {
+                restoreToolsIfNeeded()
+            }
+        }
+        .onChange(of: canDockTools) { _, dockable in
+            if dockable {
+                restoreToolsIfNeeded()
+            }
+        }
+        .onChange(of: availability) { _, state in
+            if state == .lost || state == .removedFromFolder {
+                ChatToolsMemory.remove(toolsMemoryKey)
+            }
         }
         .composerAttachPicker(
             isPresented: $showAttachSheet, loading: $loadingAttachment,
@@ -527,6 +547,7 @@ struct GuestPaneView: View {
         // Leaving the pane stops its uploads (a send waiting on one keeps it); closing it
         // for good releases the uploader, which cancels and discards them.
         .onDisappear {
+            if toolsCoverChat { tools.selection = nil }
             uploader.pause()
             ReplyListener.shared.handleChatHidden()
         }
@@ -581,10 +602,30 @@ struct GuestPaneView: View {
     private func showTool(_ tool: ChatTool?) {
         if findOpen { toggleFind() }
         if tool != nil { replyFocused = false }
+        ChatToolsMemory.setUserTab(tool, for: toolsMemoryKey)
         if (tools.selection == nil) != (tool == nil) {
             withAnimation(AppMotion.sidebar(reduceMotion: reduceMotion)) { tools.selection = tool }
         } else {
             tools.selection = tool
+        }
+    }
+
+    private func dismissCoveringTools() {
+        withAnimation(AppMotion.sidebar(reduceMotion: reduceMotion)) { tools.selection = nil }
+    }
+
+    private func restoreToolsIfNeeded() {
+        guard guestToolsCapable, tab == .chat else { return }
+        let plan = ChatToolsMemory.restore(
+            for: toolsMemoryKey,
+            canDockSideBySide: canDockTools,
+            hasPreviewContent: tools.hasPreviewContent
+        )
+        if let lastTab = plan.lastTab, tools.selection == nil {
+            tools.restoreLastSelection(lastTab)
+        }
+        if tools.selection == nil, let visibleTab = plan.visibleTab {
+            tools.selection = visibleTab
         }
     }
 
@@ -603,11 +644,11 @@ struct GuestPaneView: View {
                        select: showTool,
                        jump: { id in
             guard promptHistoryAvailability.permitsSelection else { return }
-            if toolsCoverChat { showTool(nil) }
+            if toolsCoverChat { dismissCoveringTools() }
             if findOpen { toggleFind() }
             chatModel.requestPromptJump(turnID: id)
         }, reuse: { text in
-            if toolsCoverChat { showTool(nil) }
+            if toolsCoverChat { dismissCoveringTools() }
             reply = reply.isEmpty ? text : reply + "\n" + text
             replyFocused = true
         }) {
@@ -744,7 +785,7 @@ struct GuestPaneView: View {
                     ) { turnID in
                         guard promptHistoryAvailability.permitsSelection else { return }
                         if findOpen { toggleFind() }
-                        if toolsCoverChat { showTool(nil) }
+                        if toolsCoverChat { dismissCoveringTools() }
                         if !showingChat { tab = .chat }
                         chatModel.requestPromptJump(turnID: turnID)
                     }

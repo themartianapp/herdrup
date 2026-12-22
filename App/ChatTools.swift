@@ -1,9 +1,7 @@
 import SwiftUI
 import HerdrKit
 
-enum ChatTool: String, CaseIterable {
-    case preview = "Preview", terminal = "Terminal", prompts = "Prompts", files = "Files"
-
+extension ChatTool {
     var icon: String {
         switch self {
         case .preview: "doc.richtext"
@@ -14,10 +12,51 @@ enum ChatTool: String, CaseIterable {
     }
 }
 
-/// The tools panel each agent had open, by pane, for this run of the app. A pane's page is
-/// rebuilt when the reader goes to another agent and back; the panel comes back as it was.
+/// The tools panel state each agent had open, keyed by machine + pane, for this run of the app.
 @MainActor enum ChatToolsMemory {
-    static var open: [String: ChatTool] = [:]
+    private static var store = ChatToolsMemoryStore()
+
+    static func setUserTab(_ tab: ChatTool?, for key: ChatToolsAgentKey) {
+        store.setUserTab(tab, for: key)
+    }
+
+    static func setSelectedTerminal(_ paneID: String?, for key: ChatToolsAgentKey) {
+        store.setSelectedTerminal(paneID, for: key)
+    }
+
+    static func restore(
+        for key: ChatToolsAgentKey,
+        canDockSideBySide: Bool,
+        hasPreviewContent: Bool
+    ) -> ChatToolsMemoryStore.RestorePlan {
+        store.restore(for: key, canDockSideBySide: canDockSideBySide, hasPreviewContent: hasPreviewContent)
+    }
+
+    static func resolveTerminal(
+        for key: ChatToolsAgentKey,
+        listState: SideTerminalListState
+    ) -> SideTerminalResolution {
+        store.resolveTerminal(for: key, listState: listState)
+    }
+
+    static func prune(machine: String, livePaneIDs: Set<String>, keeping protectedPaneID: String? = nil) {
+        store.prune(machine: machine, livePaneIDs: livePaneIDs, keeping: protectedPaneID)
+    }
+
+    static func remove(_ key: ChatToolsAgentKey) {
+        store.remove(key)
+    }
+}
+
+private struct ChatToolsMachineScopeKey: EnvironmentKey {
+    static let defaultValue = ""
+}
+
+extension EnvironmentValues {
+    var chatToolsMachineScope: String {
+        get { self[ChatToolsMachineScopeKey.self] }
+        set { self[ChatToolsMachineScopeKey.self] = newValue }
+    }
 }
 
 /// One per pane (owner or guest with `guest_tools`). Only explicit opens read from the
@@ -28,6 +67,10 @@ final class ChatTools {
         didSet { if let selection { lastSelection = selection } }
     }
     private(set) var lastSelection: ChatTool = .files
+    var hasPreviewContent: Bool { path != nil || inlineMedia != nil }
+    func restoreLastSelection(_ tab: ChatTool) {
+        lastSelection = tab
+    }
     var fileQuery = ""
     var filesViewMode: ChatFilesViewMode = .grid
     var promptQuery = ""

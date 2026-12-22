@@ -2095,6 +2095,7 @@ struct TerminalHomeView: View {
     var session: String? = nil
     /// Where this home's voice commands act (`VoiceCommandCenter`).
     private var voiceScope: VoiceCommandScope { VoiceCommandScope(host: hostKey, session: session) }
+    private var toolsMachineScope: String { "\(hostKey)#\(session ?? "")" }
     /// Switch the app to another herdr session on this machine (nil = default).
     var onSwitchSession: (String?) -> Void = { _ in }
     /// What the app last saw of each session on this machine (#386): this screen starts
@@ -3152,6 +3153,7 @@ struct TerminalHomeView: View {
                             promptLog: promptLog,
                             promptLogOpener: promptLogOpener)
                             .environment(sessionTerminals)
+                            .environment(\.chatToolsMachineScope, toolsMachineScope)
                             .opacity(frontID != nil ? 1 : 0)
                             .offset(x: frontID != nil || reduceMotion || !AppMotion.allowed ? 0 : 40)
                             .allowsHitTesting(frontID != nil)
@@ -4935,6 +4937,9 @@ struct TerminalHomeView: View {
         }
         if retainedSlots.count != slots.count {
             slots = retainedSlots
+        }
+        if rosterValidated {
+            ChatToolsMemory.prune(machine: toolsMachineScope, livePaneIDs: live, keeping: frontID)
         }
     }
 
@@ -7231,11 +7236,16 @@ struct TerminalPaneContent: View {
     @GestureState private var resizingTools: CGFloat?
     @State private var toolsDividerHovered = false
     private static let toolsPanelInset: CGFloat = DesignTokens.Space.stackMedium
+    @Environment(\.chatToolsMachineScope) private var toolsMachineScope
+    private var toolsMemoryKey: ChatToolsAgentKey {
+        ChatToolsAgentKey(machine: toolsMachineScope, paneID: paneID)
+    }
+    private var canDockTools: Bool {
+        paneWidth >= DesignTokens.Size.sidebarMin + TopicsPane.minimumConversationWidth + Self.toolsPanelInset
+    }
     private var toolsVisible: Bool { shownMode == .chat && tools.selection != nil && isForeground }
     private var toolsWidth: CGFloat? {
-        guard toolsVisible,
-              paneWidth >= DesignTokens.Size.sidebarMin + TopicsPane.minimumConversationWidth + Self.toolsPanelInset
-        else { return nil }
+        guard toolsVisible, canDockTools else { return nil }
         return resizingTools ?? boundedToolsWidth(CGFloat(preferredToolsWidth))
     }
 
@@ -7291,12 +7301,36 @@ struct TerminalPaneContent: View {
             sideCtrlArmed = false
         }
         if tool != nil { replyFocused = false }
+        ChatToolsMemory.setUserTab(tool, for: toolsMemoryKey)
         // Animate only the edge crossing. A tab change, divider drag, pane switch or
         // background teardown must not start another sidebar animation.
         if (tools.selection == nil) != (tool == nil) {
             withAnimation(AppMotion.sidebar(reduceMotion: reduceMotion)) { tools.selection = tool }
         } else {
             tools.selection = tool
+        }
+    }
+
+    private func dismissCoveringTools() {
+        terminalInputFocused = false
+        sideCtrlArmed = false
+        withAnimation(AppMotion.sidebar(reduceMotion: reduceMotion)) { tools.selection = nil }
+    }
+
+    private func restoreToolsIfNeeded() {
+        let plan = ChatToolsMemory.restore(
+            for: toolsMemoryKey,
+            canDockSideBySide: canDockTools,
+            hasPreviewContent: tools.hasPreviewContent
+        )
+        if selectedToolTerminal != plan.selectedTerminalPaneID {
+            selectedToolTerminal = plan.selectedTerminalPaneID
+        }
+        if let lastTab = plan.lastTab, tools.selection == nil {
+            tools.restoreLastSelection(lastTab)
+        }
+        if tools.selection == nil, let visibleTab = plan.visibleTab {
+            tools.selection = visibleTab
         }
     }
 
@@ -7868,11 +7902,26 @@ struct TerminalPaneContent: View {
         .onChange(of: shownMode, initial: true) { _, mode in
             if mode != .chat {
                 tools.selection = nil
-            } else if tools.selection == nil, let remembered = ChatToolsMemory.open[paneID] {
-                tools.selection = remembered
+                sideCtrlArmed = false
+            } else {
+                restoreToolsIfNeeded()
             }
         }
-        .onChange(of: tools.selection) { _, selection in ChatToolsMemory.open[paneID] = selection }
+        .onChange(of: isForeground, initial: true) { _, foreground in
+            if foreground {
+                if shownMode == .chat {
+                    restoreToolsIfNeeded()
+                }
+            } else if toolsCoverChat {
+                tools.selection = nil
+                sideCtrlArmed = false
+            }
+        }
+        .onChange(of: canDockTools) { _, dockable in
+            if dockable, isForeground, shownMode == .chat {
+                restoreToolsIfNeeded()
+            }
+        }
         // Find searches the open conversation: a topic chosen from the list (which sets the
         // selection directly, not through `setMode`) closes the Inbox's search, whose toggle the
         // topic's header does not show.
@@ -8107,16 +8156,17 @@ struct TerminalPaneContent: View {
                        select: showTool,
                        jump: { id in
             guard promptHistoryAvailability.permitsSelection else { return }
-            if toolsCoverChat { showTool(nil) }
+            if toolsCoverChat { dismissCoveringTools() }
             if findOpen { toggleFind() }
             chatModel.requestPromptJump(turnID: id)
         }, reuse: { text in
-            if toolsCoverChat { showTool(nil) }
+            if toolsCoverChat { dismissCoveringTools() }
             reply = reply.isEmpty ? text : reply + "\n" + text
             replyFocused = true
         }) {
             ChatToolTerminals(
                 selected: $selectedToolTerminal,
+                memoryKey: toolsMemoryKey,
                 client: client,
                 agentPaneID: paneID,
                 agent: agent,
@@ -8276,7 +8326,7 @@ struct TerminalPaneContent: View {
                         // the sheet rendered from: a stale tap after a refusal jumps nowhere.
                         guard promptHistoryAvailability.permitsSelection else { return }
                         if findOpen { toggleFind() }
-                        if toolsCoverChat { showTool(nil) }
+                        if toolsCoverChat { dismissCoveringTools() }
                         if !showingChat || topicsPanelOverInbox { setMode(.chat) }
                         chatModel.requestPromptJump(turnID: turnID)
                     }
@@ -8542,8 +8592,7 @@ struct TerminalPaneContent: View {
     /// still reading history.
     private func toggleFind() {
         if toolsCoverChat {
-            terminalInputFocused = false
-            withAnimation(AppMotion.sidebar(reduceMotion: reduceMotion)) { tools.selection = nil }
+            dismissCoveringTools()
         }
         if findOpen {
             withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) {
