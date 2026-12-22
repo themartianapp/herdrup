@@ -71,7 +71,7 @@ final class GuestPaneTests: XCTestCase {
     /// size, and A+ makes that grid narrower; the agent's stream follows, still without the
     /// terminal taking any input.
     func testLargerTextResizesTheAgentsTerminal() {
-        let app = XCUIApplication.launched(mock: "guestpane")
+        let app = XCUIApplication.reused(mock: "guestpane", acrossConfigurations: true)
         let terminal = app.descendants(matching: .any)["guest-terminal"]
         XCTAssertTrue(terminal.exists(within: 10))
         // The mock host's pane starts 120 columns wide; the guest's first proposal replaces it
@@ -103,7 +103,7 @@ final class GuestPaneTests: XCTestCase {
         guard UIDevice.current.userInterfaceIdiom == .pad else {
             throw XCTSkip("iPhone is portrait-only; rotation re-proposes on iPad")
         }
-        let app = XCUIApplication.launched(mock: "guestpane")
+        let app = XCUIApplication.reused(mock: "guestpane", acrossConfigurations: true)
         let portrait = waitForGrid(app, "the guest's first fit") { $0.cols != 120 }
         XCUIDevice.shared.orientation = .landscapeLeft
         waitForGrid(app, "landscape should propose a wider grid") { $0.cols > portrait.cols }
@@ -114,7 +114,7 @@ final class GuestPaneTests: XCTestCase {
     /// pane keeps today's fit-to-width view, drops the size controls, and never asks again:
     /// not on a retry, not on a relayout.
     func testOldHostKeepsTheFitToWidthViewAndStopsProposing() {
-        let app = XCUIApplication.launched(mock: "guestoldhost")
+        let app = XCUIApplication.reused(mock: "guestoldhost", acrossConfigurations: true)
         let terminal = app.descendants(matching: .any)["guest-terminal"]
         XCTAssertTrue(terminal.exists(within: 10))
         XCTAssertTrue(app.staticTexts["View-only · this host doesn't support guest resizing"].exists(within: 10), "the pane should say why the size can't change")
@@ -153,7 +153,7 @@ final class GuestPaneTests: XCTestCase {
     /// Watching never sends anything a guest may not send: no keyboard from the terminal, no
     /// quick keys while the agent isn't asking anything, and a sent message goes out as a prompt.
     func testTerminalIsViewOnly() {
-        let app = XCUIApplication.launched(mock: "guestpane")
+        let app = XCUIApplication.reused(mock: "guestpane", acrossConfigurations: true)
 
         XCTAssertTrue(app.staticTexts["WORKING"].exists(within: 10),
                       "the running agent's status pill should render")
@@ -203,7 +203,7 @@ final class GuestPaneTests: XCTestCase {
     /// send) had no way to put it away, and the view-only terminal takes no taps. It must
     /// offer the standard composer's collapse button, and tapping it hides the keyboard.
     func testKeyboardCanBeDismissedFromTheComposer() throws {
-        let app = XCUIApplication.launched(mock: "guestpane")
+        let app = XCUIApplication.reused(mock: "guestpane", acrossConfigurations: true)
         let input = app.textViews["guest-composer-input"]
         XCTAssertTrue(input.exists(within: 10))
         let collapse = app.buttons["guest-keyboard-button"]
@@ -229,7 +229,7 @@ final class GuestPaneTests: XCTestCase {
     /// terminal brings those older rows into view. The mock's stream paints only the current
     /// screen, so an `earlier NNN` row at the top can only have come from the backfill.
     func testSwipeRevealsScrollbackFromBeforeTheGuestConnected() {
-        let app = XCUIApplication.launched(mock: "guestpane")
+        let app = XCUIApplication.reused(mock: "guestpane", acrossConfigurations: true)
 
         let terminal = app.descendants(matching: .any)["guest-terminal"]
         XCTAssertTrue(terminal.exists(within: 10))
@@ -258,7 +258,7 @@ final class GuestPaneTests: XCTestCase {
     /// With the agent out of the foreground the host refuses the guest: the pane says so and
     /// the composer can't be used.
     func testPausedAgentDisablesTheComposer() {
-        let app = XCUIApplication.launched(mock: "guestpaused")
+        let app = XCUIApplication.reused(mock: "guestpaused", acrossConfigurations: true)
 
         XCTAssertTrue(app.buttons["guest-attach-button"].exists(within: 10))
         XCTAssertFalse(app.buttons["guest-attach-button"].isEnabled, "attach is disabled while paused")
@@ -275,7 +275,7 @@ final class GuestPaneTests: XCTestCase {
     /// answer: the owner's menu keys show under the terminal and go out as `pane.send_keys`,
     /// and nothing types text.
     func testBlockedAgentOffersTheMenuKeys() {
-        let app = XCUIApplication.launched(mock: "guestblocked")
+        let app = XCUIApplication.reused(mock: "guestblocked", acrossConfigurations: true)
 
         XCTAssertTrue(app.staticTexts["llm-opt is asking a question · answer with the keys below"].exists(within: 10), "the question banner should render")
         XCTAssertTrue(app.staticTexts["NEEDS YOU"].exists)
@@ -299,7 +299,7 @@ final class GuestPaneTests: XCTestCase {
     /// open). The keys stay, nothing hands the question to the owner, and the guest hears
     /// the key wasn't taken.
     func testARefusedMenuKeyKeepsTheKeysAndDoesNotWaitForTheOwner() {
-        let app = XCUIApplication.launched(mock: "guestblocked", environment: ["HERDR_MOCK_GUEST_OWNER_ANSWERS": "1"])
+        let app = XCUIApplication.reused(mock: "guestblocked", environment: ["HERDR_MOCK_GUEST_OWNER_ANSWERS": "1"], acrossConfigurations: true)
 
         let keys = app.descendants(matching: .any)["guest-menu-keys"]
         XCTAssertTrue(keys.exists(within: 10), "the menu keys should show")
@@ -320,8 +320,8 @@ final class GuestPaneTests: XCTestCase {
     /// committing key, while the agent still shows its menu. That host does let guests
     /// answer, so the keys stay and nothing says only the owner can answer.
     func testARefusalAfterATakenKeyKeepsTheMenuKeys() {
-        let app = XCUIApplication.launched(mock: "guestblocked",
-                                           environment: ["HERDR_MOCK_GUEST_KEYS_PAUSE_AFTER_FIRST": "1"])
+        let app = XCUIApplication.reused(mock: "guestblocked",
+                                           environment: ["HERDR_MOCK_GUEST_KEYS_PAUSE_AFTER_FIRST": "1"], acrossConfigurations: true)
 
         let keys = app.descendants(matching: .any)["guest-menu-keys"]
         XCTAssertTrue(keys.exists(within: 10), "the menu keys should show")
@@ -346,7 +346,7 @@ final class GuestPaneTests: XCTestCase {
     /// recent output, Text size, notifications). The owner-only Share and Close are absent,
     /// and so is the quick-key bar; the status pill and "Shared by" chip stay under it.
     func testHeaderOffersTheGuestsButtonsAndNoOwnerOnlyActions() {
-        let app = XCUIApplication.launched(mock: "guestpane", environment: ["HERDR_MOCK_STILL": "1"])
+        let app = XCUIApplication.reused(mock: "guestpane", environment: ["HERDR_MOCK_STILL": "1"], acrossConfigurations: true)
         XCTAssertTrue(app.descendants(matching: .any)["guest-terminal"].exists(within: 10))
         for id in ["guest-back", "guest-find", "guest-refresh", "guest-actions"] {
             XCTAssertTrue(app.buttons[id].exists(within: 5), "the header should offer \(id)")
@@ -374,7 +374,7 @@ final class GuestPaneTests: XCTestCase {
     /// Reconnect and refresh opens a new stream (`pane.stream`) and re-reads the agent, both
     /// calls a guest may make.
     func testRefreshReconnectsTheStream() {
-        let app = XCUIApplication.launched(mock: "guestpane", environment: ["HERDR_MOCK_STILL": "1"])
+        let app = XCUIApplication.reused(mock: "guestpane", environment: ["HERDR_MOCK_STILL": "1"], acrossConfigurations: true)
         XCTAssertTrue(app.descendants(matching: .any)["guest-terminal"].exists(within: 10))
         let opens = app.descendants(matching: .any)["guest-stream-opens"]
         XCTAssertTrue(poll(10, every: 0.25) { (Int(opens.label) ?? 0) >= 1 }, "the pane should open a stream")
@@ -391,7 +391,7 @@ final class GuestPaneTests: XCTestCase {
     /// The owner's jump-to-latest button: it appears once the guest scrolls up into history,
     /// and a tap returns the terminal to its newest output (and the button goes).
     func testLatestPillAppearsInHistoryAndReturnsToTheTail() {
-        let app = XCUIApplication.launched(mock: "guestpane", environment: ["HERDR_MOCK_STILL": "1"])
+        let app = XCUIApplication.reused(mock: "guestpane", environment: ["HERDR_MOCK_STILL": "1"], acrossConfigurations: true)
         let terminal = app.descendants(matching: .any)["guest-terminal"]
         XCTAssertTrue(terminal.exists(within: 10))
         let topRow = app.descendants(matching: .any)["terminal-top-row-probe"]
@@ -428,8 +428,8 @@ final class GuestPaneTests: XCTestCase {
     /// A host advertising `guest_tools` gives the guest the Chat tools panel (Preview,
     /// Terminal, Prompts, Files), prompt history button, and tappable file links in messages.
     func testGuestToolsPanelShowsPreviewFilesPromptsAndOpensMentionedFile() {
-        let app = XCUIApplication.launched(mock: "guestchat",
-                                           environment: ["HERDR_MOCK_GUEST_TOOLS": "1", "HERDR_MOCK_STILL": "1"])
+        let app = XCUIApplication.reused(mock: "guestchat",
+                                           environment: ["HERDR_MOCK_GUEST_TOOLS": "1", "HERDR_MOCK_STILL": "1"], acrossConfigurations: true)
         let toggle = app.buttons["chat-tools-toggle"]
         XCTAssertTrue(toggle.exists(within: 12), "guest with guest_tools should see the Chat tools toggle")
         XCTAssertTrue(app.buttons["pane-prompt-log-button"].exists(within: 5),

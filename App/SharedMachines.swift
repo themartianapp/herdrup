@@ -45,16 +45,7 @@ final class SharedMachinesStore: ObservableObject {
         // Screenshot mocks and UI tests never read or write the real list; the guest
         // home mocks start with their mock shares, which Leave then removes.
         if let mode = ScreenshotMock.mode {
-            let seeded: [GuestAccess] = switch mode {
-            case .guest: [GuestMockTransport.homeAccess]
-            case .guestMachine: GuestMockTransport.machineAccesses
-            default: []
-            }
-            // Every launch starts with the mock's folder shares closed.
-            for access in seeded {
-                UserDefaults.standard.removeObject(forKey: GuestHomeView.folderOpenKey(access.id))
-            }
-            return SharedMachinesStore(defaults: nil, machines: seeded, firstOpen: GuestMockTransport.firstOpen)
+            return SharedMachinesStore(defaults: nil, machines: SharedMachinesStore.mockShares(mode), firstOpen: GuestMockTransport.firstOpen)
         }
         #endif
         return SharedMachinesStore(defaults: ShareStorage.defaults)
@@ -299,3 +290,42 @@ final class GuestInviteRouter: ObservableObject {
         GuestInvite.isInviteLink(url.absoluteString)
     }
 }
+
+#if DEBUG
+extension SharedMachinesStore {
+    /// The shares a guest home mock starts with, for this configuration (`HERDR_MOCK_GUEST_FOLDER`),
+    /// with their folder shares closed.
+    static func mockShares(_ mode: ScreenshotMock) -> [GuestAccess] {
+        let seeded: [GuestAccess] = switch mode {
+        case .guest: [GuestMockTransport.homeAccess]
+        case .guestMachine: GuestMockTransport.machineAccesses
+        default: []
+        }
+        for access in seeded {
+            UserDefaults.standard.removeObject(forKey: GuestHomeView.folderOpenKey(access.id))
+        }
+        return seeded
+    }
+
+    /// UITestReset: the list a fresh mock launch starts with. `shared` is made once per
+    /// process, so without this a reused app keeps the last test's shares (one it left, or
+    /// the folder share of another configuration).
+    func resetForUITest() {
+        guard let mode = ScreenshotMock.mode else { return }
+        machines = Self.mockShares(mode)
+        accountShares = []
+        ledger = AccountShareLedger()
+    }
+}
+
+extension GuestInviteRouter {
+    /// UITestReset: no invite showing or resolving, as at launch.
+    func resetForUITest() {
+        resolving?.cancel()
+        resolving = nil
+        pending = nil
+        failure = nil
+        retryText = nil
+    }
+}
+#endif

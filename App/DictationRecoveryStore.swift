@@ -64,6 +64,17 @@ final class DictationRecoveryStore: ObservableObject {
     }
 }
 
+#if DEBUG
+extension DictationRecoveryStore {
+    /// UITestReset: kept clips and recovered text live only in memory, so a relaunch has none.
+    func resetForUITest() {
+        clips = []
+        recovered = []
+        uploading = []
+    }
+}
+#endif
+
 struct DictationAudioDocument: FileDocument {
     static let readableContentTypes: [UTType] = [.wav]
     let data: Data

@@ -57,25 +57,40 @@ extension XCUIApplication {
     /// `duringReset` runs right after the reset notification is posted, before this waits for
     /// the next generation, with the generation's probe and the label it reads until the reset
     /// is done.
+    ///
+    /// With `acrossConfigurations`, the launch key is the mock and the values of
+    /// `UITestNotification.launchOnlyKeys` only: an app another such call launched or reset is
+    /// reset into this `environment` even when other `HERDR_*` entries differ, since the app
+    /// reads those each time or per configuration (`UITestConfig.cached`). For classes whose
+    /// mocks Tools/ci/uitest_config_lint.py has drained; both calls must opt in.
     static func reused(mock: String, environment: [String: String] = [:], fresh: Bool = false,
+                       acrossConfigurations: Bool = false,
                        duringReset: ((_ generation: XCUIElement, _ current: String) -> Void)? = nil) -> XCUIApplication {
         // The launch key holds what the app gets: `mock` decides the fixture (`launched`).
         var environment = environment
         environment["HERDR_SCREENSHOT_MOCK"] = nil
-        if !fresh, let last = ReusedApp.last, last.mock == mock, last.environment == environment,
-           last.app.launchEnvironment == last.launchEnvironment, last.app.state == .runningForeground {
+        if !fresh, let last = ReusedApp.last, last.mock == mock,
+           last.sameLaunch(environment, acrossConfigurations: acrossConfigurations),
+           last.app.launchEnvironment == last.launchedWith, last.app.state == .runningForeground {
             // By identifier only: a string subscript also compares labels and values, and
             // that walk can time out after the app was reactivated (`terminalSurface`).
             let probe = last.app.descendants(matching: .any)
                 .matching(NSPredicate(format: "identifier == %@", "uitest-generation"))
                 .firstMatch
-            let digest = UITestNotification.configDigest(last.launchEnvironment)
-            let current = UITestNotification.probeLabel(token: last.token, generation: last.generation, digest: digest)
+            let current = UITestNotification.probeLabel(
+                token: last.token, generation: last.generation,
+                digest: UITestNotification.configDigest(last.configuration))
             let shown = probe.exists ? probe.label : ""
             if shown != current, shown.hasPrefix("\(last.token):") {
                 XCTFail("the reused app runs another configuration than it was given: probe says \(shown), expected \(current)")
             }
-            if shown == current, sendConfig(last.launchEnvironment, generation: last.generation + 1, token: last.token) {
+            // What a fresh launch with `environment` would get: the launch's own entries (the
+            // token, `HERDR_NO_ANIMATIONS`, the mock) with the last caller's replaced by this one's.
+            let configuration = last.configuration
+                .filter { last.environment[$0.key] == nil }
+                .merging(environment) { _, new in new }
+            let digest = UITestNotification.configDigest(configuration)
+            if shown == current, sendConfig(configuration, generation: last.generation + 1, token: last.token) {
                 ReusedApp.last = nil
                 // The simulator's apps and this runner share one Darwin notification center.
                 CFNotificationCenterPostNotification(
@@ -93,6 +108,8 @@ extension XCUIApplication {
                 if label == next {
                     var reused = last
                     reused.generation += 1
+                    reused.environment = environment
+                    reused.configuration = configuration
                     ReusedApp.last = reused
                     return last.app
                 }
@@ -109,8 +126,9 @@ extension XCUIApplication {
         var launchEnvironment = environment
         launchEnvironment["HERDR_UITEST_REUSE"] = token
         let app = launched(mock: mock, environment: launchEnvironment)
-        ReusedApp.last = ReusedApp(app: app, mock: mock, environment: environment,
-                                   launchEnvironment: app.launchEnvironment, token: token, generation: 0)
+        ReusedApp.last = ReusedApp(app: app, mock: mock, acrossConfigurations: acrossConfigurations,
+                                   environment: environment, launchedWith: app.launchEnvironment,
+                                   configuration: app.launchEnvironment, token: token, generation: 0)
         return app
     }
 
@@ -155,17 +173,28 @@ extension XCUIApplication {
     }
 }
 
-/// The app `XCUIApplication.reused(mock:environment:fresh:)` launched or reset last: its
-/// launch key (mock and the caller's environment), the full environment it was launched
-/// with, its launch token and the generation its probe reads. Nil after a reset that did
-/// not finish.
+/// The app `XCUIApplication.reused(mock:environment:fresh:acrossConfigurations:)` launched or
+/// reset last: its mock, whether it was launched to be reset across configurations, the
+/// caller's environment it now runs, the full environment it was launched with and the one it
+/// now runs (the launch's, then each reset's), its launch token and the generation its probe
+/// reads. Nil after a reset that did not finish.
 private struct ReusedApp {
     static var last: ReusedApp?
 
     let app: XCUIApplication
     let mock: String
-    let environment: [String: String]
-    let launchEnvironment: [String: String]
+    let acrossConfigurations: Bool
+    var environment: [String: String]
+    let launchedWith: [String: String]
+    var configuration: [String: String]
     let token: String
     var generation: Int
+
+    /// Whether a test asking for `environment` may have this app: the same environment, or,
+    /// when both calls reuse across configurations, the same launch-only entries.
+    func sameLaunch(_ environment: [String: String], acrossConfigurations: Bool) -> Bool {
+        if environment == self.environment { return true }
+        return acrossConfigurations && self.acrossConfigurations
+            && UITestNotification.launchOnly(environment) == UITestNotification.launchOnly(self.environment)
+    }
 }

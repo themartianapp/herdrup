@@ -7,7 +7,7 @@ final class GuestShellTests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
 
     func testAcceptLandsOnGuestHome() {
-        let app = XCUIApplication.launched(mock: "guestaccept")
+        let app = XCUIApplication.reused(mock: "guestaccept", acrossConfigurations: true)
 
         XCTAssertTrue(app.staticTexts["Jerry shared llm-opt with you"].exists(within: 10),
                       "the accept screen should say who shared which agent")
@@ -24,7 +24,7 @@ final class GuestShellTests: XCTestCase {
     }
 
     func testHomeShowsOnlyTheSharedAgentAndNoGram() {
-        let app = XCUIApplication.launched(mock: "guest")
+        let app = XCUIApplication.reused(mock: "guest", acrossConfigurations: true)
 
         let row = app.buttons["guest-agent-row"]
         XCTAssertTrue(row.exists(within: 10), "the shared agent's row should render")
@@ -46,8 +46,8 @@ final class GuestShellTests: XCTestCase {
     /// A dynamic folder share (#1257) lists exactly the folder's live agents the host sends,
     /// under a subtitle naming the folder.
     func testFolderShareHomeListsTheFoldersLiveAgents() {
-        let app = XCUIApplication.launched(mock: "guest",
-                                           environment: ["HERDR_MOCK_GUEST_FOLDER": "1", "HERDR_MOCK_STILL": "1"])
+        let app = XCUIApplication.reused(mock: "guest",
+                                           environment: ["HERDR_MOCK_GUEST_FOLDER": "1", "HERDR_MOCK_STILL": "1"], acrossConfigurations: true)
 
         let llm = app.buttons["guest-folder-agent-llm-opt"]
         XCTAssertTrue(llm.exists(within: 10), "the folder's llm-opt should render")
@@ -59,7 +59,7 @@ final class GuestShellTests: XCTestCase {
     }
 
     func testLeaveRemovesTheShare() {
-        let app = XCUIApplication.launched(mock: "guest")
+        let app = XCUIApplication.reused(mock: "guest", acrossConfigurations: true)
         XCTAssertTrue(app.buttons["guest-agent-row"].exists(within: 10))
 
         // A tap on the tab bar right after launch can be swallowed while it settles, so
@@ -337,7 +337,7 @@ final class GuestShellTests: XCTestCase {
     /// Guest home's Settings tab. The iPad draws its tab bar at the top, where the item may
     /// not sit under a tab bar element, so fall back to the button by its label.
     private func openGuestSettings(environment: [String: String] = [:]) -> XCUIApplication {
-        let app = XCUIApplication.launched(mock: "guest", environment: environment)
+        let app = XCUIApplication.reused(mock: "guest", environment: environment, acrossConfigurations: true)
         XCTAssertTrue(app.buttons["guest-agent-row"].exists(within: 10))
         let inTabBar = app.tabBars.firstMatch.buttons["Settings"]
         let settingsTab = inTabBar.exists ? inTabBar : app.buttons["Settings"].firstMatch
@@ -354,7 +354,7 @@ final class GuestShellTests: XCTestCase {
     /// terminal is gone, so its row reads "Agent unavailable" though the share still exists.
     /// `HERDR_MOCK_STILL` keeps llm-opt idle: a WORKING pulse never lets the app go idle.
     private func launchMachine() -> XCUIApplication {
-        let app = XCUIApplication.launched(mock: "guestmachine", environment: ["HERDR_MOCK_STILL": "1"])
+        let app = XCUIApplication.reused(mock: "guestmachine", environment: ["HERDR_MOCK_STILL": "1"], acrossConfigurations: true)
         XCTAssertTrue(poll(15, every: 0.25) { rows(app).count == 3 }, "the machine should list its three shares")
         return app
     }
@@ -433,8 +433,8 @@ final class GuestShellTests: XCTestCase {
     /// in the owner's list: its members show only once a tap opens it, and each opens its
     /// own pane.
     func testMachineHomeShowsAFolderShareAsAFolderRow() {
-        let app = XCUIApplication.launched(mock: "guestmachine",
-                                           environment: ["HERDR_MOCK_STILL": "1", "HERDR_MOCK_GUEST_FOLDER": "1"])
+        let app = XCUIApplication.reused(mock: "guestmachine",
+                                           environment: ["HERDR_MOCK_STILL": "1", "HERDR_MOCK_GUEST_FOLDER": "1"], acrossConfigurations: true)
         let folder = app.buttons["guest-folder-header-research"]
         XCTAssertTrue(folder.exists(within: 15), "the folder share should render as a folder row")
         XCTAssertTrue(poll(10, every: 0.25) { folder.label.contains("Research, 2 agents") },

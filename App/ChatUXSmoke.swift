@@ -78,8 +78,16 @@ enum ChatUXSmoke {
         return releaseNotesData
     }
 
-    private static var responses = 0
-    private static let timestamp = UInt64(Date().timeIntervalSince1970 * 1000)
+    /// The mock's counters and clock, once per configuration (`UITestConfig.cached`): a reused
+    /// app's next test counts from the start and stamps from its own reset, as a fresh launch does.
+    private final class Session {
+        var responses = 0
+        var nextShell = 20
+        var shellPanes: [(paneID: String, label: String?)] = []
+        let timestamp = UInt64(Date().timeIntervalSince1970 * 1000)
+    }
+    private static var session: Session { UITestConfig.cached { Session() } }
+    private static var timestamp: UInt64 { session.timestamp }
 
     static func reply(_ line: String) async -> String? {
         let environment = UITestConfig.environment
@@ -101,8 +109,8 @@ enum ChatUXSmoke {
         if params["subagent"] != nil || params["review"] != nil {
             return ChatMockConversation.owner.transcript(id: id, params: params)
         }
-        responses += 1
-        if responses > 1 {
+        session.responses += 1
+        if session.responses > 1 {
             try? await Task.sleep(for: .seconds(3))
             if UITestConfig.environment["HERDR_CHAT_UX_FAIL_REFRESH"] == "1" {
                 return ChatMockConversation.error(id: id, code: "transcript_unavailable", message: "Smoke refresh unavailable")
@@ -184,11 +192,11 @@ enum ChatUXSmoke {
                             "ts_ms": timestamp + 3])
         }
         // Presentation-only tests hold the transcript; refresh/streaming tests keep updates.
-        if responses > 1, !longSession, environment["HERDR_CHAT_UX_STATIC"] != "1" {
+        if session.responses > 1, !longSession, environment["HERDR_CHAT_UX_STATIC"] != "1" {
             entries.append(["id": "ux-incoming", "kind": "reply", "final": true,
                             "text": "Incoming café update after refresh.", "ts_ms": timestamp + 3])
             entries.append(["id": "ux-incoming-later", "kind": "reply", "final": true,
-                            "text": "Incoming update \(responses).\n\n" + String(repeating: "More streamed content.\n\n", count: responses), "ts_ms": timestamp + 4])
+                            "text": "Incoming update \(session.responses).\n\n" + String(repeating: "More streamed content.\n\n", count: session.responses), "ts_ms": timestamp + 4])
         }
         result["entries"] = entries
         if UITestConfig.environment["HERDR_CHAT_UX_PENDING_QUESTION"] != "1" {
@@ -363,9 +371,6 @@ enum ChatUXSmoke {
         "ux-gram-other-host": ("RemoteHost.md", "text/markdown", Data("Remote host file".utf8)),
     ]
 
-    private static var nextShell = 20
-    private static var shellPanes: [(paneID: String, label: String?)] = []
-
     private static func gramToolsReply(method: String?, id: String, params: [String: Any]) async -> String? {
         let includeLargeMedia = UITestConfig.environment["HERDR_CHAT_UX_LARGE_MEDIA"] == "1"
         switch method {
@@ -379,7 +384,7 @@ enum ChatUXSmoke {
                     "agent": "omp",
                 ]
             ]
-            for shell in shellPanes {
+            for shell in session.shellPanes {
                 var item: [String: Any] = [
                     "pane_id": shell.paneID,
                     "terminal_id": "t-\(shell.paneID)",
@@ -393,20 +398,20 @@ enum ChatUXSmoke {
             }
             return ChatMockConversation.encode(id: id, result: ["type": "pane_list", "panes": panes])
         case "pane.split":
-            nextShell += 1
-            let paneID = "w9:p\(nextShell)"
-            shellPanes.append((paneID: paneID, label: nil))
+            session.nextShell += 1
+            let paneID = "w9:p\(session.nextShell)"
+            session.shellPanes.append((paneID: paneID, label: nil))
             return ChatMockConversation.encode(id: id, result: ["pane": ["pane_id": paneID]])
         case "pane.rename":
             let paneID = params["pane_id"] as? String ?? ""
             let label = params["label"] as? String ?? ""
-            if let idx = shellPanes.firstIndex(where: { $0.paneID == paneID }) {
-                shellPanes[idx].label = label
+            if let idx = session.shellPanes.firstIndex(where: { $0.paneID == paneID }) {
+                session.shellPanes[idx].label = label
             }
             return ChatMockConversation.encode(id: id, result: ["pane": ["pane_id": paneID, "label": label]])
         case "pane.close":
             let paneID = params["pane_id"] as? String ?? ""
-            shellPanes.removeAll { $0.paneID == paneID }
+            session.shellPanes.removeAll { $0.paneID == paneID }
             return ChatMockConversation.encode(id: id, result: [:])
         case "gram.list":
             let beforeID = params["before_id"] as? String

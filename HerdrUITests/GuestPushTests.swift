@@ -16,7 +16,7 @@ final class GuestPushTests: XCTestCase {
     private func launch(authorization: String?) -> XCUIApplication {
         var environment = ["HERDR_MOCK_STILL": "1", "HERDR_MOCK_GUEST_FEATURES": "gram,push"]
         if let authorization { environment["HERDR_MOCK_PUSH_AUTH"] = authorization }
-        return .launched(mock: "guest", environment: environment)
+        return .reused(mock: "guest", environment: environment, acrossConfigurations: true)
     }
 
     private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {

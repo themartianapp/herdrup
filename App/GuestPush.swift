@@ -94,7 +94,8 @@ final class GuestPushCenter: ObservableObject {
     static let shared = GuestPushCenter()
 
     @Published private(set) var state: GuestPushState
-    private let coordinator: GuestPushCoordinator
+    private var coordinator: GuestPushCoordinator
+    private var relay: StateRelay
     private let openSystemSettings: () -> Void
 
     /// The share whose "turn on notifications" explanation is showing, by `GuestAccess.id`.
@@ -104,6 +105,7 @@ final class GuestPushCenter: ObservableObject {
 
     init(system: GuestPushSystem, openSettings: @escaping () -> Void, defaults: UserDefaults = .standard) {
         let relay = StateRelay()
+        self.relay = relay
         state = GuestPushCoordinator.storedState(defaults)
         coordinator = GuestPushCoordinator(system: system, defaults: defaults) { state in
             DispatchQueue.main.async { MainActor.assumeIsolated { relay.center?.state = state } }
@@ -169,6 +171,28 @@ final class GuestPushCenter: ObservableObject {
 
     func openSettings() { openSystemSettings() }
 }
+
+#if DEBUG
+extension GuestPushCenter {
+    /// UITestReset: the push state a fresh mock launch starts with (the DEBUG branch of
+    /// `init()`). The old coordinator is cut off, so its late answers reach no one; the stored
+    /// consent and host features are cleared; a new coordinator with a new mock iOS (its
+    /// authorization from this configuration's `HERDR_MOCK_PUSH_AUTH`) answers from now on.
+    func resetForUITest() {
+        relay.center = nil
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: GuestPushCoordinator.consentKey)
+        defaults.removeObject(forKey: GuestPushCoordinator.featuresKey)
+        let relay = StateRelay()
+        self.relay = relay
+        state = GuestPushCoordinator.storedState(defaults)
+        coordinator = GuestPushCoordinator(system: .mock, defaults: defaults) { state in
+            DispatchQueue.main.async { MainActor.assumeIsolated { relay.center?.state = state } }
+        }
+        relay.center = self
+    }
+}
+#endif
 
 extension GuestPushSystem {
     static let live = GuestPushSystem(

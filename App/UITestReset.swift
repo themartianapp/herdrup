@@ -148,6 +148,15 @@ final class UITestReset: ObservableObject {
         MermaidRenderer.shared.resetForUITest()
         CopiedCommandReceipt.shared.resetForUITest()
         TypingLatencyRecorder.shared.reset()
+        GuestPushCenter.shared.resetForUITest()
+        // Chat's per-pane memory for this run of the app: the switch position and the open
+        // tools panel, both forgotten by a relaunch.
+        ChatPreference.resetForUITest()
+        ChatToolsMemory.open = [:]
+        GitmootMessagesForUITest.reset()
+        DictationRecoveryStore.shared.resetForUITest()
+        SharedMachinesStore.shared.resetForUITest()
+        GuestInviteRouter.shared.resetForUITest()
     }
 
     private func reset() async {
