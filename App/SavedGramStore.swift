@@ -232,7 +232,7 @@ struct SavedGramRow: View {
                 name: file.name,
                 kind: GramFileCard.kind(name: file.name, mime: file.mime),
                 byteCount: Int(clamping: file.size),
-                download: isDownloadingFile ? GramCardDownload.reply(downloadProgress, fileSize: file.size) : nil,
+                download: isDownloadingFile ? GramCardDownload.chunked(downloadProgress) : nil,
                 onOpen: onOpenFile,
                 onSave: onSaveFile,
                 embedded: embedded

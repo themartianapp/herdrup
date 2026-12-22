@@ -12868,6 +12868,20 @@ struct MockTransport: HerdrTransport {
             let file = Self.recordGramPost(requestLine)
             return gramPostFailures.shouldRefuse(file: file) ? Self.gramPostRefused : MockWireFixtures.gramPosted
         }
+        if requestLine.contains("gram.get_file_chunk") {
+            let id = Self.requestParamID(requestLine)
+            let offset = Self.requestParamOffset(requestLine)
+            if offset == 0 {
+                Self.gramGetFileRecorder.record(id)
+                if let delay = Self.gramFileDelay(for: id) {
+                    try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                }
+            }
+            let content = id == "gh1"
+                ? MockWireFixtures.gramHtmlContent
+                : (id == "g3" || id.hasPrefix("gi") ? Self.gramImageContent : MockWireFixtures.gramFileContent)
+            return Self.gramFileChunkReply(from: content, offset: offset)
+        }
         if requestLine.contains("gram.get_file") {
             let id = Self.recordGramGetFile(requestLine)
             if let delay = Self.gramFileDelay(for: id) {
@@ -13164,6 +13178,44 @@ struct MockTransport: HerdrTransport {
     private static func requestParamID(_ requestLine: String) -> String {
         let object = (try? JSONSerialization.jsonObject(with: Data(requestLine.utf8))) as? [String: Any]
         return (object?["params"] as? [String: Any])?["id"] as? String ?? ""
+    }
+
+    /// The request's `params.offset` (0 when absent).
+    private static func requestParamOffset(_ requestLine: String) -> Int {
+        let object = (try? JSONSerialization.jsonObject(with: Data(requestLine.utf8))) as? [String: Any]
+        let params = object?["params"] as? [String: Any]
+        return (params?["offset"] as? Int) ?? (params?["offset"] as? NSNumber)?.intValue ?? 0
+    }
+
+    /// Converts a canned `gram_file_content` reply JSON into a bounded `gram_file_chunk`
+    /// reply at `offset`.
+    private static func gramFileChunkReply(from contentJSON: String, offset: Int) -> String {
+        guard let object = (try? JSONSerialization.jsonObject(with: Data(contentJSON.utf8))) as? [String: Any],
+              let result = object["result"] as? [String: Any],
+              let name = result["name"] as? String,
+              let mime = result["mime"] as? String,
+              let encoded = result["data_base64"] as? String,
+              let bytes = Data(base64Encoded: encoded) else {
+            return #"{"id":"mock","error":{"code":"internal","message":"bad mock fixture"}}"#
+        }
+        let clampedOffset = min(max(offset, 0), bytes.count)
+        let chunkEnd = min(clampedOffset + HerdrClient.gramMaxChunkBytes, bytes.count)
+        let slice = bytes.subdata(in: clampedOffset..<chunkEnd)
+        let reply: [String: Any] = [
+            "id": "mock",
+            "result": [
+                "type": "gram_file_chunk",
+                "name": name,
+                "mime": mime,
+                "size": bytes.count,
+                "offset": clampedOffset,
+                "data_base64": slice.base64EncodedString(),
+            ],
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: reply) else {
+            return #"{"id":"mock","error":{"code":"internal","message":"bad mock fixture"}}"#
+        }
+        return String(decoding: data, as: UTF8.self)
     }
 
     /// The ids `gram.mark_read` has marked: like the daemon, later `gram.list` answers report

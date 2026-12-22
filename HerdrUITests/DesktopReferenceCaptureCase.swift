@@ -63,6 +63,7 @@ class DesktopReferenceCaptureCase: XCTestCase {
             "HERDR_DESKTOPREF_STATE": state,
             "HERDR_MOCK_NOW": Self.clock,
             "TZ": "UTC",
+            "OS_ACTIVITY_MODE": "disable",   // as XCUIApplication.forUITest(): no streamed app log
         ]
         app.launchEnvironment.merge(environment, uniquingKeysWith: { _, value in value })
         if let name {

@@ -1,4 +1,5 @@
 import HerdrKit
+import os
 import SwiftUI
 import UIKit
 
@@ -352,17 +353,13 @@ struct GramView: View {
     /// a poll landing mid-tap would make (DebugTouchRedraw).
     @State private var debugTouchRedraws = 0
     #endif
-    /// Bytes of the reply received so far for the reader's download, against the bytes
-    /// expected (`GramDownloadStore.Held.progress`). The owner's open fetches a file with
-    /// `gram.get_file`, ONE base64 reply, so this counts SSH channel bytes — about 4/3 of
-    /// the file — the only progress that request gives. (`gram.get_file_chunk` exists; the
-    /// guest page uses it, this page does not.)
+    /// Bytes of the file received so far for the reader's download, against the file's
+    /// expected size (`GramDownloadStore.Held.progress`). The owner's open/save streams
+    /// chunks with `gram.get_file_chunk` (falling back to `gram.get_file` on older daemons),
+    /// reporting file bytes directly.
     ///
-    /// STAYS NIL UNTIL A CALLBACK ACTUALLY ARRIVES. Only the Citadel transport reports
-    /// bytes; a mock or a local socket reports none, and seeding this from the file
-    /// size alone would pin a determinate ring at 0% for the whole download, which is
-    /// exactly the lying ring the spinning one exists to avoid. The card's ring spins
-    /// while this is nil.
+    /// STAYS NIL UNTIL A CALLBACK ACTUALLY ARRIVES, so the card's ring spins while no
+    /// progress has arrived yet rather than pinning a determinate ring at 0%.
     private var downloadBytes: (received: Int, total: Int)? { downloads.held?.progress }
     /// Bounds the image prefetches running at once (`GramImagePreview`).
     @State private var prefetchSlots = AsyncSlots(limit: GramImagePreview.maxConcurrentPrefetches)
@@ -475,13 +472,7 @@ struct GramView: View {
         #if DEBUG
         let _ = debugTouchRedraws
         #endif
-        return Group {
-            if hSizeClass == .regular {
-                iPadBody
-            } else {
-                phoneBody
-            }
-        }
+        return feedBody
         .background(Palette.ground.ignoresSafeArea())
         .background { gramKeyboardShortcuts }
         #if DEBUG
@@ -556,6 +547,11 @@ struct GramView: View {
             } else {
                 readTracker.resetBackoff()
             }
+        }
+        // When unfolding/folding or resizing across compact <-> regular, bubbles change width
+        // and height so additional unread rows may enter view; sweep once layout settles.
+        .onChange(of: hSizeClass) { _, _ in
+            schedulePostLayoutReadSweep()
         }
         // An inherited sidebar query opens the compact editor. Keep that editing intent
         // after the final backspace; only the explicit close action dismisses the field.
@@ -709,21 +705,34 @@ struct GramView: View {
     /// compared in it (`onFeedPlacementChange(visibleTop:)`).
     static let feedPageSpace = "gram-page"
 
-    /// iPhone / compact width: a single column — the feed with the nav bar (back, the senders'
-    /// avatar group over the "Gram ›" pill, search and Saved) floating over its top, then the
-    /// banner and the composer.
-    private var phoneBody: some View {
+    /// Shared layout root for both compact (iPhone / iPhone Duo cover) and regular (iPhone Duo
+    /// unfolded / iPad / Mac) widths. Keeping `content`, `measuredBanner` and `composer` under
+    /// one SwiftUI structural identity ensures compact <-> regular transitions never tear down
+    /// `WindowedBottomFeed` or let an outgoing branch's `onDisappear` clobber the shared
+    /// `feedVisibility` and `didInitialScroll` state.
+    ///
+    /// `conversationColumn()` and `conversationColumnResizer()` both gate on `sizeClass == .regular`
+    /// internally (`ConversationColumn.swift`), so compact width keeps its full-width layout with
+    /// no handles, while regular width shares Chat's resizable conversation column (#541).
+    private var feedBody: some View {
         VStack(spacing: 0) {
             content
+                // Under the floating header: its trailing controls sit at the column's edge,
+                // and stay tappable there; the readout shows below it.
+                .conversationColumnResizer(.gram, readoutTop: headerBottom)
                 .gramFloatingHeader {
-                    header
+                    headerBar
+                        .conversationColumn()
                         .onGeometryChange(for: CGFloat.self) { proxy in
                             proxy.frame(in: .named(Self.feedPageSpace)).maxY
                         } action: { if abs($0 - headerBottom) > 0.5 { headerBottom = $0 } }
                 }
+            // The banner and composer share the feed's column on regular width (full width on compact).
             measuredBanner
+                .conversationColumn()
             composer
                 .environment(\.composerEditorRoom, composerRoom)
+                .conversationColumn()
                 // The composer must ALWAYS fit: it holds the only way to send. Without a
                 // priority it is just another default-priority row, so when attachments add
                 // the chips strip and the progress block the stack's minimum can exceed the
@@ -750,50 +759,19 @@ struct GramView: View {
         .coordinateSpace(.named(Self.feedPageSpace))
     }
 
+    @ViewBuilder
+    private var headerBar: some View {
+        if hSizeClass == .regular {
+            iPadHeader
+        } else {
+            header
+        }
+    }
+
     /// The banner in a stack that reports its height, 0 included (an empty view would not).
     private var measuredBanner: some View {
         VStack(spacing: 0) { bannerView }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if abs($0 - bannerHeight) > 0.5 { bannerHeight = $0 } }
-    }
-
-    /// Regular width: the message feed with the avatar-group header floating over its top,
-    /// then the composer. The Inbox/Saved selector, search, Read all and refresh are rendered
-    /// by the host in the app's real `NavigationSplitView` sidebar, exactly like the agents list.
-    ///
-    /// This page used to draw its OWN 260pt rail here, which on iPad and Mac put a second
-    /// sidebar next to the split view's own column — and that column was rendering an empty
-    /// `Spacer()` for this section, so the screen showed one empty system sidebar and one
-    /// hand-rolled one. Reuses the SAME `content` / `bannerView` / `composer` as the phone, so
-    /// every send/attach/poll behaviour is identical.
-    ///
-    /// The feed, header, banner and composer share the conversation column Chat uses
-    /// (`conversationColumn`), at the one width the reader sets from either page's edge
-    /// handles (#541). The column reads the width itself, so a drag never re-runs this body.
-    private var iPadBody: some View {
-        VStack(spacing: 0) {
-            content
-                // Under the floating header: its trailing controls sit at the column's edge,
-                // and stay tappable there; the readout shows below it.
-                .conversationColumnResizer(.gram, readoutTop: headerBottom)
-                .gramFloatingHeader {
-                    iPadHeader
-                        .conversationColumn()
-                        .onGeometryChange(for: CGFloat.self) { proxy in
-                            proxy.frame(in: .named(Self.feedPageSpace)).maxY
-                        } action: { if abs($0 - headerBottom) > 0.5 { headerBottom = $0 } }
-                }
-            // The banner and composer share the feed's column, so the field lines up under
-            // the messages instead of spanning the whole detail pane.
-            measuredBanner
-                .conversationColumn()
-            composer
-                .environment(\.composerEditorRoom, composerRoom)
-                .conversationColumn()
-                .layoutPriority(1)   // see phoneBody: the composer must always fit
-                .zIndex(1)           // see phoneBody: the @-mention list floats over the feed
-        }
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if abs($0 - pageHeight) > 0.5 { pageHeight = $0 } }
-        .coordinateSpace(.named(Self.feedPageSpace))
     }
 
     /// iPad / Mac: the same avatar group and "Gram ›" pill as the phone, centred at the top
@@ -1244,8 +1222,8 @@ struct GramView: View {
                 isTabActive: isTabActive,
                 downloadingFileFor: downloadingFileFor,
                 downloadBytes: downloadBytes,
-                onOpenFile: { s in openFile(id: s.id, expectedBytes: Self.expectedReplyBytes(for: s.file?.size ?? 0)) },
-                onSaveFile: { s in saveFile(id: s.id, expectedBytes: Self.expectedReplyBytes(for: s.file?.size ?? 0)) },
+                onOpenFile: { s in openFile(id: s.id, expectedBytes: Self.expectedFileBytes(for: s.file?.size ?? 0)) },
+                onSaveFile: { s in saveFile(id: s.id, expectedBytes: Self.expectedFileBytes(for: s.file?.size ?? 0)) },
                 onCancelDownload: { s in cancelDownload(id: s.id) },
                 // UNSAVE DOES NOT EVICT. Unsaving stops keeping the message in the Saved
                 // tab; the message itself may still be in the inbox, and discarding its
@@ -1548,8 +1526,8 @@ struct GramView: View {
                 isSaved: savedGrams.isSaved(entry.message.id),
                 expandedSegments: expandedTexts[entry.id] ?? [],
                 fontScale: uiFontScale,
-                onOpenFile: { openFile(id: entry.message.id, expectedBytes: Self.expectedReplyBytes(for: entry.message.file?.size ?? 0)) },
-                onSaveFile: { saveFile(id: entry.message.id, expectedBytes: Self.expectedReplyBytes(for: entry.message.file?.size ?? 0)) },
+                onOpenFile: { openFile(id: entry.message.id, expectedBytes: Self.expectedFileBytes(for: entry.message.file?.size ?? 0)) },
+                onSaveFile: { saveFile(id: entry.message.id, expectedBytes: Self.expectedFileBytes(for: entry.message.file?.size ?? 0)) },
                 onCancelDownload: { cancelDownload(id: entry.message.id) },
                 onPrefetchImage: { await prefetchImage(entry.message) },
                 onToggleSave: { savedGrams.toggle(entry.message) },
@@ -3005,8 +2983,19 @@ struct GramView: View {
                 if Task.isCancelled { return }
                 switch held.purpose {
                 case .open:
-                    let data: Data? = fetched.data.isEmpty && fetched.cached != nil ? nil : fetched.data
-                    present(data: data, name: fetched.name, mime: fetched.mime, cachedAt: fetched.cached?.url)
+                    if fetched.data.isEmpty, let cached = fetched.cached {
+                        if GramPreviewRouter.needsBytes(name: fetched.name, mime: fetched.mime) {
+                            let data = try await Task.detached(priority: .userInitiated) {
+                                try Data(contentsOf: cached.url, options: .mappedIfSafe)
+                            }.value
+                            if Task.isCancelled { return }
+                            present(data: data, name: fetched.name, mime: fetched.mime, cachedAt: cached.url)
+                        } else {
+                            present(data: nil, name: fetched.name, mime: fetched.mime, cachedAt: cached.url)
+                        }
+                    } else {
+                        present(data: fetched.data, name: fetched.name, mime: fetched.mime, cachedAt: fetched.cached?.url)
+                    }
                 case .save:
                     if fetched.data.isEmpty, let cached = fetched.cached {
                         try stageExport(name: fetched.name, from: cached.url, epoch: epoch)
@@ -3022,13 +3011,12 @@ struct GramView: View {
         }
     }
 
+    private static let downloadLog = Logger(subsystem: "herdrup", category: "gram-download")
+
     private func reportDownloadFailure(_ error: Error, purpose: GramDownloadStore.Purpose) {
         let verb = purpose == .open ? "open" : "save"
-        if let error = error as? APIError {
-            sendError = "Couldn't \(verb) the file: \(error.message)"
-        } else {
-            sendError = "Couldn't \(verb) the file."
-        }
+        Self.downloadLog.error("gram file \(verb, privacy: .public) failed: \(String(describing: error), privacy: .public)")
+        sendError = GramDownloadStore.failureMessage(for: error, purpose: purpose)
     }
 
     /// Show already-held bytes in the right viewer (`GramPreviewRouter`). Shared by the
@@ -3118,19 +3106,37 @@ struct GramView: View {
         let client = client
         return { report in
             let epoch = Downloads.currentEpoch
-            let (name, mime, data) = try await client.gramGetFile(id: id, onBytesReceived: report)
+            let tempURL = Downloads.makeStagingURL()
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+            let (name, mime, size) = try await client.gramDownloadFile(
+                id: id,
+                to: tempURL,
+                expectedSize: nil,
+                isGuest: false,
+                onProgress: { received, _ in report(received) }
+            )
             // Cancelled (the reader's cancel, the session's end, or the last prefetch
-            // scrolled away): stop before writing any file, so a late completion can't
-            // strand one.
+            // scrolled away): stop before moving any file into the cache, so a late
+            // completion can't strand one.
             try Task.checkCancellation()
-            // Keep the bytes for next time. A failure here is not an error: an open
-            // proceeds from a temp file and the next open simply downloads again. Written
-            // OFF the main actor: a camera-size picture is megabytes, and writing it here
-            // stalled the feed's scrolling. `store` checks the epoch before and after.
+            // Move the streamed temp file into the cache off the main actor. `store` checks
+            // the epoch before and after.
             let cached = await Task.detached(priority: .userInitiated) {
-                Downloads.store(data, id: id, name: name, mime: mime, epoch: epoch)
+                Downloads.store(movingFile: tempURL, id: id, name: name, mime: mime, epoch: epoch)
             }.value
-            return (name, mime, data, cached)
+            if let cached {
+                return (name, mime, Data(), cached)
+            }
+            guard Downloads.currentEpoch == epoch else {
+                throw CancellationError()
+            }
+            if size == 0 {
+                return (name, mime, Data(), nil)
+            }
+            let data = try await Task.detached(priority: .userInitiated) {
+                try Data(contentsOf: tempURL, options: .mappedIfSafe)
+            }.value
+            return (name, mime, data, nil)
         }
     }
 
@@ -3164,11 +3170,10 @@ struct GramView: View {
         await Task.detached(priority: .userInitiated) { Downloads.cached(id: id) }.value
     }
 
-    /// The reply size to expect for a file of `size` bytes, in WIRE bytes: base64
-    /// inflates it by 4/3 and the JSON envelope adds a few hundred.
-    static func expectedReplyBytes(for size: UInt64) -> Int? {
+    /// The file's expected size in bytes for download progress, or nil when unknown.
+    private static func expectedFileBytes(for size: UInt64) -> Int? {
         guard size > 0 else { return nil }
-        return Int(Double(size) * 4.0 / 3.0) + 512
+        return Int(clamping: size)
     }
 
     /// Downloaded gram files, kept so a second open does not re-fetch over SSH.
@@ -4366,10 +4371,10 @@ struct GramRow: View, Equatable {
                                               spec: GramCardMetrics.imageSize(sizeClass), scale: displayScale)
     }
 
-    /// This row's open or save as its card draws and speaks it (`GramCardDownload.reply`).
+    /// This row's open or save as its card draws and speaks it (`GramCardDownload.chunked`).
     private var download: GramCardDownload? {
-        guard isDownloadingFile, let file = message.file else { return nil }
-        return viewer == .guest ? .chunked(downloadProgress) : .reply(downloadProgress, fileSize: file.size)
+        guard isDownloadingFile, message.file != nil else { return nil }
+        return .chunked(downloadProgress)
     }
 
     /// Whether two messages (oldest first) belong to one group: the same side, and the same

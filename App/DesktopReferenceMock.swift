@@ -303,13 +303,15 @@ struct DesktopReferenceMockTransport: SessionListingTransport {
                     return DesktopReferenceMockTransport.error(id, "not_found", "no file with that message id")
                 }
                 if method == "gram.get_file_chunk" {
+                    let length = (params["length"] as? Int) ?? HerdrClient.gramMaxChunkBytes
                     guard let encoded = file["data_base64"] as? String, let bytes = Data(base64Encoded: encoded),
                           let offset = params["offset"] as? Int, offset >= 0, offset <= bytes.count,
-                          let length = params["length"] as? Int, length > 0 else {
+                          length > 0 else {
                         return DesktopReferenceMockTransport.error(id, "invalid_params", "invalid file range")
                     }
                     file["type"] = "gram_file_chunk"
                     file["offset"] = offset
+                    file["size"] = bytes.count
                     file["data_base64"] = bytes.subdata(in: offset..<(offset + min(length, bytes.count - offset))).base64EncodedString()
                 }
                 return try reply(file)
