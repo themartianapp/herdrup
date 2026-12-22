@@ -255,7 +255,9 @@ final class ReplyListener: ObservableObject {
                 progress = min(1, max(0, player.currentTime / player.duration))
             }
         } else if let synth = speechSynthesizer, synth.isSpeaking {
-            synth.pauseSpeaking(at: .word)
+            // At once, not at the word's end: `syncRemoteControls` below releases the audio
+            // session, which must not happen while the voice is still speaking (#1392).
+            synth.pauseSpeaking(at: .immediate)
         }
         stopProgressTimer()
         pauseInfo = (source: source, pausedAt: Self.now())
@@ -276,7 +278,9 @@ final class ReplyListener: ObservableObject {
             startProgressTimer()
             state = .playing
             syncRemoteControls()
-        } else if let synth = speechSynthesizer, synth.isPaused {
+        } else if let synth = speechSynthesizer, synth.isPaused || synth.isSpeaking {
+            // `isSpeaking` too: a quick Play can come before the pause is reported, and
+            // stopping then would lose the place in the reply.
             synth.continueSpeaking()
             state = .playing
             syncRemoteControls()
