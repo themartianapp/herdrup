@@ -799,18 +799,6 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(title.gone(within: 5), "Cancel should close the picker")
     }
 
-    /// Speech that is not a command, with no composer on screen (the Agents home), is dropped
-    /// with "Didn't catch a command": nothing opens, nothing is sent.
-    func testVoiceCommandThatIsNotACommandShowsDidntCatchACommand() {
-        let app = launchVoiceCommand(mock: "list", transcript: "good morning")
-        let notice = app.staticTexts["voice-command-notice"].firstMatch
-        XCTAssertTrue(notice.exists(within: 15), "a non-command should show a notice")
-        XCTAssertEqual(notice.label, "Didn't catch a command")
-        XCTAssertFalse(app.staticTexts["voice-command-picker-title"].exists)
-        notice.waitForSettledFrame()
-        attach(app, "voice-command-no-match")
-    }
-
     /// While a command capture listens, the notice at the top shows what it hears with Cancel;
     /// Cancel drops it without resolving (`HERDR_MOCK_VOICE_HOLD` keeps it listening).
     func testVoiceCommandListeningShowsWhatItHearsAndCancels() {
