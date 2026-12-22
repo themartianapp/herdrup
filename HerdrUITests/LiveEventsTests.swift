@@ -153,18 +153,17 @@ final class LiveEventsTests: XCTestCase {
                                  "the hidden panes do not redraw for the search keyboard: \(before) → \(after)")
     }
 
-    /// The build-310 Agents-search typing freeze (0x8BADF00D): on an ~80-agent roster with
-    /// folders (lenscale 13, shrincs 3, crypto 4, herdrup 3, keephair 2), ~64 collapsed idle
+    /// The build-310 Agents-search typing freeze (0x8BADF00D): on a 150-agent roster with
+    /// folders (lenscale 13, shrincs 3, crypto 4, herdrup 3, keephair 2), 134 collapsed idle
     /// agents, and warm panes kept behind the list, typing "i" invalidated the entire
     /// `TerminalHomeView.body` (TabView, PaneKeepAliveContainer, GramView, SettingsView,
-    /// SectionTopBar), computed `visibleSections` twice per keystroke, tore down/rebuilt
-    /// `.needsYou` across the `search.isEmpty` branch flip, and redrew every un-equatable
-    /// `AgentFolderRow` and its 4-avatar grid.
+    /// SectionTopBar), computed `visibleSections` twice per keystroke, expanded every folder
+    /// and idle section into an eager stack, and redrew every row and folder.
     func testAgentSearchTypingOnLargeFolderedRosterIsolatesHomeAndAvoidsRedrawStorm() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "Panes are kept behind the list on iPhone")
         let app = XCUIApplication.launched(mock: "rosterlive", environment: ["HERDR_MOCK_ROSTER_FOLDERS": "1"])
         let jarvis = row(app, "w1:p000")
-        XCTAssertTrue(jarvis.exists(within: 15), "the 80-agent foldered roster should be listed")
+        XCTAssertTrue(jarvis.exists(within: 15), "the 150-agent foldered roster should be listed")
         let lenscaleFolder = app.descendants(matching: .any).matching(identifier: "agent-folder-lenscale").firstMatch
         XCTAssertTrue(lenscaleFolder.exists(within: 10), "the closed lenscale folder should be listed")
         _ = waitForSettledSubscription(app)
@@ -191,18 +190,22 @@ final class LiveEventsTests: XCTestCase {
         XCTAssertGreaterThan(before.folders, 0, "the probe counts folder renders: \(before)")
         XCTAssertGreaterThan(before.panes, 0, "the opened panes were counted: \(before)")
 
-        // Type "i": opens all 5 folders and uncollapses ~64 idle agents; must stay responsive.
+        // Type "i": matches all 150 agents (including closed folders and collapsed idle),
+        // but search renders a flat LazyVStack so only O(visible) rows materialize.
         search.typeText("i")
         let lenscaleAPI = row(app, "w1:p007")
-        let firstIdle = row(app, "w1:p032")
-        XCTAssertTrue(poll(5, every: 0.25) { lenscaleAPI.exists && firstIdle.exists },
-                      "typing 'i' should reveal matching folder and idle rows without freezing")
+        XCTAssertTrue(poll(5, every: 0.25) { lenscaleAPI.exists },
+                      "typing 'i' should reveal matching closed-folder rows without freezing")
         let afterFirstCharacter = settledRenders(app)
+        XCTAssertLessThanOrEqual(afterFirstCharacter.rows - before.rows, 25,
+                                 "typing 'i' on 150 agents must materialize only visible rows, not all 150: \(before) → \(afterFirstCharacter)")
+        XCTAssertEqual(afterFirstCharacter.folders - before.folders, 0,
+                       "flat lazy search must not build folder rows while searching: \(before) → \(afterFirstCharacter)")
 
-        // Narrow to "inf": filters down to infra-ops and removes unrelated folders/idle rows.
+        // Narrow to "inf": filters down to infra-ops and removes unrelated matches.
         search.typeText("nf")
         let infraOps = row(app, "w1:p001")
-        XCTAssertTrue(poll(5, every: 0.25) { infraOps.exists && !firstIdle.exists },
+        XCTAssertTrue(poll(5, every: 0.25) { infraOps.exists && !lenscaleAPI.exists },
                       "typing 'inf' should narrow the list to matching rows")
         let afterNarrowing = settledRenders(app)
         // Further characters change only the query, so the home must not re-evaluate per
@@ -210,12 +213,14 @@ final class LiveEventsTests: XCTestCase {
         // (CI j_ef6ddeb4 saw 1); before the fix "nf" re-evaluated it once per character (2).
         XCTAssertLessThanOrEqual(afterNarrowing.home - afterFirstCharacter.home, 1,
                                  "typing more characters must not re-evaluate TerminalHomeView.body per keystroke: \(afterFirstCharacter) → \(afterNarrowing)")
+        XCTAssertLessThanOrEqual(afterNarrowing.rows - afterFirstCharacter.rows, 20,
+                                 "narrowing search must evaluate at most O(visible) rows: \(afterFirstCharacter) → \(afterNarrowing)")
 
         // Clear search back to "" while keeping the field open.
         let clear = app.buttons["Clear search"].firstMatch
         XCTAssertTrue(clear.exists(within: 5), "Clear search button appears for non-empty query")
         clear.tap()
-        XCTAssertTrue(poll(5, every: 0.25) { lenscaleFolder.exists && !firstIdle.exists },
+        XCTAssertTrue(poll(5, every: 0.25) { lenscaleFolder.exists && !lenscaleAPI.exists },
                       "clearing search restores closed folders and collapsed Idle")
         let after = settledRenders(app)
 
@@ -225,12 +230,92 @@ final class LiveEventsTests: XCTestCase {
                                  "typing and clearing search must not re-evaluate TerminalHomeView.body per keystroke: \(before) → \(after)")
         XCTAssertLessThanOrEqual(after.panes - before.panes, 2,
                                  "hidden keep-alive panes must not redraw while typing in search: \(before) → \(after)")
-        // Three non-empty queries ("i", "in", "inf"); one extra pass for a layout re-run is
-        // fine (CI saw 4–5). Filtering twice per keystroke (6–8 before the fix) is not.
+        // Three non-empty queries ("i", "in", "inf"), with debounce coalescing fast edits.
         XCTAssertLessThanOrEqual(after.filters - before.filters, 5,
-                                 "each non-empty keystroke must filter once, not twice: \(before) → \(after)")
+                                 "each non-empty keystroke must filter at most once: \(before) → \(after)")
         XCTAssertLessThanOrEqual(after.folders - before.folders, 15,
                                  "unchanged folders must skip redraws and not rebuild across every keystroke: \(before) → \(after)")
+    }
+
+    /// Bounded search cost on a 150-agent foldered roster + per-pane wake isolation:
+    /// typing several characters that each match >130 agents must evaluate at most O(visible)
+    /// rows per keystroke (<= 20 after initial switch), and another agent's hibernate/wake
+    /// transitions must not re-render hidden kept-alive panes.
+    func testLargeFolderedRosterSearchBoundsRowsPerKeystrokeAndIsolatesHiddenPaneWake() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "Panes are kept behind the list on iPhone")
+        let app = XCUIApplication.launched(mock: "rosterlive", environment: ["HERDR_MOCK_ROSTER_FOLDERS": "1"])
+        let jarvis = row(app, "w1:p000")
+        XCTAssertTrue(jarvis.exists(within: 15), "the 150-agent foldered roster should be listed")
+        _ = waitForSettledSubscription(app)
+
+        // Mount 3 warm panes behind the list (`w1:p000`..`w1:p002`).
+        let back = app.buttons["Back"].firstMatch
+        for pane in ["w1:p000", "w1:p001", "w1:p002"] {
+            let agent = row(app, pane)
+            XCTAssertTrue(poll(5, every: 0.25) { agent.isHittable }, "\(pane) on the list")
+            agent.tap()
+            XCTAssertTrue(back.exists(within: 10), "\(pane)'s pane should open")
+            back.tap()
+        }
+        XCTAssertTrue(poll(5, every: 0.25) { jarvis.isHittable }, "back on the list")
+
+        // Open search and settle before measuring typing cost.
+        let toggle = app.buttons["agent-search-toggle"].firstMatch
+        toggle.tap()
+        let search = app.textFields["agent-search"]
+        XCTAssertTrue(search.exists(within: 5), "the search field opens")
+        XCTAssertTrue(app.keyboards.firstMatch.exists(within: 5), "the software keyboard opens")
+        let before = settledRenders(app)
+        XCTAssertGreaterThan(before.panes, 0, "the opened panes were counted: \(before)")
+
+        // Type "i" (150 matches), then "d", "l", "e" (>130 matches each): each step must
+        // stay O(visible) rather than materializing all ~130-150 matching rows.
+        search.typeText("i")
+        XCTAssertTrue(poll(5, every: 0.25) { row(app, "w1:p007").exists },
+                      "typing 'i' should reveal matching rows")
+        let step1 = settledRenders(app)
+        XCTAssertLessThanOrEqual(step1.rows - before.rows, 25,
+                                 "initial 'i' on 150 agents must stay O(visible): \(before) → \(step1)")
+        XCTAssertEqual(step1.folders - before.folders, 0,
+                       "search must not render folder rows: \(before) → \(step1)")
+
+        search.typeText("d")
+        let step2 = settledRenders(app)
+        XCTAssertLessThanOrEqual(step2.rows - step1.rows, 20,
+                                 "typing 'd' (>130 matches) must stay O(visible): \(step1) → \(step2)")
+
+        search.typeText("l")
+        let step3 = settledRenders(app)
+        XCTAssertLessThanOrEqual(step3.rows - step2.rows, 20,
+                                 "typing 'l' (>130 matches) must stay O(visible): \(step2) → \(step3)")
+
+        search.typeText("e")
+        XCTAssertTrue(poll(5, every: 0.25) { row(app, "w1:p010").exists || row(app, "w1:p032").exists },
+                      "typing 'idle' should reveal collapsed idle agents at the top of search results")
+        let step4 = settledRenders(app)
+        XCTAssertLessThanOrEqual(step4.rows - step3.rows, 20,
+                                 "typing 'e' (>130 matches) must stay O(visible): \(step3) → \(step4)")
+        XCTAssertLessThanOrEqual(step4.panes - before.panes, 2,
+                                 "hidden panes must not redraw during search typing: \(before) → \(step4)")
+
+        // Close search so the software keyboard clears the bottom harness controls while
+        // keeping the 3 warm panes mounted behind the list.
+        toggle.tap()
+        XCTAssertTrue(poll(5, every: 0.25) { !app.keyboards.firstMatch.exists },
+                      "closing search hides the keyboard")
+        let beforeWake = settledRenders(app)
+
+        // Emit 5 hibernate/wake cycles (10 wake transitions) on an unrelated pane (`w1:p010`).
+        // With per-pane wake observation, none of the 3 hidden panes (`w1:p000`..`w1:p002`)
+        // may re-render; before the fix, observing `PaneWakeStore.tracker` redrew all 3 on
+        // every transition (~30 pane bodies).
+        let wakeButton = app.buttons["live-emit-wake"].firstMatch
+        XCTAssertTrue(wakeButton.exists(within: 5), "wake burst control should be available")
+        wakeButton.tap()
+        Thread.sleep(forTimeInterval: 0.8)
+        let afterWake = settledRenders(app)
+        XCTAssertLessThanOrEqual(afterWake.panes - beforeWake.panes, 2,
+                                 "another agent's wake changes must not re-render hidden panes: \(beforeWake) → \(afterWake)")
     }
 
     /// In compact width the terminal covers the whole list. A background burst still

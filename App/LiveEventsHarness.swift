@@ -25,9 +25,9 @@ final class LiveEventsDriver: ObservableObject {
     /// How many working agents the burst turns blocked, one event each.
     static let rosterLiveBurst = 50
 
-    /// The foldered large-roster fixture (`HERDR_MOCK_ROSTER_FOLDERS=1`): ~80 agents
+    /// The foldered large-roster fixture (`HERDR_MOCK_ROSTER_FOLDERS=1`): 150 agents
     /// shaped like the owner's list — 5 folders (lenscale 13, shrincs 3, crypto 4,
-    /// herdrup 3, keephair 2), loose waiting/working agents, and ~64 idle agents.
+    /// herdrup 3, keephair 2), loose waiting/working agents, and 134 idle agents.
     struct FolderedAgent {
         let paneID: String
         let name: String
@@ -73,8 +73,8 @@ final class LiveEventsDriver: ObservableObject {
         // keephair folder (2 agents: 1 working, 1 idle)
         add("keephair-ios", "working", "building preview")
         add("keephair-site", "idle", "site idle")
-        // Loose idle (48 agents → 80 total, 64 idle total)
-        for i in 0..<48 {
+        // Loose idle (118 agents → 150 total, 134 idle total)
+        for i in 0..<118 {
             add(String(format: "idle-worker-%02d", i), "idle", "idle task \(i)")
         }
         return list
@@ -112,6 +112,7 @@ final class LiveEventsDriver: ObservableObject {
     private var streamGeneration = 0
     private var heartbeat: Task<Void, Never>?
     private var burst: Task<Void, Never>?
+    private var wakeBurst: Task<Void, Never>?
     private var seq: UInt64 = 100
 
     init(eventsV2: Bool, rosterLive: Bool = false, rosterFolders: Bool = false) {
@@ -144,6 +145,7 @@ final class LiveEventsDriver: ObservableObject {
         if requestLine.contains(#""method":"ping""#) {
             var caps = [#""live_handoff":true"#]
             if eventsV2 { caps.append(#""events_v2":true"#) }
+            if rosterLive { caps.append(#""pane_hibernation":true"#) }
             if rosterFolders { caps.append(#""agent_groups":true"#) }
             let capabilities = "{\(caps.joined(separator: ","))}"
             return #"{"id":"mock","result":{"type":"pong","version":"0.9.5","protocol":22,"capabilities":\#(capabilities)}}"#
@@ -192,6 +194,27 @@ final class LiveEventsDriver: ObservableObject {
                 self.seq += 1
                 self.continuation?.yield(#"{"seq":\#(self.seq),"event":"pane.agent_status_changed","data":{"pane_id":"\#(pane)","workspace_id":"w1","agent_status":"blocked","input_pending":true,"input_prompt_kind":"confirm","agent":"codex","turn":2,"turn_epoch":1}}"#)
                 try? await Task.sleep(for: .milliseconds(20))
+            }
+        }
+    }
+
+    /// Emits repeated hibernate/wake transitions on an unrelated pane (`w1:p010`) so tests
+    /// can prove hidden kept-alive panes (`w1:p000`..`w1:p002`) do not re-render on another
+    /// agent's wake changes.
+    func emitOtherWakeBurst() {
+        wakeBurst?.cancel()
+        wakeBurst = Task { [weak self] in
+            let pane = "w1:p010"
+            for cycle in 0..<5 {
+                guard let self, !Task.isCancelled else { return }
+                self.seq += 1
+                let since: UInt64 = 1_766_000_000_000 + UInt64(cycle * 1000)
+                self.continuation?.yield(#"{"seq":\#(self.seq),"event":"pane.hibernated","data":{"pane_id":"\#(pane)","workspace_id":"w1","agent":"claude","hibernated_since_unix_ms":\#(since)}}"#)
+                try? await Task.sleep(for: .milliseconds(25))
+                guard !Task.isCancelled else { return }
+                self.seq += 1
+                self.continuation?.yield(#"{"seq":\#(self.seq),"event":"pane.woke","data":{"pane_id":"\#(pane)","workspace_id":"w1","agent":"claude"}}"#)
+                try? await Task.sleep(for: .milliseconds(25))
             }
         }
     }
@@ -300,6 +323,7 @@ struct LiveEventsHarness: View {
                 HStack(spacing: 6) {
                     if driver.rosterLive {
                         control("burst", id: "live-emit-burst", action: driver.emitBurst)
+                        control("wake", id: "live-emit-wake", action: driver.emitOtherWakeBurst)
                     } else {
                         control("status", id: "live-emit-status", action: driver.emitRemoteBlocked)
                         control("lagged", id: "live-emit-lagged", action: driver.emitLagged)

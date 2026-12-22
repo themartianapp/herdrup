@@ -5,42 +5,73 @@ import HerdrKit
 /// Shares per-pane hibernation / wake phases between `TerminalHomeView` (which owns the
 /// `events.subscribe` status stream and `agent.list` refreshes) and kept-alive
 /// `TerminalPaneContent` slots.
+///
+/// Observation is narrowed per `paneID` via an `@Observable` `Entry` box stored inside an
+/// `@ObservationIgnored` map: reading `phase(for: paneID)` registers tracking ONLY on that
+/// pane's entry, so another agent's hibernate/wake transition never re-renders hidden
+/// kept-alive panes.
 @MainActor
 @Observable
 final class PaneWakeStore {
-    private(set) var tracker = AgentWakeTracker()
+    @MainActor
+    @Observable
+    fileprivate final class Entry {
+        var phase: AgentWakePhase?
+        init(phase: AgentWakePhase? = nil) { self.phase = phase }
+    }
+
+    @ObservationIgnored private var tracker = AgentWakeTracker()
+    @ObservationIgnored private var entries: [String: Entry] = [:]
 
     func phase(for paneID: String, fallback info: AgentInfo? = nil) -> AgentWakePhase {
-        tracker.phase(for: paneID, fallback: info)
+        let entry = entry(for: paneID)
+        if let tracked = entry.phase { return tracked }
+        guard let info, info.isHibernated else { return .awake }
+        return .sleeping(sinceUnixMs: info.hibernatedSinceUnixMs)
     }
 
     func sync(agent: AgentInfo) {
-        var next = tracker
-        next.sync(agent: agent)
-        if next != tracker { tracker = next }
+        applyMutation { $0.sync(agent: agent) }
     }
 
     func sync(agents: [AgentInfo]) {
-        var next = tracker
-        next.sync(agents: agents)
-        if next != tracker { tracker = next }
+        applyMutation { $0.sync(agents: agents) }
     }
 
     func receive(_ line: AgentStatusStreamLine) {
-        var next = tracker
-        if next.apply(line) { tracker = next }
+        applyMutation { _ = $0.apply(line) }
     }
 
     func beginWake(paneID: String, sinceUnixMs: UInt64? = nil) {
-        var next = tracker
-        next.beginWake(paneID: paneID, sinceUnixMs: sinceUnixMs)
-        if next != tracker { tracker = next }
+        applyMutation { $0.beginWake(paneID: paneID, sinceUnixMs: sinceUnixMs) }
     }
 
     func failWake(paneID: String, error: String, attempts: Int? = nil) {
+        applyMutation { $0.failWake(paneID: paneID, error: error, attempts: attempts) }
+    }
+
+    private func entry(for paneID: String) -> Entry {
+        if let existing = entries[paneID] { return existing }
+        let created = Entry(phase: tracker.phases[paneID])
+        entries[paneID] = created
+        return created
+    }
+
+    private func applyMutation(_ mutate: (inout AgentWakeTracker) -> Void) {
+        let previous = tracker
         var next = tracker
-        next.failWake(paneID: paneID, error: error, attempts: attempts)
-        if next != tracker { tracker = next }
+        mutate(&next)
+        let changed = next.changedPaneIDs(from: previous)
+        guard !changed.isEmpty else { return }
+        tracker = next
+        for paneID in changed {
+            if let entry = entries[paneID] {
+                let updated = next.phases[paneID]
+                if entry.phase != updated {
+                    entry.phase = updated
+                }
+            }
+        }
     }
 }
 
