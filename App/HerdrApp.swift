@@ -2347,10 +2347,6 @@ struct TerminalHomeView: View {
     /// Whether the overlay sidebar is out. Not remembered: it comes out when the pane has
     /// nothing to show (no agent open) and goes away when something is chosen in it.
     @State private var sidebarOverlayOpen = false
-    /// Set by `sidebarTabItem` right before `selectedTab` changes so `.onChange(of: selectedTab)`
-    /// leaves the overlay sidebar open when the user switches tabs inside it, while closing it
-    /// for any other route (a tapped Gram notification, the compact tab bar before unfolding).
-    @State private var tabChangeFromSidebar = false
     /// Whether the overlay sidebar should be out by default for the current pane state:
     /// only when the pane has nothing to show (`selectedTab == .agents && frontID == nil`).
     private var overlayShowsByDefault: Bool {
@@ -2741,9 +2737,11 @@ struct TerminalHomeView: View {
         if activeCover != nil || pendingOpenSlot != nil { return }
         push.pendingGram = false
         // Drop any fronted terminal so the Gram tab is visible (the pane stays MOUNTED,
-        // so reopening it later is instant).
+        // so reopening it later is instant), and dismiss any overlay sidebar even if Gram
+        // was already selected.
         frontID = nil
         selectedTab = .gram
+        setSidebarOverlay(false)
     }
 
     /// Swipe-page from the fronted pane to its prev/next sibling (clamped). `open()`s the
@@ -2850,21 +2848,6 @@ struct TerminalHomeView: View {
                     guard sidebarOverlays != overlays else { return }
                     sidebarOverlays = overlays
                     sidebarOverlayOpen = overlays && overlayShowsByDefault
-                }
-                // Reaching a tab from outside the sidebar (a tapped Gram notification, the compact
-                // tab bar before unfolding) keeps the overlay out only when the pane has nothing to
-                // show. Switching tabs from the sidebar's own bar leaves it open so the user can
-                // pick a conversation or Settings page inside it.
-                .onChange(of: selectedTab) { _, _ in
-                    if tabChangeFromSidebar {
-                        tabChangeFromSidebar = false
-                        return
-                    }
-                    if hSizeClass == .regular {
-                        setSidebarOverlay(overlayShowsByDefault)
-                    } else {
-                        sidebarOverlayOpen = sidebarOverlays && overlayShowsByDefault
-                    }
                 }
                 // Closing the agent open in the pane brings the overlay sidebar back to pick the
                 // next one (Gram's own push leaves Agents, so it stays away).
@@ -3021,6 +3004,7 @@ struct TerminalHomeView: View {
                 shown: sidebarVisible,
                 overlays: overlays,
                 travel: panelWidth + inset + 24,
+                leadingSafeArea: geometry.safeAreaInsets.leading,
                 reduceMotion: reduceMotion,
                 animation: overlays
                     ? AppMotion.sidebarOverlay(reduceMotion: reduceMotion)
@@ -3495,18 +3479,19 @@ struct TerminalHomeView: View {
     /// The phone's tab bar selection, through `select`: the TabView sets it again with the
     /// selected tab when that tab is tapped, which is how a re-tap of Gram is seen. Gram's
     /// feed opts out of the tab bar's own scroll-to-top (see `WindowedBottomFeed`); Agents
-    /// and Settings keep it.
+    /// and Settings keep it. Also updates the overlay sidebar state so unfolding after picking
+    /// a tab in compact width does not leave the overlay out over Gram or Settings.
     private var tabSelection: Binding<HomeTab> {
-        Binding(get: { selectedTab }, set: { select($0) })
+        Binding(get: { selectedTab }, set: {
+            select($0)
+            setSidebarOverlay(overlayShowsByDefault)
+        })
     }
 
     private func sidebarTabItem(_ tab: HomeTab, badge: Int) -> some View {
         let selected = selectedTab == tab
         return Button {
-            if !selected {
-                AppHaptics.selection()
-                tabChangeFromSidebar = true
-            }
+            if !selected { AppHaptics.selection() }
             select(tab)
         } label: {
             VStack(spacing: 1) {

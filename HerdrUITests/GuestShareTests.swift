@@ -155,13 +155,11 @@ final class GuestShareTests: XCTestCase {
         // Close and share again: the name is remembered.
         // The QR is there while the keyboard still holds the sheet at full height, and a swipe
         // then only brings the sheet back to its own height (#1380 iphone-app, 2026-12-22).
-        _ = app.keyboards.firstMatch.gone(within: 5)
+        XCTAssertTrue(app.keyboards.firstMatch.gone(within: Self.actionTimeout), "the invite must drop the keyboard")
         let invite = element("guest-invite-qr")
-        for _ in 0..<3 where invite.exists {
-            app.swipeDown(velocity: .fast)
-            _ = invite.gone(within: 5)
-        }
-        XCTAssertFalse(invite.exists, "swiping down must close the invite")
+        invite.waitForSettledFrame()
+        app.swipeDown(velocity: .fast)
+        XCTAssertTrue(invite.gone(within: Self.actionTimeout), "swiping down must close the invite")
         openShareSheet()
         XCTAssertFalse(element("guest-owner-name").exists, "Your name must only be asked the first time")
     }
