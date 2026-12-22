@@ -80,6 +80,32 @@ public struct GitmootMessage: Decodable, Sendable, Equatable, Identifiable {
         }
         return nil
     }
+
+    /// Parsed timestamp for `createdAt` (RFC3339 with or without fractional seconds, or SQLite
+    /// `"yyyy-MM-dd HH:mm:ss"` UTC).
+    public var createdAtDate: Date? {
+        Self.parseCreatedAt(createdAt)
+    }
+
+    /// Parses a Gitmoot `created_at` string (RFC3339 or SQLite UTC datetime) into a `Date`.
+    public static func parseCreatedAt(_ raw: String) -> Date? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = fractional.date(from: trimmed) { return date }
+
+        let internet = ISO8601DateFormatter()
+        internet.formatOptions = [.withInternetDateTime]
+        if let date = internet.date(from: trimmed) { return date }
+
+        let sqlite = DateFormatter()
+        sqlite.locale = Locale(identifier: "en_US_POSIX")
+        sqlite.timeZone = TimeZone(secondsFromGMT: 0)
+        sqlite.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return sqlite.date(from: trimmed)
+    }
 }
 
 /// Errors returned by `HerdrClient.gitmootMessageShow(id:)`.
