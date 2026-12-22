@@ -111,7 +111,11 @@ final class GuestShareTests: XCTestCase {
         XCTAssertTrue(text(containing: "Works once · expires in 24 h").exists)
         XCTAssertTrue(text(containing: "Jerry's Mac Studio").exists)
         XCTAssertTrue(element("guest-invite-send").exists, "Send… (share sheet) is missing")
+        // Create invite leaves the keyboard up for a moment, holding the sheet high. A tap aimed
+        // then lands after the sheet has dropped, above Copy link (#1389 iphone-app, j_f7ae7c61).
+        XCTAssertTrue(app.keyboards.firstMatch.gone(within: Self.actionTimeout), "the invite must drop the keyboard")
         let copy = element("guest-invite-copy")
+        copy.waitForSettledFrame()
         copy.tap()
         XCTAssertTrue(app.buttons["Copied"].exists(within: Self.actionTimeout), "Copy link gave no feedback")
     }
