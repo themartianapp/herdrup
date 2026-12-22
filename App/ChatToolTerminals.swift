@@ -21,6 +21,7 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
     let onTerminalFocusRequest: () -> Void
     let onSwitchTerminal: () -> Void
     let onAgentJumpToLatest: () -> Void
+    let onAgentKey: (InputAction, @escaping (String?) -> Void) -> Void
     @ViewBuilder let agentTerminal: () -> AgentTerminal
 
     @Environment(SessionTerminalsStore.self) private var sessionTerminals: SessionTerminalsStore?
@@ -29,15 +30,15 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
     @State private var copied: String?
     @State private var shellExited = false
     @State private var shellJumpToTailToken = 0
-    @State private var keySendTask: Task<Void, Never>?
-    @State private var keySendSequence = 0
+    @State private var shellUserInputToken = 0
+    @State private var shellInput = TerminalInputBox()
+    @State private var shellKeyQueue = TerminalKeyQueue()
+    @State private var resolvedOnScreenPaneID: String?
 
     private let keyRouter = SideTerminalKeyRouter()
 
     private var canShare: Bool {
-        guard let agent, !client.actsAsGuest, let sessionTerminals, sessionTerminals.supported else { return false }
-        return agent.paneID == agentPaneID && agent.machineID == nil && agent.guestRunning == nil
-            && agent.archived == nil && !agentPaneID.contains("/")
+        sessionTerminals?.canShare(for: agent, paneID: agentPaneID, client: client) ?? false
     }
 
     private var terminalListState: SideTerminalListState {
@@ -48,13 +49,7 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
             }
             return .unsupported
         }
-        let ids = Set(sessionTerminals.terminals.map(\.paneID))
-        switch sessionTerminals.loadState {
-        case .pending: return .pending
-        case .failed: return .failed(known: ids)
-        case .loaded: return .loaded(ids)
-        case .unsupported: return .unsupported
-        }
+        return sessionTerminals.listState
     }
 
     var body: some View {
@@ -70,7 +65,6 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
             actsAsGuest: client.actsAsGuest
         )
         let isInputEnabled = keyRouter.isInputEnabled(target: keyTarget, agentInputBusy: agentInputBusy)
-        let jumpTarget = keyRouter.jumpTarget(for: keyTarget)
         VStack(spacing: DesignTokens.Space.stackSmall) {
             HStack(spacing: DesignTokens.Space.stackMedium) {
                 Menu {
@@ -137,6 +131,8 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
                             wasBackgrounded: wasBackgrounded, wantsFocus: wantsTerminalKeyFocus,
                             collapseToken: collapseToken, fontSize: fontSize, predictiveEcho: predictiveEcho,
                             externalJumpToTailToken: shellJumpToTailToken,
+                            userInputToken: shellUserInputToken,
+                            inputBox: shellInput,
                             ctrlArmed: $ctrlArmed, requestFocus: onTerminalFocusRequest,
                             onExited: {
                                 shellExited = true
@@ -160,17 +156,17 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
             TerminalKeyRow(
                 ctrlArmed: $ctrlArmed,
                 isInputEnabled: isInputEnabled,
-                isJumpToLatestEnabled: jumpTarget != nil,
+                isJumpToLatestEnabled: keyTarget != .unavailable,
                 leadingPadding: DesignTokens.Space.stackLarge,
                 trailingPadding: DesignTokens.Space.stackLarge,
                 containerIdentifier: "chat-tool-terminal-keys",
                 onKey: { sendKey(.named($0), target: keyTarget) },
                 onRawSequence: { sendKey(.rawSequence($0), target: keyTarget) },
                 onJumpToLatest: {
-                    switch jumpTarget {
+                    switch keyTarget {
                     case .agent: onAgentJumpToLatest()
                     case .shell: shellJumpToTailToken += 1
-                    case nil: break
+                    case .unavailable: break
                     }
                 }
             )
@@ -179,60 +175,100 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
         .onChange(of: terminalListState, initial: true) { _, state in
             reconcileRememberedTerminal(listState: state)
         }
-        .onChange(of: selected) { _, _ in
+        .onChange(of: selected) { _, newValue in
             shellExited = false
             shellJumpToTailToken = 0
             ctrlArmed = false
+            shellKeyQueue.cancelPending()
+            if resolvedOnScreenPaneID != newValue { resolvedOnScreenPaneID = nil }
             reconcileRememberedTerminal(listState: terminalListState)
+        }
+        .onChange(of: isForeground) { _, foreground in
+            if !foreground {
+                resolvedOnScreenPaneID = nil
+                ctrlArmed = false
+            } else {
+                reconcileRememberedTerminal(listState: terminalListState)
+            }
         }
         .onChange(of: isInputEnabled) { _, enabled in
             if !enabled { ctrlArmed = false }
         }
-        .onDisappear { ctrlArmed = false }
+        .onDisappear {
+            resolvedOnScreenPaneID = nil
+            ctrlArmed = false
+        }
     }
 
     private func sendKey(_ press: SideTerminalKeyRouter.KeyPress, target: SideTerminalKeyRouter.Target) {
         let plan = keyRouter.plan(press, target: target, agentInputBusy: agentInputBusy)
+        if case .agent = target {
+            guard case .refused = plan else {
+                let action: InputAction
+                switch press {
+                case .named(let key): action = .key(key)
+                case .rawSequence(let sequence): action = .rawSequence(sequence)
+                }
+                onAgentKey(action) { message in failure = message }
+                return
+            }
+            return
+        }
         switch plan {
         case .rawText(let targetPane, let text):
-            enqueueKeySend { try await client.sendText(pane: targetPane, text: text) }
+            shellUserInputToken += 1
+            shellKeyQueue.enqueue(
+                operation: {
+                    if shellInput.isAvailable(for: targetPane) {
+                        try await shellInput.send(text)
+                    } else {
+                        try await client.sendText(pane: targetPane, text: text)
+                    }
+                },
+                onSuccess: { failure = nil },
+                onFailure: { _, message in failure = message }
+            )
         case .keys(let targetPane, let keys):
-            enqueueKeySend { try await client.sendKeys(pane: targetPane, keys: keys) }
+            shellUserInputToken += 1
+            shellKeyQueue.enqueue(
+                operation: { try await client.sendKeys(pane: targetPane, keys: keys) },
+                onSuccess: { failure = nil },
+                onFailure: { _, message in failure = message }
+            )
         case .refused, .prompt, .text:
             break
         }
     }
 
-    private func enqueueKeySend(_ operation: @escaping @MainActor () async throws -> Void) {
-        let previous = keySendTask
-        keySendSequence += 1
-        let sequence = keySendSequence
-        keySendTask = Task { @MainActor in
-            if let previous { await previous.value }
-            defer {
-                if keySendSequence == sequence { keySendTask = nil }
-            }
-            do {
-                try await operation()
-            } catch {
-                failure = "\(error)"
-            }
-        }
-    }
-
     private func select(_ id: String?) {
         failure = nil
-        ChatToolsMemory.setSelectedTerminal(id, for: memoryKey)
+        ChatToolsMemory.store.setSelectedTerminal(id, for: memoryKey)
+        if let id, let sessionTerminals, sessionTerminals.terminals.contains(where: { $0.paneID == id }) {
+            resolvedOnScreenPaneID = id
+        } else {
+            resolvedOnScreenPaneID = nil
+        }
         guard selected != id else { return }
         onSwitchTerminal()
         selected = id
     }
 
     private func reconcileRememberedTerminal(listState: SideTerminalListState) {
-        guard selected != nil else { return }
-        if case .fellBackToAgent = ChatToolsMemory.resolveTerminal(for: memoryKey, listState: listState) {
+        guard let current = selected else { return }
+        let allowFallback = resolvedOnScreenPaneID != current
+        switch ChatToolsMemory.store.resolveTerminal(
+            for: memoryKey,
+            listState: listState,
+            allowFallbackToAgent: allowFallback
+        ) {
+        case .shell(let paneID):
+            resolvedOnScreenPaneID = paneID
+        case .fellBackToAgent:
+            resolvedOnScreenPaneID = nil
             onSwitchTerminal()
             selected = nil
+        case .agent, .awaitingList, .unavailable:
+            break
         }
     }
 
@@ -269,6 +305,8 @@ private struct SharedShell: View {
     let fontSize: CGFloat
     let predictiveEcho: String
     let externalJumpToTailToken: Int
+    let userInputToken: Int
+    let inputBox: TerminalInputBox
     @Binding var ctrlArmed: Bool
     let requestFocus: () -> Void
     let onExited: () -> Void
@@ -290,7 +328,8 @@ private struct SharedShell: View {
                          }, jumpToTailToken: jump + externalJumpToTailToken, onTailStateChange: { atTail = $0 },
                          onHistoryPagingChange: { history = $0 }, loadEarlierHistoryToken: older,
                          isAtTail: atTail, fontSize: fontSize, predictiveEcho: predictiveEcho,
-                         controlArmed: $ctrlArmed)
+                         inputBox: inputBox, controlArmed: $ctrlArmed,
+                         userInputToken: userInputToken)
             .accessibilityIdentifier("chat-tool-shell-terminal-surface")
             .padding(.horizontal, DesignTokens.Space.stackMedium)
             .overlay(alignment: .top) {

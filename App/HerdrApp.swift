@@ -4917,7 +4917,7 @@ struct TerminalHomeView: View {
             slots = retainedSlots
         }
         if rosterValidated {
-            ChatToolsMemory.prune(machine: toolsMachineScope, livePaneIDs: live, keeping: frontID)
+            ChatToolsMemory.store.prune(machine: toolsMachineScope, livePaneIDs: live, keeping: frontID)
         }
     }
 
@@ -7057,10 +7057,8 @@ struct TerminalPaneContent: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Keycap writes share one ordered drain; prompt/attachment sends retain their
     /// own in-flight guard without throttling a rapid run of terminal keys.
-    @State private var keySendTask: Task<Void, Never>?
-    /// A failed key invalidates only keys queued before the failure; a new tap can retry.
-    @State private var keyFailureEpoch = 0
-    @State private var keySendSequence = 0
+    @State private var keyQueue = TerminalKeyQueue()
+    @State private var creatingMenuTerminal = false
     @State private var actionNote: String?
     /// Monotonic token bumped on every `setActionNote` call so one-shot recovery actions
     /// (such as inline "Press Enter") stay bound to the exact notice they came from.
@@ -7279,7 +7277,7 @@ struct TerminalPaneContent: View {
             sideCtrlArmed = false
         }
         if tool != nil { replyFocused = false }
-        ChatToolsMemory.setUserTab(tool, for: toolsMemoryKey)
+        ChatToolsMemory.store.setUserTab(tool, for: toolsMemoryKey)
         // Animate only the edge crossing. A tab change, divider drag, pane switch or
         // background teardown must not start another sidebar animation.
         if (tools.selection == nil) != (tool == nil) {
@@ -7296,7 +7294,7 @@ struct TerminalPaneContent: View {
     }
 
     private func restoreToolsIfNeeded() {
-        let plan = ChatToolsMemory.restore(
+        let plan = ChatToolsMemory.store.restore(
             for: toolsMemoryKey,
             canDockSideBySide: canDockTools,
             hasPreviewContent: tools.hasPreviewContent
@@ -7387,10 +7385,7 @@ struct TerminalPaneContent: View {
     /// Whether the More menu offers a fallback "New terminal" action (for views where the right
     /// toolbar's Terminals tab is not reachable, e.g. terminal-only agents or Terminal mode).
     private var canCreateMenuTerminal: Bool {
-        guard shownMode != .chat, !client.actsAsGuest, let agent,
-              let sessionTerminals, sessionTerminals.supported else { return false }
-        return agent.paneID == paneID && agent.machineID == nil && agent.guestRunning == nil
-            && agent.archived == nil && !paneID.contains("/")
+        shownMode != .chat && (sessionTerminals?.canShare(for: agent, paneID: paneID, client: client) ?? false)
     }
     /// A chat-capable agent whose transcript was refused. A just-started agent can be refused
     /// for its first seconds, until its session file or conversation DB is ready (#604); the
@@ -7894,9 +7889,11 @@ struct TerminalPaneContent: View {
                 if shownMode == .chat {
                     restoreToolsIfNeeded()
                 }
-            } else if toolsCoverChat {
-                tools.selection = nil
+            } else {
                 sideCtrlArmed = false
+                if !canDockTools {
+                    tools.selection = nil
+                }
             }
         }
         .onChange(of: canDockTools) { _, dockable in
@@ -8171,6 +8168,9 @@ struct TerminalPaneContent: View {
                 },
                 onAgentJumpToLatest: {
                     jumpToTailToken += 1
+                },
+                onAgentKey: { action, onOutcome in
+                    send(action, forSideTerminal: true, onKeyOutcome: onOutcome)
                 }) {
                     liveTerminal
                 }
@@ -8445,14 +8445,21 @@ struct TerminalPaneContent: View {
             }
             if canCreateMenuTerminal {
                 Button {
+                    guard !creatingMenuTerminal, let sessionTerminals else { return }
+                    creatingMenuTerminal = true
                     Task {
-                        if let terminal = try? await sessionTerminals?.createTerminal(
-                            client: client, cwd: agent?.cwd, focus: true
-                        ) {
+                        defer { creatingMenuTerminal = false }
+                        do {
+                            let terminal = try await sessionTerminals.createTerminal(
+                                client: client, cwd: agent?.cwd, focus: true
+                            )
                             paneTerminalOpener?(terminal)
+                        } catch {
+                            setActionNote("couldn't open a terminal: \(error)")
                         }
                     }
                 } label: { Label("New terminal", systemImage: "terminal") }
+                .disabled(creatingMenuTerminal)
                 .accessibilityIdentifier("terminal-new-shell")
             }
             if agent != nil {
@@ -9162,7 +9169,8 @@ struct TerminalPaneContent: View {
 
     /// `restoresUnsentText`: the text never sat in the composer (a "tell <agent> … press enter"
     /// message), so a send that definitely did not land puts it there instead of losing it.
-    private func send(_ action: InputAction, recoveryEpoch: Int? = nil, restoresUnsentText: Bool = false) {
+    private func send(_ action: InputAction, recoveryEpoch: Int? = nil, restoresUnsentText: Bool = false,
+                      forSideTerminal: Bool = false, onKeyOutcome: ((String?) -> Void)? = nil) {
         if case .submitText(let text) = action, !text.isEmpty, wakePhase.isSleepingOrFailed {
             let since = wakePhase.sinceUnixMs ?? agent?.hibernatedSinceUnixMs
             localWakePhase = localWakePhase.beginningWake(sinceUnixMs: since)
@@ -9173,7 +9181,7 @@ struct TerminalPaneContent: View {
             sendPromptWithAttachments(text, attachments: replyAttachments)
             return
         }
-        let mode = router.mode(for: agent, inChat: showingChat)
+        let mode = router.mode(for: agent, inChat: showingChat && !forSideTerminal)
         let plan = router.plan(action: action, pane: paneID, mode: mode)
         let isKeyAction: Bool
         switch plan {
@@ -9190,7 +9198,7 @@ struct TerminalPaneContent: View {
         // send and the raw sequences. The automatic pre-fill delivery is excluded on
         // purpose — nobody touched anything, so there is no user act to honour.
         if !autoDelivering { userInputToken += 1 }
-        let outgoingModel = showingChat && !autoDelivering ? chatModel : nil
+        let outgoingModel = showingChat && !forSideTerminal && !autoDelivering ? chatModel : nil
         // Skip staging an optimistic bubble ONLY on a confirmed initial-load failure — never
         // on a valid cached open (`showCached`), which still stages immediately and waits for
         // the live snapshot (#1032).
@@ -9241,30 +9249,83 @@ struct TerminalPaneContent: View {
         }
         // Keep rapid taps responsive, but dispatch their writes in order. A failure
         // cancels keys already queued behind it rather than silently changing a chord.
-        let precedingKeySend = keySendTask
-        let queuedEpoch = keyFailureEpoch
-        let sequence: Int?
         if isKeyAction {
-            keySendSequence += 1
-            sequence = keySendSequence
-        } else {
-            sequence = nil
-            sending = true
-        }
-        let task = Task {
-            if let precedingKeySend { await precedingKeySend.value }
-            defer {
-                if !isKeyAction { sending = false }
-                if let sequence, keySendSequence == sequence { keySendTask = nil }
-            }
-            if isKeyAction && keyFailureEpoch != queuedEpoch {
-                if let recoveryEpoch, actionNoteEpoch == recoveryEpoch {
-                    // Definite pre-write cancellation: restore one-shot Press Enter claim.
-                    actionNoteRecoveryClaimed = false
+            keyQueue.enqueue(
+                operation: {
+                    if let outgoingModel, let outgoingID,
+                       !(await outgoingModel.prepareOutgoing(outgoingID, client: client, requireSnapshot: false)) {
+                        restoreClearedReply()
+                        return
+                    }
+                    switch plan {
+                    case .rawText(let pane, let text):
+                        if let recoveryEpoch {
+                            guard actionNoteEpoch == recoveryEpoch else { return }
+                            guard let outgoingModel,
+                                  outgoingModel.canRecoverUnsubmitted(actionNoteOutgoingID) else {
+                                setActionNote(nil)
+                                return
+                            }
+                        }
+                        // Route raw/unmanaged/direct-byte keycaps through the pane's ordered
+                        // `PaneInputSender` (`pane.input.stream` when open, else `pane.send_text`)
+                        // INSIDE this single `keyQueue` ordering boundary so they stay strictly
+                        // ordered against `.keys` (`agent.send_keys`) and surface unacked delivery
+                        // uncertainty back to `actionNote` cleanly. Named-agent `.keys` plans stay
+                        // on validated `agent.send_keys` below.
+                        let canUseInputBox = ((!showingChat && mountsTerminal) || forSideTerminal)
+                            && recoveryEpoch == nil && terminalInput.isAvailable(for: pane)
+                        if canUseInputBox {
+                            try await terminalInput.send(text)
+                        } else {
+                            try await client.sendText(pane: pane, text: text)
+                        }
+                        outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
+                        if recoveryEpoch == nil || actionNoteEpoch == recoveryEpoch {
+                            setActionNote(nil)
+                        }
+                    case .keys(let pane, let keys):
+                        try await client.sendKeys(pane: pane, keys: keys)
+                        outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
+                        setActionNote(nil)
+                    default:
+                        break
+                    }
+                },
+                onCancelled: {
+                    if let recoveryEpoch, actionNoteEpoch == recoveryEpoch {
+                        // Definite pre-write cancellation: restore one-shot Press Enter claim.
+                        actionNoteRecoveryClaimed = false
+                    }
+                    outgoingModel?.updateOutgoing(outgoingID, state: .notDelivered("An earlier key send failed."))
+                },
+                onSuccess: {
+                    onKeyOutcome?(nil)
+                    if let outgoingModel {
+                        Task { await outgoingModel.refresh(client: client) }
+                    }
+                },
+                onFailure: { error, message in
+                    if let apiError = error as? APIError {
+                        outgoingModel?.updateOutgoing(outgoingID, state: TranscriptSendState(rejection: apiError))
+                    } else {
+                        outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
+                    }
+                    if recoveryEpoch == nil || actionNoteEpoch == recoveryEpoch {
+                        setActionNote(message)
+                    }
+                    onKeyOutcome?(message)
+                    if let outgoingModel {
+                        Task { await outgoingModel.refresh(client: client) }
+                    }
                 }
-                outgoingModel?.updateOutgoing(outgoingID, state: .notDelivered("An earlier key send failed."))
-                return
-            }
+            )
+            return
+        }
+        sending = true
+        Task {
+            await keyQueue.waitForPending()
+            defer { sending = false }
             if let outgoingModel, let outgoingID,
                !(await outgoingModel.prepareOutgoing(outgoingID, client: client, requireSnapshot: false)) {
                 restoreClearedReply()
@@ -9278,34 +9339,6 @@ struct TerminalPaneContent: View {
                     try await client.sendText(pane: pane, text: text)
                     outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
                     setActionNote("Written to terminal; press Enter to run it.")
-                case .rawText(let pane, let text):
-                    if let recoveryEpoch {
-                        guard actionNoteEpoch == recoveryEpoch else { return }
-                        guard let outgoingModel,
-                              outgoingModel.canRecoverUnsubmitted(actionNoteOutgoingID) else {
-                            setActionNote(nil)
-                            return
-                        }
-                    }
-                    // Route raw/unmanaged/direct-byte keycaps through the pane's ordered
-                    // `PaneInputSender` (`pane.input.stream` when open, else `pane.send_text`)
-                    // INSIDE this single `keySendTask` ordering boundary so they stay strictly
-                    // ordered against `.keys` (`agent.send_keys`) and surface unacked delivery
-                    // uncertainty back to `actionNote` cleanly. Named-agent `.keys` plans stay
-                    // on validated `agent.send_keys` below.
-                    if !showingChat, recoveryEpoch == nil, mountsTerminal, terminalInput.isAvailable {
-                        try await terminalInput.send(text)
-                    } else {
-                        try await client.sendText(pane: pane, text: text)
-                    }
-                    outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
-                    if recoveryEpoch == nil || actionNoteEpoch == recoveryEpoch {
-                        setActionNote(nil)
-                    }
-                case .keys(let pane, let keys):
-                    try await client.sendKeys(pane: pane, keys: keys)
-                    outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
-                    setActionNote(nil)
                 case .refused(let reason):
                     if let recoveryEpoch, actionNoteEpoch == recoveryEpoch {
                         actionNoteRecoveryClaimed = false
@@ -9314,13 +9347,14 @@ struct TerminalPaneContent: View {
                     outgoingModel?.updateOutgoing(outgoingID, state: .notDelivered(reason))
                     restoreClearedReply()
                     return
+                case .rawText, .keys:
+                    break
                 }
                 // The live stream provides output; only a prompt send needs to
                 // re-resolve agent status and input mode.
-                if !isKeyAction { await refresh() }
+                await refresh()
             } catch let apiError as APIError {
                 outgoingModel?.updateOutgoing(outgoingID, state: TranscriptSendState(rejection: apiError))
-                if isKeyAction { keyFailureEpoch += 1 }
                 if case .prompt = plan {
                     let rejection = PromptRejection(apiError)
                     if rejection == .leftInComposer {
@@ -9333,29 +9367,13 @@ struct TerminalPaneContent: View {
                         setActionNote(Self.promptRejectionNote(for: apiError, inChat: showingChat))
                         restoreClearedReply()
                     }
-                } else if isKeyAction {
-                    if recoveryEpoch == nil || actionNoteEpoch == recoveryEpoch {
-                        let prefix = apiError.code == "timeout"
-                            ? "Key delivery uncertain — check the terminal"
-                            : "send failed: \(apiError)"
-                        let suffix = sequence.map { keySendSequence > $0 } == true
-                            ? "; later queued keys were not sent" : ""
-                        setActionNote(prefix + suffix)
-                    }
                 } else {
                     setActionNote("send failed: \(apiError)")
                     restoreClearedReply()
                 }
             } catch {
                 outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
-                if isKeyAction {
-                    keyFailureEpoch += 1
-                    if recoveryEpoch == nil || actionNoteEpoch == recoveryEpoch {
-                        let suffix = sequence.map { keySendSequence > $0 } == true
-                            ? "; later queued keys were not sent" : ""
-                        setActionNote("Key delivery uncertain — check the terminal before trying again" + suffix)
-                    }
-                } else if case .prompt = plan {
+                if case .prompt = plan {
                     // A transport failure does not prove whether the server wrote
                     // bytes before losing the response. Don't invite a blind resend.
                     setPromptDeliveryNotice("couldn't confirm delivery — check the terminal before sending again",
@@ -9371,7 +9389,6 @@ struct TerminalPaneContent: View {
                 Task { await outgoingModel.refresh(client: client) }
             }
         }
-        if isKeyAction { keySendTask = task }
     }
     /// Posts every staged attachment (`GramAttachmentSender`), then submits ONE prompt
     /// naming them all. Each file has been uploading since it was added (`replyUploader`),
@@ -9399,7 +9416,6 @@ struct TerminalPaneContent: View {
         } : nil
         if outgoingID != nil { acceptChatSend() }
         sending = true
-        let precedingKeySend = keySendTask
         // Each file has been uploading since it was added: the sender posts the ones that
         // landed at once, waits on the rest (the Send button shows what is left), and only
         // uploads a file whose pre-upload failed or the host lost.
@@ -9409,7 +9425,7 @@ struct TerminalPaneContent: View {
             ).id
         })
         Task {
-            if let precedingKeySend { await precedingKeySend.value }
+            await keyQueue.waitForPending()
             replyFailedAttachmentID = nil
             defer { sending = false; replySendingAttachmentID = nil }
             if let outgoingModel, let outgoingID,

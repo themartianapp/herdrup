@@ -537,7 +537,7 @@ struct GuestPaneView: View {
         }
         .onChange(of: availability) { _, state in
             if state == .lost || state == .removedFromFolder {
-                ChatToolsMemory.remove(toolsMemoryKey)
+                ChatToolsMemory.store.remove(toolsMemoryKey)
             }
         }
         .composerAttachPicker(
@@ -602,7 +602,7 @@ struct GuestPaneView: View {
     private func showTool(_ tool: ChatTool?) {
         if findOpen { toggleFind() }
         if tool != nil { replyFocused = false }
-        ChatToolsMemory.setUserTab(tool, for: toolsMemoryKey)
+        ChatToolsMemory.store.setUserTab(tool, for: toolsMemoryKey)
         if (tools.selection == nil) != (tool == nil) {
             withAnimation(AppMotion.sidebar(reduceMotion: reduceMotion)) { tools.selection = tool }
         } else {
@@ -616,7 +616,7 @@ struct GuestPaneView: View {
 
     private func restoreToolsIfNeeded() {
         guard guestToolsCapable, tab == .chat else { return }
-        let plan = ChatToolsMemory.restore(
+        let plan = ChatToolsMemory.store.restore(
             for: toolsMemoryKey,
             canDockSideBySide: canDockTools,
             hasPreviewContent: tools.hasPreviewContent

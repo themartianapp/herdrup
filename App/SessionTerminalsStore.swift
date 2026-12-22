@@ -14,20 +14,20 @@ import os
 final class SessionTerminalsStore {
     private static let log = Logger(subsystem: "herdrup", category: "session-terminals")
 
-    enum LoadState: Equatable {
-        case pending
-        case loaded
-        case failed
-        case unsupported
-    }
-
     /// Plain-shell terminals from the latest `pane.list`, in server order.
     private(set) var terminals: [SessionTerminal] = []
+    /// Authoritative availability of `pane.list` (pending, failed with last-known IDs, loaded, or unsupported).
+    private(set) var listState: SideTerminalListState = .pending
     /// False when the server does not implement `pane.list` or forbids it (e.g. older
     /// daemon or guest); the UI hides only the terminal list.
-    private(set) var supported = true
-    /// Tracks whether `pane.list` has loaded authoritatively, is still pending, failed, or is unsupported.
-    private(set) var loadState: LoadState = .pending
+    var supported: Bool { listState != .unsupported }
+
+    /// Whether this pane can create and list shared plain-shell terminals on its machine.
+    func canShare(for agent: AgentInfo?, paneID: String, client: HerdrClient) -> Bool {
+        guard let agent, !client.actsAsGuest, supported else { return false }
+        return agent.paneID == paneID && agent.machineID == nil && agent.guestRunning == nil
+            && agent.archived == nil && !paneID.contains("/")
+    }
 
     @ObservationIgnored private var hostKey = ""
     @ObservationIgnored private var isDefaultSession = true
@@ -52,7 +52,7 @@ final class SessionTerminalsStore {
     func attach(hostKey: String, isDefaultSession: Bool) {
         if !self.hostKey.isEmpty, self.hostKey != hostKey {
             terminals = []
-            loadState = .pending
+            listState = .pending
         }
         self.hostKey = hostKey
         self.isDefaultSession = isDefaultSession
@@ -63,13 +63,10 @@ final class SessionTerminalsStore {
     func refresh(client: HerdrClient) async {
         if client.actsAsGuest {
             terminals = []
-            if loadState != .unsupported { loadState = .unsupported }
+            if listState != .unsupported { listState = .unsupported }
             return
         }
-        guard supported else {
-            if loadState != .unsupported { loadState = .unsupported }
-            return
-        }
+        guard supported else { return }
         if fetching {
             refreshQueued = true
             return
@@ -84,7 +81,8 @@ final class SessionTerminalsStore {
                 // The agent list's rows read `terminals`: an equal write would redraw them all.
                 let listed = SessionTerminals.list(from: panes)
                 if listed != terminals { terminals = listed }
-                if loadState != .loaded { loadState = .loaded }
+                let loadedState = SideTerminalListState.loaded(Set(listed.map(\.paneID)))
+                if listState != loadedState { listState = loadedState }
 
                 if !isMockMode, !hostKey.isEmpty, !migratedScopeKeys.contains(hostKey) {
                     migratedScopeKeys.insert(hostKey)
@@ -96,19 +94,20 @@ final class SessionTerminalsStore {
                     )
                     if renamedAny, let updated = try? await client.listPanes() {
                         terminals = SessionTerminals.list(from: updated)
+                        listState = .loaded(Set(terminals.map(\.paneID)))
                     }
                 }
             } catch let api as APIError where HerdrClient.isUnknownMethod(api, "pane.list")
                 || api.code == "guest_forbidden"
                 || api.code == "forbidden" {
-                supported = false
                 terminals = []
-                if loadState != .unsupported { loadState = .unsupported }
+                if listState != .unsupported { listState = .unsupported }
                 refreshQueued = false
                 return
             } catch {
                 // Transient transport error: keep the last known list and retry on the next refresh.
-                if loadState != .failed { loadState = .failed }
+                let failedState = SideTerminalListState.failed(known: Set(terminals.map(\.paneID)))
+                if listState != failedState { listState = failedState }
                 break
             }
         } while refreshQueued && supported && !Task.isCancelled
@@ -152,7 +151,8 @@ final class SessionTerminalsStore {
                 updated.append(PaneInfo(paneID: paneID, label: assignedLabel))
             }
             terminals = SessionTerminals.list(from: updated)
-            if loadState != .loaded { loadState = .loaded }
+            let loadedState = SideTerminalListState.loaded(Set(terminals.map(\.paneID)))
+            if listState != loadedState { listState = loadedState }
         } else {
             await refresh(client: client)
         }

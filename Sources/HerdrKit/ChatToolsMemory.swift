@@ -40,9 +40,12 @@ public enum SideTerminalResolution: Equatable, Sendable {
     case shell(String)
     /// Keep waiting for `pane.list` without dropping the remembered shell or routing keys to the agent.
     case awaitingList(String)
-    /// The authoritative list confirmed the remembered shell is gone (or unsupported);
+    /// The authoritative list confirmed a remembered shell is gone (or unsupported) during restore;
     /// fall back quietly to the agent terminal and clear the remembered shell.
     case fellBackToAgent
+    /// A shell that was already resolved on screen disappeared; keep it unavailable with keys
+    /// disabled until the user explicitly switches back to Agent.
+    case unavailable(String)
 }
 
 /// Bounded, in-memory store for each agent's right-hand tools panel state during one app run.
@@ -144,9 +147,14 @@ public struct ChatToolsMemoryStore: Equatable, Sendable {
     }
 
     /// Resolves a remembered side-panel terminal against the current `pane.list` state.
+    ///
+    /// Automatic fallback to the agent applies only while restoring (`allowFallbackToAgent == true`).
+    /// Once a shell has been resolved on screen (`allowFallbackToAgent == false`), its disappearance
+    /// stays `.unavailable` so a key tap can never silently retarget the conversation's agent.
     public mutating func resolveTerminal(
         for key: ChatToolsAgentKey,
-        listState: SideTerminalListState
+        listState: SideTerminalListState,
+        allowFallbackToAgent: Bool = true
     ) -> SideTerminalResolution {
         guard let remembered = entries[key]?.selectedTerminalPaneID else {
             return .agent
@@ -163,9 +171,11 @@ public struct ChatToolsMemoryStore: Equatable, Sendable {
             if live.contains(remembered) {
                 return .shell(remembered)
             }
+            guard allowFallbackToAgent else { return .unavailable(remembered) }
             setSelectedTerminal(nil, for: key)
             return .fellBackToAgent
         case .unsupported:
+            guard allowFallbackToAgent else { return .unavailable(remembered) }
             setSelectedTerminal(nil, for: key)
             return .fellBackToAgent
         }

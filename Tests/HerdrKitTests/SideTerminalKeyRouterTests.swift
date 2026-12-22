@@ -23,7 +23,6 @@ struct SideTerminalKeyRouterTests {
         )
         #expect(target == .shell(paneID: "w9:p21"))
         #expect(router.isInputEnabled(target: target, agentInputBusy: true))
-        #expect(router.jumpTarget(for: target) == .shell(paneID: "w9:p21"))
         #expect(router.plan(.named("Escape"), target: target, agentInputBusy: true) == .rawText(pane: "w9:p21", "\u{1b}"))
         #expect(router.plan(.named("Enter"), target: target, agentInputBusy: true) == .rawText(pane: "w9:p21", "\r"))
         #expect(router.plan(.rawSequence("\u{1b}[1;5H"), target: target) == .rawText(pane: "w9:p21", "\u{1b}[1;5H"))
@@ -43,7 +42,6 @@ struct SideTerminalKeyRouterTests {
         )
         #expect(missing == .unavailable)
         #expect(!router.isInputEnabled(target: missing, agentInputBusy: false))
-        #expect(router.jumpTarget(for: missing) == nil)
         if case .refused = router.plan(.named("Enter"), target: missing) {
             // expected
         } else {
@@ -60,7 +58,6 @@ struct SideTerminalKeyRouterTests {
         )
         #expect(exited == .unavailable)
         #expect(!router.isInputEnabled(target: exited, agentInputBusy: false))
-        #expect(router.jumpTarget(for: exited) == nil)
     }
 
     @Test("agent pane routes active agent via agent.send_keys and blocked agent via raw bytes")
@@ -77,7 +74,6 @@ struct SideTerminalKeyRouterTests {
         #expect(idleTarget == .agent(paneID: "w9:p1", mode: .intent))
         #expect(router.plan(.named("Enter"), target: idleTarget) == .keys(pane: "w9:p1", ["Enter"]))
         #expect(router.plan(.named("Escape"), target: idleTarget) == .keys(pane: "w9:p1", ["Escape"]))
-        #expect(router.jumpTarget(for: idleTarget) == .agent)
 
         // Side terminal drives the terminal, not the chat composer: a blocked agent uses rawKeys.
         let blocked = try decodeAgent(#"{"pane_id":"w9:p1","agent":"omp","agent_status":"blocked"}"#)
@@ -138,6 +134,6 @@ struct SideTerminalKeyRouterTests {
             actsAsGuest: false
         )
         #expect(!router.isInputEnabled(target: busyTarget, agentInputBusy: true))
-        #expect(router.jumpTarget(for: busyTarget) == .agent)
+        #expect(busyTarget != .unavailable)
     }
 }

@@ -13,11 +13,6 @@ public struct SideTerminalKeyRouter: Sendable {
         case unavailable
     }
 
-    public enum JumpTarget: Equatable, Sendable {
-        case agent
-        case shell(paneID: String)
-    }
-
     public enum KeyPress: Equatable, Sendable {
         case named(String)
         case rawSequence(String)
@@ -59,15 +54,6 @@ public struct SideTerminalKeyRouter: Sendable {
         case .unavailable: return false
         case .shell: return true
         case .agent: return !agentInputBusy
-        }
-    }
-
-    /// Which terminal Jump-to-latest scrolls, or `nil` when the row is unavailable.
-    public func jumpTarget(for target: Target) -> JumpTarget? {
-        switch target {
-        case .unavailable: return nil
-        case .agent: return .agent
-        case .shell(let paneID): return .shell(paneID: paneID)
         }
     }
 

@@ -100,6 +100,34 @@ final class ChatToolsMemoryTests: XCTestCase {
         XCTAssertEqual(store.entry(for: keyA)?.openTab, .terminal)
     }
 
+    func testActiveOnScreenShellDisappearingStaysUnavailableInsteadOfRetargetingAgent() {
+        var store = ChatToolsMemoryStore()
+        store.setUserTab(.terminal, for: keyA)
+        store.setSelectedTerminal("w9:p21", for: keyA)
+
+        // Shell is resolved on screen first.
+        XCTAssertEqual(
+            store.resolveTerminal(for: keyA, listState: .loaded(["w9:p21"]), allowFallbackToAgent: true),
+            .shell("w9:p21")
+        )
+
+        // Later pane.list drops w9:p21 (e.g. user started an agent in that shell).
+        // Because it was already resolved on screen, it must stay unavailable — never
+        // silently switching back to the conversation's agent.
+        XCTAssertEqual(
+            store.resolveTerminal(for: keyA, listState: .loaded(["w9:p22"]), allowFallbackToAgent: false),
+            .unavailable("w9:p21")
+        )
+        XCTAssertEqual(store.entry(for: keyA)?.selectedTerminalPaneID, "w9:p21")
+
+        // Same for .unsupported while active on screen.
+        XCTAssertEqual(
+            store.resolveTerminal(for: keyA, listState: .unsupported, allowFallbackToAgent: false),
+            .unavailable("w9:p21")
+        )
+        XCTAssertEqual(store.entry(for: keyA)?.selectedTerminalPaneID, "w9:p21")
+    }
+
     func testPreviewTabRestoresOnlyWhenPaneHasPreviewContent() {
         var store = ChatToolsMemoryStore()
         store.setUserTab(.preview, for: keyA)

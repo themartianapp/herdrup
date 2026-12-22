@@ -14,38 +14,7 @@ extension ChatTool {
 
 /// The tools panel state each agent had open, keyed by machine + pane, for this run of the app.
 @MainActor enum ChatToolsMemory {
-    private static var store = ChatToolsMemoryStore()
-
-    static func setUserTab(_ tab: ChatTool?, for key: ChatToolsAgentKey) {
-        store.setUserTab(tab, for: key)
-    }
-
-    static func setSelectedTerminal(_ paneID: String?, for key: ChatToolsAgentKey) {
-        store.setSelectedTerminal(paneID, for: key)
-    }
-
-    static func restore(
-        for key: ChatToolsAgentKey,
-        canDockSideBySide: Bool,
-        hasPreviewContent: Bool
-    ) -> ChatToolsMemoryStore.RestorePlan {
-        store.restore(for: key, canDockSideBySide: canDockSideBySide, hasPreviewContent: hasPreviewContent)
-    }
-
-    static func resolveTerminal(
-        for key: ChatToolsAgentKey,
-        listState: SideTerminalListState
-    ) -> SideTerminalResolution {
-        store.resolveTerminal(for: key, listState: listState)
-    }
-
-    static func prune(machine: String, livePaneIDs: Set<String>, keeping protectedPaneID: String? = nil) {
-        store.prune(machine: machine, livePaneIDs: livePaneIDs, keeping: protectedPaneID)
-    }
-
-    static func remove(_ key: ChatToolsAgentKey) {
-        store.remove(key)
-    }
+    static var store = ChatToolsMemoryStore()
 
     #if DEBUG
     static func resetForUITest() {
