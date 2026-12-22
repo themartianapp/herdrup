@@ -365,10 +365,37 @@ enum ChatUXSmoke {
 
     private static var nextShell = 20
     private static var shellPanes: [(paneID: String, label: String?)] = []
+    static var recordedTerminalSends: [String] = []
+    static let terminalSendNotification = Notification.Name("ChatUXSmoke.terminalSend")
+
+    private static func recordTerminalSend(_ entry: String) {
+        recordedTerminalSends.append(entry)
+        NotificationCenter.default.post(name: terminalSendNotification, object: nil)
+    }
 
     private static func gramToolsReply(method: String?, id: String, params: [String: Any]) async -> String? {
         let includeLargeMedia = UITestConfig.environment["HERDR_CHAT_UX_LARGE_MEDIA"] == "1"
         switch method {
+        case "pane.send_text":
+            let paneID = params["pane_id"] as? String ?? ""
+            let text = params["text"] as? String ?? ""
+            let hex = text.utf8.map { String(format: "%02x", $0) }.joined()
+            recordTerminalSend("pane.send_text:\(paneID):\(hex)")
+            return ChatMockConversation.encode(id: id, result: [:])
+        case "agent.send_keys":
+            let target = params["target"] as? String ?? ""
+            let keys = (params["keys"] as? [String] ?? []).joined(separator: ",")
+            recordTerminalSend("agent.send_keys:\(target):\(keys)")
+            return ChatMockConversation.encode(id: id, result: [:])
+        case "pane.send_keys":
+            let paneID = params["pane_id"] as? String ?? ""
+            let keys = (params["keys"] as? [String] ?? []).joined(separator: ",")
+            recordTerminalSend("pane.send_keys:\(paneID):\(keys)")
+            return ChatMockConversation.encode(id: id, result: [:])
+        case "agent.prompt":
+            let target = params["target"] as? String ?? ""
+            recordTerminalSend("agent.prompt:\(target)")
+            return nil
         case "pane.list":
             var panes: [[String: Any]] = [
                 [

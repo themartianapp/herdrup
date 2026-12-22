@@ -7143,6 +7143,9 @@ struct TerminalPaneContent: View {
     /// One-shot Ctrl shared by direct terminal input and the reply field. Native
     /// encoding owns direct chords; `handleReplyChange` owns reply-field chords.
     @State private var ctrlArmed = false
+    /// One-shot Ctrl scoped to the chat side-panel terminal so arming it there never
+    /// alters text typed in the chat reply field.
+    @State private var sideCtrlArmed = false
     /// True while dictating into the reply: disables the field (so typing can't be
     /// overwritten by the next partial) and suppresses the ctrl-chord interception (so a
     /// single-char dictation partial can't be misread as a control chord).
@@ -7283,7 +7286,10 @@ struct TerminalPaneContent: View {
 
     private func showTool(_ tool: ChatTool?) {
         if findOpen { toggleFind() }
-        if tool != .terminal { terminalInputFocused = false }
+        if tool != .terminal {
+            terminalInputFocused = false
+            sideCtrlArmed = false
+        }
         if tool != nil { replyFocused = false }
         // Animate only the edge crossing. A tab change, divider drag, pane switch or
         // background teardown must not start another sidebar animation.
@@ -7579,7 +7585,7 @@ struct TerminalPaneContent: View {
                          // still-running one; see the scenePhase handler below.
                          liveness: terminalLiveness,
                          inputBox: terminalInput,
-                         controlArmed: $ctrlArmed,
+                         controlArmed: showingChat ? $sideCtrlArmed : $ctrlArmed,
                          userInputToken: userInputToken,
                          findRequest: showingChat ? nil : findRequest,
                          onFindResult: { index, total in
@@ -8044,7 +8050,10 @@ struct TerminalPaneContent: View {
         // Gated on isForeground so only the visible pane pays a reseed; hidden keep-mounted
         // panes reseed when next front.
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { ctrlArmed = false }
+            if phase != .active {
+                ctrlArmed = false
+                sideCtrlArmed = false
+            }
             switch phase {
             case .background:
                 wasBackgrounded = true
@@ -8117,15 +8126,19 @@ struct TerminalPaneContent: View {
                 collapseToken: terminalCollapseToken,
                 fontSize: CGFloat(terminalFontSize),
                 predictiveEcho: predictiveEcho,
-                ctrlArmed: $ctrlArmed,
+                agentInputBusy: sending || pendingPrefill,
+                ctrlArmed: $sideCtrlArmed,
                 onTerminalFocusRequest: {
                     replyFocused = false
                     terminalInputFocused = true
                 },
                 onSwitchTerminal: {
-                    ctrlArmed = false
+                    sideCtrlArmed = false
                     terminalInputFocused = false
                     terminalCollapseToken += 1
+                },
+                onAgentJumpToLatest: {
+                    jumpToTailToken += 1
                 }) {
                     liveTerminal
                 }
@@ -8668,135 +8681,13 @@ struct TerminalPaneContent: View {
     // #359: related keys share one group shape, a Space key follows esc, and Return is
     // PINNED outside the scroll view so it is always one tap away on iPhone.
     private var controlBar: some View {
-        HStack(spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                controlKeys
-            }
-            // Keys fade out just before the pinned Return instead of sliding under it.
-            .mask(
-                HStack(spacing: 0) {
-                    Rectangle()
-                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                        .frame(width: 16)
-                }
-            )
-            // The submit affordance rawKeys needs — typing never submits, so Return is the
-            // deliberate second action. Highlighted, and pinned so it never scrolls away.
-            keyCap(image: "ComposerKeyEnter", key: "Enter", primary: true)
-                .padding(.trailing, 16)
-        }
-    }
-
-    private var controlKeys: some View {
-                HStack(spacing: 8) {
-                    keyCap(label: "esc", key: "Escape")
-                    keyCap(label: "space", key: "Space", minWidth: 84)
-                    ComposerKeyGroup {
-                        keyCap(image: "ComposerKeyLeft", key: "Left", grouped: true)
-                        ComposerKeyDivider()
-                        keyCap(image: "ComposerKeyUp", key: "Up", grouped: true)
-                        ComposerKeyDivider()
-                        keyCap(image: "ComposerKeyDown", key: "Down", grouped: true)
-                        ComposerKeyDivider()
-                        keyCap(image: "ComposerKeyRight", key: "Right", grouped: true)
-                    }
-                    // End (end-of-line cursor) + the two scroll jumps for a mouse-mode agent
-                    // like Claude Code: Ctrl+Home = jump to TOP, Ctrl+End = jump to BOTTOM
-                    // (and re-enable auto-follow). ESC[1;5H / ESC[1;5F are the xterm Ctrl+Home
-                    // / Ctrl+End sequences Claude Code's readline keymap honors (End alone is a
-                    // cursor key there, not a scroll — hence the two Ctrl jumps for scrolling).
-                    ComposerKeyGroup {
-                        keyCap(label: "end", key: "End", grouped: true)
-                        ComposerKeyDivider()
-                        rawCap(label: "Jump to top", image: "ComposerKeyTop", sequence: "\u{1b}[1;5H", grouped: true)
-                        ComposerKeyDivider()
-                        // Jump to the newest output. Routed through the pane rather than a raw
-                        // byte sequence, so a plain shell scrolls its own scrollback while a
-                        // mouse-mode agent gets Ctrl+End. Deliberately NOT disabled on
-                        // `sending || pendingPrefill` like the keycaps: this is local view
-                        // navigation, not input to the agent.
-                        Button {
-                            AppHaptics.impact(.light)
-                            jumpToTailToken += 1
-                        } label: {
-                            ComposerQuickKeyLabel(text: "Jump to latest output", imageName: "ComposerKeyLatest",
-                                                  grouped: true)
-                        }
-                        .buttonStyle(ComposerQuickKeyButtonStyle())
-                        .accessibilityLabel(Text("Jump to latest output"))
-                    }
-                    ComposerKeyGroup {
-                        keyCap(label: "tab", key: "Tab", grouped: true)
-                        ComposerKeyDivider()
-                        // Shift+Tab (CBT / back-tab, ESC[Z) — cycles Claude-Code modes. A
-                        // raw escape sequence, not a named key: delivered verbatim to the PTY.
-                        rawCap(label: "S-Tab", sequence: "\u{1b}[Z", grouped: true)
-                    }
-                    ComposerKeyGroup {
-                        // Sticky Ctrl: arm, then the next typed char becomes its control byte.
-                        ctrlCap
-                        ComposerKeyDivider()
-                        // ^P (previous prompt/history) — a one-tap control sequence for
-                        // navigating OMP's prompt history without first arming Ctrl.
-                        rawCap(label: "^P", sequence: "\u{10}", grouped: true)
-                        ComposerKeyDivider()
-                        // ^C (interrupt) — the common one-tap case; a raw control byte.
-                        rawCap(label: "^C", sequence: "\u{03}", grouped: true)
-                    }
-                }
-                .padding(.leading, 24).padding(.trailing, 12).padding(.vertical, 8)
-    }
-
-    private func keyCap(label: String? = nil, image: String? = nil, key: String, primary: Bool = false,
-                        grouped: Bool = false, minWidth: CGFloat = 44) -> some View {
-        Button {
-            AppHaptics.impact(.light)
-            ctrlArmed = false
-            send(.key(key))
-        } label: {
-            ComposerQuickKeyLabel(text: label ?? key, imageName: image, primary: primary,
-                                  grouped: grouped, minWidth: minWidth)
-        }
-        .buttonStyle(ComposerQuickKeyButtonStyle())
-        // Only a real prompt/attachment transaction or pending prefill blocks
-        // keycaps; ordinary key writes are ordered without a cooldown.
-        .disabled(sending || pendingPrefill)
-        .accessibilityLabel(Text(key))
-    }
-
-    /// A cap that sends a raw byte SEQUENCE (a control byte or an escape sequence)
-    /// straight to the PTY via `pane.send_text` — for keys herdr's named allow-list
-    /// does not cover (Shift+Tab = `ESC[Z`, `^C` = `\u{03}`). Routed through the
-    /// `.rawSequence` action so it is delivered verbatim, not newline-refused.
-    private func rawCap(label: String, image: String? = nil, sequence: String, grouped: Bool = false) -> some View {
-        Button {
-            AppHaptics.impact(.light)
-            ctrlArmed = false
-            send(.rawSequence(sequence))
-        } label: {
-            ComposerQuickKeyLabel(text: label, imageName: image, grouped: grouped)
-        }
-        .buttonStyle(ComposerQuickKeyButtonStyle())
-        .disabled(sending || pendingPrefill)
-        .accessibilityLabel(Text(label))
-    }
-
-    /// One-shot Ctrl for direct terminal input and the reply field. Native terminal
-    /// encoding owns direct chords; `handleReplyChange` owns reply-field chords.
-    /// Tapping twice cancels without sending input.
-    private var ctrlCap: some View {
-        Button {
-            AppHaptics.selection()
-            withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) {
-                ctrlArmed.toggle()
-            }
-        } label: {
-            ComposerQuickKeyLabel(text: "ctrl", armed: ctrlArmed, grouped: true)
-        }
-        .buttonStyle(ComposerQuickKeyButtonStyle())
-        .disabled(sending || pendingPrefill)
-        .accessibilityLabel(Text(ctrlArmed ? "control armed" : "control"))
-        .accessibilityIdentifier("terminal-ctrl")
+        TerminalKeyRow(
+            ctrlArmed: $ctrlArmed,
+            isInputEnabled: !(sending || pendingPrefill),
+            onKey: { send(.key($0)) },
+            onRawSequence: { send(.rawSequence($0)) },
+            onJumpToLatest: { jumpToTailToken += 1 }
+        )
     }
     @ViewBuilder
     private var replyAttachmentStrip: some View {
@@ -9546,7 +9437,7 @@ struct TerminalPaneContent: View {
         // A dictation append (even a single-char first partial) must never be read as a
         // ctrl chord — only real typing arms and fires one.
         guard !replyDictating else { return }
-        guard ctrlArmed else { return }
+        guard !showingChat, ctrlArmed else { return }
         // Treat ONLY a clean single-char APPEND as a chord: `new` must be `old`
         // plus one trailing character. A mid-cursor insertion or paste (where the
         // added char is NOT the suffix) must NOT be read as a chord — otherwise

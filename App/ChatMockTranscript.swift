@@ -36,6 +36,7 @@ struct ChatViewMockHome: View {
             .task { SnapshotStress.startIfRequested() }
             .overlay(alignment: .topLeading) {
                 if ChatMockPromptLog.enabled { ChatMockPromptLogProbe() }
+                if UITestConfig.environment["HERDR_CHAT_UX_TOOLS"] == "1" { ChatUXToolsSendProbe() }
             }
     }
 }
@@ -54,6 +55,23 @@ private struct ChatMockPromptLogProbe: View {
             .accessibilityLabel(marked.isEmpty ? "none" : marked.joined(separator: ","))
             .onReceive(NotificationCenter.default.publisher(for: ChatMockPromptLog.markedNotification)) { _ in
                 marked = ChatMockPromptLog.shared.marked
+            }
+    }
+}
+
+/// For `ChatUXSmokeTests`: records real terminal key/text/prompt RPCs sent over the mock
+/// transport while `HERDR_CHAT_UX_TOOLS=1`, so UI tests verify which pane received each key.
+private struct ChatUXToolsSendProbe: View {
+    @State private var sends: [String] = ChatUXSmoke.recordedTerminalSends
+
+    var body: some View {
+        Color.clear.frame(width: 1, height: 1)
+            .allowsHitTesting(false)
+            .accessibilityElement()
+            .accessibilityIdentifier("chat-ux-terminal-sends")
+            .accessibilityLabel(sends.isEmpty ? "none" : sends.joined(separator: ";"))
+            .onReceive(NotificationCenter.default.publisher(for: ChatUXSmoke.terminalSendNotification)) { _ in
+                sends = ChatUXSmoke.recordedTerminalSends
             }
     }
 }

@@ -126,6 +126,8 @@ final class ChatUXSmokeTests: XCTestCase {
         }
         app.buttons["chat-tool-terminal"].tap()
         XCTAssertTrue(element(app, "terminal-surface").exists(within: 5))
+        let sideKeys = element(app, "chat-tool-terminal-keys")
+        XCTAssertTrue(sideKeys.exists(within: 5), app.debugDescription)
         record(app, "Chat tools - terminal", fullScreen: true)
         let create = app.buttons["chat-tool-terminal-new"]
         let copy = app.buttons["chat-tool-terminal-copy-pane-id"]
@@ -139,6 +141,20 @@ final class ChatUXSmokeTests: XCTestCase {
         app.buttons["chat-tool-terminal-picker"].tap()
         app.menuEntry("chat-tool-terminal-tab-w9:p21", label: "Terminal 1").tap()
         XCTAssertTrue(poll(5, every: 0.1) { copy.label == first })
+        let shellSurface = element(app, "chat-tool-shell-terminal-surface")
+        XCTAssertTrue(shellSurface.exists(within: 5), app.debugDescription)
+        XCTAssertGreaterThanOrEqual(sideKeys.frame.minY, shellSurface.frame.maxY - 2,
+                                    "Side key row must sit below the shared shell, not cover it")
+        sideKeys.buttons["Escape"].firstMatch.tap()
+        sideKeys.buttons["Enter"].firstMatch.tap()
+        let sends = element(app, "chat-ux-terminal-sends")
+        XCTAssertTrue(poll(5, every: 0.1) {
+            sends.label.contains("pane.send_text:w9:p21:1b") && sends.label.contains("pane.send_text:w9:p21:0d")
+        }, "Expected Escape and Enter on shell w9:p21, got: \(sends.label)")
+        XCTAssertFalse(sends.label.contains("w9:p1"),
+                       "Shell keys must never reach the agent pane: \(sends.label)")
+        XCTAssertFalse(sends.label.contains("agent.prompt"),
+                       "Side Return must never submit a chat prompt: \(sends.label)")
         record(app, "Chat tools - shared shell", fullScreen: true)
         app.buttons["chat-tool-prompts"].tap()
         let reuse = app.buttons.matching(NSPredicate(format: "label == %@", "Add to draft")).firstMatch
@@ -150,6 +166,71 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertTrue(draft.exists(within: 5))
         XCTAssertEqual(draft.value as? String, "Check typography and wrapped tables.")
         XCTAssertTrue(poll(5, every: 0.1) { abs(chat.frame.width - initialWidth) < 1 })
+    }
+
+    func testSideTerminalKeysRouteToSelectedShellAndPreserveDraft() {
+        let wide = UIDevice.current.userInterfaceIdiom == .pad
+        if wide {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            rotated = true
+        }
+        let app = launch(environment: ["HERDR_CHAT_UX_TOOLS": "1", "HERDR_CHAT_UX_STATIC": "1"])
+        XCTAssertTrue(app.staticTexts["chat-model"].exists(within: 12), app.debugDescription)
+
+        let draft = app.textViews["terminal-reply-input"]
+        XCTAssertTrue(draft.exists(within: 5), app.debugDescription)
+        draft.tap()
+        draft.typeText("keep this draft")
+        XCTAssertEqual(draft.value as? String, "keep this draft")
+
+        app.buttons["chat-tools-toggle"].tap()
+        app.buttons["chat-tool-terminal"].tap()
+
+        let agentSurface = element(app, "terminal-surface")
+        XCTAssertTrue(agentSurface.exists(within: 5), app.debugDescription)
+        let keys = element(app, "chat-tool-terminal-keys")
+        XCTAssertTrue(keys.exists(within: 5), app.debugDescription)
+        let esc = keys.buttons["Escape"].firstMatch
+        let enter = keys.buttons["Enter"].firstMatch
+        XCTAssertTrue(esc.exists(within: 5), app.debugDescription)
+        XCTAssertTrue(enter.exists(within: 5), app.debugDescription)
+        XCTAssertGreaterThanOrEqual(keys.frame.minY, agentSurface.frame.maxY - 2,
+                                    "Side key row must sit below the agent terminal, not cover it")
+        record(app, wide ? "Side terminal keys - iPad agent" : "Side terminal keys - iPhone agent", fullScreen: true)
+
+        let create = app.buttons["chat-tool-terminal-new"]
+        let copy = app.buttons["chat-tool-terminal-copy-pane-id"]
+        XCTAssertTrue(create.exists(within: 5), app.debugDescription)
+        let agentCopyLabel = copy.label
+        create.tap()
+        XCTAssertTrue(poll(5, every: 0.1) { copy.exists && copy.label != agentCopyLabel }, app.debugDescription)
+        let shellSurface = element(app, "chat-tool-shell-terminal-surface")
+        XCTAssertTrue(shellSurface.exists(within: 5), app.debugDescription)
+        XCTAssertTrue(esc.exists(within: 5) && esc.isHittable, app.debugDescription)
+        XCTAssertTrue(enter.exists(within: 5) && enter.isHittable, app.debugDescription)
+        XCTAssertGreaterThanOrEqual(keys.frame.minY, shellSurface.frame.maxY - 2,
+                                    "Side key row must sit below the shared shell, not cover it")
+
+        esc.tap()
+        enter.tap()
+
+        let sends = element(app, "chat-ux-terminal-sends")
+        XCTAssertTrue(poll(5, every: 0.1) {
+            sends.label.contains("pane.send_text:w9:p21:1b") && sends.label.contains("pane.send_text:w9:p21:0d")
+        }, "Expected Escape and Enter on shell w9:p21, got: \(sends.label)")
+        XCTAssertFalse(sends.label.contains("w9:p1"),
+                       "Shell keys must never reach the agent pane: \(sends.label)")
+        XCTAssertFalse(sends.label.contains("agent.prompt"),
+                       "Side Return must never submit the chat reply: \(sends.label)")
+        record(app, wide ? "Side terminal keys - iPad shell" : "Side terminal keys - iPhone shell", fullScreen: true)
+
+        if !wide {
+            let close = app.buttons["chat-tools-close"]
+            if close.exists { close.tap() }
+        }
+        XCTAssertTrue(draft.exists(within: 5), app.debugDescription)
+        XCTAssertEqual(draft.value as? String, "keep this draft",
+                       "Side terminal Return must leave the chat reply draft intact")
     }
 
     func testChatToolsFloatingPanelAndInlineMedia() {
