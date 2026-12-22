@@ -94,6 +94,13 @@ final class ReplyListener: ObservableObject {
     private var routeChangeObserver: NSObjectProtocol?
     private var remoteCommandTokens: [Any] = []
 
+    /// Seconds on a clock that keeps counting while the phone sleeps. `systemUptime` stops
+    /// then, so a reply paused from the lock screen stayed resumable for hours and a car's
+    /// Play could start it (#1390).
+    private static func now() -> TimeInterval {
+        TimeInterval(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000_000
+    }
+
     private var currentPhase: ReplyListenPhase {
         switch state {
         case .idle:
@@ -103,7 +110,7 @@ final class ReplyListener: ObservableObject {
         case .playing:
             return .playing
         case .paused:
-            let info = pauseInfo ?? (source: .inApp, pausedAt: ProcessInfo.processInfo.systemUptime)
+            let info = pauseInfo ?? (source: .inApp, pausedAt: Self.now())
             return .paused(source: info.source, pausedAt: info.pausedAt)
         case .failed:
             return .failed
@@ -251,7 +258,7 @@ final class ReplyListener: ObservableObject {
             synth.pauseSpeaking(at: .word)
         }
         stopProgressTimer()
-        pauseInfo = (source: source, pausedAt: ProcessInfo.processInfo.systemUptime)
+        pauseInfo = (source: source, pausedAt: Self.now())
         state = .paused
         syncRemoteControls()
     }
@@ -551,7 +558,7 @@ final class ReplyListener: ObservableObject {
     // MARK: - Lock Screen / Now Playing
 
     private func syncRemoteControls() {
-        let now = ProcessInfo.processInfo.systemUptime
+        let now = Self.now()
         let phase = currentPhase
         let commandState = ReplyListenPolicy.remoteCommandState(for: phase, now: now)
 
@@ -587,7 +594,7 @@ final class ReplyListener: ObservableObject {
     }
 
     private func expireRemotePauseIfNeeded() {
-        let now = ProcessInfo.processInfo.systemUptime
+        let now = Self.now()
         guard case .paused = currentPhase,
               !ReplyListenPolicy.remoteCommandState(for: currentPhase, now: now).registered else {
             return
@@ -596,7 +603,7 @@ final class ReplyListener: ObservableObject {
     }
 
     private func updateNowPlayingInfo() {
-        let now = ProcessInfo.processInfo.systemUptime
+        let now = Self.now()
         guard ReplyListenPolicy.shouldPublishNowPlaying(for: currentPhase, now: now) else {
             clearNowPlayingInfo()
             return
@@ -618,7 +625,7 @@ final class ReplyListener: ObservableObject {
     }
 
     private func handleRemoteCommand(_ command: ReplyListenRemoteCommand) -> MPRemoteCommandHandlerStatus {
-        let now = ProcessInfo.processInfo.systemUptime
+        let now = Self.now()
         switch ReplyListenPolicy.handleRemoteCommand(command, phase: currentPhase, now: now) {
         case .resume:
             resume()
