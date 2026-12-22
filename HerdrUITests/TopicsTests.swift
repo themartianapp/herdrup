@@ -887,7 +887,9 @@ final class TopicsTests: XCTestCase {
     /// A send still running when the reader opens the Terminal and comes back: the remounted
     /// chat shows it running, Send held, until it settles; one Gram and one message, not two.
     func testASendInFlightIsNotSentAgainAfterTheTerminal() {
-        let app = launch("chatview", ["HERDR_MOCK_PICKED_FILE": "1", "HERDR_MOCK_TOPICS_SEND_DELAY": "12"])
+        // Long enough that the trip to the Terminal and back fits on an overloaded Mac, where
+        // 12 s ran out before the chat was back.
+        let app = launch("chatview", ["HERDR_MOCK_PICKED_FILE": "1", "HERDR_MOCK_TOPICS_SEND_DELAY": "30"])
         let chip = openTopicWithAFile("t-board", "Q4 board pack", in: app)
         let field = app.textViews["topic-composer-input"]
         field.tap()
@@ -908,7 +910,7 @@ final class TopicsTests: XCTestCase {
         XCTAssertEqual(probe("topic-send-calls", in: app).label, "none", "the message is still on its way")
         XCTAssertFalse(send.isEnabled, "Send waits for the running send")
         send.tap()
-        XCTAssertTrue(poll(25, every: 0.3) { !chip.exists }, "the send settles and the chip clears")
+        XCTAssertTrue(poll(45, every: 0.3) { !chip.exists }, "the send settles and the chip clears")
         let sends = probe("topic-send-calls", in: app)
         XCTAssertTrue(poll(5, every: 0.3) { sends.label.contains("Only once") }, "the message reached the topic")
         XCTAssertFalse(sends.label.contains("\n---\n"), "once: \(sends.label)")
