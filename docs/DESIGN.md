@@ -238,6 +238,11 @@ revision that replaces the fast-tier `smoke` with `mac-evidence/full/iphone-3` i
 posted on a canary head, it joins branch protection and a follow-up removes its classes from
 iphone-app/iphone-terminal, leaving three shards of ~1550-1610 s each.
 
+A shard holds one test bundle. When `HerdrFontTests` and `HerdrUITests` share a job, the
+simulator that ran the font tests often refuses to launch the UI test runner, and the job fails
+with no failed test. `font` (every `HerdrFontTests` class) is staged too: `iphone-terminal` keeps
+its copy until macserve's policy runs `font`.
+
 The UI-test template runs a shard's `-only-testing` selectors as one `xcodebuild test`;
 [`Tools/ci/test_macserve_shards.py`](../Tools/ci/test_macserve_shards.py) fails the Linux job
 when a test class is in no shard. The script shards run what a plain selector list cannot:
@@ -268,16 +273,16 @@ paths included, says `ui=true`.
 **The `smoke` shard is the fast tier's.** macserve's two-tier matrix will run it on every push,
 drafts included, on an iPhone 18 Pro from the head's one prebuilt app, while the shards
 above become the full tier, which runs only on the final head before merge. Until macserve's
-policy names it, macserve ignores it. It lists 30 selectors (36 tests, about 7.4 minutes of
+policy names it, macserve ignores it. It lists 29 selectors (about 7.4 minutes of
 test time at #694's durations) on the critical paths: launch and onboarding, pairing and the
-live connection, the agent list, the terminal (type, scroll, resize, drop, the memory budget),
+live connection, the agent list, the terminal (type, scroll, resize, drop),
 Chat (open, send, older pages, landing after a background round trip, an ask card, the question
 sheet), Gram (open at the newest, post, open a file), the guest pane and guest Gram, Settings,
 the server-update card, and the Gram and Chat width handles, which check the compact layout on
 iPhone and the split columns on iPad. It includes a test from each class with a real
 regression in history (`GuestGramPaneTests` and `AgentAvatarUITests` on #702,
-`TerminalMemoryTests` for #687, `ChatViewTests` and the question sheet for #686 and #711) and
-leaves out the known flakes (#685, #705, the iPad width readout and Duo draft) and the
+`ChatViewTests` and the question sheet for #686 and #711) and
+leaves out the font tests (`TerminalMemoryTests` for #687 runs in the full tier), the known flakes (#685, #705, the iPad width readout and Duo draft) and the
 four-minute `PagingTests`. Smoke is a subset: `test_macserve_shards.py` checks that each smoke
 selector's class also runs in an iPhone shard, so a green smoke never stands in for the full
 tier, which still gates the merge.
