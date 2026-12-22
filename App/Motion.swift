@@ -36,6 +36,13 @@ enum AppMotion {
         return reduceMotion ? .easeInOut(duration: 0.15) : .smooth(duration: 0.3)
     }
 
+    /// The overlay sidebar sliding over the pane (Messages on an unfolded phone): a quick,
+    /// barely bouncing spring, about 0.2 s to settle by eye, also finishing a released drag.
+    static func sidebarOverlay(reduceMotion: Bool) -> Animation? {
+        guard allowed else { return nil }
+        return reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.24, dampingFraction: 0.9)
+    }
+
     /// Fast ease for tactile button presses and row selection highlights.
     static func press(reduceMotion: Bool) -> Animation? {
         guard allowed else { return nil }

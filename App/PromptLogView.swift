@@ -517,7 +517,7 @@ struct PromptLogSheet: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showEarlier = false
-    @State private var rowSwipes = RowSwipeController(edge: .trailing)
+    @State private var rowSwipes = RowSwipeController()
 
     var body: some View {
         VStack(spacing: 0) {

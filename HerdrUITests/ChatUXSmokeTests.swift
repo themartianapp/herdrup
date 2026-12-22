@@ -1451,7 +1451,8 @@ final class ChatUXSmokeTests: XCTestCase {
                 XCTAssertEqual(left.frame.midX, column.frame.minX, accuracy: 1, "the left handle sits on the column's edge")
                 XCTAssertEqual(right.frame.midX, column.frame.maxX, accuracy: 1, "the right handle sits on the column's edge")
             } else {
-                // Full (a portrait iPad's chat is narrower than Readable): the bands stay
+                // Full (a portrait iPad's chat, under the floating sidebar, is about as wide
+                // as Wide; a narrow window's is narrower): the bands stay
                 // inside the chat, clear of the sidebar and the window edge.
                 XCTAssertGreaterThanOrEqual(left.frame.minX, chat.frame.minX - 0.5, "the left handle stays inside the chat")
                 XCTAssertLessThanOrEqual(right.frame.maxX, chat.frame.maxX + 0.5, "the right handle stays inside the chat")
@@ -1570,31 +1571,43 @@ final class ChatUXSmokeTests: XCTestCase {
     }
 
     /// A chat narrower than 760 pt, too narrow for the 560 pt minimum to leave 200 pt to drag
-    /// (a portrait iPad's beside the sidebar), still narrows by 200 pt from either edge, and
-    /// widens back to Full. Owner, 2026-11-12: the handles did nothing on iPhone Duo, whose
-    /// chat held wide is 547 pt beside the sidebar, under the 560 pt minimum. That case is
-    /// dragged on the Duo itself by Tools/ci/duo-column.sh (macserve shard duo-column), since
-    /// XCUITest cannot unfold the simulator.
+    /// (a portrait iPad's beside the docked chat tools: the sidebar floats over it in portrait),
+    /// still narrows by 200 pt from either edge, and widens back to Full. Owner, 2026-11-12:
+    /// the handles did nothing on iPhone Duo, whose chat held wide is 547 pt beside the
+    /// sidebar, under the 560 pt minimum. That case is dragged on the Duo itself by
+    /// Tools/ci/duo-column.sh (macserve shard duo-column), since XCUITest cannot unfold the
+    /// simulator.
     func testANarrowChatStillNarrowsBy200Points() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "the chat width is resizable on regular width only")
-        let app = launch(environment: ["HERDR_COLUMN_WIDTH_READOUT_HOLD": "8"])
+        let app = launch(environment: ["HERDR_COLUMN_WIDTH_READOUT_HOLD": "8", "HERDR_CHAT_UX_TOOLS": "1",
+                                       "HERDR_CHAT_UX_STATIC": "1"])
         let chat = element(app, "chat-width-area")
         let column = element(app, "chat-column")
         let left = element(app, "chat-width-handle-left")
         let right = element(app, "chat-width-handle-right")
         XCTAssertTrue(right.exists(within: 10), app.debugDescription)
         XCTAssertTrue(left.exists, app.debugDescription)
+        // The tools docked beside the chat take a sidebar's width from it.
+        let wholeChat = chat.frame.width
+        app.buttons["chat-tools-toggle"].tap()
+        let toolsEdge = element(app, "chat-tools-resize")
+        XCTAssertTrue(toolsEdge.exists(within: 5), "the tools dock beside the chat")
+        // At their default width (400 pt): the stored one outlives a run.
+        toolsEdge.doubleTap()
+        settle({ chat.frame.width }, until: { $0 < wholeChat - 100 })
+        chat.waitForSettledFrame()
         let available = chat.frame.width
         XCTAssertTrue((400..<760).contains(available),
-                      "a portrait iPad's chat beside the sidebar is between 400 and 760 pt wide: \(available)")
+                      "a portrait iPad's chat beside the docked tools is between 400 and 760 pt wide: \(available)")
         let full = settle({ column.frame.width }, until: { abs($0 - available) < 0.5 })
         XCTAssertEqual(full, available, accuracy: 0.5, "Wide shows as Full: the whole chat")
         record(app, "Narrow chat at Full (\(Int(available)) pt) before the drag")
 
         // 150 pt inwards would narrow it by 300: held to 200 below the whole width.
         let narrowest = (available - 200).rounded()
+        // In the band's leading part: its trailing half lies under the tools' divider.
         let rightStart = app.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: right.frame.midX - app.frame.minX, dy: right.frame.midY - app.frame.minY))
+            .withOffset(CGVector(dx: right.frame.minX + 10 - app.frame.minX, dy: right.frame.midY - app.frame.minY))
         rightStart.press(forDuration: 0.2, thenDragTo: rightStart.withOffset(CGVector(dx: -150, dy: 0)))
         // The readout first, straight off the release: it stays only for the hold, and three
         // slow frame queries before it once outlasted that (#681, job j_7d38e2ee).

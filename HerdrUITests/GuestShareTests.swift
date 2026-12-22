@@ -448,7 +448,9 @@ final class GuestShareTests: XCTestCase {
 
     /// iPad with the sidebar hidden: the round Show sidebar button must not cover the person
     /// page's Back (#1116 post-merge P1), whose bar is a `SectionTopBar`, not the pane header.
-    /// Through the home shell (`sharedaccesshome`): Settings alone has no sidebar to hide.
+    /// Through the home shell (`sharedaccesshome`): Settings alone has no sidebar to hide. A
+    /// portrait iPad floats the sidebar and choosing Shared access put it away; a wide
+    /// landscape window stands it beside the page until Hide sidebar.
     func testHiddenSidebarLeavesThePersonPagesBackReachable() throws {
         guard UIDevice.current.userInterfaceIdiom == .pad else {
             throw XCTSkip("the floating sidebar and its Show sidebar button are iPad-only")
@@ -460,10 +462,14 @@ final class GuestShareTests: XCTestCase {
         let sharedAccess = app.staticTexts["Shared access"].firstMatch
         XCTAssertTrue(sharedAccess.waitForHittable(timeout: Self.actionTimeout), "Settings should list Shared access")
         sharedAccess.tap()
+        XCTAssertTrue(app.sidebarScrim.gone(within: Self.actionTimeout), "choosing a page puts a floating sidebar away")
+        let floating = app.sidebarToggle("Hide sidebar") == nil
         openPerson("Nike")
         let hide = app.buttons["Hide sidebar"].firstMatch
-        XCTAssertTrue(hide.waitForHittable(timeout: Self.actionTimeout), "the sidebar offers Hide sidebar")
-        hide.tap()
+        if !floating {
+            XCTAssertTrue(hide.waitForHittable(timeout: Self.actionTimeout), "the sidebar offers Hide sidebar")
+            hide.tap()
+        }
         let show = app.buttons["Show sidebar"].firstMatch
         let back = element("guest-person-back")
         XCTAssertTrue(show.waitForHittable(timeout: Self.actionTimeout), "Show sidebar appears once the sidebar is hidden")
@@ -473,6 +479,7 @@ final class GuestShareTests: XCTestCase {
         // The hidden state is remembered across launches: bring the sidebar back first.
         show.tap()
         XCTAssertTrue(hide.waitForHittable(timeout: Self.actionTimeout), "Show sidebar brings the sidebar back")
+        if floating { app.dismissOverlaySidebar() }
         XCTAssertFalse(showFrame.intersects(backFrame), "Show sidebar \(showFrame) covers Back \(backFrame)")
     }
 

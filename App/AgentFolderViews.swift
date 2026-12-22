@@ -3,7 +3,7 @@ import UIKit
 import HerdrKit
 
 // Agent folders and stars in the Agents list (herdrup#552, proposal B): the folder row, its
-// picture, and the swipe-right actions on an agent row.
+// picture, and the swipe-left actions on an agent row.
 
 /// A folder as one row: its agents' avatars, the name and agent count, the line that says who
 /// needs you, and the amber (waiting) and red (stopped) counts. Drawn to the agent card's
@@ -158,13 +158,8 @@ struct AgentFolderPicture: View {
     }
 }
 
-/// Which edge of a row holds its swipe actions.
-enum RowSwipeEdge {
-    case leading
-    case trailing
-}
-
-/// One action behind a row, revealed by swiping.
+/// One action behind a row, revealed by swiping: a small `tint` circle with its icon in `ink`,
+/// named `title` for VoiceOver.
 struct RowSwipeAction: Identifiable {
     let title: String
     let systemImage: String
@@ -176,29 +171,32 @@ struct RowSwipeAction: Identifiable {
 }
 
 extension View {
-    /// Swipe right to reveal `actions` at the row's leading edge (Mail's leading swipe). No
-    /// actions, no swipe. The swipe itself is `swipes`' one pan on the list's scroll view; this
-    /// row observes only its own `RowSwipeController.Box`, so a swipe redraws that row only.
-    func leadingSwipeActions(_ actions: [RowSwipeAction], id: String,
-                             in swipes: RowSwipeController) -> some View {
-        modifier(RowSwipeActionsModifier(edge: .leading, actions: actions, id: id, swipes: swipes))
-    }
-
-    /// Swipe left to reveal `actions` at the row's trailing edge.
+    /// Swipe left to reveal `actions` at the row's trailing edge, as in Messages and Mail.
+    /// `actions[0]` sits next to the row, the rest outward toward the edge (Messages: Hide
+    /// Alerts, then Delete). No actions, no swipe. The swipe itself is `swipes`' one pan on the
+    /// list's scroll view; this row observes only its own `RowSwipeController.Box`, so a swipe
+    /// redraws that row only.
     func trailingSwipeActions(_ actions: [RowSwipeAction], id: String,
                               in swipes: RowSwipeController) -> some View {
-        modifier(RowSwipeActionsModifier(edge: .trailing, actions: actions, id: id, swipes: swipes))
+        modifier(RowSwipeActionsModifier(actions: actions, id: id, swipes: swipes))
     }
 }
 
+/// Messages' row swipe: the row slides left on a raised rounded fill and its actions come up
+/// beside it as small circles (`swipeActionCircle`, each in a 44 pt touch target), the colour
+/// only on the circles. No full-height coloured blocks.
 private struct RowSwipeActionsModifier: ViewModifier {
-    let edge: RowSwipeEdge
     let actions: [RowSwipeAction]
     let id: String
     let swipes: RowSwipeController
 
-    private static let actionWidth: CGFloat = 76
-    private var revealWidth: CGFloat { CGFloat(actions.count) * Self.actionWidth }
+    private static let touch = DesignTokens.Size.topBarRow
+    private static let spacing = DesignTokens.Space.stackTight
+    private static let inset = DesignTokens.Space.stackMedium
+    private var revealWidth: CGFloat {
+        let count = CGFloat(actions.count)
+        return count * Self.touch + (count - 1) * Self.spacing + 2 * Self.inset
+    }
 
     func body(content: Content) -> some View {
         if actions.isEmpty {
@@ -206,39 +204,45 @@ private struct RowSwipeActionsModifier: ViewModifier {
         } else {
             let box = swipes.box(id)
             let width = revealWidth
-            let offset: CGFloat = switch edge {
-            case .leading:
-                min(max(0, (box.revealed ? width : 0) + box.drag), width + 24)
-            case .trailing:
-                max(min(0, (box.revealed ? -width : 0) + box.drag), -(width + 24))
-            }
-            let revealedNow = edge == .leading ? offset > 0 : offset < 0
-            // The actions sit behind the row, as tall as it, and show as it slides.
+            let offset = max(min(0, (box.revealed ? -width : 0) + box.drag), -(width + 24))
+            let revealedNow = offset < 0
+            // How far the row has uncovered its actions: the circles grow and fade in with it.
+            let progress = min(1, abs(offset) / width)
+            // The row lifts onto a rounded raised fill while it is off its place, and the
+            // actions sit behind it, centred on its height, showing as it slides.
             content
+                .background {
+                    if revealedNow {
+                        RoundedRectangle(cornerRadius: DesignTokens.Radius.selection, style: .continuous)
+                            .fill(Palette.surfaceRaised)
+                    }
+                }
                 .offset(x: offset)
-                .background(alignment: edge == .leading ? .leading : .trailing) {
+                .background(alignment: .trailing) {
                     if revealedNow || box.revealed {
-                        HStack(spacing: 0) {
+                        HStack(spacing: Self.spacing) {
                             ForEach(actions) { action in
                                 Button {
                                     swipes.close(id)
                                     action.action()
                                 } label: {
-                                    VStack(spacing: 4) {
-                                        Image(systemName: action.systemImage)
-                                            .font(.system(size: 17, weight: .semibold))
-                                        Text(action.title)
-                                            .font(Typography.app(12, .semibold))
-                                    }
-                                    .foregroundStyle(action.ink)
-                                    .frame(width: Self.actionWidth)
-                                    .frame(maxHeight: .infinity)
-                                    .background(action.tint)
+                                    Image(systemName: action.systemImage)
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(action.ink)
+                                        .frame(width: DesignTokens.Size.swipeActionCircle,
+                                               height: DesignTokens.Size.swipeActionCircle)
+                                        .background(Circle().fill(action.tint))
+                                        .scaleEffect(0.6 + 0.4 * progress)
+                                        .opacity(progress)
+                                        .frame(width: Self.touch, height: Self.touch)
+                                        .contentShape(Circle())
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel(action.title)
                                 .accessibilityIdentifier(action.identifier)
                             }
                         }
+                        .padding(.horizontal, Self.inset)
                     }
                 }
                 .overlay {
@@ -259,14 +263,15 @@ private struct RowSwipeActionsModifier: ViewModifier {
     }
 }
 
-/// The swipe-right gesture of the Agents list's rows (herdrup#552): ONE horizontal
-/// `UIPanGestureRecognizer` on the list's `UIScrollView`, like a table view's swipe, rather
-/// than a gesture on every row.
+/// The swipe-left gesture of a list's rows (the Agents list, herdrup#552; the prompt log): ONE
+/// horizontal `UIPanGestureRecognizer` on the list's `UIScrollView`, like a table view's
+/// swipe, rather than a gesture on every row.
 ///
 /// A gesture on each row does not work in the roster: a SwiftUI `DragGesture` on the rows
 /// never saw a swipe inside the ScrollView (CI run 40477652920). This pan is UIKit's alone:
 /// SwiftUI's gesture graph never sees it, the scroll view's own pan runs beside it untouched,
-/// and it begins only for a sideways swipe that starts on a row with actions.
+/// and it begins only for a sideways swipe that starts on a row with actions. In the overlay
+/// sidebar that swipe is the row's, never the sidebar's close drag (`startsOnRow(at:)`).
 ///
 /// Not observable itself: each row observes its own `Box`, so a swipe redraws one row.
 @MainActor
@@ -278,7 +283,6 @@ final class RowSwipeController: NSObject, UIGestureRecognizerDelegate {
         var revealed = false
     }
 
-    private let edge: RowSwipeEdge
     private var boxes: [String: Box] = [:]
     /// The swipeable rows' markers now in a window.
     private let markers = NSHashTable<RowSwipeMarkerView>.weakObjects()
@@ -294,17 +298,26 @@ final class RowSwipeController: NSObject, UIGestureRecognizerDelegate {
         AppMotion.smooth(reduceMotion: UIAccessibility.isReduceMotionEnabled)
     }
 
-    init(edge: RowSwipeEdge = .leading) {
-        self.edge = edge
-        super.init()
-    }
-
     /// The row's box, made on first use. A plain dictionary write: it invalidates nothing.
     func box(_ id: String) -> Box {
         if let box = boxes[id] { return box }
         let box = Box()
         boxes[id] = box
         return box
+    }
+
+    /// Whether a row is being swiped or has its actions open: a sideways drag in the list is
+    /// the rows' then (`SidebarSlide` leaves the overlay sidebar in place for it).
+    var isEngaged: Bool {
+        swiping != nil || boxes.values.contains { $0.revealed || $0.drag != 0 }
+    }
+
+    /// Whether `point`, in window coordinates (SwiftUI's `.global`), lies on a row with swipe
+    /// actions: a drag starting there is the row's, so the overlay sidebar does not close.
+    func startsOnRow(at point: CGPoint) -> Bool {
+        markers.allObjects.contains { marker in
+            marker.window != nil && marker.bounds.contains(marker.convert(point, from: nil))
+        }
     }
 
     func add(_ marker: RowSwipeMarkerView) { markers.add(marker) }
@@ -360,10 +373,7 @@ final class RowSwipeController: NSObject, UIGestureRecognizerDelegate {
             let targetBox = box(swipe.id)
             targetBox.drag = translation
             let width = swipe.revealWidth
-            let pastThreshold: Bool = switch edge {
-            case .leading: (targetBox.revealed ? width : 0) + translation > width / 2
-            case .trailing: (targetBox.revealed ? -width : 0) + translation < -width / 2
-            }
+            let pastThreshold = (targetBox.revealed ? -width : 0) + translation < -width / 2
             if pastThreshold != crossedThreshold {
                 crossedThreshold = pastThreshold
                 if AppMotion.allowed {
@@ -379,10 +389,7 @@ final class RowSwipeController: NSObject, UIGestureRecognizerDelegate {
             // Where a flick would carry the row, as SwiftUI's predictedEndTranslation does.
             let predicted = translation + pan.velocity(in: pan.view).x * 0.2
             let box = self.box(id)
-            let shouldReveal: Bool = switch edge {
-            case .leading: (box.revealed ? width : 0) + predicted > width / 2
-            case .trailing: (box.revealed ? -width : 0) + predicted < -width / 2
-            }
+            let shouldReveal = (box.revealed ? -width : 0) + predicted < -width / 2
             withAnimation(Self.spring) {
                 box.revealed = shouldReveal
                 box.drag = 0
@@ -400,12 +407,14 @@ final class RowSwipeController: NSObject, UIGestureRecognizerDelegate {
 
     // MARK: UIGestureRecognizerDelegate
 
-    /// Only a sideways swipe that starts on a row with actions; anything else stays the list's.
+    /// Only a sideways swipe that starts on a row with actions: leftward to open it, either way
+    /// on a row already open. A mostly vertical drag, or one off the rows, stays the list's.
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard gestureRecognizer === pan, let pan, let view = pan.view else { return false }
         let velocity = pan.velocity(in: view)
-        guard abs(velocity.x) > abs(velocity.y) * 1.5 else { return false }
-        return row(at: pan.location(in: view), in: view) != nil
+        guard abs(velocity.x) > abs(velocity.y) * 1.5,
+              let marker = row(at: pan.location(in: view), in: view) else { return false }
+        return velocity.x < 0 || boxes[marker.rowID]?.revealed == true
     }
 
     /// The scroll view's own pan is left exactly as it is.

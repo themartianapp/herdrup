@@ -37,6 +37,80 @@ final class DuoTransitionTests: TerminalInteractionTestCase {
                        "Only the front pane's editor may be the reply input \(when)", file: file, line: line)
     }
 
+    /// Where the front pane is drawn: its terminal surfaces and its reply editor.
+    private func paneFrames() -> [CGRect] {
+        var frames = app.descendants(matching: .any).matching(identifier: "terminal-surface")
+            .allElementsBoundByIndex.map(\.frame)
+        frames.append(app.textViews["terminal-reply-input"].frame)
+        return frames
+    }
+
+    /// The sidebar floats over the pane, as Messages' does, instead of narrowing it, in a
+    /// portrait iPad window (the fixture's `regular`: this shard's 13-inch iPad, 1032 pt wide,
+    /// still overlays, as iPadOS does in portrait) and on the unfolded phone (`duo`, regular
+    /// width in 669 pt). Opening it leaves the pane exactly where it was and dims it; a tap on
+    /// the dimmed pane puts the sidebar away, so does a leftward drag on the panel off its
+    /// rows, and so does choosing an agent in it.
+    func testSidebarFloatsOverThePaneInPortraitAndOnTheDuo() throws {
+        try start()
+        let scrim = app.sidebarScrim
+        let bravo = app.descendants(matching: .any)["agent-row-ix:b"]
+        for layout in ["regular", "duo"] {
+            transition(layout)
+            _ = try editor("terminal-reply-input")
+            XCTAssertFalse(scrim.exists, "\(layout): with an agent open the sidebar starts away")
+            let show = try XCTUnwrap(onscreen("Show sidebar", requiringHittable: true),
+                                     "\(layout): the pane header offers the sidebar")
+            let before = paneFrames()
+            attach("\(layout)-sidebar-closed")
+
+            show.tap()
+            XCTAssertTrue(scrim.exists(within: 5), "\(layout): the pane dims under the sidebar")
+            // Both fixture agents are idle, and the Idle group starts collapsed.
+            if !bravo.exists {
+                let idle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch
+                XCTAssertTrue(idle.waitForHittable(timeout: 5), "\(layout): the panel's own rows take taps")
+                idle.tap()
+            }
+            XCTAssertTrue(bravo.waitForHittable(timeout: 5), "\(layout): the roster comes out over the pane")
+            bravo.waitForSettledFrame()
+            XCTAssertNotNil(onscreen("Hide sidebar", requiringHittable: true),
+                            "\(layout): the sidebar offers to go away")
+            XCTAssertEqual(paneFrames(), before, "\(layout): opening the sidebar must not move or narrow the pane")
+            attach("\(layout)-sidebar-open")
+
+            // A tap on the dimmed pane, past the panel, puts it away.
+            scrim.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+            XCTAssertTrue(poll(5, every: 0.1) { !scrim.exists }, "\(layout): a tap outside closes the sidebar")
+            XCTAssertNotNil(onscreen("Show sidebar", requiringHittable: true),
+                            "\(layout): the pane's own toggle is back")
+            XCTAssertTrue(bravo.waitForNotHittable(timeout: 5), "\(layout): the roster has left the screen")
+            XCTAssertEqual(paneFrames(), before, "\(layout): closing the sidebar must not move the pane")
+            attach("\(layout)-sidebar-tapped-away")
+        }
+
+        // A leftward drag on the panel's empty space, below the two rows, takes it away. (A
+        // drag that starts on a row with swipe actions is the row's: AgentFoldersTests.)
+        try XCTUnwrap(onscreen("Show sidebar", requiringHittable: true)).tap()
+        XCTAssertTrue(bravo.waitForHittable(timeout: 5))
+        bravo.waitForSettledFrame()
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let empty = origin.withOffset(CGVector(dx: bravo.frame.midX, dy: app.frame.minY + app.frame.height * 0.7))
+        empty.press(forDuration: 0.05, thenDragTo: empty.withOffset(CGVector(dx: -bravo.frame.width, dy: 0)))
+        XCTAssertTrue(poll(5, every: 0.1) { !scrim.exists }, "A leftward drag on the panel closes it")
+        XCTAssertTrue(bravo.waitForNotHittable(timeout: 5), "The dragged-away roster has left the screen")
+        attach("duo-sidebar-dragged-away")
+
+        // Choosing an agent fronts it and puts the sidebar away.
+        try XCTUnwrap(onscreen("Show sidebar", requiringHittable: true)).tap()
+        XCTAssertTrue(bravo.waitForHittable(timeout: 5))
+        bravo.tap()
+        XCTAssertTrue(poll(5, every: 0.1) { !scrim.exists }, "Choosing an agent closes the sidebar")
+        XCTAssertTrue(poll(5, every: 0.1) { (self.probe()["pane"] as? String) == "ix:b" },
+                      "The chosen agent is in the pane: \(probe())")
+        attach("duo-sidebar-picked-agent")
+    }
+
     func testTerminalDraftAndStreamSurviveCompactRegularTransitions() throws {
         try start()
         let draft = "Keep this unsent terminal reply"
@@ -61,10 +135,13 @@ final class DuoTransitionTests: TerminalInteractionTestCase {
         }
 
         for section in ["Gram", "Settings"] {
+            // Portrait: the sidebar floats over the pane and is away while an agent is open.
+            app.showSidebarIfHidden()
             try XCTUnwrap(onscreen(section, requiringHittable: true)).tap()
             XCTAssertFalse(app.buttons["terminal-find"].exists,
                            "The covered terminal must not expose controls over \(section)")
             try XCTUnwrap(onscreen("Agents", requiringHittable: true)).tap()
+            app.dismissOverlaySidebar()
             let returned = try editor("terminal-reply-input")
             assertOneReplyInput("returning from \(section)")
             XCTAssertEqual(returned.value as? String, draft)
@@ -76,8 +153,11 @@ final class DuoTransitionTests: TerminalInteractionTestCase {
 
     func testGramDraftSurvivesCompactRegularTransitions() throws {
         try start()
+        app.showSidebarIfHidden()
         let gram = try XCTUnwrap(onscreen("Gram", requiringHittable: true))
         gram.tap()
+        // The composer is under the dim until the floating sidebar goes away.
+        app.dismissOverlaySidebar()
         let draft = "Keep this unsent Gram reply"
         let input = try editor("gram-composer-input")
         input.tap()
@@ -95,6 +175,8 @@ final class DuoTransitionTests: TerminalInteractionTestCase {
 
     func testGramSearchRemainsEditableAcrossCompactRegularTransitions() throws {
         try start()
+        // The search field is the sidebar's: it stays out over the pane for this test.
+        app.showSidebarIfHidden()
         try XCTUnwrap(onscreen("Gram", requiringHittable: true)).tap()
         XCTAssertTrue(app.staticTexts["clientloop"].exists(within: 10))
 
@@ -141,7 +223,7 @@ final class DuoTransitionTests: TerminalInteractionTestCase {
         XCTAssertTrue(app.staticTexts["No matches"].exists(within: 5))
         transition("regular")
         XCTAssertEqual(sidebarField.value as? String, "zzzz")
-        XCTAssertTrue(sidebarField.isHittable)
+        XCTAssertTrue(sidebarField.waitForHittable(timeout: 5), "The floating sidebar is still out")
         app.buttons["Clear search"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["clientloop"].exists(within: 5))
         attach("gram-search-regular")
@@ -155,7 +237,10 @@ final class DuoTransitionTests: TerminalInteractionTestCase {
         // Open Gram in the launch layout, as the sibling tests do, then fold: on the iPad shard
         // no hittable "Gram" section button was found right after switching to compact
         // (mac-evidence j_ff22a4e6f7). Gram stays selected across transitions.
+        app.showSidebarIfHidden()
         try XCTUnwrap(onscreen("Gram", requiringHittable: true)).tap()
+        // The feed is under the dim until the floating sidebar goes away.
+        app.dismissOverlaySidebar()
         transition("compact")
 
         let initialBottom = app.descendants(matching: .any)["gram-bubble-g1"]
@@ -175,6 +260,9 @@ final class DuoTransitionTests: TerminalInteractionTestCase {
                       "feed pinned at the bottom must settle onto the newest arrival after unfolding")
         XCTAssertFalse(app.buttons["gram-new-messages"].exists,
                        "staying pinned at the bottom must not show the New messages pill")
+        // Read all is the sidebar's: while the sidebar is away its absence proves nothing.
+        app.showSidebarIfHidden()
+        XCTAssertNotNil(app.sidebarToggle("Hide sidebar"), "the sidebar that holds Read all is out")
         let readAll = app.buttons["Read all"].firstMatch
         XCTAssertTrue(poll(8, every: 0.2) { !readAll.exists },
                       "all visible arrivals in regular width must be marked read and clear Read all without scrolling")

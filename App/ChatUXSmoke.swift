@@ -30,16 +30,17 @@ enum ChatUXSmoke {
     /// 1x1 dark PNG for the smoke image thumbnail fixture.
     private static let smokePNGData = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==") ?? Data()
 
-    /// ~10 s of valid silent MPEG-1 Layer 3 frames (44.1 kHz, 128 kbps, 417 bytes/frame)
+    /// ~2 min of valid silent MPEG-1 Layer 3 frames (44.1 kHz, 32 kbps, 104 bytes/frame)
     /// for testing inline media playback in Preview and QuickLook fallback on iPhone:
     /// long enough to stay playing through XCUITest queries and screenshot capture before
-    /// the test taps Pause.
+    /// the test taps Pause, also on an overloaded Mac (10 s ran out there).
     private static let smokeMP3Data: Data = {
-        var frame = Data([0xFF, 0xFB, 0x90, 0x00])
-        frame.append(Data(repeating: 0, count: 413))
+        var frame = Data([0xFF, 0xFB, 0x10, 0x00])
+        frame.append(Data(repeating: 0, count: 100))
+        let frames = 4_600
         var out = Data()
-        out.reserveCapacity(frame.count * 400)
-        for _ in 0..<400 { out.append(frame) }
+        out.reserveCapacity(frame.count * frames)
+        for _ in 0..<frames { out.append(frame) }
         return out
     }()
 

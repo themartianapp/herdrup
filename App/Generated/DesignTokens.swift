@@ -25,6 +25,7 @@ enum DesignTokens {
             static let highlight: UInt32 = 0x2E3358  // {color.dark.hairline}
             static let scrim: UInt32 = 0x0B0D1C  // {color.dark.groundMachine}
             static let scrimOpacity: Double = 0.72
+            static let sidebarScrimOpacity: Double = 0.5
             static let island: UInt32 = 0x000000
         }
     }
@@ -189,6 +190,8 @@ enum DesignTokens {
         static let sidebarMin: CGFloat = 320
         static let sidebarDefault: CGFloat = 400
         static let sidebarMax: CGFloat = 460
+        static let sidebarOverlayBelow: CGFloat = 1000
+        static let swipeActionCircle: CGFloat = 36
         static let machineCardAvatar: CGFloat = 60
         static let rail: CGFloat = 64
         static let hairline: CGFloat = 1

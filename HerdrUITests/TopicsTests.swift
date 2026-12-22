@@ -209,23 +209,22 @@ final class TopicsTests: XCTestCase {
         XCTAssertFalse(field.exists, "and closed")
     }
 
-    /// A pane too narrow for the column and a readable Inbox beside it (the widest Agents
-    /// sidebar) lays Topics out as on iPhone: a panel over the Inbox, not a sliver beside it.
+    /// The Agents sidebar stands beside the pane, with its resize handle, only in a landscape
+    /// window at least 1000 pt wide; a portrait one floats it over the pane (iPadOS's rule).
+    private func standTheSidebarBesideThePane() {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        addTeardownBlock { XCUIDevice.shared.orientation = .portrait }
+    }
+
+    /// A pane too narrow for the column and a readable Inbox beside it lays Topics out as on
+    /// iPhone: a panel over the Inbox, not a sliver beside it. The sidebar floats over a narrow
+    /// window's pane, so on iPad this is a small window (`HERDR_MOCK_WINDOW_WIDTH`), one point
+    /// too narrow for both.
     func testANarrowPaneLaysTopicsOutAsAPanel() throws {
         guard isPad else { throw XCTSkip("the size class is regular only on iPad") }
-        let app = XCUIApplication.forUITest()
-        app.launchEnvironment.merge(["HERDR_STEADY_CARET": "1", "HERDR_MOCK_STILL": "1", "HERDR_MOCK_TOPICS": "1",
-                                     "HERDR_SCREENSHOT_MOCK": "chatview"]) { _, new in new }
-        app.launchArguments += ["-ui.sidebarWidth", "460"]
-        app.launch()
+        let app = launch("chatview", ["HERDR_MOCK_WINDOW_WIDTH": "\(Int(Self.columnFitWidth) - 1)"])
         openHerdrApp(app)
         _ = openTopics(app)
-        let handle = app.descendants(matching: .any)["sidebar-resize-handle"].firstMatch
-        XCTAssertTrue(handle.exists(within: 8), "the Agents sidebar's resize handle")
-        let pane = app.windows.firstMatch.frame.maxX - handle.frame.midX
-        guard pane < Self.columnFitWidth - 1 else {
-            throw XCTSkip("the widest sidebar still leaves this window's pane (\(Int(pane)) pt) room for the column")
-        }
         XCTAssertTrue(app.descendants(matching: .any)["topics-panel-scrim"].firstMatch.exists(within: 8),
                       "the topics panel lies over the Inbox")
         XCTAssertTrue(app.buttons["topics-inbox-row"].exists(within: 8), "with its list")
@@ -235,8 +234,11 @@ final class TopicsTests: XCTestCase {
     /// without remounting its conversation: the composer keeps the keyboard and what was typed,
     /// and a transcript scrolled back to its opening message still shows it (post-merge reviews
     /// of #1139 and #1143: a width change reflows the rows, and must not move the reader).
+    /// Where the widest sidebar still leaves room for the column (the 13-inch iPad in
+    /// landscape), the column stays and the same conversation must survive the reflow.
     func testResizingTheSidebarKeepsTheOpenTopicsConversation() throws {
         guard isPad else { throw XCTSkip("the Agents sidebar and the topics column are iPad's") }
+        standTheSidebarBesideThePane()
         let app = launch("chatview", ["HERDR_MOCK_TOPICS_LONG": "1"])
         // The drag below is saved (`ui.sidebarWidth`) and the `chatview` mock keeps it across
         // launches: start from the default and leave it there, so a retry or a later test
@@ -286,11 +288,13 @@ final class TopicsTests: XCTestCase {
         grip.press(forDuration: 0.2, thenDragTo: grip.withOffset(CGVector(dx: 200, dy: 0)))
         _ = poll(3, every: 0.2) { handle.frame.midX > startX + 1 }
         let pane = app.windows.firstMatch.frame.maxX - handle.frame.midX
-        guard pane < Self.columnFitWidth - 1 else {
-            throw XCTSkip("the widest sidebar still leaves this window's pane (\(Int(pane)) pt) room for the column")
+        if pane < Self.columnFitWidth - 1 {
+            XCTAssertTrue(app.buttons["topic-back"].exists(within: 8),
+                          "a pane too narrow for the column (\(Int(pane)) pt) shows the topic as on iPhone")
+        } else {
+            XCTAssertFalse(app.buttons["topic-back"].exists,
+                           "a pane with room for the column (\(Int(pane)) pt) keeps it beside the topic")
         }
-        XCTAssertTrue(app.buttons["topic-back"].exists(within: 8),
-                      "a pane too narrow for the column (\(Int(pane)) pt) shows the topic as on iPhone")
         XCTAssertTrue(poll(5, every: 0.2) { input.value(forKey: "hasKeyboardFocus") as? Bool == true },
                       "the same conversation: its composer still has the keyboard")
         XCTAssertEqual(input.value as? String, "keep me", "and what was typed")
@@ -887,7 +891,9 @@ final class TopicsTests: XCTestCase {
     /// A send still running when the reader opens the Terminal and comes back: the remounted
     /// chat shows it running, Send held, until it settles; one Gram and one message, not two.
     func testASendInFlightIsNotSentAgainAfterTheTerminal() {
-        let app = launch("chatview", ["HERDR_MOCK_PICKED_FILE": "1", "HERDR_MOCK_TOPICS_SEND_DELAY": "12"])
+        // Long enough that the trip to the Terminal and back fits on an overloaded Mac, where
+        // 12 s ran out before the chat was back.
+        let app = launch("chatview", ["HERDR_MOCK_PICKED_FILE": "1", "HERDR_MOCK_TOPICS_SEND_DELAY": "30"])
         let chip = openTopicWithAFile("t-board", "Q4 board pack", in: app)
         let field = app.textViews["topic-composer-input"]
         field.tap()
@@ -908,7 +914,7 @@ final class TopicsTests: XCTestCase {
         XCTAssertEqual(probe("topic-send-calls", in: app).label, "none", "the message is still on its way")
         XCTAssertFalse(send.isEnabled, "Send waits for the running send")
         send.tap()
-        XCTAssertTrue(poll(25, every: 0.3) { !chip.exists }, "the send settles and the chip clears")
+        XCTAssertTrue(poll(45, every: 0.3) { !chip.exists }, "the send settles and the chip clears")
         let sends = probe("topic-send-calls", in: app)
         XCTAssertTrue(poll(5, every: 0.3) { sends.label.contains("Only once") }, "the message reached the topic")
         XCTAssertFalse(sends.label.contains("\n---\n"), "once: \(sends.label)")
