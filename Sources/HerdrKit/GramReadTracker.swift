@@ -154,3 +154,40 @@ public struct GramReadTracker: Sendable, Equatable {
         return shortest
     }
 }
+
+/// Tracks the active mount generation of a feed that shares visibility/landing state across
+/// SwiftUI remounts (e.g., compact/regular transitions, tab switches, or empty/loaded swaps).
+///
+/// When SwiftUI overlaps an outgoing mount's `onDisappear` with an incoming mount's `onAppear`,
+/// the outgoing mount holds a stale token; checking `isCurrent(_:)` / `endMount(_:)` before
+/// clearing shared state (`landed`, `initialScrollIssued`, `rows`, `atBottom`, `followHold`)
+/// prevents a stale teardown from clobbering the live feed and permanently blocking automatic
+/// read marking.
+public struct FeedMountTracker: Sendable, Equatable {
+    public private(set) var current: UInt64 = 0
+
+    public init() {}
+
+    /// Claims ownership for a newly appearing feed mount and returns its unique non-zero token.
+    public mutating func beginMount() -> UInt64 {
+        current &+= 1
+        if current == 0 { current = 1 }
+        return current
+    }
+
+    /// Whether `token` still owns the shared feed state (no newer mount has appeared and this
+    /// mount has not ended).
+    public func isCurrent(_ token: UInt64) -> Bool {
+        token != 0 && token == current
+    }
+
+    /// Releases ownership if `token` is still current. Returns `true` when the caller should
+    /// reset shared feed state, and `false` when a newer mount has already taken ownership.
+    @discardableResult
+    public mutating func endMount(_ token: UInt64) -> Bool {
+        guard isCurrent(token) else { return false }
+        current &+= 1
+        if current == 0 { current = 1 }
+        return true
+    }
+}
