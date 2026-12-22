@@ -178,8 +178,14 @@ final class AgentListChromeTests: XCTestCase {
         // counts is the one on screen. The panel is hidden when Show is on screen and Hide is not.
         // Each toggle's frame is read once (`frameOnScreen`) and that read is what gets tapped.
         func onScreenFrame(_ label: String) -> CGRect? {
-            app.buttons.matching(NSPredicate(format: "identifier == 'terminal-sidebar-toggle' AND label == %@", label))
-                .allElementsBoundByIndex.lazy.compactMap(\.frameOnScreen).first
+            // Not `.lazy.compactMap(…).first`: that reads the frame a second time and unwraps
+            // it, so a toggle sliding off between the two reads crashed the test runner.
+            let toggles = app.buttons.matching(
+                NSPredicate(format: "identifier == 'terminal-sidebar-toggle' AND label == %@", label))
+            for toggle in toggles.allElementsBoundByIndex {
+                if let frame = toggle.frameOnScreen { return frame }
+            }
+            return nil
         }
         func flip(_ from: String, to: String, in section: String) {
             var target: CGRect?
