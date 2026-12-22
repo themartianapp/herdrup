@@ -286,4 +286,95 @@ final class GramStreamingDownloadTests: XCTestCase {
         XCTAssertEqual(seen.map(\.0), [100, 500, 1000])
         XCTAssertEqual(seen.map(\.1), [1000, 1000, 1000])
     }
+
+    func testFailureMessageIncludesPlainTransportReason() {
+        XCTAssertEqual(
+            GramDownloadStore.failureMessage(
+                for: APIError(code: "not_found", message: "expired"),
+                purpose: .open
+            ),
+            "Couldn't open the file: expired"
+        )
+        XCTAssertEqual(
+            GramDownloadStore.failureMessage(
+                for: TransportError.closedBeforeResponse,
+                purpose: .open
+            ),
+            "Couldn't open the file: the connection dropped."
+        )
+        XCTAssertEqual(
+            GramDownloadStore.failureMessage(
+                for: TransportError.writeFailed(errno: EPIPE),
+                purpose: .save
+            ),
+            "Couldn't save the file: the connection dropped."
+        )
+        XCTAssertEqual(
+            GramDownloadStore.failureMessage(
+                for: TransportError.requestTimedOut(host: "relay.example"),
+                purpose: .open
+            ),
+            "Couldn't open the file: the machine stopped answering."
+        )
+        XCTAssertEqual(
+            GramDownloadStore.failureMessage(
+                for: TransportError.connectTimedOut(host: "box.ts.net", onTailnet: true),
+                purpose: .save
+            ),
+            "Couldn't save the file: the machine stopped answering."
+        )
+        XCTAssertEqual(
+            GramDownloadStore.failureMessage(
+                for: TransportError.daemonUnavailable(host: "box"),
+                purpose: .open
+            ),
+            "Couldn't open the file: the machine stopped answering."
+        )
+        XCTAssertEqual(
+            GramDownloadStore.failureMessage(for: GramError.invalidFileData, purpose: .save),
+            "Couldn't save the file."
+        )
+    }
+
+    @MainActor
+    func testOwnerDownloadStreamsChunkedWithoutExpectedSizeIntoCache() async throws {
+        let file = Data((0..<1_100_000).map { UInt8(($0 &* 31) % 251) })
+        let piece = HerdrClient.gramMaxChunkBytes
+        let transport = RecordingTransport { method, params in
+            let offset = params["offset"] as? Int ?? -1
+            guard method == "gram.get_file_chunk", params["id"] as? String == "big1", offset >= 0 else {
+                return #"{"id":"x","error":{"code":"invalid_params","message":"bad"}}"#
+            }
+            let bytes = file[min(offset, file.count)..<min(offset + piece, file.count)]
+            return #"{"id":"x","result":{"type":"gram_file_chunk","name":"final.mp4","mime":"application/octet-stream","size":\#(file.count),"offset":\#(offset),"data_base64":"\#(Data(bytes).base64EncodedString())"}}"#
+        }
+        let client = HerdrClient(transport: transport)
+        let store = GramDownloadStore()
+        let cacheRoot = tempDir.appendingPathComponent("cache", isDirectory: true)
+        let staged = tempDir.appendingPathComponent("staged.bin")
+
+        let started = store.start(id: "big1", purpose: .open, expectedBytes: file.count) { report in
+            defer { try? FileManager.default.removeItem(at: staged) }
+            let (name, mime, _) = try await client.gramDownloadFile(
+                id: "big1",
+                to: staged,
+                expectedSize: nil,
+                isGuest: false,
+                onProgress: { received, _ in report(received) }
+            )
+            let cached = GramFileCache.store(movingFile: staged, id: "big1", name: name, mime: mime, in: cacheRoot)
+            return (name, mime, Data(), cached)
+        }
+        XCTAssertTrue(started)
+        let wait = store.join(id: "big1")
+        let fetched = try await wait()
+        XCTAssertNotNil(fetched)
+        XCTAssertEqual(fetched?.name, "final.mp4")
+        XCTAssertEqual(fetched?.mime, "application/octet-stream")
+        XCTAssertTrue(fetched?.data.isEmpty == true, "Streamed download should not retain file bytes in memory")
+        let cachedURL = try XCTUnwrap(fetched?.cached?.url)
+        XCTAssertEqual(try Data(contentsOf: cachedURL), file)
+        XCTAssertEqual(transport.requests.map(\.method), Array(repeating: "gram.get_file_chunk", count: 3))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staged.path))
+    }
 }

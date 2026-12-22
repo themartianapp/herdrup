@@ -1,4 +1,5 @@
 import HerdrKit
+import os
 import SwiftUI
 import UIKit
 
@@ -352,17 +353,13 @@ struct GramView: View {
     /// a poll landing mid-tap would make (DebugTouchRedraw).
     @State private var debugTouchRedraws = 0
     #endif
-    /// Bytes of the reply received so far for the reader's download, against the bytes
-    /// expected (`GramDownloadStore.Held.progress`). The owner's open fetches a file with
-    /// `gram.get_file`, ONE base64 reply, so this counts SSH channel bytes — about 4/3 of
-    /// the file — the only progress that request gives. (`gram.get_file_chunk` exists; the
-    /// guest page uses it, this page does not.)
+    /// Bytes of the file received so far for the reader's download, against the file's
+    /// expected size (`GramDownloadStore.Held.progress`). The owner's open/save streams
+    /// chunks with `gram.get_file_chunk` (falling back to `gram.get_file` on older daemons),
+    /// reporting file bytes directly.
     ///
-    /// STAYS NIL UNTIL A CALLBACK ACTUALLY ARRIVES. Only the Citadel transport reports
-    /// bytes; a mock or a local socket reports none, and seeding this from the file
-    /// size alone would pin a determinate ring at 0% for the whole download, which is
-    /// exactly the lying ring the spinning one exists to avoid. The card's ring spins
-    /// while this is nil.
+    /// STAYS NIL UNTIL A CALLBACK ACTUALLY ARRIVES, so the card's ring spins while no
+    /// progress has arrived yet rather than pinning a determinate ring at 0%.
     private var downloadBytes: (received: Int, total: Int)? { downloads.held?.progress }
     /// Bounds the image prefetches running at once (`GramImagePreview`).
     @State private var prefetchSlots = AsyncSlots(limit: GramImagePreview.maxConcurrentPrefetches)
@@ -1225,8 +1222,8 @@ struct GramView: View {
                 isTabActive: isTabActive,
                 downloadingFileFor: downloadingFileFor,
                 downloadBytes: downloadBytes,
-                onOpenFile: { s in openFile(id: s.id, expectedBytes: Self.expectedReplyBytes(for: s.file?.size ?? 0)) },
-                onSaveFile: { s in saveFile(id: s.id, expectedBytes: Self.expectedReplyBytes(for: s.file?.size ?? 0)) },
+                onOpenFile: { s in openFile(id: s.id, expectedBytes: Self.expectedFileBytes(for: s.file?.size ?? 0)) },
+                onSaveFile: { s in saveFile(id: s.id, expectedBytes: Self.expectedFileBytes(for: s.file?.size ?? 0)) },
                 onCancelDownload: { s in cancelDownload(id: s.id) },
                 // UNSAVE DOES NOT EVICT. Unsaving stops keeping the message in the Saved
                 // tab; the message itself may still be in the inbox, and discarding its
@@ -1529,8 +1526,8 @@ struct GramView: View {
                 isSaved: savedGrams.isSaved(entry.message.id),
                 expandedSegments: expandedTexts[entry.id] ?? [],
                 fontScale: uiFontScale,
-                onOpenFile: { openFile(id: entry.message.id, expectedBytes: Self.expectedReplyBytes(for: entry.message.file?.size ?? 0)) },
-                onSaveFile: { saveFile(id: entry.message.id, expectedBytes: Self.expectedReplyBytes(for: entry.message.file?.size ?? 0)) },
+                onOpenFile: { openFile(id: entry.message.id, expectedBytes: Self.expectedFileBytes(for: entry.message.file?.size ?? 0)) },
+                onSaveFile: { saveFile(id: entry.message.id, expectedBytes: Self.expectedFileBytes(for: entry.message.file?.size ?? 0)) },
                 onCancelDownload: { cancelDownload(id: entry.message.id) },
                 onPrefetchImage: { await prefetchImage(entry.message) },
                 onToggleSave: { savedGrams.toggle(entry.message) },
@@ -2986,8 +2983,19 @@ struct GramView: View {
                 if Task.isCancelled { return }
                 switch held.purpose {
                 case .open:
-                    let data: Data? = fetched.data.isEmpty && fetched.cached != nil ? nil : fetched.data
-                    present(data: data, name: fetched.name, mime: fetched.mime, cachedAt: fetched.cached?.url)
+                    if fetched.data.isEmpty, let cached = fetched.cached {
+                        if GramPreviewRouter.needsBytes(name: fetched.name, mime: fetched.mime) {
+                            let data = try await Task.detached(priority: .userInitiated) {
+                                try Data(contentsOf: cached.url, options: .mappedIfSafe)
+                            }.value
+                            if Task.isCancelled { return }
+                            present(data: data, name: fetched.name, mime: fetched.mime, cachedAt: cached.url)
+                        } else {
+                            present(data: nil, name: fetched.name, mime: fetched.mime, cachedAt: cached.url)
+                        }
+                    } else {
+                        present(data: fetched.data, name: fetched.name, mime: fetched.mime, cachedAt: fetched.cached?.url)
+                    }
                 case .save:
                     if fetched.data.isEmpty, let cached = fetched.cached {
                         try stageExport(name: fetched.name, from: cached.url, epoch: epoch)
@@ -3003,13 +3011,12 @@ struct GramView: View {
         }
     }
 
+    private static let downloadLog = Logger(subsystem: "herdrup", category: "gram-download")
+
     private func reportDownloadFailure(_ error: Error, purpose: GramDownloadStore.Purpose) {
         let verb = purpose == .open ? "open" : "save"
-        if let error = error as? APIError {
-            sendError = "Couldn't \(verb) the file: \(error.message)"
-        } else {
-            sendError = "Couldn't \(verb) the file."
-        }
+        Self.downloadLog.error("gram file \(verb, privacy: .public) failed: \(String(describing: error), privacy: .public)")
+        sendError = GramDownloadStore.failureMessage(for: error, purpose: purpose)
     }
 
     /// Show already-held bytes in the right viewer (`GramPreviewRouter`). Shared by the
@@ -3099,19 +3106,37 @@ struct GramView: View {
         let client = client
         return { report in
             let epoch = Downloads.currentEpoch
-            let (name, mime, data) = try await client.gramGetFile(id: id, onBytesReceived: report)
+            let tempURL = Downloads.makeStagingURL()
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+            let (name, mime, size) = try await client.gramDownloadFile(
+                id: id,
+                to: tempURL,
+                expectedSize: nil,
+                isGuest: false,
+                onProgress: { received, _ in report(received) }
+            )
             // Cancelled (the reader's cancel, the session's end, or the last prefetch
-            // scrolled away): stop before writing any file, so a late completion can't
-            // strand one.
+            // scrolled away): stop before moving any file into the cache, so a late
+            // completion can't strand one.
             try Task.checkCancellation()
-            // Keep the bytes for next time. A failure here is not an error: an open
-            // proceeds from a temp file and the next open simply downloads again. Written
-            // OFF the main actor: a camera-size picture is megabytes, and writing it here
-            // stalled the feed's scrolling. `store` checks the epoch before and after.
+            // Move the streamed temp file into the cache off the main actor. `store` checks
+            // the epoch before and after.
             let cached = await Task.detached(priority: .userInitiated) {
-                Downloads.store(data, id: id, name: name, mime: mime, epoch: epoch)
+                Downloads.store(movingFile: tempURL, id: id, name: name, mime: mime, epoch: epoch)
             }.value
-            return (name, mime, data, cached)
+            if let cached {
+                return (name, mime, Data(), cached)
+            }
+            guard Downloads.currentEpoch == epoch else {
+                throw CancellationError()
+            }
+            if size == 0 {
+                return (name, mime, Data(), nil)
+            }
+            let data = try await Task.detached(priority: .userInitiated) {
+                try Data(contentsOf: tempURL, options: .mappedIfSafe)
+            }.value
+            return (name, mime, data, nil)
         }
     }
 
@@ -3145,11 +3170,10 @@ struct GramView: View {
         await Task.detached(priority: .userInitiated) { Downloads.cached(id: id) }.value
     }
 
-    /// The reply size to expect for a file of `size` bytes, in WIRE bytes: base64
-    /// inflates it by 4/3 and the JSON envelope adds a few hundred.
-    static func expectedReplyBytes(for size: UInt64) -> Int? {
+    /// The file's expected size in bytes for download progress, or nil when unknown.
+    private static func expectedFileBytes(for size: UInt64) -> Int? {
         guard size > 0 else { return nil }
-        return Int(Double(size) * 4.0 / 3.0) + 512
+        return Int(clamping: size)
     }
 
     /// Downloaded gram files, kept so a second open does not re-fetch over SSH.
@@ -4347,10 +4371,10 @@ struct GramRow: View, Equatable {
                                               spec: GramCardMetrics.imageSize(sizeClass), scale: displayScale)
     }
 
-    /// This row's open or save as its card draws and speaks it (`GramCardDownload.reply`).
+    /// This row's open or save as its card draws and speaks it (`GramCardDownload.chunked`).
     private var download: GramCardDownload? {
-        guard isDownloadingFile, let file = message.file else { return nil }
-        return viewer == .guest ? .chunked(downloadProgress) : .reply(downloadProgress, fileSize: file.size)
+        guard isDownloadingFile, message.file != nil else { return nil }
+        return .chunked(downloadProgress)
     }
 
     /// Whether two messages (oldest first) belong to one group: the same side, and the same

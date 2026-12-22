@@ -275,6 +275,29 @@ public final class GramDownloadStore {
         for continuation in waiters.values { continuation.resume(with: result) }
     }
 
+    /// User-facing failure banner for an open or save download failure.
+    /// API errors keep the daemon's own message; transport failures add a short plain reason
+    /// so the owner can tell a dropped link or unresponsive host from a local/file error.
+    public nonisolated static func failureMessage(for error: Error, purpose: Purpose) -> String {
+        let verb = purpose == .open ? "open" : "save"
+        if let api = error as? APIError {
+            return "Couldn't \(verb) the file: \(api.message)"
+        }
+        if let transport = error as? TransportError {
+            switch transport {
+            case .requestTimedOut, .connectTimedOut, .daemonUnavailable:
+                return "Couldn't \(verb) the file: the machine stopped answering."
+            case .closedBeforeResponse, .writeFailed, .connectFailed, .socketCreationFailed,
+                 .bridgeFailed, .remoteShellFailed, .machineCommandFailed,
+                 .hostKeyRejected, .herdrNotInstalled, .herdrIncompatible,
+                 .passwordAuthUnsupported, .authenticationFailed,
+                 .pathTooLong, .requestTooLarge:
+                return "Couldn't \(verb) the file: the connection dropped."
+            }
+        }
+        return "Couldn't \(verb) the file."
+    }
+
     /// The reader's download that failed while no page waited on it, once: the page
     /// coming back reports it rather than the download vanishing without a word.
     public func takeFailure() -> Failure? {
