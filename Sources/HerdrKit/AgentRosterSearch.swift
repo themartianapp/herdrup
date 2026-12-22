@@ -32,7 +32,8 @@ public struct AgentRosterSearch: Equatable, Sendable {
     }
 
     /// Filters already-ordered `AgentList.rows` in one O(N) pass, preserving `AgentList`
-    /// priority order (`needsYou` -> `working` -> `stopped` -> `unrecognised` -> `idle`).
+    /// priority order (`needsYou` -> `working` -> `stopped` -> `unrecognised` -> `idle`), with
+    /// starred agents first within their state, as in the unfiltered list.
     public static func filter(
         rows: [AgentRow],
         stars: Set<String> = [],
@@ -41,11 +42,22 @@ public struct AgentRosterSearch: Equatable, Sendable {
         guard !query.isEmpty else { return [] }
         var out: [Entry] = []
         out.reserveCapacity(min(rows.count, 32))
+        // The matches of the state being read that carry no star: they follow its starred ones.
+        var unstarred: [Entry] = []
+        var group: AgentGroup?
         for row in rows where matches(row, query: query) {
-            let starred = row.info.name.map { stars.contains($0) } ?? false
-            out.append(Entry(row: row, starred: starred))
+            if row.group != group {
+                out += unstarred
+                unstarred.removeAll(keepingCapacity: true)
+                group = row.group
+            }
+            if let name = row.info.name, stars.contains(name) {
+                out.append(Entry(row: row, starred: true))
+            } else {
+                unstarred.append(Entry(row: row))
+            }
         }
-        return out
+        return out + unstarred
     }
 }
 

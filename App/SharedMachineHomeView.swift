@@ -22,6 +22,10 @@ struct SharedMachineHomeView: View {
     @State private var tab: GuestHomeView.Tab = .agents
     @State private var openingSyncedID: AccountShare.ID?
     @State private var syncedOpenError: String?
+    /// The share whose pane is open, and whether it was opened from the one-share home. An
+    /// account sync can add or drop shares at any time: switching between the two homes then
+    /// would destroy the pane being used, so the switch waits until it closes (#1395).
+    @State private var openPane: (share: GuestAccess.ID, single: Bool)?
     @Environment(\.displayScale) private var displayScale
 
     init(access: GuestAccess, connect: @escaping (GuestAccess) throws -> GuestConnection = GuestConnection.open,
@@ -47,6 +51,15 @@ struct SharedMachineHomeView: View {
         group?.synced ?? []
     }
 
+    /// The share shown as the whole home, or nil for the machine's list of shares.
+    private var singleHome: GuestAccess? {
+        let peers = self.peers
+        if let openPane, let peer = peers.first(where: { $0.id == openPane.share }) {
+            return openPane.single ? peer : nil
+        }
+        return peers.count == 1 && syncedShares.isEmpty ? peers.first : nil
+    }
+
     var body: some View {
         shell
             .onChange(of: store.machines, initial: true) { _, machines in inbox.sync(machines) }
@@ -68,9 +81,10 @@ struct SharedMachineHomeView: View {
     private var shell: some View {
         let peers = self.peers
         let synced = self.syncedShares
-        if peers.count == 1, synced.isEmpty, let only = peers.first {
+        if let only = singleHome {
             GuestHomeView(access: only, connect: { try inbox.connection(for: only) }, inbox: inbox,
-                          onBack: onBack, onConnectOwnMachine: onConnectOwnMachine, onLeave: leftShare)
+                          onBack: onBack, onConnectOwnMachine: onConnectOwnMachine, onLeave: leftShare,
+                          onPaneOpen: { openPane = $0 ? (only.id, true) : nil })
                 .id(only.id)
         } else {
             let lead = peers.first ?? access
@@ -105,7 +119,8 @@ struct SharedMachineHomeView: View {
                                 GuestHomeView(access: peer, connect: { try inbox.connection(for: peer) }, inbox: inbox,
                                               onOpenGram: { _ in tab = .gram },
                                               embedded: true, onBack: nil, onLeave: leftShare,
-                                              statusBoard: statuses)
+                                              statusBoard: statuses,
+                                              onPaneOpen: { openPane = $0 ? (peer.id, false) : nil })
                             }
                             ForEach(synced) { share in
                                 syncedShareRow(share)

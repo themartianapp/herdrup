@@ -341,6 +341,10 @@ attaches `accounts.herdrup.app` (`custom_domain = true`); the `herdrup.app` zone
 deploying account. Later migrations go through `wrangler d1 migrations apply … --remote` before
 the deploy that needs them.
 
+Deploy the Worker before any app that sends a new item field, and don't roll it back past the
+version that added the field: `/v1/sync` refuses items with keys it doesn't know. `shares` takes
+`folder_id` and `folder_name` since 2026-12-22 (herdrup#1381).
+
 For step 2 on a Worker that already runs step 1: apply the migrations (`0002_devices.sql`), put
 `STATEMENT_KEY_A` as above, then deploy.
 

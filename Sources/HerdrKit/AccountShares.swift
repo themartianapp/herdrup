@@ -174,6 +174,10 @@ public protocol AccountShareStore: AnyObject {
 public struct AccountSharePlan: Equatable, Sendable {
     /// Account-bound shares added here that the account doesn't hold yet.
     public var push: [SyncShare] = []
+    /// Shares the account holds without the folder metadata known here, with the revision each
+    /// was read at. Only that revision may be replaced: a share left on another device while
+    /// this waits in the queue stays left.
+    public var enrich: [Enrichment] = []
     /// Shares left here: their items become tombstones, so they leave every device.
     public var delete: [SyncKey] = []
     /// Shares here whose items were deleted on another device.
@@ -184,6 +188,11 @@ public struct AccountSharePlan: Equatable, Sendable {
     public var claim: Set<String> = []
     /// Leaves from this account it holds no live item for any more: nothing left to delete.
     public var leavesDone: Set<String> = []
+
+    public struct Enrichment: Equatable, Sendable {
+        public let share: SyncShare
+        public let baseRev: Int
+    }
 
     public init() {}
 }
@@ -242,8 +251,12 @@ public struct AccountShareSync {
     public static func plan(local: [GuestAccess], mirror: AccountShareMirror, ledger: AccountShareLedger,
                             account: String) -> AccountSharePlan {
         var live: [String: SyncShare] = [:]
+        var revs: [String: Int] = [:]
         for item in mirror.live where item.key.collection == .shares {
-            if case .share(let share)? = item.body { live[item.key.id] = share }
+            if case .share(let share)? = item.body {
+                live[item.key.id] = share
+                revs[item.key.id] = item.rev
+            }
         }
         let held = ledger.held[account] ?? []
         let here = Set(local.map(\.id))
@@ -257,10 +270,10 @@ public struct AccountShareSync {
             if mirror.queued.contains(access.id) { continue }
             if let existing = live[access.id] {
                 let desired = SyncShare(access)
-                if desired.folderID != nil,
+                if desired.folderID != nil, let rev = revs[access.id],
                    existing.folderID == nil
                        || (existing.folderID == desired.folderID && existing.folderName == nil && desired.folderName != nil) {
-                    plan.push.append(desired)
+                    plan.enrich.append(.init(share: desired, baseRev: rev))
                 }
                 continue
             }
@@ -305,6 +318,13 @@ public struct AccountShareSync {
                 staged = true
             }
         }
+        for enrichment in plan.enrich {
+            let share = enrichment.share
+            if try await stage(.share(hostID: share.hostID, guestID: share.guestID), .share(share),
+                               baseRev: enrichment.baseRev, into: &summary) {
+                staged = true
+            }
+        }
         for key in plan.delete {
             if try await stage(key, nil, into: &summary) { staged = true }
         }
@@ -326,9 +346,10 @@ public struct AccountShareSync {
         return summary
     }
 
-    private func stage(_ key: SyncKey, _ body: SyncBody?, into summary: inout AccountSyncSummary) async throws -> Bool {
+    private func stage(_ key: SyncKey, _ body: SyncBody?, baseRev: Int? = nil,
+                       into summary: inout AccountSyncSummary) async throws -> Bool {
         do {
-            let change = try body.map { try SyncChange.upsert(key, $0) } ?? (try SyncChange.delete(key))
+            let change = try body.map { try SyncChange.upsert(key, $0, baseRev: baseRev) } ?? (try SyncChange.delete(key))
             try await engine.stage(change)
             return true
         } catch let error as SyncError {
