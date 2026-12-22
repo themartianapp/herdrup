@@ -53,6 +53,25 @@ final class AgentRosterSearchTests: XCTestCase {
         XCTAssertEqual(all.map(\.id), ["w1:p0", "peer1/w1:p1", "w1:p2"])
     }
 
+    /// The unfiltered list's rule holds in search too: starred first within a state, never
+    /// ahead of a more urgent one (#1396).
+    func testStarredMatchesComeFirstWithinTheirStateOnly() throws {
+        let list = AgentList(agents: try [
+            agent(paneID: "w1:p0", name: "jarvis", status: "blocked"),
+            agent(paneID: "w1:p1", name: "vetrina", status: "blocked"),
+            agent(paneID: "w1:p2", name: "atlas", status: "working"),
+            agent(paneID: "w1:p3", name: "enyo-a", status: "idle"),
+            agent(paneID: "w1:p4", name: "gaia", status: "idle"),
+        ])
+        let plain = AgentRosterSearch.filter(rows: list.rows, query: "a").map(\.id)
+        let last = try XCTUnwrap(plain.last)
+        let lastName = try XCTUnwrap(list.rows.first { $0.id == last }?.info.name)
+        let secondName = try XCTUnwrap(list.rows.first { $0.id == plain[1] }?.info.name)
+        let starred = AgentRosterSearch.filter(rows: list.rows, stars: [lastName, secondName], query: "a")
+        XCTAssertEqual(starred.map(\.id), [plain[1], plain[0], plain[2], plain[4], plain[3]])
+        XCTAssertEqual(starred.map(\.starred), [true, false, false, true, false])
+    }
+
     func testMemoFiltersOncePerQueryOrSourceChangeAndSkipsRedundantEvaluations() throws {
         let infos = try (0..<150).map { i in
             try agent(

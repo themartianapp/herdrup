@@ -108,7 +108,9 @@ public struct AccountSyncSummary: Equatable, Sendable {
     }
 
     mutating func absorb(_ report: SyncReport) {
-        conflicts += report.conflicts.count
+        // A share's only conditional push is the folder metadata backfill (`AccountSharePlan.enrich`):
+        // nobody edited anything, so losing it to another device's change is no news.
+        conflicts += report.conflicts.count { $0.local.key.collection != .shares }
         overQuota = overQuota || report.overQuota
         for rejection in report.rejected {
             rejected.append(Self.describe(rejection.change.key, body: rejection.change.body,

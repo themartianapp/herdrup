@@ -4641,11 +4641,16 @@ struct TerminalHomeView: View {
         } else {
             let siblings = orderedSiblings
             let aboveOpen = itemAboveOpenSearchRow(results)
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(results) { entry in
-                    agentRowButton(entry.row, starred: entry.starred, indented: false,
-                                   aboveOpen: aboveOpen, siblings: siblings)
-                }
+            let rows = ForEach(results) { entry in
+                agentRowButton(entry.row, starred: entry.starred, indented: false,
+                               aboveOpen: aboveOpen, siblings: siblings)
+            }
+            // Eager on the Mac for the same reason as `agentRosterStack`: a lazy stack changed
+            // by a live event during a wheel scroll hung the main thread there.
+            if ProcessInfo.processInfo.isiOSAppOnMac {
+                VStack(alignment: .leading, spacing: 0) { rows }
+            } else {
+                LazyVStack(alignment: .leading, spacing: 0) { rows }
             }
         }
     }

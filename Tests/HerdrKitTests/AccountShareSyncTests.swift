@@ -104,12 +104,15 @@ final class AccountShareSyncTests: XCTestCase {
         let plan = AccountShareSync.plan(local: [folder], mirror: oldMirror,
                                          ledger: ledger(owners: [folder.id: Self.accountA], held: [Self.accountA: [folder.id]]),
                                          account: Self.accountA)
-        XCTAssertEqual(plan.push.count, 1, "backfills folder metadata onto an old-client record")
+        XCTAssertEqual(plan.enrich, [.init(share: SyncShare(folder), baseRev: 1)],
+                       "backfills folder metadata onto the old-client record it read")
+        XCTAssertTrue(plan.push.isEmpty, "never as an unconditional push")
         let updatedItem = SyncItem(key: .share(folder), rev: 2, updatedMs: 0, body: .share(SyncShare(folder)))
         let steadyPlan = AccountShareSync.plan(local: [folder], mirror: AccountShareMirror(live: [updatedItem]),
                                                ledger: ledger(owners: [folder.id: Self.accountA], held: [Self.accountA: [folder.id]]),
                                                account: Self.accountA)
-        XCTAssertTrue(steadyPlan.push.isEmpty, "does not re-push once folder metadata is present")
+        XCTAssertTrue(steadyPlan.push.isEmpty && steadyPlan.enrich.isEmpty,
+                      "does not re-push once folder metadata is present")
     }
 
     func testSyncShareValidationBoundsFolderFields() {
@@ -271,6 +274,42 @@ final class AccountShareSyncTests: XCTestCase {
                      account: String = AccountShareSyncTests.accountA) async throws {
         _ = try await engine.sync()
         try await AccountShareSync(engine: engine, store: store, account: account).run()
+    }
+
+    /// The folder metadata backfill waits in the queue after a failed push. The share left on
+    /// another device meanwhile must stay left, with no "didn't sync" notice (#1393).
+    func testAQueuedFolderBackfillDoesNotBringBackAShareLeftElsewhere() async throws {
+        let folder = GuestAccess(guestID: Self.orgID, guestName: "Nike", machineLabel: "hetzner", ownerName: "jerry",
+                                 agentName: "", agentTarget: "", endpoint: Self.endpoint,
+                                 acceptedAt: Date(timeIntervalSince1970: 1_795_000_000), accountBound: true,
+                                 folderID: "f-backend", folderName: "Backend")
+        let iphone = FakeShareStore(shares: [])
+        iphone.add(folder, account: Self.accountA)
+        let iphoneEngine = try engine()
+        try await run(iphoneEngine, iphone)
+        // An older client's record: the same share without the folder fields.
+        var old = try XCTUnwrap(service.body("shares", folder.id))
+        old["folder_id"] = nil
+        old["folder_name"] = nil
+        service.write("shares", folder.id, body: old)
+
+        service.pushRefusal = { _ in .error(500, "internal") }
+        do {
+            try await run(iphoneEngine, iphone)
+            XCTFail("the backfill's push fails")
+        } catch {}
+        let queued = await iphoneEngine.currentState.pending.map(\.key)
+        XCTAssertEqual(queued, [.share(folder)], "the backfill waits in the queue")
+
+        service.pushRefusal = nil
+        service.write("shares", folder.id, body: nil)
+        var summary = AccountSyncSummary()
+        summary.absorb(try await iphoneEngine.sync())
+        XCTAssertNil(service.body("shares", folder.id), "the share stays left")
+        XCTAssertNil(summary.problems, "nobody edited anything: nothing to report")
+        try await AccountShareSync(engine: iphoneEngine, store: iphone, account: Self.accountA).run()
+        XCTAssertTrue(iphone.shares.isEmpty, "and leaves this device too")
+        XCTAssertNil(service.body("shares", folder.id))
     }
 
     func testAShareAcceptedOnOneDeviceOpensOnTheOtherAndLeavingRemovesItEverywhere() async throws {
