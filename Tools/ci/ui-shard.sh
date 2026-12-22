@@ -409,6 +409,25 @@ settings_device_setup() {
   bounded 120 xcrun simctl uninstall "$1" com.jerryfane.herdr.uitests.xctrunner 2>/dev/null || true
 }
 
+# settings_device_run XCTESTRUN: the Settings regression on the iPad, once.
+# -collect-test-diagnostics never: on a simulator launch failure (e.g. j_445b9a4c, j_6ec65d95,
+# j_c0873b4c), Xcode's default on-failure `simctl diagnose` copies 100+ MB of host CoreSimulator
+# logs into Staging/1_Test/Diagnostics/simctl_diagnostics/ silently for >10m until macserve's
+# stall watchdog kills the job before xcresult finalizes. App crash reports (.ips) remain
+# attached to the test action.
+settings_device_run() {
+  watched_test_run TestReceipts/settings-device-stack-first.log 40m \
+      xcodebuild test-without-building -xctestrun "$1" \
+      -destination "platform=iOS Simulator,id=$IPAD_UDID" \
+      -parallel-testing-enabled NO \
+      -collect-test-diagnostics never \
+      -test-timeouts-enabled YES \
+      -default-test-execution-time-allowance 300 \
+      -maximum-test-execution-time-allowance 600 \
+      -resultBundlePath TestReceipts/settings-device-stack-first.xcresult \
+      -only-testing:HerdrUITests/SettingsTests/testCompactSettingsSurviveResizeAndResume
+}
+
 # Prints one -only-testing argument per failed Class/method test case in an .xcresult.
 failed_tests() {
   bounded 300 xcrun xcresulttool get test-results tests --path "$1" 2>/dev/null | python3 "$XCRESULT_TESTS" failed-tests
@@ -1080,26 +1099,25 @@ case "$shard" in
     elif ! prepare_round settings-device-stack "$IPAD_UDID" "$SETTINGS_APP_UNDER_TEST" settings_device_setup; then
       failed=1
     else
-      # -collect-test-diagnostics never: on a simulator launch failure (e.g. j_445b9a4c,
-      # j_6ec65d95, j_c0873b4c), Xcode's default on-failure `simctl diagnose` copies 100+ MB
-      # of host CoreSimulator logs into Staging/1_Test/Diagnostics/simctl_diagnostics/
-      # silently for >10m until macserve's stall watchdog kills the job before xcresult
-      # finalizes. App crash reports (.ips) remain attached to the test action.
-      watched_test_run TestReceipts/settings-device-stack.log 40m \
-          xcodebuild test-without-building -xctestrun "${settings_runs[0]}" \
-          -destination "platform=iOS Simulator,id=$IPAD_UDID" \
-          -parallel-testing-enabled NO \
-          -collect-test-diagnostics never \
-          -test-timeouts-enabled YES \
-          -default-test-execution-time-allowance 300 \
-          -maximum-test-execution-time-allowance 600 \
-          -resultBundlePath TestReceipts/settings-device-stack.xcresult \
-          -only-testing:HerdrUITests/SettingsTests/testCompactSettingsSurviveResizeAndResume || failed=1
-      accessibility_stopped settings-device-stack "$IPAD_UDID" TestReceipts/settings-device-stack.log && failed=1
+      # The simulator can refuse to launch the test runner ("prevent launch", j_11e57538,
+      # j_db422e63: zero tests run). As in run_suite, such a round gets the one recovery and
+      # one more attempt; a round in which the test ran, and a timeout, never do.
+      settings_status=0
+      settings_device_run "${settings_runs[0]}" || settings_status=$?
+      if [ "$settings_status" -ne 0 ] && [ "$settings_status" -ne 124 ] && [ "$settings_status" -ne 130 ] \
+          && [ -z "$watcher_failed" ] \
+          && ran_no_test_case TestReceipts/settings-device-stack-first.log TestReceipts/settings-device-stack-first.xcresult \
+          && recover_simulator "$IPAD_UDID" settings-device-stack "executed no test case (xcodebuild exit $settings_status)" reboot \
+          && reprepare_round settings-device-stack "$IPAD_UDID" "$SETTINGS_APP_UNDER_TEST" settings_device_setup; then
+        settings_status=0
+        settings_device_run "${settings_runs[0]}" || settings_status=$?
+      fi
+      [ "$settings_status" -eq 0 ] || failed=1
+      accessibility_stopped settings-device-stack "$IPAD_UDID" TestReceipts/settings-device-stack-first.log && failed=1
       # XCTest activation can restart a crashed app and still report a pass.
       # Without a readable export the guard cannot tell, so that fails the shard too.
       if ! bounded 600 xcrun xcresulttool export attachments \
-          --path TestReceipts/settings-device-stack.xcresult \
+          --path TestReceipts/settings-device-stack-first.xcresult \
           --output-path TestReceipts/settings-device-stack-crash-check >/dev/null; then
         echo "::error::could not export the Settings regression's attachments to check for crashes"
         failed=1

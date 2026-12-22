@@ -144,6 +144,51 @@ class MacserveShardTests(unittest.TestCase):
             self.assertIn(step, case.group(1), "settings-stack no longer runs %s" % step)
         self.assertIn("CFBundleShortVersionString", case.group(1), "the built-version check is gone")
 
+    def test_settings_stack_retries_once_only_when_no_test_ran(self):
+        # The shard's own case, settings_device_run and recover_simulator, over a fake test run.
+        case = re.search(r"(?ms)^  settings-stack\)$(.*?)^    ;;$", self.ui_shard).group(1)
+        helpers = "".join(re.search(r"(?ms)^%s\(\) \{\n.*?^\}\n" % name, self.ui_shard).group(0)
+                          for name in ("settings_device_run", "recover_simulator"))
+        refused, ran, late = ("65", "none"), ("65", "ran"), ("124", "none")
+        for attempts, runs, passes in (
+                ([("0", "ran")], 1, True), ([refused, ("0", "ran")], 2, True), ([refused, refused], 2, False),
+                ([refused, ran], 2, False), ([ran, ("0", "ran")], 1, False), ([late, ("0", "ran")], 1, False)):
+            with self.subTest(attempts=attempts), tempfile.TemporaryDirectory() as work:
+                work = pathlib.Path(work)
+                (work / "TestReceipts").mkdir()
+                products = work / ".build-dd-settings-stack/Build/Products"
+                products.mkdir(parents=True)
+                (products / "Herdr_iphonesimulator.xctestrun").write_text("")
+                (work / "attempts").write_text("".join("%s %s\n" % a for a in attempts))
+                script = work / "case.sh"
+                script.write_text(textwrap.dedent("""\
+                    TIMEOUT_BIN=true EXPECTED=1 SETTINGS_APP_UNDER_TEST=app watcher_failed= recovered_rounds=" "
+                    failed=0 IPAD_UDID=ipad IPHONE_UDID=iphone ready_devices=" ipad iphone " cold_booted=" "
+                    beautify() { cat >/dev/null; }
+                    bounded() { shift; case "$*" in *xcresulttool*) mkdir -p TestReceipts/settings-device-stack-crash-check ;; esac; }
+                    bundle_short_version() { sed -n 's/^ *MARKETING_VERSION: "\\(.*\\)"$/\\1/p' project.yml | head -1; }
+                    prepare_round() { return 0; }
+                    reprepare_round() { echo PREPARE >>calls; }
+                    stop_recording() { :; }
+                    check_device_runtime() { return 0; }
+                    accessibility_stopped() { return 1; }
+                    swiftterm_api() { return 0; }
+                    ran_no_test_case() { [ "$(cat "$1")" = none ]; }
+                    watched_test_run() {
+                      echo RUN >>calls
+                      [ ! -e TestReceipts/settings-device-stack-first.xcresult ] || { echo STALE >>calls; return 70; }
+                      read -r code what < <(sed -n "$(grep -c RUN calls)p" attempts)
+                      echo "$what" >"$1"; : >TestReceipts/settings-device-stack-first.xcresult
+                      return "$code"
+                    }
+                    """) + helpers + case + '\necho "failed=$failed"\n')
+                (work / "project.yml").write_text(self.project)
+                run = subprocess.run(["bash", str(script)], cwd=work, capture_output=True, text=True, timeout=30)
+                calls = (work / "calls").read_text().split()
+                self.assertEqual((calls.count("RUN"), calls.count("PREPARE"), "STALE" in calls), (runs, runs - 1, False),
+                                 run.stdout + run.stderr)
+                self.assertIn("failed=%d" % (not passes), run.stdout, run.stdout + run.stderr)
+
     def test_settings_stack_checks_the_version_of_the_bundle_it_installs(self):
         # One source for the bundle (#1123 review): runs ui-shard.sh's settings-stack case with
         # the Debug and Distribution bundles at distinct versions, and requires the built-version
