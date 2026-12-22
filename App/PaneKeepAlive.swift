@@ -119,6 +119,8 @@ struct PaneKeepAliveContainer: View {
     /// Optional prompt log store & navigation for the pane header capsule clock button.
     var promptLog: PromptLogStore? = nil
     var promptLogOpener: PromptLogOpener? = nil
+    /// Optional opener for a newly created shell terminal from a pane's More menu.
+    var onOpenTerminal: ((SessionTerminal) -> Void)? = nil
 
     var body: some View {
         ZStack {
@@ -151,6 +153,7 @@ struct PaneKeepAliveContainer: View {
             }
         }
         .environment(\.panePromptLogOpener, promptLogOpener)
+        .environment(\.paneTerminalOpener, onOpenTerminal)
     }
 }
 
@@ -158,10 +161,19 @@ private struct PanePromptLogKey: EnvironmentKey {
     static let defaultValue: PromptLogOpener? = nil
 }
 
-private extension EnvironmentValues {
+private struct PaneTerminalOpenerKey: EnvironmentKey {
+    static let defaultValue: ((SessionTerminal) -> Void)? = nil
+}
+
+extension EnvironmentValues {
     var panePromptLogOpener: PromptLogOpener? {
         get { self[PanePromptLogKey.self] }
         set { self[PanePromptLogKey.self] = newValue }
+    }
+
+    var paneTerminalOpener: ((SessionTerminal) -> Void)? {
+        get { self[PaneTerminalOpenerKey.self] }
+        set { self[PaneTerminalOpenerKey.self] = newValue }
     }
 }
 

@@ -2495,8 +2495,6 @@ struct TerminalHomeView: View {
     /// Plain-shell terminals on the machine's herdr session, read from `pane.list` whenever
     /// the home refreshes its agent list (shared across desktop, web and iOS).
     @State private var sessionTerminals = SessionTerminalsStore()
-    /// Re-entry guard while a `New Terminal` split is in flight (also dims the row).
-    @State private var creatingTerminal = false
     private static let maxLivePanes = 3
     // Only the quiet tail (idle) starts collapsed — the model forbids a
     // collapsed group from ever hiding something that wants attention.
@@ -2574,25 +2572,6 @@ struct TerminalHomeView: View {
         selectedTab = .agents
         frontID = slot.paneID
         setSidebarOverlay(false)
-    }
-
-    /// Open a fresh plain-shell terminal: `pane.split` with NO `agent.start` yields a booting
-    /// shell PTY, then `pane.rename` assigns the lowest free "Terminal N" label on the server
-    /// so every device shows the same name.
-    private func createTerminal() async {
-        guard !creatingTerminal else { return }   // re-entry invariant, not just .disabled
-        creatingTerminal = true
-        defer { creatingTerminal = false }
-        sessionTerminals.attach(hostKey: hostKey, isDefaultSession: session == nil)
-        do {
-            let terminal = try await sessionTerminals.createTerminal(client: client, cwd: nil, focus: true)
-            open(PaneSlot(paneID: terminal.paneID, title: terminal.label, agent: nil,
-                          initialReply: "", siblings: []))
-        } catch let e {
-            // `\(e)` surfaces the APIError's "code: message" (CustomStringConvertible);
-            // `.localizedDescription` bridges to a useless generic NSError string.
-            error = "couldn't open a terminal: \(e)"
-        }
     }
 
     /// A roster menu's daemon action. A failure is disclosed, not swallowed; `\(e)` surfaces
@@ -3151,7 +3130,11 @@ struct TerminalHomeView: View {
                             onClose: { frontID = nil; Task { await load() } },
                             onNavigate: { slot, delta in navigate(from: slot, delta: delta) },
                             promptLog: promptLog,
-                            promptLogOpener: promptLogOpener)
+                            promptLogOpener: promptLogOpener,
+                            onOpenTerminal: { terminal in
+                                open(PaneSlot(paneID: terminal.paneID, title: terminal.label, agent: nil,
+                                              initialReply: "", siblings: []))
+                            })
                             .environment(sessionTerminals)
                             .environment(\.chatToolsMachineScope, toolsMachineScope)
                             .opacity(frontID != nil ? 1 : 0)
@@ -4269,8 +4252,8 @@ struct TerminalHomeView: View {
         agentSearch.requestBlur()
     }
 
-    /// One bar on every device: a small centred "Agents" title, Back and the Search / Prompt
-    /// history / New terminal / New agent actions. Back sits on the left on iPhone, Mac and a
+    /// One bar on every device: a small centred "Agents" title, Back and the Search / New agent
+    /// / Prompt history actions. Back sits on the left on iPhone, Mac and a
     /// full-screen iPad; in an iPad window the system window controls take the left corner, so
     /// it joins the right-hand capsule (`SectionBackSlot`). The old "N need you" subtitle is
     /// gone: the rows' amber marks and the minimised rail's counts carry it.
@@ -4284,11 +4267,6 @@ struct TerminalHomeView: View {
                 AgentSearchToggle(search: agentSearch) {
                     toggleAgentSearch()
                 }
-            }
-            // A plain shell terminal: a small icon so agents stay the priority (the
-            // re-entry guard in createTerminal absorbs an eager double-tap).
-            SectionBarButton(icon: "terminal", label: "New terminal") {
-                Task { await createTerminal() }
             }
             SectionBarButton(icon: "plus", label: "New agent") { activeCover = .newAgent }
             promptLogButton(identifier: "prompt-log-button")
@@ -7339,9 +7317,12 @@ struct TerminalPaneContent: View {
         showTool(.preview)
         tools.open(path, agent: agent, client: client)
     }
-    /// Whether the per-agent prompt history popover/sheet is currently presented; held here so
-    /// the presenter stays mounted across transient `transcript_unsupported` refusals.
+    /// Whether the per-agent prompt history sheet is currently presented from the More menu
+    /// fallback (when the right toolbar is not reachable); held here so it stays mounted across
+    /// transient `transcript_unsupported` refusals.
     @State private var showingPromptHistory = false
+    @Environment(SessionTerminalsStore.self) private var sessionTerminals: SessionTerminalsStore?
+    @Environment(\.paneTerminalOpener) private var paneTerminalOpener
 
     private var findRequest: FindRequest? {
         guard findOpen else { return nil }
@@ -7403,12 +7384,13 @@ struct TerminalPaneContent: View {
     private var promptHistoryAvailability: AgentPromptHistoryAvailability {
         .resolve(chatAvailable: chatAvailable, recoveryNeeded: chatRecoveryNeeded)
     }
-    /// Keeps the per-agent prompt history clock mounted for a transcript-capable agent (even
-    /// during a recoverable `transcript_unsupported` refusal while the Chat tab is temporarily
-    /// withheld) and whenever the history sheet is currently presented, so Retry stays available.
-    private var showsAgentPromptHistoryPresenter: Bool {
-        promptHistoryAvailability.keepsPresenter(showingTopicChat: showingTopicChat,
-                                                 isPresented: showingPromptHistory)
+    /// Whether the More menu offers a fallback "New terminal" action (for views where the right
+    /// toolbar's Terminals tab is not reachable, e.g. terminal-only agents or Terminal mode).
+    private var canCreateMenuTerminal: Bool {
+        guard shownMode != .chat, !client.actsAsGuest, let agent,
+              let sessionTerminals, sessionTerminals.supported else { return false }
+        return agent.paneID == paneID && agent.machineID == nil && agent.guestRunning == nil
+            && agent.archived == nil && !paneID.contains("/")
     }
     /// A chat-capable agent whose transcript was refused. A just-started agent can be refused
     /// for its first seconds, until its session file or conversation DB is ready (#604); the
@@ -8312,25 +8294,7 @@ struct TerminalPaneContent: View {
                     InlineSearchToggle(isOpen: findOpen, identifier: "terminal-find",
                                        target: CGSize(width: 40, height: 44)) { toggleFind() }
                 }
-                if showsAgentPromptHistoryPresenter {
-                    AgentPromptHistoryToolbarButton(
-                        chatModel: chatModel,
-                        client: client,
-                        agentTitle: agent?.displayName ?? title,
-                        availability: promptHistoryAvailability,
-                        inSectionBar: false,
-                        identifier: "pane-prompt-log-button",
-                        isPresented: $showingPromptHistory
-                    ) { turnID in
-                        // The pane boundary validates every selection against the same input
-                        // the sheet rendered from: a stale tap after a refusal jumps nowhere.
-                        guard promptHistoryAvailability.permitsSelection else { return }
-                        if findOpen { toggleFind() }
-                        if toolsCoverChat { dismissCoveringTools() }
-                        if !showingChat || topicsPanelOverInbox { setMode(.chat) }
-                        chatModel.requestPromptJump(turnID: turnID)
-                    }
-                } else if let promptLog {
+                if let promptLog {
                     PanePromptLogButton(store: promptLog, client: client)
                 }
                 PaneHeaderRefreshButton(identifier: "terminal-refresh",
@@ -8470,6 +8434,27 @@ struct TerminalPaneContent: View {
                     if coversTerminal { chatFontSize = ChatTextSize.defaultPoints }
                     else { terminalFontSize = 12.5 }
                 })
+            if promptHistoryAvailability.offersMenuFallback(
+                rightToolbarReachable: shownMode == .chat,
+                showingTopicChat: showingTopicChat
+            ) {
+                Button {
+                    showingPromptHistory = true
+                } label: { Label("Agent prompt history", systemImage: "clock.arrow.circlepath") }
+                .accessibilityIdentifier("terminal-agent-prompts")
+            }
+            if canCreateMenuTerminal {
+                Button {
+                    Task {
+                        if let terminal = try? await sessionTerminals?.createTerminal(
+                            client: client, cwd: agent?.cwd, focus: true
+                        ) {
+                            paneTerminalOpener?(terminal)
+                        }
+                    }
+                } label: { Label("New terminal", systemImage: "terminal") }
+                .accessibilityIdentifier("terminal-new-shell")
+            }
             if agent != nil {
                 Button {
                     guestShare.isSharing = true
@@ -8503,6 +8488,24 @@ struct TerminalPaneContent: View {
                                  badge: group.map(AgentAvatarBadge.init) ?? .none,
                                  badgeLabel: group?.label ?? "")
             }
+        }
+        .sheet(isPresented: $showingPromptHistory) {
+            AgentPromptHistorySheet(
+                chatModel: chatModel,
+                client: client,
+                agentTitle: agent?.displayName ?? title,
+                availability: promptHistoryAvailability,
+                onSelect: { turnID in
+                    showingPromptHistory = false
+                    guard promptHistoryAvailability.permitsSelection else { return }
+                    if findOpen { toggleFind() }
+                    if toolsCoverChat { dismissCoveringTools() }
+                    if !showingChat || topicsPanelOverInbox { setMode(.chat) }
+                    chatModel.requestPromptJump(turnID: turnID)
+                },
+                onClose: { showingPromptHistory = false }
+            )
+            .presentationDetents([.medium, .large])
         }
         .coversChat(editingAvatar)
     }

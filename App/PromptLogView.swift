@@ -21,9 +21,22 @@ final class PromptLogStore: ObservableObject {
     @Published private(set) var supported = false
     @Published private(set) var loaded = false
     @Published private(set) var badgeCount = 0
+    @Published private(set) var popoverState = PromptLogPopoverState()
     /// The capability ping failed, so whether this server has `prompt_log` is not known yet
     /// (not the same as a server that answered without it). `runLiveLoop` asks again.
     private(set) var supportUnknown = false
+
+    func isPopoverPresented(for sourceID: String) -> Bool {
+        popoverState.isPresented(for: sourceID)
+    }
+
+    func setPopoverPresented(_ presented: Bool, for sourceID: String) {
+        popoverState.setPresented(presented, for: sourceID)
+    }
+
+    func dismissPopover() {
+        popoverState.dismiss()
+    }
 
     /// Supported, or not known yet: worth reading again.
     var maySupport: Bool { supported || supportUnknown }
@@ -481,12 +494,19 @@ struct PromptLogToolbarButton: View {
     var inSectionBar = true
     var identifier = "prompt-log-button"
 
-    @State private var showing = false
+    @State private var popoverSourceID = UUID().uuidString
+
+    private var isPresented: Binding<Bool> {
+        Binding(
+            get: { store.isPopoverPresented(for: popoverSourceID) },
+            set: { store.setPopoverPresented($0, for: popoverSourceID) }
+        )
+    }
 
     var body: some View {
         if store.supported {
             PromptHistoryClockButton(
-                isPresented: $showing,
+                isPresented: isPresented,
                 badgeCount: store.badgeCount,
                 inSectionBar: inSectionBar,
                 identifier: identifier
@@ -495,11 +515,14 @@ struct PromptLogToolbarButton: View {
                     store: store,
                     client: client,
                     opener: PromptLogOpener(agents: opener.agents, livePaneIDs: opener.livePaneIDs) { item, target in
-                        showing = false
+                        store.dismissPopover()
                         opener.open(item, target)
                     },
-                    onClose: { showing = false }
+                    onClose: { store.dismissPopover() }
                 )
+            }
+            .onDisappear {
+                store.setPopoverPresented(false, for: popoverSourceID)
             }
         }
     }
