@@ -306,16 +306,38 @@ final class RowSwipeController: NSObject, UIGestureRecognizerDelegate {
         return box
     }
 
-    /// Whether a row is being swiped or has its actions open: a sideways drag in the list is
-    /// the rows' then (`SidebarSlide` leaves the overlay sidebar in place for it).
+    /// Whether `marker` is mounted in a window and intersects the scroll view's visible,
+    /// uncovered viewport (excluding floating headers and bottom bars in `adjustedContentInset`).
+    private func isVisibleInScrollView(_ marker: RowSwipeMarkerView) -> Bool {
+        guard marker.window != nil else { return false }
+        guard let scrollView, scrollView.window != nil else { return true }
+        let visible = scrollView.bounds.inset(by: scrollView.adjustedContentInset)
+        return visible.intersects(scrollView.convert(marker.bounds, from: marker))
+    }
+
+    /// Whether a visible row is being swiped or has its actions open: a sideways drag in the
+    /// list is the rows' then (`SidebarSlide` leaves the overlay sidebar in place for it).
+    /// Derived from mounted, visible markers so a row left open before a tab change or
+    /// removal never locks the sidebar's close drag.
     var isEngaged: Bool {
-        swiping != nil || boxes.values.contains { $0.revealed || $0.drag != 0 }
+        markers.allObjects.contains { marker in
+            guard isVisibleInScrollView(marker) else { return false }
+            if swiping?.id == marker.rowID { return true }
+            guard let box = boxes[marker.rowID] else { return false }
+            return box.revealed || box.drag != 0
+        }
     }
 
     /// Whether `point`, in window coordinates (SwiftUI's `.global`), lies on a row with swipe
-    /// actions: a drag starting there is the row's, so the overlay sidebar does not close.
+    /// actions inside the list's visible, uncovered scroll area: a drag starting there is the
+    /// row's, so the overlay sidebar does not close.
     func startsOnRow(at point: CGPoint) -> Bool {
-        markers.allObjects.contains { marker in
+        if let scrollView, scrollView.window != nil {
+            let local = scrollView.convert(point, from: nil)
+            let visible = scrollView.bounds.inset(by: scrollView.adjustedContentInset)
+            guard visible.contains(local) else { return false }
+        }
+        return markers.allObjects.contains { marker in
             marker.window != nil && marker.bounds.contains(marker.convert(point, from: nil))
         }
     }
