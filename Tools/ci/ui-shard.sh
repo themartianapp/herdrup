@@ -433,13 +433,13 @@ failed_tests() {
   bounded 300 xcrun xcresulttool get test-results tests --path "$1" 2>/dev/null | python3 "$XCRESULT_TESTS" failed-tests
 }
 
-# Succeeds only when a round executed no test case at all: its log has no XCTest result
-# line and its result bundle records no Class/method test case. The runner-error pseudo
+# Succeeds only when a round executed no test case at all: its log has no XCTest start or
+# result line and its result bundle records no Class/method test case. The runner-error pseudo
 # case (see failed_tests) does not count as a test. A bundle that cannot be read counts
 # as "tests may have run", so a round that ran a test is never treated as unstarted.
 ran_no_test_case() {
   local log="$1" bundle="$2"
-  if grep -qE "^Test Case '.*' (passed|failed|skipped) \(" "$log"; then
+  if grep -qE "^Test Case '.*' (started\.|(passed|failed|skipped) \()" "$log"; then
     return 1
   fi
   bounded 300 xcrun xcresulttool get test-results tests --path "$bundle" 2>/dev/null | python3 "$XCRESULT_TESTS" ran-none
