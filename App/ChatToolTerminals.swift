@@ -10,6 +10,7 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
     let client: HerdrClient
     /// Passed by the pane, not read from the environment (see `TerminalPaneContent`).
     let sessionTerminals: SessionTerminalsStore?
+    let agentGroups: AgentGroupsStore?
     let agentPaneID: String
     let agent: AgentInfo?
     let isForeground: Bool
@@ -29,6 +30,7 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
     @State private var creating = false
     @State private var failure: String?
     @State private var copied: String?
+    @State private var createdThisVisit: Set<String> = []
     @State private var shellExited = false
     @State private var shellJumpToTailToken = 0
     @State private var shellUserInputToken = 0
@@ -53,8 +55,30 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
         return sessionTerminals.listState
     }
 
+    private func scopedTerminals(from shells: [SessionTerminal]) -> SideTerminalScopeResult {
+        guard canShare, case .loaded = terminalListState else {
+            return SideTerminalScopeResult(
+                visible: shells,
+                hidden: [],
+                scopingActive: false
+            )
+        }
+        let owners = SideTerminalScope.owners(
+            for: agent,
+            folderDocument: agentGroups?.document,
+            peers: sessionTerminals?.agentOwners ?? []
+        )
+        return SideTerminalScope.filter(
+            shells,
+            owners: owners,
+            selectedPaneID: selected,
+            pinnedPaneIDs: createdThisVisit
+        )
+    }
+
     var body: some View {
         let shells = canShare ? (sessionTerminals?.terminals ?? []) : []
+        let scope = scopedTerminals(from: shells)
         let shell = shells.first { $0.paneID == selected }
         let paneID = shell?.paneID ?? agentPaneID
         let keyTarget = keyRouter.target(
@@ -72,11 +96,25 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
                 Menu {
                     Button { select(nil) } label: { Label("Agent", systemImage: "person") }
                         .accessibilityIdentifier("chat-tool-terminal-tab-agent")
-                    ForEach(shells) { item in
+                    ForEach(scope.visible) { item in
                         Button { select(item.paneID) } label: {
                             Label(item.label, systemImage: selected == item.paneID ? "checkmark" : "terminal")
                         }
                         .accessibilityIdentifier("chat-tool-terminal-tab-" + item.paneID)
+                    }
+                    if scope.hasHidden {
+                        Divider()
+                        Menu {
+                            ForEach(scope.hidden) { item in
+                                Button { select(item.paneID) } label: {
+                                    Label(item.label, systemImage: "terminal")
+                                }
+                                .accessibilityIdentifier("chat-tool-terminal-tab-" + item.paneID)
+                            }
+                        } label: {
+                            Label("Show all (\(scope.hidden.count))", systemImage: "ellipsis.circle")
+                        }
+                        .accessibilityIdentifier("chat-tool-terminal-menu-show-all")
                     }
                 } label: {
                     HStack(spacing: DesignTokens.Space.stackSmall) {
@@ -186,10 +224,14 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
             if resolvedOnScreenPaneID != newValue { resolvedOnScreenPaneID = nil }
             reconcileRememberedTerminal(listState: terminalListState)
         }
+        .onChange(of: agentPaneID) { _, _ in
+            createdThisVisit = []
+        }
         .onChange(of: isForeground) { _, foreground in
             if !foreground {
                 resolvedOnScreenPaneID = nil
                 ctrlArmed = false
+                createdThisVisit = []
             } else {
                 reconcileRememberedTerminal(listState: terminalListState)
             }
@@ -200,6 +242,7 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
         .onDisappear {
             resolvedOnScreenPaneID = nil
             ctrlArmed = false
+            createdThisVisit = []
         }
     }
 
@@ -280,15 +323,32 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
         creating = true
         failure = nil
         let before = selected
+        let requestedCwd = agent?.cwd?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cwd = (requestedCwd?.isEmpty == false) ? requestedCwd : nil
         Task { @MainActor in
             defer { creating = false }
             do {
-                let shell = try await sessionTerminals.createTerminal(
-                    client: client,
-                    cwd: agent?.cwd,
-                    focus: false
-                )
+                let shell: SessionTerminal
+                var fellBackToDefaultFolder = false
+                do {
+                    shell = try await sessionTerminals.createTerminal(
+                        client: client,
+                        cwd: cwd,
+                        focus: false
+                    )
+                } catch where cwd != nil && SideTerminalScope.isMissingDirectoryError(error) {
+                    shell = try await sessionTerminals.createTerminal(
+                        client: client,
+                        cwd: nil,
+                        focus: false
+                    )
+                    fellBackToDefaultFolder = true
+                }
+                createdThisVisit.insert(shell.paneID)
                 if selected == before && canShare { select(shell.paneID) }
+                if fellBackToDefaultFolder {
+                    failure = "Agent's folder no longer exists; opened in the default folder."
+                }
             } catch {
                 failure = "\(error)"
             }

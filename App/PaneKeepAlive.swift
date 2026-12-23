@@ -125,6 +125,7 @@ struct PaneKeepAliveContainer: View {
     /// values compared by `PaneKeepAliveSlot`, never environment values: this container is
     /// rebuilt on every keyboard frame, and a hidden pane must not redraw with it.
     var sessionTerminals: SessionTerminalsStore? = nil
+    var agentGroups: AgentGroupsStore? = nil
     var toolsMachineScope: String = ""
     /// Whether the overlay sidebar owns the window's leading edge, so the front pane must not
     /// run its own `EdgeSwipeBack`. A plain value compared by `PaneKeepAliveSlot`, never an
@@ -147,6 +148,7 @@ struct PaneKeepAliveContainer: View {
                     promptLog: promptLog,
                     onOpenTerminal: onOpenTerminal,
                     sessionTerminals: sessionTerminals,
+                    agentGroups: agentGroups,
                     toolsMachineScope: toolsMachineScope,
                     sidebarOwnsLeadingEdge: sidebarOwnsLeadingEdge)
                     .equatable()
@@ -207,6 +209,7 @@ private struct PaneKeepAliveSlot: View, Equatable {
     let promptLog: PromptLogStore?
     let onOpenTerminal: ((SessionTerminal) -> Void)?
     let sessionTerminals: SessionTerminalsStore?
+    let agentGroups: AgentGroupsStore?
     let toolsMachineScope: String
     let sidebarOwnsLeadingEdge: Bool
 
@@ -223,6 +226,7 @@ private struct PaneKeepAliveSlot: View, Equatable {
             promptLog: promptLog,
             onOpenTerminal: onOpenTerminal,
             sessionTerminals: sessionTerminals,
+            agentGroups: agentGroups,
             toolsMachineScope: toolsMachineScope,
             sidebarOwnsLeadingEdge: sidebarOwnsLeadingEdge)
     }
@@ -239,6 +243,7 @@ private struct PaneKeepAliveSlot: View, Equatable {
                 && lhs.promptLog === rhs.promptLog
                 && (lhs.onOpenTerminal != nil) == (rhs.onOpenTerminal != nil)
                 && lhs.sessionTerminals === rhs.sessionTerminals
+                && lhs.agentGroups === rhs.agentGroups
                 && lhs.toolsMachineScope == rhs.toolsMachineScope
                 && lhs.sidebarOwnsLeadingEdge == rhs.sidebarOwnsLeadingEdge
         }
