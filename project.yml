@@ -77,10 +77,10 @@ packages:
   SwiftMath:
     path: Vendor/SwiftMath
   # In-process UI test touch/keyboard synthesis (trial). Linked to HerdrInAppTests ONLY —
-  # never to the app target (Hammer uses private APIs) and never to Package.swift.
+  # never to the app target (Hammer uses private APIs) and never to Package.swift. Vendored so
+  # that the root Package.resolved stays as it is.
   Hammer:
-    url: https://github.com/lyft/Hammer.git
-    exactVersion: 2.3.7
+    path: Vendor/Hammer
 
 targets:
   Herdr:
