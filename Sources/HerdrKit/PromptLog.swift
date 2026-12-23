@@ -754,3 +754,53 @@ public struct PromptLogPopoverState: Equatable, Sendable {
         activeSourceID = nil
     }
 }
+
+/// Tracks federated peers that answered `unsupported` / unknown method for `prompt_log.list` so
+/// ambient and event-driven refreshes skip them until `reprobeInterval` elapses or the peer leaves
+/// and rejoins the federated machine list.
+public struct PromptLogPeerFilter: Equatable, Sendable {
+    public static let defaultReprobeInterval: TimeInterval = 600
+
+    public let reprobeInterval: TimeInterval
+    private var unsupportedAt: [String: TimeInterval] = [:]
+
+    public init(reprobeInterval: TimeInterval = defaultReprobeInterval) {
+        self.reprobeInterval = reprobeInterval
+    }
+
+    /// True when `alias` (nil or `""` for the connected local herdr) should be queried in a
+    /// refresh pass at `now`. When `onlyAliases` is non-nil (e.g. `[""]` on local
+    /// `prompt_log.changed`), only aliases in that set are queried.
+    public func shouldQuery(
+        alias: String?,
+        now: TimeInterval,
+        onlyAliases: Set<String>? = nil
+    ) -> Bool {
+        let key = alias ?? ""
+        if let onlyAliases, !onlyAliases.contains(key) {
+            return false
+        }
+        if !key.isEmpty, let seenAt = unsupportedAt[key], now - seenAt < reprobeInterval {
+            return false
+        }
+        return true
+    }
+
+    public mutating func recordUnsupported(alias: String?, at now: TimeInterval) {
+        guard let alias, !alias.isEmpty else { return }
+        unsupportedAt[alias] = now
+    }
+
+    public mutating func recordSupported(alias: String?) {
+        guard let alias, !alias.isEmpty else { return }
+        unsupportedAt.removeValue(forKey: alias)
+    }
+
+    public mutating func prune(keepingAliases active: Set<String>) {
+        unsupportedAt = unsupportedAt.filter { active.contains($0.key) }
+    }
+
+    public mutating func reset() {
+        unsupportedAt.removeAll()
+    }
+}
