@@ -243,6 +243,65 @@ final class ChatUXSmokeTests: XCTestCase {
                        "Side terminal Return must leave the chat reply draft intact")
     }
 
+    func testTerminalToolbarScopesToAgentAndTogglesShowAll() {
+        let wide = UIDevice.current.userInterfaceIdiom == .pad
+        if wide {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            rotated = true
+        }
+        let app = launch(environment: [
+            "HERDR_CHAT_UX_TOOLS": "1",
+            "HERDR_CHAT_UX_STATIC": "1",
+            "HERDR_CHAT_UX_SCOPED_TERMINALS": "1",
+        ])
+        XCTAssertTrue(app.staticTexts["chat-model"].exists(within: 12), app.debugDescription)
+
+        app.buttons["chat-tools-toggle"].tap()
+        app.buttons["chat-tool-terminal"].tap()
+
+        let picker = app.buttons["chat-tool-terminal-picker"]
+        XCTAssertTrue(picker.exists(within: 5), app.debugDescription)
+        XCTAssertFalse(app.buttons["chat-tool-terminal-scope-toggle"].exists,
+                       "Show all must live inside the dropdown, not as a separate toolbar row")
+
+        // Open dropdown: belonging terminals in main part, others absent, Show all (2) submenu present.
+        picker.tap()
+        XCTAssertTrue(app.menuEntry("chat-tool-terminal-tab-w9:p11", label: "Herdr Shell").exists(within: 5),
+                      app.debugDescription)
+        XCTAssertTrue(app.menuEntry("chat-tool-terminal-tab-w9:p12", label: "Subdir Shell").exists(within: 3),
+                      app.debugDescription)
+        XCTAssertFalse(app.menuEntry("chat-tool-terminal-tab-w9:p13", label: "Sibling Shell").exists,
+                       "Sibling-prefix terminal must be absent from main dropdown")
+        XCTAssertFalse(app.menuEntry("chat-tool-terminal-tab-w9:p14", label: "Other Repo").exists,
+                       "Other-repo terminal must be absent from main dropdown")
+        let showAllSubmenu = app.menuEntry("chat-tool-terminal-menu-show-all", label: "Show all (2)")
+        XCTAssertTrue(showAllSubmenu.exists(within: 3), app.debugDescription)
+        record(app, wide ? "Toolbar scope - iPad menu" : "Toolbar scope - iPhone menu", fullScreen: true)
+
+        // Open Show all (2) submenu: both hidden terminals are listed.
+        showAllSubmenu.tap()
+        XCTAssertTrue(app.menuEntry("chat-tool-terminal-tab-w9:p13", label: "Sibling Shell").exists(within: 5),
+                      app.debugDescription)
+        let outsider = app.menuEntry("chat-tool-terminal-tab-w9:p14", label: "Other Repo")
+        XCTAssertTrue(outsider.exists(within: 3), app.debugDescription)
+        record(app, wide ? "Toolbar scope - iPad showall" : "Toolbar scope - iPhone showall", fullScreen: true)
+
+        // Choose one from Show all: it is shown and now appears in the main part.
+        outsider.tap()
+        let copy = app.buttons["chat-tool-terminal-copy-pane-id"]
+        XCTAssertTrue(poll(5, every: 0.1) { copy.exists && copy.label.contains("w9:p14") },
+                      "Expected selected outsider w9:p14, got: \(copy.label)")
+
+        picker.tap()
+        XCTAssertTrue(app.menuEntry("chat-tool-terminal-tab-w9:p14", label: "Other Repo").exists(within: 5),
+                      "Selected outsider must now appear in the main part of the dropdown")
+        XCTAssertFalse(app.menuEntry("chat-tool-terminal-tab-w9:p13", label: "Sibling Shell").exists,
+                       "Unselected outsider must remain inside Show all submenu")
+        XCTAssertTrue(app.menuEntry("chat-tool-terminal-menu-show-all", label: "Show all (1)").exists(within: 3),
+                      "Submenu count must drop to 1 after selecting one outsider")
+        app.menuEntry("chat-tool-terminal-tab-w9:p14", label: "Other Repo").tap()
+    }
+
     private func selectAgent(_ name: String, in app: XCUIApplication) {
         let wide = UIDevice.current.userInterfaceIdiom == .pad
         if !wide {
