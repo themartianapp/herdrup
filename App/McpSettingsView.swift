@@ -76,8 +76,8 @@ final class McpSettingsModel: ObservableObject {
         await backend.loadGrantEditState(machines: connection.machines)
     }
 
-    func saveAgents(grantID: String, machineID: String, terminalIDs: [String]) async throws {
-        try await backend.updateGrantAgents(grantID: grantID, machineID: machineID, terminalIDs: terminalIDs)
+    func saveAgents(grantID: String, machineID: String, targets: [McpAgentTarget]) async throws {
+        try await backend.updateGrantAgents(grantID: grantID, machineID: machineID, targets: targets)
     }
 }
 
@@ -494,6 +494,7 @@ struct McpEditAgentsSheet: View {
                 Spacer()
                 Button("Close") { onDone() }
                     .buttonStyle(.capsule(.plain, .compact))
+                    .disabled(saving)
             }
             .padding(.horizontal, DesignTokens.Space.rowLead)
             .padding(.vertical, DesignTokens.Space.stackLarge)
@@ -551,6 +552,7 @@ struct McpEditAgentsSheet: View {
             }
         }
         .background(Palette.surface.ignoresSafeArea())
+        .interactiveDismissDisabled(saving)
         .task {
             let loaded = await model.loadEditState(for: connection)
             states = loaded
@@ -657,10 +659,16 @@ struct McpEditAgentsSheet: View {
         do {
             for state in editableStates {
                 guard let machineID = state.machineID else { continue }
+                let selected = selections[state.id] ?? []
+                if selected == state.grantedTerminalIDs { continue }
                 let chosen = state.agents
                     .map(\.terminalID)
-                    .filter { selections[state.id]?.contains($0) == true }
-                try await model.saveAgents(grantID: state.grantID, machineID: machineID, terminalIDs: chosen)
+                    .filter { selected.contains($0) }
+                let targets = McpConnectModel.mergedGrantTargets(
+                    existing: state.grantedTargets,
+                    selectedTerminalIDs: chosen
+                )
+                try await model.saveAgents(grantID: state.grantID, machineID: machineID, targets: targets)
             }
             saving = false
             onDone()

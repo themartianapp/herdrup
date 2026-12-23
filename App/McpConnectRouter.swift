@@ -136,7 +136,7 @@ protocol McpConnectBackend: Sendable {
     func renameConnection(cid: String, label: String) async throws
     func revokeConnection(cid: String, machines: [McpConnectionMachine]) async throws
     func loadGrantEditState(machines: [McpConnectionMachine]) async -> [McpMachineGrantEditState]
-    func updateGrantAgents(grantID: String, machineID: String, terminalIDs: [String]) async throws
+    func updateGrantAgents(grantID: String, machineID: String, targets: [McpAgentTarget]) async throws
 }
 
 /// Production backend talking to `McpConnectCoordinator` + `SavedHostsStore` + `HerdrUpAccount`.
@@ -201,12 +201,12 @@ struct LiveMcpConnectBackend: McpConnectBackend {
         return await coordinator.loadGrantEditState(connectionMachines: machines, savedMachines: saved)
     }
 
-    func updateGrantAgents(grantID: String, machineID: String, terminalIDs: [String]) async throws {
+    func updateGrantAgents(grantID: String, machineID: String, targets: [McpAgentTarget]) async throws {
         let saved = await McpConnectMachines.current()
-        _ = try await coordinator.updateGrantAgents(
+        _ = try await coordinator.updateGrantTargets(
             grantID: grantID,
             machineID: machineID,
-            terminalIDs: terminalIDs,
+            targets: targets,
             savedMachines: saved
         )
     }
@@ -367,6 +367,6 @@ final class McpConnectMockAPI: McpConnectBackend, @unchecked Sendable {
         }
     }
 
-    func updateGrantAgents(grantID: String, machineID: String, terminalIDs: [String]) async throws {}
+    func updateGrantAgents(grantID: String, machineID: String, targets: [McpAgentTarget]) async throws {}
 }
 #endif

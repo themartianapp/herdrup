@@ -386,6 +386,110 @@ final class McpConnectTests: XCTestCase {
         )
         XCTAssertEqual(updated.agents.map(\.terminalID), ["t1", "t2"])
     }
+
+    func testMergedGrantTargetsAndUpdatePreserveSessionPins() async throws {
+        // Pure merge preserves single/multi pins on unchanged terminals and adds bare new terminals.
+        let merged = McpConnectModel.mergedGrantTargets(
+            existing: [
+                McpAgentTarget(terminalID: "t1", agentSession: "sess-1"),
+                McpAgentTarget(terminalID: "t1", agentSession: "sess-2"),
+                McpAgentTarget(terminalID: "t2", agentSession: nil),
+            ],
+            selectedTerminalIDs: ["t1", "t2", "t3"]
+        )
+        XCTAssertEqual(merged, [
+            McpAgentTarget(terminalID: "t1", agentSession: "sess-1"),
+            McpAgentTarget(terminalID: "t1", agentSession: "sess-2"),
+            McpAgentTarget(terminalID: "t2", agentSession: nil),
+            McpAgentTarget(terminalID: "t3", agentSession: nil),
+        ])
+
+        // End-to-end loadGrantEditState -> mergedGrantTargets -> updateGrantTargets preserves pins on wire.
+        let tr = FakeMcpTransport(
+            mcpGrants: true,
+            hostID: "host-1",
+            nodePub: testNodePub(1),
+            relayURL: "https://guest.herdrup.app",
+            agents: [
+                ["pane_id": "p1", "terminal_id": "t1", "name": "Pinned", "agent": "omp"],
+                ["pane_id": "p2", "terminal_id": "t2", "name": "Unpinned", "agent": "claude"],
+                ["pane_id": "p3", "terminal_id": "t3", "name": "Added", "agent": "codex"],
+            ]
+        )
+        tr.seedActiveGrantTargets("grant-pin", targets: [
+            McpAgentTarget(terminalID: "t1", agentSession: "sess-abc"),
+            McpAgentTarget(terminalID: "t2", agentSession: nil),
+        ])
+        let machines = [
+            McpConnectMachine(id: "m1", label: "Work Mac") { McpMachineLink(client: HerdrClient(transport: tr), close: {}) }
+        ]
+        let coordinator = McpConnectCoordinator(machineTimeout: 5)
+        let states = await coordinator.loadGrantEditState(
+            connectionMachines: [
+                McpConnectionMachine(hostID: "host-1", machineLabel: "Work Mac", grantID: "grant-pin", agentCount: 2)
+            ],
+            savedMachines: machines
+        )
+        XCTAssertEqual(states.count, 1)
+        XCTAssertEqual(states[0].grantedTargets, [
+            McpAgentTarget(terminalID: "t1", agentSession: "sess-abc"),
+            McpAgentTarget(terminalID: "t2", agentSession: nil),
+        ])
+
+        let targets = McpConnectModel.mergedGrantTargets(
+            existing: states[0].grantedTargets,
+            selectedTerminalIDs: ["t1", "t2", "t3"]
+        )
+        let updated = try await coordinator.updateGrantTargets(
+            grantID: "grant-pin",
+            machineID: "m1",
+            targets: targets,
+            savedMachines: machines
+        )
+        XCTAssertEqual(updated.agents, [
+            McpAgentTarget(terminalID: "t1", agentSession: "sess-abc"),
+            McpAgentTarget(terminalID: "t2", agentSession: nil),
+            McpAgentTarget(terminalID: "t3", agentSession: nil),
+        ])
+    }
+
+    func testCachedOwnerMissingGrantIsRevokedEvenWhenAnotherMachineIsOffline() async {
+        let tr1 = FakeMcpTransport(
+            mcpGrants: true,
+            hostID: "host-1",
+            nodePub: testNodePub(1),
+            relayURL: "https://guest.herdrup.app",
+            agents: [["pane_id": "p1", "terminal_id": "t1", "name": "Builder", "agent": "omp"]]
+        )
+        tr1.seedActiveGrant("grant-1", agents: ["t1"])
+
+        let m1 = McpConnectMachine(id: "m1", label: "Work Mac") {
+            McpMachineLink(client: HerdrClient(transport: tr1), close: {})
+        }
+        let m2 = McpConnectMachine(id: "m2", label: "Offline Box") {
+            throw McpGatewayError.unreachable("ssh dial timeout")
+        }
+        let coordinator = McpConnectCoordinator(machineTimeout: 5)
+
+        // First load caches host-1 -> m1.
+        let first = await coordinator.loadGrantEditState(
+            connectionMachines: [
+                McpConnectionMachine(hostID: "host-1", machineLabel: "Work Mac", grantID: "grant-1", agentCount: 1)
+            ],
+            savedMachines: [m1, m2]
+        )
+        XCTAssertNil(first[0].error)
+
+        // Grant disappears on m1 while m2 is still offline.
+        tr1.removeGrant("grant-1")
+        let second = await coordinator.loadGrantEditState(
+            connectionMachines: [
+                McpConnectionMachine(hostID: "host-1", machineLabel: "Work Mac", grantID: "grant-1", agentCount: 1)
+            ],
+            savedMachines: [m1, m2]
+        )
+        XCTAssertEqual(second[0].error, "This connection was revoked on this machine.")
+    }
 }
 
 // MARK: - Fake HerdrTransport for MCP grant unit tests
@@ -398,7 +502,7 @@ private final class FakeMcpTransport: HerdrTransport, @unchecked Sendable {
     private let relayURL: String
     private let agents: [[String: Any]]
     private var nextGrant = 0
-    private var activeGrants: [String: [String]] = [:]
+    private var activeGrants: [String: [McpAgentTarget]] = [:]
     private var _revoked: [String] = []
 
     var revokedGrantIDs: [String] { lock.lock(); defer { lock.unlock() }; return _revoked }
@@ -418,13 +522,36 @@ private final class FakeMcpTransport: HerdrTransport, @unchecked Sendable {
     }
 
     func seedActiveGrant(_ id: String, agents: [String] = []) {
-        lock.lock(); activeGrants[id] = agents; lock.unlock()
+        seedActiveGrantTargets(id, targets: agents.map { McpAgentTarget(terminalID: $0) })
+    }
+
+    func seedActiveGrantTargets(_ id: String, targets: [McpAgentTarget]) {
+        lock.lock(); activeGrants[id] = targets; lock.unlock()
+    }
+
+    func removeGrant(_ id: String) {
+        lock.lock(); activeGrants.removeValue(forKey: id); lock.unlock()
+    }
+
+    private static func encodeTargets(_ targets: [McpAgentTarget]) -> [[String: Any]] {
+        targets.map { t in
+            var dict: [String: Any] = ["terminal_id": t.terminalID]
+            if let sess = t.agentSession { dict["agent_session"] = sess }
+            return dict
+        }
+    }
+
+    private static func decodeTargets(_ raw: Any?) -> [McpAgentTarget] {
+        (raw as? [[String: Any]] ?? []).compactMap { dict in
+            guard let tid = dict["terminal_id"] as? String else { return nil }
+            return McpAgentTarget(terminalID: tid, agentSession: dict["agent_session"] as? String)
+        }
     }
 
     func roundTrip(_ requestLine: String) async throws -> String {
         let data = Data(requestLine.utf8)
         let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
-        let id = obj["id"] as? Int ?? 1
+        let id: Any = obj["id"] ?? "1"
         let method = obj["method"] as? String ?? ""
         let params = obj["params"] as? [String: Any] ?? [:]
 
@@ -448,7 +575,7 @@ private final class FakeMcpTransport: HerdrTransport, @unchecked Sendable {
         case "mcp.grant.create":
             nextGrant += 1
             let gid = "grant-\(hostID)-\(nextGrant)"
-            let reqAgents = (params["agents"] as? [[String: Any]] ?? []).compactMap { $0["terminal_id"] as? String }
+            let reqAgents = Self.decodeTargets(params["agents"])
             activeGrants[gid] = reqAgents
             result = [
                 "type": "mcp_grant_created",
@@ -457,17 +584,17 @@ private final class FakeMcpTransport: HerdrTransport, @unchecked Sendable {
                 "host_id": hostID,
                 "node_pub": nodePub,
                 "relay_url": relayURL,
-                "agents": params["agents"] ?? [],
+                "agents": Self.encodeTargets(reqAgents),
             ]
         case "mcp.grant.list":
-            let list: [[String: Any]] = activeGrants.map { (gid, tids) in
+            let list: [[String: Any]] = activeGrants.map { (gid, targets) in
                 [
                     "grant_id": gid,
                     "label": "Claude",
                     "device_pub": nodePub,
                     "fingerprint": "SHA256:abcdef0123456789",
                     "machine_label": "Work Mac",
-                    "agents": tids.map { ["terminal_id": $0] },
+                    "agents": Self.encodeTargets(targets),
                     "created_ms": 1_700_000_000_000,
                     "revoked": false,
                 ]
@@ -487,7 +614,7 @@ private final class FakeMcpTransport: HerdrTransport, @unchecked Sendable {
                 let raw = try JSONSerialization.data(withJSONObject: errEnvelope)
                 return String(decoding: raw, as: UTF8.self)
             }
-            let newAgents = (params["agents"] as? [[String: Any]] ?? []).compactMap { $0["terminal_id"] as? String }
+            let newAgents = Self.decodeTargets(params["agents"])
             activeGrants[gid] = newAgents
             result = [
                 "type": "mcp_grant_updated",
@@ -497,7 +624,7 @@ private final class FakeMcpTransport: HerdrTransport, @unchecked Sendable {
                     "device_pub": nodePub,
                     "fingerprint": "SHA256:abcdef0123456789",
                     "machine_label": "Work Mac",
-                    "agents": newAgents.map { ["terminal_id": $0] },
+                    "agents": Self.encodeTargets(newAgents),
                     "created_ms": 1_700_000_000_000,
                     "revoked": false,
                 ],
