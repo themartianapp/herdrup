@@ -1,9 +1,7 @@
 import SwiftUI
 import HerdrKit
 
-enum ChatTool: String, CaseIterable {
-    case preview = "Preview", terminal = "Terminal", prompts = "Prompts", files = "Files"
-
+extension ChatTool {
     var icon: String {
         switch self {
         case .preview: "doc.richtext"
@@ -14,10 +12,15 @@ enum ChatTool: String, CaseIterable {
     }
 }
 
-/// The tools panel each agent had open, by pane, for this run of the app. A pane's page is
-/// rebuilt when the reader goes to another agent and back; the panel comes back as it was.
+/// The tools panel state each agent had open, keyed by machine + pane, for this run of the app.
 @MainActor enum ChatToolsMemory {
-    static var open: [String: ChatTool] = [:]
+    static var store = ChatToolsMemoryStore()
+
+    #if DEBUG
+    static func resetForUITest() {
+        store = ChatToolsMemoryStore()
+    }
+    #endif
 }
 
 /// One per pane (owner or guest with `guest_tools`). Only explicit opens read from the
@@ -28,6 +31,10 @@ final class ChatTools {
         didSet { if let selection { lastSelection = selection } }
     }
     private(set) var lastSelection: ChatTool = .files
+    var hasPreviewContent: Bool { path != nil || inlineMedia != nil }
+    func restoreLastSelection(_ tab: ChatTool) {
+        lastSelection = tab
+    }
     var fileQuery = ""
     var filesViewMode: ChatFilesViewMode = .grid
     var promptQuery = ""

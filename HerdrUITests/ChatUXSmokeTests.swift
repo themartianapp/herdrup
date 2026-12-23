@@ -126,6 +126,8 @@ final class ChatUXSmokeTests: XCTestCase {
         }
         app.buttons["chat-tool-terminal"].tap()
         XCTAssertTrue(element(app, "terminal-surface").exists(within: 5))
+        let sideKeys = element(app, "chat-tool-terminal-keys")
+        XCTAssertTrue(sideKeys.exists(within: 5), app.debugDescription)
         record(app, "Chat tools - terminal", fullScreen: true)
         let create = app.buttons["chat-tool-terminal-new"]
         let copy = app.buttons["chat-tool-terminal-copy-pane-id"]
@@ -139,6 +141,30 @@ final class ChatUXSmokeTests: XCTestCase {
         app.buttons["chat-tool-terminal-picker"].tap()
         app.menuEntry("chat-tool-terminal-tab-w9:p21", label: "Terminal 1").tap()
         XCTAssertTrue(poll(5, every: 0.1) { copy.label == first })
+        let shellSurface = element(app, "chat-tool-shell-terminal-surface")
+        XCTAssertTrue(shellSurface.exists(within: 5), app.debugDescription)
+        XCTAssertGreaterThanOrEqual(sideKeys.frame.minY, shellSurface.frame.maxY - 2,
+                                    "Side key row must sit below the shared shell, not cover it")
+        sideKeys.buttons["Escape"].firstMatch.tap()
+        sideKeys.buttons["Enter"].firstMatch.tap()
+        let sends = element(app, "chat-ux-terminal-sends")
+        XCTAssertTrue(poll(5, every: 0.1) {
+            sends.label.contains("pane.send_text:w9:p21:1b") && sends.label.contains("pane.send_text:w9:p21:0d")
+        }, "Expected Escape and Enter on shell w9:p21, got: \(sends.label)")
+        XCTAssertFalse(sends.label.contains("w9:p1"),
+                       "Shell keys must never reach the agent pane: \(sends.label)")
+        XCTAssertFalse(sends.label.contains("agent.prompt"),
+                       "Side Return must never submit a chat prompt: \(sends.label)")
+        if wide {
+            let panel = element(app, "chat-tools-panel")
+            selectAgent("llm-opt", in: app)
+            XCTAssertTrue(panel.gone(within: 5), "Agent B must keep its own closed toolbar state")
+            selectAgent("herdr-app", in: app)
+            XCTAssertTrue(panel.exists(within: 5), "Returning to Agent A must keep the right toolbar open")
+            XCTAssertEqual(app.staticTexts["chat-tools-title"].firstMatch.label, "Terminal")
+            XCTAssertTrue(poll(5, every: 0.1) { copy.exists && copy.label == first },
+                          "Returning to Agent A must keep the selected shell \(first), got \(copy.label)")
+        }
         record(app, "Chat tools - shared shell", fullScreen: true)
         app.buttons["chat-tool-prompts"].tap()
         let reuse = app.buttons.matching(NSPredicate(format: "label == %@", "Add to draft")).firstMatch
@@ -150,6 +176,168 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertTrue(draft.exists(within: 5))
         XCTAssertEqual(draft.value as? String, "Check typography and wrapped tables.")
         XCTAssertTrue(poll(5, every: 0.1) { abs(chat.frame.width - initialWidth) < 1 })
+    }
+
+    func testSideTerminalKeysRouteToSelectedShellAndPreserveDraft() {
+        let wide = UIDevice.current.userInterfaceIdiom == .pad
+        if wide {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            rotated = true
+        }
+        let app = launch(environment: ["HERDR_CHAT_UX_TOOLS": "1", "HERDR_CHAT_UX_STATIC": "1"])
+        XCTAssertTrue(app.staticTexts["chat-model"].exists(within: 12), app.debugDescription)
+
+        let draft = app.textViews["terminal-reply-input"]
+        XCTAssertTrue(draft.exists(within: 5), app.debugDescription)
+        draft.tap()
+        draft.typeText("keep this draft")
+        XCTAssertEqual(draft.value as? String, "keep this draft")
+
+        app.buttons["chat-tools-toggle"].tap()
+        app.buttons["chat-tool-terminal"].tap()
+
+        let agentSurface = element(app, "terminal-surface")
+        XCTAssertTrue(agentSurface.exists(within: 5), app.debugDescription)
+        let keys = element(app, "chat-tool-terminal-keys")
+        XCTAssertTrue(keys.exists(within: 5), app.debugDescription)
+        let esc = keys.buttons["Escape"].firstMatch
+        let enter = keys.buttons["Enter"].firstMatch
+        XCTAssertTrue(esc.exists(within: 5), app.debugDescription)
+        XCTAssertTrue(enter.exists(within: 5), app.debugDescription)
+        XCTAssertGreaterThanOrEqual(keys.frame.minY, agentSurface.frame.maxY - 2,
+                                    "Side key row must sit below the agent terminal, not cover it")
+        record(app, wide ? "Side terminal keys - iPad agent" : "Side terminal keys - iPhone agent", fullScreen: true)
+
+        let create = app.buttons["chat-tool-terminal-new"]
+        let copy = app.buttons["chat-tool-terminal-copy-pane-id"]
+        XCTAssertTrue(create.exists(within: 5), app.debugDescription)
+        let agentCopyLabel = copy.label
+        create.tap()
+        XCTAssertTrue(poll(5, every: 0.1) { copy.exists && copy.label != agentCopyLabel }, app.debugDescription)
+        let shellSurface = element(app, "chat-tool-shell-terminal-surface")
+        XCTAssertTrue(shellSurface.exists(within: 5), app.debugDescription)
+        XCTAssertTrue(esc.exists(within: 5) && esc.isHittable, app.debugDescription)
+        XCTAssertTrue(enter.exists(within: 5) && enter.isHittable, app.debugDescription)
+        XCTAssertGreaterThanOrEqual(keys.frame.minY, shellSurface.frame.maxY - 2,
+                                    "Side key row must sit below the shared shell, not cover it")
+
+        esc.tap()
+        enter.tap()
+
+        let sends = element(app, "chat-ux-terminal-sends")
+        XCTAssertTrue(poll(5, every: 0.1) {
+            sends.label.contains("pane.send_text:w9:p21:1b") && sends.label.contains("pane.send_text:w9:p21:0d")
+        }, "Expected Escape and Enter on shell w9:p21, got: \(sends.label)")
+        XCTAssertFalse(sends.label.contains("w9:p1"),
+                       "Shell keys must never reach the agent pane: \(sends.label)")
+        XCTAssertFalse(sends.label.contains("agent.prompt"),
+                       "Side Return must never submit the chat reply: \(sends.label)")
+        record(app, wide ? "Side terminal keys - iPad shell" : "Side terminal keys - iPhone shell", fullScreen: true)
+
+        if !wide {
+            let close = app.buttons["chat-tools-close"]
+            if close.exists { close.tap() }
+        }
+        XCTAssertTrue(draft.exists(within: 5), app.debugDescription)
+        XCTAssertEqual(draft.value as? String, "keep this draft",
+                       "Side terminal Return must leave the chat reply draft intact")
+    }
+
+    private func selectAgent(_ name: String, in app: XCUIApplication) {
+        let wide = UIDevice.current.userInterfaceIdiom == .pad
+        if !wide {
+            let back = app.buttons["Back"].firstMatch
+            if back.exists(within: 3) { back.tap() }
+        }
+        let row = app.staticTexts[name].firstMatch
+        if !row.exists(within: 3) {
+            let idle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch
+            if idle.exists(within: 3) { idle.tap() }
+        }
+        XCTAssertTrue(row.exists(within: 8), "Expected agent \(name) in list:\n\(app.debugDescription)")
+        row.tap()
+    }
+
+    /// Picks the front pane's `chat-tools-toggle` button when kept-alive panes are mounted
+    /// behind it.
+    private func tapFrontToolsToggle(in app: XCUIApplication) {
+        var target: XCUIElement?
+        _ = poll(5, every: 0.1) {
+            let matches = app.buttons.matching(identifier: "chat-tools-toggle").allElementsBoundByIndex
+            if let visible = matches.first(where: { $0.exists && $0.isHittable }) {
+                target = visible
+                return true
+            }
+            return false
+        }
+        let button = target ?? app.buttons["chat-tools-toggle"].firstMatch
+        XCTAssertTrue(button.exists(within: 5), app.debugDescription)
+        button.tap()
+    }
+
+    func testRightToolbarKeepsTabAndTerminalPerAgentAcrossSwitch() {
+        let wide = UIDevice.current.userInterfaceIdiom == .pad
+        if wide {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            rotated = true
+        }
+        let app = launch(environment: ["HERDR_CHAT_UX_TOOLS": "1", "HERDR_CHAT_UX_STATIC": "1"])
+        XCTAssertTrue(app.staticTexts["chat-model"].exists(within: 12), app.debugDescription)
+
+        let panel = element(app, "chat-tools-panel")
+        let toolTitle = app.staticTexts["chat-tools-title"].firstMatch
+        let copy = app.buttons["chat-tool-terminal-copy-pane-id"]
+        let create = app.buttons["chat-tool-terminal-new"]
+
+        tapFrontToolsToggle(in: app)
+        app.buttons["chat-tool-terminal"].tap()
+        XCTAssertTrue(create.exists(within: 5), app.debugDescription)
+        let agentCopyLabel = copy.label
+        create.tap()
+        XCTAssertTrue(poll(5, every: 0.1) { copy.exists && copy.label != agentCopyLabel }, app.debugDescription)
+        let shellCopyLabel = copy.label
+
+        if wide {
+            // Switching Chat -> Terminal -> Chat must not forget the open right toolbar.
+            app.buttons["chat-switch-terminal"].tap()
+            XCTAssertTrue(panel.gone(within: 5))
+            app.buttons["chat-switch-chat"].tap()
+            XCTAssertTrue(panel.exists(within: 5), "Returning from Terminal mode must restore the right toolbar")
+            XCTAssertEqual(toolTitle.label, "Terminal")
+            XCTAssertTrue(poll(5, every: 0.1) { copy.exists && copy.label == shellCopyLabel },
+                          "Expected shell \(shellCopyLabel), got \(copy.label)")
+        }
+
+        // Switch to Agent B: B has its own closed state.
+        selectAgent("llm-opt", in: app)
+        XCTAssertTrue(element(app, "chat-view").exists(within: 10), app.debugDescription)
+        XCTAssertTrue(panel.gone(within: 5), "Agent B must stay closed")
+
+        // Switch back to Agent A.
+        selectAgent("herdr-app", in: app)
+        XCTAssertTrue(element(app, "chat-view").exists(within: 10), app.debugDescription)
+        if wide {
+            XCTAssertTrue(panel.exists(within: 5), "Agent A must reopen its right toolbar")
+            XCTAssertEqual(toolTitle.label, "Terminal")
+            XCTAssertTrue(poll(5, every: 0.1) { copy.exists && copy.label == shellCopyLabel },
+                          "Agent A must keep selected shell \(shellCopyLabel), got \(copy.label)")
+            // Only explicit user close forgets it.
+            app.buttons["chat-tools-close"].tap()
+            XCTAssertTrue(panel.gone(within: 5))
+            selectAgent("llm-opt", in: app)
+            XCTAssertTrue(element(app, "chat-view").exists(within: 10), app.debugDescription)
+            selectAgent("herdr-app", in: app)
+            XCTAssertTrue(element(app, "chat-view").exists(within: 10), app.debugDescription)
+            XCTAssertTrue(panel.gone(within: 5), "Explicitly closed toolbar must stay closed on return")
+        } else {
+            // Phone width: never open a covering panel on return, but remember the terminal for when opened.
+            XCTAssertTrue(panel.gone(within: 5), "Phone width must not restore a covering tools panel")
+            tapFrontToolsToggle(in: app)
+            XCTAssertTrue(panel.exists(within: 5), app.debugDescription)
+            XCTAssertEqual(toolTitle.label, "Terminal")
+            XCTAssertTrue(poll(5, every: 0.1) { copy.exists && copy.label == shellCopyLabel },
+                          "Reopening on phone width must keep selected shell \(shellCopyLabel), got \(copy.label)")
+        }
     }
 
     func testChatToolsFloatingPanelAndInlineMedia() {

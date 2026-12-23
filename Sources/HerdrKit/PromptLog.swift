@@ -727,3 +727,30 @@ public struct PromptLogBoard: Equatable, Sendable {
                               newReplies: newReplies, earlier: earlier)
     }
 }
+
+/// Tracks which prompt-history toolbar button currently owns the open popover/sheet,
+/// ensuring at most one popover is presented at a time when multiple clocks are visible
+/// simultaneously (e.g. Agents sidebar and agent detail header on wide layouts).
+public struct PromptLogPopoverState: Equatable, Sendable {
+    public private(set) var activeSourceID: String?
+
+    public init(activeSourceID: String? = nil) {
+        self.activeSourceID = activeSourceID
+    }
+
+    public func isPresented(for sourceID: String) -> Bool {
+        activeSourceID == sourceID
+    }
+
+    public mutating func setPresented(_ presented: Bool, for sourceID: String) {
+        if presented {
+            activeSourceID = sourceID
+        } else if activeSourceID == sourceID {
+            activeSourceID = nil
+        }
+    }
+
+    public mutating func dismiss() {
+        activeSourceID = nil
+    }
+}

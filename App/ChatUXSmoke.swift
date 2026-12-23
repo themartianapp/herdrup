@@ -84,10 +84,18 @@ enum ChatUXSmoke {
         var responses = 0
         var nextShell = 20
         var shellPanes: [(paneID: String, label: String?)] = []
+        var recordedTerminalSends: [String] = []
         let timestamp = UInt64(Date().timeIntervalSince1970 * 1000)
     }
     private static var session: Session { UITestConfig.cached { Session() } }
     private static var timestamp: UInt64 { session.timestamp }
+    static var recordedTerminalSends: [String] { session.recordedTerminalSends }
+    static let terminalSendNotification = Notification.Name("ChatUXSmoke.terminalSend")
+
+    private static func recordTerminalSend(_ entry: String) {
+        session.recordedTerminalSends.append(entry)
+        NotificationCenter.default.post(name: terminalSendNotification, object: nil)
+    }
 
     static func reply(_ line: String) async -> String? {
         let environment = UITestConfig.environment
@@ -374,6 +382,26 @@ enum ChatUXSmoke {
     private static func gramToolsReply(method: String?, id: String, params: [String: Any]) async -> String? {
         let includeLargeMedia = UITestConfig.environment["HERDR_CHAT_UX_LARGE_MEDIA"] == "1"
         switch method {
+        case "pane.send_text":
+            let paneID = params["pane_id"] as? String ?? ""
+            let text = params["text"] as? String ?? ""
+            let hex = text.utf8.map { String(format: "%02x", $0) }.joined()
+            recordTerminalSend("pane.send_text:\(paneID):\(hex)")
+            return ChatMockConversation.encode(id: id, result: [:])
+        case "agent.send_keys":
+            let target = params["target"] as? String ?? ""
+            let keys = (params["keys"] as? [String] ?? []).joined(separator: ",")
+            recordTerminalSend("agent.send_keys:\(target):\(keys)")
+            return ChatMockConversation.encode(id: id, result: [:])
+        case "pane.send_keys":
+            let paneID = params["pane_id"] as? String ?? ""
+            let keys = (params["keys"] as? [String] ?? []).joined(separator: ",")
+            recordTerminalSend("pane.send_keys:\(paneID):\(keys)")
+            return ChatMockConversation.encode(id: id, result: [:])
+        case "agent.prompt":
+            let target = params["target"] as? String ?? ""
+            recordTerminalSend("agent.prompt:\(target)")
+            return nil
         case "pane.list":
             var panes: [[String: Any]] = [
                 [

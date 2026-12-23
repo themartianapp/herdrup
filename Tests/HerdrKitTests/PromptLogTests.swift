@@ -497,6 +497,34 @@ final class PromptLogTests: XCTestCase {
                      "a pane id the census does not list opens nothing")
         XCTAssertEqual(noTerminal.target(in: [], livePaneIDs: ["w1:p1"]).paneID, "w1:p1")
     }
+    func testPopoverStateAllowsOnlyOneActiveSourceAtATime() {
+        var state = PromptLogPopoverState()
+        XCTAssertNil(state.activeSourceID)
+        XCTAssertFalse(state.isPresented(for: "list"))
+        XCTAssertFalse(state.isPresented(for: "pane"))
+
+        state.setPresented(true, for: "list")
+        XCTAssertTrue(state.isPresented(for: "list"))
+        XCTAssertFalse(state.isPresented(for: "pane"))
+
+        // Opening the second clock while the first is open transfers ownership so only one
+        // popover is open at a time (wide layout: sidebar + agent detail side by side).
+        state.setPresented(true, for: "pane")
+        XCTAssertFalse(state.isPresented(for: "list"))
+        XCTAssertTrue(state.isPresented(for: "pane"))
+
+        // A delayed dismiss callback from the first popover must not close the second one.
+        state.setPresented(false, for: "list")
+        XCTAssertTrue(state.isPresented(for: "pane"))
+
+        state.setPresented(false, for: "pane")
+        XCTAssertNil(state.activeSourceID)
+        XCTAssertFalse(state.isPresented(for: "pane"))
+
+        state.setPresented(true, for: "list")
+        state.dismiss()
+        XCTAssertNil(state.activeSourceID)
+    }
 }
 
 private func entry(_ id: String, _ state: PromptLogState, read: Bool = false,
