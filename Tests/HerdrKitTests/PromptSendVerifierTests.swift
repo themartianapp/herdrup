@@ -75,11 +75,12 @@ final class PromptSendVerifierTests: XCTestCase {
         XCTAssertEqual(verifier.observe(unknown, timedOut: true), .writtenToPty)
     }
 
-    func testNewerAttemptTakeoverDoesNotMisattributeAsUnsubmitted() throws {
+    func testNewerAttemptTakeoverReturnsUnverifiedNotSubmitted() throws {
         let initial = try agent(composer: ComposerState(state: "draft_present", attemptID: "att-old"))
         var verifier = PromptSendVerifier(prompted: initial)
         let newer = try agent(composer: ComposerState(state: "draft_present", attemptID: "att-new"))
-        XCTAssertEqual(verifier.observe(newer, timedOut: true), .submitted)
+        XCTAssertEqual(verifier.observe(newer, timedOut: false), .writtenToPty)
+        XCTAssertEqual(verifier.observe(newer, timedOut: true), .writtenToPty)
     }
 
     func testOlderServerWithoutAttemptIDConfirmsOnWorkingTransition() throws {

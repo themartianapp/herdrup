@@ -62,10 +62,11 @@ public struct PromptSendVerifier: Equatable, Sendable {
         {
             return .submitted
         }
-        // A newer prompt attempt took over the composer; do not misattribute its state
-        // to this earlier send.
+        // A newer prompt attempt took over the composer (e.g. a human keystroke changed
+        // input_source): herdr treats a different attempt as no evidence of submission,
+        // never as proof of submission.
         if let attemptID, let currentAttemptID, currentAttemptID != attemptID {
-            return .submitted
+            return .writtenToPty
         }
         // Without attempt-bound composer evidence (older herdr or harness without
         // composer detection), an observed transition into working confirms the turn.

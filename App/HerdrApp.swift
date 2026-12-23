@@ -9609,9 +9609,11 @@ struct TerminalPaneContent: View {
             outgoingModel?.updateOutgoing(outgoingID, state: .submitted)
             return
         }
-        // Prompt reached the PTY: show sent right away and confirm status in the background.
+        // Prompt reached the PTY: keep a neutral `.unconfirmed` ("Confirmation pending")
+        // bubble while background verification runs rather than claiming "Accepted by agent"
+        // before submission is verified.
         setActionNote(nil)
-        outgoingModel?.updateOutgoing(outgoingID, state: .submitted)
+        outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
         let verifyToken = UUID()
         let initialVerifier = verifier
         let task = Task { @MainActor in
@@ -9639,6 +9641,7 @@ struct TerminalPaneContent: View {
                 case .pending:
                     continue
                 case .submitted:
+                    outgoingModel?.updateOutgoing(outgoingID, state: .submitted)
                     GitHubStarPrompt.recordPrompt(author: .owner, delivery: .submitted, in: .standard)
                     return
                 case .unsubmitted:
