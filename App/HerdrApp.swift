@@ -2347,6 +2347,9 @@ struct TerminalHomeView: View {
     /// Whether the overlay sidebar is out. Not remembered: it comes out when the pane has
     /// nothing to show (no agent open) and goes away when something is chosen in it.
     @State private var sidebarOverlayOpen = false
+    /// Shared claim for the overlay sidebar's close drag so a drag starting on a tab button
+    /// does not also fire that button when the finger lifts. Not observable: zero redraws.
+    @State private var sidebarDragClaim = DragClaim()
     /// Whether the overlay sidebar should be out by default for the current pane state:
     /// only when the pane has nothing to show (`selectedTab == .agents && frontID == nil`).
     private var overlayShowsByDefault: Bool {
@@ -3009,6 +3012,7 @@ struct TerminalHomeView: View {
                 animation: overlays
                     ? AppMotion.sidebarOverlay(reduceMotion: reduceMotion)
                     : (draggingSidebarWidth == nil ? AppMotion.sidebar(reduceMotion: reduceMotion) : nil),
+                claim: sidebarDragClaim,
                 // A drag that starts on a swipeable row is the row's (its actions), not the
                 // sidebar's; nor while a row's actions are open or moving.
                 mayDragClosed: { !rowSwipes.isEngaged && !rowSwipes.startsOnRow(at: $0) },
@@ -3491,6 +3495,7 @@ struct TerminalHomeView: View {
     private func sidebarTabItem(_ tab: HomeTab, badge: Int) -> some View {
         let selected = selectedTab == tab
         return Button {
+            guard !sidebarDragClaim.suppressesTap else { return }
             if !selected { AppHaptics.selection() }
             select(tab)
         } label: {

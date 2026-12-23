@@ -58,13 +58,15 @@ struct SidebarSlide: ViewModifier {
     /// half way springs back from the finger.
     @GestureState private var drag = DragPhase.idle
     /// Whether the drag that just ended was the close drag, for `onEnded` (which runs after
-    /// the gesture state is gone). A reference, so setting it invalidates nothing.
-    @State private var claim = DragClaim()
+    /// the gesture state is gone) and to suppress simultaneous button taps on the sliding panel.
+    /// A reference, so setting it invalidates nothing.
+    @State private var claim: DragClaim
 
     @Environment(\.layoutDirection) private var layoutDirection
 
     init(shown: Bool, overlays: Bool, travel: CGFloat, leadingSafeArea: CGFloat = 0,
          reduceMotion: Bool, animation: Animation?,
+         claim: DragClaim = DragClaim(),
          mayDragClosed: @escaping (CGPoint) -> Bool, setShown: @escaping (Bool) -> Void) {
         self.shown = shown
         self.overlays = overlays
@@ -74,6 +76,7 @@ struct SidebarSlide: ViewModifier {
         self.animation = animation
         self.mayDragClosed = mayDragClosed
         self.setShown = setShown
+        _claim = State(initialValue: claim)
         _drag = GestureState(wrappedValue: .idle, resetTransaction: Transaction(animation: animation))
     }
 
@@ -127,6 +130,11 @@ struct SidebarSlide: ViewModifier {
             }
         }
         .simultaneousGesture(closeDrag, including: overlays && shown ? .all : .subviews)
+        .onChange(of: following == nil) { _, ended in
+            if ended && claim.claimed {
+                claim.finishClaim()
+            }
+        }
         .animation(animation, value: shown)
     }
 
@@ -171,7 +179,7 @@ struct SidebarSlide: ViewModifier {
             }
             .onEnded { value in
                 guard claim.claimed else { return }
-                claim.claimed = false
+                claim.finishClaim()
                 let dx = value.translation.width * dragSign
                 let predicted = value.predictedEndTranslation.width * dragSign
                 if min(dx, predicted) < -travel / 2 {
@@ -184,6 +192,18 @@ struct SidebarSlide: ViewModifier {
 /// `SidebarSlide`'s claim on the drag in progress; a plain reference so it is not view state.
 final class DragClaim {
     var claimed = false
+    /// Monotonic uptime deadline until which a simultaneous tap on a sidebar control (such as
+    /// a tab button that slid under the finger with the panel) is ignored after a close drag.
+    private var suppressTapUntil: TimeInterval = 0
+
+    var suppressesTap: Bool {
+        claimed || ProcessInfo.processInfo.systemUptime < suppressTapUntil
+    }
+
+    func finishClaim() {
+        claimed = false
+        suppressTapUntil = ProcessInfo.processInfo.systemUptime + 0.15
+    }
 }
 
 private struct SidebarOwnsLeadingEdgeKey: EnvironmentKey {
