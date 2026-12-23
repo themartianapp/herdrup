@@ -3148,6 +3148,7 @@ struct TerminalHomeView: View {
                                               initialReply: "", siblings: []))
                             },
                             sessionTerminals: sessionTerminals,
+                            agentGroups: groups,
                             toolsMachineScope: toolsMachineScope,
                             // While the sidebar floats over the pane, its leading pull strip owns
                             // the window's left edge, so the front pane must not also run EdgeSwipeBack.
@@ -5797,6 +5798,7 @@ struct TerminalHomeView: View {
             // actually changed, because receiveRoster is equality-gated.
             let latestAccounts = latestRoster().accounts
             submitRoster(agents: fetched, accounts: latestAccounts, coalesce: coalesce)
+            sessionTerminals.updateAgentOwners(fetched)
             sessionCache?.store(fetched, session: session)
             if showingCachedRoster { showingCachedRoster = false }   // fresh rows replaced the kept ones
             if !rosterValidated { rosterValidated = true }
@@ -7024,6 +7026,7 @@ struct TerminalPaneContent: View {
     /// keyboard frame (`adaptiveLayout`'s GeometryReader), and an environment reader in this
     /// body would redraw every hidden kept-alive pane with it.
     private let sessionTerminals: SessionTerminalsStore?
+    private let agentGroups: AgentGroupsStore?
     private let toolsMachineScope: String
     @State private var reply: String
     @StateObject private var composerKeyboard = ComposerKeyboard()
@@ -7380,6 +7383,7 @@ struct TerminalPaneContent: View {
          promptLog: PromptLogStore? = nil,
          onOpenTerminal: ((SessionTerminal) -> Void)? = nil,
          sessionTerminals: SessionTerminalsStore? = nil,
+         agentGroups: AgentGroupsStore? = nil,
          toolsMachineScope: String = "",
          sidebarOwnsLeadingEdge: Bool = false) {
         self.client = client
@@ -7391,6 +7395,7 @@ struct TerminalPaneContent: View {
         self.promptLog = promptLog
         self.onOpenTerminal = onOpenTerminal
         self.sessionTerminals = sessionTerminals
+        self.agentGroups = agentGroups
         self.toolsMachineScope = toolsMachineScope
         self.sidebarOwnsLeadingEdge = sidebarOwnsLeadingEdge
         _agent = State(initialValue: agent)
@@ -8191,6 +8196,7 @@ struct TerminalPaneContent: View {
                 memoryKey: toolsMemoryKey,
                 client: client,
                 sessionTerminals: sessionTerminals,
+                agentGroups: agentGroups,
                 agentPaneID: paneID,
                 agent: agent,
                 isForeground: isForeground,

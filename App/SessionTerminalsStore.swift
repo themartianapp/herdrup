@@ -16,8 +16,19 @@ final class SessionTerminalsStore {
 
     /// Plain-shell terminals from the latest `pane.list`, in server order.
     private(set) var terminals: [SessionTerminal] = []
+    /// Lightweight scoping identity for live agents on this connection, used to include
+    /// folder-peer terminals in the chat toolbar without extra network requests or row redraws.
+    @ObservationIgnored private(set) var agentOwners: [SideTerminalOwnerByName] = []
     /// Authoritative availability of `pane.list` (pending, failed with last-known IDs, loaded, or unsupported).
     private(set) var listState: SideTerminalListState = .pending
+
+    /// Updates the cached agent scoping identities from the latest roster snapshot.
+    func updateAgentOwners(_ agents: [AgentInfo]) {
+        let updated = agents.compactMap(SideTerminalOwnerByName.init(agent:))
+        if updated != agentOwners {
+            agentOwners = updated
+        }
+    }
     /// False when the server does not implement `pane.list` or forbids it (e.g. older
     /// daemon or guest); the UI hides only the terminal list.
     var supported: Bool { listState != .unsupported }
@@ -143,12 +154,14 @@ final class SessionTerminalsStore {
                     terminalID: existing.terminalID,
                     workspaceID: existing.workspaceID,
                     tabID: existing.tabID,
+                    cwd: existing.cwd ?? cwd,
+                    foregroundCwd: existing.foregroundCwd,
                     label: assignedLabel ?? existing.label,
                     agent: existing.agent,
                     hasAgentSession: existing.hasAgentSession
                 )
             } else {
-                updated.append(PaneInfo(paneID: paneID, label: assignedLabel))
+                updated.append(PaneInfo(paneID: paneID, cwd: cwd, label: assignedLabel))
             }
             terminals = SessionTerminals.list(from: updated)
             let loadedState = SideTerminalListState.loaded(Set(terminals.map(\.paneID)))
@@ -159,7 +172,7 @@ final class SessionTerminalsStore {
         if let live = terminals.first(where: { $0.paneID == paneID }) {
             return live
         }
-        return SessionTerminal(pane: PaneInfo(paneID: paneID, label: assignedLabel))
+        return SessionTerminal(pane: PaneInfo(paneID: paneID, cwd: cwd, label: assignedLabel))
     }
 
     /// Renames a terminal via `pane.rename` and refreshes `pane.list`.

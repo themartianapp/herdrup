@@ -83,9 +83,22 @@ enum ChatUXSmoke {
     private final class Session {
         var responses = 0
         var nextShell = 20
-        var shellPanes: [(paneID: String, label: String?)] = []
+        var shellPanes: [(paneID: String, label: String?, cwd: String?)]
         var recordedTerminalSends: [String] = []
         let timestamp = UInt64(Date().timeIntervalSince1970 * 1000)
+
+        init() {
+            if UITestConfig.environment["HERDR_CHAT_UX_SCOPED_TERMINALS"] == "1" {
+                self.shellPanes = [
+                    (paneID: "w9:p11", label: "Herdr Shell", cwd: "/root/herdr"),
+                    (paneID: "w9:p12", label: "Subdir Shell", cwd: "/root/herdr/App"),
+                    (paneID: "w9:p13", label: "Sibling Shell", cwd: "/root/herdrup-other"),
+                    (paneID: "w9:p14", label: "Other Repo", cwd: "/root/gitmoot"),
+                ]
+            } else {
+                self.shellPanes = []
+            }
+        }
     }
     private static var session: Session { UITestConfig.cached { Session() } }
     private static var timestamp: UInt64 { session.timestamp }
@@ -422,13 +435,17 @@ enum ChatUXSmoke {
                 if let label = shell.label {
                     item["label"] = label
                 }
+                if let cwd = shell.cwd {
+                    item["cwd"] = cwd
+                }
                 panes.append(item)
             }
             return ChatMockConversation.encode(id: id, result: ["type": "pane_list", "panes": panes])
         case "pane.split":
             session.nextShell += 1
             let paneID = "w9:p\(session.nextShell)"
-            session.shellPanes.append((paneID: paneID, label: nil))
+            let cwd = params["cwd"] as? String
+            session.shellPanes.append((paneID: paneID, label: nil, cwd: cwd))
             return ChatMockConversation.encode(id: id, result: ["pane": ["pane_id": paneID]])
         case "pane.rename":
             let paneID = params["pane_id"] as? String ?? ""
