@@ -552,8 +552,23 @@ final class PromptLogTests: XCTestCase {
         // Recording a successful read clears unsupported status immediately.
         filter.recordUnsupported(alias: "pi-burj", at: t0)
         XCTAssertFalse(filter.shouldQuery(alias: "pi-burj", now: t0 + 30))
+        // Explicit sheet open (`includeUnsupported: true`) always re-probes unsupported peers.
+        XCTAssertTrue(filter.shouldQuery(alias: "pi-burj", now: t0 + 30, includeUnsupported: true))
         filter.recordSupported(alias: "pi-burj")
         XCTAssertTrue(filter.shouldQuery(alias: "pi-burj", now: t0 + 30))
+
+        // Reachability change clears unsupported peer immediately, and a stale in-flight pass
+        // started before that clear cannot re-poison it.
+        filter.recordUnsupported(alias: "pi-burj", at: t0, startedSeq: 1)
+        let prev = [PeerSummary(alias: "pi-burj", label: "pi-burj", agentCount: 1, reachability: .offline)]
+        let next = [PeerSummary(alias: "pi-burj", label: "pi-burj", agentCount: 1, reachability: .reachable)]
+        let cleared = filter.clearReconnected(previous: prev, next: next, seq: 10)
+        XCTAssertEqual(cleared, ["pi-burj"])
+        XCTAssertTrue(filter.shouldQuery(alias: "pi-burj", now: t0 + 30))
+        filter.recordUnsupported(alias: "pi-burj", at: t0 + 40, startedSeq: 9)
+        XCTAssertTrue(filter.shouldQuery(alias: "pi-burj", now: t0 + 45))
+        filter.recordUnsupported(alias: "pi-burj", at: t0 + 45, startedSeq: 11)
+        XCTAssertFalse(filter.shouldQuery(alias: "pi-burj", now: t0 + 50))
     }
 }
 

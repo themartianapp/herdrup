@@ -63,8 +63,9 @@ final class PromptLogStore: ObservableObject {
     private var machineGeneration: [String: Int] = [:]
     /// Bumped when `includeGuests` changes so an in-flight read for the old filter is dropped.
     private var filterGeneration = 0
-    /// Skips federated peers known to lack `prompt_log` until re-probe or machine-list change.
+    /// Skips federated peers known to lack `prompt_log` until re-probe, reachability change, or open.
     private var peerFilter = PromptLogPeerFilter()
+    private var lastPeerSummaries: [PeerSummary] = []
     /// The chat the owner sees, if any (`chatShown`), and which of its replies went read.
     private var seen: SeenChat?
     /// The home's roster, for finding each prompt's agent (`updateRoster`). Not published:
@@ -98,7 +99,8 @@ final class PromptLogStore: ObservableObject {
         client: HerdrClient,
         machines: [GuestMachine],
         includeGuests: Bool,
-        onlyAliases: Set<String>? = nil
+        onlyAliases: Set<String>? = nil,
+        includeUnsupported: Bool = false
     ) async {
         if includeGuests != lastIncludeGuests {
             filterGeneration += 1
@@ -120,6 +122,7 @@ final class PromptLogStore: ObservableObject {
             loaded = true
             batchesByMachine = [:]
             peerFilter.reset()
+            lastPeerSummaries = []
             machineGeneration = [:]
             board = .empty
             badgeCount = 0
@@ -132,7 +135,7 @@ final class PromptLogStore: ObservableObject {
         peerFilter.prune(keepingAliases: activePeerAliases)
         let now = Date().timeIntervalSinceReferenceDate
         let targets = allTargets.filter {
-            peerFilter.shouldQuery(alias: $0.alias, now: now, onlyAliases: onlyAliases)
+            peerFilter.shouldQuery(alias: $0.alias, now: now, onlyAliases: onlyAliases, includeUnsupported: includeUnsupported)
         }
         guard !targets.isEmpty else {
             let activeKeys = Set(allTargets.map { $0.alias ?? "" })
@@ -187,8 +190,9 @@ final class PromptLogStore: ObservableObject {
             guard activeKeys.contains(key), machineGeneration[key] == mine else { continue }
             if let error = result.error {
                 if Self.isMissingFeature(error) {
-                    // Peer daemon predates prompt_log: remember and skip it cleanly.
-                    peerFilter.recordUnsupported(alias: result.machine.alias, at: finishedAt)
+                    // Peer daemon predates prompt_log: remember and skip it cleanly unless a
+                    // newer reachability change cleared this peer while the pass was in flight.
+                    peerFilter.recordUnsupported(alias: result.machine.alias, at: finishedAt, startedSeq: started)
                     batchesByMachine.removeValue(forKey: key)
                 }
                 // Transient error: keep any stale batch for this machine.
@@ -213,6 +217,32 @@ final class PromptLogStore: ObservableObject {
         loaded = true
         rebuildBoard()
         readSeenReplies()
+    }
+
+    /// Called when the sheet/popover opens so unsupported peers are re-probed on demand.
+    func refreshOnOpen(client: HerdrClient) async {
+        guard maySupport else { return }
+        await refresh(client: client, machines: lastMachines,
+                      includeGuests: lastIncludeGuests, includeUnsupported: true)
+    }
+
+    /// Updates tracked `PeerSummary` reachability; any peer whose reachability changed (e.g.
+    /// restarted/upgraded and reconnected) is cleared from the unsupported cache and re-probed.
+    func peersChanged(
+        _ next: [PeerSummary],
+        client: HerdrClient,
+        machines: [GuestMachine],
+        includeGuests: Bool
+    ) async {
+        sequence += 1
+        let cleared = peerFilter.clearReconnected(previous: lastPeerSummaries, next: next, seq: sequence)
+        lastPeerSummaries = next
+        if machines != lastMachines {
+            await refresh(client: client, machines: machines, includeGuests: includeGuests)
+        } else if !cleared.isEmpty {
+            await refresh(client: client, machines: machines, includeGuests: includeGuests,
+                          onlyAliases: Set(cleared))
+        }
     }
 
     /// Re-filters locally right away (so turning off hides guests immediately) and refetches
@@ -638,6 +668,9 @@ struct PromptLogSheet: View {
         // replaced theirs (Mark all read, the scroll view), and UI tests could not find them.
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("prompt-log-sheet")
+        .task {
+            await store.refreshOnOpen(client: client)
+        }
     }
 
     private var header: some View {
