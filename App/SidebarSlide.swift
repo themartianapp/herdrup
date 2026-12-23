@@ -205,16 +205,3 @@ final class DragClaim {
         suppressTapUntil = ProcessInfo.processInfo.systemUptime + 0.15
     }
 }
-
-private struct SidebarOwnsLeadingEdgeKey: EnvironmentKey {
-    static let defaultValue = false
-}
-
-extension EnvironmentValues {
-    /// Whether the overlay sidebar owns the window's leading-edge drag (`SidebarSlide.openDrag`),
-    /// so the front pane must not also install its window-level `EdgeSwipeBack` recognizer.
-    var sidebarOwnsLeadingEdge: Bool {
-        get { self[SidebarOwnsLeadingEdgeKey.self] }
-        set { self[SidebarOwnsLeadingEdgeKey.self] = newValue }
-    }
-}

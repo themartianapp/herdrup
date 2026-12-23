@@ -119,6 +119,10 @@ struct PaneKeepAliveContainer: View {
     /// Optional prompt log store & navigation for the pane header capsule clock button.
     var promptLog: PromptLogStore? = nil
     var promptLogOpener: PromptLogOpener? = nil
+    /// Whether the overlay sidebar owns the window's leading edge, so the front pane must not
+    /// run its own `EdgeSwipeBack`. A plain value compared by `PaneKeepAliveSlot`, never an
+    /// environment value: this container is rebuilt on every keyboard frame.
+    var sidebarOwnsLeadingEdge = false
 
     var body: some View {
         ZStack {
@@ -133,7 +137,8 @@ struct PaneKeepAliveContainer: View {
                     isForeground: isForeground,
                     onNavigate: { onNavigate(slot, $0) },
                     onClose: onClose,
-                    promptLog: promptLog)
+                    promptLog: promptLog,
+                    sidebarOwnsLeadingEdge: sidebarOwnsLeadingEdge)
                     .equatable()
                     // STABLE identity — the pane id, NEVER a swipe-varying `currentID`. So a
                     // swipe or an LRU reorder flips visibility without giving the subtree a new
@@ -190,6 +195,7 @@ private struct PaneKeepAliveSlot: View, Equatable {
     let onNavigate: (Int) -> Void
     let onClose: () -> Void
     let promptLog: PromptLogStore?
+    let sidebarOwnsLeadingEdge: Bool
 
     var body: some View {
         TerminalPaneContent(
@@ -201,7 +207,8 @@ private struct PaneKeepAliveSlot: View, Equatable {
             isForeground: isForeground,
             onNavigate: onNavigate,
             onClose: onClose,
-            promptLog: promptLog)
+            promptLog: promptLog,
+            sidebarOwnsLeadingEdge: sidebarOwnsLeadingEdge)
     }
 
     nonisolated static func == (lhs: PaneKeepAliveSlot, rhs: PaneKeepAliveSlot) -> Bool {
@@ -214,6 +221,7 @@ private struct PaneKeepAliveSlot: View, Equatable {
                 && lhs.slot.initialReply == rhs.slot.initialReply
                 && lhs.client === rhs.client
                 && lhs.promptLog === rhs.promptLog
+                && lhs.sidebarOwnsLeadingEdge == rhs.sidebarOwnsLeadingEdge
         }
     }
 }

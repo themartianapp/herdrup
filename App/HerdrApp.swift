@@ -2829,9 +2829,6 @@ struct TerminalHomeView: View {
                         // The conversation's leading resize band starts past the sidebar strip's
                         // half over this pane, so each handle keeps its own band (herdrup #1128).
                         .environment(\.sidebarResizeEdge, sidebarResizeEdge(in: geometry))
-                        // While the sidebar floats over the pane, its leading pull strip owns
-                        // the window's left edge, so the front pane must not also run EdgeSwipeBack.
-                        .environment(\.sidebarOwnsLeadingEdge, hSizeClass == .regular && sidebarOverlays)
                         .animation(
                             draggingSidebarWidth == nil ? AppMotion.sidebar(reduceMotion: reduceMotion) : nil,
                             value: sidebarMinimized
@@ -3165,7 +3162,10 @@ struct TerminalHomeView: View {
                             onClose: { frontID = nil; Task { await load() } },
                             onNavigate: { slot, delta in navigate(from: slot, delta: delta) },
                             promptLog: promptLog,
-                            promptLogOpener: promptLogOpener)
+                            promptLogOpener: promptLogOpener,
+                            // While the sidebar floats over the pane, its leading pull strip owns
+                            // the window's left edge, so the front pane must not also run EdgeSwipeBack.
+                            sidebarOwnsLeadingEdge: hSizeClass == .regular && sidebarOverlays)
                             .environment(sessionTerminals)
                             .opacity(frontID != nil ? 1 : 0)
                             .offset(x: frontID != nil || reduceMotion || !AppMotion.allowed ? 0 : 40)
@@ -7092,7 +7092,12 @@ struct TerminalPaneContent: View {
     /// Counts Chat sends accepted here: each plays the Send press (`ChatSendPress`).
     @State private var sendPresses = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.sidebarOwnsLeadingEdge) private var sidebarOwnsLeadingEdge
+    /// The overlay sidebar owns the window's leading-edge drag (`SidebarSlide.openDrag`), so
+    /// this pane must not also install its window-level `EdgeSwipeBack`. Passed through
+    /// `PaneKeepAliveSlot` (compared there), never through the environment: the home rewrites
+    /// its environment on every keyboard frame (`adaptiveLayout`'s GeometryReader), and an
+    /// environment reader in this body would redraw every hidden kept-alive pane with it.
+    private let sidebarOwnsLeadingEdge: Bool
     /// Keycap writes share one ordered drain; prompt/attachment sends retain their
     /// own in-flight guard without throttling a rapid run of terminal keys.
     @State private var keySendTask: Task<Void, Never>?
@@ -7345,7 +7350,8 @@ struct TerminalPaneContent: View {
     init(client: HerdrClient, paneID: String, title: String, agent: AgentInfo? = nil,
          initialReply: String = "", isForeground: Bool = true,
          onNavigate: @escaping (Int) -> Void = { _ in }, onClose: @escaping () -> Void = {},
-         promptLog: PromptLogStore? = nil) {
+         promptLog: PromptLogStore? = nil,
+         sidebarOwnsLeadingEdge: Bool = false) {
         self.client = client
         self.paneID = paneID
         self.title = title
@@ -7353,6 +7359,7 @@ struct TerminalPaneContent: View {
         self.onNavigate = onNavigate
         self.onClose = onClose
         self.promptLog = promptLog
+        self.sidebarOwnsLeadingEdge = sidebarOwnsLeadingEdge
         _agent = State(initialValue: agent)
         _localWakePhase = State(initialValue: agent?.isHibernated == true
             ? .sleeping(sinceUnixMs: agent?.hibernatedSinceUnixMs)
