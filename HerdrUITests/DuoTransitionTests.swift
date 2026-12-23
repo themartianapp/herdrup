@@ -379,7 +379,7 @@ final class DuoTransitionTests: TerminalInteractionTestCase {
         app.showSidebarIfHidden()
         XCTAssertTrue(scrim.exists(within: 5))
         let vetrina = app.descendants(matching: .any)["agent-row-w1:p2"]
-        for _ in 0..<3 where !vetrina.isHittable {
+        for _ in 0..<3 where !vetrina.isHittableOnScreen {
             scroll.swipeDown(velocity: .slow)
         }
         XCTAssertTrue(vetrina.waitForHittable(timeout: 5), "scrolling back to the top should bring vetrina into view")

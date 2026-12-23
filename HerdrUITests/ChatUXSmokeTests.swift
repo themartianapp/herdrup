@@ -216,8 +216,8 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertTrue(poll(5, every: 0.1) { copy.exists && copy.label != agentCopyLabel }, app.debugDescription)
         let shellSurface = element(app, "chat-tool-shell-terminal-surface")
         XCTAssertTrue(shellSurface.exists(within: 5), app.debugDescription)
-        XCTAssertTrue(esc.exists(within: 5) && esc.isHittable, app.debugDescription)
-        XCTAssertTrue(enter.exists(within: 5) && enter.isHittable, app.debugDescription)
+        XCTAssertTrue(esc.waitForHittable(timeout: 5), app.debugDescription)
+        XCTAssertTrue(enter.waitForHittable(timeout: 5), app.debugDescription)
         XCTAssertGreaterThanOrEqual(keys.frame.minY, shellSurface.frame.maxY - 2,
                                     "Side key row must sit below the shared shell, not cover it")
 
@@ -264,7 +264,7 @@ final class ChatUXSmokeTests: XCTestCase {
         var target: XCUIElement?
         _ = poll(5, every: 0.1) {
             let matches = app.buttons.matching(identifier: "chat-tools-toggle").allElementsBoundByIndex
-            if let visible = matches.first(where: { $0.exists && $0.isHittable }) {
+            if let visible = matches.first(where: { $0.isHittableOnScreen }) {
                 target = visible
                 return true
             }

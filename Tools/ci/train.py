@@ -19,7 +19,7 @@ commits are its only record of who is in it: `step` reads the members back from 
 `step` says what the batch's checks mean: waiting, green, red, studio (every failure is a test
 runner the simulator would not launch: ask for a rerun, do not split) or stale (a member moved,
 closed, went red or was withdrawn, or main has since changed a file the batch changes or one
-that affects everything: start again). `main_ahead` counts the commits on main that the batch was
+that affects everything: close its pull request, then start again). `main_ahead` counts the commits on main that the batch was
 not tested with, `overlap` names those files. It changes nothing unless told to: --split replaces a red batch with
 its two halves, --land merges a green one at exactly the tested head.
 """
