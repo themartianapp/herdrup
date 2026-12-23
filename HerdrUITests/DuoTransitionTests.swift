@@ -268,4 +268,152 @@ final class DuoTransitionTests: TerminalInteractionTestCase {
                       "all visible arrivals in regular width must be marked read and clear Read all without scrolling")
         attach("gram-unread-regular-after-unfold")
     }
+
+    /// Pulling the overlay sidebar out from the leading edge must not also trigger the pane's
+    /// left-edge back gesture: a short pull springs back with the agent still open, and a full
+    /// pull brings the sidebar out over the same open agent.
+    func testLeadingEdgePullOpensOverlaySidebarWithoutClosingAgent() throws {
+        try start()
+        transition("regular")
+        let scrim = app.sidebarScrim
+        _ = try editor("terminal-reply-input")
+        XCTAssertFalse(scrim.exists, "with an agent open the overlay sidebar starts away")
+
+        // Short pull past EdgeSwipeBack's 40 pt threshold but under half the sidebar's travel:
+        // slow with a hold so release velocity cannot fling the sidebar open.
+        let edge = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: 2, dy: app.frame.midY))
+        edge.press(forDuration: 0.05, thenDragTo: edge.withOffset(CGVector(dx: 80, dy: 0)),
+                   withVelocity: .slow, thenHoldForDuration: 0.3)
+        XCTAssertTrue(poll(3, every: 0.1) { !scrim.exists },
+                      "a short edge pull should spring back rather than open the sidebar")
+        XCTAssertTrue(app.textViews["terminal-reply-input"].waitForHittable(timeout: 5),
+                      "the open agent's editor must remain in front after a short edge pull")
+        attach("regular-short-edge-pull")
+
+        // Full pull past half the sidebar's travel: the sidebar opens over the same agent.
+        edge.press(forDuration: 0.05, thenDragTo: edge.withOffset(CGVector(dx: 320, dy: 0)))
+        XCTAssertTrue(scrim.exists(within: 5), "a full leading-edge pull should open the overlay sidebar")
+        attach("regular-full-edge-pull")
+
+        app.dismissOverlaySidebar()
+        XCTAssertTrue(app.textViews["terminal-reply-input"].waitForHittable(timeout: 5),
+                      "dismissing the sidebar must return to the same open agent")
+    }
+
+    /// Reaching Gram outside the sidebar (such as the compact tab bar before unfolding) must
+    /// not leave the overlay sidebar out over Gram when entering regular/Duo width. Choosing
+    /// Gram from the sidebar's own tab bar must still keep the sidebar open.
+    func testUnfoldingOnGramChosenInCompactKeepsOverlaySidebarClosed() throws {
+        try start()
+        transition("regular")
+        let scrim = app.sidebarScrim
+        _ = try editor("terminal-reply-input")
+
+        // Close the open agent so the overlay sidebar comes out by itself (empty pane).
+        try XCTUnwrap(onscreen("Back", requiringHittable: true)).tap()
+        XCTAssertTrue(scrim.exists(within: 5), "closing the agent should bring out the overlay sidebar")
+
+        // Fold to compact and pick Gram from the compact tab bar.
+        transition("compact")
+        let compactGram: XCUIElement
+        if app.tabBars.buttons["Gram"].waitForHittable(timeout: 3) {
+            compactGram = app.tabBars.buttons["Gram"]
+        } else {
+            compactGram = try XCTUnwrap(onscreen("Gram", requiringHittable: true),
+                                        "compact tab bar should offer Gram")
+        }
+        compactGram.tap()
+        _ = try editor("gram-composer-input")
+
+        // Unfolding into portrait regular or Duo must show Gram uncovered, not behind the sidebar.
+        for layout in ["regular", "duo"] {
+            transition(layout)
+            XCTAssertFalse(scrim.exists, "\(layout): overlay sidebar must not stay out over Gram after unfolding")
+            XCTAssertTrue(app.textViews["gram-composer-input"].waitForHittable(timeout: 5),
+                          "\(layout): Gram composer must be directly reachable after unfolding")
+            attach("\(layout)-gram-after-compact-pick")
+        }
+
+        // Choosing Gram from the sidebar itself still leaves the sidebar open so its search and
+        // conversation list stay usable.
+        app.showSidebarIfHidden()
+        try XCTUnwrap(onscreen("Agents", requiringHittable: true)).tap()
+        try XCTUnwrap(onscreen("Gram", requiringHittable: true)).tap()
+        XCTAssertTrue(scrim.exists, "choosing Gram from the sidebar should keep the sidebar open")
+        XCTAssertTrue(app.textFields["gram-search-field"].waitForHittable(timeout: 5),
+                      "Gram's sidebar search should be usable after switching tabs in the sidebar")
+    }
+
+    /// Leftward close drags on the sidebar's header and tab bar must still close it when rows
+    /// lie scrolled beneath them, and a row left swiped open must not block the close drag once
+    /// the Agents list unmounts on a tab change.
+    func testOverlaySidebarClosesFromHeaderTabBarAndAfterSwipedRowLeavesScreen() throws {
+        guard UIDevice.current.userInterfaceIdiom == .pad else {
+            throw XCTSkip("Overlay sidebar close-drag tests require an iPad viewport")
+        }
+        app = XCUIApplication.launched(mock: "folders")
+        let scrim = app.sidebarScrim
+        XCTAssertTrue(scrim.exists(within: 15), "folders launch with no open agent should show the overlay sidebar")
+        let enyo = app.descendants(matching: .any)["agent-folder-enyo"]
+        XCTAssertTrue(enyo.exists(within: 15) && enyo.waitForHittable(timeout: 5))
+        // Open Enyo so the roster extends beneath the bottom tab bar on 13-inch iPad too.
+        enyo.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["agent-row-w1:p3"].exists(within: 5),
+                      "opening the Enyo folder should reveal its member rows")
+
+        // Scroll rows up underneath the floating Agents header, then drag left on the header.
+        let scroll = app.scrollViews["agent-roster-scroll"]
+        let panelFrame = scroll.frame
+        scroll.swipeUp(velocity: .slow)
+        let hide = try XCTUnwrap(onscreen("Hide sidebar", requiringHittable: true))
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let headerPoint = origin.withOffset(CGVector(dx: panelFrame.midX, dy: hide.frame.midY))
+        headerPoint.press(forDuration: 0.05, thenDragTo: headerPoint.withOffset(CGVector(dx: -panelFrame.width, dy: 0)))
+        XCTAssertTrue(poll(5, every: 0.1) { !scrim.exists },
+                      "dragging left on the header must close the sidebar even with rows scrolled beneath")
+        attach("folders-sidebar-closed-from-header")
+
+        // Reopen, scroll back to the top so rows sit underneath the bottom tab bar, verify an
+        // agent row covers the drag start point, then drag left on the tab bar.
+        app.showSidebarIfHidden()
+        XCTAssertTrue(scrim.exists(within: 5))
+        let vetrina = app.descendants(matching: .any)["agent-row-w1:p2"]
+        for _ in 0..<3 where !vetrina.isHittable {
+            scroll.swipeDown(velocity: .slow)
+        }
+        XCTAssertTrue(vetrina.waitForHittable(timeout: 5), "scrolling back to the top should bring vetrina into view")
+        let settingsTab = try XCTUnwrap(onscreen("Settings", requiringHittable: true))
+        let tabBarStart = CGPoint(x: settingsTab.frame.midX, y: settingsTab.frame.midY)
+        let agentRows = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier MATCHES %@", "^agent-row-w[0-9]+:p[0-9]+$"))
+            .allElementsBoundByIndex
+        XCTAssertTrue(agentRows.contains { $0.frame.contains(tabBarStart) },
+                      "a swipeable agent row must lie beneath the tab-bar drag start point")
+        let tabBarPoint = origin.withOffset(CGVector(dx: tabBarStart.x, dy: tabBarStart.y))
+        tabBarPoint.press(forDuration: 0.05, thenDragTo: tabBarPoint.withOffset(CGVector(dx: -panelFrame.width, dy: 0)))
+        XCTAssertTrue(poll(5, every: 0.1) { !scrim.exists },
+                      "dragging left on the tab bar must close the sidebar even with rows beneath")
+        attach("folders-sidebar-closed-from-tab-bar")
+
+        // Reopen, swipe a row open, switch to Gram (unmounting the Agents list), and drag left.
+        app.showSidebarIfHidden()
+        XCTAssertTrue(scrim.exists(within: 5))
+        XCTAssertTrue(vetrina.waitForHittable(timeout: 5))
+        let star = app.descendants(matching: .any)["agent-swipe-star"]
+        for _ in 0..<3 where !star.exists {
+            vetrina.swipeLeft()
+            _ = star.exists(within: 2)
+        }
+        XCTAssertTrue(star.waitForHittable(timeout: 3), "swiping vetrina left should reveal its actions")
+
+        try XCTUnwrap(onscreen("Gram", requiringHittable: true)).tap()
+        XCTAssertTrue(app.textFields["gram-search-field"].exists(within: 5),
+                      "tapping Gram in the sidebar should switch to Gram's sidebar")
+        let gramEmpty = origin.withOffset(CGVector(dx: panelFrame.midX, dy: app.frame.minY + app.frame.height * 0.7))
+        gramEmpty.press(forDuration: 0.05, thenDragTo: gramEmpty.withOffset(CGVector(dx: -panelFrame.width, dy: 0)))
+        XCTAssertTrue(poll(5, every: 0.1) { !scrim.exists },
+                      "a row left swiped open on Agents must not disable the sidebar's close drag on Gram")
+        attach("folders-sidebar-closed-on-gram-after-swipe")
+    }
 }
