@@ -2347,6 +2347,11 @@ struct TerminalHomeView: View {
     /// Whether the overlay sidebar is out. Not remembered: it comes out when the pane has
     /// nothing to show (no agent open) and goes away when something is chosen in it.
     @State private var sidebarOverlayOpen = false
+    /// Whether the overlay sidebar should be out by default for the current pane state:
+    /// only when the pane has nothing to show (`selectedTab == .agents && frontID == nil`).
+    private var overlayShowsByDefault: Bool {
+        selectedTab == .agents && frontID == nil
+    }
     /// Whether the floating sidebar is collapsed, remembered across launches.
     /// Remember deliberate changes across launches, never system adaptation.
     @AppStorage(Self.sidebarMinimizedKey) private var sidebarMinimized = false
@@ -2732,9 +2737,11 @@ struct TerminalHomeView: View {
         if activeCover != nil || pendingOpenSlot != nil { return }
         push.pendingGram = false
         // Drop any fronted terminal so the Gram tab is visible (the pane stays MOUNTED,
-        // so reopening it later is instant).
+        // so reopening it later is instant), and dismiss any overlay sidebar even if Gram
+        // was already selected.
         frontID = nil
         selectedTab = .gram
+        setSidebarOverlay(false)
     }
 
     /// Swipe-page from the fronted pane to its prev/next sibling (clamped). `open()`s the
@@ -2819,6 +2826,9 @@ struct TerminalHomeView: View {
                         // The conversation's leading resize band starts past the sidebar strip's
                         // half over this pane, so each handle keeps its own band (herdrup #1128).
                         .environment(\.sidebarResizeEdge, sidebarResizeEdge(in: geometry))
+                        // While the sidebar floats over the pane, its leading pull strip owns
+                        // the window's left edge, so the front pane must not also run EdgeSwipeBack.
+                        .environment(\.sidebarOwnsLeadingEdge, hSizeClass == .regular && sidebarOverlays)
                         .animation(
                             draggingSidebarWidth == nil ? AppMotion.sidebar(reduceMotion: reduceMotion) : nil,
                             value: sidebarMinimized
@@ -2837,7 +2847,7 @@ struct TerminalHomeView: View {
                 .onChange(of: SidebarSlide.overlays(in: window), initial: true) { _, overlays in
                     guard sidebarOverlays != overlays else { return }
                     sidebarOverlays = overlays
-                    sidebarOverlayOpen = overlays && selectedTab == .agents && frontID == nil
+                    sidebarOverlayOpen = overlays && overlayShowsByDefault
                 }
                 // Closing the agent open in the pane brings the overlay sidebar back to pick the
                 // next one (Gram's own push leaves Agents, so it stays away).
@@ -2994,6 +3004,7 @@ struct TerminalHomeView: View {
                 shown: sidebarVisible,
                 overlays: overlays,
                 travel: panelWidth + inset + 24,
+                leadingSafeArea: geometry.safeAreaInsets.leading,
                 reduceMotion: reduceMotion,
                 animation: overlays
                     ? AppMotion.sidebarOverlay(reduceMotion: reduceMotion)
@@ -3468,9 +3479,13 @@ struct TerminalHomeView: View {
     /// The phone's tab bar selection, through `select`: the TabView sets it again with the
     /// selected tab when that tab is tapped, which is how a re-tap of Gram is seen. Gram's
     /// feed opts out of the tab bar's own scroll-to-top (see `WindowedBottomFeed`); Agents
-    /// and Settings keep it.
+    /// and Settings keep it. Also updates the overlay sidebar state so unfolding after picking
+    /// a tab in compact width does not leave the overlay out over Gram or Settings.
     private var tabSelection: Binding<HomeTab> {
-        Binding(get: { selectedTab }, set: { select($0) })
+        Binding(get: { selectedTab }, set: {
+            select($0)
+            setSidebarOverlay(overlayShowsByDefault)
+        })
     }
 
     private func sidebarTabItem(_ tab: HomeTab, badge: Int) -> some View {
@@ -7072,6 +7087,7 @@ struct TerminalPaneContent: View {
     /// Counts Chat sends accepted here: each plays the Send press (`ChatSendPress`).
     @State private var sendPresses = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.sidebarOwnsLeadingEdge) private var sidebarOwnsLeadingEdge
     /// Keycap writes share one ordered drain; prompt/attachment sends retain their
     /// own in-flight guard without throttling a rapid run of terminal keys.
     @State private var keySendTask: Task<Void, Never>?
@@ -7874,10 +7890,11 @@ struct TerminalPaneContent: View {
             if selected != nil, findOpen { toggleFind() }
         }
         // Left-edge swipe → back to the agents list. Edge-only, so it never fights the
-        // terminal scroll. Rendered ONLY for the front pane: EdgeSwipeBack attaches its
-        // recognizer to the WINDOW, so N keep-mounted panes would otherwise stack N
-        // recognizers that all fire on one edge swipe.
-        .overlay { if isForeground { EdgeSwipeBack { onClose() } } }
+        // terminal scroll. Rendered ONLY for the front pane and ONLY when the overlay sidebar
+        // does not own the leading edge: EdgeSwipeBack attaches its recognizer to the WINDOW,
+        // so N keep-mounted panes would otherwise stack N recognizers that all fire on one
+        // edge swipe, and an overlay pull strip would otherwise also close the open agent.
+        .overlay { if isForeground && !sidebarOwnsLeadingEdge { EdgeSwipeBack { onClose() } } }
         // The chat's sheets hang on the page, not on the chat: it unmounts in the background
         // (`ScenePhase.mountsChat`) and an open note or question must still be open on return.
         .chatSheets(client: client, model: chatModel, viewer: .owner, presents: showingChat && isForeground,
