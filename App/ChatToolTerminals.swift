@@ -66,7 +66,8 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
             actsAsGuest: client.actsAsGuest
         )
         let isInputEnabled = keyRouter.isInputEnabled(target: keyTarget, agentInputBusy: agentInputBusy)
-        VStack(spacing: DesignTokens.Space.stackSmall) {
+        // No gaps: the terminal runs from the picker row down to the key row.
+        VStack(spacing: 0) {
             HStack(spacing: DesignTokens.Space.stackMedium) {
                 Menu {
                     Button { select(nil) } label: { Label("Agent", systemImage: "person") }
@@ -124,6 +125,7 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
             .font(Typography.app(DesignTokens.Text.PillName.size, .medium))
             .buttonStyle(.plain)
             .padding(.horizontal, DesignTokens.Space.stackLarge)
+            .padding(.bottom, DesignTokens.Space.stackSmall)
             if let failure {
                 Text(failure).font(Typography.app(DesignTokens.Text.PillDetail.size)).foregroundStyle(Palette.textDim)
             }
@@ -332,7 +334,7 @@ private struct SharedShell: View {
                          inputBox: inputBox, controlArmed: $ctrlArmed,
                          userInputToken: userInputToken)
             .accessibilityIdentifier("chat-tool-shell-terminal-surface")
-            .padding(.horizontal, DesignTokens.Space.stackMedium)
+            .padding(.horizontal, DesignTokens.Space.stackTight)
             .overlay(alignment: .top) {
                 if exited { Text("Terminal closed") }
                 else { TerminalHistoryCapsule(state: history) { older += 1 } }
