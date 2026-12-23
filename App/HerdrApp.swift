@@ -2317,6 +2317,7 @@ struct TerminalHomeView: View {
     /// Internal so the DEBUG desktop reference resets both persisted sidebar keys.
     static let sidebarMinimizedKey = "ui.sidebarMinimized"
     static let sidebarWidthKey = "ui.sidebarWidth"
+    static let sidebarPinnedKey = "ui.sidebarPinned"
     /// Floating panel inset from the window's top, leading and bottom edges (v3 spec: 8 pt).
     private static let sidebarInset: CGFloat = DesignTokens.Space.stackMedium
     /// Whether the floating sidebar is currently visible on screen: over the pane while the
@@ -2345,6 +2346,11 @@ struct TerminalHomeView: View {
     /// portrait iPad): the sidebar floats over the pane, as Messages' does, instead of narrowing
     /// it (`SidebarSlide.overlays(in:)`). Mirrors the window `adaptiveLayout` reads.
     @State private var sidebarOverlays = false
+    /// The user pinned the sidebar: where it would float it stands beside the pane instead, if
+    /// both fit (`SidebarSlide.canPin(in:)`). Remembered across launches.
+    @AppStorage(Self.sidebarPinnedKey) private var sidebarPinned = false
+    /// The sidebar would float in this window unless pinned, and both fit: the pin button shows.
+    @State private var sidebarPinOffered = false
     /// Whether the overlay sidebar is out. Not remembered: it comes out when the pane has
     /// nothing to show (no agent open) and goes away when something is chosen in it.
     @State private var sidebarOverlayOpen = false
@@ -2824,10 +2830,16 @@ struct TerminalHomeView: View {
                 .tint(Palette.brand)
                 // Floating over the pane in a portrait or narrow window (iPadOS' rule). Entering
                 // that mode, the sidebar comes out only when the pane has nothing to show.
-                .onChange(of: SidebarSlide.overlays(in: window), initial: true) { _, overlays in
-                    guard sidebarOverlays != overlays else { return }
-                    sidebarOverlays = overlays
-                    sidebarOverlayOpen = overlays && overlayShowsByDefault
+                .onChange(of: SidebarSlide.overlays(in: window), initial: true) {
+                    updateSidebarPlacement(in: window)
+                }
+                .onChange(of: SidebarSlide.canPin(in: window)) { updateSidebarPlacement(in: window) }
+                .onChange(of: sidebarPinned) {
+                    withAnimation(AppMotion.sidebar(reduceMotion: reduceMotion)) {
+                        updateSidebarPlacement(in: window)
+                        // Unpinned from inside the sidebar: it stays out until put away.
+                        if sidebarOverlays { sidebarOverlayOpen = true }
+                    }
                 }
                 // Closing the agent open in the pane brings the overlay sidebar back to pick the
                 // next one (Gram's own push leaves Agents, so it stays away).
@@ -3006,6 +3018,7 @@ struct TerminalHomeView: View {
                 VStack(spacing: 0) {
                     SectionTopBar(title: "Settings") {
                         hideSidebarButton
+                        pinSidebarButton
                         promptLogButton(identifier: "settings-prompt-log-button")
                     }
                     settingsIndex   // the section index; each jumps the detail pane
@@ -3269,6 +3282,7 @@ struct TerminalHomeView: View {
                     SectionBackSlot(.leading) { sectionBackButton }
                 }) {
                     hideSidebarButton
+                    pinSidebarButton
                     SectionBackSlot(.trailing) { sectionBackButton }
                     promptLogButton(identifier: "gram-prompt-log-button")
                     if !gramShowingSaved, count > 0 {
@@ -3528,6 +3542,31 @@ struct TerminalHomeView: View {
             }
         }
         .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: count)
+    }
+
+    /// Pins the sidebar beside the page where it would otherwise float over it.
+    @ViewBuilder private var pinSidebarButton: some View {
+        if sidebarPinOffered {
+            SectionBarButton(icon: sidebarPinned ? "pin.fill" : "pin",
+                             label: sidebarPinned ? "Unpin sidebar" : "Pin sidebar",
+                             identifier: "sidebar-pin-toggle",
+                             help: sidebarPinned ? "Let the sidebar float over the page" : "Keep the sidebar beside the page",
+                             action: {
+                                 if !sidebarPinned { sidebarMinimized = false }
+                                 sidebarPinned.toggle()
+                             })
+        }
+    }
+
+    /// Puts the sidebar over the pane or beside it, as the window and the pin say.
+    private func updateSidebarPlacement(in window: CGSize) {
+        let floats = SidebarSlide.overlays(in: window)
+        let canPin = SidebarSlide.canPin(in: window)
+        sidebarPinOffered = floats && canPin
+        let overlays = floats && !(sidebarPinned && canPin)
+        guard sidebarOverlays != overlays else { return }
+        sidebarOverlays = overlays
+        sidebarOverlayOpen = overlays && overlayShowsByDefault
     }
 
     /// Collapses or expands the floating sidebar with `AppMotion.sidebar` (`smooth(0.3)`,
@@ -4281,7 +4320,10 @@ struct TerminalHomeView: View {
         SectionTopBar(title: "Agents", leading: {
             SectionBackSlot(.leading) { sectionBackButton }
         }) {
-            if hSizeClass == .regular { hideSidebarButton }
+            if hSizeClass == .regular {
+                hideSidebarButton
+                pinSidebarButton
+            }
             SectionBackSlot(.trailing) { sectionBackButton }
             if canSearchAgents {
                 AgentSearchToggle(search: agentSearch) {
