@@ -51,7 +51,7 @@ final class PagingTests: XCTestCase {
     /// from "merely still mounted", without relying on accessibility hiding.
     private func frontIs(_ app: XCUIApplication, _ name: String, timeout: TimeInterval = 6) -> Bool {
         let el = app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] %@", name)).firstMatch
-        return poll(timeout, every: 0.2) { el.exists && el.isHittable }
+        return el.waitForHittable(timeout: timeout)
     }
 
     private enum Dir { case left, right }

@@ -16,7 +16,7 @@ final class AgentBackgroundWorkTests: XCTestCase {
 
     private func scrollTo(_ target: XCUIElement, in app: XCUIApplication, swipes: Int = 5) {
         let scroll = app.scrollViews["agent-roster-scroll"]
-        for _ in 0..<swipes where !(target.exists && target.isHittable) {
+        for _ in 0..<swipes where !target.isHittableOnScreen {
             scroll.swipeUp(velocity: .slow)
         }
     }

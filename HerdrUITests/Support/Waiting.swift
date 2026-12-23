@@ -158,7 +158,7 @@ extension XCUIElement {
     private func hasFrame(within bounds: [CGRect]) -> Bool {
         guard exists else { return false }
         let frame = frame
-        guard !frame.isEmpty else { return false }
+        guard !frame.isNull, !frame.isInfinite, !frame.isEmpty else { return false }
         return bounds.contains { !frame.intersection($0).isEmpty }
     }
 
