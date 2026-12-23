@@ -142,6 +142,8 @@ struct SidebarSlide: ViewModifier {
             }
         }
         .animation(animation, value: shown)
+        // Folding to compact width removes the panel mid-drag, and no gesture end follows.
+        .onDisappear { if claim.claimed { claim.finishClaim() } }
     }
 
     /// From the leading edge: the panel follows the finger out, and stays out past half way

@@ -7,7 +7,7 @@ import XCTest
 /// it also took the layout moves of the same update: on an unfolded iPhone the composer and the
 /// sidebar's section bar slid in from below every 0.8 s, the ring's own turn (23 Dec).
 @MainActor
-final class StatusMotionIsolationTests: XCTestCase {
+extension ActivitySpinnerTests {
     private final class Model: ObservableObject {
         @Published var working = false
         /// Runs in the update that shows the ring, ahead of the ring's own start.
