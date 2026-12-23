@@ -1460,6 +1460,8 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
     /// `gitmoot.message.show`: fetch the full text of a Gitmoot message referenced by a
     /// transcript note (`jerryfane/herdr#943`). False on older daemons.
     public let gitmootMessageShow: Bool
+    /// `mcp.grant.{create,update,list,revoke}`: scoped multi-agent grants for AI apps.
+    public let mcpGrants: Bool
 
     enum CodingKeys: String, CodingKey {
         case liveHandoff = "live_handoff"
@@ -1499,6 +1501,7 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         case transcriptCompacting = "transcript_compacting"
         case paneHibernation = "pane_hibernation"
         case gitmootMessageShow = "gitmoot_message_show"
+        case mcpGrants = "mcp_grants"
     }
 
     public init(from decoder: Decoder) throws {
@@ -1543,6 +1546,7 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         transcriptCompacting = try c.decodeIfPresent(Bool.self, forKey: .transcriptCompacting) ?? false
         paneHibernation = try c.decodeIfPresent(Bool.self, forKey: .paneHibernation) ?? false
         gitmootMessageShow = try c.decodeIfPresent(Bool.self, forKey: .gitmootMessageShow) ?? false
+        mcpGrants = try c.decodeIfPresent(Bool.self, forKey: .mcpGrants) ?? false
     }
 }
 

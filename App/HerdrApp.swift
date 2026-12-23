@@ -69,6 +69,12 @@ struct HerdrApp: App {
             PairingRouter.shared.open(url.absoluteString)
             return
         }
+        // An MCP OAuth connection link (herdrup://mcp-connect?gateway=…&request=…)
+        // opens the approval sheet (cold start, warm, signed out, or unlock).
+        if McpConnectRouter.isConnectLink(url) {
+            McpConnectRouter.shared.open(url)
+            return
+        }
         // A guest invite (herdrup://guest-invite#…, or the relay's https /i/… page)
         // opens the Accept screen; everything else is the agent deep link.
         if GuestInviteRouter.isInviteLink(url) {
@@ -145,6 +151,8 @@ struct RootView: View {
     @ObservedObject private var webAccess = WebAccessApprovals.shared
     /// Devices of this account asking to be paired with its machines (pair from another device).
     @ObservedObject private var pairApprovals = PairApprovals.shared
+    /// AI app OAuth connection requests (`herdrup://mcp-connect`).
+    @ObservedObject private var mcpConnect = McpConnectRouter.shared
     @State private var openGuest: GuestAccess?
     /// A guest's Settings › Connect your own machine closed the share: the machine list
     /// shows with its owner setup open.
@@ -314,6 +322,31 @@ struct RootView: View {
         .webAccessApprovalSheet(webAccess, active: !herdrupAccount.screenVisible)
         // "Pair ‹device›?" likewise.
         .pairApprovalSheet(pairApprovals, active: !herdrupAccount.screenVisible)
+        // "Connect ‹AI app›?" from a herdrup://mcp-connect deep link.
+        .sheet(item: $mcpConnect.pending) { pending in
+            let backend: any McpConnectBackend = {
+                #if DEBUG
+                if let mock = mcpConnect.mockAPI { return mock }
+                #endif
+                return LiveMcpConnectBackend(
+                    coordinator: mcpConnect.coordinator,
+                    session: herdrupAccount.session
+                )
+            }()
+            McpConnectSheet(
+                pending: pending,
+                backend: backend,
+                onApproved: { mcpConnect.notifyApproved() },
+                onClose: { mcpConnect.dismiss() }
+            )
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
+        }
+        .task {
+            #if DEBUG
+            mcpConnect.launchMockIfConfigured()
+            #endif
+        }
     }
 
     private var rootCoveredByModal: Bool {
@@ -323,6 +356,7 @@ struct RootView: View {
             || herdrupAccount.isPresentingNotice(root: true)
             || webAccess.isPresentingSheet(active: rootAccountOverlaysActive)
             || pairApprovals.isPresentingSheet(active: rootAccountOverlaysActive)
+            || mcpConnect.isPresentingSheet
     }
 
     @ViewBuilder
@@ -9919,6 +9953,8 @@ enum SettingsSection: Hashable, CaseIterable {
     case sharedWithYou
     /// The HerdrUp account (#698): sign-in, this device and the others, sign-out, deletion.
     case herdrupAccount
+    /// Connected AI apps (MCP slice 4): remote URL and per-machine connections.
+    case aiApps
 
     var label: String {
         switch self {
@@ -9932,6 +9968,7 @@ enum SettingsSection: Hashable, CaseIterable {
         case .support:       return "Support the project"
         case .sharedWithYou: return "Shared with you"
         case .herdrupAccount: return "HerdrUp account"
+        case .aiApps:        return "AI apps"
         }
     }
 
@@ -9948,6 +9985,7 @@ enum SettingsSection: Hashable, CaseIterable {
         case .support:       return "heart"
         case .sharedWithYou: return "person.crop.circle"
         case .herdrupAccount: return "person.crop.circle.badge.checkmark"
+        case .aiApps:        return "cpu"
         }
     }
 }
@@ -10427,6 +10465,10 @@ struct SettingsView: View {
                            showBack: showBack) {
                 HerdrUpAccountContent(account: herdrupAccount)
             }
+        case .aiApps:
+            detailScaffold(title: "AI apps", subtitle: "", showBack: showBack) {
+                McpSettingsView()
+            }
         }
     }
 
@@ -10855,6 +10897,9 @@ struct SettingsView: View {
             pageRow(.accounts, value: accounts.isEmpty ? "None" : "\(accounts.count)")
             glyphDivider
             pageRow(.sharedAccess, value: sharedAccessValue)
+            glyphDivider
+            pageRow(.aiApps, value: "")
+                .accessibilityIdentifier("settings-ai-apps")
             glyphDivider
             pageRow(.notifications, value: notifyManageValue, valueTint: notifyManageTint)
         }
