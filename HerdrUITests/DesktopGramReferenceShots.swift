@@ -223,7 +223,7 @@ final class DesktopGramReferenceShots: DesktopReferenceCaptureCase {
             // the viewport. Reveal its complete frame before asking for hittability.
             guard !frame.isEmpty, frame.minY >= visibleTop,
                   frame.maxY <= feed.frame.maxY else { return false }
-            return element.isHittable
+            return element.isHittableOnScreen
         }
         // The feed replaces its placeholders and pins to the newest message just after it
         // appears: a check during that move fails on a stale frame, or starts scrolling away

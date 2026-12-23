@@ -169,7 +169,7 @@ final class TopicSuggestionsTests: XCTestCase {
         // An iPhone test (the iphone-app shard): the system tab bar must be there to measure.
         let tabBar = app.tabBars.firstMatch
         XCTAssertTrue(tabBar.exists, "the iPhone home has its tab bar")
-        XCTAssertTrue(tabBar.isHittable, "the notice leaves the tab bar in sight")
+        XCTAssertTrue(tabBar.isHittableOnScreen, "the notice leaves the tab bar in sight")
         XCTAssertLessThanOrEqual(cancel.frame.maxY, tabBar.frame.minY, "the notice sits above the tab bar")
         XCTAssertLessThanOrEqual(status.frame.maxY, tabBar.frame.minY, "the notice sits above the tab bar")
         shot(app, "topics-switch-scheduled")

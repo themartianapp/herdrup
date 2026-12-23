@@ -59,7 +59,7 @@ final class AgentRosterScrollTests: XCTestCase {
             // not armed yet, so these gestures cannot change the roster. A frozen list
             // still fails because they cannot make its already-present row hittable.
             attach(app, "roster-cold-launch-before-top-normalization")
-            let bottomWasHittable = bottomMarker.isHittable
+            let bottomWasHittable = bottomMarker.isHittableOnScreen
             for _ in 0..<6 { scroll.swipeDown() }
             XCTAssertTrue(
                 topMarker.waitForHittable(timeout: rosterSettleTimeout),

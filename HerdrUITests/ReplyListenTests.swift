@@ -28,7 +28,7 @@ final class ReplyListenTests: XCTestCase {
         XCTAssertTrue(buttons.firstMatch.exists(within: 8), app.debugDescription)
         var visible: XCUIElement?
         XCTAssertTrue(poll(8, every: 0.2) {
-            visible = buttons.allElementsBoundByIndex.last { $0.isHittable }
+            visible = buttons.allElementsBoundByIndex.last { $0.isHittableOnScreen }
             return visible != nil
         }, app.debugDescription)
         return visible ?? buttons.firstMatch

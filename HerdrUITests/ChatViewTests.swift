@@ -35,7 +35,7 @@ final class ChatViewTests: XCTestCase {
         var found: XCUIElement?
         _ = poll(8, every: 0.3) {
             let all = app.buttons.matching(identifier: id).allElementsBoundByIndex
-            found = all.last(where: { $0.isHittable })
+            found = all.last(where: { $0.isHittableOnScreen })
             return found != nil
         }
         return found
@@ -368,7 +368,7 @@ final class ChatViewTests: XCTestCase {
             picker.tap()
             let terminalChoice = app.buttons["Terminal"].firstMatch
             XCTAssertTrue(poll(5, every: 0.2) {
-                terminalChoice.exists && !terminalChoice.frame.isEmpty && terminalChoice.isHittable
+                terminalChoice.isHittableOnScreen
             }, "the menu should offer Terminal")
             terminalChoice.tap()
             _ = poll(3, every: 0.3) { picker.value as? String == "Terminal" }
@@ -447,8 +447,8 @@ final class ChatViewTests: XCTestCase {
 
         let note = app.buttons["chat-note"].firstMatch
         XCTAssertTrue(note.exists(within: 8), app.debugDescription)
-        for _ in 0..<8 where !note.isHittable { chat.swipeDown(velocity: .slow) }
-        XCTAssertTrue(note.isHittable, "the newest turn's note card should come into view")
+        for _ in 0..<8 where !note.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
+        XCTAssertTrue(note.isHittableOnScreen, "the newest turn's note card should come into view")
         note.tap()
         let sheet = app.descendants(matching: .any)["chat-note-sheet"].firstMatch
         let done = app.buttons["chat-note-done"]
@@ -482,8 +482,8 @@ final class ChatViewTests: XCTestCase {
 
         let display = app.descendants(matching: .any)["chat-math"].firstMatch
         XCTAssertTrue(display.exists(within: 8), app.debugDescription)
-        for _ in 0..<10 where !display.isHittable { chat.swipeDown(velocity: .slow) }
-        XCTAssertTrue(display.isHittable, "the display formula should come into view")
+        for _ in 0..<10 where !display.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
+        XCTAssertTrue(display.isHittableOnScreen, "the display formula should come into view")
         XCTAssertEqual(display.label,
                        "\\text{CF} = \\frac{E_{\\text{year}}}{P_{\\text{rated}} \\times 8{,}760\\,\\text{h}}",
                        "the display formula reads as its LaTeX")
@@ -556,8 +556,8 @@ final class ChatViewTests: XCTestCase {
 
         let warning = app.descendants(matching: .any)["chat-markdown-callout-warning"].firstMatch
         XCTAssertTrue(warning.exists(within: 8), app.debugDescription)
-        for _ in 0..<10 where !warning.isHittable { chat.swipeDown(velocity: .slow) }
-        XCTAssertTrue(warning.isHittable, "the warning callout should come into view")
+        for _ in 0..<10 where !warning.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
+        XCTAssertTrue(warning.isHittableOnScreen, "the warning callout should come into view")
         XCTAssertTrue(warning.staticTexts["Only some agents can sleep at first"].exists,
                       "the callout shows its title")
         XCTAssertTrue(app.descendants(matching: .any)["chat-markdown-callout-tip"].exists,
@@ -570,11 +570,11 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(details.exists, "the details block is drawn")
         let hidden = app.staticTexts["The second install reads the manifest the first one wrote."]
         XCTAssertFalse(hidden.exists, "details start folded")
-        for _ in 0..<10 where !details.isHittable { chat.swipeUp(velocity: .slow) }
+        for _ in 0..<10 where !details.isHittableOnScreen { chat.swipeUp(velocity: .slow) }
         details.tap()
         XCTAssertTrue(hidden.exists(within: 3), "a tap opens the details block")
 
-        for _ in 0..<10 where !app.staticTexts["macOS"].isHittable { chat.swipeUp(velocity: .slow) }
+        for _ in 0..<10 where !app.staticTexts["macOS"].isHittableOnScreen { chat.swipeUp(velocity: .slow) }
         XCTAssertTrue(app.staticTexts["Linux"].exists && app.staticTexts["macOS"].exists,
                       "each tab shows as a titled section")
         attach(app, "chat-directive-blocks")
@@ -814,7 +814,7 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(element.exists(within: 5))
         if element.waitForHittable(timeout: 1) { return }
         let card = app.otherElements["chat-ask-form"]
-        for _ in 0..<4 where !element.isHittable { card.swipeUp(velocity: .slow) }
+        for _ in 0..<4 where !element.isHittableOnScreen { card.swipeUp(velocity: .slow) }
     }
 
     /// Step through, change one field, answer another with Other, review (two "Changed"
@@ -956,8 +956,8 @@ final class ChatViewTests: XCTestCase {
         // Step 1 is a radio: a pick stays on the step; Continue moves on.
         // The table makes the step tall, so its options can start below the screen.
         let keep = app.buttons["chat-ask-form-option-0"]
-        for _ in 0..<4 where !(keep.exists && keep.isHittable) { card.swipeUp(velocity: .slow) }
-        XCTAssertTrue(keep.exists && keep.isHittable, "the first step's options should come on screen")
+        for _ in 0..<4 where !keep.isHittableOnScreen { card.swipeUp(velocity: .slow) }
+        XCTAssertTrue(keep.isHittableOnScreen, "the first step's options should come on screen")
         keep.tap()
         forward(to: "2 of 6", in: app)
         XCTAssertFalse(table.exists, "the context belongs to the first step")
@@ -1333,7 +1333,7 @@ final class ChatViewTests: XCTestCase {
         let chat = app.otherElements["chat-view"].firstMatch
         XCTAssertTrue(chat.exists(within: 6))
         let question = app.staticTexts["Synthetic question 38: is check 38 green?"].firstMatch
-        XCTAssertTrue(poll(8, every: 0.3) { question.exists && question.isHittable }, "Chat jumped to question 38")
+        XCTAssertTrue(poll(8, every: 0.3) { question.exists && question.isHittableOnScreen }, "Chat jumped to question 38")
         question.waitForSettledFrame()
 
         let edge = app.descendants(matching: .any)["pane-header-edge"].firstMatch
@@ -1379,7 +1379,7 @@ final class ChatViewTests: XCTestCase {
         // Below the header's foot it shows, and once it has held for the dwell it is read.
         dragRows(down: edge.frame.maxY - reply.frame.minY + 60)
         reply.waitForSettledFrame()
-        XCTAssertTrue(reply.isHittable && reply.frame.minY >= edge.frame.maxY,
+        XCTAssertTrue(reply.isHittableOnScreen && reply.frame.minY >= edge.frame.maxY,
                       "the reply scrolled into view (reply \(reply.frame), foot \(edge.frame))")
         XCTAssertTrue(poll(6, every: 0.25) { probe(app).label == "pl-q37" },
                       "a reply in view is marked read on its own (\(probe(app).label))")
@@ -1493,7 +1493,7 @@ final class ChatViewTests: XCTestCase {
 
         // Tap the 2nd image thumbnail in the 5-attachment prompt -> opens 1C viewer at index 1.
         let bundleImages = app.buttons.matching(identifier: "chat-attachment-image-1")
-        let secondImage = bundleImages.allElementsBoundByIndex.last(where: { $0.isHittable }) ?? bundleImages.firstMatch
+        let secondImage = bundleImages.allElementsBoundByIndex.last(where: { $0.isHittableOnScreen }) ?? bundleImages.firstMatch
         XCTAssertTrue(secondImage.waitForHittable(timeout: 4), "2nd image thumbnail should be tappable")
         secondImage.tap()
 

@@ -85,7 +85,7 @@ final class LiveEventsTests: XCTestCase {
             let back = app.buttons["Back"].firstMatch
             XCTAssertTrue(back.exists(within: 10), "the agent's pane should open")
             back.tap()
-            XCTAssertTrue(poll(5, every: 0.25) { first.isHittable }, "back on the list")
+            XCTAssertTrue(first.waitForHittable(timeout: 5), "back on the list")
             // Kept: the pane's open and close renders land before the count is taken.
             Thread.sleep(forTimeInterval: 1.5)
         }
@@ -127,12 +127,12 @@ final class LiveEventsTests: XCTestCase {
         let back = app.buttons["Back"].firstMatch
         for pane in ["w1:p000", "w1:p001", "w1:p002"] {
             let agent = row(app, pane)
-            XCTAssertTrue(poll(5, every: 0.25) { agent.isHittable }, "\(pane) on the list")
+            XCTAssertTrue(agent.waitForHittable(timeout: 5), "\(pane) on the list")
             agent.tap()
             XCTAssertTrue(back.exists(within: 10), "\(pane)'s pane should open")
             back.tap()
         }
-        XCTAssertTrue(poll(5, every: 0.25) { row(app, "w1:p000").isHittable }, "back on the list")
+        XCTAssertTrue(row(app, "w1:p000").waitForHittable(timeout: 5), "back on the list")
         // Kept: the panes' open and close renders land before the count is taken.
         Thread.sleep(forTimeInterval: 1.5)
         let before = renders(app)
@@ -174,12 +174,12 @@ final class LiveEventsTests: XCTestCase {
         let back = app.buttons["Back"].firstMatch
         for pane in ["w1:p000", "w1:p001", "w1:p002"] {
             let agent = row(app, pane)
-            XCTAssertTrue(poll(5, every: 0.25) { agent.isHittable }, "\(pane) on the list")
+            XCTAssertTrue(agent.waitForHittable(timeout: 5), "\(pane) on the list")
             agent.tap()
             XCTAssertTrue(back.exists(within: 10), "\(pane)'s pane should open")
             back.tap()
         }
-        XCTAssertTrue(poll(5, every: 0.25) { jarvis.isHittable }, "back on the list")
+        XCTAssertTrue(jarvis.waitForHittable(timeout: 5), "back on the list")
 
         // Open search and let the keyboard appear before measuring typing cost.
         let toggle = app.buttons["agent-search-toggle"].firstMatch
@@ -254,12 +254,12 @@ final class LiveEventsTests: XCTestCase {
         let back = app.buttons["Back"].firstMatch
         for pane in ["w1:p000", "w1:p001", "w1:p002"] {
             let agent = row(app, pane)
-            XCTAssertTrue(poll(5, every: 0.25) { agent.isHittable }, "\(pane) on the list")
+            XCTAssertTrue(agent.waitForHittable(timeout: 5), "\(pane) on the list")
             agent.tap()
             XCTAssertTrue(back.exists(within: 10), "\(pane)'s pane should open")
             back.tap()
         }
-        XCTAssertTrue(poll(5, every: 0.25) { jarvis.isHittable }, "back on the list")
+        XCTAssertTrue(jarvis.waitForHittable(timeout: 5), "back on the list")
 
         // Open search and settle before measuring typing cost.
         let toggle = app.buttons["agent-search-toggle"].firstMatch
