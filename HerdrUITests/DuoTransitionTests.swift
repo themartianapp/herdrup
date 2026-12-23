@@ -138,7 +138,7 @@ final class DuoTransitionTests: TerminalInteractionTestCase {
             bravo.tap()
             XCTAssertNotNil(onscreen("Hide sidebar", requiringHittable: true),
                             "\(layout): choosing an agent leaves a pinned sidebar out")
-            XCTAssertTrue(bravo.isHittable, "\(layout): the roster is still there")
+            XCTAssertTrue(bravo.isHittableOnScreen, "\(layout): the roster is still there")
 
             try XCTUnwrap(onscreen("Unpin sidebar", requiringHittable: true)).tap()
             XCTAssertTrue(scrim.exists(within: 5), "\(layout): unpinned, it floats over the pane again")
