@@ -711,11 +711,27 @@ public actor HerdrClient {
         waitUntil: [String]? = nil,
         timeoutMs: Int? = nil
     ) async throws -> PromptDelivery? {
+        try await promptWithReceipt(pane: pane, text: text, waitUntil: waitUntil, timeoutMs: timeoutMs).delivery
+    }
+
+    /// Submits prompt text and returns both the delivery verdict and the echoed
+    /// `AgentInfo` snapshot (including `composer.attempt_id`) for background
+    /// submission verification.
+    public func promptWithReceipt(
+        pane: String,
+        text: String,
+        waitUntil: [String]? = nil,
+        timeoutMs: Int? = nil
+    ) async throws -> PromptResult {
         let wait = waitUntil.map { PromptWaitOptions(until: $0, timeoutMs: timeoutMs) }
-        let result = try await call(
+        return try await call(
             "agent.prompt", PromptParams(target: pane, text: text, wait: wait, inputSource: inputSource),
             as: PromptResult.self)
-        return result.delivery
+    }
+
+    /// Reads one agent's live snapshot (`agent.get`: status, composer state, etc.).
+    public func agentGet(target: String) async throws -> AgentInfo {
+        try await call("agent.get", AgentGetParams(target: target), as: AgentInfoResult.self).agent
     }
 
     struct SendTextParams: Encodable {
