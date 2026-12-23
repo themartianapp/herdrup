@@ -569,6 +569,14 @@ final class PromptLogTests: XCTestCase {
         XCTAssertTrue(filter.shouldQuery(alias: "pi-burj", now: t0 + 45))
         filter.recordUnsupported(alias: "pi-burj", at: t0 + 45, startedSeq: 11)
         XCTAssertFalse(filter.shouldQuery(alias: "pi-burj", now: t0 + 50))
+
+        // A federated machine with zero agents on the board is absent from PeerSummary; unrelated
+        // changes to other peers must NOT drop its unsupported cache entry.
+        let otherPrev = [PeerSummary(alias: "hetzner2", label: "hetzner2", agentCount: 1, reachability: .reachable)]
+        let otherNext = [PeerSummary(alias: "hetzner2", label: "hetzner2", agentCount: 2, reachability: .degraded)]
+        let idleCleared = filter.clearReconnected(previous: otherPrev, next: otherNext, seq: 12)
+        XCTAssertEqual(idleCleared, [])
+        XCTAssertFalse(filter.shouldQuery(alias: "pi-burj", now: t0 + 60))
     }
 }
 

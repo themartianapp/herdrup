@@ -805,8 +805,10 @@ public struct PromptLogPeerFilter: Equatable, Sendable {
     }
 
     /// Clears cached unsupported peers whose `PeerSummary.reachability` changed (e.g. peer
-    /// restarted/upgraded and reconnected) or that left the board, stamping `clearedSeq` so an
-    /// in-flight refresh's stale `unsupported` answer cannot re-poison them.
+    /// restarted/upgraded and reconnected), stamping `clearedSeq` so an in-flight refresh's stale
+    /// `unsupported` answer cannot re-poison them. Peers absent from `next` (e.g. a saved federated
+    /// machine with zero agents on the board) are left untouched; `prune(keepingAliases:)` handles
+    /// removed machines.
     @discardableResult
     public mutating func clearReconnected(
         previous: [PeerSummary],
@@ -818,11 +820,7 @@ public struct PromptLogPeerFilter: Equatable, Sendable {
         let nextByAlias = Dictionary(uniqueKeysWithValues: next.map { ($0.alias, $0.reachability) })
         var cleared: [String] = []
         for alias in Array(unsupportedAt.keys) {
-            guard let after = nextByAlias[alias] else {
-                unsupportedAt.removeValue(forKey: alias)
-                clearedSeq[alias] = seq
-                continue
-            }
+            guard let after = nextByAlias[alias] else { continue }
             if prevByAlias[alias] != after {
                 unsupportedAt.removeValue(forKey: alias)
                 clearedSeq[alias] = seq
