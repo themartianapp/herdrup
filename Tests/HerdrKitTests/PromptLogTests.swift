@@ -525,6 +525,59 @@ final class PromptLogTests: XCTestCase {
         state.dismiss()
         XCTAssertNil(state.activeSourceID)
     }
+
+    func testPeerFilterSkipsUnsupportedPeersAndLimitsLocalRefresh() {
+        var filter = PromptLogPeerFilter(reprobeInterval: 600)
+        let t0: TimeInterval = 10_000
+
+        // Local machine is always queried on local-only refresh; remote peers are not.
+        XCTAssertTrue(filter.shouldQuery(alias: nil, now: t0, onlyAliases: [""]))
+        XCTAssertFalse(filter.shouldQuery(alias: "hetzner2", now: t0, onlyAliases: [""]))
+        XCTAssertTrue(filter.shouldQuery(alias: "hetzner2", now: t0, onlyAliases: nil))
+
+        // After pi-burj answers unsupported, full refreshes skip it until reprobeInterval elapses.
+        filter.recordUnsupported(alias: "pi-burj", at: t0)
+        XCTAssertFalse(filter.shouldQuery(alias: "pi-burj", now: t0 + 30))
+        XCTAssertFalse(filter.shouldQuery(alias: "pi-burj", now: t0 + 599))
+        XCTAssertTrue(filter.shouldQuery(alias: "pi-burj", now: t0 + 600))
+        // Local machine is never cached as unsupported by peer filter.
+        filter.recordUnsupported(alias: nil, at: t0)
+        filter.recordUnsupported(alias: "", at: t0)
+        XCTAssertTrue(filter.shouldQuery(alias: nil, now: t0 + 1))
+
+        // Pruning drops peers that left the federation list so rejoining peers are re-probed.
+        filter.prune(keepingAliases: ["hetzner2"])
+        XCTAssertTrue(filter.shouldQuery(alias: "pi-burj", now: t0 + 30))
+
+        // Recording a successful read clears unsupported status immediately.
+        filter.recordUnsupported(alias: "pi-burj", at: t0)
+        XCTAssertFalse(filter.shouldQuery(alias: "pi-burj", now: t0 + 30))
+        // Explicit sheet open (`includeUnsupported: true`) always re-probes unsupported peers.
+        XCTAssertTrue(filter.shouldQuery(alias: "pi-burj", now: t0 + 30, includeUnsupported: true))
+        filter.recordSupported(alias: "pi-burj")
+        XCTAssertTrue(filter.shouldQuery(alias: "pi-burj", now: t0 + 30))
+
+        // Reachability change clears unsupported peer immediately, and a stale in-flight pass
+        // started before that clear cannot re-poison it.
+        filter.recordUnsupported(alias: "pi-burj", at: t0, startedSeq: 1)
+        let prev = [PeerSummary(alias: "pi-burj", label: "pi-burj", agentCount: 1, reachability: .offline)]
+        let next = [PeerSummary(alias: "pi-burj", label: "pi-burj", agentCount: 1, reachability: .reachable)]
+        let cleared = filter.clearReconnected(previous: prev, next: next, seq: 10)
+        XCTAssertEqual(cleared, ["pi-burj"])
+        XCTAssertTrue(filter.shouldQuery(alias: "pi-burj", now: t0 + 30))
+        filter.recordUnsupported(alias: "pi-burj", at: t0 + 40, startedSeq: 9)
+        XCTAssertTrue(filter.shouldQuery(alias: "pi-burj", now: t0 + 45))
+        filter.recordUnsupported(alias: "pi-burj", at: t0 + 45, startedSeq: 11)
+        XCTAssertFalse(filter.shouldQuery(alias: "pi-burj", now: t0 + 50))
+
+        // A federated machine with zero agents on the board is absent from PeerSummary; unrelated
+        // changes to other peers must NOT drop its unsupported cache entry.
+        let otherPrev = [PeerSummary(alias: "hetzner2", label: "hetzner2", agentCount: 1, reachability: .reachable)]
+        let otherNext = [PeerSummary(alias: "hetzner2", label: "hetzner2", agentCount: 2, reachability: .degraded)]
+        let idleCleared = filter.clearReconnected(previous: otherPrev, next: otherNext, seq: 12)
+        XCTAssertEqual(idleCleared, [])
+        XCTAssertFalse(filter.shouldQuery(alias: "pi-burj", now: t0 + 60))
+    }
 }
 
 private func entry(_ id: String, _ state: PromptLogState, read: Bool = false,

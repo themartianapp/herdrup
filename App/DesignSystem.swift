@@ -314,10 +314,11 @@ private struct Spinning: ViewModifier {
     @State private var spin = false
     func body(content: Content) -> some View {
         content
-            .rotationEffect(.degrees(spin ? 360 : 0))
-            .onAppear {
-                StatusMotion.start(.linear(duration: period).repeatForever(autoreverses: false)) { spin = true }
+            .animation(spin ? Animation.linear(duration: period).repeatForever(autoreverses: false) : nil) {
+                $0.rotationEffect(.degrees(spin ? 360 : 0))
             }
+            .geometryGroup()
+            .onAppear { StatusMotion.start { spin = true } }
             #if DEBUG
             .modifier(StatusMotionTally())
             #endif
@@ -457,8 +458,13 @@ private enum StatusMotion {
     /// Starts a status shape's repeating animation once the update that showed it is over.
     /// Started inside that update, the one coming back with a tab switch (Agents → Gram →
     /// Agents) never ran: the ring sat still (build 203).
-    static func start(_ animation: Animation, _ change: @escaping () -> Void) {
-        DispatchQueue.main.async { withAnimation(animation, change) }
+    ///
+    /// The change itself carries no animation. Under `withAnimation` the repeat also took every
+    /// layout move of the same update: a ring that started while the window changed size left
+    /// the composer and the sidebar's section bar sliding in from below every 0.8 s, forever.
+    /// So each shape animates its own effect (`animation(_:body:)`), in its own geometry group.
+    static func start(_ change: @escaping () -> Void) {
+        DispatchQueue.main.async(execute: change)
     }
 }
 
@@ -890,10 +896,11 @@ private struct ProgressSweep: View {
         RoundedRectangle(cornerRadius: DesignTokens.Radius.badgeSquare, style: .continuous)
             .fill(Palette.brand)
             .frame(width: width * Self.share)
-            .offset(x: along ? width : -width * Self.share)
-            .onAppear {
-                StatusMotion.start(.easeInOut(duration: period).repeatForever(autoreverses: false)) { along = true }
+            .animation(along ? Animation.easeInOut(duration: period).repeatForever(autoreverses: false) : nil) {
+                $0.offset(x: along ? width : -width * Self.share)
             }
+            .geometryGroup()
+            .onAppear { StatusMotion.start { along = true } }
             #if DEBUG
             .modifier(StatusMotionTally())
             #endif
@@ -972,10 +979,11 @@ private struct Pulsing: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .opacity(dim ? low : 1)
-            .onAppear {
-                StatusMotion.start(.easeInOut(duration: Self.half).repeatForever(autoreverses: true)) { dim = true }
+            .animation(dim ? Animation.easeInOut(duration: Self.half).repeatForever(autoreverses: true) : nil) {
+                $0.opacity(dim ? low : 1)
             }
+            .geometryGroup()
+            .onAppear { StatusMotion.start { dim = true } }
             #if DEBUG
             .modifier(StatusMotionTally())
             #endif
