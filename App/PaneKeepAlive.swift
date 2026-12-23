@@ -121,6 +121,11 @@ struct PaneKeepAliveContainer: View {
     var promptLogOpener: PromptLogOpener? = nil
     /// Optional opener for a newly created shell terminal from a pane's More menu.
     var onOpenTerminal: ((SessionTerminal) -> Void)? = nil
+    /// The home's plain-shell terminal list and the right toolbar's machine scope. Plain
+    /// values compared by `PaneKeepAliveSlot`, never environment values: this container is
+    /// rebuilt on every keyboard frame, and a hidden pane must not redraw with it.
+    var sessionTerminals: SessionTerminalsStore? = nil
+    var toolsMachineScope: String = ""
 
     var body: some View {
         ZStack {
@@ -136,7 +141,9 @@ struct PaneKeepAliveContainer: View {
                     onNavigate: { onNavigate(slot, $0) },
                     onClose: onClose,
                     promptLog: promptLog,
-                    onOpenTerminal: onOpenTerminal)
+                    onOpenTerminal: onOpenTerminal,
+                    sessionTerminals: sessionTerminals,
+                    toolsMachineScope: toolsMachineScope)
                     .equatable()
                     // STABLE identity — the pane id, NEVER a swipe-varying `currentID`. So a
                     // swipe or an LRU reorder flips visibility without giving the subtree a new
@@ -194,6 +201,8 @@ private struct PaneKeepAliveSlot: View, Equatable {
     let onClose: () -> Void
     let promptLog: PromptLogStore?
     let onOpenTerminal: ((SessionTerminal) -> Void)?
+    let sessionTerminals: SessionTerminalsStore?
+    let toolsMachineScope: String
 
     var body: some View {
         TerminalPaneContent(
@@ -206,7 +215,9 @@ private struct PaneKeepAliveSlot: View, Equatable {
             onNavigate: onNavigate,
             onClose: onClose,
             promptLog: promptLog,
-            onOpenTerminal: onOpenTerminal)
+            onOpenTerminal: onOpenTerminal,
+            sessionTerminals: sessionTerminals,
+            toolsMachineScope: toolsMachineScope)
     }
 
     nonisolated static func == (lhs: PaneKeepAliveSlot, rhs: PaneKeepAliveSlot) -> Bool {
@@ -220,6 +231,8 @@ private struct PaneKeepAliveSlot: View, Equatable {
                 && lhs.client === rhs.client
                 && lhs.promptLog === rhs.promptLog
                 && (lhs.onOpenTerminal != nil) == (rhs.onOpenTerminal != nil)
+                && lhs.sessionTerminals === rhs.sessionTerminals
+                && lhs.toolsMachineScope == rhs.toolsMachineScope
         }
     }
 }

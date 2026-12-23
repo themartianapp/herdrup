@@ -23,17 +23,6 @@ extension ChatTool {
     #endif
 }
 
-private struct ChatToolsMachineScopeKey: EnvironmentKey {
-    static let defaultValue = ""
-}
-
-extension EnvironmentValues {
-    var chatToolsMachineScope: String {
-        get { self[ChatToolsMachineScopeKey.self] }
-        set { self[ChatToolsMachineScopeKey.self] = newValue }
-    }
-}
-
 /// One per pane (owner or guest with `guest_tools`). Only explicit opens read from the
 /// machine. Switching tabs, folding the phone and restoring the app never re-read a file.
 @MainActor @Observable

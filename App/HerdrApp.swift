@@ -3134,9 +3134,9 @@ struct TerminalHomeView: View {
                             onOpenTerminal: { terminal in
                                 open(PaneSlot(paneID: terminal.paneID, title: terminal.label, agent: nil,
                                               initialReply: "", siblings: []))
-                            })
-                            .environment(sessionTerminals)
-                            .environment(\.chatToolsMachineScope, toolsMachineScope)
+                            },
+                            sessionTerminals: sessionTerminals,
+                            toolsMachineScope: toolsMachineScope)
                             .opacity(frontID != nil ? 1 : 0)
                             .offset(x: frontID != nil || reduceMotion || !AppMotion.allowed ? 0 : 40)
                             .allowsHitTesting(frontID != nil)
@@ -6998,6 +6998,13 @@ struct TerminalPaneContent: View {
     /// through `PaneKeepAliveSlot` (never via `EnvironmentValues`, because a closure is not
     /// `Equatable` and would redraw every kept-alive pane on every home render).
     let onOpenTerminal: ((SessionTerminal) -> Void)?
+    /// The home's shared plain-shell terminal list, and the machine scope the right toolbar
+    /// remembers its tab and terminal under. Passed through `PaneKeepAliveSlot` (compared
+    /// there), never through the environment: the home rewrites its environment on every
+    /// keyboard frame (`adaptiveLayout`'s GeometryReader), and an environment reader in this
+    /// body would redraw every hidden kept-alive pane with it.
+    private let sessionTerminals: SessionTerminalsStore?
+    private let toolsMachineScope: String
     @State private var reply: String
     @StateObject private var composerKeyboard = ComposerKeyboard()
     /// Every staged attachment, in paste order. Each sends as its own gram message and
@@ -7216,7 +7223,6 @@ struct TerminalPaneContent: View {
     @GestureState private var resizingTools: CGFloat?
     @State private var toolsDividerHovered = false
     private static let toolsPanelInset: CGFloat = DesignTokens.Space.stackMedium
-    @Environment(\.chatToolsMachineScope) private var toolsMachineScope
     private var toolsMemoryKey: ChatToolsAgentKey {
         ChatToolsAgentKey(machine: toolsMachineScope, paneID: paneID)
     }
@@ -7323,7 +7329,6 @@ struct TerminalPaneContent: View {
     /// fallback (when the right toolbar is not reachable); held here so it stays mounted across
     /// transient `transcript_unsupported` refusals.
     @State private var showingPromptHistory = false
-    @Environment(SessionTerminalsStore.self) private var sessionTerminals: SessionTerminalsStore?
 
     private var findRequest: FindRequest? {
         guard findOpen else { return nil }
@@ -7347,7 +7352,9 @@ struct TerminalPaneContent: View {
          initialReply: String = "", isForeground: Bool = true,
          onNavigate: @escaping (Int) -> Void = { _ in }, onClose: @escaping () -> Void = {},
          promptLog: PromptLogStore? = nil,
-         onOpenTerminal: ((SessionTerminal) -> Void)? = nil) {
+         onOpenTerminal: ((SessionTerminal) -> Void)? = nil,
+         sessionTerminals: SessionTerminalsStore? = nil,
+         toolsMachineScope: String = "") {
         self.client = client
         self.paneID = paneID
         self.title = title
@@ -7356,6 +7363,8 @@ struct TerminalPaneContent: View {
         self.onClose = onClose
         self.promptLog = promptLog
         self.onOpenTerminal = onOpenTerminal
+        self.sessionTerminals = sessionTerminals
+        self.toolsMachineScope = toolsMachineScope
         _agent = State(initialValue: agent)
         _localWakePhase = State(initialValue: agent?.isHibernated == true
             ? .sleeping(sinceUnixMs: agent?.hibernatedSinceUnixMs)
@@ -8152,6 +8161,7 @@ struct TerminalPaneContent: View {
                 selected: $selectedToolTerminal,
                 memoryKey: toolsMemoryKey,
                 client: client,
+                sessionTerminals: sessionTerminals,
                 agentPaneID: paneID,
                 agent: agent,
                 isForeground: isForeground,

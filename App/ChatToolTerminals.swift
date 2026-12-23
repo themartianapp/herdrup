@@ -8,6 +8,8 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
     @Binding var selected: String?
     let memoryKey: ChatToolsAgentKey
     let client: HerdrClient
+    /// Passed by the pane, not read from the environment (see `TerminalPaneContent`).
+    let sessionTerminals: SessionTerminalsStore?
     let agentPaneID: String
     let agent: AgentInfo?
     let isForeground: Bool
@@ -24,7 +26,6 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
     let onAgentKey: (InputAction, @escaping (String?) -> Void) -> Void
     @ViewBuilder let agentTerminal: () -> AgentTerminal
 
-    @Environment(SessionTerminalsStore.self) private var sessionTerminals: SessionTerminalsStore?
     @State private var creating = false
     @State private var failure: String?
     @State private var copied: String?
