@@ -3479,12 +3479,12 @@ struct TerminalHomeView: View {
     /// The phone's tab bar selection, through `select`: the TabView sets it again with the
     /// selected tab when that tab is tapped, which is how a re-tap of Gram is seen. Gram's
     /// feed opts out of the tab bar's own scroll-to-top (see `WindowedBottomFeed`); Agents
-    /// and Settings keep it. Also updates the overlay sidebar state so unfolding after picking
-    /// a tab in compact width does not leave the overlay out over Gram or Settings.
+    /// and Settings keep it. Also updates the overlay sidebar state for a later return to full
+    /// width: out for Settings, whose sections are listed in it, and put away over Gram.
     private var tabSelection: Binding<HomeTab> {
         Binding(get: { selectedTab }, set: {
             select($0)
-            setSidebarOverlay(overlayShowsByDefault)
+            setSidebarOverlay(overlayShowsByDefault || $0 == .settings)
         })
     }
 
