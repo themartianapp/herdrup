@@ -44,6 +44,12 @@ struct SidebarSlide: ViewModifier {
         window.width < DesignTokens.Size.sidebarOverlayBelow || (!onMac && window.height > window.width)
     }
 
+    /// Whether a window where the sidebar would float has room for both when it is pinned:
+    /// the narrowest sidebar and as much again for the pane.
+    static func canPin(in window: CGSize) -> Bool {
+        window.width >= 2 * DesignTokens.Size.sidebarMin + DesignTokens.Space.stackMedium
+    }
+
     /// A drag on or toward the panel. Gesture state, so SwiftUI puts it back to `idle` when a
     /// drag ends or is cancelled: every drag starts undecided.
     enum DragPhase: Equatable {

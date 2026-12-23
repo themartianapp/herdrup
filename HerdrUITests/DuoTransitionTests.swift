@@ -111,6 +111,41 @@ final class DuoTransitionTests: TerminalInteractionTestCase {
         attach("duo-sidebar-picked-agent")
     }
 
+    /// Pinned, the sidebar stands beside the pane where it would float: nothing is dimmed, the
+    /// pane makes room, and choosing an agent leaves it there. Unpinned, it floats again.
+    func testPinnedSidebarStaysBesideThePane() throws {
+        try start()
+        let scrim = app.sidebarScrim
+        let input = app.textViews["terminal-reply-input"]
+        for layout in ["regular", "duo"] {
+            transition(layout)
+            _ = try editor("terminal-reply-input")
+            let wide = input.frame
+            app.showSidebarIfHidden()
+            XCTAssertTrue(scrim.exists(within: 5), "\(layout): unpinned, the sidebar floats")
+            try XCTUnwrap(onscreen("Pin sidebar", requiringHittable: true), "\(layout): the sidebar offers the pin").tap()
+            XCTAssertTrue(scrim.gone(within: 5), "\(layout): a pinned sidebar dims nothing")
+            XCTAssertTrue(input.waitForHittable(timeout: 5), "\(layout): the pane is usable beside it")
+            input.waitForSettledFrame()
+            XCTAssertLessThan(input.frame.width, wide.width, "\(layout): the pane makes room")
+            attach("\(layout)-sidebar-pinned")
+
+            let bravo = app.descendants(matching: .any)["agent-row-ix:b"]
+            if !bravo.exists {
+                app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch.tap()
+            }
+            XCTAssertTrue(bravo.waitForHittable(timeout: 5))
+            bravo.tap()
+            XCTAssertNotNil(onscreen("Hide sidebar", requiringHittable: true),
+                            "\(layout): choosing an agent leaves a pinned sidebar out")
+            XCTAssertTrue(bravo.isHittable, "\(layout): the roster is still there")
+
+            try XCTUnwrap(onscreen("Unpin sidebar", requiringHittable: true)).tap()
+            XCTAssertTrue(scrim.exists(within: 5), "\(layout): unpinned, it floats over the pane again")
+            app.dismissOverlaySidebar()
+        }
+    }
+
     func testTerminalDraftAndStreamSurviveCompactRegularTransitions() throws {
         try start()
         let draft = "Keep this unsent terminal reply"
