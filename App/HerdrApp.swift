@@ -7092,6 +7092,8 @@ struct TerminalPaneContent: View {
     /// Outgoing chat bubble id whose send produced `actionNote`, if any. Once that bubble is
     /// positively matched in the transcript (`chatModel.matchedOutgoingIDs`), the notice clears.
     @State private var actionNoteOutgoingID: String?
+    /// Background post-write submission verification tasks keyed by send token, cancelled on disappear.
+    @State private var promptVerifyTasks: [UUID: Task<Void, Never>] = [:]
     /// In-flight guard for the [Switch] banner action, so repeated taps don't queue multiple
     /// `/tui default` prompts (the reply box's send is gated by `sending`; this is its analogue).
     @State private var switchingTui = false
@@ -8012,6 +8014,8 @@ struct TerminalPaneContent: View {
         }
         .onDisappear {
             ctrlArmed = false
+            for task in promptVerifyTasks.values { task.cancel() }
+            promptVerifyTasks.removeAll()
             promptLog?.chatHidden(paneID: paneID)
             if isForeground {
                 ReplyListener.shared.handleChatHidden()
@@ -9569,30 +9573,95 @@ struct TerminalPaneContent: View {
     }
 
     /// A successful PTY write is not proof that the agent submitted a turn.
-    /// Keep its receipt visible rather than inviting a duplicate send.
+    /// For owner sessions, return as soon as the prompt is written to the terminal
+    /// (showing it sent immediately) and verify submission via `agent.get` in the
+    /// background so unsubmitted/unverified failures are still surfaced without
+    /// blocking the composer for 1.2–6 s on every send.
     private func submitPrompt(pane: String, text: String,
                               outgoingModel: ChatModel? = nil, outgoingID: String? = nil) async throws {
         outgoingModel?.updateOutgoing(outgoingID, state: .sending, wireText: text)
-        let result = try await client.prompt(
-            pane: pane, text: text,
-            waitUntil: HerdrClient.anyAgentStatus, timeoutMs: 6000)
-        // This pane is the owner's: a delivered prompt counts toward the GitHub star card.
-        GitHubStarPrompt.recordPrompt(author: .owner, delivery: result, in: .standard)
-        let hasTrackedBubble = isOutgoingTracked(outgoingID, in: outgoingModel)
-        let alreadyMatched = isOutgoingMatched(outgoingID, in: outgoingModel)
-        switch result {
-        case .submitted:
+        if client.actsAsGuest {
+            let result = try await client.prompt(
+                pane: pane, text: text,
+                waitUntil: HerdrClient.anyAgentStatus, timeoutMs: 6000)
+            let hasTrackedBubble = isOutgoingTracked(outgoingID, in: outgoingModel)
+            let alreadyMatched = isOutgoingMatched(outgoingID, in: outgoingModel)
+            switch result {
+            case .submitted:
+                setActionNote(nil)
+                outgoingModel?.updateOutgoing(outgoingID, state: .submitted)
+            case .writtenToPty:
+                outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
+                setActionNote((hasTrackedBubble || alreadyMatched) ? nil : "Sent to terminal; agent submission not verified",
+                              outgoingID: hasTrackedBubble ? outgoingID : nil)
+            case nil:
+                outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
+                setActionNote((hasTrackedBubble || alreadyMatched) ? nil : "couldn't confirm delivery — check the terminal before sending again",
+                              outgoingID: hasTrackedBubble ? outgoingID : nil)
+            }
+            return
+        }
+        let receipt = try await client.promptWithReceipt(pane: pane, text: text)
+        var verifier = PromptSendVerifier(prompted: receipt.agent)
+        if receipt.delivery == .submitted || verifier.alreadySubmitted() {
+            GitHubStarPrompt.recordPrompt(author: .owner, delivery: .submitted, in: .standard)
             setActionNote(nil)
             outgoingModel?.updateOutgoing(outgoingID, state: .submitted)
-        case .writtenToPty:
-            outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
-            setActionNote((hasTrackedBubble || alreadyMatched) ? nil : "Sent to terminal; agent submission not verified",
-                          outgoingID: hasTrackedBubble ? outgoingID : nil)
-        case nil:
-            outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
-            setActionNote((hasTrackedBubble || alreadyMatched) ? nil : "couldn't confirm delivery — check the terminal before sending again",
-                          outgoingID: hasTrackedBubble ? outgoingID : nil)
+            return
         }
+        // Prompt reached the PTY: show sent right away and confirm status in the background.
+        setActionNote(nil)
+        outgoingModel?.updateOutgoing(outgoingID, state: .submitted)
+        let verifyToken = UUID()
+        let initialVerifier = verifier
+        let task = Task { @MainActor in
+            defer { promptVerifyTasks.removeValue(forKey: verifyToken) }
+            var activeVerifier = initialVerifier
+            let delays = PromptSendVerifier.defaultProbeDelaysNanoseconds
+            for (index, delay) in delays.enumerated() {
+                try? await Task.sleep(nanoseconds: delay)
+                guard !Task.isCancelled else { return }
+                if isOutgoingMatched(outgoingID, in: outgoingModel) {
+                    GitHubStarPrompt.recordPrompt(author: .owner, delivery: .submitted, in: .standard)
+                    return
+                }
+                let isLast = index == delays.count - 1
+                guard let live = try? await client.agentGet(target: pane) else {
+                    if isLast, !isOutgoingMatched(outgoingID, in: outgoingModel) {
+                        outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
+                        setPromptDeliveryNotice("Sent to terminal; agent submission not verified",
+                                                outgoingModel: outgoingModel, outgoingID: outgoingID)
+                    }
+                    continue
+                }
+                guard !Task.isCancelled else { return }
+                switch activeVerifier.observe(live, timedOut: isLast) {
+                case .pending:
+                    continue
+                case .submitted:
+                    GitHubStarPrompt.recordPrompt(author: .owner, delivery: .submitted, in: .standard)
+                    return
+                case .unsubmitted:
+                    guard !isOutgoingMatched(outgoingID, in: outgoingModel) else { return }
+                    outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
+                    setUnsubmittedPromptNotice(
+                        showingChat
+                            ? "Left in the agent's prompt"
+                            : "left unsubmitted in the agent's prompt — tap Enter to send it",
+                        outgoingModel: outgoingModel,
+                        outgoingID: outgoingID
+                    )
+                    return
+                case .writtenToPty:
+                    guard !isOutgoingMatched(outgoingID, in: outgoingModel) else { return }
+                    outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
+                    setPromptDeliveryNotice("Sent to terminal; agent submission not verified",
+                                            outgoingModel: outgoingModel, outgoingID: outgoingID)
+                    return
+                }
+            }
+        }
+        promptVerifyTasks[verifyToken] = task
     }
 
     /// Maps a prompt rejection to a note the reader can act on — no more silent

@@ -80,6 +80,20 @@ public struct ComposerEvidence: Decodable, Equatable, Sendable {
     public let style: String?
     public let frameStable: Bool?
 
+    public init(
+        provenance: String? = nil,
+        region: String? = nil,
+        cursor: String? = nil,
+        style: String? = nil,
+        frameStable: Bool? = nil
+    ) {
+        self.provenance = provenance
+        self.region = region
+        self.cursor = cursor
+        self.style = style
+        self.frameStable = frameStable
+    }
+
     enum CodingKeys: String, CodingKey {
         case provenance, region, cursor, style
         case frameStable = "frame_stable"
@@ -92,11 +106,25 @@ public struct ComposerState: Decodable, Equatable, Sendable {
     public let state: String?
     public let attemptID: String?
     public let evidence: ComposerEvidence?
+    public let submitAbandoned: Bool?
+
+    public init(
+        state: String? = nil,
+        attemptID: String? = nil,
+        evidence: ComposerEvidence? = nil,
+        submitAbandoned: Bool? = nil
+    ) {
+        self.state = state
+        self.attemptID = attemptID
+        self.evidence = evidence
+        self.submitAbandoned = submitAbandoned
+    }
 
     enum CodingKeys: String, CodingKey {
         case state
         case attemptID = "attempt_id"
         case evidence
+        case submitAbandoned = "submit_abandoned"
     }
 
     public var hasUnsentDraft: Bool { state == "draft_present" }
@@ -802,12 +830,16 @@ public enum PromptDelivery: String, Decodable, Sendable, Equatable {
     case submitted
 }
 
-/// The `agent.prompt` result (`type: "agent_prompted"`). Only `delivery` is
-/// decoded — the echoed `agent` is deliberately not modelled so a schema change on
-/// it cannot break this decode. `delivery` is optional: the server omits it on
-/// paths that do not determine one.
+/// The `agent.prompt` result (`type: "agent_prompted"`). `delivery` and `agent`
+/// are optional so older servers or partial mocks keep decoding cleanly.
 public struct PromptResult: Decodable, Sendable, Equatable {
     public let delivery: PromptDelivery?
+    public let agent: AgentInfo?
+
+    public init(delivery: PromptDelivery?, agent: AgentInfo? = nil) {
+        self.delivery = delivery
+        self.agent = agent
+    }
 }
 
 /// What a rejected `agent.prompt` establishes about a send.
