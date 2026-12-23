@@ -3797,9 +3797,16 @@ struct TerminalHomeView: View {
                                                  machines: promptLogMachines())
             }
         }
-        .onChange(of: PeerSummary.peerSummaries(from: agents).map(\.alias)) { _, _ in
+        .onChange(of: PeerSummary.peerSummaries(from: agents)) { _, summaries in
             guard promptLog.maySupport else { return }
-            Task { await refreshPromptLog() }
+            Task {
+                await promptLog.peersChanged(
+                    summaries,
+                    client: client,
+                    machines: promptLogMachines(),
+                    includeGuests: promptLogIncludeGuests
+                )
+            }
         }
         // First launch: show the gestures tutorial once — but NOT over a pending push
         // deep-link (openGramIfPending / applyDeepLink would dismiss it to show Gram or
