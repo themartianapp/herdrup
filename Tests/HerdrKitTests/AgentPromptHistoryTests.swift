@@ -780,6 +780,14 @@ final class AgentPromptHistoryTests: XCTestCase {
         // Inside a topic chat: hidden when closed, never ripped away while open.
         XCTAssertFalse(chat.keepsPresenter(showingTopicChat: true, isPresented: false))
         XCTAssertTrue(unavailable.keepsPresenter(showingTopicChat: true, isPresented: true))
+
+        // Owner More-menu fallback: only when the right toolbar is not reachable and per-agent
+        // history is available or recovering, and never inside a topic chat.
+        XCTAssertFalse(chat.offersMenuFallback(rightToolbarReachable: true, showingTopicChat: false))
+        XCTAssertTrue(chat.offersMenuFallback(rightToolbarReachable: false, showingTopicChat: false))
+        XCTAssertTrue(recovering.offersMenuFallback(rightToolbarReachable: false, showingTopicChat: false))
+        XCTAssertFalse(unavailable.offersMenuFallback(rightToolbarReachable: false, showingTopicChat: false))
+        XCTAssertFalse(chat.offersMenuFallback(rightToolbarReachable: false, showingTopicChat: true))
     }
 
     // MARK: - P1 #3: Deferred top-sentinel visibility fires showOlder once same generation settles

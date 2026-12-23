@@ -6,6 +6,7 @@ import UIKit
 /// (from `pane.list`, shared across desktop, web and iOS).
 struct ChatToolTerminals<AgentTerminal: View>: View {
     @Binding var selected: String?
+    let memoryKey: ChatToolsAgentKey
     let client: HerdrClient
     let agentPaneID: String
     let agent: AgentInfo?
@@ -15,26 +16,55 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
     let collapseToken: Int
     let fontSize: CGFloat
     let predictiveEcho: String
+    let agentInputBusy: Bool
     @Binding var ctrlArmed: Bool
     let onTerminalFocusRequest: () -> Void
     let onSwitchTerminal: () -> Void
+    let onAgentJumpToLatest: () -> Void
+    let onAgentKey: (InputAction, @escaping (String?) -> Void) -> Void
     @ViewBuilder let agentTerminal: () -> AgentTerminal
 
     @Environment(SessionTerminalsStore.self) private var sessionTerminals: SessionTerminalsStore?
     @State private var creating = false
     @State private var failure: String?
     @State private var copied: String?
+    @State private var shellExited = false
+    @State private var shellJumpToTailToken = 0
+    @State private var shellUserInputToken = 0
+    @State private var shellInput = TerminalInputBox()
+    @State private var shellKeyQueue = TerminalKeyQueue()
+    @State private var resolvedOnScreenPaneID: String?
+
+    private let keyRouter = SideTerminalKeyRouter()
 
     private var canShare: Bool {
-        guard let agent, !client.actsAsGuest, let sessionTerminals, sessionTerminals.supported else { return false }
-        return agent.paneID == agentPaneID && agent.machineID == nil && agent.guestRunning == nil
-            && agent.archived == nil && !agentPaneID.contains("/")
+        sessionTerminals?.canShare(for: agent, paneID: agentPaneID, client: client) ?? false
+    }
+
+    private var terminalListState: SideTerminalListState {
+        guard let sessionTerminals else { return .unsupported }
+        if !canShare {
+            if agent == nil && !client.actsAsGuest && sessionTerminals.supported && !agentPaneID.contains("/") {
+                return .pending
+            }
+            return .unsupported
+        }
+        return sessionTerminals.listState
     }
 
     var body: some View {
         let shells = canShare ? (sessionTerminals?.terminals ?? []) : []
         let shell = shells.first { $0.paneID == selected }
         let paneID = shell?.paneID ?? agentPaneID
+        let keyTarget = keyRouter.target(
+            selectedShellPaneID: selected,
+            resolvedShellPaneID: shell?.paneID,
+            shellExited: shellExited,
+            agentPaneID: agentPaneID,
+            agent: agent,
+            actsAsGuest: client.actsAsGuest
+        )
+        let isInputEnabled = keyRouter.isInputEnabled(target: keyTarget, agentInputBusy: agentInputBusy)
         VStack(spacing: DesignTokens.Space.stackSmall) {
             HStack(spacing: DesignTokens.Space.stackMedium) {
                 Menu {
@@ -100,23 +130,146 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
                 SharedShell(client: client, paneID: shell.paneID, isForeground: isForeground,
                             wasBackgrounded: wasBackgrounded, wantsFocus: wantsTerminalKeyFocus,
                             collapseToken: collapseToken, fontSize: fontSize, predictiveEcho: predictiveEcho,
-                            ctrlArmed: $ctrlArmed, requestFocus: onTerminalFocusRequest)
+                            externalJumpToTailToken: shellJumpToTailToken,
+                            userInputToken: shellUserInputToken,
+                            inputBox: shellInput,
+                            ctrlArmed: $ctrlArmed, requestFocus: onTerminalFocusRequest,
+                            onExited: {
+                                shellExited = true
+                                ctrlArmed = false
+                            })
                     .id(shell.paneID)
-            } else if selected != nil {
-                // Do not silently redirect input to the agent when a shared shell disappears.
-                Button("Terminal unavailable · Back to Agent") { select(nil) }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if selected != nil {
+                if case .pending = terminalListState {
+                    ProgressView()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    // Do not silently redirect input to the agent while the shell list failed to load.
+                    Button("Terminal unavailable · Back to Agent") { select(nil) }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             } else {
                 agentTerminal()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            TerminalKeyRow(
+                ctrlArmed: $ctrlArmed,
+                isInputEnabled: isInputEnabled,
+                isJumpToLatestEnabled: keyTarget != .unavailable,
+                leadingPadding: DesignTokens.Space.stackLarge,
+                trailingPadding: DesignTokens.Space.stackLarge,
+                containerIdentifier: "chat-tool-terminal-keys",
+                onKey: { sendKey(.named($0), target: keyTarget) },
+                onRawSequence: { sendKey(.rawSequence($0), target: keyTarget) },
+                onJumpToLatest: {
+                    switch keyTarget {
+                    case .agent: onAgentJumpToLatest()
+                    case .shell: shellJumpToTailToken += 1
+                    case .unavailable: break
+                    }
+                }
+            )
+            .background(Palette.groundMachine)
+        }
+        .onChange(of: terminalListState, initial: true) { _, state in
+            reconcileRememberedTerminal(listState: state)
+        }
+        .onChange(of: selected) { _, newValue in
+            shellExited = false
+            shellJumpToTailToken = 0
+            ctrlArmed = false
+            shellKeyQueue.cancelPending()
+            if resolvedOnScreenPaneID != newValue { resolvedOnScreenPaneID = nil }
+            reconcileRememberedTerminal(listState: terminalListState)
+        }
+        .onChange(of: isForeground) { _, foreground in
+            if !foreground {
+                resolvedOnScreenPaneID = nil
+                ctrlArmed = false
+            } else {
+                reconcileRememberedTerminal(listState: terminalListState)
+            }
+        }
+        .onChange(of: isInputEnabled) { _, enabled in
+            if !enabled { ctrlArmed = false }
+        }
+        .onDisappear {
+            resolvedOnScreenPaneID = nil
+            ctrlArmed = false
+        }
+    }
+
+    private func sendKey(_ press: SideTerminalKeyRouter.KeyPress, target: SideTerminalKeyRouter.Target) {
+        let plan = keyRouter.plan(press, target: target, agentInputBusy: agentInputBusy)
+        if case .agent = target {
+            guard case .refused = plan else {
+                let action: InputAction
+                switch press {
+                case .named(let key): action = .key(key)
+                case .rawSequence(let sequence): action = .rawSequence(sequence)
+                }
+                onAgentKey(action) { message in failure = message }
+                return
+            }
+            return
+        }
+        switch plan {
+        case .rawText(let targetPane, let text):
+            shellUserInputToken += 1
+            shellKeyQueue.enqueue(
+                operation: {
+                    if shellInput.isAvailable(for: targetPane) {
+                        try await shellInput.send(text)
+                    } else {
+                        try await client.sendText(pane: targetPane, text: text)
+                    }
+                },
+                onSuccess: { failure = nil },
+                onFailure: { _, message in failure = message }
+            )
+        case .keys(let targetPane, let keys):
+            shellUserInputToken += 1
+            shellKeyQueue.enqueue(
+                operation: { try await client.sendKeys(pane: targetPane, keys: keys) },
+                onSuccess: { failure = nil },
+                onFailure: { _, message in failure = message }
+            )
+        case .refused, .prompt, .text:
+            break
         }
     }
 
     private func select(_ id: String?) {
         failure = nil
+        ChatToolsMemory.store.setSelectedTerminal(id, for: memoryKey)
+        if let id, let sessionTerminals, sessionTerminals.terminals.contains(where: { $0.paneID == id }) {
+            resolvedOnScreenPaneID = id
+        } else {
+            resolvedOnScreenPaneID = nil
+        }
         guard selected != id else { return }
         onSwitchTerminal()
         selected = id
+    }
+
+    private func reconcileRememberedTerminal(listState: SideTerminalListState) {
+        guard let current = selected else { return }
+        let allowFallback = resolvedOnScreenPaneID != current
+        switch ChatToolsMemory.store.resolveTerminal(
+            for: memoryKey,
+            listState: listState,
+            allowFallbackToAgent: allowFallback
+        ) {
+        case .shell(let paneID):
+            resolvedOnScreenPaneID = paneID
+        case .fellBackToAgent:
+            resolvedOnScreenPaneID = nil
+            onSwitchTerminal()
+            selected = nil
+        case .agent, .awaitingList, .unavailable:
+            break
+        }
     }
 
     private func create() {
@@ -151,8 +304,12 @@ private struct SharedShell: View {
     let collapseToken: Int
     let fontSize: CGFloat
     let predictiveEcho: String
+    let externalJumpToTailToken: Int
+    let userInputToken: Int
+    let inputBox: TerminalInputBox
     @Binding var ctrlArmed: Bool
     let requestFocus: () -> Void
+    let onExited: () -> Void
     @State private var atTail = true
     @State private var history = TerminalHistoryPaging.hidden
     @State private var jump = 0
@@ -164,11 +321,15 @@ private struct SharedShell: View {
                          sceneBackgrounded: wasBackgrounded, wantsTerminalKeyFocus: wantsFocus,
                          collapseToken: collapseToken, onTerminalFocusRequest: requestFocus,
                          onStreamEnded: { error in
-                             if (error as? APIError)?.code == "pane_not_found" { exited = true }
-                         }, jumpToTailToken: jump, onTailStateChange: { atTail = $0 },
+                             if (error as? APIError)?.code == "pane_not_found" {
+                                 exited = true
+                                 onExited()
+                             }
+                         }, jumpToTailToken: jump + externalJumpToTailToken, onTailStateChange: { atTail = $0 },
                          onHistoryPagingChange: { history = $0 }, loadEarlierHistoryToken: older,
                          isAtTail: atTail, fontSize: fontSize, predictiveEcho: predictiveEcho,
-                         controlArmed: $ctrlArmed)
+                         inputBox: inputBox, controlArmed: $ctrlArmed,
+                         userInputToken: userInputToken)
             .accessibilityIdentifier("chat-tool-shell-terminal-surface")
             .padding(.horizontal, DesignTokens.Space.stackMedium)
             .overlay(alignment: .top) {

@@ -604,6 +604,12 @@ public enum AgentPromptHistoryAvailability: Equatable, Sendable {
     public func keepsPresenter(showingTopicChat: Bool, isPresented: Bool) -> Bool {
         isPresented || (!showingTopicChat && self != .unavailable)
     }
+
+    /// Whether the owner's More menu offers a fallback entry to open per-agent prompt history
+    /// (when the right toolbar's Prompts tab is not reachable in the current view).
+    public func offersMenuFallback(rightToolbarReachable: Bool, showingTopicChat: Bool) -> Bool {
+        !rightToolbarReachable && !showingTopicChat && self != .unavailable
+    }
 }
 
 /// Footer state for the "Load earlier prompts" control inside `AgentPromptHistorySheet`.
