@@ -503,7 +503,7 @@ func testDictationStartDisarmsEvenIfPermissionIsDenied() throws {
         let send = app.buttons["terminal-send-button"]
         XCTAssertTrue(send.exists(within: 5),
                       "a photo should be sendable without caption text")
-        XCTAssertTrue(poll(5, every: 0.25) { send.exists && send.isEnabled && send.isHittable },
+        XCTAssertTrue(poll(5, every: 0.25) { send.exists && send.isEnabled && send.isHittableOnScreen },
                       "the staged photo's send action must accept a tap")
         send.tap()
         XCTAssertTrue(poll(15, every: 0.25) { !chip.exists },
@@ -719,7 +719,7 @@ func testDictationStartDisarmsEvenIfPermissionIsDenied() throws {
         XCTAssertLessThanOrEqual(wrapped.maxY, send.frame.minY + 1,
                                  "wrapped text moves above a toolbar holding the buttons")
         XCTAssertGreaterThan(wrapped.width, oneLine.width, "the wrapped text gets the full width")
-        XCTAssertTrue(send.isHittable)
+        XCTAssertTrue(send.isHittableOnScreen)
         attach("terminal-composer-toolbar")
 
         field.typeText(String(repeating: " overflow", count: 20) + " tail-token")
@@ -753,7 +753,7 @@ func testDictationStartDisarmsEvenIfPermissionIsDenied() throws {
         // focused/editable afterward.
         XCTAssertTrue((field.value as? String)?.contains("after-paste") == true,
                       "typing after a multiline paste should keep the composer editable")
-        XCTAssertTrue(send.isHittable)
+        XCTAssertTrue(send.isHittableOnScreen)
     }
 
     /// Owner report (2026-10-09): during a long dictation the reply field stayed at the top,

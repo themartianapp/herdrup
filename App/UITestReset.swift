@@ -152,7 +152,7 @@ final class UITestReset: ObservableObject {
         // Chat's per-pane memory for this run of the app: the switch position and the open
         // tools panel, both forgotten by a relaunch.
         ChatPreference.resetForUITest()
-        ChatToolsMemory.open = [:]
+        ChatToolsMemory.resetForUITest()
         GitmootMessagesForUITest.reset()
         DictationRecoveryStore.shared.resetForUITest()
         SharedMachinesStore.shared.resetForUITest()

@@ -93,7 +93,7 @@ final class GuestGramPaneTests: XCTestCase {
         let mine = element(app, "guest-gram-row-gm-3")
         let older = element(app, "guest-gram-row-gm-2")
         XCTAssertTrue(newest.exists(within: 5))
-        XCTAssertTrue(poll(5, every: 0.25) { newest.isHittable }, "the newest Gram is in view on open")
+        XCTAssertTrue(newest.waitForHittable(timeout: 5), "the newest Gram is in view on open")
         let input = element(app, "guest-gram-composer")
         XCTAssertTrue(input.exists)
         XCTAssertLessThan(newest.frame.maxY, input.frame.minY + 1, "the newest Gram sits above the composer")
@@ -125,7 +125,7 @@ final class GuestGramPaneTests: XCTestCase {
         let retry = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Tap to retry")).firstMatch
         // Up to the top, and no further (a pull there refreshes): the sentinel comes on screen
         // and asks for the older page, which fails.
-        for _ in 0..<12 where !(sentinel.exists && sentinel.isHittable) && !retry.exists {
+        for _ in 0..<12 where !sentinel.isHittableOnScreen && !retry.exists {
             list.swipeDown()
         }
         XCTAssertTrue(retry.exists(within: 8),
@@ -152,7 +152,7 @@ final class GuestGramPaneTests: XCTestCase {
         XCTAssertTrue(row.exists(within: 5), "the expired message keeps its row")
         let list = element(app, "guest-gram-list")
         // The oldest message sits at the top of the bottom-pinned feed.
-        for _ in 0..<4 where !row.isHittable { list.swipeDown() }
+        for _ in 0..<4 where !row.isHittableOnScreen { list.swipeDown() }
         let chip = element(app, "guest-gram-expired-gm-0")
         XCTAssertTrue(chip.exists(within: 3), "the row should show the expired file")
         XCTAssertEqual(chip.label, "q4-baseline.png, no longer available")

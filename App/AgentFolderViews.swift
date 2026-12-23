@@ -306,18 +306,39 @@ final class RowSwipeController: NSObject, UIGestureRecognizerDelegate {
         return box
     }
 
-    /// Whether a row is being swiped or has its actions open: a sideways drag in the list is
-    /// the rows' then (`SidebarSlide` leaves the overlay sidebar in place for it).
+    /// The scroll view's visible, uncovered viewport in its own bounds (excluding floating
+    /// headers and bottom bars in `adjustedContentInset`), or `nil` when detached.
+    private var visibleViewport: CGRect? {
+        guard let scrollView, scrollView.window != nil else { return nil }
+        return scrollView.bounds.inset(by: scrollView.adjustedContentInset)
+    }
+
+    /// Whether `marker` is mounted in a window and intersects the scroll view's visible,
+    /// uncovered viewport (excluding floating headers and bottom bars in `adjustedContentInset`).
+    private func isVisibleInScrollView(_ marker: RowSwipeMarkerView) -> Bool {
+        guard marker.window != nil else { return false }
+        guard let scrollView, let visible = visibleViewport else { return true }
+        return visible.intersects(scrollView.convert(marker.bounds, from: marker))
+    }
+
+    /// Whether a visible row is being swiped or has its actions open: a sideways drag in the
+    /// list is the rows' then (`SidebarSlide` leaves the overlay sidebar in place for it).
+    /// Derived from mounted, visible markers so a row left open before a tab change or
+    /// removal never locks the sidebar's close drag.
     var isEngaged: Bool {
-        swiping != nil || boxes.values.contains { $0.revealed || $0.drag != 0 }
+        markers.allObjects.contains { marker in
+            guard isVisibleInScrollView(marker) else { return false }
+            if swiping?.id == marker.rowID { return true }
+            guard let box = boxes[marker.rowID] else { return false }
+            return box.revealed || box.drag != 0
+        }
     }
 
     /// Whether `point`, in window coordinates (SwiftUI's `.global`), lies on a row with swipe
-    /// actions: a drag starting there is the row's, so the overlay sidebar does not close.
+    /// actions inside the list's visible, uncovered scroll area: a drag starting there is the
+    /// row's, so the overlay sidebar does not close.
     func startsOnRow(at point: CGPoint) -> Bool {
-        markers.allObjects.contains { marker in
-            marker.window != nil && marker.bounds.contains(marker.convert(point, from: nil))
-        }
+        row(at: point, in: nil) != nil
     }
 
     func add(_ marker: RowSwipeMarkerView) { markers.add(marker) }
@@ -343,10 +364,15 @@ final class RowSwipeController: NSObject, UIGestureRecognizerDelegate {
         self.scrollView = scrollView
     }
 
-    /// The row with actions under `point` (in `view`). Looked up only when a pan begins.
-    private func row(at point: CGPoint, in view: UIView) -> RowSwipeMarkerView? {
-        markers.allObjects.first { marker in
-            marker.window != nil && marker.bounds.contains(view.convert(point, to: marker))
+    /// The swipeable row under `point` (in `view`, or window coordinates when `view` is `nil`),
+    /// restricted to the scroll view's visible, uncovered viewport so rows hidden behind a
+    /// floating header or bottom tab bar cannot claim drags starting over chrome.
+    private func row(at point: CGPoint, in view: UIView?) -> RowSwipeMarkerView? {
+        if let scrollView, let visible = visibleViewport {
+            guard visible.contains(scrollView.convert(point, from: view)) else { return nil }
+        }
+        return markers.allObjects.first { marker in
+            marker.window != nil && marker.bounds.contains(marker.convert(point, from: view))
         }
     }
 

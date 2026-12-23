@@ -63,7 +63,7 @@ final class GitHubStarPromptTests: XCTestCase {
         var send: XCUIElement?
         XCTAssertTrue(poll(8, every: 0.3) {
             send = app.buttons.matching(identifier: "terminal-send-button").allElementsBoundByIndex
-                .last(where: { $0.isHittable && $0.isEnabled })
+                .last(where: { $0.isHittableOnScreen && $0.isEnabled })
             return send != nil
         }, "the reply should be sendable")
         send?.tap()
@@ -91,7 +91,7 @@ final class GitHubStarPromptTests: XCTestCase {
         showBarAfterFivePrompts(app)
         let star = app.buttons["github-star-card-star"]
         let notNow = app.buttons["github-star-card-not-now"]
-        XCTAssertTrue(star.isHittable, "Star should be tappable over the list")
+        XCTAssertTrue(star.isHittableOnScreen, "Star should be tappable over the list")
         XCTAssertEqual(star.label, "Star on GitHub")
         XCTAssertEqual(notNow.label, "Not now")
         attach(app, "github-star-bar")

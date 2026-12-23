@@ -28,18 +28,25 @@ private final class ResumeGate: @unchecked Sendable {
 @MainActor
 final class TerminalInputBox {
     private var ownerToken: UUID?
+    private var attachedPaneID: String?
     private var sendHandler: ((String) async throws -> Void)?
 
     var isAvailable: Bool { sendHandler != nil }
 
-    func attach(owner: UUID, send: @escaping (String) async throws -> Void) {
+    func isAvailable(for paneID: String) -> Bool {
+        sendHandler != nil && attachedPaneID == paneID
+    }
+
+    func attach(owner: UUID, paneID: String, send: @escaping (String) async throws -> Void) {
         ownerToken = owner
+        attachedPaneID = paneID
         sendHandler = send
     }
 
     func detach(owner: UUID) {
         guard ownerToken == owner else { return }
         ownerToken = nil
+        attachedPaneID = nil
         sendHandler = nil
     }
 
@@ -4100,7 +4107,7 @@ struct LiveTerminalView: UIViewRepresentable {
             inputBox = box
             guard let box, !viewOnly, !stopped else { return }
             MainActor.assumeIsolated {
-                box.attach(owner: inputBoxOwner) { [weak self] text in
+                box.attach(owner: inputBoxOwner, paneID: paneID) { [weak self] text in
                     guard let self else { throw PaneInputSender.DeliveryError.stopped }
                     try await self.sendControlInput(text)
                 }

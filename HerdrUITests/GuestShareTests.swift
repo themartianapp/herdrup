@@ -160,8 +160,13 @@ final class GuestShareTests: XCTestCase {
         waitForInvite("creating the invite must show its QR")
 
         // Close and share again: the name is remembered.
+        // The QR is there while the keyboard still holds the sheet at full height, and a swipe
+        // then only brings the sheet back to its own height (#1380 iphone-app, 2026-12-22).
+        XCTAssertTrue(app.keyboards.firstMatch.gone(within: Self.actionTimeout), "the invite must drop the keyboard")
+        let invite = element("guest-invite-qr")
+        invite.waitForSettledFrame()
         app.swipeDown(velocity: .fast)
-        XCTAssertTrue(element("guest-invite-qr").gone(within: Self.actionTimeout), "swiping down must close the invite")
+        XCTAssertTrue(invite.gone(within: Self.actionTimeout), "swiping down must close the invite")
         openShareSheet()
         XCTAssertFalse(element("guest-owner-name").exists, "Your name must only be asked the first time")
     }
@@ -187,7 +192,7 @@ final class GuestShareTests: XCTestCase {
     private func removePerson(_ name: String, shot: String? = nil) {
         let remove = element("guest-person-remove")
         XCTAssertTrue(remove.exists(within: Self.actionTimeout))
-        for _ in 0..<3 where !remove.isHittable { app.swipeUp() }
+        for _ in 0..<3 where !remove.isHittableOnScreen { app.swipeUp() }
         remove.tap()
         // iOS 27 nests a button of the same label inside each alert action: `.firstMatch`
         // or the tap fails on "Multiple matching elements found".
@@ -282,7 +287,7 @@ final class GuestShareTests: XCTestCase {
     private func setSwitch(_ id: String, on: Bool) {
         let row = element(id)
         XCTAssertTrue(row.exists(within: Self.actionTimeout), "\(id) is missing")
-        for _ in 0..<3 where !row.isHittable { app.swipeUp() }
+        for _ in 0..<3 where !row.isHittableOnScreen { app.swipeUp() }
         let want = on ? "1" : "0"
         for _ in 0..<3 where (row.value as? String) != want {
             row.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
@@ -389,7 +394,7 @@ final class GuestShareTests: XCTestCase {
     }
 
     private func reveal(_ element: XCUIElement) {
-        for _ in 0..<4 where !element.isHittable { app.swipeUp() }
+        for _ in 0..<4 where !element.isHittableOnScreen { app.swipeUp() }
     }
 
     /// o1: one row per person. Nike's two shares are one row naming both agents and every

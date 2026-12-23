@@ -22,6 +22,9 @@ struct SidebarSlide: ViewModifier {
     let overlays: Bool
     /// How far the panel moves to leave the window (its width, inset and a margin).
     let travel: CGFloat
+    /// Leading safe-area inset so the closed pull strip reaches from the physical leading edge
+    /// to `edgeWidth` inside the safe area (e.g. a side status bar on an unfolded phone).
+    let leadingSafeArea: CGFloat
     let reduceMotion: Bool
     /// The curve for a change of `shown`; nil while another gesture (the resize drag) drives it.
     let animation: Animation?
@@ -55,20 +58,31 @@ struct SidebarSlide: ViewModifier {
     /// half way springs back from the finger.
     @GestureState private var drag = DragPhase.idle
     /// Whether the drag that just ended was the close drag, for `onEnded` (which runs after
-    /// the gesture state is gone). A reference, so setting it invalidates nothing.
-    @State private var claim = DragClaim()
+    /// the gesture state is gone) and to suppress simultaneous button taps on the sliding panel.
+    /// A reference, so setting it invalidates nothing.
+    @State private var claim: DragClaim
 
-    init(shown: Bool, overlays: Bool, travel: CGFloat, reduceMotion: Bool, animation: Animation?,
+    @Environment(\.layoutDirection) private var layoutDirection
+
+    init(shown: Bool, overlays: Bool, travel: CGFloat, leadingSafeArea: CGFloat = 0,
+         reduceMotion: Bool, animation: Animation?,
+         claim: DragClaim = DragClaim(),
          mayDragClosed: @escaping (CGPoint) -> Bool, setShown: @escaping (Bool) -> Void) {
         self.shown = shown
         self.overlays = overlays
         self.travel = max(1, travel)
+        self.leadingSafeArea = max(0, leadingSafeArea)
         self.reduceMotion = reduceMotion
         self.animation = animation
         self.mayDragClosed = mayDragClosed
         self.setShown = setShown
+        _claim = State(initialValue: claim)
         _drag = GestureState(wrappedValue: .idle, resetTransaction: Transaction(animation: animation))
     }
+
+    /// Global drag translations are in physical screen coordinates (+x rightward); flip in RTL
+    /// so pulling from the leading (right) edge opens and dragging toward it closes.
+    private var dragSign: CGFloat { layoutDirection == .rightToLeft ? -1 : 1 }
 
     /// The leading strip that pulls the closed panel out: narrow, so the pane's own leading
     /// controls (Back, Show sidebar) stay clear of it.
@@ -107,14 +121,20 @@ struct SidebarSlide: ViewModifier {
                 .accessibilityHidden(!shown)
             if overlays && !shown {
                 Color.clear
-                    .frame(width: Self.edgeWidth)
+                    .frame(width: leadingSafeArea + Self.edgeWidth)
                     .frame(maxHeight: .infinity)
                     .contentShape(Rectangle())
                     .gesture(openDrag)
+                    .ignoresSafeArea(.container, edges: [.top, .bottom, .leading])
                     .accessibilityHidden(true)
             }
         }
         .simultaneousGesture(closeDrag, including: overlays && shown ? .all : .subviews)
+        .onChange(of: following == nil) { _, ended in
+            if ended && claim.claimed {
+                claim.finishClaim()
+            }
+        }
         .animation(animation, value: shown)
     }
 
@@ -123,27 +143,30 @@ struct SidebarSlide: ViewModifier {
     private var openDrag: some Gesture {
         DragGesture(minimumDistance: DesignTokens.Space.stackMedium, coordinateSpace: .global)
             .updating($drag) { value, state, _ in
-                state = .following(max(0, value.translation.width))
+                state = .following(max(0, value.translation.width * dragSign))
             }
             .onEnded { value in
-                if max(value.translation.width, value.predictedEndTranslation.width) > travel / 2 {
+                let dx = value.translation.width * dragSign
+                let predicted = value.predictedEndTranslation.width * dragSign
+                if max(dx, predicted) > travel / 2 {
                     setShown(true)
                 }
             }
     }
 
-    /// On the panel off its rows, or on the dim: a sideways, leftward drag takes the panel with
-    /// it, and puts it away past half way (or when flicked). Decided once, at the drag's first
-    /// `minimumDistance`: a mostly vertical drag stays the list's scroll for good, even if it
-    /// later turns sideways, and one starting on a row stays the row's swipe.
+    /// On the panel off its rows, or on the dim: a sideways, leading-ward drag takes the panel
+    /// with it, and puts it away past half way (or when flicked). Decided once, at the drag's
+    /// first `minimumDistance`: a mostly vertical drag stays the list's scroll for good, even if
+    /// it later turns sideways, and one starting on a row stays the row's swipe.
     private var closeDrag: some Gesture {
         DragGesture(minimumDistance: DesignTokens.Space.stackLarge, coordinateSpace: .global)
             .updating($drag) { value, state, _ in
+                let dx = value.translation.width * dragSign
                 switch state {
                 case .declined:
                     return
                 case .idle:
-                    let dx = value.translation.width, dy = value.translation.height
+                    let dy = value.translation.height
                     claim.claimed = dx < 0 && abs(dx) > abs(dy) * 1.5 && mayDragClosed(value.startLocation)
                     guard claim.claimed else {
                         state = .declined
@@ -152,12 +175,14 @@ struct SidebarSlide: ViewModifier {
                 case .following:
                     break
                 }
-                state = .following(min(0, value.translation.width))
+                state = .following(min(0, dx))
             }
             .onEnded { value in
                 guard claim.claimed else { return }
-                claim.claimed = false
-                if min(value.translation.width, value.predictedEndTranslation.width) < -travel / 2 {
+                claim.finishClaim()
+                let dx = value.translation.width * dragSign
+                let predicted = value.predictedEndTranslation.width * dragSign
+                if min(dx, predicted) < -travel / 2 {
                     setShown(false)
                 }
             }
@@ -167,4 +192,16 @@ struct SidebarSlide: ViewModifier {
 /// `SidebarSlide`'s claim on the drag in progress; a plain reference so it is not view state.
 final class DragClaim {
     var claimed = false
+    /// Monotonic uptime deadline until which a simultaneous tap on a sidebar control (such as
+    /// a tab button that slid under the finger with the panel) is ignored after a close drag.
+    private var suppressTapUntil: TimeInterval = 0
+
+    var suppressesTap: Bool {
+        claimed || ProcessInfo.processInfo.systemUptime < suppressTapUntil
+    }
+
+    func finishClaim() {
+        claimed = false
+        suppressTapUntil = ProcessInfo.processInfo.systemUptime + 0.15
+    }
 }

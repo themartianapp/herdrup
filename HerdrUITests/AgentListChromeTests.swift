@@ -21,7 +21,7 @@ final class AgentListChromeTests: XCTestCase {
             XCTAssertTrue(window.frame.minX > 0 || window.frame.minY > 0,
                           "Back must be exercised in a system window, not just full screen")
         }
-        XCTAssertTrue(back.isHittable)
+        XCTAssertTrue(back.isHittableOnScreen)
         back.tap()
         XCTAssertTrue(app.staticTexts["connect to your machine"].exists(within: 5))
     }
@@ -58,7 +58,7 @@ final class AgentListChromeTests: XCTestCase {
         // top; the sidebar panel starts 10 pt down. The capsules match the pill instead of
         // a 44 pt capsule flush against the panel's top edge.
         assertLinesUpWithWindowControls(newAgent, in: window, "Agents")
-        XCTAssertTrue(back.isHittable)
+        XCTAssertTrue(back.isHittableOnScreen)
         // Gram's header is built from the same bar: it must sit inside the edge too.
         let refresh = app.buttons["Refresh"].firstMatch
         for _ in 0..<3 where !refresh.exists {
@@ -130,7 +130,7 @@ final class AgentListChromeTests: XCTestCase {
         let app = XCUIApplication.launched(mock: "list")
         let toggle = app.buttons["agent-search-toggle"].firstMatch
         XCTAssertTrue(toggle.exists(within: 10), "floating top bar should offer search toggle")
-        XCTAssertTrue(toggle.isHittable)
+        XCTAssertTrue(toggle.isHittableOnScreen)
 
         let search = app.textFields["agent-search"]
         XCTAssertFalse(search.exists, "agent search starts collapsed")
@@ -204,6 +204,76 @@ final class AgentListChromeTests: XCTestCase {
             // The restored Hide button works: it hides the panel again.
             flip("Hide sidebar", to: "Show sidebar", in: section)
             flip("Show sidebar", to: "Hide sidebar", in: section)
+        }
+    }
+
+    /// Toolbar cleanup (iPhone + iPad):
+    /// A. Agents list top bar removes the terminal icon and keeps search, +, and the all-agents clock.
+    /// B. Agent view top bar (Chat and Terminal) shows the all-agents clock with the same live
+    ///    unread badge and opens the all-agents prompt history ("Waiting on agents"), with at
+    ///    most one popover open when both clocks are visible side by side on iPad.
+    func testToolbarRemovesListTerminalAndShowsAllAgentsClockInAgentView() {
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        let device = isPad ? "ipad" : "iphone"
+        let app = XCUIApplication.launched(mock: "chatview", environment: ["HERDR_MOCK_PROMPT_LOG": "1"])
+
+        let listClock = app.buttons["prompt-log-button"].firstMatch
+        XCTAssertTrue(listClock.exists(within: 12), "Agents list bar must keep the all-agents clock")
+        XCTAssertTrue(app.buttons["agent-search-toggle"].firstMatch.exists(within: 4),
+                      "Agents list bar must keep Search")
+        XCTAssertTrue(app.buttons["New agent"].firstMatch.exists(within: 4),
+                      "Agents list bar must keep + (New agent)")
+        XCTAssertFalse(app.buttons["New terminal"].firstMatch.exists,
+                       "Agents list bar must not show the removed New terminal button")
+
+        let listBadge = listClock.value as? String ?? ""
+        XCTAssertEqual(listBadge, "1", "all-agents clock on the list should show live unread badge")
+        attach(app, "toolbar-agents-list-\(device)")
+
+        // Open an omp agent (opens in Chat mode) and verify the header clock is the all-agents
+        // clock with the same badge and opens "Waiting on agents" (not the per-agent sheet).
+        let agentRow = app.staticTexts["herdr-app"].firstMatch
+        XCTAssertTrue(agentRow.exists(within: 8))
+        agentRow.tap()
+
+        let paneClock = app.buttons["pane-prompt-log-button"].firstMatch
+        XCTAssertTrue(paneClock.exists(within: 10), "Agent Chat view must show the all-agents clock")
+        XCTAssertEqual(paneClock.value as? String ?? "", listBadge,
+                       "Agent view clock must show the same live unread count as the list clock")
+        attach(app, "toolbar-agent-chat-\(device)")
+
+        paneClock.tap()
+        let allAgentsHeader = app.staticTexts["Waiting on agents"].firstMatch
+        XCTAssertTrue(allAgentsHeader.exists(within: 6),
+                      "Agent view clock must open the all-agents prompt history")
+        XCTAssertFalse(app.descendants(matching: .any)["agent-prompt-history-sheet"].exists,
+                       "Agent view clock must not open the removed per-agent sheet")
+
+        if isPad && listClock.exists && listClock.isHittable {
+            // Wide layout: both clocks visible at once; tapping the list clock keeps only one
+            // popover open.
+            listClock.tap()
+            XCTAssertEqual(app.staticTexts.matching(identifier: "Waiting on agents").count, 1,
+                           "only one all-agents popover may be open at a time")
+        }
+
+        // Dismiss the popover/sheet.
+        let done = app.buttons["Done"].firstMatch
+        if done.exists && done.isHittable {
+            done.tap()
+        } else {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).tap()
+        }
+        XCTAssertTrue(allAgentsHeader.gone(within: 6))
+
+        // Switch to Terminal mode and verify the same all-agents clock + badge stay in place.
+        let terminalTab = app.buttons["Terminal"].firstMatch
+        if terminalTab.exists && terminalTab.isHittable {
+            terminalTab.tap()
+            XCTAssertTrue(paneClock.exists(within: 6), "Agent Terminal view must keep the all-agents clock")
+            XCTAssertEqual(paneClock.value as? String ?? "", listBadge,
+                           "Terminal view clock must keep the same live unread badge")
+            attach(app, "toolbar-agent-terminal-\(device)")
         }
     }
 }

@@ -2095,6 +2095,7 @@ struct TerminalHomeView: View {
     var session: String? = nil
     /// Where this home's voice commands act (`VoiceCommandCenter`).
     private var voiceScope: VoiceCommandScope { VoiceCommandScope(host: hostKey, session: session) }
+    private var toolsMachineScope: String { "\(hostKey)#\(session ?? "")" }
     /// Switch the app to another herdr session on this machine (nil = default).
     var onSwitchSession: (String?) -> Void = { _ in }
     /// What the app last saw of each session on this machine (#386): this screen starts
@@ -2347,6 +2348,14 @@ struct TerminalHomeView: View {
     /// Whether the overlay sidebar is out. Not remembered: it comes out when the pane has
     /// nothing to show (no agent open) and goes away when something is chosen in it.
     @State private var sidebarOverlayOpen = false
+    /// Shared claim for the overlay sidebar's close drag so a drag starting on a tab button
+    /// does not also fire that button when the finger lifts. Not observable: zero redraws.
+    @State private var sidebarDragClaim = DragClaim()
+    /// Whether the overlay sidebar should be out by default for the current pane state:
+    /// only when the pane has nothing to show (`selectedTab == .agents && frontID == nil`).
+    private var overlayShowsByDefault: Bool {
+        selectedTab == .agents && frontID == nil
+    }
     /// Whether the floating sidebar is collapsed, remembered across launches.
     /// Remember deliberate changes across launches, never system adaptation.
     @AppStorage(Self.sidebarMinimizedKey) private var sidebarMinimized = false
@@ -2494,8 +2503,6 @@ struct TerminalHomeView: View {
     /// Plain-shell terminals on the machine's herdr session, read from `pane.list` whenever
     /// the home refreshes its agent list (shared across desktop, web and iOS).
     @State private var sessionTerminals = SessionTerminalsStore()
-    /// Re-entry guard while a `New Terminal` split is in flight (also dims the row).
-    @State private var creatingTerminal = false
     private static let maxLivePanes = 3
     // Only the quiet tail (idle) starts collapsed — the model forbids a
     // collapsed group from ever hiding something that wants attention.
@@ -2573,25 +2580,6 @@ struct TerminalHomeView: View {
         selectedTab = .agents
         frontID = slot.paneID
         setSidebarOverlay(false)
-    }
-
-    /// Open a fresh plain-shell terminal: `pane.split` with NO `agent.start` yields a booting
-    /// shell PTY, then `pane.rename` assigns the lowest free "Terminal N" label on the server
-    /// so every device shows the same name.
-    private func createTerminal() async {
-        guard !creatingTerminal else { return }   // re-entry invariant, not just .disabled
-        creatingTerminal = true
-        defer { creatingTerminal = false }
-        sessionTerminals.attach(hostKey: hostKey, isDefaultSession: session == nil)
-        do {
-            let terminal = try await sessionTerminals.createTerminal(client: client, cwd: nil, focus: true)
-            open(PaneSlot(paneID: terminal.paneID, title: terminal.label, agent: nil,
-                          initialReply: "", siblings: []))
-        } catch let e {
-            // `\(e)` surfaces the APIError's "code: message" (CustomStringConvertible);
-            // `.localizedDescription` bridges to a useless generic NSError string.
-            error = "couldn't open a terminal: \(e)"
-        }
     }
 
     /// A roster menu's daemon action. A failure is disclosed, not swallowed; `\(e)` surfaces
@@ -2732,9 +2720,11 @@ struct TerminalHomeView: View {
         if activeCover != nil || pendingOpenSlot != nil { return }
         push.pendingGram = false
         // Drop any fronted terminal so the Gram tab is visible (the pane stays MOUNTED,
-        // so reopening it later is instant).
+        // so reopening it later is instant), and dismiss any overlay sidebar even if Gram
+        // was already selected.
         frontID = nil
         selectedTab = .gram
+        setSidebarOverlay(false)
     }
 
     /// Swipe-page from the fronted pane to its prev/next sibling (clamped). `open()`s the
@@ -2837,7 +2827,7 @@ struct TerminalHomeView: View {
                 .onChange(of: SidebarSlide.overlays(in: window), initial: true) { _, overlays in
                     guard sidebarOverlays != overlays else { return }
                     sidebarOverlays = overlays
-                    sidebarOverlayOpen = overlays && selectedTab == .agents && frontID == nil
+                    sidebarOverlayOpen = overlays && overlayShowsByDefault
                 }
                 // Closing the agent open in the pane brings the overlay sidebar back to pick the
                 // next one (Gram's own push leaves Agents, so it stays away).
@@ -2994,10 +2984,12 @@ struct TerminalHomeView: View {
                 shown: sidebarVisible,
                 overlays: overlays,
                 travel: panelWidth + inset + 24,
+                leadingSafeArea: geometry.safeAreaInsets.leading,
                 reduceMotion: reduceMotion,
                 animation: overlays
                     ? AppMotion.sidebarOverlay(reduceMotion: reduceMotion)
                     : (draggingSidebarWidth == nil ? AppMotion.sidebar(reduceMotion: reduceMotion) : nil),
+                claim: sidebarDragClaim,
                 // A drag that starts on a swipeable row is the row's (its actions), not the
                 // sidebar's; nor while a row's actions are open or moving.
                 mayDragClosed: { !rowSwipes.isEngaged && !rowSwipes.startsOnRow(at: $0) },
@@ -3150,8 +3142,16 @@ struct TerminalHomeView: View {
                             onClose: { frontID = nil; Task { await load() } },
                             onNavigate: { slot, delta in navigate(from: slot, delta: delta) },
                             promptLog: promptLog,
-                            promptLogOpener: promptLogOpener)
-                            .environment(sessionTerminals)
+                            promptLogOpener: promptLogOpener,
+                            onOpenTerminal: { terminal in
+                                open(PaneSlot(paneID: terminal.paneID, title: terminal.label, agent: nil,
+                                              initialReply: "", siblings: []))
+                            },
+                            sessionTerminals: sessionTerminals,
+                            toolsMachineScope: toolsMachineScope,
+                            // While the sidebar floats over the pane, its leading pull strip owns
+                            // the window's left edge, so the front pane must not also run EdgeSwipeBack.
+                            sidebarOwnsLeadingEdge: hSizeClass == .regular && sidebarOverlays)
                             .opacity(frontID != nil ? 1 : 0)
                             .offset(x: frontID != nil || reduceMotion || !AppMotion.allowed ? 0 : 40)
                             .allowsHitTesting(frontID != nil)
@@ -3468,14 +3468,19 @@ struct TerminalHomeView: View {
     /// The phone's tab bar selection, through `select`: the TabView sets it again with the
     /// selected tab when that tab is tapped, which is how a re-tap of Gram is seen. Gram's
     /// feed opts out of the tab bar's own scroll-to-top (see `WindowedBottomFeed`); Agents
-    /// and Settings keep it.
+    /// and Settings keep it. Also updates the overlay sidebar state for a later return to full
+    /// width: out for Settings, whose sections are listed in it, and put away over Gram.
     private var tabSelection: Binding<HomeTab> {
-        Binding(get: { selectedTab }, set: { select($0) })
+        Binding(get: { selectedTab }, set: {
+            select($0)
+            setSidebarOverlay(overlayShowsByDefault || $0 == .settings)
+        })
     }
 
     private func sidebarTabItem(_ tab: HomeTab, badge: Int) -> some View {
         let selected = selectedTab == tab
         return Button {
+            guard !sidebarDragClaim.suppressesTap else { return }
             if !selected { AppHaptics.selection() }
             select(tab)
         } label: {
@@ -4267,8 +4272,8 @@ struct TerminalHomeView: View {
         agentSearch.requestBlur()
     }
 
-    /// One bar on every device: a small centred "Agents" title, Back and the Search / Prompt
-    /// history / New terminal / New agent actions. Back sits on the left on iPhone, Mac and a
+    /// One bar on every device: a small centred "Agents" title, Back and the Search / New agent
+    /// / Prompt history actions. Back sits on the left on iPhone, Mac and a
     /// full-screen iPad; in an iPad window the system window controls take the left corner, so
     /// it joins the right-hand capsule (`SectionBackSlot`). The old "N need you" subtitle is
     /// gone: the rows' amber marks and the minimised rail's counts carry it.
@@ -4282,11 +4287,6 @@ struct TerminalHomeView: View {
                 AgentSearchToggle(search: agentSearch) {
                     toggleAgentSearch()
                 }
-            }
-            // A plain shell terminal: a small icon so agents stay the priority (the
-            // re-entry guard in createTerminal absorbs an eager double-tap).
-            SectionBarButton(icon: "terminal", label: "New terminal") {
-                Task { await createTerminal() }
             }
             SectionBarButton(icon: "plus", label: "New agent") { activeCover = .newAgent }
             promptLogButton(identifier: "prompt-log-button")
@@ -4935,6 +4935,9 @@ struct TerminalHomeView: View {
         }
         if retainedSlots.count != slots.count {
             slots = retainedSlots
+        }
+        if rosterValidated {
+            ChatToolsMemory.store.prune(machine: toolsMachineScope, livePaneIDs: live, keeping: frontID)
         }
     }
 
@@ -7011,6 +7014,17 @@ struct TerminalPaneContent: View {
     /// Back out to the agents list (header chevron / left-edge swipe). Replaces the old
     /// NavigationStack `dismiss` now that panes live in a keep-alive container, not a push.
     let onClose: () -> Void
+    /// Optional opener for a newly created shell terminal from the More menu. Passed directly
+    /// through `PaneKeepAliveSlot` (never via `EnvironmentValues`, because a closure is not
+    /// `Equatable` and would redraw every kept-alive pane on every home render).
+    let onOpenTerminal: ((SessionTerminal) -> Void)?
+    /// The home's shared plain-shell terminal list, and the machine scope the right toolbar
+    /// remembers its tab and terminal under. Passed through `PaneKeepAliveSlot` (compared
+    /// there), never through the environment: the home rewrites its environment on every
+    /// keyboard frame (`adaptiveLayout`'s GeometryReader), and an environment reader in this
+    /// body would redraw every hidden kept-alive pane with it.
+    private let sessionTerminals: SessionTerminalsStore?
+    private let toolsMachineScope: String
     @State private var reply: String
     @StateObject private var composerKeyboard = ComposerKeyboard()
     /// Every staged attachment, in paste order. Each sends as its own gram message and
@@ -7072,12 +7086,16 @@ struct TerminalPaneContent: View {
     /// Counts Chat sends accepted here: each plays the Send press (`ChatSendPress`).
     @State private var sendPresses = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The overlay sidebar owns the window's leading-edge drag (`SidebarSlide.openDrag`), so
+    /// this pane must not also install its window-level `EdgeSwipeBack`. Passed through
+    /// `PaneKeepAliveSlot` (compared there), never through the environment: the home rewrites
+    /// its environment on every keyboard frame (`adaptiveLayout`'s GeometryReader), and an
+    /// environment reader in this body would redraw every hidden kept-alive pane with it.
+    private let sidebarOwnsLeadingEdge: Bool
     /// Keycap writes share one ordered drain; prompt/attachment sends retain their
     /// own in-flight guard without throttling a rapid run of terminal keys.
-    @State private var keySendTask: Task<Void, Never>?
-    /// A failed key invalidates only keys queued before the failure; a new tap can retry.
-    @State private var keyFailureEpoch = 0
-    @State private var keySendSequence = 0
+    @State private var keyQueue = TerminalKeyQueue()
+    @State private var creatingMenuTerminal = false
     @State private var actionNote: String?
     /// Monotonic token bumped on every `setActionNote` call so one-shot recovery actions
     /// (such as inline "Press Enter") stay bound to the exact notice they came from.
@@ -7143,6 +7161,9 @@ struct TerminalPaneContent: View {
     /// One-shot Ctrl shared by direct terminal input and the reply field. Native
     /// encoding owns direct chords; `handleReplyChange` owns reply-field chords.
     @State private var ctrlArmed = false
+    /// One-shot Ctrl scoped to the chat side-panel terminal so arming it there never
+    /// alters text typed in the chat reply field.
+    @State private var sideCtrlArmed = false
     /// True while dictating into the reply: disables the field (so typing can't be
     /// overwritten by the next partial) and suppresses the ctrl-chord interception (so a
     /// single-char dictation partial can't be misread as a control chord).
@@ -7228,11 +7249,15 @@ struct TerminalPaneContent: View {
     @GestureState private var resizingTools: CGFloat?
     @State private var toolsDividerHovered = false
     private static let toolsPanelInset: CGFloat = DesignTokens.Space.stackMedium
+    private var toolsMemoryKey: ChatToolsAgentKey {
+        ChatToolsAgentKey(machine: toolsMachineScope, paneID: paneID)
+    }
+    private var canDockTools: Bool {
+        paneWidth >= DesignTokens.Size.sidebarMin + TopicsPane.minimumConversationWidth + Self.toolsPanelInset
+    }
     private var toolsVisible: Bool { shownMode == .chat && tools.selection != nil && isForeground }
     private var toolsWidth: CGFloat? {
-        guard toolsVisible,
-              paneWidth >= DesignTokens.Size.sidebarMin + TopicsPane.minimumConversationWidth + Self.toolsPanelInset
-        else { return nil }
+        guard toolsVisible, canDockTools else { return nil }
         return resizingTools ?? boundedToolsWidth(CGFloat(preferredToolsWidth))
     }
 
@@ -7283,8 +7308,12 @@ struct TerminalPaneContent: View {
 
     private func showTool(_ tool: ChatTool?) {
         if findOpen { toggleFind() }
-        if tool != .terminal { terminalInputFocused = false }
+        if tool != .terminal {
+            terminalInputFocused = false
+            sideCtrlArmed = false
+        }
         if tool != nil { replyFocused = false }
+        ChatToolsMemory.store.setUserTab(tool, for: toolsMemoryKey)
         // Animate only the edge crossing. A tab change, divider drag, pane switch or
         // background teardown must not start another sidebar animation.
         if (tools.selection == nil) != (tool == nil) {
@@ -7294,13 +7323,37 @@ struct TerminalPaneContent: View {
         }
     }
 
+    private func dismissCoveringTools() {
+        terminalInputFocused = false
+        sideCtrlArmed = false
+        withAnimation(AppMotion.sidebar(reduceMotion: reduceMotion)) { tools.selection = nil }
+    }
+
+    private func restoreToolsIfNeeded() {
+        let plan = ChatToolsMemory.store.restore(
+            for: toolsMemoryKey,
+            canDockSideBySide: canDockTools,
+            hasPreviewContent: tools.hasPreviewContent
+        )
+        if selectedToolTerminal != plan.selectedTerminalPaneID {
+            selectedToolTerminal = plan.selectedTerminalPaneID
+        }
+        if let lastTab = plan.lastTab, tools.selection == nil {
+            tools.restoreLastSelection(lastTab)
+        }
+        if tools.selection == nil, let visibleTab = plan.visibleTab {
+            tools.selection = visibleTab
+        }
+    }
+
     private func openChatFile(_ path: String) {
         if showingTopics { setMode(.chat) }
         showTool(.preview)
         tools.open(path, agent: agent, client: client)
     }
-    /// Whether the per-agent prompt history popover/sheet is currently presented; held here so
-    /// the presenter stays mounted across transient `transcript_unsupported` refusals.
+    /// Whether the per-agent prompt history sheet is currently presented from the More menu
+    /// fallback (when the right toolbar is not reachable); held here so it stays mounted across
+    /// transient `transcript_unsupported` refusals.
     @State private var showingPromptHistory = false
 
     private var findRequest: FindRequest? {
@@ -7324,7 +7377,11 @@ struct TerminalPaneContent: View {
     init(client: HerdrClient, paneID: String, title: String, agent: AgentInfo? = nil,
          initialReply: String = "", isForeground: Bool = true,
          onNavigate: @escaping (Int) -> Void = { _ in }, onClose: @escaping () -> Void = {},
-         promptLog: PromptLogStore? = nil) {
+         promptLog: PromptLogStore? = nil,
+         onOpenTerminal: ((SessionTerminal) -> Void)? = nil,
+         sessionTerminals: SessionTerminalsStore? = nil,
+         toolsMachineScope: String = "",
+         sidebarOwnsLeadingEdge: Bool = false) {
         self.client = client
         self.paneID = paneID
         self.title = title
@@ -7332,6 +7389,10 @@ struct TerminalPaneContent: View {
         self.onNavigate = onNavigate
         self.onClose = onClose
         self.promptLog = promptLog
+        self.onOpenTerminal = onOpenTerminal
+        self.sessionTerminals = sessionTerminals
+        self.toolsMachineScope = toolsMachineScope
+        self.sidebarOwnsLeadingEdge = sidebarOwnsLeadingEdge
         _agent = State(initialValue: agent)
         _localWakePhase = State(initialValue: agent?.isHibernated == true
             ? .sleeping(sinceUnixMs: agent?.hibernatedSinceUnixMs)
@@ -7363,12 +7424,10 @@ struct TerminalPaneContent: View {
     private var promptHistoryAvailability: AgentPromptHistoryAvailability {
         .resolve(chatAvailable: chatAvailable, recoveryNeeded: chatRecoveryNeeded)
     }
-    /// Keeps the per-agent prompt history clock mounted for a transcript-capable agent (even
-    /// during a recoverable `transcript_unsupported` refusal while the Chat tab is temporarily
-    /// withheld) and whenever the history sheet is currently presented, so Retry stays available.
-    private var showsAgentPromptHistoryPresenter: Bool {
-        promptHistoryAvailability.keepsPresenter(showingTopicChat: showingTopicChat,
-                                                 isPresented: showingPromptHistory)
+    /// Whether the More menu offers a fallback "New terminal" action (for views where the right
+    /// toolbar's Terminals tab is not reachable, e.g. terminal-only agents or Terminal mode).
+    private var canCreateMenuTerminal: Bool {
+        shownMode != .chat && (sessionTerminals?.canShare(for: agent, paneID: paneID, client: client) ?? false)
     }
     /// A chat-capable agent whose transcript was refused. A just-started agent can be refused
     /// for its first seconds, until its session file or conversation DB is ready (#604); the
@@ -7579,7 +7638,7 @@ struct TerminalPaneContent: View {
                          // still-running one; see the scenePhase handler below.
                          liveness: terminalLiveness,
                          inputBox: terminalInput,
-                         controlArmed: $ctrlArmed,
+                         controlArmed: showingChat ? $sideCtrlArmed : $ctrlArmed,
                          userInputToken: userInputToken,
                          findRequest: showingChat ? nil : findRequest,
                          onFindResult: { index, total in
@@ -7862,11 +7921,28 @@ struct TerminalPaneContent: View {
         .onChange(of: shownMode, initial: true) { _, mode in
             if mode != .chat {
                 tools.selection = nil
-            } else if tools.selection == nil, let remembered = ChatToolsMemory.open[paneID] {
-                tools.selection = remembered
+                sideCtrlArmed = false
+            } else {
+                restoreToolsIfNeeded()
             }
         }
-        .onChange(of: tools.selection) { _, selection in ChatToolsMemory.open[paneID] = selection }
+        .onChange(of: isForeground, initial: true) { _, foreground in
+            if foreground {
+                if shownMode == .chat {
+                    restoreToolsIfNeeded()
+                }
+            } else {
+                sideCtrlArmed = false
+                if !canDockTools {
+                    tools.selection = nil
+                }
+            }
+        }
+        .onChange(of: canDockTools) { _, dockable in
+            if dockable, isForeground, shownMode == .chat {
+                restoreToolsIfNeeded()
+            }
+        }
         // Find searches the open conversation: a topic chosen from the list (which sets the
         // selection directly, not through `setMode`) closes the Inbox's search, whose toggle the
         // topic's header does not show.
@@ -7874,10 +7950,11 @@ struct TerminalPaneContent: View {
             if selected != nil, findOpen { toggleFind() }
         }
         // Left-edge swipe → back to the agents list. Edge-only, so it never fights the
-        // terminal scroll. Rendered ONLY for the front pane: EdgeSwipeBack attaches its
-        // recognizer to the WINDOW, so N keep-mounted panes would otherwise stack N
-        // recognizers that all fire on one edge swipe.
-        .overlay { if isForeground { EdgeSwipeBack { onClose() } } }
+        // terminal scroll. Rendered ONLY for the front pane and ONLY when the overlay sidebar
+        // does not own the leading edge: EdgeSwipeBack attaches its recognizer to the WINDOW,
+        // so N keep-mounted panes would otherwise stack N recognizers that all fire on one
+        // edge swipe, and an overlay pull strip would otherwise also close the open agent.
+        .overlay { if isForeground && !sidebarOwnsLeadingEdge { EdgeSwipeBack { onClose() } } }
         // The chat's sheets hang on the page, not on the chat: it unmounts in the background
         // (`ScenePhase.mountsChat`) and an open note or question must still be open on return.
         .chatSheets(client: client, model: chatModel, viewer: .owner, presents: showingChat && isForeground,
@@ -8044,7 +8121,10 @@ struct TerminalPaneContent: View {
         // Gated on isForeground so only the visible pane pays a reseed; hidden keep-mounted
         // panes reseed when next front.
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { ctrlArmed = false }
+            if phase != .active {
+                ctrlArmed = false
+                sideCtrlArmed = false
+            }
             switch phase {
             case .background:
                 wasBackgrounded = true
@@ -8098,17 +8178,19 @@ struct TerminalPaneContent: View {
                        select: showTool,
                        jump: { id in
             guard promptHistoryAvailability.permitsSelection else { return }
-            if toolsCoverChat { showTool(nil) }
+            if toolsCoverChat { dismissCoveringTools() }
             if findOpen { toggleFind() }
             chatModel.requestPromptJump(turnID: id)
         }, reuse: { text in
-            if toolsCoverChat { showTool(nil) }
+            if toolsCoverChat { dismissCoveringTools() }
             reply = reply.isEmpty ? text : reply + "\n" + text
             replyFocused = true
         }) {
             ChatToolTerminals(
                 selected: $selectedToolTerminal,
+                memoryKey: toolsMemoryKey,
                 client: client,
+                sessionTerminals: sessionTerminals,
                 agentPaneID: paneID,
                 agent: agent,
                 isForeground: isForeground,
@@ -8117,15 +8199,22 @@ struct TerminalPaneContent: View {
                 collapseToken: terminalCollapseToken,
                 fontSize: CGFloat(terminalFontSize),
                 predictiveEcho: predictiveEcho,
-                ctrlArmed: $ctrlArmed,
+                agentInputBusy: sending || pendingPrefill,
+                ctrlArmed: $sideCtrlArmed,
                 onTerminalFocusRequest: {
                     replyFocused = false
                     terminalInputFocused = true
                 },
                 onSwitchTerminal: {
-                    ctrlArmed = false
+                    sideCtrlArmed = false
                     terminalInputFocused = false
                     terminalCollapseToken += 1
+                },
+                onAgentJumpToLatest: {
+                    jumpToTailToken += 1
+                },
+                onAgentKey: { action, onOutcome in
+                    send(action, forSideTerminal: true, onKeyOutcome: onOutcome)
                 }) {
                     liveTerminal
                 }
@@ -8163,6 +8252,7 @@ struct TerminalPaneContent: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel(toolsVisible ? "Hide chat tools" : "Show chat tools")
                         .accessibilityIdentifier("chat-tools-toggle")
+                        .accessibilityHidden(!isForeground)
                     }
                 }
                 .padding(.top, 2).padding(.bottom, 10)
@@ -8249,25 +8339,7 @@ struct TerminalPaneContent: View {
                     InlineSearchToggle(isOpen: findOpen, identifier: "terminal-find",
                                        target: CGSize(width: 40, height: 44)) { toggleFind() }
                 }
-                if showsAgentPromptHistoryPresenter {
-                    AgentPromptHistoryToolbarButton(
-                        chatModel: chatModel,
-                        client: client,
-                        agentTitle: agent?.displayName ?? title,
-                        availability: promptHistoryAvailability,
-                        inSectionBar: false,
-                        identifier: "pane-prompt-log-button",
-                        isPresented: $showingPromptHistory
-                    ) { turnID in
-                        // The pane boundary validates every selection against the same input
-                        // the sheet rendered from: a stale tap after a refusal jumps nowhere.
-                        guard promptHistoryAvailability.permitsSelection else { return }
-                        if findOpen { toggleFind() }
-                        if toolsCoverChat { showTool(nil) }
-                        if !showingChat || topicsPanelOverInbox { setMode(.chat) }
-                        chatModel.requestPromptJump(turnID: turnID)
-                    }
-                } else if let promptLog {
+                if let promptLog {
                     PanePromptLogButton(store: promptLog, client: client)
                 }
                 PaneHeaderRefreshButton(identifier: "terminal-refresh",
@@ -8407,6 +8479,34 @@ struct TerminalPaneContent: View {
                     if coversTerminal { chatFontSize = ChatTextSize.defaultPoints }
                     else { terminalFontSize = 12.5 }
                 })
+            if promptHistoryAvailability.offersMenuFallback(
+                rightToolbarReachable: shownMode == .chat,
+                showingTopicChat: showingTopicChat
+            ) {
+                Button {
+                    showingPromptHistory = true
+                } label: { Label("Agent prompt history", systemImage: "clock.arrow.circlepath") }
+                .accessibilityIdentifier("terminal-agent-prompts")
+            }
+            if canCreateMenuTerminal {
+                Button {
+                    guard !creatingMenuTerminal, let sessionTerminals else { return }
+                    creatingMenuTerminal = true
+                    Task {
+                        defer { creatingMenuTerminal = false }
+                        do {
+                            let terminal = try await sessionTerminals.createTerminal(
+                                client: client, cwd: agent?.cwd, focus: true
+                            )
+                            onOpenTerminal?(terminal)
+                        } catch {
+                            setActionNote("couldn't open a terminal: \(error)")
+                        }
+                    }
+                } label: { Label("New terminal", systemImage: "terminal") }
+                .disabled(creatingMenuTerminal)
+                .accessibilityIdentifier("terminal-new-shell")
+            }
             if agent != nil {
                 Button {
                     guestShare.isSharing = true
@@ -8440,6 +8540,24 @@ struct TerminalPaneContent: View {
                                  badge: group.map(AgentAvatarBadge.init) ?? .none,
                                  badgeLabel: group?.label ?? "")
             }
+        }
+        .sheet(isPresented: $showingPromptHistory) {
+            AgentPromptHistorySheet(
+                chatModel: chatModel,
+                client: client,
+                agentTitle: agent?.displayName ?? title,
+                availability: promptHistoryAvailability,
+                onSelect: { turnID in
+                    showingPromptHistory = false
+                    guard promptHistoryAvailability.permitsSelection else { return }
+                    if findOpen { toggleFind() }
+                    if toolsCoverChat { dismissCoveringTools() }
+                    if !showingChat || topicsPanelOverInbox { setMode(.chat) }
+                    chatModel.requestPromptJump(turnID: turnID)
+                },
+                onClose: { showingPromptHistory = false }
+            )
+            .presentationDetents([.medium, .large])
         }
         .coversChat(editingAvatar)
     }
@@ -8529,8 +8647,7 @@ struct TerminalPaneContent: View {
     /// still reading history.
     private func toggleFind() {
         if toolsCoverChat {
-            terminalInputFocused = false
-            withAnimation(AppMotion.sidebar(reduceMotion: reduceMotion)) { tools.selection = nil }
+            dismissCoveringTools()
         }
         if findOpen {
             withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) {
@@ -8668,135 +8785,13 @@ struct TerminalPaneContent: View {
     // #359: related keys share one group shape, a Space key follows esc, and Return is
     // PINNED outside the scroll view so it is always one tap away on iPhone.
     private var controlBar: some View {
-        HStack(spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                controlKeys
-            }
-            // Keys fade out just before the pinned Return instead of sliding under it.
-            .mask(
-                HStack(spacing: 0) {
-                    Rectangle()
-                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                        .frame(width: 16)
-                }
-            )
-            // The submit affordance rawKeys needs — typing never submits, so Return is the
-            // deliberate second action. Highlighted, and pinned so it never scrolls away.
-            keyCap(image: "ComposerKeyEnter", key: "Enter", primary: true)
-                .padding(.trailing, 16)
-        }
-    }
-
-    private var controlKeys: some View {
-                HStack(spacing: 8) {
-                    keyCap(label: "esc", key: "Escape")
-                    keyCap(label: "space", key: "Space", minWidth: 84)
-                    ComposerKeyGroup {
-                        keyCap(image: "ComposerKeyLeft", key: "Left", grouped: true)
-                        ComposerKeyDivider()
-                        keyCap(image: "ComposerKeyUp", key: "Up", grouped: true)
-                        ComposerKeyDivider()
-                        keyCap(image: "ComposerKeyDown", key: "Down", grouped: true)
-                        ComposerKeyDivider()
-                        keyCap(image: "ComposerKeyRight", key: "Right", grouped: true)
-                    }
-                    // End (end-of-line cursor) + the two scroll jumps for a mouse-mode agent
-                    // like Claude Code: Ctrl+Home = jump to TOP, Ctrl+End = jump to BOTTOM
-                    // (and re-enable auto-follow). ESC[1;5H / ESC[1;5F are the xterm Ctrl+Home
-                    // / Ctrl+End sequences Claude Code's readline keymap honors (End alone is a
-                    // cursor key there, not a scroll — hence the two Ctrl jumps for scrolling).
-                    ComposerKeyGroup {
-                        keyCap(label: "end", key: "End", grouped: true)
-                        ComposerKeyDivider()
-                        rawCap(label: "Jump to top", image: "ComposerKeyTop", sequence: "\u{1b}[1;5H", grouped: true)
-                        ComposerKeyDivider()
-                        // Jump to the newest output. Routed through the pane rather than a raw
-                        // byte sequence, so a plain shell scrolls its own scrollback while a
-                        // mouse-mode agent gets Ctrl+End. Deliberately NOT disabled on
-                        // `sending || pendingPrefill` like the keycaps: this is local view
-                        // navigation, not input to the agent.
-                        Button {
-                            AppHaptics.impact(.light)
-                            jumpToTailToken += 1
-                        } label: {
-                            ComposerQuickKeyLabel(text: "Jump to latest output", imageName: "ComposerKeyLatest",
-                                                  grouped: true)
-                        }
-                        .buttonStyle(ComposerQuickKeyButtonStyle())
-                        .accessibilityLabel(Text("Jump to latest output"))
-                    }
-                    ComposerKeyGroup {
-                        keyCap(label: "tab", key: "Tab", grouped: true)
-                        ComposerKeyDivider()
-                        // Shift+Tab (CBT / back-tab, ESC[Z) — cycles Claude-Code modes. A
-                        // raw escape sequence, not a named key: delivered verbatim to the PTY.
-                        rawCap(label: "S-Tab", sequence: "\u{1b}[Z", grouped: true)
-                    }
-                    ComposerKeyGroup {
-                        // Sticky Ctrl: arm, then the next typed char becomes its control byte.
-                        ctrlCap
-                        ComposerKeyDivider()
-                        // ^P (previous prompt/history) — a one-tap control sequence for
-                        // navigating OMP's prompt history without first arming Ctrl.
-                        rawCap(label: "^P", sequence: "\u{10}", grouped: true)
-                        ComposerKeyDivider()
-                        // ^C (interrupt) — the common one-tap case; a raw control byte.
-                        rawCap(label: "^C", sequence: "\u{03}", grouped: true)
-                    }
-                }
-                .padding(.leading, 24).padding(.trailing, 12).padding(.vertical, 8)
-    }
-
-    private func keyCap(label: String? = nil, image: String? = nil, key: String, primary: Bool = false,
-                        grouped: Bool = false, minWidth: CGFloat = 44) -> some View {
-        Button {
-            AppHaptics.impact(.light)
-            ctrlArmed = false
-            send(.key(key))
-        } label: {
-            ComposerQuickKeyLabel(text: label ?? key, imageName: image, primary: primary,
-                                  grouped: grouped, minWidth: minWidth)
-        }
-        .buttonStyle(ComposerQuickKeyButtonStyle())
-        // Only a real prompt/attachment transaction or pending prefill blocks
-        // keycaps; ordinary key writes are ordered without a cooldown.
-        .disabled(sending || pendingPrefill)
-        .accessibilityLabel(Text(key))
-    }
-
-    /// A cap that sends a raw byte SEQUENCE (a control byte or an escape sequence)
-    /// straight to the PTY via `pane.send_text` — for keys herdr's named allow-list
-    /// does not cover (Shift+Tab = `ESC[Z`, `^C` = `\u{03}`). Routed through the
-    /// `.rawSequence` action so it is delivered verbatim, not newline-refused.
-    private func rawCap(label: String, image: String? = nil, sequence: String, grouped: Bool = false) -> some View {
-        Button {
-            AppHaptics.impact(.light)
-            ctrlArmed = false
-            send(.rawSequence(sequence))
-        } label: {
-            ComposerQuickKeyLabel(text: label, imageName: image, grouped: grouped)
-        }
-        .buttonStyle(ComposerQuickKeyButtonStyle())
-        .disabled(sending || pendingPrefill)
-        .accessibilityLabel(Text(label))
-    }
-
-    /// One-shot Ctrl for direct terminal input and the reply field. Native terminal
-    /// encoding owns direct chords; `handleReplyChange` owns reply-field chords.
-    /// Tapping twice cancels without sending input.
-    private var ctrlCap: some View {
-        Button {
-            AppHaptics.selection()
-            withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) {
-                ctrlArmed.toggle()
-            }
-        } label: {
-            ComposerQuickKeyLabel(text: "ctrl", armed: ctrlArmed, grouped: true)
-        }
-        .buttonStyle(ComposerQuickKeyButtonStyle())
-        .disabled(sending || pendingPrefill)
-        .accessibilityLabel(Text(ctrlArmed ? "control armed" : "control"))
-        .accessibilityIdentifier("terminal-ctrl")
+        TerminalKeyRow(
+            ctrlArmed: $ctrlArmed,
+            isInputEnabled: !(sending || pendingPrefill),
+            onKey: { send(.key($0)) },
+            onRawSequence: { send(.rawSequence($0)) },
+            onJumpToLatest: { jumpToTailToken += 1 }
+        )
     }
     @ViewBuilder
     private var replyAttachmentStrip: some View {
@@ -9219,7 +9214,8 @@ struct TerminalPaneContent: View {
 
     /// `restoresUnsentText`: the text never sat in the composer (a "tell <agent> … press enter"
     /// message), so a send that definitely did not land puts it there instead of losing it.
-    private func send(_ action: InputAction, recoveryEpoch: Int? = nil, restoresUnsentText: Bool = false) {
+    private func send(_ action: InputAction, recoveryEpoch: Int? = nil, restoresUnsentText: Bool = false,
+                      forSideTerminal: Bool = false, onKeyOutcome: ((String?) -> Void)? = nil) {
         if case .submitText(let text) = action, !text.isEmpty, wakePhase.isSleepingOrFailed {
             let since = wakePhase.sinceUnixMs ?? agent?.hibernatedSinceUnixMs
             localWakePhase = localWakePhase.beginningWake(sinceUnixMs: since)
@@ -9230,7 +9226,7 @@ struct TerminalPaneContent: View {
             sendPromptWithAttachments(text, attachments: replyAttachments)
             return
         }
-        let mode = router.mode(for: agent, inChat: showingChat)
+        let mode = router.mode(for: agent, inChat: showingChat && !forSideTerminal)
         let plan = router.plan(action: action, pane: paneID, mode: mode)
         let isKeyAction: Bool
         switch plan {
@@ -9247,7 +9243,7 @@ struct TerminalPaneContent: View {
         // send and the raw sequences. The automatic pre-fill delivery is excluded on
         // purpose — nobody touched anything, so there is no user act to honour.
         if !autoDelivering { userInputToken += 1 }
-        let outgoingModel = showingChat && !autoDelivering ? chatModel : nil
+        let outgoingModel = showingChat && !forSideTerminal && !autoDelivering ? chatModel : nil
         // Skip staging an optimistic bubble ONLY on a confirmed initial-load failure — never
         // on a valid cached open (`showCached`), which still stages immediately and waits for
         // the live snapshot (#1032).
@@ -9298,30 +9294,83 @@ struct TerminalPaneContent: View {
         }
         // Keep rapid taps responsive, but dispatch their writes in order. A failure
         // cancels keys already queued behind it rather than silently changing a chord.
-        let precedingKeySend = keySendTask
-        let queuedEpoch = keyFailureEpoch
-        let sequence: Int?
         if isKeyAction {
-            keySendSequence += 1
-            sequence = keySendSequence
-        } else {
-            sequence = nil
-            sending = true
-        }
-        let task = Task {
-            if let precedingKeySend { await precedingKeySend.value }
-            defer {
-                if !isKeyAction { sending = false }
-                if let sequence, keySendSequence == sequence { keySendTask = nil }
-            }
-            if isKeyAction && keyFailureEpoch != queuedEpoch {
-                if let recoveryEpoch, actionNoteEpoch == recoveryEpoch {
-                    // Definite pre-write cancellation: restore one-shot Press Enter claim.
-                    actionNoteRecoveryClaimed = false
+            keyQueue.enqueue(
+                operation: {
+                    if let outgoingModel, let outgoingID,
+                       !(await outgoingModel.prepareOutgoing(outgoingID, client: client, requireSnapshot: false)) {
+                        restoreClearedReply()
+                        return
+                    }
+                    switch plan {
+                    case .rawText(let pane, let text):
+                        if let recoveryEpoch {
+                            guard actionNoteEpoch == recoveryEpoch else { return }
+                            guard let outgoingModel,
+                                  outgoingModel.canRecoverUnsubmitted(actionNoteOutgoingID) else {
+                                setActionNote(nil)
+                                return
+                            }
+                        }
+                        // Route raw/unmanaged/direct-byte keycaps through the pane's ordered
+                        // `PaneInputSender` (`pane.input.stream` when open, else `pane.send_text`)
+                        // INSIDE this single `keyQueue` ordering boundary so they stay strictly
+                        // ordered against `.keys` (`agent.send_keys`) and surface unacked delivery
+                        // uncertainty back to `actionNote` cleanly. Named-agent `.keys` plans stay
+                        // on validated `agent.send_keys` below.
+                        let canUseInputBox = ((!showingChat && mountsTerminal) || forSideTerminal)
+                            && recoveryEpoch == nil && terminalInput.isAvailable(for: pane)
+                        if canUseInputBox {
+                            try await terminalInput.send(text)
+                        } else {
+                            try await client.sendText(pane: pane, text: text)
+                        }
+                        outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
+                        if recoveryEpoch == nil || actionNoteEpoch == recoveryEpoch {
+                            setActionNote(nil)
+                        }
+                    case .keys(let pane, let keys):
+                        try await client.sendKeys(pane: pane, keys: keys)
+                        outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
+                        setActionNote(nil)
+                    default:
+                        break
+                    }
+                },
+                onCancelled: {
+                    if let recoveryEpoch, actionNoteEpoch == recoveryEpoch {
+                        // Definite pre-write cancellation: restore one-shot Press Enter claim.
+                        actionNoteRecoveryClaimed = false
+                    }
+                    outgoingModel?.updateOutgoing(outgoingID, state: .notDelivered("An earlier key send failed."))
+                },
+                onSuccess: {
+                    onKeyOutcome?(nil)
+                    if let outgoingModel {
+                        Task { await outgoingModel.refresh(client: client) }
+                    }
+                },
+                onFailure: { error, message in
+                    if let apiError = error as? APIError {
+                        outgoingModel?.updateOutgoing(outgoingID, state: TranscriptSendState(rejection: apiError))
+                    } else {
+                        outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
+                    }
+                    if recoveryEpoch == nil || actionNoteEpoch == recoveryEpoch {
+                        setActionNote(message)
+                    }
+                    onKeyOutcome?(message)
+                    if let outgoingModel {
+                        Task { await outgoingModel.refresh(client: client) }
+                    }
                 }
-                outgoingModel?.updateOutgoing(outgoingID, state: .notDelivered("An earlier key send failed."))
-                return
-            }
+            )
+            return
+        }
+        sending = true
+        Task {
+            await keyQueue.waitForPending()
+            defer { sending = false }
             if let outgoingModel, let outgoingID,
                !(await outgoingModel.prepareOutgoing(outgoingID, client: client, requireSnapshot: false)) {
                 restoreClearedReply()
@@ -9335,34 +9384,6 @@ struct TerminalPaneContent: View {
                     try await client.sendText(pane: pane, text: text)
                     outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
                     setActionNote("Written to terminal; press Enter to run it.")
-                case .rawText(let pane, let text):
-                    if let recoveryEpoch {
-                        guard actionNoteEpoch == recoveryEpoch else { return }
-                        guard let outgoingModel,
-                              outgoingModel.canRecoverUnsubmitted(actionNoteOutgoingID) else {
-                            setActionNote(nil)
-                            return
-                        }
-                    }
-                    // Route raw/unmanaged/direct-byte keycaps through the pane's ordered
-                    // `PaneInputSender` (`pane.input.stream` when open, else `pane.send_text`)
-                    // INSIDE this single `keySendTask` ordering boundary so they stay strictly
-                    // ordered against `.keys` (`agent.send_keys`) and surface unacked delivery
-                    // uncertainty back to `actionNote` cleanly. Named-agent `.keys` plans stay
-                    // on validated `agent.send_keys` below.
-                    if !showingChat, recoveryEpoch == nil, mountsTerminal, terminalInput.isAvailable {
-                        try await terminalInput.send(text)
-                    } else {
-                        try await client.sendText(pane: pane, text: text)
-                    }
-                    outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
-                    if recoveryEpoch == nil || actionNoteEpoch == recoveryEpoch {
-                        setActionNote(nil)
-                    }
-                case .keys(let pane, let keys):
-                    try await client.sendKeys(pane: pane, keys: keys)
-                    outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
-                    setActionNote(nil)
                 case .refused(let reason):
                     if let recoveryEpoch, actionNoteEpoch == recoveryEpoch {
                         actionNoteRecoveryClaimed = false
@@ -9371,13 +9392,14 @@ struct TerminalPaneContent: View {
                     outgoingModel?.updateOutgoing(outgoingID, state: .notDelivered(reason))
                     restoreClearedReply()
                     return
+                case .rawText, .keys:
+                    break
                 }
                 // The live stream provides output; only a prompt send needs to
                 // re-resolve agent status and input mode.
-                if !isKeyAction { await refresh() }
+                await refresh()
             } catch let apiError as APIError {
                 outgoingModel?.updateOutgoing(outgoingID, state: TranscriptSendState(rejection: apiError))
-                if isKeyAction { keyFailureEpoch += 1 }
                 if case .prompt = plan {
                     let rejection = PromptRejection(apiError)
                     if rejection == .leftInComposer {
@@ -9390,29 +9412,13 @@ struct TerminalPaneContent: View {
                         setActionNote(Self.promptRejectionNote(for: apiError, inChat: showingChat))
                         restoreClearedReply()
                     }
-                } else if isKeyAction {
-                    if recoveryEpoch == nil || actionNoteEpoch == recoveryEpoch {
-                        let prefix = apiError.code == "timeout"
-                            ? "Key delivery uncertain — check the terminal"
-                            : "send failed: \(apiError)"
-                        let suffix = sequence.map { keySendSequence > $0 } == true
-                            ? "; later queued keys were not sent" : ""
-                        setActionNote(prefix + suffix)
-                    }
                 } else {
                     setActionNote("send failed: \(apiError)")
                     restoreClearedReply()
                 }
             } catch {
                 outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
-                if isKeyAction {
-                    keyFailureEpoch += 1
-                    if recoveryEpoch == nil || actionNoteEpoch == recoveryEpoch {
-                        let suffix = sequence.map { keySendSequence > $0 } == true
-                            ? "; later queued keys were not sent" : ""
-                        setActionNote("Key delivery uncertain — check the terminal before trying again" + suffix)
-                    }
-                } else if case .prompt = plan {
+                if case .prompt = plan {
                     // A transport failure does not prove whether the server wrote
                     // bytes before losing the response. Don't invite a blind resend.
                     setPromptDeliveryNotice("couldn't confirm delivery — check the terminal before sending again",
@@ -9428,7 +9434,6 @@ struct TerminalPaneContent: View {
                 Task { await outgoingModel.refresh(client: client) }
             }
         }
-        if isKeyAction { keySendTask = task }
     }
     /// Posts every staged attachment (`GramAttachmentSender`), then submits ONE prompt
     /// naming them all. Each file has been uploading since it was added (`replyUploader`),
@@ -9456,7 +9461,6 @@ struct TerminalPaneContent: View {
         } : nil
         if outgoingID != nil { acceptChatSend() }
         sending = true
-        let precedingKeySend = keySendTask
         // Each file has been uploading since it was added: the sender posts the ones that
         // landed at once, waits on the rest (the Send button shows what is left), and only
         // uploads a file whose pre-upload failed or the host lost.
@@ -9466,7 +9470,7 @@ struct TerminalPaneContent: View {
             ).id
         })
         Task {
-            if let precedingKeySend { await precedingKeySend.value }
+            await keyQueue.waitForPending()
             replyFailedAttachmentID = nil
             defer { sending = false; replySendingAttachmentID = nil }
             if let outgoingModel, let outgoingID,
@@ -9546,7 +9550,7 @@ struct TerminalPaneContent: View {
         // A dictation append (even a single-char first partial) must never be read as a
         // ctrl chord — only real typing arms and fires one.
         guard !replyDictating else { return }
-        guard ctrlArmed else { return }
+        guard !showingChat, ctrlArmed else { return }
         // Treat ONLY a clean single-char APPEND as a chord: `new` must be `old`
         // plus one trailing character. A mid-cursor insertion or paste (where the
         // added char is NOT the suffix) must NOT be read as a chord — otherwise

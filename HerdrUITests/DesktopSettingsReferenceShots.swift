@@ -26,7 +26,7 @@ final class DesktopSettingsReferenceShots: DesktopReferenceCaptureCase {
 
         // Pin to a reproducible boundary, not a device-specific partial swipe distance.
         let reach = detail.descendants(matching: .any)["settings-federation-reach"]
-        for _ in 0..<8 where !reach.isHittable { detail.swipeUp() }
+        for _ in 0..<8 where !reach.isHittableOnScreen { detail.swipeUp() }
         for _ in 0..<3 { detail.swipeUp() }
         let profileRows = [
             ("atlas-mini", "reachable · 2 agents"),
@@ -77,7 +77,7 @@ final class DesktopSettingsReferenceShots: DesktopReferenceCaptureCase {
         let (index, detail, detailViewport) = try openReferenceSettings(app)
         XCTAssertTrue(detail.staticTexts["reachable · 2 agents"].exists(within: 20))
         let footer = index.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "herdrup mobile ")).firstMatch
-        for _ in 0..<12 where !footer.isHittable { index.swipeUp() }
+        for _ in 0..<12 where !footer.isHittableOnScreen { index.swipeUp() }
         for _ in 0..<3 { index.swipeUp() }
         requireSettingsVisible(index.staticTexts["ABOUT"], in: index.frame)
         requireSettingsVisible(index.buttons["settings-discord"], in: index.frame)

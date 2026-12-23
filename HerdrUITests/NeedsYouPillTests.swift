@@ -30,7 +30,7 @@ final class NeedsYouPillTests: XCTestCase {
     }
 
     /// On screen. A lazy row scrolled far away is not even in the tree, which is off screen too.
-    private func onScreen(_ element: XCUIElement) -> Bool { element.exists && element.isHittable }
+    private func onScreen(_ element: XCUIElement) -> Bool { element.isHittableOnScreen }
 
     /// Waits for the roster with its first row on screen: the waiting rows are visible.
     private func waitForTopOfList(_ app: XCUIApplication, firstRow paneID: String) {
@@ -102,7 +102,7 @@ final class NeedsYouPillTests: XCTestCase {
         XCTAssertTrue(app.terminalSurface.exists(within: 10), "tap opens the waiting agent")
         // The pane heading is "name · kind · folder": the mock's jarvis is "jarvis · claude".
         let heading = app.staticTexts.matching(NSPredicate(format: "label == %@", "jarvis · claude"))
-        XCTAssertTrue(poll(5, every: 0.2) { heading.allElementsBoundByIndex.contains(where: \.isHittable) },
+        XCTAssertTrue(poll(5, every: 0.2) { heading.allElementsBoundByIndex.contains(where: \.isHittableOnScreen) },
                       "the opened pane is jarvis")
     }
 

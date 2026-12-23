@@ -118,7 +118,7 @@ final class GramTests: XCTestCase {
         } else {
             let toggle = app.buttons["gram-search"]
             XCTAssertTrue(toggle.exists(within: 5), "the header should offer search")
-            XCTAssertTrue(toggle.isHittable, "the newest message must not cover the search control")
+            XCTAssertTrue(toggle.isHittableOnScreen, "the newest message must not cover the search control")
             toggle.tap()
             XCTAssertTrue(field.exists(within: 5), "the search button should reveal the search field")
         }
@@ -177,7 +177,7 @@ final class GramTests: XCTestCase {
         XCTAssertLessThan(rule.frame.minY - header.frame.maxY, 120,
                           "the rule should sit at the top of the visible feed; rule \(rule.frame), header bottom \(header.frame.maxY)")
         let feed = app.scrollViews["gram-feed"]
-        XCTAssertFalse(newest.isHittable && newest.frame.minY < feed.frame.maxY,
+        XCTAssertFalse(newest.exists && newest.frame.minY < feed.frame.maxY && newest.isHittableOnScreen,
                        "the feed should open at the first unread, not at the newest message")
         attach(app, "gram-opens-at-first-unread")
     }
@@ -194,7 +194,7 @@ final class GramTests: XCTestCase {
         XCTAssertTrue(header.exists(within: 5), "the floating header shows the Gram pill", file: file, line: line)
         XCTAssertEqual(rule.label, "\(count) unread", file: file, line: line)
         let landed = poll(5, every: 0.25) {
-            rule.isHittable && rule.frame.minY >= header.frame.maxY && rule.frame.maxY <= feed.frame.maxY
+            rule.exists && rule.frame.minY >= header.frame.maxY && rule.frame.maxY <= feed.frame.maxY && rule.isHittableOnScreen
         }
         XCTAssertTrue(landed, "the feed should open with the unread rule on screen below the header; rule \(rule.frame), header bottom \(header.frame.maxY), feed \(feed.frame)",
                       file: file, line: line)
@@ -468,7 +468,7 @@ final class GramTests: XCTestCase {
         XCTAssertTrue(waitForPredicate(pending, object: readAll, timeout: 5),
                       "Read all should offer unread messages to clear; says \(readAll.exists ? (readAll.value as? String ?? "") : "nothing")")
         if let first {
-            XCTAssertTrue(first.isHittable, "\(first) should sit beside Read all")
+            XCTAssertTrue(first.isHittableOnScreen, "\(first) should sit beside Read all")
             first.tap()
         }
         readAll.tap()
@@ -533,7 +533,7 @@ final class GramTests: XCTestCase {
 
         let previousTop = label("Picked up the deploy ticket.")
         waitForPlaceRestored(app, at: "g9")
-        XCTAssertTrue(previousTop.exists(within: 3) && previousTop.isHittable,
+        XCTAssertTrue(previousTop.exists(within: 3) && previousTop.isHittableOnScreen,
                       "the message that was on top should stay on screen after the older page lands")
 
         // Kept: let a chained fetch, if any, land: the count must stay at exactly one page.
@@ -543,8 +543,8 @@ final class GramTests: XCTestCase {
         // The page's oldest message is at its top (reaching it may fetch the next page: the
         // reader is at the top again).
         let olderOldest = label("Older page: release planning starts here.")
-        for _ in 0..<10 where !olderOldest.isHittable { feed.swipeDown(velocity: .slow) }
-        XCTAssertTrue(olderOldest.isHittable, "the older page's oldest message should appear")
+        for _ in 0..<10 where !olderOldest.isHittableOnScreen { feed.swipeDown(velocity: .slow) }
+        XCTAssertTrue(olderOldest.isHittableOnScreen, "the older page's oldest message should appear")
     }
 
     /// The feed draws only the newest window of the loaded messages (paging keeps adding to
@@ -592,19 +592,19 @@ final class GramTests: XCTestCase {
         XCTAssertTrue(messages.exists(within: 5), "the feed should report its message count")
         XCTAssertTrue(waitForCount(messages, 12, timeout: 5), "the first page only; feed says \(messages.value ?? "nil")")
         let newest = app.staticTexts["Great, ship it."]
-        XCTAssertTrue(newest.exists(within: 5) && newest.isHittable,
+        XCTAssertTrue(newest.exists(within: 5) && newest.isHittableOnScreen,
                       "the feed opens at the newest message")
 
         let tabs = app.tabBars.firstMatch
         let agentsTab = tabs.buttons["Agents"]
         XCTAssertTrue(agentsTab.exists(within: 5))
         agentsTab.tap()
-        XCTAssertTrue(newest.gone(within: 5) || !newest.isHittable,
+        XCTAssertTrue(newest.gone(within: 5) || !newest.isHittableOnScreen,
                       "the Agents tab should cover Gram")
         let gramTab = tabs.buttons["Gram"]
         XCTAssertTrue(gramTab.exists(within: 5))
         gramTab.tap()
-        XCTAssertTrue(newest.exists(within: 5) && newest.isHittable,
+        XCTAssertTrue(newest.exists(within: 5) && newest.isHittableOnScreen,
                       "back on Gram, the feed is still at the newest message")
         XCTAssertTrue(waitForCount(messages, 12, timeout: 2), "coming back loads nothing; feed says \(messages.value ?? "nil")")
 
@@ -617,7 +617,7 @@ final class GramTests: XCTestCase {
         let previousTop = app.staticTexts.matching(
             NSPredicate(format: "label BEGINSWITH %@", "Picked up the deploy ticket.")).firstMatch
         waitForPlaceRestored(app, at: "g9")
-        XCTAssertTrue(previousTop.exists(within: 3) && previousTop.isHittable,
+        XCTAssertTrue(previousTop.exists(within: 3) && previousTop.isHittableOnScreen,
                       "the message that was on top should stay on screen after the older page lands")
         // Kept: let a chained fetch, if any, land: the count must stay at exactly one page.
         Thread.sleep(forTimeInterval: 2)
@@ -666,8 +666,10 @@ final class GramTests: XCTestCase {
         let feed = app.scrollViews["gram-feed"]
         XCTAssertTrue(feed.exists(within: 10), "the Gram feed should load")
         func onScreen(_ element: XCUIElement) -> Bool {
-            element.exists && element.isHittable
-                && element.frame.minY >= feed.frame.minY && element.frame.maxY <= feed.frame.maxY
+            guard element.exists else { return false }
+            let frame = element.frame
+            guard !frame.isEmpty, frame.minY >= feed.frame.minY, frame.maxY <= feed.frame.maxY else { return false }
+            return element.isHittableOnScreen
         }
         let newest = app.staticTexts["Great, ship it."]
         XCTAssertTrue(newest.exists(within: 5), "the newest message should be laid out")
@@ -693,7 +695,7 @@ final class GramTests: XCTestCase {
         // negative check that the feed does NOT move away.
         Thread.sleep(forTimeInterval: 1)
         XCTAssertTrue(onScreen(newest), "the feed should stay at the newest message")
-        XCTAssertFalse(olderOldest.isHittable, "the feed should not be at the oldest messages")
+        XCTAssertFalse(olderOldest.isHittableOnScreen, "the feed should not be at the oldest messages")
     }
 
     // MARK: - Render budget
@@ -725,7 +727,7 @@ final class GramTests: XCTestCase {
         let feed = app.scrollViews["gram-feed"]
         XCTAssertTrue(feed.exists(within: 10), "the Gram feed should load")
         let newest = app.descendants(matching: .any)["gram-bubble-gt12"]
-        XCTAssertTrue(newest.exists(within: 10) && newest.isHittable, "the feed opens at the newest message")
+        XCTAssertTrue(newest.exists(within: 10) && newest.isHittableOnScreen, "the feed opens at the newest message")
         // Let the opening settle: the landing, the pictures on screen fetching and decoding.
         let before = settledRowRenders(app)
         // Kept: the pauses pace the swipes so each one's pictures cross the edges as a reader's would.
@@ -791,11 +793,11 @@ final class GramTests: XCTestCase {
         }
         XCTAssertTrue(revealed, "reaching the top should draw the older saved messages; says \(drawn.value ?? "nil")")
         let previousTop = app.descendants(matching: .any)["gram-saved-gs11"]
-        XCTAssertTrue(previousTop.exists(within: 3) && previousTop.isHittable,
+        XCTAssertTrue(previousTop.exists(within: 3) && previousTop.isHittableOnScreen,
                       "the saved message that was on top should stay on screen after the reveal")
         let oldest = app.descendants(matching: .any)["gram-saved-gs1"]
-        for _ in 0..<10 where !oldest.isHittable { feed.swipeDown(velocity: .slow) }
-        XCTAssertTrue(oldest.isHittable, "scrolling up reaches the oldest saved message")
+        for _ in 0..<10 where !oldest.isHittableOnScreen { feed.swipeDown(velocity: .slow) }
+        XCTAssertTrue(oldest.isHittableOnScreen, "scrolling up reaches the oldest saved message")
     }
 
     // MARK: - Search paging
@@ -904,8 +906,8 @@ final class GramTests: XCTestCase {
         XCTAssertTrue(readMore.exists(within: 5), "a long report should fold with Read more")
         XCTAssertFalse(showLess.exists, "a folded report offers Read more, not Show less")
         // The feed opens at the first unread message, which is this report.
-        for _ in 0..<3 where !readMore.isHittable { app.swipeDown() }
-        XCTAssertTrue(readMore.isHittable, "Read more should be reachable")
+        for _ in 0..<3 where !readMore.isHittableOnScreen { app.swipeDown() }
+        XCTAssertTrue(readMore.isHittableOnScreen, "Read more should be reachable")
 
         // The report is exposed ONCE: the fold measures it with hidden copies, which must
         // not reach VoiceOver (they did once, and read the report three times).
@@ -928,7 +930,7 @@ final class GramTests: XCTestCase {
 
         attach(app, "gram-read-more-expanded")
 
-        for _ in 0..<3 where !showLess.isHittable { app.swipeDown() }
+        for _ in 0..<3 where !showLess.isHittableOnScreen { app.swipeDown() }
         showLess.tap()
         XCTAssertTrue(readMore.exists(within: 3), "Show less folds the report back to Read more")
         XCTAssertFalse(showLess.exists, "a folded report has no Show less")
@@ -1191,7 +1193,7 @@ final class GramTests: XCTestCase {
         let status = refreshStatus(app)
         XCTAssertTrue(waitForRefreshStatus(status, ["Up to date", "Refreshed"], timeout: 15),
                       "a manual refresh should end in its plain result, got \(describe(status))")
-        XCTAssertTrue(status.isHittable, "the refresh result should be visible where Refresh was tapped")
+        XCTAssertTrue(status.isHittableOnScreen, "the refresh result should be visible where Refresh was tapped")
         attach(app, "gram-refresh-status")
     }
 
@@ -1226,7 +1228,7 @@ final class GramTests: XCTestCase {
         let status = refreshStatus(app)
         XCTAssertTrue(waitForRefreshStatus(status, ["Refresh failed. Showing the last loaded messages."], timeout: 15),
                       "a failed refresh should say so where it was tapped, got \(describe(status))")
-        XCTAssertTrue(status.isHittable, "the failure should be visible where Refresh was tapped")
+        XCTAssertTrue(status.isHittableOnScreen, "the failure should be visible where Refresh was tapped")
         attach(app, "gram-refresh-failed")
     }
 
@@ -1273,7 +1275,7 @@ final class GramTests: XCTestCase {
         // Let the scroll settle: the oldest bubble stops moving.
         XCTAssertTrue(oldest.exists(within: 3))
         oldestBubble.waitForSettledFrame()
-        XCTAssertTrue(oldest.isHittable,
+        XCTAssertTrue(oldest.isHittableOnScreen,
                       "at the top, the oldest loaded message is on screen and hittable")
 
         let pill = app.buttons["gram-header-pill"]
@@ -1300,7 +1302,7 @@ final class GramTests: XCTestCase {
         let app = launchGram()
         let card = attachmentCard(app, message: "g2")
         XCTAssertTrue(card.exists(within: 10), "the zip should draw as a file card")
-        for _ in 0..<3 where !card.isHittable { app.swipeUp() }
+        for _ in 0..<3 where !card.isHittableOnScreen { app.swipeUp() }
         XCTAssertEqual(card.label, "Open amigo-poc-scaffold.zip", "the card is one button that opens the file")
         let bubble = app.descendants(matching: .any)["gram-bubble-g2"]
         XCTAssertEqual(bubble.descendants(matching: .button).matching(identifier: "gram-attachment-open").count, 1,
@@ -1323,7 +1325,7 @@ final class GramTests: XCTestCase {
         let app = launchGram()
         let card = attachmentCard(app, message: "g2")
         XCTAssertTrue(card.exists(within: 10), "the zip should draw as a file card")
-        for _ in 0..<3 where !card.isHittable { app.swipeUp() }
+        for _ in 0..<3 where !card.isHittableOnScreen { app.swipeUp() }
 
         card.press(forDuration: 1.2)
         let save = app.buttons["Save to Files"].firstMatch
@@ -1342,7 +1344,7 @@ final class GramTests: XCTestCase {
         XCTAssertTrue(bubble.exists(within: 10), "the file-only expired message should draw")
         let card = bubble.descendants(matching: .any)["gram-attachment-expired"].firstMatch
         reveal(card, in: app, older: true)
-        XCTAssertTrue(card.exists && card.isHittable, "the expired file should draw as a card on screen")
+        XCTAssertTrue(card.isHittableOnScreen, "the expired file should draw as a card on screen")
         XCTAssertEqual(card.label, "trend-chart.png, no longer available")
         XCTAssertNotEqual(card.elementType, .button, "an expired file is not a button")
         XCTAssertEqual(bubble.descendants(matching: .button).count, 0, "nothing in the expired card opens")
@@ -1389,7 +1391,7 @@ final class GramTests: XCTestCase {
         let app = launchGram(environment: ["HERDR_MOCK_GRAM_EXPIRE_SAVED": "1"])
         let card = attachmentCard(app, message: "g2")
         XCTAssertTrue(card.exists(within: 10), "precondition: the zip is a live file card")
-        for _ in 0..<3 where !card.isHittable { app.swipeUp() }
+        for _ in 0..<3 where !card.isHittableOnScreen { app.swipeUp() }
         card.press(forDuration: 1.2)
         let save = app.buttons["Save"].firstMatch
         XCTAssertTrue(save.exists(within: 5), "the message menu offers Save")
@@ -1517,7 +1519,7 @@ final class GramTests: XCTestCase {
         for swipe in 0...12 {
             if element.exists {
                 let frame = waitForStable(timeout: 3, interval: 0.25) { element.frame }.value
-                if frame.minY >= headerBottom, frame.maxY <= feedFrame.maxY, element.isHittable { return }
+                if frame.minY >= headerBottom, frame.maxY <= feedFrame.maxY, element.isHittableOnScreen { return }
             }
             guard swipe < 12 else { return }
             if older { feed.swipeDown(velocity: .slow) } else { feed.swipeUp(velocity: .slow) }
@@ -1570,7 +1572,7 @@ final class GramTests: XCTestCase {
         let app = launchGram(environment: ["HERDR_MOCK_GRAM_HTML": "1"])
         let card = attachmentCard(app, message: "gh1")
         XCTAssertTrue(card.exists(within: 10), "the HTML file should draw as a file card")
-        for _ in 0..<3 where !card.isHittable { app.swipeUp() }
+        for _ in 0..<3 where !card.isHittableOnScreen { app.swipeUp() }
         let done = app.buttons["Done"].firstMatch
         let gone = NSPredicate(format: "exists == false")
         for open in 1...2 {
@@ -1603,7 +1605,7 @@ final class GramTests: XCTestCase {
         XCTAssertTrue(waitForPredicate(landed, object: newest, timeout: 5), "the feed opens at the newest message")
         let card = attachmentCard(app, message: "g3")
         XCTAssertTrue(card.exists, "the image row is drawn")
-        XCTAssertFalse(card.isHittable, "precondition: the image sits above the fold")
+        XCTAssertFalse(card.isHittableOnScreen, "precondition: the image sits above the fold")
 
         // Kept: past the landing, the prefetch delay and the probe's poll; an off-screen
         // fetch must NOT have happened in that window.
@@ -1613,7 +1615,7 @@ final class GramTests: XCTestCase {
                       "an image card off screen must not fetch; probe says \(calls.label)")
 
         reveal(card, in: app, older: true)
-        XCTAssertTrue(card.isHittable, "scrolling up should bring the image on screen")
+        XCTAssertTrue(card.isHittableOnScreen, "scrolling up should bring the image on screen")
         XCTAssertTrue(waitForGetFileCalls(calls, "g3", 1, timeout: 5),
                       "on screen, the card fetches its preview once; probe says \(calls.label)")
         XCTAssertTrue(waitForLabel(probe(app, "gram-image-preview-g3"), matching: "preview", timeout: 8),
@@ -1756,7 +1758,7 @@ final class GramTests: XCTestCase {
         let app = launchGram(environment: ["HERDR_MOCK_GRAM_READ": "1"])
         let newest = app.descendants(matching: .any)["gram-bubble-g1"]
         XCTAssertTrue(newest.exists(within: 10))
-        XCTAssertTrue(newest.isHittable, "the feed opens at the newest message")
+        XCTAssertTrue(newest.isHittableOnScreen, "the feed opens at the newest message")
         let field = app.textViews["gram-composer-input"]
         field.tap()
         let keyboard = app.keyboards.firstMatch
@@ -1765,7 +1767,7 @@ final class GramTests: XCTestCase {
         }
         field.typeText("ok")
         let card = app.descendants(matching: .any)["composer-card"].firstMatch
-        let settled = NSPredicate { _, _ in newest.isHittable && newest.frame.maxY <= card.frame.minY + 1 }
+        let settled = NSPredicate { _, _ in newest.exists && newest.frame.maxY <= card.frame.minY + 1 && newest.isHittableOnScreen }
         XCTAssertTrue(waitForPredicate(settled, object: nil, timeout: 3),
                        "the newest message should stay visible above the composer")
         XCTAssertFalse(app.buttons["gram-new-messages"].exists, "nothing new arrived: no pill")
@@ -1801,7 +1803,7 @@ final class GramTests: XCTestCase {
         XCTAssertEqual(send.frame.maxY, sendBottom, accuracy: 2)
         XCTAssertLessThanOrEqual(threeLines.maxY, send.frame.minY + 1,
                                  "wrapped text moves above a toolbar holding the buttons")
-        XCTAssertTrue(send.isHittable)
+        XCTAssertTrue(send.isHittableOnScreen)
         attach(app, "gram-composer-three-lines")
 
         // The pull-to-expand editor: the handle appears at three lines, a tap opens a
@@ -1829,6 +1831,6 @@ final class GramTests: XCTestCase {
                        "past five lines the text scrolls instead of growing")
         XCTAssertEqual(send.frame.maxY, sendBottom, accuracy: 2)
         XCTAssertTrue((field.value as? String)?.contains("seven") == true)
-        XCTAssertTrue(send.isHittable)
+        XCTAssertTrue(send.isHittableOnScreen)
     }
 }

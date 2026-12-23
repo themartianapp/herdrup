@@ -133,7 +133,7 @@ final class DesktopReferenceShots: DesktopReferenceCaptureCase {
         // swipes pin the list against its end.
         let roster = app.scrollViews["agent-roster-scroll"]
         let last = row(app, "w2:p9")
-        for _ in 0..<12 where !(last.exists && last.isHittable) { roster.swipeUp() }
+        for _ in 0..<12 where !last.isHittableOnScreen { roster.swipeUp() }
         for _ in 0..<3 { roster.swipeUp() }
         XCTAssertTrue(last.waitForHittable(timeout: 5), "the last row should be on screen")
         XCTAssertTrue(pill.exists(within: 5), "the pill should show once the waiting rows are out of sight")
@@ -151,7 +151,7 @@ final class DesktopReferenceShots: DesktopReferenceCaptureCase {
         toggle.tap()
         let show = app.buttons["Show sidebar"].firstMatch
         XCTAssertTrue(show.waitForHittable(timeout: 10), "the detail should show the Show sidebar button")
-        XCTAssertFalse(row(app, "w1:p1").isHittable, "collapsing should hide the sidebar roster")
+        XCTAssertFalse(row(app, "w1:p1").isHittableOnScreen, "collapsing should hide the sidebar roster")
         capture(app, device: device, state: "needs-you-rail")
     }
 

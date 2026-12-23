@@ -124,7 +124,7 @@ final class TopicsTests: XCTestCase {
         let window = app.windows.firstMatch.frame
         // The message is built only on failure: frames plus the element tree name what covers
         // the composer's hit point.
-        XCTAssertTrue(poll(5, every: 0.3) { field.isHittable },
+        XCTAssertTrue(field.waitForHittable(timeout: 5),
                       "the composer stays reachable over the keyboard: field \(field.frame) keyboard \(keyboard.frame) window \(window)\n\(app.debugDescription)")
         _ = poll(3, every: 0.3) { field.frame.maxY <= keyboard.frame.minY + 1 }
         let shot = XCTAttachment(screenshot: app.screenshot())
@@ -262,11 +262,11 @@ final class TopicsTests: XCTestCase {
         let title = app.staticTexts["topic-chat-title"].firstMatch
         let opening = app.staticTexts["Draft the term sheet comparison for Diokan."].firstMatch
         let openingInView = {
-            opening.exists && opening.isHittable && opening.frame.minY >= title.frame.maxY
-                && opening.frame.maxY <= input.frame.minY
+            opening.exists && opening.frame.minY >= title.frame.maxY
+                && opening.frame.maxY <= input.frame.minY && opening.isHittableOnScreen
         }
         let latest = app.staticTexts["Clause 24 holds on the base case."].firstMatch
-        XCTAssertTrue(poll(10, every: 0.3) { latest.exists && latest.isHittable },
+        XCTAssertTrue(latest.waitForHittable(timeout: 10),
                       "precondition: the topic opens on its newest reply")
         XCTAssertFalse(openingInView(), "precondition: the opening message is out of view")
         // Scroll back to the opening message (the oldest: swiping stops once it shows).
@@ -300,7 +300,7 @@ final class TopicsTests: XCTestCase {
         XCTAssertEqual(input.value as? String, "keep me", "and what was typed")
         XCTAssertTrue(poll(3, every: 0.2) { openingInView() },
                       "the transcript keeps its place: the opening message is still in view")
-        XCTAssertFalse(latest.exists && latest.isHittable, "not thrown back to the newest reply")
+        XCTAssertFalse(latest.isHittableOnScreen, "not thrown back to the newest reply")
         attach(app, "topics-resize-scrolled-after")
     }
 
@@ -615,7 +615,7 @@ final class TopicsTests: XCTestCase {
             return
         }
         XCTAssertTrue(terminal.exists(within: 5), "the topic's header offers the Terminal")
-        XCTAssertTrue(terminal.isHittable)
+        XCTAssertTrue(terminal.isHittableOnScreen)
         attach(app, "topics-phone-terminal-button")
         terminal.tap()
         let terminalSegment = app.buttons["chat-switch-terminal"]

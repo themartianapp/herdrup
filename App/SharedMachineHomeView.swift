@@ -22,10 +22,9 @@ struct SharedMachineHomeView: View {
     @State private var tab: GuestHomeView.Tab = .agents
     @State private var openingSyncedID: AccountShare.ID?
     @State private var syncedOpenError: String?
-    /// The share whose pane is open, and whether it was opened from the one-share home. An
-    /// account sync can add or drop shares at any time: switching between the two homes then
-    /// would destroy the pane being used, so the switch waits until it closes (#1395).
-    @State private var openPane: (share: GuestAccess.ID, single: Bool)?
+    /// Holds back a switch between the one-share home and the machine list while any share has
+    /// an open pane or pending folder navigation (#1395, #1410, #1411).
+    @State private var homeSwitch = SharedMachineHomeSwitch()
     @Environment(\.displayScale) private var displayScale
 
     init(access: GuestAccess, connect: @escaping (GuestAccess) throws -> GuestConnection = GuestConnection.open,
@@ -53,11 +52,7 @@ struct SharedMachineHomeView: View {
 
     /// The share shown as the whole home, or nil for the machine's list of shares.
     private var singleHome: GuestAccess? {
-        let peers = self.peers
-        if let openPane, let peer = peers.first(where: { $0.id == openPane.share }) {
-            return openPane.single ? peer : nil
-        }
-        return peers.count == 1 && syncedShares.isEmpty ? peers.first : nil
+        homeSwitch.singleHome(peers: peers, syncedCount: syncedShares.count)
     }
 
     var body: some View {
@@ -83,8 +78,12 @@ struct SharedMachineHomeView: View {
         let synced = self.syncedShares
         if let only = singleHome {
             GuestHomeView(access: only, connect: { try inbox.connection(for: only) }, inbox: inbox,
+                          onOpenGram: { _ in tab = .gram },
                           onBack: onBack, onConnectOwnMachine: onConnectOwnMachine, onLeave: leftShare,
-                          onPaneOpen: { openPane = $0 ? (only.id, true) : nil })
+                          onPaneOpen: { active in
+                              if active { tab = .agents }
+                              homeSwitch.setHold(active, for: only.id, inSingleHome: true)
+                          })
                 .id(only.id)
         } else {
             let lead = peers.first ?? access
@@ -120,7 +119,7 @@ struct SharedMachineHomeView: View {
                                               onOpenGram: { _ in tab = .gram },
                                               embedded: true, onBack: nil, onLeave: leftShare,
                                               statusBoard: statuses,
-                                              onPaneOpen: { openPane = $0 ? (peer.id, false) : nil })
+                                              onPaneOpen: { homeSwitch.setHold($0, for: peer.id, inSingleHome: false) })
                             }
                             ForEach(synced) { share in
                                 syncedShareRow(share)

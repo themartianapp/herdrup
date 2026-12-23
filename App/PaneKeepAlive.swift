@@ -119,6 +119,17 @@ struct PaneKeepAliveContainer: View {
     /// Optional prompt log store & navigation for the pane header capsule clock button.
     var promptLog: PromptLogStore? = nil
     var promptLogOpener: PromptLogOpener? = nil
+    /// Optional opener for a newly created shell terminal from a pane's More menu.
+    var onOpenTerminal: ((SessionTerminal) -> Void)? = nil
+    /// The home's plain-shell terminal list and the right toolbar's machine scope. Plain
+    /// values compared by `PaneKeepAliveSlot`, never environment values: this container is
+    /// rebuilt on every keyboard frame, and a hidden pane must not redraw with it.
+    var sessionTerminals: SessionTerminalsStore? = nil
+    var toolsMachineScope: String = ""
+    /// Whether the overlay sidebar owns the window's leading edge, so the front pane must not
+    /// run its own `EdgeSwipeBack`. A plain value compared by `PaneKeepAliveSlot`, never an
+    /// environment value: this container is rebuilt on every keyboard frame.
+    var sidebarOwnsLeadingEdge = false
 
     var body: some View {
         ZStack {
@@ -133,7 +144,11 @@ struct PaneKeepAliveContainer: View {
                     isForeground: isForeground,
                     onNavigate: { onNavigate(slot, $0) },
                     onClose: onClose,
-                    promptLog: promptLog)
+                    promptLog: promptLog,
+                    onOpenTerminal: onOpenTerminal,
+                    sessionTerminals: sessionTerminals,
+                    toolsMachineScope: toolsMachineScope,
+                    sidebarOwnsLeadingEdge: sidebarOwnsLeadingEdge)
                     .equatable()
                     // STABLE identity — the pane id, NEVER a swipe-varying `currentID`. So a
                     // swipe or an LRU reorder flips visibility without giving the subtree a new
@@ -190,6 +205,10 @@ private struct PaneKeepAliveSlot: View, Equatable {
     let onNavigate: (Int) -> Void
     let onClose: () -> Void
     let promptLog: PromptLogStore?
+    let onOpenTerminal: ((SessionTerminal) -> Void)?
+    let sessionTerminals: SessionTerminalsStore?
+    let toolsMachineScope: String
+    let sidebarOwnsLeadingEdge: Bool
 
     var body: some View {
         TerminalPaneContent(
@@ -201,7 +220,11 @@ private struct PaneKeepAliveSlot: View, Equatable {
             isForeground: isForeground,
             onNavigate: onNavigate,
             onClose: onClose,
-            promptLog: promptLog)
+            promptLog: promptLog,
+            onOpenTerminal: onOpenTerminal,
+            sessionTerminals: sessionTerminals,
+            toolsMachineScope: toolsMachineScope,
+            sidebarOwnsLeadingEdge: sidebarOwnsLeadingEdge)
     }
 
     nonisolated static func == (lhs: PaneKeepAliveSlot, rhs: PaneKeepAliveSlot) -> Bool {
@@ -214,6 +237,10 @@ private struct PaneKeepAliveSlot: View, Equatable {
                 && lhs.slot.initialReply == rhs.slot.initialReply
                 && lhs.client === rhs.client
                 && lhs.promptLog === rhs.promptLog
+                && (lhs.onOpenTerminal != nil) == (rhs.onOpenTerminal != nil)
+                && lhs.sessionTerminals === rhs.sessionTerminals
+                && lhs.toolsMachineScope == rhs.toolsMachineScope
+                && lhs.sidebarOwnsLeadingEdge == rhs.sidebarOwnsLeadingEdge
         }
     }
 }

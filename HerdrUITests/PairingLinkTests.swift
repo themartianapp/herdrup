@@ -158,7 +158,7 @@ final class PairingLinkTests: XCTestCase {
         let byID = app.buttons[identifier]
         let button = byID.exists(within: 5) ? byID : app.buttons["Paste"].firstMatch
         XCTAssertTrue(button.exists(within: 10), "a Paste pairing code button should show")
-        for _ in 0..<4 where !button.isHittable { app.swipeUp() }
+        for _ in 0..<4 where !button.isHittableOnScreen { app.swipeUp() }
         button.tap()
     }
 

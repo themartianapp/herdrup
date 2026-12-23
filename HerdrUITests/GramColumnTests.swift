@@ -155,7 +155,7 @@ final class GramColumnTests: XCTestCase {
         let settled = poll(15, every: 0.2) { finished.evaluate(with: status) }
         let shown = status.exists ? status.label : "no status"
         XCTAssertTrue(settled, "the banner should show the refresh result, got \(shown)")
-        XCTAssertTrue(status.isHittable, "the banner's result should be on screen")
+        XCTAssertTrue(status.isHittableOnScreen, "the banner's result should be on screen")
         record(app, "gram-refresh-status-wide")
     }
 
