@@ -258,6 +258,23 @@ final class ChatUXSmokeTests: XCTestCase {
         row.tap()
     }
 
+    /// Picks the front pane's `chat-tools-toggle` button when kept-alive panes are mounted
+    /// behind it.
+    private func tapFrontToolsToggle(in app: XCUIApplication) {
+        var target: XCUIElement?
+        _ = poll(5, every: 0.1) {
+            let matches = app.buttons.matching(identifier: "chat-tools-toggle").allElementsBoundByIndex
+            if let visible = matches.first(where: { $0.exists && $0.isHittable }) {
+                target = visible
+                return true
+            }
+            return false
+        }
+        let button = target ?? app.buttons["chat-tools-toggle"].firstMatch
+        XCTAssertTrue(button.exists(within: 5), app.debugDescription)
+        button.tap()
+    }
+
     func testRightToolbarKeepsTabAndTerminalPerAgentAcrossSwitch() {
         let wide = UIDevice.current.userInterfaceIdiom == .pad
         if wide {
@@ -268,12 +285,11 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["chat-model"].exists(within: 12), app.debugDescription)
 
         let panel = element(app, "chat-tools-panel")
-        let toggle = app.buttons["chat-tools-toggle"]
         let toolTitle = app.staticTexts["chat-tools-title"].firstMatch
         let copy = app.buttons["chat-tool-terminal-copy-pane-id"]
         let create = app.buttons["chat-tool-terminal-new"]
 
-        toggle.tap()
+        tapFrontToolsToggle(in: app)
         app.buttons["chat-tool-terminal"].tap()
         XCTAssertTrue(create.exists(within: 5), app.debugDescription)
         let agentCopyLabel = copy.label
@@ -316,7 +332,7 @@ final class ChatUXSmokeTests: XCTestCase {
         } else {
             // Phone width: never open a covering panel on return, but remember the terminal for when opened.
             XCTAssertTrue(panel.gone(within: 5), "Phone width must not restore a covering tools panel")
-            toggle.tap()
+            tapFrontToolsToggle(in: app)
             XCTAssertTrue(panel.exists(within: 5), app.debugDescription)
             XCTAssertEqual(toolTitle.label, "Terminal")
             XCTAssertTrue(poll(5, every: 0.1) { copy.exists && copy.label == shellCopyLabel },

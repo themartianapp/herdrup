@@ -51,8 +51,8 @@ final class SessionTerminalsStore {
     /// Binds the store to the current host/session scope for one-shot legacy migration.
     func attach(hostKey: String, isDefaultSession: Bool) {
         if !self.hostKey.isEmpty, self.hostKey != hostKey {
-            terminals = []
-            listState = .pending
+            if !terminals.isEmpty { terminals = [] }
+            if listState != .pending { listState = .pending }
         }
         self.hostKey = hostKey
         self.isDefaultSession = isDefaultSession
@@ -62,7 +62,7 @@ final class SessionTerminalsStore {
     /// follow-up read instead of racing.
     func refresh(client: HerdrClient) async {
         if client.actsAsGuest {
-            terminals = []
+            if !terminals.isEmpty { terminals = [] }
             if listState != .unsupported { listState = .unsupported }
             return
         }
@@ -100,7 +100,7 @@ final class SessionTerminalsStore {
             } catch let api as APIError where HerdrClient.isUnknownMethod(api, "pane.list")
                 || api.code == "guest_forbidden"
                 || api.code == "forbidden" {
-                terminals = []
+                if !terminals.isEmpty { terminals = [] }
                 if listState != .unsupported { listState = .unsupported }
                 refreshQueued = false
                 return

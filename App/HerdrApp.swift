@@ -6994,6 +6994,10 @@ struct TerminalPaneContent: View {
     /// Back out to the agents list (header chevron / left-edge swipe). Replaces the old
     /// NavigationStack `dismiss` now that panes live in a keep-alive container, not a push.
     let onClose: () -> Void
+    /// Optional opener for a newly created shell terminal from the More menu. Passed directly
+    /// through `PaneKeepAliveSlot` (never via `EnvironmentValues`, because a closure is not
+    /// `Equatable` and would redraw every kept-alive pane on every home render).
+    let onOpenTerminal: ((SessionTerminal) -> Void)?
     @State private var reply: String
     @StateObject private var composerKeyboard = ComposerKeyboard()
     /// Every staged attachment, in paste order. Each sends as its own gram message and
@@ -7320,7 +7324,6 @@ struct TerminalPaneContent: View {
     /// transient `transcript_unsupported` refusals.
     @State private var showingPromptHistory = false
     @Environment(SessionTerminalsStore.self) private var sessionTerminals: SessionTerminalsStore?
-    @Environment(\.paneTerminalOpener) private var paneTerminalOpener
 
     private var findRequest: FindRequest? {
         guard findOpen else { return nil }
@@ -7343,7 +7346,8 @@ struct TerminalPaneContent: View {
     init(client: HerdrClient, paneID: String, title: String, agent: AgentInfo? = nil,
          initialReply: String = "", isForeground: Bool = true,
          onNavigate: @escaping (Int) -> Void = { _ in }, onClose: @escaping () -> Void = {},
-         promptLog: PromptLogStore? = nil) {
+         promptLog: PromptLogStore? = nil,
+         onOpenTerminal: ((SessionTerminal) -> Void)? = nil) {
         self.client = client
         self.paneID = paneID
         self.title = title
@@ -7351,6 +7355,7 @@ struct TerminalPaneContent: View {
         self.onNavigate = onNavigate
         self.onClose = onClose
         self.promptLog = promptLog
+        self.onOpenTerminal = onOpenTerminal
         _agent = State(initialValue: agent)
         _localWakePhase = State(initialValue: agent?.isHibernated == true
             ? .sleeping(sinceUnixMs: agent?.hibernatedSinceUnixMs)
@@ -8208,6 +8213,7 @@ struct TerminalPaneContent: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel(toolsVisible ? "Hide chat tools" : "Show chat tools")
                         .accessibilityIdentifier("chat-tools-toggle")
+                        .accessibilityHidden(!isForeground)
                     }
                 }
                 .padding(.top, 2).padding(.bottom, 10)
@@ -8453,7 +8459,7 @@ struct TerminalPaneContent: View {
                             let terminal = try await sessionTerminals.createTerminal(
                                 client: client, cwd: agent?.cwd, focus: true
                             )
-                            paneTerminalOpener?(terminal)
+                            onOpenTerminal?(terminal)
                         } catch {
                             setActionNote("couldn't open a terminal: \(error)")
                         }

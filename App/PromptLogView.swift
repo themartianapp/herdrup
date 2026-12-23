@@ -31,11 +31,15 @@ final class PromptLogStore: ObservableObject {
     }
 
     func setPopoverPresented(_ presented: Bool, for sourceID: String) {
-        popoverState.setPresented(presented, for: sourceID)
+        var next = popoverState
+        next.setPresented(presented, for: sourceID)
+        if next != popoverState { popoverState = next }
     }
 
     func dismissPopover() {
-        popoverState.dismiss()
+        var next = popoverState
+        next.dismiss()
+        if next != popoverState { popoverState = next }
     }
 
     /// Supported, or not known yet: worth reading again.

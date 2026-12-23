@@ -135,7 +135,8 @@ struct PaneKeepAliveContainer: View {
                     isForeground: isForeground,
                     onNavigate: { onNavigate(slot, $0) },
                     onClose: onClose,
-                    promptLog: promptLog)
+                    promptLog: promptLog,
+                    onOpenTerminal: onOpenTerminal)
                     .equatable()
                     // STABLE identity — the pane id, NEVER a swipe-varying `currentID`. So a
                     // swipe or an LRU reorder flips visibility without giving the subtree a new
@@ -153,7 +154,6 @@ struct PaneKeepAliveContainer: View {
             }
         }
         .environment(\.panePromptLogOpener, promptLogOpener)
-        .environment(\.paneTerminalOpener, onOpenTerminal)
     }
 }
 
@@ -161,19 +161,10 @@ private struct PanePromptLogKey: EnvironmentKey {
     static let defaultValue: PromptLogOpener? = nil
 }
 
-private struct PaneTerminalOpenerKey: EnvironmentKey {
-    static let defaultValue: ((SessionTerminal) -> Void)? = nil
-}
-
-extension EnvironmentValues {
+private extension EnvironmentValues {
     var panePromptLogOpener: PromptLogOpener? {
         get { self[PanePromptLogKey.self] }
         set { self[PanePromptLogKey.self] = newValue }
-    }
-
-    var paneTerminalOpener: ((SessionTerminal) -> Void)? {
-        get { self[PaneTerminalOpenerKey.self] }
-        set { self[PaneTerminalOpenerKey.self] = newValue }
     }
 }
 
@@ -202,6 +193,7 @@ private struct PaneKeepAliveSlot: View, Equatable {
     let onNavigate: (Int) -> Void
     let onClose: () -> Void
     let promptLog: PromptLogStore?
+    let onOpenTerminal: ((SessionTerminal) -> Void)?
 
     var body: some View {
         TerminalPaneContent(
@@ -213,7 +205,8 @@ private struct PaneKeepAliveSlot: View, Equatable {
             isForeground: isForeground,
             onNavigate: onNavigate,
             onClose: onClose,
-            promptLog: promptLog)
+            promptLog: promptLog,
+            onOpenTerminal: onOpenTerminal)
     }
 
     nonisolated static func == (lhs: PaneKeepAliveSlot, rhs: PaneKeepAliveSlot) -> Bool {
@@ -226,6 +219,7 @@ private struct PaneKeepAliveSlot: View, Equatable {
                 && lhs.slot.initialReply == rhs.slot.initialReply
                 && lhs.client === rhs.client
                 && lhs.promptLog === rhs.promptLog
+                && (lhs.onOpenTerminal != nil) == (rhs.onOpenTerminal != nil)
         }
     }
 }
