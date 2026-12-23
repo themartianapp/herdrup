@@ -77,7 +77,8 @@ struct GuestHomeView: View {
     /// Where the row posts its state in a word or two ("omp · idle", "unavailable"), for
     /// the machine's Settings list; nil when nothing lists it.
     let statusBoard: GuestShareStatusBoard?
-    /// Told when this share's pane opens and closes, so the machine home stays as it is under it.
+    /// Told when this share holds or releases the machine home (open pane or pending folder
+    /// notification), so the machine home stays as it is under it.
     let onPaneOpen: ((Bool) -> Void)?
     let pollInterval: Duration
     let embedded: Bool
@@ -167,13 +168,20 @@ struct GuestHomeView: View {
     /// This agent's Gram is in the inbox: the agent page offers its Gram button.
     private var hasGram: Bool { inbox.shares.contains { $0.id == access.id } }
 
+    /// True while this share's pane is open or a tapped folder notification is waiting for its
+    /// roster, so a deferred machine-home switch waits until navigation settles (#1410).
+    private var holdsHome: Bool {
+        SharedMachineHomeSwitch.shareHoldsHome(showingPane: showingPane, folderNavigation: folderNav)
+    }
+
     /// The agent page's Gram button, and a tapped Gram push: the Gram tab, on this agent.
+    /// Always notifies `onOpenGram` too so if closing the pane lets a deferred switch to the
+    /// machine list happen, the machine home lands on its Gram tab (#1410).
     private func openGram() {
         inbox.selection = .grant(access.id)
         showingPane = false
-        if embedded {
-            onOpenGram?(access)
-        } else {
+        onOpenGram?(access)
+        if !embedded {
             tab = .gram
         }
     }
@@ -273,7 +281,9 @@ struct GuestHomeView: View {
         .onChange(of: showingPane) {
             // Read now, not the changed value: a notification may already have reopened it.
             if !showingPane { folderNav.close() }
-            onPaneOpen?(showingPane)
+        }
+        .onChange(of: holdsHome) {
+            onPaneOpen?(holdsHome)
         }
         .onChange(of: hasGram) { _, has in
             guard has, pendingGram else { return }
