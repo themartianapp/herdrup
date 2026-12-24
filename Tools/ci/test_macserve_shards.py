@@ -41,8 +41,9 @@ import tempfile
 import textwrap
 import unittest
 
+from changed_tests import IPHONE_SHARDS
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-IPHONE_SHARDS = ("iphone-terminal", "iphone-app")
 SMOKE_SHARD = "smoke"
 STAGED_IPHONE_SHARD = "iphone-3"
 FONT_SHARD = "font"
@@ -58,11 +59,12 @@ MAX_SELECTORS = 32
 
 
 def test_classes(target):
-    """{class: {test method names}} for the XCTestCase subclasses under ROOT/target."""
+    """{class: {test method names}} for the classes with tests under ROOT/target: any
+    top-level class, whatever it inherits from. An indented one is a helper inside a test class."""
     classes = {}
     for path in sorted((ROOT / target).rglob("*.swift")):
         source = path.read_text()
-        heads = list(re.finditer(r"^\s*(?:@\w+\s+)*(?:[a-z]\w*(?:\(\w+\))?\s+)*class\s+(\w+)\s*:\s*\w*Case\b", source, re.M))
+        heads = list(re.finditer(r"^(?:@\w+\s+)*(?:[a-z]\w*(?:\(\w+\))?\s+)*class\s+(\w+)\s*:", source, re.M))
         for index, head in enumerate(heads):
             end = heads[index + 1].start() if index + 1 < len(heads) else len(source)
             methods = set(re.findall(r"func\s+(test\w*)\s*\(", source[head.start():end]))
