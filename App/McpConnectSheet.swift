@@ -91,6 +91,18 @@ final class McpConnectSheetModel: ObservableObject {
         selected.contains(McpConnectModel.agentSelectionKey(machineID: machineID, terminalID: terminalID))
     }
 
+    func handleSignedOut() {
+        machines = []
+        code = ""
+        label = ""
+        searchQuery = ""
+        selected = []
+        busy = false
+        ended = false
+        problem = nil
+        phase = .signedOut
+    }
+
     func load() async {
         switch pending.source {
         case .invalidLink(let message):
@@ -106,6 +118,10 @@ final class McpConnectSheetModel: ObservableObject {
                 async let reqTask = backend.getRequest(gateway: link.gateway, requestID: link.requestID)
                 async let agentsTask = backend.listAgents()
                 let (req, listed) = try await (reqTask, agentsTask)
+                guard account.signedIn else {
+                    handleSignedOut()
+                    return
+                }
                 machines = listed
                 label = req.clientName.isEmpty ? "AI app" : req.clientName
                 selected = []
@@ -113,7 +129,7 @@ final class McpConnectSheetModel: ObservableObject {
                 problem = nil
                 phase = .ready(req)
             } catch {
-                phase = .failed(error.localizedDescription)
+                phase = .failed(McpConnectModel.describeError(error))
             }
         }
     }
@@ -135,7 +151,7 @@ final class McpConnectSheetModel: ObservableObject {
             onClose()
         } catch {
             busy = false
-            problem = error.localizedDescription
+            problem = McpConnectModel.describeError(error)
         }
     }
 
@@ -184,7 +200,7 @@ final class McpConnectSheetModel: ObservableObject {
         } catch {
             busy = false
             AppHaptics.notification(.error)
-            problem = error.localizedDescription
+            problem = McpConnectModel.describeError(error)
         }
     }
 }
@@ -229,13 +245,18 @@ struct McpConnectSheet: View {
             }
         }
         .background(Palette.surface.ignoresSafeArea())
+        .interactiveDismissDisabled(model.busy)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("mcp-connect-sheet")
         .task { await model.load() }
         .onChange(of: account.signedIn) { _, signedIn in
-            if signedIn, model.phase == .signedOut {
-                showSignIn = false
-                Task { await model.load() }
+            if signedIn {
+                if model.phase == .signedOut {
+                    showSignIn = false
+                    Task { await model.load() }
+                }
+            } else {
+                model.handleSignedOut()
             }
         }
         .sheet(isPresented: $showSignIn) {
@@ -264,7 +285,7 @@ struct McpConnectSheet: View {
             Spacer()
             Spinner(diameter: 20, lineWidth: 2)
             Text("Connect AI app")
-                .font(Typography.app(19, .semibold))
+                .font(Typography.app(DesignTokens.Text.BarTitle.size, DesignTokens.Text.BarTitle.weight))
                 .foregroundStyle(Palette.text)
             Text("Loading connection request…")
                 .font(Typography.app(14))
@@ -280,7 +301,7 @@ struct McpConnectSheet: View {
             ScrollView {
                 VStack(spacing: DesignTokens.Space.stackLarge) {
                     Text("Sign in to connect an AI app")
-                        .font(Typography.app(19, .semibold))
+                        .font(Typography.app(DesignTokens.Text.BarTitle.size, DesignTokens.Text.BarTitle.weight))
                         .foregroundStyle(Palette.text)
                         .multilineTextAlignment(.center)
                     Text("Sign in to your HerdrUp account first, then open the connection link again.")
@@ -291,7 +312,7 @@ struct McpConnectSheet: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, DesignTokens.Space.rowLead)
-                .padding(.top, 28)
+                .padding(.top, DesignTokens.Space.rowLead)
                 .padding(.bottom, DesignTokens.Space.screenInset)
             }
             Divider().overlay(Palette.hairline)
@@ -313,7 +334,7 @@ struct McpConnectSheet: View {
             ScrollView {
                 VStack(spacing: DesignTokens.Space.stackLarge) {
                     Text("Couldn't open connection request")
-                        .font(Typography.app(19, .semibold))
+                        .font(Typography.app(DesignTokens.Text.BarTitle.size, DesignTokens.Text.BarTitle.weight))
                         .foregroundStyle(Palette.text)
                         .multilineTextAlignment(.center)
                     Text(message)
@@ -325,7 +346,7 @@ struct McpConnectSheet: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, DesignTokens.Space.rowLead)
-                .padding(.top, 28)
+                .padding(.top, DesignTokens.Space.rowLead)
                 .padding(.bottom, DesignTokens.Space.screenInset)
             }
             Divider().overlay(Palette.hairline)
@@ -356,7 +377,7 @@ struct McpConnectSheet: View {
                     }
                 }
                 .padding(.horizontal, DesignTokens.Space.rowLead)
-                .padding(.top, 24)
+                .padding(.top, DesignTokens.Space.rowLead)
                 .padding(.bottom, DesignTokens.Space.screenInset)
             }
             .scrollDismissesKeyboard(.interactively)
@@ -372,7 +393,7 @@ struct McpConnectSheet: View {
         let host = req.redirectHost.isEmpty ? "unknown host" : req.redirectHost
         return VStack(spacing: DesignTokens.Space.stackSmall) {
             Text("Connect \(appName)?")
-                .font(Typography.app(19, .semibold))
+                .font(Typography.app(DesignTokens.Text.BarTitle.size, DesignTokens.Text.BarTitle.weight))
                 .foregroundStyle(Palette.text)
                 .multilineTextAlignment(.center)
                 .accessibilityIdentifier("mcp-connect-title")
@@ -412,7 +433,7 @@ struct McpConnectSheet: View {
                 .focused($codeFocused)
                 .disabled(model.busy || model.ended)
                 .padding(.horizontal, DesignTokens.Space.stackLarge)
-                .padding(.vertical, 10)
+                .padding(.vertical, DesignTokens.Space.stackLarge)
                 .background(Palette.ground, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous)
@@ -435,7 +456,7 @@ struct McpConnectSheet: View {
                 .foregroundStyle(Palette.text)
                 .disabled(model.busy || model.ended)
                 .padding(.horizontal, DesignTokens.Space.stackLarge)
-                .padding(.vertical, 10)
+                .padding(.vertical, DesignTokens.Space.stackLarge)
                 .background(Palette.ground, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous)
@@ -533,7 +554,7 @@ struct McpConnectSheet: View {
         } label: {
             HStack(spacing: DesignTokens.Space.stackMedium) {
                 Image(systemName: checked ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 18))
+                    .font(.system(size: DesignTokens.Size.check))
                     .foregroundStyle(checked ? Palette.brand : Palette.textFaint)
                 VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
                     Text(agent.name)
@@ -551,7 +572,7 @@ struct McpConnectSheet: View {
             }
             .padding(.horizontal, DesignTokens.Space.stackLarge)
             .padding(.vertical, DesignTokens.Space.stackMedium)
-            .frame(minHeight: 44, alignment: .leading)
+            .frame(minHeight: DesignTokens.Size.topBarRow, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

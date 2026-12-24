@@ -69,12 +69,21 @@ final class McpConnectRouter: ObservableObject {
         }
     }
 
-    func dismiss() {
-        pending = nil
+    func dismiss(id: UUID) {
+        if pending?.id == id {
+            pending = nil
+        }
     }
 
     func notifyApproved() {
         connectionsVersion &+= 1
+    }
+
+    /// Drops any pending approval sheet and clears cached host-to-machine mappings on sign-out.
+    func clearAfterSignOut() async {
+        pending = nil
+        connectionsVersion = 0
+        await coordinator.clearCache()
     }
 
     #if DEBUG
@@ -98,22 +107,35 @@ final class McpConnectRouter: ObservableObject {
         pending = nil
         connectionsVersion = 0
         mockAPI = ScreenshotMock.mode != nil ? McpConnectMockAPI.fromEnvironment() : nil
+        Task { await coordinator.clearCache() }
     }
     #endif
 }
 
-/// Saved owner machines reachable over SSH on this device (never guest shares, matching desktop).
+/// Saved owner machines on this device (never guest shares, matching desktop).
+/// Machines without usable credentials on this device are passed through as unreachable so
+/// fail-closed revoke/edit can name them instead of silently dropping them.
 @MainActor
 enum McpConnectMachines {
     static func current() -> [McpConnectMachine] {
         let store = SavedHostsStore.shared
-        return store.hosts.compactMap { saved in
-            guard case .ready(let credentials) = store.connection(for: saved) else { return nil }
-            return McpConnectMachine(id: saved.id.uuidString, label: saved.label) {
-                var creds = credentials
-                creds.session = nil
-                let transport = CitadelTransport(credentials: creds, hostKeyPolicy: KeychainHostKeyPolicy.shared)
-                return McpMachineLink(client: HerdrClient(transport: transport), close: { await transport.close() })
+        return store.hosts.map { saved in
+            switch store.connection(for: saved) {
+            case .ready(let credentials):
+                return McpConnectMachine(id: saved.id.uuidString, label: saved.label) {
+                    var creds = credentials
+                    creds.session = nil
+                    let transport = CitadelTransport(credentials: creds, hostKeyPolicy: KeychainHostKeyPolicy.shared)
+                    return McpMachineLink(client: HerdrClient(transport: transport), close: { await transport.close() })
+                }
+            case .missingSecret:
+                return McpConnectMachine(id: saved.id.uuidString, label: saved.label) {
+                    throw McpGatewayError.message("needs its key or password on this device")
+                }
+            case .unparseableHost:
+                return McpConnectMachine(id: saved.id.uuidString, label: saved.label) {
+                    throw McpGatewayError.message("saved address is invalid")
+                }
             }
         }
     }

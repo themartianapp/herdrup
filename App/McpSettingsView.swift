@@ -22,6 +22,15 @@ final class McpSettingsModel: ObservableObject {
         McpConnectModel.sortConnections(connections)
     }
 
+    func clear() {
+        refreshSeq &+= 1
+        connections = []
+        loading = false
+        loadError = nil
+        busyCID = nil
+        actionError = nil
+    }
+
     func refresh() async {
         refreshSeq &+= 1
         let seq = refreshSeq
@@ -35,7 +44,7 @@ final class McpSettingsModel: ObservableObject {
         } catch {
             guard seq == refreshSeq else { return }
             loading = false
-            loadError = "Couldn't load connections: \(error.localizedDescription)"
+            loadError = "Couldn't load connections: \(McpConnectModel.describeError(error))"
         }
     }
 
@@ -54,7 +63,7 @@ final class McpSettingsModel: ObservableObject {
             return true
         } catch {
             busyCID = nil
-            actionError = error.localizedDescription
+            actionError = McpConnectModel.describeError(error)
             return false
         }
     }
@@ -68,7 +77,7 @@ final class McpSettingsModel: ObservableObject {
             await refresh()
         } catch {
             busyCID = nil
-            actionError = error.localizedDescription
+            actionError = McpConnectModel.describeError(error)
         }
     }
 
@@ -146,6 +155,12 @@ struct McpSettingsView: View {
                     await account.loadHealth()
                     if offered { await model.refresh() }
                 }
+            } else {
+                model.clear()
+                renameTarget = nil
+                renameText = ""
+                revokeTarget = nil
+                editAgentsTarget = nil
             }
         }
         .onChange(of: router.connectionsVersion) { _, _ in
@@ -380,7 +395,7 @@ struct McpSettingsView: View {
         HStack(spacing: DesignTokens.Space.stackSmall) {
             Circle()
                 .fill(active ? Palette.done : Palette.textFaint)
-                .frame(width: 6, height: 6)
+                .frame(width: DesignTokens.Size.statusDot, height: DesignTokens.Size.statusDot)
             Text(text)
                 .font(Typography.app(12, .medium))
                 .foregroundStyle(Palette.textDim)
@@ -566,14 +581,7 @@ struct McpEditAgentsSheet: View {
     }
 
     private func filteredAgents(for state: McpMachineGrantEditState) -> [McpConnectAgent] {
-        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return state.agents }
-        return state.agents.filter {
-            $0.name.lowercased().contains(q)
-                || $0.title.lowercased().contains(q)
-                || $0.agent.lowercased().contains(q)
-                || $0.terminalID.lowercased().contains(q)
-        }
+        state.agents.filter { $0.matches(query: searchQuery) }
     }
 
     private func machineEditCard(_ state: McpMachineGrantEditState) -> some View {
@@ -620,7 +628,7 @@ struct McpEditAgentsSheet: View {
                     } label: {
                         HStack(spacing: DesignTokens.Space.stackMedium) {
                             Image(systemName: checked ? "checkmark.circle.fill" : "circle")
-                                .font(.system(size: 18))
+                                .font(.system(size: DesignTokens.Size.check))
                                 .foregroundStyle(checked ? Palette.brand : Palette.textFaint)
                             VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
                                 Text(agent.name)
@@ -638,7 +646,7 @@ struct McpEditAgentsSheet: View {
                         }
                         .padding(.horizontal, DesignTokens.Space.stackLarge)
                         .padding(.vertical, DesignTokens.Space.stackMedium)
-                        .frame(minHeight: 44, alignment: .leading)
+                        .frame(minHeight: DesignTokens.Size.topBarRow, alignment: .leading)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -661,12 +669,10 @@ struct McpEditAgentsSheet: View {
                 guard let machineID = state.machineID else { continue }
                 let selected = selections[state.id] ?? []
                 if selected == state.grantedTerminalIDs { continue }
-                let chosen = state.agents
-                    .map(\.terminalID)
-                    .filter { selected.contains($0) }
-                let targets = McpConnectModel.mergedGrantTargets(
+                let targets = McpConnectModel.selectedGrantTargets(
                     existing: state.grantedTargets,
-                    selectedTerminalIDs: chosen
+                    agents: state.agents,
+                    selected: selected
                 )
                 try await model.saveAgents(grantID: state.grantID, machineID: machineID, targets: targets)
             }
@@ -674,7 +680,7 @@ struct McpEditAgentsSheet: View {
             onDone()
         } catch {
             saving = false
-            errorMessage = error.localizedDescription
+            errorMessage = McpConnectModel.describeError(error)
         }
     }
 }

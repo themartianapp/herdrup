@@ -378,10 +378,10 @@ final class McpConnectTests: XCTestCase {
         XCTAssertEqual(states[0].grantedTerminalIDs, ["t1"])
         XCTAssertEqual(states[0].agents.map(\.terminalID), ["t1", "t2"])
 
-        let updated = try await coordinator.updateGrantAgents(
+        let updated = try await coordinator.updateGrantTargets(
             grantID: "grant-1",
             machineID: "m1",
-            terminalIDs: ["t1", "t2"],
+            targets: [McpAgentTarget(terminalID: "t1"), McpAgentTarget(terminalID: "t2")],
             savedMachines: machines
         )
         XCTAssertEqual(updated.agents.map(\.terminalID), ["t1", "t2"])
@@ -490,11 +490,334 @@ final class McpConnectTests: XCTestCase {
         )
         XCTAssertEqual(second[0].error, "This connection was revoked on this machine.")
     }
+
+    // MARK: - Review finding 1: fail-closed revoke & edit state when owner isn't verified
+
+    func testRevokeFailsClosedWhenOwnerMissingUnreachableOrReassigned() async throws {
+        let (session, gwClient, authority) = makeGatewaySession()
+        final class DeleteCounter: @unchecked Sendable { var count = 0 }
+        let deletes = DeleteCounter()
+        AccountServiceStub.handler = { req in
+            if req.path.hasPrefix("/v1/auth/") { return authority.handle(req) ?? .error(404, "not_found") }
+            if req.method == "DELETE" && req.path.hasPrefix("/v1/mcp/connections/") {
+                deletes.count += 1
+                return .json(200, ["ok": true])
+            }
+            return .error(404, "not_found")
+        }
+
+        let coordinator = McpConnectCoordinator(gateway: gwClient, machineTimeout: 5)
+        let otherBox = FakeMcpTransport(mcpGrants: true, hostID: "host-other", nodePub: testNodePub(2), relayURL: "https://guest.herdrup.app")
+        let otherMachine = McpConnectMachine(id: "m-other", label: "Other Box") {
+            McpMachineLink(client: HerdrClient(transport: otherBox), close: {})
+        }
+        let noCredsMachine = McpConnectMachine(id: "m-nocreds", label: "Office Mac") {
+            throw McpGatewayError.message("needs its key or password on this device")
+        }
+
+        // Case A: owning machine ("host-office") is not saved on this device; only Other Box is saved and returns mcp_grant_not_found.
+        do {
+            try await coordinator.revokeConnection(
+                cid: "cid-missing",
+                connectionMachines: [McpConnectionMachine(hostID: "host-office", machineLabel: "Office Mac", grantID: "grant-live", agentCount: 1)],
+                savedMachines: [otherMachine],
+                session: session
+            )
+            XCTFail("revoke must fail closed when owning machine is not saved on this device")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Office Mac"), error.localizedDescription)
+            XCTAssertTrue(error.localizedDescription.contains("not saved on this device"), error.localizedDescription)
+        }
+        XCTAssertEqual(deletes.count, 0)
+
+        // Case B: saved machine without credentials is passed through as unreachable; revoke fails closed and names it.
+        do {
+            try await coordinator.revokeConnection(
+                cid: "cid-nocreds",
+                connectionMachines: [McpConnectionMachine(hostID: "host-office", machineLabel: "Office Mac", grantID: "grant-live", agentCount: 1)],
+                savedMachines: [otherMachine, noCredsMachine],
+                session: session
+            )
+            XCTFail("revoke must fail closed when a saved machine lacks credentials")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Office Mac"), error.localizedDescription)
+            XCTAssertTrue(error.localizedDescription.contains("needs its key or password"), error.localizedDescription)
+        }
+        XCTAssertEqual(deletes.count, 0)
+
+        // Case C: cached host-1 -> m1, then saved host m1 is edited to point at host-different.
+        // Revoke must NOT treat mcp_grant_not_found from host-different as proof host-1's grant is gone.
+        let realOwner = FakeMcpTransport(mcpGrants: true, hostID: "host-1", nodePub: testNodePub(1), relayURL: "https://guest.herdrup.app")
+        realOwner.seedActiveGrant("grant-cached", agents: ["t1"])
+        let pointedElsewhere = FakeMcpTransport(mcpGrants: true, hostID: "host-different", nodePub: testNodePub(3), relayURL: "https://guest.herdrup.app")
+        final class SwitchBox: @unchecked Sendable { var useOther = false }
+        let switcher = SwitchBox()
+        let reassignable = McpConnectMachine(id: "m1", label: "Work Mac") {
+            let tr = switcher.useOther ? pointedElsewhere : realOwner
+            return McpMachineLink(client: HerdrClient(transport: tr), close: {})
+        }
+        // Populate hostMachineCache[host-1] = "m1".
+        _ = await coordinator.loadGrantEditState(
+            connectionMachines: [McpConnectionMachine(hostID: "host-1", machineLabel: "Work Mac", grantID: "grant-cached", agentCount: 1)],
+            savedMachines: [reassignable]
+        )
+        // Reassign m1 to another box.
+        switcher.useOther = true
+        do {
+            try await coordinator.revokeConnection(
+                cid: "cid-reassigned",
+                connectionMachines: [McpConnectionMachine(hostID: "host-1", machineLabel: "Work Mac", grantID: "grant-cached", agentCount: 1)],
+                savedMachines: [reassignable],
+                session: session
+            )
+            XCTFail("revoke must fail closed when cached saved host now points at a different host_id")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Work Mac"), error.localizedDescription)
+        }
+        XCTAssertEqual(deletes.count, 0)
+
+        // Case D: edit state must NOT claim "This connection was revoked on this machine." when reassigned or absent.
+        let editStates = await coordinator.loadGrantEditState(
+            connectionMachines: [McpConnectionMachine(hostID: "host-1", machineLabel: "Work Mac", grantID: "grant-cached", agentCount: 1)],
+            savedMachines: [reassignable]
+        )
+        XCTAssertEqual(editStates.count, 1)
+        XCTAssertNotEqual(editStates[0].error, "This connection was revoked on this machine.")
+        XCTAssertTrue(editStates[0].error?.contains("isn't saved on this device") == true, editStates[0].error ?? "")
+    }
+
+    // MARK: - Review finding 2: timed-out grant create revokes late reply and cleans up by device_pub
+
+    func testCreateGrantTimeoutRevokesLateReplyAndFindsLostGrantByDevicePub() async throws {
+        let (session, gwClient, authority) = makeGatewaySession()
+        AccountServiceStub.handler = { req in
+            if req.path.hasPrefix("/v1/auth/") { return authority.handle(req) ?? .error(404, "not_found") }
+            return .json(200, ["ok": true])
+        }
+        let devicePub = testNodePub(77)
+
+        // Case A: mcp.grant.create writes the grant and replies after the deadline;
+        // follow-up mcp.grant.list finds it by device_pub and revokes it (and late reply also attempts revoke).
+        let trSlow = FakeMcpTransport(mcpGrants: true, hostID: "host-slow", nodePub: testNodePub(1), relayURL: "https://guest.herdrup.app")
+        trSlow.createDelaySeconds = 0.25
+        let mSlow = McpConnectMachine(id: "m-slow", label: "Slow Box") {
+            McpMachineLink(client: HerdrClient(transport: trSlow), close: {})
+        }
+        let shortCoordinator = McpConnectCoordinator(gateway: gwClient, machineTimeout: 0.1)
+        do {
+            _ = try await shortCoordinator.approve(
+                gateway: "https://mcp.herdrup.app",
+                requestID: "req-timeout",
+                code: "ABCD2345",
+                label: "Claude",
+                devicePub: devicePub,
+                selections: [McpConnectSelection(machineID: "m-slow", agents: ["t1"])],
+                machines: [mSlow],
+                session: session
+            )
+            XCTFail("expected timeout failure")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("timed out"), error.localizedDescription)
+        }
+        // Wait briefly for the late create response + late revoke handler to finish.
+        try await Task.sleep(nanoseconds: 400_000_000)
+        XCTAssertEqual(trSlow.activeGrantCount, 0, "timed-out grant must be revoked")
+        XCTAssertFalse(trSlow.revokedGrantIDs.isEmpty, "late or uncertain cleanup must revoke the created grant")
+
+        // Case B: mcp.grant.create stores the grant before throwing a transport drop;
+        // uncertain cleanup finds it via mcp.grant.list by device_pub and revokes it.
+        let trLost = FakeMcpTransport(mcpGrants: true, hostID: "host-lost", nodePub: testNodePub(2), relayURL: "https://guest.herdrup.app")
+        trLost.dropAfterCreate = true
+        let mLost = McpConnectMachine(id: "m-lost", label: "Flaky Box") {
+            McpMachineLink(client: HerdrClient(transport: trLost), close: {})
+        }
+        let coordinator = McpConnectCoordinator(gateway: gwClient, machineTimeout: 5)
+        do {
+            _ = try await coordinator.approve(
+                gateway: "https://mcp.herdrup.app",
+                requestID: "req-lost",
+                code: "ABCD2345",
+                label: "Claude",
+                devicePub: devicePub,
+                selections: [McpConnectSelection(machineID: "m-lost", agents: ["t1"])],
+                machines: [mLost],
+                session: session
+            )
+            XCTFail("expected transport failure")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Flaky Box"), error.localizedDescription)
+            XCTAssertFalse(error.localizedDescription.contains("cleanup uncertain"), error.localizedDescription)
+        }
+        XCTAssertEqual(trLost.activeGrantCount, 0, "lost-answer grant must be found via mcp.grant.list and revoked")
+        XCTAssertEqual(trLost.revokedGrantIDs.count, 1)
+
+        // Case C: create loses answer AND follow-up mcp.grant.list fails -> error names machine as uncertain.
+        let trUnreachableAfter = FakeMcpTransport(mcpGrants: true, hostID: "host-down", nodePub: testNodePub(3), relayURL: "https://guest.herdrup.app")
+        trUnreachableAfter.dropAfterCreate = true
+        trUnreachableAfter.failGrantList = APIError(code: "storage_busy", message: "db locked")
+        let mDown = McpConnectMachine(id: "m-down", label: "Down Box") {
+            McpMachineLink(client: HerdrClient(transport: trUnreachableAfter), close: {})
+        }
+        do {
+            _ = try await coordinator.approve(
+                gateway: "https://mcp.herdrup.app",
+                requestID: "req-down",
+                code: "ABCD2345",
+                label: "Claude",
+                devicePub: devicePub,
+                selections: [McpConnectSelection(machineID: "m-down", agents: ["t1"])],
+                machines: [mDown],
+                session: session
+            )
+            XCTFail("expected failure with uncertain cleanup notice")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("cleanup uncertain on Down Box"), error.localizedDescription)
+            XCTAssertTrue(error.localizedDescription.contains("storage_busy: db locked"), error.localizedDescription)
+        }
+    }
+
+    // MARK: - Review finding 3: Edit agents preserves archived/inactive granted agents & session pins
+
+    func testEditAgentsIncludesArchivedAndMissingGrantedAgentsAndPreservesPins() async throws {
+        let tr = FakeMcpTransport(
+            mcpGrants: true,
+            hostID: "host-1",
+            nodePub: testNodePub(1),
+            relayURL: "https://guest.herdrup.app",
+            agents: [
+                ["pane_id": "p1", "terminal_id": "t-active", "name": "Active Agent", "agent": "omp"],
+                [
+                    "pane_id": "p2",
+                    "terminal_id": "t-archived",
+                    "name": "Archived Agent",
+                    "agent": "claude",
+                    "archived": ["at": "2026-12-24T00:00:00Z"],
+                ],
+            ]
+        )
+        tr.seedActiveGrantTargets("grant-1", targets: [
+            McpAgentTarget(terminalID: "t-active", agentSession: "sess-active"),
+            McpAgentTarget(terminalID: "t-archived", agentSession: "sess-archived"),
+            McpAgentTarget(terminalID: "t-gone", agentSession: "sess-gone"),
+        ])
+        let machine = McpConnectMachine(id: "m1", label: "Work Mac") {
+            McpMachineLink(client: HerdrClient(transport: tr), close: {})
+        }
+        let coordinator = McpConnectCoordinator(machineTimeout: 5)
+        let states = await coordinator.loadGrantEditState(
+            connectionMachines: [McpConnectionMachine(hostID: "host-1", machineLabel: "Work Mac", grantID: "grant-1", agentCount: 3)],
+            savedMachines: [machine]
+        )
+        XCTAssertEqual(states.count, 1)
+        XCTAssertEqual(states[0].agents.map(\.terminalID), ["t-active", "t-archived", "t-gone"])
+        XCTAssertEqual(states[0].agents[1].name, "Archived Agent")
+        XCTAssertEqual(states[0].agents[1].title, "Archived")
+        XCTAssertEqual(states[0].agents[2].title, "Not currently active")
+
+        // Saving with all 3 selected (and even if an extra selected ID isn't in agents) preserves all pins.
+        let targets = McpConnectModel.selectedGrantTargets(
+            existing: states[0].grantedTargets,
+            agents: [states[0].agents[0]],
+            selected: Set(["t-active", "t-archived", "t-gone"])
+        )
+        XCTAssertEqual(targets, [
+            McpAgentTarget(terminalID: "t-active", agentSession: "sess-active"),
+            McpAgentTarget(terminalID: "t-archived", agentSession: "sess-archived"),
+            McpAgentTarget(terminalID: "t-gone", agentSession: "sess-gone"),
+        ])
+    }
+
+    // MARK: - Review finding 4: clearCache clears coordinator host-machine hints
+
+    func testClearCacheEvictsHostMachineHint() async {
+        let tr = FakeMcpTransport(mcpGrants: true, hostID: "host-1", nodePub: testNodePub(1), relayURL: "https://guest.herdrup.app")
+        tr.seedActiveGrant("grant-1", agents: ["t1"])
+        let m1 = McpConnectMachine(id: "m1", label: "First") {
+            McpMachineLink(client: HerdrClient(transport: tr), close: {})
+        }
+        let coordinator = McpConnectCoordinator(machineTimeout: 5)
+        _ = await coordinator.loadGrantEditState(
+            connectionMachines: [McpConnectionMachine(hostID: "host-1", machineLabel: "First", grantID: "grant-1", agentCount: 1)],
+            savedMachines: [m1]
+        )
+        await coordinator.clearCache()
+        // After clearCache, the next lookup does not assume m1 is host-1 if m1 is no longer passed.
+        let states = await coordinator.loadGrantEditState(
+            connectionMachines: [McpConnectionMachine(hostID: "host-1", machineLabel: "First", grantID: "grant-1", agentCount: 1)],
+            savedMachines: []
+        )
+        XCTAssertEqual(states[0].error, "First isn't saved on this device.")
+    }
+
+    // MARK: - Review finding 6: readable machine/timeout errors
+
+    func testDescribeErrorFormatsAPIErrorAndTimeout() async throws {
+        XCTAssertEqual(
+            McpConnectModel.describeError(APIError(code: "permission_denied", message: "owner only")),
+            "permission_denied: owner only"
+        )
+        XCTAssertEqual(
+            McpConnectModel.describeError(APIError(code: "busy", message: "")),
+            "busy"
+        )
+        XCTAssertEqual(
+            McpConnectModel.describeError(WebAccessApproval.Failure.timedOut),
+            "timed out"
+        )
+
+        // End-to-end: APIError on updateGrantTargets surfaces code + message, never "HerdrKit.APIError error 1".
+        let tr = FakeMcpTransport(mcpGrants: true, hostID: "host-1", nodePub: testNodePub(1), relayURL: "https://guest.herdrup.app")
+        let machine = McpConnectMachine(id: "m1", label: "Work Mac") {
+            McpMachineLink(client: HerdrClient(transport: tr), close: {})
+        }
+        let coordinator = McpConnectCoordinator(machineTimeout: 5)
+        do {
+            _ = try await coordinator.updateGrantTargets(
+                grantID: "nonexistent",
+                machineID: "m1",
+                targets: [McpAgentTarget(terminalID: "t1")],
+                savedMachines: [machine]
+            )
+            XCTFail("expected mcp_grant_not_found")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("mcp_grant_not_found: no MCP grant"), error.localizedDescription)
+            XCTAssertFalse(error.localizedDescription.contains("HerdrKit.APIError"), error.localizedDescription)
+        }
+    }
+
+    // MARK: - Review finding 7: shared agent mapping and match rules
+
+    func testSharedAgentMappingAndMatchRules() throws {
+        let json = """
+        [
+          {"pane_id": "p1", "terminal_id": "t1", "name": "Builder", "terminal_title_stripped": "Build repo", "agent": "omp"},
+          {"pane_id": "p2", "terminal_id": "t2", "terminal_title_stripped": "Fallback Title", "agent": "claude"},
+          {"pane_id": "p3", "terminal_id": "t3", "name": "Remote", "machine_id": "remote-1"},
+          {"pane_id": "p4", "terminal_id": "t4", "name": "Archived", "archived": {"at": "2026-12-24T00:00:00Z"}}
+        ]
+        """
+        let infos = try JSONDecoder().decode([AgentInfo].self, from: Data(json.utf8))
+        let mapped = McpConnectModel.localActiveAgents(from: infos)
+        XCTAssertEqual(mapped.map(\.terminalID), ["t1", "t2"])
+        XCTAssertEqual(mapped[0].name, "Builder")
+        XCTAssertEqual(mapped[1].name, "Fallback Title")
+
+        XCTAssertTrue(mapped[0].matches(query: "build"))
+        XCTAssertTrue(mapped[0].matches(query: "OMP"))
+        XCTAssertTrue(mapped[0].matches(query: "t1"))
+        XCTAssertTrue(mapped[0].matches(query: "   "))
+        XCTAssertFalse(mapped[0].matches(query: "codex"))
+    }
 }
 
 // MARK: - Fake HerdrTransport for MCP grant unit tests
 
 private final class FakeMcpTransport: HerdrTransport, @unchecked Sendable {
+    private struct StoredGrant {
+        var targets: [McpAgentTarget]
+        var devicePub: String
+    }
+
     private let lock = NSLock()
     private let mcpGrants: Bool
     private let hostID: String
@@ -502,10 +825,14 @@ private final class FakeMcpTransport: HerdrTransport, @unchecked Sendable {
     private let relayURL: String
     private let agents: [[String: Any]]
     private var nextGrant = 0
-    private var activeGrants: [String: [McpAgentTarget]] = [:]
+    private var activeGrants: [String: StoredGrant] = [:]
     private var _revoked: [String] = []
+    var createDelaySeconds: TimeInterval = 0
+    var dropAfterCreate = false
+    var failGrantList: APIError?
 
     var revokedGrantIDs: [String] { lock.lock(); defer { lock.unlock() }; return _revoked }
+    var activeGrantCount: Int { lock.lock(); defer { lock.unlock() }; return activeGrants.count }
 
     init(
         mcpGrants: Bool,
@@ -526,7 +853,7 @@ private final class FakeMcpTransport: HerdrTransport, @unchecked Sendable {
     }
 
     func seedActiveGrantTargets(_ id: String, targets: [McpAgentTarget]) {
-        lock.lock(); activeGrants[id] = targets; lock.unlock()
+        lock.lock(); activeGrants[id] = StoredGrant(targets: targets, devicePub: nodePub); lock.unlock()
     }
 
     func removeGrant(_ id: String) {
@@ -555,110 +882,137 @@ private final class FakeMcpTransport: HerdrTransport, @unchecked Sendable {
         let method = obj["method"] as? String ?? ""
         let params = obj["params"] as? [String: Any] ?? [:]
 
-        lock.lock()
-        defer { lock.unlock() }
-
-        let result: [String: Any]
-        switch method {
-        case "ping":
-            result = [
-                "type": "pong",
-                "version": "0.12.0",
-                "protocol": 1,
-                "capabilities": ["mcp_grants": mcpGrants],
-            ]
-        case "agent.list":
-            result = [
-                "type": "agent_list",
-                "agents": agents,
-            ]
-        case "mcp.grant.create":
-            nextGrant += 1
-            let gid = "grant-\(hostID)-\(nextGrant)"
-            let reqAgents = Self.decodeTargets(params["agents"])
-            activeGrants[gid] = reqAgents
-            result = [
-                "type": "mcp_grant_created",
-                "grant_id": gid,
-                "fingerprint": "SHA256:abcdef0123456789",
-                "host_id": hostID,
-                "node_pub": nodePub,
-                "relay_url": relayURL,
-                "agents": Self.encodeTargets(reqAgents),
-            ]
-        case "mcp.grant.list":
-            let list: [[String: Any]] = activeGrants.map { (gid, targets) in
-                [
-                    "grant_id": gid,
-                    "label": "Claude",
-                    "device_pub": nodePub,
-                    "fingerprint": "SHA256:abcdef0123456789",
-                    "machine_label": "Work Mac",
-                    "agents": Self.encodeTargets(targets),
-                    "created_ms": 1_700_000_000_000,
-                    "revoked": false,
-                ]
+        if method == "mcp.grant.create" {
+            let delay: TimeInterval = lock.withLock { createDelaySeconds }
+            if delay > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             }
-            result = [
-                "type": "mcp_grant_list",
-                "grants": list,
-                "relay_url": relayURL,
-            ]
-        case "mcp.grant.update":
-            let gid = params["grant_id"] as? String ?? ""
-            guard activeGrants[gid] != nil else {
-                let errEnvelope: [String: Any] = [
-                    "id": id,
-                    "error": ["code": "mcp_grant_not_found", "message": "no MCP grant"],
-                ]
-                let raw = try JSONSerialization.data(withJSONObject: errEnvelope)
-                return String(decoding: raw, as: UTF8.self)
-            }
-            let newAgents = Self.decodeTargets(params["agents"])
-            activeGrants[gid] = newAgents
-            result = [
-                "type": "mcp_grant_updated",
-                "grant": [
-                    "grant_id": gid,
-                    "label": (params["label"] as? String) ?? "Claude",
-                    "device_pub": nodePub,
-                    "fingerprint": "SHA256:abcdef0123456789",
-                    "machine_label": "Work Mac",
-                    "agents": Self.encodeTargets(newAgents),
-                    "created_ms": 1_700_000_000_000,
-                    "revoked": false,
-                ],
-            ]
-        case "mcp.grant.revoke":
-            let gid = params["grant_id"] as? String ?? ""
-            if activeGrants[gid] == nil {
-                let errEnvelope: [String: Any] = [
-                    "id": id,
-                    "error": ["code": "mcp_grant_not_found", "message": "no MCP grant"],
-                ]
-                let raw = try JSONSerialization.data(withJSONObject: errEnvelope)
-                return String(decoding: raw, as: UTF8.self)
-            }
-            activeGrants.removeValue(forKey: gid)
-            _revoked.append(gid)
-            result = [
-                "type": "mcp_grant_revoked",
-                "grant_id": gid,
-                "revoked": true,
-                "closed_streams": 0,
-            ]
-        default:
-            let errEnvelope: [String: Any] = [
-                "id": id,
-                "error": ["code": "unsupported", "message": method],
-            ]
-            let raw = try JSONSerialization.data(withJSONObject: errEnvelope)
-            return String(decoding: raw, as: UTF8.self)
         }
 
-        let envelope: [String: Any] = ["id": id, "result": result]
-        let raw = try JSONSerialization.data(withJSONObject: envelope)
-        return String(decoding: raw, as: UTF8.self)
+        return try lock.withLock {
+            let result: [String: Any]
+            switch method {
+            case "ping":
+                result = [
+                    "type": "pong",
+                    "version": "0.12.0",
+                    "protocol": 1,
+                    "capabilities": ["mcp_grants": mcpGrants],
+                ]
+            case "owner_access.info":
+                result = [
+                    "type": "owner_access_info",
+                    "protocol": 2,
+                    "host_id": hostID,
+                    "node_pub": nodePub,
+                    "relay_url": relayURL,
+                    "version": "0.12.0",
+                ]
+            case "agent.list":
+                result = [
+                    "type": "agent_list",
+                    "agents": agents,
+                ]
+            case "mcp.grant.create":
+                nextGrant += 1
+                let gid = "grant-\(hostID)-\(nextGrant)"
+                let reqAgents = Self.decodeTargets(params["agents"])
+                let pub = (params["device_pub"] as? String) ?? nodePub
+                activeGrants[gid] = StoredGrant(targets: reqAgents, devicePub: pub)
+                if dropAfterCreate {
+                    throw URLError(.networkConnectionLost)
+                }
+                result = [
+                    "type": "mcp_grant_created",
+                    "grant_id": gid,
+                    "fingerprint": "SHA256:abcdef0123456789",
+                    "host_id": hostID,
+                    "node_pub": nodePub,
+                    "relay_url": relayURL,
+                    "agents": Self.encodeTargets(reqAgents),
+                ]
+            case "mcp.grant.list":
+                if let err = failGrantList {
+                    let errEnvelope: [String: Any] = [
+                        "id": id,
+                        "error": ["code": err.code, "message": err.message],
+                    ]
+                    let raw = try JSONSerialization.data(withJSONObject: errEnvelope)
+                    return String(decoding: raw, as: UTF8.self)
+                }
+                let list: [[String: Any]] = activeGrants.map { (gid, stored) in
+                    [
+                        "grant_id": gid,
+                        "label": "Claude",
+                        "device_pub": stored.devicePub,
+                        "fingerprint": "SHA256:abcdef0123456789",
+                        "machine_label": "Work Mac",
+                        "agents": Self.encodeTargets(stored.targets),
+                        "created_ms": 1_700_000_000_000,
+                        "revoked": false,
+                    ]
+                }
+                result = [
+                    "type": "mcp_grant_list",
+                    "grants": list,
+                    "relay_url": relayURL,
+                ]
+            case "mcp.grant.update":
+                let gid = params["grant_id"] as? String ?? ""
+                guard let existing = activeGrants[gid] else {
+                    let errEnvelope: [String: Any] = [
+                        "id": id,
+                        "error": ["code": "mcp_grant_not_found", "message": "no MCP grant"],
+                    ]
+                    let raw = try JSONSerialization.data(withJSONObject: errEnvelope)
+                    return String(decoding: raw, as: UTF8.self)
+                }
+                let newAgents = Self.decodeTargets(params["agents"])
+                activeGrants[gid] = StoredGrant(targets: newAgents, devicePub: existing.devicePub)
+                result = [
+                    "type": "mcp_grant_updated",
+                    "grant": [
+                        "grant_id": gid,
+                        "label": "Claude",
+                        "device_pub": existing.devicePub,
+                        "fingerprint": "SHA256:abcdef0123456789",
+                        "machine_label": "Work Mac",
+                        "agents": Self.encodeTargets(newAgents),
+                        "created_ms": 1_700_000_000_000,
+                        "revoked": false,
+                    ],
+                ]
+            case "mcp.grant.revoke":
+                let gid = params["grant_id"] as? String ?? ""
+                if activeGrants[gid] == nil {
+                    let errEnvelope: [String: Any] = [
+                        "id": id,
+                        "error": ["code": "mcp_grant_not_found", "message": "no MCP grant"],
+                    ]
+                    let raw = try JSONSerialization.data(withJSONObject: errEnvelope)
+                    return String(decoding: raw, as: UTF8.self)
+                }
+                activeGrants.removeValue(forKey: gid)
+                _revoked.append(gid)
+                result = [
+                    "type": "mcp_grant_revoked",
+                    "grant_id": gid,
+                    "revoked": true,
+                    "closed_streams": 0,
+                ]
+            default:
+                let errEnvelope: [String: Any] = [
+                    "id": id,
+                    "error": ["code": "unsupported", "message": method],
+                ]
+                let raw = try JSONSerialization.data(withJSONObject: errEnvelope)
+                return String(decoding: raw, as: UTF8.self)
+            }
+
+            let envelope: [String: Any] = ["id": id, "result": result]
+            let raw = try JSONSerialization.data(withJSONObject: envelope)
+            return String(decoding: raw, as: UTF8.self)
+        }
     }
 
     func stream(_ requestLine: String) -> AsyncThrowingStream<String, Error> {

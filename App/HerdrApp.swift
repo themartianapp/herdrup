@@ -337,7 +337,7 @@ struct RootView: View {
                 pending: pending,
                 backend: backend,
                 onApproved: { mcpConnect.notifyApproved() },
-                onClose: { mcpConnect.dismiss() }
+                onClose: { mcpConnect.dismiss(id: pending.id) }
             )
             .presentationDetents([.large])
             .presentationDragIndicator(.visible)
