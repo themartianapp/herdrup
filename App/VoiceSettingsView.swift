@@ -153,7 +153,7 @@ struct VoiceSettingsView: View {
             .settingsGroup()
             .padding(.horizontal, DesignTokens.Space.screenInset)
 
-            Text("Uses your OpenRouter key: about $0.002 per reply with Kokoro. Without a key, the device voice reads replies for free.")
+            Text("Uses your OpenRouter key: about $0.002 per reply with Kokoro. Without a key, you can choose the free device voice for a reply.")
                 .font(Typography.app(DesignTokens.Text.CardSubtitle.size))
                 .foregroundStyle(Palette.textFaint)
                 .fixedSize(horizontal: false, vertical: true)
