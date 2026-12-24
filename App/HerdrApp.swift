@@ -10268,6 +10268,8 @@ struct SettingsView: View {
     @State private var showGestures = false
     /// The recorder's per-(machine, network) numbers as of the page's last refresh.
     @State private var latencyReports: [TypingLatencyReport] = []
+    /// Send and chat-open wait times as of the page's last refresh.
+    @State private var waitTimesReport: WaitTimesReport = .empty
     /// "Copied ✓" feedback on the Typing latency page's Copy report row.
     @State private var latencyCopied = false
     /// The "add a machine" federation setup guide, opened from the Federation
@@ -12248,17 +12250,36 @@ struct SettingsView: View {
                 .settingsRowShell()
                 .padding(.horizontal, 16).padding(.top, 10)
             }
+            sectionLabel("WAITING")
+            if waitTimesReport.isEmpty {
+                Text("No waits measured yet.")
+                    .font(Typography.app(15)).foregroundStyle(Palette.textFaint)
+                    .settingsRowShell()
+                    .padding(.horizontal, 16).padding(.top, 10)
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(waitTimesReport.plainLines(), id: \.self) { line in
+                        Text(line).font(Typography.app(15)).foregroundStyle(Palette.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .settingsRowShell()
+                .padding(.horizontal, 16).padding(.top, 10)
+            }
             sectionLabel("REPORT")
             actionRow(latencyCopied ? "Copied ✓" : "Copy report") { copyLatencyReport() }
                 .animation(AppMotion.fade(reduceMotion: reduceMotion), value: latencyCopied)
             actionRow("Reset") {
                 TypingLatencyRecorder.shared.reset()
+                WaitTimesRecorder.shared.reset()
                 latencyReports = TypingLatencyRecorder.shared.report()
+                waitTimesReport = WaitTimesRecorder.shared.report()
             }
         }
         .task {
             while !Task.isCancelled {
                 latencyReports = TypingLatencyRecorder.shared.report()
+                waitTimesReport = WaitTimesRecorder.shared.report()
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
         }
@@ -12266,9 +12287,10 @@ struct SettingsView: View {
 
     private func copyLatencyReport() {
         let info = Bundle.main.infoDictionary
-        UIPasteboard.general.string = TypingLatencyRecorder.shared.reportText(
+        let typing = TypingLatencyRecorder.shared.reportText(
             appVersion: info?["CFBundleShortVersionString"] as? String,
             build: info?["CFBundleVersion"] as? String)
+        UIPasteboard.general.string = typing + "\n\n" + WaitTimesRecorder.shared.reportText()
         latencyCopied = true
         AppHaptics.notification(.success)
         Task { try? await Task.sleep(nanoseconds: 2_000_000_000); latencyCopied = false }

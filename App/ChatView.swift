@@ -212,8 +212,31 @@ final class ChatModel {
         let id = store.stageOutgoing(text: text, author: author, files: files.map {
             TranscriptAttachment(id: $0.id.uuidString, name: $0.name, isImage: $0.isImage, messageID: $0.messageID)
         })
+        WaitTimesRecorder.shared.sendStarted(id: id)
         followSend()
         return id
+    }
+
+    @ObservationIgnored private var isVisible = false
+    @ObservationIgnored private var openToken: UInt64?
+
+    func noteVisible() {
+        guard !isVisible else { return }
+        isVisible = true
+        if !rows.isEmpty || (store.hasSnapshot && store.lastError == nil) {
+            let token = WaitTimesRecorder.shared.chatOpenStarted()
+            WaitTimesRecorder.shared.chatOpenLoaded(token, cached: true)
+        } else {
+            openToken = WaitTimesRecorder.shared.chatOpenStarted()
+        }
+    }
+
+    func noteLeft() {
+        isVisible = false
+        if let token = openToken {
+            openToken = nil
+            WaitTimesRecorder.shared.chatOpenLeft(token)
+        }
     }
 
     /// When the newest send was staged (`CACurrentMediaTime`). Not tracked: only the
@@ -240,6 +263,11 @@ final class ChatModel {
     func updateOutgoing(_ id: String?, state: TranscriptSendState, wireText: String? = nil) {
         guard let id else { return }
         store.updateOutgoing(id, state: state, wireText: wireText)
+        switch state {
+        case .submitted: WaitTimesRecorder.shared.sendAccepted(id: id)
+        case .notDelivered: WaitTimesRecorder.shared.sendFailed(id: id)
+        default: break  // no answer yet: only its arrival in the transcript counts
+        }
         followSend()
     }
 
@@ -760,7 +788,17 @@ final class ChatModel {
         }
         if outgoingChanged { outgoing = store.outbox.messages }
         if turnsChanged || outgoingChanged { rebuildRows() }
-        assign(\.matchedOutgoingIDs, store.outbox.matchedOutgoingIDs)
+        if store.outbox.matchedOutgoingIDs != matchedOutgoingIDs {
+            for id in store.outbox.matchedOutgoingIDs.subtracting(matchedOutgoingIDs) {
+                WaitTimesRecorder.shared.sendShown(id: id)
+            }
+            matchedOutgoingIDs = store.outbox.matchedOutgoingIDs
+        }
+        if let token = openToken,
+           !rows.isEmpty || (store.hasSnapshot && store.lastError == nil) {
+            openToken = nil
+            WaitTimesRecorder.shared.chatOpenLoaded(token, cached: store.isShowingCached)
+        }
         assign(\.working, store.working)
         assign(\.compacting, store.compacting)
         // A follow-up queued during a long turn paused its 60 s unseen clock while the agent
@@ -1683,6 +1721,7 @@ struct ChatView: View {
         .accessibilityIdentifier("chat-view")
         .accessibilityValue("turns=\(model.turns.count)")
         .onDisappear {
+            model.noteLeft()
             cancelPromptNavigation(clearPending: false)
             highlightClearTask?.cancel()
             highlightClearTask = nil
@@ -1695,7 +1734,11 @@ struct ChatView: View {
         .onChange(of: landed) { _, _ in if reportsSeenReplies { publishSeenReplies() } }
         .onChange(of: isActive) { _, _ in if reportsSeenReplies { publishSeenReplies() } }
         .task(id: [isActive, live]) {
-            guard isActive else { return }
+            guard isActive else {
+                model.noteLeft()
+                return
+            }
+            model.noteVisible()
             if live {
                 await model.follow(client: client, paneID: eventsPaneID)
             } else {
