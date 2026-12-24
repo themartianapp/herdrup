@@ -266,9 +266,14 @@ class InAppTestCase: XCTestCase {
             let bounds = hammer.window.bounds
             try await hammer.fingerDrag(from: CGPoint(x: bounds.midX, y: bounds.height * 0.8),
                                         to: CGPoint(x: bounds.midX, y: bounds.height * 0.5), duration: 0.3)
-            try await hammer.waitUntilAnimationsAreFinished(timeout: 3)
-            // SwiftUI may have made a new element for the row.
-            target = node { $0.identifier == snapshot.identifier && $0.label == snapshot.label } ?? target
+            // Wait for this row to stop moving, not for all animations: a status icon may never stop.
+            // SwiftUI may have made a new element for the row, so look it up each time.
+            for _ in 0..<30 {
+                let before = target.frame
+                try await Task.sleep(for: .milliseconds(100))
+                target = node { $0.identifier == snapshot.identifier && $0.label == snapshot.label } ?? target
+                if target.frame == before { break }
+            }
         }
         watchdog.step("tap \(name)")
         try await hammer.fingerTap(at: target.element)
