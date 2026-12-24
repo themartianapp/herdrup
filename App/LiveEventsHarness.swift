@@ -382,7 +382,7 @@ enum RosterRenderCounts {
     static func recordFilter() { filters += 1 }
 
     static var summary: String {
-        "pub=\(publications) rows=\(rows) avatars=\(avatars) panes=\(panes) home=\(home) folders=\(folders) filters=\(filters)"
+        "pub=\(publications) rows=\(rows) avatars=\(avatars) panes=\(panes) home=\(home) folders=\(folders) filters=\(filters) measured=\(ComposerTextMetrics.measurements)"
     }
 }
 

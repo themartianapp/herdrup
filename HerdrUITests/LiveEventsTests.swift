@@ -29,6 +29,31 @@ final class LiveEventsTests: XCTestCase {
         XCTAssertEqual(counters(app).subscribe, 1, "one subscription is held, not reopened")
     }
 
+    /// Typing measures the draft once for each width the composer asks about, not once for
+    /// every time a redraw asks.
+    func testTypingMeasuresTheDraftOncePerWidth() {
+        let app = XCUIApplication.launched(mock: "rosterlive", environment: ["HERDR_MOCK_ROSTER_CHAT": "1"])
+        let agent = row(app, "w1:p000")
+        XCTAssertTrue(agent.waitForHittable(timeout: 20))
+        agent.tap()
+        let reply = app.textViews["terminal-reply-input"].firstMatch
+        XCTAssertTrue(reply.waitForHittable(timeout: 10))
+        reply.tap()
+        reply.typeText("one two three")
+        func measured() -> Int {
+            app.staticTexts["roster-render-counters"].label.split(separator: " ")
+                .first { $0.hasPrefix("measured=") }.flatMap { Int($0.dropFirst(9)) } ?? -1
+        }
+        Thread.sleep(forTimeInterval: 1.5)
+        let before = measured()
+        XCTAssertGreaterThan(before, 0)
+        reply.typeText("0123456789")
+        Thread.sleep(forTimeInterval: 1.5)
+        let used = measured() - before
+        XCTAssertGreaterThan(used, 0)
+        XCTAssertLessThanOrEqual(used, 30)
+    }
+
     func testLaggedLineReloadsTheListAndADroppedStreamReconnects() {
         let app = XCUIApplication.launched(mock: "liveevents")
         let lead = row(app, "w1:p1")

@@ -7058,8 +7058,7 @@ struct ComposerTextField: UIViewRepresentable {
         func fittingHeight(for width: CGFloat) -> CGFloat {
             let padding = 2 * textContainer.lineFragmentPadding
             let usable = max(1, width - textContainerInset.left - textContainerInset.right - padding)
-            return ComposerTextMetrics.height(of: text ?? "", width: usable,
-                                              attributes: composerAttributes, lineHeight: lineHeight)
+            return ComposerTextMetrics.height(of: text ?? "", width: usable)
         }
 
         /// Scrolling stays ON at every height. It used to be toggled with the content, which

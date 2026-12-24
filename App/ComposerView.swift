@@ -88,10 +88,33 @@ enum ComposerTextMetrics {
                 .baselineOffset: lift]
     }
 
-    /// The height `text` needs at `width`, measured from the string rather than from a
-    /// laid-out text view, snapped to whole lines.
-    static func height(of text: String, width: CGFloat,
-                       attributes: [NSAttributedString.Key: Any], lineHeight: CGFloat) -> CGFloat {
+    private struct Key: Hashable {
+        let text: String
+        let width: CGFloat
+        let fontSize: CGFloat
+        let lineHeight: CGFloat
+    }
+
+    /// One redraw of a composer asks for the same few heights about ten times, and every chat
+    /// change redraws it, so a long draft must not be typeset again for each.
+    @MainActor private static var measuredHeights: [Key: CGFloat] = [:]
+    @MainActor private(set) static var measurements = 0
+
+    /// The height `text` needs at `width` in the composer's own type, snapped to whole lines.
+    @MainActor static func height(of text: String, width: CGFloat) -> CGFloat {
+        let key = Key(text: text, width: width, fontSize: ComposerStyle.fontSize * Typography.scale,
+                      lineHeight: ComposerStyle.lineHeight)
+        if let known = measuredHeights[key] { return known }
+        let height = measure(text, width: width, attributes: attributes(), lineHeight: key.lineHeight)
+        measurements += 1
+        if measuredHeights.count >= 32 { measuredHeights.removeAll(keepingCapacity: true) }
+        measuredHeights[key] = height
+        return height
+    }
+
+    /// Measured from the string rather than from a laid-out text view.
+    private static func measure(_ text: String, width: CGFloat,
+                                attributes: [NSAttributedString.Key: Any], lineHeight: CGFloat) -> CGFloat {
         // boundingRect drops a trailing newline, which would hide the empty line a
         // pasted "a\n" ends on; the space gives that line something to measure.
         var measured = text
@@ -104,10 +127,8 @@ enum ComposerTextMetrics {
         return max(1, ceil(box.height / lineHeight)) * lineHeight
     }
 
-    static func lines(of text: String, width: CGFloat) -> Int {
-        let lineHeight = ComposerStyle.lineHeight
-        return Int((height(of: text, width: width, attributes: attributes(), lineHeight: lineHeight)
-                    / lineHeight).rounded())
+    @MainActor static func lines(of text: String, width: CGFloat) -> Int {
+        Int((height(of: text, width: width) / ComposerStyle.lineHeight).rounded())
     }
 }
 
