@@ -464,6 +464,148 @@ final class LiveEventsTests: XCTestCase {
         XCTAssertLessThan(afterB - beforeB, 80, "Runaway AdaptiveComposer loop in Phase B:\n\(report)")
     }
 
+    /// Wide iPhone Duo (669pt) + folding/unfolding + pinned/unpinned sidebar probe.
+    /// Runs on iPad simulator using HERDR_LAYOUT_TRANSITIONS=1 so we can switch between
+    /// duo (669pt regular), compact (390pt folded), and regular (1032pt) in one run.
+    func testDuoSearchFreezeProbe() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .pad, "Needs iPad to host 669pt Duo + 390pt Compact")
+        let app = XCUIApplication.launched(
+            mock: "rosterlive",
+            environment: [
+                "HERDR_MOCK_ROSTER_FOLDERS": "1",
+                "HERDR_MOCK_ROSTER_CHAT": "1",
+                "HERDR_LAYOUT_TRANSITIONS": "1",
+            ]
+        )
+        let first = row(app, "w1:p000")
+        XCTAssertTrue(first.exists(within: 15), "the 150-agent foldered roster should be listed")
+        _ = waitForSettledSubscription(app)
+
+        var logLines: [String] = []
+        func sample(_ label: String) -> String {
+            let s = app.staticTexts["roster-render-counters"].label
+            logLines.append("\(label): \(s)")
+            print("DUO_FREEZE_PROBE \(label): \(s)")
+            return s
+        }
+
+        func setLayout(_ name: String) {
+            let btn = app.buttons["fixture-layout-\(name)"].firstMatch
+            XCTAssertTrue(btn.waitForHittable(timeout: 5), "layout button \(name)")
+            btn.tap()
+            XCTAssertTrue(poll(5, every: 0.1) { app.staticTexts["fixture-layout-state"].label == name })
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+
+        let sidebarToggle = app.buttons["terminal-sidebar-toggle"].firstMatch
+        let replyInput = app.textViews["terminal-reply-input"].firstMatch
+        let searchToggle = app.buttons["agent-search-toggle"].firstMatch
+        let searchField = app.textFields["agent-search"].firstMatch
+        let back = app.buttons["Back"].firstMatch
+
+        func ensureSidebarOpen() {
+            if !searchToggle.exists {
+                if sidebarToggle.exists && sidebarToggle.waitForHittable(timeout: 2) {
+                    sidebarToggle.tap()
+                } else if back.exists && back.waitForHittable(timeout: 2) {
+                    back.tap()
+                }
+            }
+            _ = searchToggle.waitForHittable(timeout: 5)
+        }
+
+        // 1. Start in Duo (669pt, regular width, unpinned overlay sidebar).
+        // Open 3 panes with 1-line, 3-line, 8-line drafts.
+        for (pane, draft) in [
+            ("w1:p000", "one line draft"),
+            ("w1:p001", "line one\nline two\nline three"),
+            ("w1:p002", "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8"),
+        ] {
+            ensureSidebarOpen()
+            let r = row(app, pane)
+            XCTAssertTrue(r.waitForHittable(timeout: 5))
+            r.tap()
+            XCTAssertTrue(replyInput.waitForHittable(timeout: 8))
+            replyInput.tap()
+            replyInput.typeText(draft)
+        }
+
+        // 2. Duo unpinned: open sidebar over w1:p002 (8-line draft) and tap Search.
+        ensureSidebarOpen()
+        _ = sample("duo-unpinned-before")
+        let b1 = composerCount(app)
+        searchToggle.tap()
+        XCTAssertTrue(searchField.exists(within: 5), "duo unpinned search opens")
+        for s in 1...3 {
+            Thread.sleep(forTimeInterval: 1.0)
+            _ = sample("duo-unpinned-t\(s)s")
+        }
+        searchField.typeText("i")
+        Thread.sleep(forTimeInterval: 1.0)
+        _ = sample("duo-unpinned-typed-i")
+        let a1 = composerCount(app)
+        searchToggle.tap()
+        Thread.sleep(forTimeInterval: 0.5)
+
+        // 3. Duo PINNED (sidebar beside open pane): focus composer first, then tap Search!
+        let pinBtn = app.buttons["Pin sidebar"].firstMatch
+        if pinBtn.exists && pinBtn.waitForHittable(timeout: 2) {
+            pinBtn.tap()
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        if replyInput.exists && replyInput.waitForHittable(timeout: 3) {
+            replyInput.tap()
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        _ = sample("duo-pinned-focused-before")
+        let b2 = composerCount(app)
+        if searchToggle.waitForHittable(timeout: 5) {
+            searchToggle.tap()
+            XCTAssertTrue(searchField.exists(within: 5), "duo pinned search opens")
+            for s in 1...3 {
+                Thread.sleep(forTimeInterval: 1.0)
+                _ = sample("duo-pinned-t\(s)s")
+            }
+            searchField.typeText("i")
+            Thread.sleep(forTimeInterval: 1.0)
+            _ = sample("duo-pinned-typed-i")
+            searchToggle.tap()
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        let a2 = composerCount(app)
+
+        // 4. Fold to compact (390pt) -> open Search -> unfold back to duo (669pt) -> open Search.
+        setLayout("compact")
+        ensureSidebarOpen()
+        _ = sample("folded-compact-before")
+        let b3 = composerCount(app)
+        searchToggle.tap()
+        XCTAssertTrue(searchField.exists(within: 5), "folded compact search opens")
+        for s in 1...3 {
+            Thread.sleep(forTimeInterval: 1.0)
+            _ = sample("folded-compact-t\(s)s")
+        }
+        let a3 = composerCount(app)
+        // Unfold WHILE search is open!
+        setLayout("duo")
+        for s in 1...3 {
+            Thread.sleep(forTimeInterval: 1.0)
+            _ = sample("unfolded-while-search-t\(s)s")
+        }
+        let a4 = composerCount(app)
+
+        let report = logLines.joined(separator: "\n")
+        let attachment = XCTAttachment(string: report)
+        attachment.name = "duo-freeze-probe-report"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+
+        XCTAssertLessThan(a1 - b1, 80, "Runaway loop in duo-unpinned:\n\(report)")
+        XCTAssertLessThan(a2 - b2, 80, "Runaway loop in duo-pinned:\n\(report)")
+        XCTAssertLessThan(a3 - b3, 80, "Runaway loop in folded-compact:\n\(report)")
+        XCTAssertLessThan(a4 - a3, 80, "Runaway loop in unfolded-while-search:\n\(report)")
+    }
+
     private func composerCount(_ app: XCUIApplication) -> Int {
         let label = app.staticTexts["roster-render-counters"].label
         for pair in label.split(separator: " ") {

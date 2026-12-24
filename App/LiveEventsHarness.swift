@@ -308,45 +308,72 @@ final class LiveEventsDriver: ObservableObject {
 struct LiveEventsHarness: View {
     let driver: LiveEventsDriver
     @State private var client: HerdrClient
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    private enum FixtureLayout: String { case regular, compact, duo }
+    @State private var layout = FixtureLayout.duo
+    private let layoutTransitions = UITestConfig.environment["HERDR_LAYOUT_TRANSITIONS"] == "1"
 
     init(driver: LiveEventsDriver) {
         self.driver = driver
         _client = State(initialValue: HerdrClient(transport: MockTransport(liveEventsDriver: driver)))
     }
 
+    private var fixtureWidth: CGFloat? {
+        switch layout {
+        case .regular: nil
+        case .compact: 390
+        case .duo: 669
+        }
+    }
+
     var body: some View {
-        ZStack(alignment: .bottomLeading) {
-            if driver.rosterLive {
-                // Eager, so every row of the open sections is built and counted, not only
-                // the ones a lazy stack has on screen.
-                TerminalHomeView(client: client, onDisconnect: {}, onTrustHostKey: { _ in false },
-                                 forceEagerAgentRosterStack: true,
-                                 onAgentListDisplayedRosterChange: { _ in RosterRenderCounts.recordPublication() })
-            } else {
-                TerminalHomeView(client: client, onDisconnect: {}, onTrustHostKey: { _ in false })
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                LiveEventsCounters(driver: driver)
-                if driver.rosterLive {
-                    RosterRenderProbe()
+        VStack(spacing: 0) {
+            if layoutTransitions {
+                HStack(spacing: 8) {
+                    Button("Compact") { layout = .compact }.accessibilityIdentifier("fixture-layout-compact")
+                    Button("Regular") { layout = .regular }.accessibilityIdentifier("fixture-layout-regular")
+                    Button("Duo") { layout = .duo }.accessibilityIdentifier("fixture-layout-duo")
+                    Text(layout.rawValue).accessibilityIdentifier("fixture-layout-state")
                 }
-                HStack(spacing: 6) {
+                .font(.caption)
+                .padding(.vertical, 4)
+            }
+            ZStack(alignment: .bottomLeading) {
+                if driver.rosterLive {
+                    // Eager, so every row of the open sections is built and counted, not only
+                    // the ones a lazy stack has on screen.
+                    TerminalHomeView(client: client, onDisconnect: {}, onTrustHostKey: { _ in false },
+                                     forceEagerAgentRosterStack: true,
+                                     onAgentListDisplayedRosterChange: { _ in RosterRenderCounts.recordPublication() })
+                } else {
+                    TerminalHomeView(client: client, onDisconnect: {}, onTrustHostKey: { _ in false })
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    LiveEventsCounters(driver: driver)
                     if driver.rosterLive {
-                        control("burst", id: "live-emit-burst", action: driver.emitBurst)
-                        control("wake", id: "live-emit-wake", action: driver.emitOtherWakeBurst)
-                    } else {
-                        control("status", id: "live-emit-status", action: driver.emitRemoteBlocked)
-                        control("lagged", id: "live-emit-lagged", action: driver.emitLagged)
-                        control("drop", id: "live-drop-stream", action: driver.dropStream)
+                        RosterRenderProbe()
+                    }
+                    HStack(spacing: 6) {
+                        if driver.rosterLive {
+                            control("burst", id: "live-emit-burst", action: driver.emitBurst)
+                            control("wake", id: "live-emit-wake", action: driver.emitOtherWakeBurst)
+                        } else {
+                            control("status", id: "live-emit-status", action: driver.emitRemoteBlocked)
+                            control("lagged", id: "live-emit-lagged", action: driver.emitLagged)
+                            control("drop", id: "live-drop-stream", action: driver.dropStream)
+                        }
                     }
                 }
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.white)
+                .padding(8)
+                .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 8))
+                .padding(.leading, 12)
+                .padding(.bottom, 96)
             }
-            .font(.system(size: 11, design: .monospaced))
-            .foregroundStyle(.white)
-            .padding(8)
-            .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 8))
-            .padding(.leading, 12)
-            .padding(.bottom, 96)
+            .frame(width: layoutTransitions ? fixtureWidth : nil)
+            .environment(\.horizontalSizeClass,
+                         layoutTransitions ? (layout == .compact ? .compact : .regular) : sizeClass)
         }
     }
 
