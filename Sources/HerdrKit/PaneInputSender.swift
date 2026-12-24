@@ -11,15 +11,20 @@ import Foundation
 /// open), keys keep the `send_text` drain. A failed open or a failed stream is not
 /// retried for `reopenAfter`.
 ///
-/// ORDER across the two paths is kept by never letting both carry keys at once:
+/// ORDER across the two paths and server-side key RPCs (`agent.send_keys`) is kept by a
+/// single FIFO queue and never letting conflicting routes run at once:
 /// - `send_text` → stream: frames are written only while no `send_text` is in flight.
 ///   A stream that opens mid-send waits for that send to return; what was typed
 ///   meanwhile then goes out as the first frame.
 /// - stream → `send_text`: the drain runs only while there is no stream. A stream that
-///   fails or is closed stays the route (keys typed meanwhile wait in `pending`) until
+///   fails or is closed stays the route (keys typed meanwhile wait in `queue`) until
 ///   its `.ended` event arrives, which comes after its last ack and only once the
 ///   channel can no longer deliver a frame: every frame is then resolved, acked or
 ///   counted lost, before the first `send_text` goes.
+/// - barriers (`enqueueBarrier`, e.g. `agent.send_keys` for Escape/arrows on a named
+///   agent): a barrier waits until every earlier byte (`send_text` or stream frame) is
+///   acknowledged or resolved, and holds all bytes/barriers enqueued after it until the
+///   barrier returns (success, error, or timeout).
 ///
 /// Frames never acked are counted lost, NOT resent: they may already have reached the
 /// PTY, and typing an Enter twice is worse than losing a key the user can see is
@@ -28,6 +33,7 @@ import Foundation
 public final class PaneInputSender {
     public typealias SendText = @Sendable (_ text: String) async throws -> Void
     public typealias OpenStream = @Sendable () async -> PaneInputChannel?
+    public typealias BarrierOperation = @MainActor () async throws -> Void
 
     public enum DeliveryError: Error, Equatable, Sendable {
         /// The input sender stopped before the batch was acknowledged.
@@ -35,6 +41,82 @@ public final class PaneInputSender {
         /// The send failed or the stream ended without acknowledging this batch;
         /// whether the bytes reached the PTY is unknown.
         case deliveryUncertain
+    }
+
+    /// Awaitable delivery handle returned synchronously by `enqueueForAck(_:)` and
+    /// `enqueueBarrier(_:)`. Safe to await even if the batch resolved before the
+    /// caller's task began awaiting.
+    @MainActor
+    public struct DeliveryReceipt {
+        private let slot: AckSlot?
+        private let immediate: Result<Void, Error>?
+
+        public static var succeeded: DeliveryReceipt {
+            DeliveryReceipt(slot: nil, immediate: .success(()))
+        }
+
+        public static func failed(_ error: Error) -> DeliveryReceipt {
+            DeliveryReceipt(slot: nil, immediate: .failure(error))
+        }
+
+        fileprivate init(slot: AckSlot) {
+            self.slot = slot
+            self.immediate = nil
+        }
+
+        private init(slot: AckSlot?, immediate: Result<Void, Error>?) {
+            self.slot = slot
+            self.immediate = immediate
+        }
+
+        public func wait() async throws {
+            if let immediate {
+                return try immediate.get()
+            }
+            if let slot {
+                try await slot.wait()
+            }
+        }
+    }
+
+    @MainActor
+    fileprivate final class AckSlot {
+        let through: UInt64
+        private var result: Result<Void, Error>?
+        private var waiters: [CheckedContinuation<Void, Error>] = []
+
+        init(through: UInt64 = 0) {
+            self.through = through
+        }
+
+        func resolve(_ result: Result<Void, Error>) {
+            guard self.result == nil else { return }
+            self.result = result
+            let pending = waiters
+            waiters.removeAll()
+            for waiter in pending {
+                waiter.resume(with: result)
+            }
+        }
+
+        func wait() async throws {
+            if let result {
+                return try result.get()
+            }
+            try await withCheckedThrowingContinuation { continuation in
+                waiters.append(continuation)
+            }
+        }
+    }
+
+    private struct Barrier {
+        let operation: BarrierOperation
+        let slot: AckSlot
+    }
+
+    private enum QueuedItem {
+        case text(String, through: UInt64)
+        case barrier(Barrier)
     }
 
     /// Initial cooldown after a failed open or failed stream before reopening, with
@@ -49,10 +131,14 @@ public final class PaneInputSender {
     private let maxReopenAfter: TimeInterval
     private let now: () -> TimeInterval
 
-    /// Typed bytes not yet handed to either route.
-    private var pending = ""
+    /// Ordered FIFO of bytes and RPC barriers not yet dispatched.
+    private var queue: [QueuedItem] = []
     /// The `send_text` drain; non-nil while a `send_text` may be in flight.
     private var textDrain: Task<Void, Never>?
+    /// The barrier operation currently running (e.g. `agent.send_keys`). While non-nil,
+    /// nothing behind it in `queue` may be dispatched.
+    private var activeBarrier: Barrier?
+    private var activeBarrierTask: Task<Void, Never>?
     private var opening: Task<Void, Never>?
     /// Bumped by `closeStream`/`stop`: an open that resolves under an older value is
     /// closed instead of adopted.
@@ -67,7 +153,7 @@ public final class PaneInputSender {
     private var consecutiveOpenFailures = 0
     private var reopenWhenEnded = false
     private var stopped = false
-    private var ackWaiters: [(through: UInt64, continuation: CheckedContinuation<Void, Error>)] = []
+    private var ackSlots: [AckSlot] = []
 
     /// Called when the server has answered every `enqueue` numbered up to `through`
     /// (the number `enqueue` returned): a `send_text` returned, or the stream acked the
@@ -104,24 +190,49 @@ public final class PaneInputSender {
     public func enqueue(_ text: String) -> UInt64 {
         guard !stopped, !text.isEmpty else { return 0 }
         enqueued += 1
-        pending += text
+        if case .text(let existing, _) = queue.last {
+            queue[queue.count - 1] = .text(existing + text, through: enqueued)
+        } else {
+            queue.append(.text(text, through: enqueued))
+        }
         pump()
         return enqueued
+    }
+
+    /// Synchronously enqueues `text` onto the ordered input path and returns a receipt
+    /// whose `wait()` awaits server acknowledgement (or throws `DeliveryError`).
+    /// Used by control-bar plain/raw keycaps so tap order equals byte order with typing.
+    public func enqueueForAck(_ text: String) -> DeliveryReceipt {
+        guard !stopped else { return .failed(DeliveryError.stopped) }
+        guard !text.isEmpty else { return .succeeded }
+        let slot = AckSlot(through: enqueued + 1)
+        ackSlots.append(slot)
+        let ticket = enqueue(text)
+        guard ticket > 0 else {
+            ackSlots.removeAll { $0 === slot }
+            return .failed(DeliveryError.stopped)
+        }
+        return DeliveryReceipt(slot: slot)
     }
 
     /// Enqueues `text` onto the ordered input path and awaits server acknowledgement.
     /// Throws `DeliveryError.deliveryUncertain` if the send fails or the stream ends
     /// without acknowledging it, or `DeliveryError.stopped` if the sender stops first.
-    /// Used by control-bar raw keycaps so they stay inside the host's single ordering
-    /// boundary and surface unacked delivery uncertainty cleanly.
     public func send(_ text: String) async throws {
-        guard !stopped else { throw DeliveryError.stopped }
-        guard !text.isEmpty else { return }
-        let ticket = enqueue(text)
-        guard ticket > 0 else { throw DeliveryError.stopped }
-        try await withCheckedThrowingContinuation { continuation in
-            ackWaiters.append((through: ticket, continuation: continuation))
-        }
+        try await enqueueForAck(text).wait()
+    }
+
+    /// Synchronously enqueues an out-of-band key RPC (e.g. `agent.send_keys` for Escape
+    /// or arrow keys on a named agent) as a two-way ordering barrier:
+    /// - waits until all bytes enqueued before it are acknowledged (or resolved), and
+    /// - holds all bytes/barriers enqueued after it until `operation` returns (whether it
+    ///   succeeds, throws, or times out).
+    public func enqueueBarrier(_ operation: @escaping BarrierOperation) -> DeliveryReceipt {
+        guard !stopped else { return .failed(DeliveryError.stopped) }
+        let slot = AckSlot()
+        queue.append(.barrier(Barrier(operation: operation, slot: slot)))
+        pump()
+        return DeliveryReceipt(slot: slot)
     }
 
     /// Eagerly opens `pane.input.stream` in the background before the first keystroke
@@ -179,38 +290,77 @@ public final class PaneInputSender {
         }
     }
 
-    /// The pane stopped: nothing more is sent. A `send_text` in flight is cancelled and
-    /// the stream closed.
+    /// The pane stopped: nothing more is sent. Any `send_text` or barrier in flight is
+    /// cancelled, the stream is closed, and all pending receipts fail with `.stopped`.
     public func stop() {
         guard !stopped else { return }
         stopped = true
-        pending = ""
+        let queuedItems = queue
+        queue.removeAll()
         textDrain?.cancel()
         textDrain = nil
+        let runningBarrier = activeBarrier
+        activeBarrier = nil
+        activeBarrierTask?.cancel()
+        activeBarrierTask = nil
         closeStream()
-        let waiters = ackWaiters
-        ackWaiters.removeAll()
-        for waiter in waiters {
-            waiter.continuation.resume(throwing: DeliveryError.stopped)
+
+        let slots = ackSlots
+        ackSlots.removeAll()
+        for slot in slots {
+            slot.resolve(.failure(DeliveryError.stopped))
+        }
+        runningBarrier?.slot.resolve(.failure(DeliveryError.stopped))
+        for item in queuedItems {
+            if case .barrier(let barrier) = item {
+                barrier.slot.resolve(.failure(DeliveryError.stopped))
+            }
         }
     }
 
     // MARK: - routing
 
     private func pump() {
-        guard !stopped, !pending.isEmpty else { return }
-        if let stream {
-            // A `send_text` still in flight goes first; its drain hands over on return.
-            guard textDrain == nil else { return }
-            write(to: stream)
-            return
+        guard !stopped, activeBarrier == nil, let head = queue.first else { return }
+        switch head {
+        case .barrier(let barrier):
+            // Wait until every earlier byte (on `send_text` or the stream) is resolved.
+            guard textDrain == nil, unacked.isEmpty else { return }
+            queue.removeFirst()
+            startBarrier(barrier)
+
+        case .text:
+            if let stream {
+                // A `send_text` still in flight goes first; its drain hands over on return.
+                guard textDrain == nil else { return }
+                writeHeadText(to: stream)
+                return
+            }
+            openIfDue()
+            drainText()
         }
-        openIfDue()
-        drainText()
     }
 
-    private func write(to stream: PaneInputChannel) {
-        let text = pending
+    private func startBarrier(_ barrier: Barrier) {
+        activeBarrier = barrier
+        activeBarrierTask = Task { @MainActor [weak self] in
+            let result: Result<Void, Error>
+            do {
+                try await barrier.operation()
+                result = .success(())
+            } catch {
+                result = .failure(error)
+            }
+            barrier.slot.resolve(result)
+            guard let self, !self.stopped else { return }
+            self.activeBarrier = nil
+            self.activeBarrierTask = nil
+            self.pump()
+        }
+    }
+
+    private func writeHeadText(to stream: PaneInputChannel) {
+        guard case .text(let text, let through) = queue.first else { return }
         let seq: UInt64
         do {
             seq = try stream.send(text)
@@ -220,18 +370,17 @@ public final class PaneInputSender {
             // send it on `send_text`.
             return
         }
-        pending = ""
+        queue.removeFirst()
         let batch = recorder.batchSent(byteCount: text.utf8.count, route: .inputStream)
-        unacked.append((seq, batch, enqueued))
+        unacked.append((seq, batch, through))
     }
 
     private func drainText() {
         guard textDrain == nil else { return }
         textDrain = Task { @MainActor [weak self] in
-            while let self, !self.stopped, self.stream == nil, !self.pending.isEmpty {
-                let text = self.pending
-                let through = self.enqueued
-                self.pending = ""
+            while let self, !self.stopped, self.stream == nil, self.activeBarrier == nil,
+                  case .text(let text, let through) = self.queue.first {
+                self.queue.removeFirst()
                 let batch = self.recorder.batchSent(byteCount: text.utf8.count, route: .sendText)
                 // A failed batch is dropped, as ever; the recorder counts its keys lost.
                 let failed: Bool
@@ -246,7 +395,7 @@ public final class PaneInputSender {
             }
             guard let self else { return }
             self.textDrain = nil
-            // A stream that opened during the last send takes what queued behind it.
+            // A stream that opened or a barrier queued during the last send takes over now.
             self.pump()
         }
     }
@@ -313,6 +462,9 @@ public final class PaneInputSender {
             recorder.batchAcked(through: covered.batch)
             notifyAcked(through: covered.through, failed: false)
         }
+        if unacked.isEmpty {
+            pump()
+        }
     }
 
     /// Resolves every frame in flight (acked, or else lost) and returns the pane to
@@ -340,20 +492,17 @@ public final class PaneInputSender {
 
     private func notifyAcked(through: UInt64, failed: Bool) {
         onAcked?(through, failed)
-        guard !ackWaiters.isEmpty else { return }
-        var remaining: [(through: UInt64, continuation: CheckedContinuation<Void, Error>)] = []
-        remaining.reserveCapacity(ackWaiters.count)
-        for waiter in ackWaiters {
-            if waiter.through <= through {
-                if failed {
-                    waiter.continuation.resume(throwing: DeliveryError.deliveryUncertain)
-                } else {
-                    waiter.continuation.resume()
-                }
+        guard !ackSlots.isEmpty else { return }
+        var remaining: [AckSlot] = []
+        remaining.reserveCapacity(ackSlots.count)
+        let result: Result<Void, Error> = failed ? .failure(DeliveryError.deliveryUncertain) : .success(())
+        for slot in ackSlots {
+            if slot.through <= through {
+                slot.resolve(result)
             } else {
-                remaining.append(waiter)
+                remaining.append(slot)
             }
         }
-        ackWaiters = remaining
+        ackSlots = remaining
     }
 }

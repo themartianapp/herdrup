@@ -241,6 +241,21 @@ final class InputRouterTests: XCTestCase {
         }
     }
 
+    func testPlainKeyBytesAllowsOnlyPlainNonAbortingKeys() {
+        XCTAssertEqual(InputRouter.plainKeyBytes(for: ["Enter"]), "\r")
+        XCTAssertEqual(InputRouter.plainKeyBytes(for: ["enter"]), "\r")
+        XCTAssertEqual(InputRouter.plainKeyBytes(for: ["Tab"]), "\t")
+        XCTAssertEqual(InputRouter.plainKeyBytes(for: ["Backspace"]), "\u{7f}")
+        XCTAssertEqual(InputRouter.plainKeyBytes(for: ["Space"]), " ")
+        XCTAssertEqual(InputRouter.plainKeyBytes(for: ["Tab", "Enter"]), "\t\r")
+
+        for key in ["Escape", "Up", "Down", "Left", "Right", "Home", "End", "PageUp", "PageDown", "F13"] {
+            XCTAssertNil(InputRouter.plainKeyBytes(for: [key]), "\(key) must stay on agent.send_keys")
+        }
+        XCTAssertNil(InputRouter.plainKeyBytes(for: []))
+        XCTAssertNil(InputRouter.plainKeyBytes(for: ["Enter", "Escape"]))
+    }
+
     func testKeyNamesAreCaseInsensitiveButCanonicalised() {
         XCTAssertEqual(router.plan(action: .key("enter"), pane: "p1", mode: .intent), .keys(pane: "p1", ["Enter"]))
         XCTAssertEqual(router.plan(action: .key("ESCAPE"), pane: "p1", mode: .intent), .keys(pane: "p1", ["Escape"]))

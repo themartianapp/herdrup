@@ -22,37 +22,53 @@ private final class ResumeGate: @unchecked Sendable {
     }
 }
 
-/// Shares the mounted pane's `PaneInputSender` with the hosting screen so raw/direct-byte
-/// control-bar keycaps ride the same ordered `pane.input.stream` as direct typing while
-/// awaiting acknowledgement inside the host's single `keySendTask` ordering boundary.
+/// Shares the mounted pane's `PaneInputSender` with the hosting screen so control-bar
+/// keycaps enqueue synchronously onto the same ordering queue as direct typing: plain/raw
+/// caps ride the byte stream directly, and named-agent `agent.send_keys` caps act as
+/// two-way barriers against typed bytes.
 @MainActor
 final class TerminalInputBox {
     private var ownerToken: UUID?
     private var attachedPaneID: String?
-    private var sendHandler: ((String) async throws -> Void)?
+    private var enqueueHandler: (@MainActor (String) -> PaneInputSender.DeliveryReceipt)?
+    private var barrierHandler: (@MainActor (@escaping PaneInputSender.BarrierOperation) -> PaneInputSender.DeliveryReceipt)?
 
-    var isAvailable: Bool { sendHandler != nil }
+    var isAvailable: Bool { enqueueHandler != nil }
 
     func isAvailable(for paneID: String) -> Bool {
-        sendHandler != nil && attachedPaneID == paneID
+        enqueueHandler != nil && attachedPaneID == paneID
     }
 
-    func attach(owner: UUID, paneID: String, send: @escaping (String) async throws -> Void) {
+    func attach(
+        owner: UUID,
+        paneID: String,
+        enqueue: @escaping @MainActor (String) -> PaneInputSender.DeliveryReceipt,
+        enqueueBarrier: @escaping @MainActor (@escaping PaneInputSender.BarrierOperation) -> PaneInputSender.DeliveryReceipt
+    ) {
         ownerToken = owner
         attachedPaneID = paneID
-        sendHandler = send
+        enqueueHandler = enqueue
+        barrierHandler = enqueueBarrier
     }
 
     func detach(owner: UUID) {
         guard ownerToken == owner else { return }
         ownerToken = nil
         attachedPaneID = nil
-        sendHandler = nil
+        enqueueHandler = nil
+        barrierHandler = nil
     }
 
-    func send(_ text: String) async throws {
-        guard let sendHandler else { throw PaneInputSender.DeliveryError.stopped }
-        try await sendHandler(text)
+    func enqueue(_ text: String) -> PaneInputSender.DeliveryReceipt {
+        guard let enqueueHandler else { return .failed(PaneInputSender.DeliveryError.stopped) }
+        return enqueueHandler(text)
+    }
+
+    func enqueueBarrier(
+        _ operation: @escaping PaneInputSender.BarrierOperation
+    ) -> PaneInputSender.DeliveryReceipt {
+        guard let barrierHandler else { return .failed(PaneInputSender.DeliveryError.stopped) }
+        return barrierHandler(operation)
     }
 }
 
@@ -4107,10 +4123,18 @@ struct LiveTerminalView: UIViewRepresentable {
             inputBox = box
             guard let box, !viewOnly, !stopped else { return }
             MainActor.assumeIsolated {
-                box.attach(owner: inputBoxOwner, paneID: paneID) { [weak self] text in
-                    guard let self else { throw PaneInputSender.DeliveryError.stopped }
-                    try await self.sendControlInput(text)
-                }
+                box.attach(
+                    owner: inputBoxOwner,
+                    paneID: paneID,
+                    enqueue: { [weak self] text in
+                        guard let self else { return .failed(PaneInputSender.DeliveryError.stopped) }
+                        return self.enqueueControlInput(text)
+                    },
+                    enqueueBarrier: { [weak self] operation in
+                        guard let self else { return .failed(PaneInputSender.DeliveryError.stopped) }
+                        return self.enqueueControlBarrier(operation)
+                    }
+                )
             }
         }
 
@@ -4154,15 +4178,27 @@ struct LiveTerminalView: UIViewRepresentable {
         }
 
         @MainActor
-        private func sendControlInput(_ s: String) async throws {
-            guard !viewOnly, !stopped else { throw PaneInputSender.DeliveryError.stopped }
-            guard !s.isEmpty else { return }
+        private func enqueueControlInput(_ s: String) -> PaneInputSender.DeliveryReceipt {
+            guard !viewOnly, !stopped else { return .failed(PaneInputSender.DeliveryError.stopped) }
+            guard !s.isEmpty else { return .succeeded }
             userTookControl()
             TypingLatencyRecorder.shared.keyPressed()
             guard let sender = ensureInputSender() else {
-                throw PaneInputSender.DeliveryError.stopped
+                return .failed(PaneInputSender.DeliveryError.stopped)
             }
-            try await sender.send(s)
+            return sender.enqueueForAck(s)
+        }
+
+        @MainActor
+        private func enqueueControlBarrier(
+            _ operation: @escaping PaneInputSender.BarrierOperation
+        ) -> PaneInputSender.DeliveryReceipt {
+            guard !viewOnly, !stopped else { return .failed(PaneInputSender.DeliveryError.stopped) }
+            userTookControl()
+            guard let sender = ensureInputSender() else {
+                return .failed(PaneInputSender.DeliveryError.stopped)
+            }
+            return sender.enqueueBarrier(operation)
         }
 
         /// Returns the batch number `PaneInputSender.enqueue` gave `s`, 0 when not sent.

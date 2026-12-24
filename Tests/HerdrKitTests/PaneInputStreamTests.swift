@@ -675,6 +675,277 @@ final class PaneInputSenderTests: XCTestCase {
         XCTAssertEqual(sender.enqueue(""), 0, "nothing to send has no number")
         sender.stop()
     }
+
+    func testEnterTapsAndTypedLettersStayOrderedUnderSlowAcks() async throws {
+        let sink = TextSink()
+        let bridge = ScriptedBridge(responder: answerOpen)
+        let sender = makeSender(sink: sink, bridge: bridge)
+        sender.enqueue("x")
+        await waitUntil("the stream opens") { sender.isStreaming }
+
+        // Synchronously enqueue 3 Enter keycaps while acks are slow, then type "we need".
+        let r1 = sender.enqueueForAck("\r")
+        let r2 = sender.enqueueForAck("\r")
+        let r3 = sender.enqueueForAck("\r")
+        for ch in "we need" {
+            sender.enqueue(String(ch))
+        }
+        await waitUntil("all 10 frames written") { frames(bridge).count == 10 }
+
+        let wire = frames(bridge).map(\.text).joined()
+        XCTAssertEqual(wire, "\r\r\rwe need")
+
+        // Ack slowly; all 3 Enter receipts resolve cleanly.
+        bridge.emit(#"{"seq":3,"ok":true}"#)
+        try await r1.wait()
+        try await r2.wait()
+        try await r3.wait()
+        sender.stop()
+    }
+
+    func testLettersThenEscBarrierThenLettersKeepStrictOrder() async throws {
+        let sink = TextSink()
+        let bridge = ScriptedBridge(responder: answerOpen)
+        let sender = makeSender(sink: sink, bridge: bridge)
+        sender.enqueue("init")
+        await waitUntil("the stream opens") { sender.isStreaming }
+
+        var events: [String] = []
+        var releaseEsc: CheckedContinuation<Void, Error>?
+        var releaseUp: CheckedContinuation<Void, Error>?
+
+        // 1. Type "ab" (frame 1, unacked).
+        sender.enqueue("ab")
+        await waitUntil("ab written") { frames(bridge).count == 1 }
+
+        // 2. Tap Escape (barrier): must wait for "ab" ack before running, and hold later bytes.
+        let escReceipt = sender.enqueueBarrier {
+            events.append("esc-start")
+            try await withCheckedThrowingContinuation { releaseEsc = $0 }
+            events.append("esc-end")
+        }
+
+        // 3. Type "cd" + Enter while Escape is waiting for "ab" ack: must be HELD.
+        sender.enqueue("cd")
+        let enterReceipt = sender.enqueueForAck("\r")
+
+        // 4. Tap Up (second barrier) and type "ef": must stay behind "cd\r" without deadlocking.
+        let upReceipt = sender.enqueueBarrier {
+            events.append("up-start")
+            try await withCheckedThrowingContinuation { releaseUp = $0 }
+            events.append("up-end")
+        }
+        sender.enqueue("ef")
+
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(events, [], "Escape must wait until earlier bytes are acknowledged")
+        XCTAssertEqual(frames(bridge).map(\.text), ["ab"], "bytes after Escape must be held")
+
+        // Ack "ab": Escape starts, but "cd\r" stays held until Escape returns.
+        bridge.emit(#"{"seq":1,"ok":true}"#)
+        await waitUntil("esc started") { events == ["esc-start"] }
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(frames(bridge).map(\.text), ["ab"], "bytes must stay held while Escape is in flight")
+
+        // Escape finishes: "cd\r" goes out as frame 2; Up waits for frame 2's ack.
+        releaseEsc?.resume()
+        try await escReceipt.wait()
+        await waitUntil("cd\\r written") { frames(bridge).count == 2 }
+        XCTAssertEqual(frames(bridge).map(\.text), ["ab", "cd\r"])
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(events, ["esc-start", "esc-end"], "Up must wait until cd\\r is acknowledged")
+
+        // Ack "cd\r": Up starts, "ef" stays held until Up returns.
+        bridge.emit(#"{"seq":2,"ok":true}"#)
+        try await enterReceipt.wait()
+        await waitUntil("up started") { events == ["esc-start", "esc-end", "up-start"] }
+        XCTAssertEqual(frames(bridge).count, 2, "ef must stay held while Up is in flight")
+
+        // Up finishes: "ef" goes out as frame 3.
+        releaseUp?.resume()
+        try await upReceipt.wait()
+        await waitUntil("ef written") { frames(bridge).count == 3 }
+        XCTAssertEqual(frames(bridge).map(\.text), ["ab", "cd\r", "ef"])
+        XCTAssertEqual(events, ["esc-start", "esc-end", "up-start", "up-end"])
+        sender.stop()
+    }
+
+    func testBarrierOrderingOnSendTextPath() async throws {
+        let sink = TextSink(holding: true)
+        let sender = PaneInputSender(
+            sendText: { text in await sink.send(text) },
+            openStream: nil,
+            recorder: TypingLatencyRecorder()
+        )
+
+        var events: [String] = []
+        var releaseEsc: CheckedContinuation<Void, Error>?
+
+        sender.enqueue("ab")
+        await waitUntil("ab sent to send_text") { sink.sent == ["ab"] }
+
+        let escReceipt = sender.enqueueBarrier {
+            events.append("esc-start")
+            try await withCheckedThrowingContinuation { releaseEsc = $0 }
+            events.append("esc-end")
+        }
+        sender.enqueue("cd")
+
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(events, [], "barrier must wait for in-flight send_text")
+        XCTAssertEqual(sink.sent, ["ab"])
+
+        // Complete send_text("ab"): Escape runs while "cd" stays held.
+        sink.release()
+        await waitUntil("esc started") { events == ["esc-start"] }
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(sink.sent, ["ab"], "cd must stay held while Escape is in flight")
+
+        // Finish Escape: "cd" goes out via send_text.
+        releaseEsc?.resume()
+        try await escReceipt.wait()
+        await waitUntil("cd sent") { sink.sent == ["ab", "cd"] }
+        sink.release()
+        sender.stop()
+    }
+
+    func testFailedBarrierReleasesHeldLettersAndSurfacesError() async throws {
+        let sink = TextSink()
+        let bridge = ScriptedBridge(responder: answerOpen)
+        let sender = makeSender(sink: sink, bridge: bridge)
+        sender.enqueue("init")
+        await waitUntil("the stream opens") { sender.isStreaming }
+
+        var releaseEsc: CheckedContinuation<Void, Error>?
+        let escReceipt = sender.enqueueBarrier {
+            try await withCheckedThrowingContinuation { releaseEsc = $0 }
+        }
+        let lettersReceipt = sender.enqueueForAck("we need")
+
+        await waitUntil("esc waiting") { releaseEsc != nil }
+        XCTAssertTrue(frames(bridge).isEmpty, "letters must be held while Escape is in flight")
+
+        let timeout = APIError(code: "timeout", message: "timed out")
+        releaseEsc?.resume(throwing: timeout)
+
+        do {
+            try await escReceipt.wait()
+            XCTFail("expected barrier error to surface")
+        } catch let apiError as APIError {
+            XCTAssertEqual(apiError.code, "timeout")
+        }
+
+        // Held letters are released immediately despite the failed send_keys.
+        await waitUntil("held letters released") { frames(bridge).map(\.text) == ["we need"] }
+        bridge.emit(#"{"seq":1,"ok":true}"#)
+        try await lettersReceipt.wait()
+        sender.stop()
+    }
+
+    func testStopFailsActiveAndQueuedBarriersAndDropsHeldLetters() async throws {
+        let sink = TextSink()
+        let bridge = ScriptedBridge(responder: answerOpen)
+        let sender = makeSender(sink: sink, bridge: bridge)
+        sender.enqueue("init")
+        await waitUntil("the stream opens") { sender.isStreaming }
+
+        var releaseEsc: CheckedContinuation<Void, Error>?
+        let escReceipt = sender.enqueueBarrier {
+            try await withCheckedThrowingContinuation { releaseEsc = $0 }
+        }
+        let heldReceipt = sender.enqueueForAck("held")
+        let queuedBarrierReceipt = sender.enqueueBarrier {
+            XCTFail("queued barrier must not run after stop")
+        }
+
+        await waitUntil("esc started") { releaseEsc != nil }
+        sender.stop()
+
+        // All receipts fail with .stopped without hanging.
+        for receipt in [escReceipt, heldReceipt, queuedBarrierReceipt] {
+            do {
+                try await receipt.wait()
+                XCTFail("expected DeliveryError.stopped")
+            } catch let error as PaneInputSender.DeliveryError {
+                XCTAssertEqual(error, .stopped)
+            }
+        }
+        releaseEsc?.resume()
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertTrue(frames(bridge).isEmpty, "stopped sender must drop held letters")
+    }
+
+    func testCloseStreamWithInFlightFrameAndBarrierDrainsThenSendsHeldLetters() async throws {
+        let sink = TextSink()
+        let bridge = ScriptedBridge(responder: answerOpen)
+        let sender = makeSender(sink: sink, bridge: bridge)
+        sender.enqueue("init")
+        await waitUntil("the stream opens") { sender.isStreaming }
+
+        sender.enqueue("a")
+        await waitUntil("frame a written") { frames(bridge).count == 1 }
+
+        var escRan = false
+        let escReceipt = sender.enqueueBarrier { escRan = true }
+        sender.enqueue("b")
+
+        sender.closeStream()
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertFalse(escRan, "barrier must wait for in-flight frame to resolve")
+        XCTAssertEqual(sink.sent, ["init"])
+
+        // Ack frame 1; the closed stream ends, barrier runs, then "b" falls back to send_text.
+        bridge.emit(#"{"seq":1,"ok":true}"#)
+        try await escReceipt.wait()
+        XCTAssertTrue(escRan)
+        await waitUntil("b sent on send_text") { sink.sent == ["init", "b"] }
+        sender.stop()
+    }
+
+    func testPaneSwitchDoesNotBlockNewPaneBehindOldPaneBarrier() async throws {
+        let sinkA = TextSink()
+        let sinkB = TextSink()
+        let senderA = PaneInputSender(
+            sendText: { text in await sinkA.send(text) },
+            openStream: nil,
+            recorder: TypingLatencyRecorder()
+        )
+        let senderB = PaneInputSender(
+            sendText: { text in await sinkB.send(text) },
+            openStream: nil,
+            recorder: TypingLatencyRecorder()
+        )
+
+        var releaseA: CheckedContinuation<Void, Error>?
+        let barrierA = senderA.enqueueBarrier {
+            try await withCheckedThrowingContinuation { releaseA = $0 }
+        }
+        let heldA = senderA.enqueueForAck("stale")
+        await waitUntil("pane A barrier in flight") { releaseA != nil }
+
+        // Switching away stops pane A's sender; pane B accepts input immediately.
+        senderA.stop()
+        let enterB = senderB.enqueueForAck("\r")
+        senderB.enqueue("ok")
+        try await enterB.wait()
+        await waitUntil("pane B sent") { sinkB.sent.joined() == "\rok" }
+
+        do {
+            try await barrierA.wait()
+            XCTFail("expected .stopped on pane A barrier")
+        } catch let error as PaneInputSender.DeliveryError {
+            XCTAssertEqual(error, .stopped)
+        }
+        do {
+            try await heldA.wait()
+            XCTFail("expected .stopped on pane A held text")
+        } catch let error as PaneInputSender.DeliveryError {
+            XCTAssertEqual(error, .stopped)
+        }
+        XCTAssertTrue(sinkA.sent.isEmpty)
+        releaseA?.resume()
+        senderB.stop()
+    }
 }
 
 // MARK: - Recorder: per-batch acks and the input-stream share
