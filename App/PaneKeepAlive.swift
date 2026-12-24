@@ -121,6 +121,8 @@ struct PaneKeepAliveContainer: View {
     var promptLogOpener: PromptLogOpener? = nil
     /// Optional opener for a newly created shell terminal from a pane's More menu.
     var onOpenTerminal: ((SessionTerminal) -> Void)? = nil
+    /// Opens Settings directly on the Voice page (e.g. from the Listen setup notice).
+    var onOpenVoiceSettings: (() -> Void)? = nil
     /// The home's plain-shell terminal list and the right toolbar's machine scope. Plain
     /// values compared by `PaneKeepAliveSlot`, never environment values: this container is
     /// rebuilt on every keyboard frame, and a hidden pane must not redraw with it.
@@ -147,6 +149,7 @@ struct PaneKeepAliveContainer: View {
                     onClose: onClose,
                     promptLog: promptLog,
                     onOpenTerminal: onOpenTerminal,
+                    onOpenVoiceSettings: onOpenVoiceSettings,
                     sessionTerminals: sessionTerminals,
                     agentGroups: agentGroups,
                     toolsMachineScope: toolsMachineScope,
@@ -208,6 +211,7 @@ private struct PaneKeepAliveSlot: View, Equatable {
     let onClose: () -> Void
     let promptLog: PromptLogStore?
     let onOpenTerminal: ((SessionTerminal) -> Void)?
+    let onOpenVoiceSettings: (() -> Void)?
     let sessionTerminals: SessionTerminalsStore?
     let agentGroups: AgentGroupsStore?
     let toolsMachineScope: String
@@ -225,6 +229,7 @@ private struct PaneKeepAliveSlot: View, Equatable {
             onClose: onClose,
             promptLog: promptLog,
             onOpenTerminal: onOpenTerminal,
+            onOpenVoiceSettings: onOpenVoiceSettings,
             sessionTerminals: sessionTerminals,
             agentGroups: agentGroups,
             toolsMachineScope: toolsMachineScope,
@@ -242,6 +247,7 @@ private struct PaneKeepAliveSlot: View, Equatable {
                 && lhs.client === rhs.client
                 && lhs.promptLog === rhs.promptLog
                 && (lhs.onOpenTerminal != nil) == (rhs.onOpenTerminal != nil)
+                && (lhs.onOpenVoiceSettings != nil) == (rhs.onOpenVoiceSettings != nil)
                 && lhs.sessionTerminals === rhs.sessionTerminals
                 && lhs.agentGroups === rhs.agentGroups
                 && lhs.toolsMachineScope == rhs.toolsMachineScope

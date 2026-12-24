@@ -5467,17 +5467,20 @@ struct ChatListenComposerSwap<Composer: View>: View {
     private let hasDraft: Bool
     private let cardInsets: EdgeInsets
     private let onShow: () -> Void
+    private let onOpenVoiceSettings: (() -> Void)?
     private let composer: Composer
     @ObservedObject private var activity = ReplyListener.shared.activity
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var cardHeight: CGFloat = 0
 
     init(enabled: Bool, hasDraft: Bool, cardInsets: EdgeInsets, onShow: @escaping () -> Void,
+         onOpenVoiceSettings: (() -> Void)? = nil,
          @ViewBuilder composer: () -> Composer) {
         self.enabled = enabled
         self.hasDraft = hasDraft
         self.cardInsets = cardInsets
         self.onShow = onShow
+        self.onOpenVoiceSettings = onOpenVoiceSettings
         self.composer = composer()
     }
 
@@ -5498,7 +5501,10 @@ struct ChatListenComposerSwap<Composer: View>: View {
                                 .lineLimit(1)
                                 .accessibilityIdentifier("listen-draft-kept")
                         }
-                        ChatListenPlayerBar(minHeight: max(0, cardHeight - cardInsets.top - cardInsets.bottom))
+                        ChatListenPlayerBar(
+                            minHeight: max(0, cardHeight - cardInsets.top - cardInsets.bottom),
+                            onOpenVoiceSettings: onOpenVoiceSettings
+                        )
                     }
                     .padding(cardInsets)
                     .transition(AppMotion.opacityTransition)
@@ -5514,6 +5520,7 @@ struct ChatListenComposerSwap<Composer: View>: View {
 /// re-evaluate the chat transcript rows or the pane.
 private struct ChatListenPlayerBar: View {
     let minHeight: CGFloat
+    let onOpenVoiceSettings: (() -> Void)?
     @ObservedObject private var listener = ReplyListener.shared
 
     var body: some View {
@@ -5599,6 +5606,27 @@ private struct ChatListenPlayerBar: View {
 
                 stopButton
             }
+        case .needsSetup:
+            VStack(alignment: .leading, spacing: DesignTokens.Space.stackSmall) {
+                HStack(alignment: .top, spacing: DesignTokens.Space.stackSmall) {
+                    Text("To listen to replies, set up OpenRouter in Settings › Voice.")
+                        .font(Typography.app(DesignTokens.Text.PillDetail.size))
+                        .foregroundStyle(Palette.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("listen-status")
+                    Spacer(minLength: DesignTokens.Space.stackSmall)
+                    stopButton
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: DesignTokens.Space.stackLarge) {
+                        setupNoticeActions
+                        Spacer(minLength: 0)
+                    }
+                    VStack(alignment: .leading, spacing: DesignTokens.Space.stackSmall) {
+                        setupNoticeActions
+                    }
+                }
+            }
         case .failed(let message):
             VStack(alignment: .leading, spacing: DesignTokens.Space.stackSmall) {
                 HStack(alignment: .top, spacing: DesignTokens.Space.stackSmall) {
@@ -5633,6 +5661,28 @@ private struct ChatListenPlayerBar: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private var setupNoticeActions: some View {
+        if let onOpenVoiceSettings {
+            Button("Open Voice settings") {
+                listener.stop()
+                onOpenVoiceSettings()
+            }
+            .font(Typography.app(DesignTokens.Text.PillName.size, .semibold))
+            .foregroundStyle(Palette.brand)
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("listen-open-voice-settings")
+        }
+
+        Button("Use device voice") {
+            listener.useDeviceVoice()
+        }
+        .font(Typography.app(DesignTokens.Text.PillName.size, .semibold))
+        .foregroundStyle(Palette.textDim)
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("listen-device-voice")
     }
 
     private var playbackStatusLabel: String {

@@ -280,8 +280,8 @@ final class ReplySpeechTests: XCTestCase {
         XCTAssertEqual(ReplySpeechSpeed.label(for: 1.5), "1.5×")
     }
 
-    func testListenPolicyIdlePreparingFailedDisableRemoteControlsAndRejectCommands() {
-        let inactivePhases: [ReplyListenPhase] = [.idle, .preparing, .failed]
+    func testListenPolicyIdlePreparingNeedsSetupFailedDisableRemoteControlsAndRejectCommands() {
+        let inactivePhases: [ReplyListenPhase] = [.idle, .preparing, .needsSetup, .failed]
         let commands: [ReplyListenRemoteCommand] = [.play, .pause, .togglePlayPause, .stop]
 
         for phase in inactivePhases {
@@ -385,8 +385,19 @@ final class ReplySpeechTests: XCTestCase {
         XCTAssertTrue(ReplyListenPolicy.shouldStopWhenChatHidden(phase: .paused(source: .inApp, pausedAt: 100)))
         XCTAssertTrue(ReplyListenPolicy.shouldStopWhenChatHidden(phase: .paused(source: .remote, pausedAt: 100)))
         XCTAssertTrue(ReplyListenPolicy.shouldStopWhenChatHidden(phase: .paused(source: .systemInterruption, pausedAt: 100)))
+        XCTAssertTrue(ReplyListenPolicy.shouldStopWhenChatHidden(phase: .needsSetup))
         XCTAssertTrue(ReplyListenPolicy.shouldStopWhenChatHidden(phase: .failed))
         XCTAssertFalse(ReplyListenPolicy.shouldStopWhenChatHidden(phase: .playing))
         XCTAssertFalse(ReplyListenPolicy.shouldStopWhenChatHidden(phase: .idle))
+    }
+
+    func testListenPolicyStartActionRequiresSavedOpenRouterKey() {
+        XCTAssertEqual(ReplyListenPolicy.startAction(apiKey: nil), .needsOpenRouterSetup)
+        XCTAssertEqual(ReplyListenPolicy.startAction(apiKey: ""), .needsOpenRouterSetup)
+        XCTAssertEqual(ReplyListenPolicy.startAction(apiKey: "   \n\t  "), .needsOpenRouterSetup)
+        XCTAssertEqual(
+            ReplyListenPolicy.startAction(apiKey: "  sk-or-v1-test-key \n"),
+            .synthesizeWithOpenRouter(apiKey: "sk-or-v1-test-key")
+        )
     }
 }
