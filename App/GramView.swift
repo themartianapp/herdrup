@@ -3268,6 +3268,7 @@ struct GramView: View {
         static func remove(id: String) {
             GramFileCache.remove(id: id, in: root)
             GramThumbnails.remove(id: id)
+            ChatAttachmentThumbnailCache.remove(for: id)
         }
 
         /// Sign-out and account removal: downloaded bytes must not survive the account
@@ -3284,6 +3285,8 @@ struct GramView: View {
             try? FileManager.default.removeItem(at: stagingRoot)
             GramThumbnails.removeAll()
             ChatReplyImageStore.invalidate()
+            ChatAttachmentThumbnailCache.removeAll()
+            GitmootMessageCache.shared.removeAll()
         }
 
         /// Whether `url` is a cache entry, so the page's temp-file cleanup leaves it
@@ -3377,7 +3380,7 @@ struct GramView: View {
     private func feedLanded() {
         // Only clear once the unread reopen has captured its rule (or none is pending), so a
         // finishing initial bottom-scroll task cannot clear the guard before `onChange(of: feedTip)`.
-        if unreadRule != nil || reopenUnreadToken == 0 {
+        if unreadRuleCaptured || reopenUnreadToken == 0 {
             suppressNextFeedTipScroll = false
         }
         Task { @MainActor in

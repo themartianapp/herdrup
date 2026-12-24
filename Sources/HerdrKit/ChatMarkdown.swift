@@ -106,19 +106,44 @@ public enum ChatMarkdown {
     }
 
     /// The directive structure of `markdown` in one pass, or nil when it has no directive line
-    /// (so plain text keeps the exact flat parse). Lines inside fenced code and display math
-    /// are never directives; an opener without its closer closes at the end of the text, and
-    /// a closer without its opener is dropped.
+    /// (so plain text keeps the exact flat parse). Lines inside fenced code, display math and
+    /// closed HTML comments are never directives; an opener without its closer closes at the
+    /// end of the text, and a closer without a matching opener stays as plain text.
     private static func directiveTree(_ markdown: String, parseFences: Bool, parseMath: Bool) -> DirectiveNode? {
         let lines = markdown
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
             .components(separatedBy: "\n")
+        let lastCommentCloseLine = lines.lastIndex(where: { $0.contains("-->") })
+        var inHTMLComment = false
         let root = DirectiveNode(name: "", title: nil, colons: 0)
         var stack = [root]
         var run: [String] = []
         var sawDirective = false
         var fence: String?
+
+        func updateCommentState(for line: String, nextLineIndex: Int) {
+            let hasLaterClose = lastCommentCloseLine.map { nextLineIndex <= $0 } ?? false
+            var rest = line[...]
+            while !rest.isEmpty {
+                if inHTMLComment {
+                    guard let closeRange = rest.range(of: "-->") else { return }
+                    inHTMLComment = false
+                    rest = rest[closeRange.upperBound...]
+                } else {
+                    guard let openRange = rest.range(of: "<!--") else { return }
+                    let afterOpen = rest[openRange.upperBound...]
+                    if let closeRange = afterOpen.range(of: "-->") {
+                        rest = afterOpen[closeRange.upperBound...]
+                    } else {
+                        if hasLaterClose {
+                            inHTMLComment = true
+                        }
+                        return
+                    }
+                }
+            }
+        }
 
         func flushRun() {
             guard !run.isEmpty else { return }
@@ -136,6 +161,12 @@ public enum ChatMarkdown {
                 i += 1
                 continue
             }
+            if inHTMLComment {
+                run.append(line)
+                updateCommentState(for: line, nextLineIndex: i + 1)
+                i += 1
+                continue
+            }
             if parseFences, trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
                 fence = String(trimmed.prefix(3))
                 run.append(line)
@@ -148,12 +179,11 @@ public enum ChatMarkdown {
                 i = next
                 continue
             }
-            if let colons = directiveCloser(line) {
+            if let colons = directiveCloser(line),
+               let index = stack.lastIndex(where: { $0.colons == colons }), index > 0 {
                 sawDirective = true
-                if let index = stack.lastIndex(where: { $0.colons == colons }), index > 0 {
-                    flushRun()
-                    stack.removeSubrange((index)...)
-                }
+                flushRun()
+                stack.removeSubrange(index...)
                 i += 1
                 continue
             }
@@ -167,6 +197,7 @@ public enum ChatMarkdown {
                 continue
             }
             run.append(line)
+            updateCommentState(for: line, nextLineIndex: i + 1)
             i += 1
         }
         guard sawDirective else { return nil }

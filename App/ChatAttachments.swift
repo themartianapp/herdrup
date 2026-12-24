@@ -4,9 +4,9 @@ import SwiftUI
 import UIKit
 
 /// In-memory thumbnail cache for sent chat attachment images so scrolling or re-rendering
-/// does not flash placeholders once a Gram attachment has been decoded.
-@MainActor
-private enum ChatAttachmentThumbnailCache {
+/// does not flash placeholders once a Gram attachment has been decoded. Cleared by
+/// `GramView.Downloads.invalidate()` on sign-out and account removal.
+enum ChatAttachmentThumbnailCache {
     private static let cache: NSCache<NSString, UIImage> = {
         let c = NSCache<NSString, UIImage>()
         c.countLimit = 128
@@ -17,8 +17,20 @@ private enum ChatAttachmentThumbnailCache {
         cache.object(forKey: id as NSString)
     }
 
-    static func store(_ image: UIImage, for id: String) {
+    static func store(_ image: UIImage, for id: String, epoch: Int) {
+        guard GramView.Downloads.currentEpoch == epoch else { return }
         cache.setObject(image, forKey: id as NSString)
+        if GramView.Downloads.currentEpoch != epoch {
+            cache.removeObject(forKey: id as NSString)
+        }
+    }
+
+    static func remove(for id: String) {
+        cache.removeObject(forKey: id as NSString)
+    }
+
+    static func removeAll() {
+        cache.removeAllObjects()
     }
 }
 
@@ -347,15 +359,15 @@ private struct ChatAttachmentImageTile: View {
             thumbnail = cached
             return
         }
+        let epoch = GramView.Downloads.currentEpoch
         let maxPx = Int(size * 3)
         if let hit = GramFileCache.cached(id: messageID, in: GramView.Downloads.root),
            let decoded = await Self.decodeThumbnail(url: hit.url, maxPixelSize: maxPx) {
-            ChatAttachmentThumbnailCache.store(decoded, for: messageID)
+            ChatAttachmentThumbnailCache.store(decoded, for: messageID, epoch: epoch)
             thumbnail = decoded
             return
         }
         do {
-            let epoch = GramView.Downloads.currentEpoch
             let opened = try await GramFileCache.open(
                 id: messageID,
                 in: GramView.Downloads.root,
@@ -377,7 +389,7 @@ private struct ChatAttachmentImageTile: View {
                 }
             }
             if let decoded {
-                ChatAttachmentThumbnailCache.store(decoded, for: messageID)
+                ChatAttachmentThumbnailCache.store(decoded, for: messageID, epoch: epoch)
                 thumbnail = decoded
             } else {
                 failed = true

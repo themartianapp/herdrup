@@ -27,6 +27,10 @@ enum ChatMessageText {
     /// (strongly emphasised) and then its own blocks.
     private static func append(_ blocks: [ChatMarkdownBlock], to out: inout AttributedString) {
         for block in blocks {
+            if case .section(nil, let body) = block {
+                append(body, to: &out)
+                continue
+            }
             if !out.characters.isEmpty { out += AttributedString("\n\n") }
             switch block {
             case .paragraph(let text), .quote(let text):
@@ -58,10 +62,10 @@ enum ChatMessageText {
             case .rule:
                 out += AttributedString("———")
             case .callout(_, let title, let body), .details(let title, let body):
-                out += strong(AttributedString(title))
+                out += strong(inline(title))
                 append(body, to: &out)
             case .section(let title, let body):
-                if let title { out += strong(AttributedString(title)) }
+                if let title { out += strong(inline(title)) }
                 append(body, to: &out)
             }
         }
