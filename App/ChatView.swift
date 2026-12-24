@@ -5062,24 +5062,33 @@ enum ChatNoteStyle {
 }
 
 /// Session-scoped cache of full Gitmoot messages fetched via `gitmoot.message.show`.
-@MainActor
-private final class GitmootMessageCache {
+/// Cleared by `GramView.Downloads.invalidate()` on sign-out and account removal.
+final class GitmootMessageCache: @unchecked Sendable {
     static let shared = GitmootMessageCache()
+    private let lock = NSLock()
     private var messages: [String: GitmootMessage] = [:]
 
     func message(for id: String) -> GitmootMessage? {
-        messages[id]
+        lock.withLock { messages[id] }
     }
 
-    func store(_ message: GitmootMessage) {
-        messages[message.id] = message
+    func store(_ message: GitmootMessage, epoch: Int) {
+        guard GramView.Downloads.currentEpoch == epoch else { return }
+        lock.withLock {
+            guard GramView.Downloads.currentEpoch == epoch else { return }
+            messages[message.id] = message
+        }
+    }
+
+    func removeAll() {
+        lock.withLock { messages.removeAll() }
     }
 }
 
 #if DEBUG
 extension GitmootMessageCache {
     func resetForUITest() {
-        messages = [:]
+        removeAll()
     }
 }
 
@@ -5359,6 +5368,7 @@ private struct GitmootNoteSheetBody: View {
             return
         }
 
+        let epoch = GramView.Downloads.currentEpoch
         await withTaskGroup(of: (String, Result<GitmootMessage, Error>).self) { group in
             for id in toFetch {
                 group.addTask {
@@ -5374,7 +5384,7 @@ private struct GitmootNoteSheetBody: View {
                 guard !Task.isCancelled else { return }
                 switch result {
                 case .success(let msg):
-                    GitmootMessageCache.shared.store(msg)
+                    GitmootMessageCache.shared.store(msg, epoch: epoch)
                     states[id] = .loaded(msg)
                 case .failure(let error):
                     if let gmError = error as? GitmootMessageError {
