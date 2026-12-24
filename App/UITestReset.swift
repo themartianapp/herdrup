@@ -157,6 +157,7 @@ final class UITestReset: ObservableObject {
         DictationRecoveryStore.shared.resetForUITest()
         SharedMachinesStore.shared.resetForUITest()
         GuestInviteRouter.shared.resetForUITest()
+        McpConnectRouter.shared.resetForUITest()
     }
 
     private func reset() async {

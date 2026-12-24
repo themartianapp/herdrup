@@ -3233,6 +3233,28 @@ public actor HerdrClient {
     public func pairAddKey(publicKey: String, label: String) async throws -> PairKeyAdded {
         try await call("pair.add_key", PairAddKeyParams(publicKey: publicKey, label: label), as: PairKeyAdded.self)
     }
+
+    // MARK: - Scoped MCP grants (herdr `mcp.grant.*`, capability `mcp_grants`)
+
+    /// Creates a scoped MCP grant on this machine (`mcp.grant.create`).
+    public func mcpGrantCreate(_ params: McpGrantCreateParams) async throws -> McpGrantCreated {
+        try await call("mcp.grant.create", params, as: McpGrantCreated.self)
+    }
+
+    /// Updates an existing MCP grant's label and/or agent allowlist in place (`mcp.grant.update`).
+    public func mcpGrantUpdate(_ params: McpGrantUpdateParams) async throws -> McpGrantUpdated {
+        try await call("mcp.grant.update", params, as: McpGrantUpdated.self)
+    }
+
+    /// Lists stored MCP grants on this machine (`mcp.grant.list`).
+    public func mcpGrantList() async throws -> McpGrantList {
+        try await call("mcp.grant.list", McpGrantListParams(), as: McpGrantList.self)
+    }
+
+    /// Revokes one MCP grant and immediately closes its live sessions (`mcp.grant.revoke`).
+    public func mcpGrantRevoke(grantID: String) async throws -> McpGrantRevoked {
+        try await call("mcp.grant.revoke", McpGrantRevokeParams(grantID: grantID), as: McpGrantRevoked.self)
+    }
 }
 
 /// Who the app reports as the actor when it archives an agent, and why.
