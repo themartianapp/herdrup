@@ -1304,7 +1304,7 @@ final class ChatViewTests: XCTestCase {
 
         row.tap()
         let close = app.buttons["chat-tools-close"].firstMatch
-        if close.exists && close.isHittable { close.tap() }
+        if close.isHittableOnScreen { close.tap() }
         XCTAssertTrue(chat.exists(within: 6), "and lands in Chat")
         XCTAssertTrue(poll(8, every: 0.3) { onScreen(app) },
                       "picking question 38 jumps Chat to it (frame \(target.frame), chat \(chat.frame))")
@@ -1334,7 +1334,7 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(row.waitForHittable(timeout: 8), "question 38 should list as a selectable row")
         row.tap()
         let close = app.buttons["chat-tools-close"].firstMatch
-        if close.exists && close.isHittable { close.tap() }
+        if close.isHittableOnScreen { close.tap() }
         let chat = app.otherElements["chat-view"].firstMatch
         XCTAssertTrue(chat.exists(within: 6))
         let question = app.staticTexts["Synthetic question 38: is check 38 green?"].firstMatch
