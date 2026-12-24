@@ -12231,7 +12231,7 @@ struct SettingsView: View {
     /// network, with the report the owner pastes back. Refreshed every second while open
     /// so it follows typing done in a terminal behind it (iPad).
     private func typingLatencyDetail(showBack: Bool) -> some View {
-        detailScaffold(title: "Typing latency", subtitle: "Typing, sends, and chat opens, on this phone",
+        detailScaffold(title: "Typing latency", subtitle: "Typing, sending and opening chats",
                        showBack: showBack) {
             Text("Type normally in a terminal, then come back here.")
                 .font(Typography.app(13)).foregroundStyle(Palette.textDim)

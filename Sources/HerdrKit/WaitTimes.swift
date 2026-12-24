@@ -254,155 +254,44 @@ public final class WaitTimesRecorder: @unchecked Sendable {
             leftBeforeLoad = 0
         }
     }
-
-    /// Applies one event emitted by `ChatSendWaitTracker`.
-    public func record(_ event: ChatSendWaitTracker.Event) {
-        switch event {
-        case .accepted(let id): sendAccepted(id: id)
-        case .failed(let id): sendFailed(id: id)
-        case .shown(let id): sendShown(id: id)
-        }
-    }
 }
 
-/// Pure state-diff tracker that turns changes in a chat's outgoing messages, matched IDs,
-/// and prompt-call completions into `WaitTimesRecorder` send events.
-/// Keeps only opaque message IDs and coarse outcome flags — never message text or names.
-public struct ChatSendWaitTracker: Sendable, Equatable {
-    public enum Event: Sendable, Equatable {
-        case accepted(String)
-        case failed(String)
-        case shown(String)
+/// One chat view's open wait: decides when a measurement starts, finishes, is abandoned or
+/// is dropped, and reports it to the recorder.
+public struct ChatOpenWaitTracker: Sendable {
+    private let recorder: WaitTimesRecorder
+    private var isVisible = false
+    private var token: UInt64?
+
+    public init(recorder: WaitTimesRecorder) {
+        self.recorder = recorder
     }
 
-    private enum StateKind: Sendable, Equatable {
-        case other
-        case submitted
-        case notDelivered
-
-        init(_ state: TranscriptSendState) {
-            switch state {
-            case .submitted: self = .submitted
-            case .notDelivered: self = .notDelivered
-            case .sending, .unconfirmed, .previousSession, .notSeen: self = .other
-            }
-        }
-    }
-
-    private var states: [String: StateKind] = [:]
-    private var acceptedIDs: Set<String> = []
-    private var matchedIDs: Set<String> = []
-
-    public init() {}
-
-    /// The `agent.prompt` server call returned success (whatever delivery it reported). Records acceptance once immediately rather than waiting
-    /// for any background verification probe.
-    public mutating func notePromptCallSucceeded(id: String) -> Event? {
-        guard acceptedIDs.insert(id).inserted else { return nil }
-        return .accepted(id)
-    }
-
-    /// Derives send outcomes from the current outgoing messages and matched IDs in one place,
-    /// so transitions triggered directly inside `TranscriptStore` (such as `prepareOutgoing`
-    /// refusing a send when the chat could not load) are always observed.
-    public mutating func sync(
-        outgoing: [TranscriptOutgoingMessage],
-        matchedOutgoingIDs: Set<String>
-    ) -> [Event] {
-        var events: [Event] = []
-        var nextStates: [String: StateKind] = Dictionary(minimumCapacity: outgoing.count)
-        for message in outgoing {
-            let kind = StateKind(message.state)
-            nextStates[message.id] = kind
-            let previous = states[message.id]
-            if previous != kind {
-                switch kind {
-                case .submitted:
-                    if acceptedIDs.insert(message.id).inserted {
-                        events.append(.accepted(message.id))
-                    }
-                case .notDelivered:
-                    events.append(.failed(message.id))
-                case .other:
-                    break
-                }
-            }
-        }
-        states = nextStates
-        acceptedIDs.formIntersection(nextStates.keys)
-
-        if matchedOutgoingIDs != matchedIDs {
-            for id in matchedOutgoingIDs.subtracting(matchedIDs).sorted() {
-                events.append(.shown(id))
-            }
-            matchedIDs = matchedOutgoingIDs
-        }
-        return events
-    }
-}
-
-/// Pure state machine for one chat view's open-wait lifecycle, deciding when to start,
-/// finish, abandon, or cancel a `WaitTimesRecorder` chat-open measurement.
-public struct ChatOpenWaitTracker: Sendable, Equatable {
-    public enum Action: Sendable, Equatable {
-        case start
-        case loaded(token: UInt64, cached: Bool)
-        case left(token: UInt64)
-        case cancel(token: UInt64)
-    }
-
-    public private(set) var isVisible = false
-    public private(set) var openToken: UInt64?
-
-    public init() {}
-
-    /// True only when the transcript itself has loaded (live snapshot or disk cache, no error),
-    /// not merely because staged outgoing bubbles or topic suggestions made `rows` non-empty.
-    public static func hasLoadedTranscript(
-        hasSnapshot: Bool,
-        isShowingCached: Bool,
-        hasError: Bool
-    ) -> Bool {
-        (hasSnapshot || isShowingCached) && !hasError
-    }
-
-    /// The chat view appeared. Returns `.start` only when the transcript is not already loaded
-    /// in memory; purely in-memory re-shows record nothing.
-    public mutating func noteVisible(transcriptLoaded: Bool) -> Action? {
-        guard !isVisible else { return nil }
+    /// The chat appeared. `loaded`: its transcript is already in memory, so nobody waits.
+    public mutating func noteVisible(loaded: Bool) {
+        guard !isVisible else { return }
         isVisible = true
-        guard !transcriptLoaded else { return nil }
-        return .start
+        if !loaded { token = recorder.chatOpenStarted() }
     }
 
-    /// Stores the token returned by `WaitTimesRecorder.chatOpenStarted()`.
-    public mutating func setOpenToken(_ token: UInt64) {
-        openToken = token
-    }
-
-    /// The chat view disappeared or became inactive.
-    public mutating func noteLeft() -> Action? {
+    /// The chat disappeared or became inactive.
+    public mutating func noteLeft() {
         isVisible = false
-        guard let token = openToken else { return nil }
-        openToken = nil
-        return .left(token: token)
+        guard let token else { return }
+        self.token = nil
+        recorder.chatOpenLeft(token)
     }
 
-    /// Store state changed (`ChatModel.sync()`).
-    /// Cancels any pending open without counting it as left-before-load when the transcript is
-    /// unsupported; finishes the open once the transcript itself has loaded.
-    public mutating func sync(
-        transcriptLoaded: Bool,
-        isShowingCached: Bool,
-        unsupported: Bool
-    ) -> Action? {
-        guard let token = openToken else { return nil }
+    /// The store changed. `loaded`: a transcript from the server or the disk cache is there
+    /// (staged messages alone are not one). `unsupported`: the app itself closes the chat, so
+    /// the open is dropped without counting it as left.
+    public mutating func update(loaded: Bool, cached: Bool, unsupported: Bool) {
+        guard let token, loaded || unsupported else { return }
+        self.token = nil
         if unsupported {
-            openToken = nil
-            return .cancel(token: token)
+            recorder.chatOpenCancelled(token)
+        } else {
+            recorder.chatOpenLoaded(token, cached: cached)
         }
-        guard transcriptLoaded else { return nil }
-        openToken = nil
-        return .loaded(token: token, cached: isShowingCached)
     }
 }

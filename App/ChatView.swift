@@ -217,47 +217,19 @@ final class ChatModel {
         return id
     }
 
-    @ObservationIgnored private var sendWaitTracker = ChatSendWaitTracker()
-    @ObservationIgnored private var openWaitTracker = ChatOpenWaitTracker()
+    @ObservationIgnored private var openWaitTracker = ChatOpenWaitTracker(recorder: .shared)
 
-    private var hasLoadedTranscript: Bool {
-        ChatOpenWaitTracker.hasLoadedTranscript(
-            hasSnapshot: store.hasSnapshot,
-            isShowingCached: store.isShowingCached,
-            hasError: store.lastError != nil
-        )
-    }
+    /// A transcript is on screen, from the server or the disk cache; a later failed refresh
+    /// leaves it there.
+    private var hasLoadedTranscript: Bool { store.hasSnapshot || store.isShowingCached }
 
-    func noteVisible() {
-        if let action = openWaitTracker.noteVisible(transcriptLoaded: hasLoadedTranscript) {
-            applyOpenWait(action)
-        }
-    }
+    func noteVisible() { openWaitTracker.noteVisible(loaded: hasLoadedTranscript) }
 
-    func noteLeft() {
-        if let action = openWaitTracker.noteLeft() {
-            applyOpenWait(action)
-        }
-    }
+    func noteLeft() { openWaitTracker.noteLeft() }
 
+    /// The server took the prompt, whatever it already knows about its delivery.
     func notePromptCallSucceeded(_ id: String?) {
-        guard let id,
-              let event = sendWaitTracker.notePromptCallSucceeded(id: id)
-        else { return }
-        WaitTimesRecorder.shared.record(event)
-    }
-
-    private func applyOpenWait(_ action: ChatOpenWaitTracker.Action) {
-        switch action {
-        case .start:
-            openWaitTracker.setOpenToken(WaitTimesRecorder.shared.chatOpenStarted())
-        case .loaded(let token, let cached):
-            WaitTimesRecorder.shared.chatOpenLoaded(token, cached: cached)
-        case .left(let token):
-            WaitTimesRecorder.shared.chatOpenLeft(token)
-        case .cancel(let token):
-            WaitTimesRecorder.shared.chatOpenCancelled(token)
-        }
+        if let id { WaitTimesRecorder.shared.sendAccepted(id: id) }
     }
 
     /// When the newest send was staged (`CACurrentMediaTime`). Not tracked: only the
@@ -278,12 +250,19 @@ final class ChatModel {
     }
 
     func prepareOutgoing(_ id: String, client: HerdrClient, requireSnapshot: Bool = true) async -> Bool {
-        await store.prepareOutgoing(id, client: client, requireSnapshot: requireSnapshot)
+        let ready = await store.prepareOutgoing(id, client: client, requireSnapshot: requireSnapshot)
+        if !ready { WaitTimesRecorder.shared.sendFailed(id: id) }
+        return ready
     }
 
     func updateOutgoing(_ id: String?, state: TranscriptSendState, wireText: String? = nil) {
         guard let id else { return }
         store.updateOutgoing(id, state: state, wireText: wireText)
+        switch state {
+        case .submitted: WaitTimesRecorder.shared.sendAccepted(id: id)
+        case .notDelivered: WaitTimesRecorder.shared.sendFailed(id: id)
+        default: break  // no answer yet
+        }
         followSend()
     }
 
@@ -804,11 +783,12 @@ final class ChatModel {
         }
         if outgoingChanged { outgoing = store.outbox.messages }
         if turnsChanged || outgoingChanged { rebuildRows() }
-        for event in sendWaitTracker.sync(outgoing: store.outbox.messages,
-                                          matchedOutgoingIDs: store.outbox.matchedOutgoingIDs) {
-            WaitTimesRecorder.shared.record(event)
+        if store.outbox.matchedOutgoingIDs != matchedOutgoingIDs {
+            for id in store.outbox.matchedOutgoingIDs.subtracting(matchedOutgoingIDs) {
+                WaitTimesRecorder.shared.sendShown(id: id)
+            }
+            matchedOutgoingIDs = store.outbox.matchedOutgoingIDs
         }
-        assign(\.matchedOutgoingIDs, store.outbox.matchedOutgoingIDs)
         assign(\.working, store.working)
         assign(\.compacting, store.compacting)
         // A follow-up queued during a long turn paused its 60 s unseen clock while the agent
@@ -883,13 +863,8 @@ final class ChatModel {
             assign(\.unsupportedRecoverable, false)
             assign(\.failure, nil)
         }
-        if let action = openWaitTracker.sync(
-            transcriptLoaded: hasLoadedTranscript,
-            isShowingCached: store.isShowingCached,
-            unsupported: unsupported
-        ) {
-            applyOpenWait(action)
-        }
+        openWaitTracker.update(loaded: hasLoadedTranscript, cached: store.isShowingCached,
+                               unsupported: unsupported)
         let landed = store.hasSnapshot && !store.isShowingCached && store.lastError == nil
         if turnsChanged || landed != transcriptLanded {
             if landed != transcriptLanded { seenSince = SeenClock.now }
