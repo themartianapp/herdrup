@@ -270,4 +270,13 @@ final class ChatMarkdownDirectiveTests: XCTestCase {
         XCTAssertEqual(ChatMarkdown.blocks(":::note\nx\n:::", parseDirectives: false),
                        [.paragraph(":::note\nx\n:::")])
     }
+
+    func testACommentHidesAnUnbalancedFenceAndNothingAfterIt() {
+        let blocks = ChatMarkdown.blocks("<!--\n```\n:::note Hidden\nx\n:::\n-->\n:::tip Visible\nshown\n:::")
+        let titles = blocks.compactMap { block -> String? in
+            if case .callout(_, let title, _) = block { return title }
+            return nil
+        }
+        XCTAssertEqual(titles, ["Visible"])
+    }
 }

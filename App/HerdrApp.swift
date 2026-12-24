@@ -3690,7 +3690,7 @@ struct TerminalHomeView: View {
         let _ = HangWatch.trace("home", id: "", [
             "overlays": sidebarOverlays, "pinned": sidebarPinned, "overlayOpen": sidebarOverlayOpen,
             "minimized": sidebarMinimized, "width": sidebarWidth, "front": frontID,
-            "covered": panesCovered, "slots": slots.count, "searchFocus": gramSearchFocused])
+            "covered": panesCovered, "slots": slots.count])
         #if DEBUG
         let _ = RosterRenderCounts.recordHome()
         #endif
@@ -9793,6 +9793,8 @@ struct TerminalPaneContent: View {
             }
             return
         }
+        // Read before the call: a send that starts meanwhile is the newer one.
+        let sendEpoch = promptSendEpoch
         let receipt = try await client.promptWithReceipt(pane: pane, text: text)
         // Record every delivered owner prompt (including `.writtenToPty`) once on return,
         // matching `GitHubStarPrompt.swift` and `deliverPrefillOnce` (#1455).
@@ -9811,7 +9813,7 @@ struct TerminalPaneContent: View {
         // bubble while background verification runs rather than claiming "Accepted by agent"
         // before submission is verified.
         setActionNote(nil)
-        let noticeGate = PromptNoticeGate(sendEpoch: promptSendEpoch, promptedAgent: receipt.agent)
+        let noticeGate = PromptNoticeGate(sendEpoch: sendEpoch, promptedAgent: receipt.agent)
         outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
         let verifyToken = UUID()
         let promptedAgent = receipt.agent

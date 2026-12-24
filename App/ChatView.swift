@@ -1704,7 +1704,7 @@ struct ChatView: View {
         // Only values the body reads anyway: tracing another would itself cause redraws.
         let _ = HangWatch.trace("chat", id: "\(ObjectIdentifier(model).hashValue)", [
             "rows": model.rowsRevision, "turns": model.turnsRevision, "expanded": expanded.count,
-            "atBottom": atBottom, "following": followingLatest,
+            "atBottom": atBottom,
             "landed": landed, "window": String(describing: drawWindow)])
         let hits = renderedSearchHits
         ScrollViewReader { proxy in

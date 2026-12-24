@@ -114,25 +114,7 @@ public enum ChatMarkdown {
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
             .components(separatedBy: "\n")
-        let lastCommentCloseLine: Int? = {
-            var last: Int?
-            var scanFence: String?
-            for (index, line) in lines.enumerated() {
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if let open = scanFence {
-                    if trimmed.hasPrefix(open) { scanFence = nil }
-                    continue
-                }
-                if parseFences, trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
-                    scanFence = String(trimmed.prefix(3))
-                    continue
-                }
-                if containsUnquotedCommentClose(line) {
-                    last = index
-                }
-            }
-            return last
-        }()
+        let lastCommentCloseLine = lines.lastIndex(where: containsUnquotedCommentClose)
         var inHTMLComment = false
         let root = DirectiveNode(name: "", title: nil, colons: 0)
         var stack = [root]
