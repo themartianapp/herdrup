@@ -65,7 +65,8 @@ final class PromptLogTests: XCTestCase {
         let earlier = app.buttons["prompt-log-earlier"]
         XCTAssertTrue(earlier.exists(within: 6), "Earlier disclosure row should exist")
         earlier.tap()
-        let row = app.buttons["prompt-log-row-pl-stopped-1"]
+        // `firstMatch`: while the list redraws, the row can be in the tree twice for a moment.
+        let row = app.buttons["prompt-log-row-pl-stopped-1"].firstMatch
         // The last Earlier row: on a phone's half-height sheet the lazy list may not draw it yet.
         let scroll = app.scrollViews["prompt-log-scroll"]
         for _ in 0..<5 where !row.exists(within: 1) {
