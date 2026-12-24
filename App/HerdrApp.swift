@@ -9796,6 +9796,7 @@ struct TerminalPaneContent: View {
         // Read before the call: a send that starts meanwhile is the newer one.
         let sendEpoch = promptSendEpoch
         let receipt = try await client.promptWithReceipt(pane: pane, text: text)
+        outgoingModel?.notePromptCallSucceeded(outgoingID)
         // Record every delivered owner prompt (including `.writtenToPty`) once on return,
         // matching `GitHubStarPrompt.swift` and `deliverPrefillOnce` (#1455).
         GitHubStarPrompt.recordPrompt(author: .owner, delivery: receipt.delivery, in: .standard)
@@ -12241,7 +12242,7 @@ struct SettingsView: View {
     /// network, with the report the owner pastes back. Refreshed every second while open
     /// so it follows typing done in a terminal behind it (iPad).
     private func typingLatencyDetail(showBack: Bool) -> some View {
-        detailScaffold(title: "Typing latency", subtitle: "Key press to screen, on this phone",
+        detailScaffold(title: "Typing latency", subtitle: "Typing, sending and opening chats",
                        showBack: showBack) {
             Text("Type normally in a terminal, then come back here.")
                 .font(Typography.app(13)).foregroundStyle(Palette.textDim)

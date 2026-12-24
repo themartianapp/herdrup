@@ -217,26 +217,19 @@ final class ChatModel {
         return id
     }
 
-    @ObservationIgnored private var isVisible = false
-    @ObservationIgnored private var openToken: UInt64?
+    @ObservationIgnored private var openWaitTracker = ChatOpenWaitTracker(recorder: .shared)
 
-    func noteVisible() {
-        guard !isVisible else { return }
-        isVisible = true
-        if !rows.isEmpty || (store.hasSnapshot && store.lastError == nil) {
-            let token = WaitTimesRecorder.shared.chatOpenStarted()
-            WaitTimesRecorder.shared.chatOpenLoaded(token, cached: true)
-        } else {
-            openToken = WaitTimesRecorder.shared.chatOpenStarted()
-        }
-    }
+    /// A transcript is on screen, from the server or the disk cache; a later failed refresh
+    /// leaves it there.
+    private var hasLoadedTranscript: Bool { store.hasSnapshot || store.isShowingCached }
 
-    func noteLeft() {
-        isVisible = false
-        if let token = openToken {
-            openToken = nil
-            WaitTimesRecorder.shared.chatOpenLeft(token)
-        }
+    func noteVisible() { openWaitTracker.noteVisible(loaded: hasLoadedTranscript) }
+
+    func noteLeft() { openWaitTracker.noteLeft() }
+
+    /// The server took the prompt, whatever it already knows about its delivery.
+    func notePromptCallSucceeded(_ id: String?) {
+        if let id { WaitTimesRecorder.shared.sendAccepted(id: id) }
     }
 
     /// When the newest send was staged (`CACurrentMediaTime`). Not tracked: only the
@@ -257,7 +250,9 @@ final class ChatModel {
     }
 
     func prepareOutgoing(_ id: String, client: HerdrClient, requireSnapshot: Bool = true) async -> Bool {
-        await store.prepareOutgoing(id, client: client, requireSnapshot: requireSnapshot)
+        let ready = await store.prepareOutgoing(id, client: client, requireSnapshot: requireSnapshot)
+        if !ready { WaitTimesRecorder.shared.sendFailed(id: id) }
+        return ready
     }
 
     func updateOutgoing(_ id: String?, state: TranscriptSendState, wireText: String? = nil) {
@@ -266,7 +261,7 @@ final class ChatModel {
         switch state {
         case .submitted: WaitTimesRecorder.shared.sendAccepted(id: id)
         case .notDelivered: WaitTimesRecorder.shared.sendFailed(id: id)
-        default: break  // no answer yet: only its arrival in the transcript counts
+        default: break  // no answer yet
         }
         followSend()
     }
@@ -794,11 +789,6 @@ final class ChatModel {
             }
             matchedOutgoingIDs = store.outbox.matchedOutgoingIDs
         }
-        if let token = openToken,
-           !rows.isEmpty || (store.hasSnapshot && store.lastError == nil) {
-            openToken = nil
-            WaitTimesRecorder.shared.chatOpenLoaded(token, cached: store.isShowingCached)
-        }
         assign(\.working, store.working)
         assign(\.compacting, store.compacting)
         // A follow-up queued during a long turn paused its 60 s unseen clock while the agent
@@ -873,6 +863,8 @@ final class ChatModel {
             assign(\.unsupportedRecoverable, false)
             assign(\.failure, nil)
         }
+        openWaitTracker.update(loaded: hasLoadedTranscript, cached: store.isShowingCached,
+                               unsupported: unsupported)
         let landed = store.hasSnapshot && !store.isShowingCached && store.lastError == nil
         if turnsChanged || landed != transcriptLanded {
             if landed != transcriptLanded { seenSince = SeenClock.now }
