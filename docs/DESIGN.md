@@ -47,6 +47,8 @@ herdr's JSON API exposes both, so panes and agents become real UI objects instea
   machine and per network (Wi-Fi or cellular): the wait to send, the server's reply, the echo
   and the painted frame, typical and slow (90%). Type in a terminal, then open it; Copy report
   gives plain text to paste into an issue. It is always on and keeps the last 1000 keys each.
+  The same page and copied report also show chat wait times — send accepted, send shown,
+  cached and server chat opens, failed sends, and chats left before loading.
   Instant typing (Settings → Preferences → Instant typing; Auto, Always or Off) draws what you type at once, mosh-style,
   then checks each guess against the machine's own screen once it has the key: a right guess
   stays, a wrong one disappears. Nothing shows until the pane has echoed a key once, so a

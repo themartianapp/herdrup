@@ -169,4 +169,196 @@ final class WaitTimesTests: XCTestCase {
         XCTAssertTrue(recorder.report().isEmpty)
         XCTAssertEqual(recorder.reportText(), "Waiting\n  No waits measured yet.")
     }
+
+    func testSendRefusedByStoreWithoutWrapperCountsAsFailed() {
+        let (recorder, clock) = makeRecorder()
+        var outbox = TranscriptOutbox()
+        var tracker = ChatSendWaitTracker()
+
+        let id = outbox.stage(text: "hello", author: .guest(name: "Alex"), entries: [], sessionID: nil, baselineReady: false)
+        recorder.sendStarted(id: id)
+        for event in tracker.sync(outgoing: outbox.messages, matchedOutgoingIDs: outbox.matchedOutgoingIDs) {
+            recorder.record(event)
+        }
+
+        // Simulate TranscriptStore.prepareOutgoing marking .notDelivered directly (bypassing ChatModel.updateOutgoing).
+        clock.advance(ms: 180)
+        outbox.update(id, state: .notDelivered("Chat could not load. Retry or use Terminal."))
+        for event in tracker.sync(outgoing: outbox.messages, matchedOutgoingIDs: outbox.matchedOutgoingIDs) {
+            recorder.record(event)
+        }
+        // Repeated syncs must not double-count the same failure.
+        for event in tracker.sync(outgoing: outbox.messages, matchedOutgoingIDs: outbox.matchedOutgoingIDs) {
+            recorder.record(event)
+        }
+
+        let report = recorder.report()
+        XCTAssertEqual(report.failedSends, 1)
+        XCTAssertNil(report.sendAccepted)
+        XCTAssertNil(report.sendShown)
+    }
+
+    func testOwnerPromptAcceptedOnServerReturnOnceForWrittenToPtyFastMatchAndCancelledProbe() throws {
+        let (recorder, clock) = makeRecorder()
+        var outbox = TranscriptOutbox()
+        var tracker = ChatSendWaitTracker()
+
+        func syncTracker() {
+            for event in tracker.sync(outgoing: outbox.messages, matchedOutgoingIDs: outbox.matchedOutgoingIDs) {
+                recorder.record(event)
+            }
+        }
+
+        // 1. written_to_pty returns at 100 ms; later probe confirms .submitted at 500 ms.
+        let id1 = outbox.stage(text: "first", author: .owner, entries: [], sessionID: "s1")
+        recorder.sendStarted(id: id1)
+        syncTracker()
+
+        clock.advance(ms: 100)
+        if let event = tracker.notePromptCallSucceeded(id: id1, delivery: .writtenToPty) {
+            recorder.record(event)
+        }
+        outbox.update(id1, state: .unconfirmed)
+        syncTracker()
+
+        clock.advance(ms: 400)
+        outbox.update(id1, state: .submitted)
+        syncTracker()
+
+        // 2. Transcript match arrives before agent.prompt returns (and probe sees .alreadyMatched).
+        let id2 = outbox.stage(text: "second", author: .owner, entries: [], sessionID: "s1")
+        recorder.sendStarted(id: id2)
+        syncTracker()
+
+        clock.advance(ms: 50)
+        outbox.reconcile([TranscriptEntry(id: "u2", tsMs: 2, kind: .user(text: "second", author: .owner))], sessionID: "s1")
+        syncTracker()
+
+        clock.advance(ms: 50)
+        if let event = tracker.notePromptCallSucceeded(id: id2, delivery: .writtenToPty) {
+            recorder.record(event)
+        }
+
+        // 3. Second send cancels verification so .submitted never arrives for id3.
+        let id3 = outbox.stage(text: "third", author: .owner, entries: [], sessionID: "s1")
+        recorder.sendStarted(id: id3)
+        syncTracker()
+
+        clock.advance(ms: 120)
+        if let event = tracker.notePromptCallSucceeded(id: id3, delivery: .writtenToPty) {
+            recorder.record(event)
+        }
+        outbox.update(id3, state: .unconfirmed)
+        syncTracker()
+
+        let report = recorder.report()
+        let accepted = try XCTUnwrap(report.sendAccepted)
+        XCTAssertEqual(accepted.count, 3)
+        XCTAssertEqual(accepted.median, 100, accuracy: 0.001)
+        XCTAssertEqual(accepted.max, 120, accuracy: 0.001)
+
+        let shown = try XCTUnwrap(report.sendShown)
+        XCTAssertEqual(shown.count, 1)
+        XCTAssertEqual(shown.median, 50, accuracy: 0.001)
+    }
+
+    func testUnsupportedTranscriptCancelsOpenWithoutLeftBeforeLoadOrZeroMsCachedOpen() {
+        let (recorder, clock) = makeRecorder()
+        var tracker = ChatOpenWaitTracker()
+
+        let startAction = tracker.noteVisible(
+            transcriptLoaded: ChatOpenWaitTracker.hasLoadedTranscript(hasSnapshot: false, isShowingCached: false, hasError: false))
+        XCTAssertEqual(startAction, .start)
+        tracker.setOpenToken(recorder.chatOpenStarted())
+
+        clock.advance(ms: 80)
+        let cancelAction = tracker.sync(
+            transcriptLoaded: ChatOpenWaitTracker.hasLoadedTranscript(hasSnapshot: false, isShowingCached: false, hasError: true),
+            isShowingCached: false,
+            unsupported: true)
+        if case .cancel(let token) = cancelAction {
+            recorder.chatOpenCancelled(token)
+        } else {
+            XCTFail("Expected .cancel on unsupported transcript, got \(String(describing: cancelAction))")
+        }
+
+        // Page unmounts ChatView on unsupported: noteLeft() must not increment leftBeforeLoad.
+        XCTAssertNil(tracker.noteLeft())
+
+        // Recovery loop loads the snapshot while unmounted; remounting ChatView must not record a 0 ms cached open.
+        let remountAction = tracker.noteVisible(
+            transcriptLoaded: ChatOpenWaitTracker.hasLoadedTranscript(hasSnapshot: true, isShowingCached: false, hasError: false))
+        XCTAssertNil(remountAction)
+
+        let report = recorder.report()
+        XCTAssertTrue(report.isEmpty)
+        XCTAssertEqual(report.leftBeforeLoad, 0)
+        XCTAssertNil(report.chatOpenCached)
+        XCTAssertNil(report.chatOpenServer)
+    }
+
+    func testChatOpenWaitsForRealTranscriptAndSkipsInMemoryReshows() throws {
+        let (recorder, clock) = makeRecorder()
+        var tracker = ChatOpenWaitTracker()
+
+        XCTAssertEqual(
+            tracker.noteVisible(
+                transcriptLoaded: ChatOpenWaitTracker.hasLoadedTranscript(hasSnapshot: false, isShowingCached: false, hasError: false)),
+            .start)
+        tracker.setOpenToken(recorder.chatOpenStarted())
+
+        // Staged outgoing bubble or topic suggestion makes rows non-empty, but no transcript snapshot yet.
+        clock.advance(ms: 50)
+        XCTAssertNil(tracker.sync(
+            transcriptLoaded: ChatOpenWaitTracker.hasLoadedTranscript(hasSnapshot: false, isShowingCached: false, hasError: false),
+            isShowingCached: false,
+            unsupported: false))
+        XCTAssertNil(recorder.report().chatOpenServer)
+
+        // Real server snapshot arrives at 300 ms.
+        clock.advance(ms: 250)
+        let serverAction = tracker.sync(
+            transcriptLoaded: ChatOpenWaitTracker.hasLoadedTranscript(hasSnapshot: true, isShowingCached: false, hasError: false),
+            isShowingCached: false,
+            unsupported: false)
+        if case .loaded(let token, let cached) = serverAction {
+            XCTAssertFalse(cached)
+            recorder.chatOpenLoaded(token, cached: cached)
+        } else {
+            XCTFail("Expected .loaded(cached: false), got \(String(describing: serverAction))")
+        }
+
+        // Purely in-memory tab switch / return must record nothing.
+        XCTAssertNil(tracker.noteLeft())
+        XCTAssertNil(tracker.noteVisible(
+            transcriptLoaded: ChatOpenWaitTracker.hasLoadedTranscript(hasSnapshot: true, isShowingCached: false, hasError: false)))
+
+        // Real disk-cache load on a fresh chat open still records chatOpenCached.
+        var cachedTracker = ChatOpenWaitTracker()
+        XCTAssertEqual(
+            cachedTracker.noteVisible(
+                transcriptLoaded: ChatOpenWaitTracker.hasLoadedTranscript(hasSnapshot: false, isShowingCached: false, hasError: false)),
+            .start)
+        cachedTracker.setOpenToken(recorder.chatOpenStarted())
+        clock.advance(ms: 15)
+        let cachedAction = cachedTracker.sync(
+            transcriptLoaded: ChatOpenWaitTracker.hasLoadedTranscript(hasSnapshot: false, isShowingCached: true, hasError: false),
+            isShowingCached: true,
+            unsupported: false)
+        if case .loaded(let token, let cached) = cachedAction {
+            XCTAssertTrue(cached)
+            recorder.chatOpenLoaded(token, cached: cached)
+        } else {
+            XCTFail("Expected .loaded(cached: true), got \(String(describing: cachedAction))")
+        }
+
+        let report = recorder.report()
+        let serverStats = try XCTUnwrap(report.chatOpenServer)
+        XCTAssertEqual(serverStats.count, 1)
+        XCTAssertEqual(serverStats.median, 300, accuracy: 0.001)
+
+        let cachedStats = try XCTUnwrap(report.chatOpenCached)
+        XCTAssertEqual(cachedStats.count, 1)
+        XCTAssertEqual(cachedStats.median, 15, accuracy: 0.001)
+    }
 }

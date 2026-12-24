@@ -21,6 +21,71 @@ public struct TypingLatencySample: Sendable, Equatable {
     public let batchBytes: Int
 }
 
+/// Bounded circular buffer keeping the newest `capacity` samples.
+struct SampleRing<Sample> {
+    let capacity: Int
+    private(set) var samples: [Sample] = []
+    private var next = 0
+
+    init(capacity: Int) {
+        self.capacity = max(1, capacity)
+    }
+
+    mutating func append(_ sample: Sample) {
+        if samples.count < capacity {
+            samples.append(sample)
+        } else {
+            samples[next] = sample
+            next = (next + 1) % capacity
+        }
+    }
+
+    mutating func removeAll() {
+        samples.removeAll()
+        next = 0
+    }
+}
+
+/// Nearest-rank summary of a non-empty list of durations (seconds), in milliseconds.
+struct DurationSummary {
+    let count: Int
+    let median: Double
+    let slow: Double
+    let max: Double
+
+    init?(seconds values: [TimeInterval], slowPercentile: Double) {
+        guard !values.isEmpty else { return nil }
+        let sorted = values.sorted()
+        count = sorted.count
+        median = Self.percentile(sorted, 0.5) * 1000
+        slow = Self.percentile(sorted, slowPercentile) * 1000
+        max = sorted[sorted.count - 1] * 1000
+    }
+
+    /// Nearest-rank percentile of an ascending, non-empty array: the smallest value with
+    /// at least `p` of the values at or below it.
+    static func percentile(_ sorted: [Double], _ p: Double) -> Double {
+        let rank = Int((p * Double(sorted.count)).rounded(.up))
+        return sorted[Swift.min(Swift.max(rank, 1), sorted.count) - 1]
+    }
+
+    static func ms(_ value: Double) -> String { "\(Int(value.rounded())) ms" }
+
+    static func line(
+        _ label: String,
+        count: Int? = nil,
+        median: Double,
+        slow: Double,
+        max: Double,
+        medianWord: String,
+        slowWord: String,
+        maxWord: String
+    ) -> String {
+        let prefix = count.map { "\(label) (\($0))" } ?? label
+        return "\(prefix): \(ms(median)) \(medianWord), \(ms(slow)) \(slowWord), \(ms(max)) \(maxWord)"
+    }
+}
+
 /// Median, slow (90th percentile) and worst value of one interval, in milliseconds.
 public struct TypingLatencyStats: Sendable, Equatable {
     public let median: Double
@@ -30,18 +95,16 @@ public struct TypingLatencyStats: Sendable, Equatable {
     /// Nearest-rank percentiles over `values` (seconds), reported in milliseconds.
     /// nil when there is nothing to summarise.
     public init?(seconds values: [TimeInterval]) {
-        guard !values.isEmpty else { return nil }
-        let sorted = values.sorted()
-        median = TypingLatencyStats.percentile(sorted, 0.5) * 1000
-        p90 = TypingLatencyStats.percentile(sorted, 0.9) * 1000
-        max = sorted[sorted.count - 1] * 1000
+        guard let summary = DurationSummary(seconds: values, slowPercentile: 0.9) else { return nil }
+        median = summary.median
+        p90 = summary.slow
+        max = summary.max
     }
 
     /// Nearest-rank percentile of an ascending, non-empty array: the smallest value with
     /// at least `p` of the values at or below it.
     public static func percentile(_ sorted: [Double], _ p: Double) -> Double {
-        let rank = Int((p * Double(sorted.count)).rounded(.up))
-        return sorted[Swift.min(Swift.max(rank, 1), sorted.count) - 1]
+        DurationSummary.percentile(sorted, p)
     }
 }
 
@@ -130,10 +193,10 @@ public struct TypingLatencyReport: Sendable, Equatable, Identifiable {
 
     private static func line(_ label: String, _ stats: TypingLatencyStats?) -> String {
         guard let stats else { return "\(label): no data" }
-        return "\(label): \(ms(stats.median)) typical, \(ms(stats.p90)) slow (90%), \(ms(stats.max)) worst"
+        return DurationSummary.line(
+            label, median: stats.median, slow: stats.p90, max: stats.max,
+            medianWord: "typical", slowWord: "slow (90%)", maxWord: "worst")
     }
-
-    private static func ms(_ value: Double) -> String { "\(Int(value.rounded())) ms" }
 }
 
 /// Measures typing latency on the real device: key press → batch sent → server reply →
@@ -181,20 +244,6 @@ public final class TypingLatencyRecorder: @unchecked Sendable {
         var batch: UInt64?
     }
 
-    private struct Ring<Sample> {
-        private(set) var samples: [Sample] = []
-        private var next = 0
-
-        mutating func append(_ sample: Sample) {
-            if samples.count < TypingLatencyRecorder.ringCapacity {
-                samples.append(sample)
-            } else {
-                samples[next] = sample
-                next = (next + 1) % TypingLatencyRecorder.ringCapacity
-            }
-        }
-    }
-
     private struct Routes {
         var held = 0
         var perRequest = 0
@@ -220,9 +269,9 @@ public final class TypingLatencyRecorder: @unchecked Sendable {
     private var pending: [PendingKey] = []
     /// Number of the last batch `batchSent` stamped.
     private var batchCount: UInt64 = 0
-    private var rings: [Context: Ring<TypingLatencySample>] = [:]
+    private var rings: [Context: SampleRing<TypingLatencySample>] = [:]
     /// Key press → first paint of its prediction, per (host, network).
-    private var predictionRings: [Context: Ring<TimeInterval>] = [:]
+    private var predictionRings: [Context: SampleRing<TimeInterval>] = [:]
     private var dropped: [Context: Int] = [:]
     /// Keys whose send failed or whose stream frame was never acked; never resent.
     private var lost: [Context: Int] = [:]
@@ -352,7 +401,7 @@ public final class TypingLatencyRecorder: @unchecked Sendable {
     /// A key's predicted echo was painted `keyToPrediction` after the key was pressed.
     public func predictionPainted(keyToPrediction: TimeInterval) {
         locked {
-            predictionRings[context, default: Ring()].append(keyToPrediction)
+            predictionRings[context, default: SampleRing(capacity: Self.ringCapacity)].append(keyToPrediction)
             routes[context.host, default: Routes()].predictionsShown += 1
         }
     }
@@ -489,7 +538,7 @@ public final class TypingLatencyRecorder: @unchecked Sendable {
             guard let sent = key.sent, let ack = key.ack, let echo = key.echo, let paint = key.paint else {
                 return false
             }
-            rings[key.context, default: Ring()].append(TypingLatencySample(
+            rings[key.context, default: SampleRing(capacity: Self.ringCapacity)].append(TypingLatencySample(
                 queueWait: sent - key.t0, keyToAck: ack - key.t0, keyToEcho: echo - key.t0,
                 keyToPaint: paint - key.t0, batchSize: key.batchSize, batchBytes: key.batchBytes))
             return true
