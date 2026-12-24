@@ -406,38 +406,13 @@ private struct ChatImageViewerPage: View {
                 previewImage = loaded.image
                 onThumbnailReady(loaded.image)
             }
-        case .gramAttachment(_, let messageID, _, let client):
+        case .gramAttachment(_, let messageID, _, _):
+            // Only use an already-cached local file for the quick preview; a cache miss
+            // goes straight to `loadFullIfNeeded()` so the viewer shows progress and errors.
             if let hit = GramFileCache.cached(id: messageID, in: GramView.Downloads.root),
                let decoded = await Self.decodeLocal(url: hit.url, maxPixelSize: 256) {
                 previewImage = decoded
                 onThumbnailReady(decoded)
-                return
-            }
-            let epoch = GramView.Downloads.currentEpoch
-            if let opened = try? await GramFileCache.open(
-                id: messageID,
-                in: GramView.Downloads.root,
-                download: { try await client.gramGetFileChunked(id: messageID) },
-                store: { data, name, mime in
-                    GramView.Downloads.store(data, id: messageID, name: name, mime: mime, epoch: epoch)
-                }
-            ) {
-                guard !Task.isCancelled else { return }
-                switch opened {
-                case .cached(let hit):
-                    if let decoded = await Self.decodeLocal(url: hit.url, maxPixelSize: 256) {
-                        previewImage = decoded
-                        onThumbnailReady(decoded)
-                    }
-                case .downloaded(_, _, let data, let cached):
-                    if let cached, let decoded = await Self.decodeLocal(url: cached.url, maxPixelSize: 256) {
-                        previewImage = decoded
-                        onThumbnailReady(decoded)
-                    } else if let img = UIImage(data: data) {
-                        previewImage = img
-                        onThumbnailReady(img)
-                    }
-                }
             }
         }
     }

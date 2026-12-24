@@ -6202,13 +6202,27 @@ private final class AgentSearchModel {
     private(set) var focusRequest = 0
     private(set) var blurRequest = 0
 
+    @ObservationIgnored private var pendingFocus = false
     @ObservationIgnored private var sourceRows: [AgentRow] = []
     @ObservationIgnored private var sourceStars: Set<String> = []
     @ObservationIgnored private var memo = AgentRosterSearchMemo()
     @ObservationIgnored private var debounceTask: Task<Void, Never>?
 
-    func requestFocus() { focusRequest &+= 1 }
-    func requestBlur() { blurRequest &+= 1 }
+    func requestFocus() {
+        pendingFocus = true
+        focusRequest &+= 1
+    }
+
+    func requestBlur() {
+        pendingFocus = false
+        blurRequest &+= 1
+    }
+
+    func consumePendingFocus() -> Bool {
+        guard pendingFocus else { return false }
+        pendingFocus = false
+        return true
+    }
 
     /// Keeps the roster rows and stars current. Re-filters immediately only when a search
     /// is active; otherwise O(1) reference update with zero filtering work.
@@ -6270,12 +6284,14 @@ private struct AgentSearchField<Content: View>: View {
         let binding = Binding(get: { search.query }, set: { search.query = $0 })
         content(binding, $focused)
             .onAppear {
-                if search.isOpen { focused = true }
+                if search.consumePendingFocus() { focused = true }
             }
             .onChange(of: search.focusRequest) { _, _ in
+                _ = search.consumePendingFocus()
                 focused = true
             }
             .onChange(of: search.blurRequest) { _, _ in
+                _ = search.consumePendingFocus()
                 focused = false
             }
     }
@@ -9698,9 +9714,15 @@ struct TerminalPaneContent: View {
             return
         }
         let receipt = try await client.promptWithReceipt(pane: pane, text: text)
+        // Record every delivered owner prompt (including `.writtenToPty`) once on return,
+        // matching `GitHubStarPrompt.swift` and `deliverPrefillOnce` (#1455).
+        GitHubStarPrompt.recordPrompt(author: .owner, delivery: receipt.delivery, in: .standard)
+        // A newer prompt written to this pane supersedes any earlier in-flight verification
+        // so a quick second send never surfaces a false warning for the first (#1453).
+        for prior in promptVerifyTasks.values { prior.cancel() }
+        promptVerifyTasks.removeAll()
         var verifier = PromptSendVerifier(prompted: receipt.agent)
         if receipt.delivery == .submitted || verifier.alreadySubmitted() {
-            GitHubStarPrompt.recordPrompt(author: .owner, delivery: .submitted, in: .standard)
             setActionNote(nil)
             outgoingModel?.updateOutgoing(outgoingID, state: .submitted)
             return
@@ -9709,55 +9731,47 @@ struct TerminalPaneContent: View {
         // bubble while background verification runs rather than claiming "Accepted by agent"
         // before submission is verified.
         setActionNote(nil)
+        let capturedNoteEpoch = actionNoteEpoch
         outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
         let verifyToken = UUID()
-        let initialVerifier = verifier
+        let promptedAgent = receipt.agent
+        let paneClient = client
         let task = Task { @MainActor in
             defer { promptVerifyTasks.removeValue(forKey: verifyToken) }
-            var activeVerifier = initialVerifier
-            let delays = PromptSendVerifier.defaultProbeDelaysNanoseconds
-            for (index, delay) in delays.enumerated() {
-                try? await Task.sleep(nanoseconds: delay)
-                guard !Task.isCancelled else { return }
-                if isOutgoingMatched(outgoingID, in: outgoingModel) {
-                    GitHubStarPrompt.recordPrompt(author: .owner, delivery: .submitted, in: .standard)
-                    return
-                }
-                let isLast = index == delays.count - 1
-                guard let live = try? await client.agentGet(target: pane) else {
-                    if isLast, !isOutgoingMatched(outgoingID, in: outgoingModel) {
-                        outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
-                        setPromptDeliveryNotice("Sent to terminal; agent submission not verified",
-                                                outgoingModel: outgoingModel, outgoingID: outgoingID)
-                    }
-                    continue
-                }
-                guard !Task.isCancelled else { return }
-                switch activeVerifier.observe(live, timedOut: isLast) {
-                case .pending:
-                    continue
-                case .submitted:
-                    outgoingModel?.updateOutgoing(outgoingID, state: .submitted)
-                    GitHubStarPrompt.recordPrompt(author: .owner, delivery: .submitted, in: .standard)
-                    return
-                case .unsubmitted:
-                    guard !isOutgoingMatched(outgoingID, in: outgoingModel) else { return }
-                    outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
-                    setUnsubmittedPromptNotice(
-                        showingChat
-                            ? "Left in the agent's prompt"
-                            : "left unsubmitted in the agent's prompt — tap Enter to send it",
-                        outgoingModel: outgoingModel,
-                        outgoingID: outgoingID
-                    )
-                    return
-                case .writtenToPty:
-                    guard !isOutgoingMatched(outgoingID, in: outgoingModel) else { return }
-                    outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
-                    setPromptDeliveryNotice("Sent to terminal; agent submission not verified",
-                                            outgoingModel: outgoingModel, outgoingID: outgoingID)
-                    return
-                }
+            let outcome = await PromptSendVerifier.run(
+                prompted: promptedAgent,
+                isMatched: { @MainActor in isOutgoingMatched(outgoingID, in: outgoingModel) },
+                fetchAgent: { try? await paneClient.agentGet(target: pane) }
+            )
+            guard !Task.isCancelled else { return }
+            switch outcome {
+            case .cancelled, .alreadyMatched:
+                return
+            case .submitted:
+                outgoingModel?.updateOutgoing(outgoingID, state: .submitted)
+            case .unsubmitted:
+                outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
+                guard PromptSendVerifier.shouldSurfaceNotice(
+                    outcome: outcome,
+                    capturedNoteEpoch: capturedNoteEpoch,
+                    currentNoteEpoch: actionNoteEpoch
+                ) else { return }
+                setUnsubmittedPromptNotice(
+                    showingChat
+                        ? "Left in the agent's prompt"
+                        : "left unsubmitted in the agent's prompt — tap Enter to send it",
+                    outgoingModel: outgoingModel,
+                    outgoingID: outgoingID
+                )
+            case .writtenToPty:
+                outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
+                guard PromptSendVerifier.shouldSurfaceNotice(
+                    outcome: outcome,
+                    capturedNoteEpoch: capturedNoteEpoch,
+                    currentNoteEpoch: actionNoteEpoch
+                ) else { return }
+                setPromptDeliveryNotice("Sent to terminal; agent submission not verified",
+                                        outgoingModel: outgoingModel, outgoingID: outgoingID)
             }
         }
         promptVerifyTasks[verifyToken] = task

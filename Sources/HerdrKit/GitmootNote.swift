@@ -320,16 +320,21 @@ public enum GitmootNoteParser {
                 orderedIDs.append(id)
             }
         }
-        // Authoritative wire field from herdr #943 first.
+        // Authoritative wire field from herdr #943 when present; otherwise fall back to
+        // inline message headers, the summary prefix before the first message header, and
+        // the footer (older servers without message_ids, or truncated summaries).
         appendIDs(note.messageIDs)
-        // Then parsed inline message IDs.
-        appendIDs(parsedMessages.map(\.id))
-        // Then header/footer IDs (e.g. older servers without message_ids, or truncated summaries).
-        if let headerMatch = headerIDsRegex.firstMatch(in: content, range: contentNSRange),
-           let idsRange = Range(headerMatch.range(at: 1), in: content) {
-            appendIDs(extractDigits(in: String(content[idsRange])))
+        if orderedIDs.isEmpty {
+            appendIDs(parsedMessages.map(\.id))
+            let headerEnd = matches.first.flatMap { Range($0.range, in: content)?.lowerBound } ?? content.endIndex
+            let headerPrefix = String(content[..<headerEnd])
+            let headerRange = NSRange(headerPrefix.startIndex..., in: headerPrefix)
+            if let headerMatch = headerIDsRegex.firstMatch(in: headerPrefix, range: headerRange),
+               let idsRange = Range(headerMatch.range(at: 1), in: headerPrefix) {
+                appendIDs(extractDigits(in: String(headerPrefix[idsRange])))
+            }
+            appendIDs(footerIDs)
         }
-        appendIDs(footerIDs)
 
         // Unique senders in order.
         var senders: [String] = []
