@@ -117,11 +117,21 @@ class MacserveShardTests(unittest.TestCase):
     def test_in_app_tests_do_not_replace_their_originals_yet(self):
         # Each in-app test names the UI test it copies. The originals stay until the group has
         # shown 20 clean full runs; then this test goes, together with them.
-        named = {}
+        named, copies = {}, []
         for path in sorted((ROOT / "HerdrInAppTests").rglob("*.swift")):
-            for cls, method in re.findall(r"In-process version of `HerdrUITests/(\w+)/(\w+)`", path.read_text()):
-                named["HerdrUITests/%s/%s" % (cls, method)] = path.name
-        self.assertEqual(len(named), sum(map(len, self.in_app.values())), "an in-app test names no original")
+            above = []  # the comment and attribute lines right above the current line
+            for line in path.read_text().splitlines():
+                test = re.search(r"\bfunc\s+(test\w*)\s*\(", line)
+                if test:
+                    original = re.search(r"In-process version of `(HerdrUITests/\w+/\w+)`", "\n".join(above))
+                    self.assertTrue(original, "%s: %s names no original" % (path.name, test.group(1)))
+                    self.assertNotIn(original.group(1), named, "two in-app tests copy one original")
+                    named[original.group(1)] = path.name
+                    copies.append(test.group(1))
+                above = above + [line] if re.match(r"\s*(///|@)", line) else []
+        # A test in a class `test_classes` does not recognise would run in no shard.
+        self.assertEqual(sorted(copies), sorted(m for methods in self.in_app.values() for m in methods),
+                         "an in-app test is outside a recognised test class")
         for selector, source in named.items():
             key, method = selector.rsplit("/", 1)
             self.assertIn(method, self.classes.get(key, ()), "%s copies %s, which is gone" % (source, selector))

@@ -35,7 +35,7 @@ final class InAppGuestShellTests: InAppTestCase {
         XCTAssertNotNil(node(label: "Shared by Jerry · 1 agent"))
         let rows = nodes { $0.identifier == "guest-agent-row" && $0.traits.contains(.button) }
         XCTAssertEqual(rows.count, 1)
-        XCTAssertNil(node(label: "jarvis"), "an agent that was not shared must not render")
+        XCTAssertTrue(nodes { $0.label?.contains("jarvis") == true }.isEmpty, "an agent that was not shared must not render")
 
         assertFound(await waitForLabel("Agents", traits: .button, timeout: 5))
         XCTAssertEqual(tabBarTitles(), ["Agents", "Settings"],

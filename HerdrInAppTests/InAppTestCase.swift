@@ -18,7 +18,7 @@ class InAppTestCase: XCTestCase {
     var hasSidebar: Bool { UIDevice.current.userInterfaceIdiom != .phone }
 
     override func setUp() async throws {
-        UITestConfig.inAppTestBegan = true
+        UITestConfig.inAppTestBegan.withLock { $0 = true }
         watchdog.start(test: name, limit: 90)
         try await super.setUp()
         // Leave `continueAfterFailure` on. Stopping at a failure makes XCTest run the async
@@ -114,6 +114,7 @@ class InAppTestCase: XCTestCase {
         /// The app did not start with the resettable root (`UITestConfig.hostsInAppTests`).
         case plainApp
         case reset(String)
+        case noFocus(typing: String)
     }
 
     // MARK: - Checks on awaited values (XCTest's own take autoclosures, which cannot await)
@@ -130,19 +131,9 @@ class InAppTestCase: XCTestCase {
         XCTAssertTrue(node != nil, message, file: file, line: line)
     }
 
-    func assertMissing(_ node: ElementSnapshot?, _ message: String = "", file: StaticString = #filePath,
-                       line: UInt = #line) {
-        XCTAssertTrue(node == nil, message, file: file, line: line)
-    }
-
     func assertHolds(_ condition: Bool, _ message: String = "", file: StaticString = #filePath,
                      line: UInt = #line) {
         XCTAssertTrue(condition, message, file: file, line: line)
-    }
-
-    func assertFails(_ condition: Bool, _ message: String = "", file: StaticString = #filePath,
-                     line: UInt = #line) {
-        XCTAssertFalse(condition, message, file: file, line: line)
     }
 
     /// The titles in the window's tab bar, in order; nil without a tab bar.
@@ -280,31 +271,37 @@ class InAppTestCase: XCTestCase {
     }
 
     /// Types text into the current first responder with autocorrection/smart-punctuation off
-    /// so the typed characters match literally (per Hammer's keyboard guide).
+    /// so the typed characters match literally (per Hammer's keyboard guide). Without a first
+    /// responder the keys would go nowhere, so that is an error, as in XCUITest.
     func type(_ text: String) async throws {
         watchdog.step("type \(text)")
+        guard await waitUntilTrue(timeout: 3, { self.firstResponder(in: self.hammer.window) != nil }) else {
+            throw HarnessError.noFocus(typing: text)
+        }
         disableAutocorrectionOnFirstResponder()
         try await hammer.keyType(text)
     }
 
-    private func disableAutocorrectionOnFirstResponder() {
-        func walk(_ view: UIView) {
-            if view.isFirstResponder {
-                if let field = view as? UITextField {
-                    field.autocorrectionType = .no
-                    field.spellCheckingType = .no
-                    field.smartQuotesType = .no
-                    field.smartDashesType = .no
-                } else if let textView = view as? UITextView {
-                    textView.autocorrectionType = .no
-                    textView.spellCheckingType = .no
-                    textView.smartQuotesType = .no
-                    textView.smartDashesType = .no
-                }
-                return
-            }
-            for subview in view.subviews { walk(subview) }
+    private func firstResponder(in view: UIView) -> UIView? {
+        if view.isFirstResponder { return view }
+        for subview in view.subviews {
+            if let found = firstResponder(in: subview) { return found }
         }
-        walk(hammer.window)
+        return nil
+    }
+
+    private func disableAutocorrectionOnFirstResponder() {
+        let view = firstResponder(in: hammer.window)
+        if let field = view as? UITextField {
+            field.autocorrectionType = .no
+            field.spellCheckingType = .no
+            field.smartQuotesType = .no
+            field.smartDashesType = .no
+        } else if let textView = view as? UITextView {
+            textView.autocorrectionType = .no
+            textView.spellCheckingType = .no
+            textView.smartQuotesType = .no
+            textView.smartDashesType = .no
+        }
     }
 }

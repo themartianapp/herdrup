@@ -55,25 +55,26 @@ final class InAppGramTests: InAppTestCase {
     }
 
     private func waitForPlaceRestored(at anchorID: String) async {
+        // A failed restore ends as "unsettled <id>".
         let settled = await waitUntilTrue(timeout: 10) {
-            guard let label = self.node(id: "gram-feed-anchor")?.label else { return false }
-            return label.hasSuffix(" \(anchorID)") && !label.hasPrefix("restoring")
+            self.node(id: "gram-feed-anchor")?.label == "settled \(anchorID)"
         }
-        XCTAssertTrue(settled, "the feed should finish restoring the reader's place at \(anchorID)")
+        XCTAssertTrue(settled, "the feed's place restore should land on \(anchorID); "
+            + "it says \(node(id: "gram-feed-anchor")?.label ?? "nothing")")
     }
 
-    private func rowRenders() -> Int {
-        guard let probe = node(id: "gram-row-renders") else { return -1 }
-        return Int(probe.label ?? "") ?? -1
+    private func rowRenders() throws -> Int {
+        let probe = try require(node(id: "gram-row-renders"), "the DEBUG row-render probe should be present")
+        return try require(probe.label.flatMap { Int($0) }, "the row-render probe should hold a number")
     }
 
     private func settledRowRenders(timeout: TimeInterval = 10) async throws -> Int {
         let deadline = Date().addingTimeInterval(timeout)
-        var previous = rowRenders()
+        var previous = try rowRenders()
         while Date() < deadline {
             try await hammer.wait(0.6)
-            let current = rowRenders()
-            if current >= 0 && current == previous { return current }
+            let current = try rowRenders()
+            if current == previous { return current }
             previous = current
         }
         return previous
@@ -128,7 +129,7 @@ final class InAppGramTests: InAppTestCase {
         let before = try await settledRowRenders()
         try await type("abcdefghij")
         try await hammer.wait(1.5)
-        let spent = rowRenders() - before
+        let spent = try rowRenders() - before
         XCTAssertLessThanOrEqual(spent, 5, "typing should not re-render the feed's rows; spent \(spent)")
     }
 

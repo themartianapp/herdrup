@@ -92,6 +92,13 @@ final class InAppTerminalSearchTests: InAppTestCase {
                        "closing the find bar must not jump back to the newest output")
     }
 
+    /// The counter shows another match. A counter that went away has not moved.
+    private func counterMoves(from label: String) async -> Bool {
+        await waitUntilTrue(timeout: 5) {
+            self.node(id: "terminal-find-count")?.label.map { $0 != label } ?? false
+        }
+    }
+
     /// In-process version of `HerdrUITests/TerminalSearchTests/testNextAndPreviousStepBetweenMatches`.
     func testNextAndPreviousStepBetweenMatches() async throws {
         try await launchResize()
@@ -102,14 +109,14 @@ final class InAppTerminalSearchTests: InAppTestCase {
         let count = try require(await findCount())
         XCTAssertNotEqual(count.label, "none")
 
-        let first = count.label ?? ""
+        let first = try XCTUnwrap(count.label)
         try await tap(try await headerButton("terminal-find-next"))
-        assertHolds(await waitUntilTrue(timeout: 5) { (self.node(id: "terminal-find-count")?.label ?? "") != first },
+        assertHolds(await counterMoves(from: first),
                       "next must move to another match")
 
-        let second = node(id: "terminal-find-count")?.label ?? ""
+        let second = try XCTUnwrap(node(id: "terminal-find-count")?.label)
         try await tap(try await headerButton("terminal-find-previous"))
-        assertHolds(await waitUntilTrue(timeout: 5) { (self.node(id: "terminal-find-count")?.label ?? "") != second },
+        assertHolds(await counterMoves(from: second),
                       "previous must move back")
     }
 }

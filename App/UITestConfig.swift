@@ -32,22 +32,21 @@ enum UITestConfig {
         ProcessInfo.processInfo.environment["XCTestBundlePath"]?.contains("HerdrInAppTests") == true
 
     /// Set by the first in-app test's `setUp`.
-    @MainActor static var inAppTestBegan = false
+    static let inAppTestBegan = OSAllocatedUnfairLock(initialState: false)
 
     /// Ends a host app whose tests never begin, with what it was doing instead: such a run
-    /// reports nothing and holds the simulator until the job times out.
+    /// reports nothing and holds the simulator until the job times out. Once a test has begun,
+    /// the tests' own watchdog takes over.
     static func expectInAppTests(within limit: TimeInterval) {
-        let answered = OSAllocatedUnfairLock(initialState: false)
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + limit) {
+            guard !inAppTestBegan.withLock({ $0 }) else { return }
             DispatchQueue.main.async {
-                answered.withLock { $0 = true }
-                guard !inAppTestBegan else { return }
                 let bundles = Bundle.allBundles.map(\.bundleURL.lastPathComponent).filter { $0.hasSuffix(".xctest") }
                 fatalError("no in-app test began within \(Int(limit)) s: \(hostState()), "
                     + "test bundles loaded \(bundles), XCTest \(NSClassFromString("XCTestCase") != nil)")
             }
             DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 10) {
-                if !answered.withLock({ $0 }) { fatalError("no in-app test began: the main thread is blocked") }
+                fatalError("no in-app test began within \(Int(limit)) s: the main thread is blocked")
             }
         }
     }
