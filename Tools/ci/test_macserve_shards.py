@@ -160,32 +160,45 @@ class MacserveShardTests(unittest.TestCase):
             self.assertIn(step, case.group(1), "settings-stack no longer runs %s" % step)
         self.assertIn("CFBundleShortVersionString", case.group(1), "the built-version check is gone")
 
-    def test_settings_stack_retries_once_only_when_no_test_ran(self):
+    def test_settings_stack_retries_once_only_when_nothing_was_tested(self):
         # The shard's own case and helpers over a fake test run. Its bundle never lists a test, so
         # the log alone has to stop the retry; "broken" is a run whose watcher failed.
         case = re.search(r"(?ms)^  settings-stack\)$(.*?)^    ;;$", self.ui_shard).group(1)
         helpers = "".join(re.search(r"(?ms)^%s\(\) \{\n.*?^\}\n" % name, self.ui_shard).group(0)
-                          for name in ("settings_device_run", "recover_simulator", "ran_no_test_case"))
+                          for name in ("settings_device_run", "recover_simulator", "ran_no_test_case", "lost_app_launch"))
         refused, ran, late = ("65", "none"), ("65", "failed"), ("124", "none")
         died, stopped, broken = ("65", "started"), ("130", "none"), ("65", "broken")
+        # The simulator lost app.launch(): alone, with a second error, with a crash report,
+        # with attachments that cannot be read, and as a timeout.
+        lost, more, crashed, unread = ("65", "lost"), ("65", "lost-more"), ("65", "lost-crash"), ("65", "lost-unread")
         for attempts, runs, passes in (
                 ([("0", "passed")], 1, True), ([refused, ("0", "passed")], 2, True), ([refused, refused], 2, False),
                 ([refused, ran], 2, False), ([ran, ("0", "passed")], 1, False), ([late, ("0", "passed")], 1, False),
                 ([died, ("0", "passed")], 1, False), ([stopped, ("0", "passed")], 1, False),
-                ([broken, ("0", "passed")], 1, False)):
+                ([broken, ("0", "passed")], 1, False), ([lost, ("0", "passed")], 2, True), ([lost, lost], 2, False),
+                ([lost, ran], 2, False), ([more, ("0", "passed")], 1, False), ([crashed, ("0", "passed")], 1, False),
+                ([unread, ("0", "passed")], 1, False), (["124 lost".split(), ("0", "passed")], 1, False)):
             with self.subTest(attempts=attempts), tempfile.TemporaryDirectory() as work:
                 work = pathlib.Path(work)
                 (work / "TestReceipts").mkdir()
                 products = work / ".build-dd-settings-stack/Build/Products"
                 products.mkdir(parents=True)
                 (products / "Herdr_iphonesimulator.xctestrun").write_text("")
-                (work / "attempts").write_text("".join("%s %s\n" % a for a in attempts))
+                (work / "attempts").write_text("".join("%s %s\n" % tuple(a) for a in attempts))
                 script = work / "case.sh"
                 script.write_text(textwrap.dedent("""\
                     TIMEOUT_BIN=true XCRESULT_TESTS="$1" EXPECTED=1 SETTINGS_APP_UNDER_TEST=app watcher_failed= recovered_rounds=" "
                     failed=0 IPAD_UDID=ipad IPHONE_UDID=iphone ready_devices=" ipad iphone " cold_booted=" "
                     beautify() { cat >/dev/null; }
-                    bounded() { shift; case "$*" in *"test-results tests"*) echo '{"testNodes":[]}' ;; *xcresulttool*) mkdir -p TestReceipts/settings-device-stack-crash-check ;; esac; }
+                    bounded() {
+                      shift
+                      case "$*" in
+                        *"test-results tests"*) echo '{"testNodes":[]}' ;;
+                        *xcresulttool*)
+                          mkdir -p "${!#}"
+                          case "$what" in lost-crash) : >"${!#}/Herdr.ips" ;; lost-unread) return 1 ;; esac ;;
+                      esac
+                    }
                     bundle_short_version() { sed -n 's/^ *MARKETING_VERSION: "\\(.*\\)"$/\\1/p' project.yml | head -1; }
                     prepare_round() { return 0; }
                     reprepare_round() { echo PREPARE >>calls; }
@@ -202,6 +215,11 @@ class MacserveShardTests(unittest.TestCase):
                         none) echo "encountered an error" ;;
                         broken) watcher_failed=1 ;;
                         started) echo "$line started." ;;
+                        lost*)
+                          echo "$line started."
+                          echo "/w/Launch.swift:33: error: -[HerdrUITests.SettingsTests testCompactSettingsSurviveResizeAndResume] : Failed to get launch progress for <XCUIApplicationImpl: 0x1 com.jerryfane.herdr at /w/Herdr.app>: Simulator device failed to launch com.jerryfane.herdr. No such process. (Underlying Error: Application launch for 'com.jerryfane.herdr' did not return a process handle nor launch error. No such process)"
+                          [ "$what" != lost-more ] || echo "/w/SettingsTests.swift:84: error: -[HerdrUITests.SettingsTests testCompactSettingsSurviveResizeAndResume] : XCTAssertTrue failed"
+                          echo "$line failed (6.553 seconds)." ;;
                         *) echo "$line started."; echo "$line $what (1.000 seconds)." ;;
                       esac >"$1"
                       : >TestReceipts/settings-device-stack-first.xcresult

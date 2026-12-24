@@ -249,7 +249,7 @@ final class AgentListChromeTests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any)["agent-prompt-history-sheet"].exists,
                        "Agent view clock must not open the removed per-agent sheet")
 
-        if isPad && listClock.exists && listClock.isHittable {
+        if isPad && listClock.isHittableOnScreen {
             // Wide layout: both clocks visible at once; tapping the list clock keeps only one
             // popover open.
             listClock.tap()
@@ -259,7 +259,7 @@ final class AgentListChromeTests: XCTestCase {
 
         // Dismiss the popover/sheet.
         let done = app.buttons["Done"].firstMatch
-        if done.exists && done.isHittable {
+        if done.isHittableOnScreen {
             done.tap()
         } else {
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).tap()
@@ -268,7 +268,7 @@ final class AgentListChromeTests: XCTestCase {
 
         // Switch to Terminal mode and verify the same all-agents clock + badge stay in place.
         let terminalTab = app.buttons["Terminal"].firstMatch
-        if terminalTab.exists && terminalTab.isHittable {
+        if terminalTab.isHittableOnScreen {
             terminalTab.tap()
             XCTAssertTrue(paneClock.exists(within: 6), "Agent Terminal view must keep the all-agents clock")
             XCTAssertEqual(paneClock.value as? String ?? "", listBadge,
