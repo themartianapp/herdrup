@@ -14,9 +14,12 @@ final class DesktopGramReferenceShots: DesktopReferenceCaptureCase {
         XCTAssertTrue(owner.waitForHittable(timeout: 10))
         // The entry rule counts unread messages; "New messages" is the separate
         // arrival button shown only when a new message arrives while reading history.
-        let unread = app.staticTexts["1 unread"]
+        // Ask the rule itself: its inner text is hidden from accessibility, and asking that one
+        // `isHittable` can raise even while it is on screen.
+        let unread = gramElement(app, "gram-unread-rule")
         XCTAssertTrue(unread.waitForHittable(timeout: 10),
                       "the one initially unread message leaves the visible entry unread rule")
+        XCTAssertEqual(unread.label, "1 unread")
         let file = gramElement(app, "gram-bubble-gr-file")
             .buttons["gram-attachment-open"].firstMatch
         XCTAssertTrue(file.waitForHittable(timeout: 10))
