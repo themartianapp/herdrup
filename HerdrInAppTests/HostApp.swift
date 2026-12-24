@@ -3,22 +3,28 @@ import UIKit
 
 /// The app a hosted test bundle runs in. Compiled into HerdrInAppTests and HerdrFontTests.
 ///
-/// Xcode sometimes starts the host in the background, where it never gets a window scene.
+/// When the simulator's home screen (SpringBoard) crashes just after the launch, the host is left
+/// in the background, where it never gets a window scene.
 @MainActor
 enum HostApp {
-    /// The scene in front. Asks once for the app to come to the front if there is none after 3 s.
+    /// While there is no scene in front, ask for it this often, and give up after `limit`. More
+    /// than once: SpringBoard needs some seconds to come back, and may drop a request before that.
+    static let askEvery: TimeInterval = 3
+    static let limit: TimeInterval = 30
+
+    /// The scene in front, asking for the app to come to the front while there is none.
     static func scene() async throws -> UIWindowScene {
         let start = Date()
-        var asked = false
+        var nextAsk = askEvery
         while true {
             let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             if let scene = scenes.first(where: { $0.activationState == .foregroundActive }) { return scene }
             let waited = Date().timeIntervalSince(start)
-            if waited >= 3, !asked {
-                asked = true
+            if waited >= limit { throw NoScene(state: UITestConfig.hostState()) }
+            if waited >= nextAsk {
+                nextAsk += askEvery
                 bringToFront()
             }
-            if waited >= 13 { throw NoScene(state: UITestConfig.hostState()) }
             try await Task.sleep(for: .milliseconds(50))
         }
     }
@@ -38,6 +44,6 @@ enum HostApp {
 
     private struct NoScene: LocalizedError {
         let state: String
-        var errorDescription: String? { "the app has no scene in front, 10 s after asking to come to the front: \(state)" }
+        var errorDescription: String? { "the app never came to the front: \(state)" }
     }
 }

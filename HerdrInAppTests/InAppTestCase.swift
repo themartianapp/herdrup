@@ -69,7 +69,7 @@ class InAppTestCase: XCTestCase {
     private func activeWindow() async throws -> UIWindow {
         let start = Date()
         var states = ["at once: \(UITestConfig.hostState())"]
-        var asked = false
+        var nextAsk = HostApp.askEvery
         while true {
             let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             let activeScenes = scenes.filter { $0.activationState == .foregroundActive }
@@ -77,18 +77,16 @@ class InAppTestCase: XCTestCase {
             if let key = candidates.first(where: { $0.isKeyWindow && !$0.isHidden })
                 ?? candidates.first(where: { !$0.isHidden && $0.rootViewController != nil })
             {
-                NSLog("InAppTest: window after %.1f s (asked %d); %@", Date().timeIntervalSince(start), asked ? 1 : 0, UITestConfig.hostState())
+                NSLog("InAppTest: window after %.1f s (asked %ld); %@", Date().timeIntervalSince(start), states.count - 1, UITestConfig.hostState())
                 return key
             }
             let waited = Date().timeIntervalSince(start)
-            if waited >= 3, !asked {
-                // Xcode sometimes starts the host in the background, where it never gets a scene.
-                asked = true
-                states.append("after 3 s: \(UITestConfig.hostState())")
+            if waited >= nextAsk {
+                nextAsk += HostApp.askEvery
+                states.append("after \(Int(waited)) s: \(UITestConfig.hostState())")
                 HostApp.bringToFront()
             }
-            if waited >= 13 {
-                states.append("10 s after asking to come to the front: \(UITestConfig.hostState())")
+            if waited >= HostApp.limit {
                 NSLog("InAppTest: %@", states.joined(separator: " | "))
                 // No later test in this process would get one either. Xcode starts the host again.
                 fatalError("the app was started in the background and has no window")
