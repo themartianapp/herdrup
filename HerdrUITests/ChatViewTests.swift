@@ -742,7 +742,8 @@ final class ChatViewTests: XCTestCase {
         let app = launch("chatview", ["HERDR_MOCK_CHAT_ANSWERED": "Yes, merge and deploy",
                                       "HERDR_MOCK_CHAT_GROWTH": "2", "HERDR_RENDER_COUNTERS": "1"], still: false)
         openAgent("herdr-app", in: app)
-        XCTAssertTrue(app.otherElements["chat-view"].firstMatch.exists(within: 10))
+        let chat = app.otherElements["chat-view"].firstMatch
+        XCTAssertTrue(chat.exists(within: 10))
         let field = app.textViews["terminal-reply-input"].firstMatch
         XCTAssertTrue(field.waitForHittable(timeout: 10))
         field.tap()
@@ -754,8 +755,10 @@ final class ChatViewTests: XCTestCase {
         }
         let before = pages()
         XCTAssertGreaterThan(before, 0)
+        let shown = turns(chat)
         // Chat polls every 3 s here, so this spans at least three answers with new work.
         Thread.sleep(forTimeInterval: 12)
+        XCTAssertGreaterThan(turns(chat), shown, "the chat itself must show the new work")
         XCTAssertLessThanOrEqual(pages() - before, 2, "the page redrew with the chat")
 
         let toggle = app.buttons["agent-search-toggle"].firstMatch
