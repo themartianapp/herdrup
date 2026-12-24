@@ -60,6 +60,7 @@ jobs:
       # before a merge, so a failure here must not fail the PR.
       - name: Pick the UI tests closest to the change
         id: ui-tests
+        timeout-minutes: 1
         if: github.event_name == 'pull_request'
         continue-on-error: true
         env:
@@ -71,6 +72,7 @@ jobs:
 
       - name: Publish the picked UI tests
         if: steps.ui-tests.outcome == 'success'
+        timeout-minutes: 1
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:

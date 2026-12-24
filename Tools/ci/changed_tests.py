@@ -6,10 +6,14 @@
 It answers "everything" unless every changed file is understood:
 
 - an edited HerdrUITests/<Class>.swift picks that class;
-- an app or package Swift file picks each class changed in at least MIN_SHARED of that file's
-  past commits on main and in at least MIN_SHARE of them. A file with no history picks all;
+- an app or package Swift file (SOURCE_DIRS) picks each class changed in at least MIN_SHARED of
+  that file's past commits on main and in at least MIN_SHARE of them. A file with fewer than
+  MIN_SHARED past commits says nothing yet, so it can affect all;
 - a file that cannot affect the UI tests picks nothing;
 - anything else (test support, project settings, vendored code, resources, fonts) picks all.
+
+One limit: TerminalResizeTests.swift also holds the base class of the other terminal tests, and
+an edit there picks only TerminalResizeTests.
 
 This is the quick answer for a push. It does miss failures, so the full suite still has to
 pass before a merge. The smoke tests are not listed here: they run on every push anyway.
@@ -48,12 +52,15 @@ MIN_SHARED = 2
 IPHONE_SHARDS = ("iphone-terminal", "iphone-app")
 SINCE = "2026-08-01"
 TEST_FILE = re.compile(r"^HerdrUITests/(\w+Tests)\.swift$")
-# Linux unit tests, design notes, and the reference shots no pull request runs.
-NOT_UI = re.compile(r"^(Tests/|design/|goals/|HerdrUITests/Desktop\w*Reference\w*\.swift$)")
+SOURCE_DIRS = ("App/", "AskPush/", "HerdrNotificationService/", "HerdrShareExtension/", "HerdrWidgets/",
+               "Shared/", "Sources/")
+# Linux unit tests (but not the mock answers project.yml compiles into the app), the other test
+# bundles, design notes, and the reference shots no pull request runs.
+NOT_UI = re.compile(r"^(Tests/(?!HerdrKitTests/MockWireFixtures\.swift$)|HerdrFontTests/|HerdrInAppTests/|design/|goals/|HerdrUITests/Desktop\w*Reference\w*\.swift$)")
 
 
 def learnable(path):
-    return path.endswith(".swift") and not path.startswith(("HerdrUITests/", "Tests/", "Vendor/"))
+    return path.endswith(".swift") and path.startswith(SOURCE_DIRS)
 
 
 def pick(files, commits, classes):
@@ -74,8 +81,8 @@ def pick(files, commits, classes):
             continue
         elif not learnable(path):
             return [], f"{path} can affect every test"
-        elif not seen[path]:
-            return [], f"{path} has no history"
+        elif seen[path] < MIN_SHARED:
+            return [], f"{path} has too little history"
         else:
             for name, n in together[path].items():
                 if n >= MIN_SHARED and n >= MIN_SHARE * seen[path]:

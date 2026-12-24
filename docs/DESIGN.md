@@ -240,8 +240,9 @@ iphone-app/iphone-terminal, leaving three shards of ~1550-1610 s each.
 
 A shard holds one test bundle. When `HerdrFontTests` and `HerdrUITests` share a job, the
 simulator that ran the font tests often refuses to launch the UI test runner, and the job fails
-with no failed test. `HerdrFontTests` therefore runs in the `font` shard only
-(`mac-evidence/full/font`, required on main).
+with no failed test. On macserve `HerdrFontTests` therefore runs in the
+`font` shard only (`mac-evidence/full/font`, required on main); the local `ui-shard.sh` still
+runs it with `iphone-terminal`.
 
 `in-app` runs `HerdrInAppTests`: copies of 22 iPhone UI tests that run inside the app and send
 touches and keys with [Hammer](../Vendor/Hammer/VENDORED.md), in about half the test time. Its

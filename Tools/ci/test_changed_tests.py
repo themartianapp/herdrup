@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -18,7 +19,7 @@ class Pick(unittest.TestCase):
         self.assertEqual(c.pick(["App/Chat.swift"], [CHAT, CHAT, ["App/Chat.swift"]], ALL), (["ChatTests"], None))
 
     def test_one_shared_commit_or_a_small_share_is_not_enough(self):
-        self.assertEqual(c.pick(["App/Chat.swift"], [CHAT], ALL), ([], None))
+        self.assertEqual(c.pick(["App/Chat.swift"], [CHAT, ["App/Chat.swift"]], ALL), ([], None))
         self.assertEqual(c.pick(["App/Chat.swift"], [CHAT] * 3 + [["App/Chat.swift"]] * 7, ALL)[0], ["ChatTests"])
         self.assertEqual(c.pick(["App/Chat.swift"], [CHAT] * 2 + [["App/Chat.swift"]] * 5, ALL)[0], [])
 
@@ -27,18 +28,31 @@ class Pick(unittest.TestCase):
                          (["GramTests"], None))
 
     def test_files_that_are_not_understood_can_affect_every_class(self):
-        for path in ("App/New.swift", "HerdrUITests/Support/Tap.swift", "project.yml", ".macserve.json",
-                     "Package.resolved", "Vendor/SwiftTerm/Sources/Terminal.swift", "App/Resources/a.html",
+        for path in ("HerdrUITests/Support/Tap.swift", "project.yml", ".macserve.json",
+                     "Package.resolved", "Package.swift",
+                     "Tests/HerdrKitTests/MockWireFixtures.swift", "Vendor/SwiftTerm/Sources/Terminal.swift", "App/Resources/a.html",
                      "App/Assets.xcassets/x.json", ".github/workflows/ci.yml", "HerdrUITests/Helper.swift",
                      "HerdrUITests/Fixtures/a.json", "unknown"):
-            picked, why = c.pick(["HerdrUITests/GramTests.swift", path], [CHAT, CHAT], ALL)
+            picked, why = c.pick(["HerdrUITests/GramTests.swift", path], [CHAT, CHAT, [path], [path]], ALL)
             self.assertEqual(picked, [], path)
             self.assertIn(path, why)
 
     def test_files_outside_the_app_pick_nothing(self):
-        files = ["Tests/HerdrKitTests/ATests.swift", "docs/a.md", "GuestRelay/src/relay.ts",
+        files = ["Tests/HerdrKitTests/ATests.swift", "docs/a.md", "HerdrFontTests/New.swift", "HerdrInAppTests/New.swift", "GuestRelay/src/relay.ts",
                  "HerdrUITests/DesktopGramReferenceShots.swift"]
         self.assertEqual(c.pick(files, [], ALL), ([], None))
+
+    def test_a_file_with_one_past_commit_can_affect_every_class(self):
+        self.assertEqual(c.pick(["App/Chat.swift"], [CHAT], ALL), ([], "App/Chat.swift has too little history"))
+
+    def test_nothing_the_app_or_its_ui_tests_build_from_is_ignored(self):
+        text = (Path(__file__).resolve().parents[2] / "project.yml").read_text()
+        targets = re.split(r"^  (\w+):\n", text.split("\ntargets:\n")[1], flags=re.M)
+        blocks = dict(zip(targets[1::2], targets[2::2]))
+        paths = [p for name in ("Herdr", "HerdrUITests") for p in re.findall(r"^      - path: (\S+)", blocks[name], re.M)]
+        self.assertIn("Tests/HerdrKitTests/MockWireFixtures.swift", paths)
+        for path in paths:
+            self.assertIsNone(c.NOT_UI.match(path if Path(path).suffix else path + "/"), path)
 
     def test_the_edited_class_comes_first_then_the_ones_changed_together_most(self):
         both = ["App/Chat.swift", "HerdrUITests/ChatTests.swift", "HerdrUITests/ScrollTests.swift"]
@@ -98,7 +112,7 @@ class Select(unittest.TestCase):
                 git("switch", "-q", "--detach", base)
                 git("mv", "App/Chat.swift", "App/Talk.swift")
                 git("commit", "-q", "-m", "rename")
-                self.assertEqual(c.select("main", "HEAD")[1], "App/Talk.swift has no history")
+                self.assertEqual(c.select("main", "HEAD")[1], "App/Talk.swift has too little history")
                 self.assertEqual(c.answer("main", "HEAD")["result"], "everything")
                 # An iPad-only class would skip itself on the iPhone and look passed.
                 git("switch", "-q", "--detach", base)

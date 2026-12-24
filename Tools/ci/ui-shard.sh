@@ -15,7 +15,7 @@
 #     Tools/ci/macserve-settings-stack.sh run Tools/ci/macserve-script-shard.sh, which creates
 #     the iPads the shard needs and runs that shard as it is.
 #
-#   iphone-terminal  TERMINAL_CLASSES, then HerdrFontTests, PagingTests, GramTests and
+#   iphone-terminal  TERMINAL_CLASSES, then HerdrFontTests (macserve: the `font` shard), PagingTests, GramTests and
 #                    CachedHomeTests in rounds of their own, on iPhone
 #   iphone-app       ChatViewTests, StatusMotionTests, the guest classes and ChatUXSmokeTests
 #                    in rounds of their own, then every other HerdrUITests class on iPhone
