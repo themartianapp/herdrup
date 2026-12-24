@@ -3,7 +3,7 @@
 
     python3 Tools/ci/changed_tests.py --base origin/main --head HEAD
 
-It answers "every class" unless every changed file is understood:
+It answers "everything" unless every changed file is understood:
 
 - an edited HerdrUITests/<Class>.swift picks that class;
 - an app or package Swift file picks each class changed in at least MIN_SHARED of that file's
@@ -13,6 +13,18 @@ It answers "every class" unless every changed file is understood:
 
 This is the quick answer for a push. It does miss failures, so the full suite still has to
 pass before a merge. The smoke tests are not listed here: they run on every push anyway.
+
+It prints one JSON object, which ci.yml uploads for the macserve submitter to read:
+
+    head_sha   the commit it answers for
+    result     "list": run `classes`; "none": no class is affected; "everything": the change
+               can affect any class, so only the full suite answers it
+    classes    HerdrUITests classes to run, the ones closest to the change first
+    left_out   affected classes over the limit (MAX_CLASSES, MAX_MINUTES)
+    reason     why the result is "everything", else null
+
+Only classes that run on iPhone are picked: an iPad-only class would skip its tests there and
+look passed.
 """
 import argparse
 import json
@@ -22,8 +34,18 @@ from collections import Counter, defaultdict
 
 from ci_scope import is_no_ui_path
 
+MAX_CLASSES = 6
+MAX_MINUTES = 10
+# Median minutes on the Mac's iPhone simulator, December 2026; the rest take DEFAULT_MINUTES or less.
+MINUTES = {
+    "GramTests": 10.7, "TerminalControlTests": 5.5, "ChatViewTests": 5.1, "TopicsTests": 4.9,
+    "ChatUXSmokeTests": 4.6, "SettingsTests": 3.0, "TopicSuggestionsTests": 2.9,
+    "TerminalResizeTests": 2.4, "ScrollTests": 2.4,
+}
+DEFAULT_MINUTES = 2.0
 MIN_SHARE = 0.3
 MIN_SHARED = 2
+IPHONE_SHARDS = ("iphone-terminal", "iphone-app")
 SINCE = "2026-08-01"
 TEST_FILE = re.compile(r"^HerdrUITests/(\w+Tests)\.swift$")
 # Linux unit tests, design notes, and the reference shots no pull request runs.
@@ -35,28 +57,44 @@ def learnable(path):
 
 
 def pick(files, commits, classes):
-    """(picked classes, why everything was picked or None). `commits` is one list of changed
-    paths per past commit; `classes` is every UI test class at the head."""
-    classes = set(classes)
+    """(affected classes, closest to the change first; why it can be any class, or None).
+    `commits` is one list of changed paths per past commit; `classes` is every class that
+    can be picked."""
     seen, together = Counter(), defaultdict(Counter)
     for paths in commits:
         tests = {m[1] for m in map(TEST_FILE.match, paths) if m}
         for path in filter(learnable, paths):
             seen[path] += 1
             together[path].update(tests)
-    picked = set()
+    closeness = {}
     for path in files:
         if test := TEST_FILE.match(path):
-            picked.add(test[1])
+            closeness[test[1]] = 2  # edited itself: before any class picked by history
         elif is_no_ui_path(path) or NOT_UI.match(path):
             continue
         elif not learnable(path):
-            return classes, f"{path} can affect every test"
+            return [], f"{path} can affect every test"
         elif not seen[path]:
-            return classes, f"{path} has no history"
+            return [], f"{path} has no history"
         else:
-            picked |= {c for c, n in together[path].items() if n >= MIN_SHARED and n >= MIN_SHARE * seen[path]}
-    return picked & classes, None
+            for name, n in together[path].items():
+                if n >= MIN_SHARED and n >= MIN_SHARE * seen[path]:
+                    closeness[name] = max(closeness.get(name, 0), n / seen[path])
+    return sorted(closeness.keys() & set(classes), key=lambda name: (-closeness[name], name)), None
+
+
+def limit(ranked):
+    """(classes to run, classes left out). The closest class always runs, even alone over
+    MAX_MINUTES; the others join in order while they fit."""
+    run, left_out, minutes = [], [], 0
+    for name in ranked:
+        cost = MINUTES.get(name, DEFAULT_MINUTES)
+        if run and (len(run) == MAX_CLASSES or minutes + cost > MAX_MINUTES):
+            left_out.append(name)
+        else:
+            run.append(name)
+            minutes += cost
+    return run, left_out
 
 
 def git(*args):
@@ -70,8 +108,17 @@ def select(base, head):
     files = git("diff", "--no-renames", "--name-only", fork, head).splitlines()
     log = git("log", "--first-parent", "--no-renames", "-m", "--name-only", "--format=%x00", f"--since={SINCE}", fork)
     commits = [entry.split("\n") for entry in log.split("\0")[1:]]
-    tree = git("ls-tree", "--name-only", head, "HerdrUITests/").splitlines()
-    return pick(files, commits, {m[1] for m in map(TEST_FILE.match, tree) if m})
+    shards = json.loads(git("show", f"{head}:.macserve.json"))["ui_test"]["shards"]
+    classes = {s.removeprefix("HerdrUITests/") for name in IPHONE_SHARDS for s in shards[name]}
+    return pick(files, commits, classes)
+
+
+def answer(base, head):
+    ranked, reason = select(base, head)
+    run, left_out = limit(ranked)
+    return {"head_sha": git("rev-parse", head).strip(),
+            "result": "everything" if reason else "list" if run else "none",
+            "classes": run, "left_out": left_out, "reason": reason}
 
 
 def main():
@@ -79,8 +126,7 @@ def main():
     p.add_argument("--base", default="origin/main")
     p.add_argument("--head", default="HEAD")
     a = p.parse_args()
-    classes, everything = select(a.base, a.head)
-    print(json.dumps({"everything": everything, "classes": sorted(classes)}, indent=1))
+    print(json.dumps(answer(a.base, a.head), indent=1))
 
 
 if __name__ == "__main__":

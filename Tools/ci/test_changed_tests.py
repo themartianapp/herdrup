@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
+import json
 import os
 import subprocess
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import changed_tests as c
@@ -13,30 +15,54 @@ CHAT = ["App/Chat.swift", "HerdrUITests/ChatTests.swift"]
 
 class Pick(unittest.TestCase):
     def test_a_file_picks_the_classes_it_usually_changes_with(self):
-        self.assertEqual(c.pick(["App/Chat.swift"], [CHAT, CHAT, ["App/Chat.swift"]], ALL), ({"ChatTests"}, None))
+        self.assertEqual(c.pick(["App/Chat.swift"], [CHAT, CHAT, ["App/Chat.swift"]], ALL), (["ChatTests"], None))
 
     def test_one_shared_commit_or_a_small_share_is_not_enough(self):
-        self.assertEqual(c.pick(["App/Chat.swift"], [CHAT], ALL), (set(), None))
-        self.assertEqual(c.pick(["App/Chat.swift"], [CHAT] * 3 + [["App/Chat.swift"]] * 7, ALL)[0], {"ChatTests"})
-        self.assertEqual(c.pick(["App/Chat.swift"], [CHAT] * 2 + [["App/Chat.swift"]] * 5, ALL)[0], set())
+        self.assertEqual(c.pick(["App/Chat.swift"], [CHAT], ALL), ([], None))
+        self.assertEqual(c.pick(["App/Chat.swift"], [CHAT] * 3 + [["App/Chat.swift"]] * 7, ALL)[0], ["ChatTests"])
+        self.assertEqual(c.pick(["App/Chat.swift"], [CHAT] * 2 + [["App/Chat.swift"]] * 5, ALL)[0], [])
 
     def test_an_edited_test_class_is_picked_and_a_deleted_one_is_not(self):
         self.assertEqual(c.pick(["HerdrUITests/GramTests.swift", "HerdrUITests/GoneTests.swift"], [], ALL),
-                         ({"GramTests"}, None))
+                         (["GramTests"], None))
 
-    def test_files_that_are_not_understood_pick_everything(self):
+    def test_files_that_are_not_understood_can_affect_every_class(self):
         for path in ("App/New.swift", "HerdrUITests/Support/Tap.swift", "project.yml", ".macserve.json",
                      "Package.resolved", "Vendor/SwiftTerm/Sources/Terminal.swift", "App/Resources/a.html",
                      "App/Assets.xcassets/x.json", ".github/workflows/ci.yml", "HerdrUITests/Helper.swift",
                      "HerdrUITests/Fixtures/a.json", "unknown"):
             picked, why = c.pick(["HerdrUITests/GramTests.swift", path], [CHAT, CHAT], ALL)
-            self.assertEqual(picked, ALL, path)
+            self.assertEqual(picked, [], path)
             self.assertIn(path, why)
 
     def test_files_outside_the_app_pick_nothing(self):
         files = ["Tests/HerdrKitTests/ATests.swift", "docs/a.md", "GuestRelay/src/relay.ts",
                  "HerdrUITests/DesktopGramReferenceShots.swift"]
-        self.assertEqual(c.pick(files, [], ALL), (set(), None))
+        self.assertEqual(c.pick(files, [], ALL), ([], None))
+
+    def test_the_edited_class_comes_first_then_the_ones_changed_together_most(self):
+        both = ["App/Chat.swift", "HerdrUITests/ChatTests.swift", "HerdrUITests/ScrollTests.swift"]
+        history = [both, both, ["App/Chat.swift", "HerdrUITests/ScrollTests.swift"]]
+        self.assertEqual(c.pick(["App/Chat.swift", "HerdrUITests/GramTests.swift"], history, ALL)[0],
+                         ["GramTests", "ScrollTests", "ChatTests"])
+
+
+class Limit(unittest.TestCase):
+    def test_classes_join_in_order_while_they_fit(self):
+        self.assertEqual(c.limit(["ChatViewTests", "TopicsTests", "ChatUXSmokeTests", "PagingTests"]),
+                         (["ChatViewTests", "TopicsTests"], ["ChatUXSmokeTests", "PagingTests"]))
+        # A class that does not fit does not stop a shorter one behind it.
+        self.assertEqual(c.limit(["TerminalControlTests", "ChatViewTests", "PagingTests"]),
+                         (["TerminalControlTests", "PagingTests"], ["ChatViewTests"]))
+
+    def test_the_closest_class_runs_even_when_it_is_over_the_limit_alone(self):
+        self.assertEqual(c.limit(["GramTests", "PagingTests"]), (["GramTests"], ["PagingTests"]))
+        self.assertEqual(c.limit([]), ([], []))
+
+    def test_at_most_six_classes(self):
+        with unittest.mock.patch.object(c, "DEFAULT_MINUTES", 0.1):
+            run, left_out = c.limit(list("abcdefgh"))
+        self.assertEqual((run, left_out), (list("abcdef"), ["g", "h"]))
 
 
 class Select(unittest.TestCase):
@@ -55,19 +81,29 @@ class Select(unittest.TestCase):
                     git("commit", "-q", "-m", text)
                     return git("rev-parse", "HEAD")
                 git("init", "-q", "-b", "main")
+                shards = {"iphone-terminal": ["HerdrUITests/GramTests"], "iphone-app": ["HerdrUITests/ChatTests"],
+                          "ipad": ["HerdrUITests/PadTests"]}
+                Path(".macserve.json").write_text(json.dumps({"ui_test": {"shards": shards}}))
                 commit("1", *CHAT, "App/Gram.swift", "HerdrUITests/GramTests.swift")
                 base = commit("2", *CHAT)
                 git("switch", "-q", "-c", "pr")
                 head = commit("3", "App/Chat.swift")
-                self.assertEqual(c.select("main", head), ({"ChatTests"}, None))
+                self.assertEqual(c.select("main", head), (["ChatTests"], None))
+                self.assertEqual(c.answer("main", head), {"head_sha": head, "result": "list", "classes": ["ChatTests"],
+                                                          "left_out": [], "reason": None})
                 # Later main commits must not teach the answer for this change.
                 git("switch", "-q", "main")
                 for n in "456": commit(n, "App/Chat.swift", "HerdrUITests/GramTests.swift")
-                self.assertEqual(c.select("main", head), ({"ChatTests"}, None))
+                self.assertEqual(c.select("main", head), (["ChatTests"], None))
                 git("switch", "-q", "--detach", base)
                 git("mv", "App/Chat.swift", "App/Talk.swift")
                 git("commit", "-q", "-m", "rename")
                 self.assertEqual(c.select("main", "HEAD")[1], "App/Talk.swift has no history")
+                self.assertEqual(c.answer("main", "HEAD")["result"], "everything")
+                # An iPad-only class would skip itself on the iPhone and look passed.
+                git("switch", "-q", "--detach", base)
+                commit("7", "HerdrUITests/PadTests.swift")
+                self.assertEqual(c.answer("main", "HEAD")["result"], "none")
             finally:
                 os.chdir(cwd)
 

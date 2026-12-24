@@ -295,6 +295,13 @@ four-minute `PagingTests`. Smoke is a subset: `test_macserve_shards.py` checks t
 selector's class also runs in an iPhone shard, so a green smoke never stands in for the full
 tier, which still gates the merge.
 
+**The UI tests closest to a push.** The `Scope` job runs
+[`Tools/ci/changed_tests.py`](../Tools/ci/changed_tests.py), which picks the iPhone UI-test
+classes that usually changed together with the files of the pull request (at most 6 classes and
+about 10 minutes), and uploads the answer as the artifact `ui-tests-for-push`. macserve's
+submitter can run that list when the Mac is free. It is a quick answer that misses failures: it
+is not required to merge and replaces none of the `mac-evidence/full/*` checks.
+
 **Merge trains.** [`Tools/ci/train.py`](../Tools/ci/train.py)
 puts up to four ready pull requests on one branch, so they share one full run. The members stay
 drafts (build and smoke only). `ready PR SHA` puts the `ci/batch` status on the reviewed commit,
