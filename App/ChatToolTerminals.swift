@@ -263,24 +263,53 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
         switch plan {
         case .rawText(let targetPane, let text):
             shellUserInputToken += 1
-            shellKeyQueue.enqueue(
-                operation: {
-                    if shellInput.isAvailable(for: targetPane) {
-                        try await shellInput.send(text)
-                    } else {
-                        try await client.sendText(pane: targetPane, text: text)
+            if shellInput.isAvailable(for: targetPane) {
+                let receipt = shellInput.enqueue(text)
+                Task { @MainActor in
+                    do {
+                        try await receipt.wait()
+                        failure = nil
+                    } catch PaneInputSender.DeliveryError.stopped where selected != targetPane {
+                        // Switched away from this shell before ack.
+                    } catch {
+                        failure = TerminalKeyQueue.failureMessage(for: error, cancelledLaterKeys: false)
                     }
-                },
-                onSuccess: { failure = nil },
-                onFailure: { _, message in failure = message }
-            )
+                }
+            } else {
+                shellKeyQueue.enqueue(
+                    operation: { try await client.sendText(pane: targetPane, text: text) },
+                    onSuccess: { failure = nil },
+                    onFailure: { _, message in failure = message }
+                )
+            }
         case .keys(let targetPane, let keys):
             shellUserInputToken += 1
-            shellKeyQueue.enqueue(
-                operation: { try await client.sendKeys(pane: targetPane, keys: keys) },
-                onSuccess: { failure = nil },
-                onFailure: { _, message in failure = message }
-            )
+            if shellInput.isAvailable(for: targetPane) {
+                let receipt: PaneInputSender.DeliveryReceipt
+                if let bytes = InputRouter.plainKeyBytes(for: keys) {
+                    receipt = shellInput.enqueue(bytes)
+                } else {
+                    receipt = shellInput.enqueueBarrier {
+                        try await client.sendKeys(pane: targetPane, keys: keys)
+                    }
+                }
+                Task { @MainActor in
+                    do {
+                        try await receipt.wait()
+                        failure = nil
+                    } catch PaneInputSender.DeliveryError.stopped where selected != targetPane {
+                        // Switched away from this shell before ack.
+                    } catch {
+                        failure = TerminalKeyQueue.failureMessage(for: error, cancelledLaterKeys: false)
+                    }
+                }
+            } else {
+                shellKeyQueue.enqueue(
+                    operation: { try await client.sendKeys(pane: targetPane, keys: keys) },
+                    onSuccess: { failure = nil },
+                    onFailure: { _, message in failure = message }
+                )
+            }
         case .refused, .prompt, .text:
             break
         }
