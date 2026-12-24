@@ -85,7 +85,7 @@ class InAppTestCase: XCTestCase {
                 // Xcode sometimes starts the host in the background, where it never gets a scene.
                 asked = true
                 states.append("after 3 s: \(UITestConfig.hostState())")
-                bringToFront()
+                HostApp.bringToFront()
             }
             if waited >= 13 {
                 states.append("10 s after asking to come to the front: \(UITestConfig.hostState())")
@@ -95,19 +95,6 @@ class InAppTestCase: XCTestCase {
             }
             try await Task.sleep(for: .milliseconds(50))
         }
-    }
-
-    /// Asks the simulator to open the app it is already running. Private API, in the test bundle only.
-    private func bringToFront() {
-        let shared = NSSelectorFromString("defaultWorkspace")
-        let open = NSSelectorFromString("openApplicationWithBundleID:")
-        guard let type = NSClassFromString("LSApplicationWorkspace") as? NSObject.Type, type.responds(to: shared),
-              let workspace = type.perform(shared)?.takeUnretainedValue() as? NSObject, workspace.responds(to: open)
-        else { return NSLog("InAppTest: cannot ask to come to the front") }
-        typealias Open = @convention(c) (NSObject, Selector, NSString) -> Bool
-        let call = unsafeBitCast(workspace.method(for: open), to: Open.self)
-        let accepted = call(workspace, open, (Bundle.main.bundleIdentifier ?? "") as NSString)
-        NSLog("InAppTest: asked to come to the front, accepted %d", accepted ? 1 : 0)
     }
 
     private enum HarnessError: Error {

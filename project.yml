@@ -379,6 +379,8 @@ targets:
     platform: iOS
     sources:
       - path: HerdrFontTests
+      # Brings a host that Xcode started in the background to the front; shared, one copy.
+      - path: HerdrInAppTests/HostApp.swift
     dependencies:
       - target: Herdr
     settings:

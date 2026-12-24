@@ -40,13 +40,7 @@ extension ActivitySpinnerTests {
 
     func testARingStartingDuringAResizeMovesNothingElse() async throws {
         // As the first test of a fresh app launch this can run before the app has its scene.
-        var scene: UIWindowScene?
-        for _ in 0..<200 {
-            scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-            if scene != nil { break }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        let window = UIWindow(windowScene: try XCTUnwrap(scene, "no window scene after 10 s"))
+        let window = UIWindow(windowScene: try await HostApp.scene())
         let model = Model()
         let bar = Bar()
         let host = UIHostingController(rootView: Screen(model: model, bar: bar))
