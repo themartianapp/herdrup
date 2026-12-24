@@ -6165,13 +6165,27 @@ private final class AgentSearchModel {
     private(set) var focusRequest = 0
     private(set) var blurRequest = 0
 
+    @ObservationIgnored private var pendingFocus = false
     @ObservationIgnored private var sourceRows: [AgentRow] = []
     @ObservationIgnored private var sourceStars: Set<String> = []
     @ObservationIgnored private var memo = AgentRosterSearchMemo()
     @ObservationIgnored private var debounceTask: Task<Void, Never>?
 
-    func requestFocus() { focusRequest &+= 1 }
-    func requestBlur() { blurRequest &+= 1 }
+    func requestFocus() {
+        pendingFocus = true
+        focusRequest &+= 1
+    }
+
+    func requestBlur() {
+        pendingFocus = false
+        blurRequest &+= 1
+    }
+
+    func consumePendingFocus() -> Bool {
+        guard pendingFocus else { return false }
+        pendingFocus = false
+        return true
+    }
 
     /// Keeps the roster rows and stars current. Re-filters immediately only when a search
     /// is active; otherwise O(1) reference update with zero filtering work.
@@ -6233,12 +6247,14 @@ private struct AgentSearchField<Content: View>: View {
         let binding = Binding(get: { search.query }, set: { search.query = $0 })
         content(binding, $focused)
             .onAppear {
-                if search.isOpen { focused = true }
+                if search.consumePendingFocus() { focused = true }
             }
             .onChange(of: search.focusRequest) { _, _ in
+                _ = search.consumePendingFocus()
                 focused = true
             }
             .onChange(of: search.blurRequest) { _, _ in
+                _ = search.consumePendingFocus()
                 focused = false
             }
     }
