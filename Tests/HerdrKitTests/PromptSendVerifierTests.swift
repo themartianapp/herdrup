@@ -99,23 +99,42 @@ final class PromptSendVerifierTests: XCTestCase {
         XCTAssertEqual(verifier.observe(busy, timedOut: true), .writtenToPty)
     }
 
-    func testShouldSurfaceNoticeDropsStaleWarningsWhenNoteEpochMoved() {
-        // #1453: a quick second send or refusal advances `actionNoteEpoch`, suppressing stale
-        // warnings from an earlier send's background verification.
-        XCTAssertTrue(PromptSendVerifier.shouldSurfaceNotice(
-            outcome: .writtenToPty, capturedNoteEpoch: 3, currentNoteEpoch: 3))
-        XCTAssertTrue(PromptSendVerifier.shouldSurfaceNotice(
-            outcome: .unsubmitted, capturedNoteEpoch: 3, currentNoteEpoch: 3))
-        XCTAssertFalse(PromptSendVerifier.shouldSurfaceNotice(
-            outcome: .writtenToPty, capturedNoteEpoch: 3, currentNoteEpoch: 4))
-        XCTAssertFalse(PromptSendVerifier.shouldSurfaceNotice(
-            outcome: .unsubmitted, capturedNoteEpoch: 3, currentNoteEpoch: 4))
-        XCTAssertFalse(PromptSendVerifier.shouldSurfaceNotice(
-            outcome: .submitted, capturedNoteEpoch: 3, currentNoteEpoch: 3))
-        XCTAssertFalse(PromptSendVerifier.shouldSurfaceNotice(
-            outcome: .alreadyMatched, capturedNoteEpoch: 3, currentNoteEpoch: 3))
-        XCTAssertFalse(PromptSendVerifier.shouldSurfaceNotice(
-            outcome: .cancelled, capturedNoteEpoch: 3, currentNoteEpoch: 3))
+    func testPromptNoticeGateKeepsWarningAcrossUnrelatedNoteChangesAndDropsWhenSuperseded() throws {
+        let initialAgent = try agent(status: "idle", seq: 1, terminalID: "t-1", harness: "omp")
+        let sameAgentUpdated = try agent(status: "working", seq: 4, terminalID: "t-1", harness: "omp")
+        let differentTerminal = try agent(status: "idle", seq: 1, terminalID: "t-2", harness: "omp")
+        let differentHarness = try agent(status: "idle", seq: 1, terminalID: "t-1", harness: "claude")
+
+        let gate = PromptNoticeGate(sendEpoch: 3, promptedAgent: initialAgent)
+
+        // Unrelated note changes (attach done, key cap succeeded) do not change sendEpoch,
+        // so the warning still surfaces (#1467).
+        XCTAssertTrue(gate.shouldSurface(
+            outcome: .unsubmitted, currentSendEpoch: 3, currentAgent: sameAgentUpdated))
+        XCTAssertTrue(gate.shouldSurface(
+            outcome: .writtenToPty, currentSendEpoch: 3, currentAgent: sameAgentUpdated))
+
+        // A newer send (or refused send) advances sendEpoch and suppresses stale warnings (#1453).
+        XCTAssertFalse(gate.shouldSurface(
+            outcome: .unsubmitted, currentSendEpoch: 4, currentAgent: sameAgentUpdated))
+        XCTAssertFalse(gate.shouldSurface(
+            outcome: .writtenToPty, currentSendEpoch: 4, currentAgent: sameAgentUpdated))
+
+        // The pane's agent changing supersedes the prompt (#1467).
+        XCTAssertFalse(gate.shouldSurface(
+            outcome: .unsubmitted, currentSendEpoch: 3, currentAgent: differentTerminal))
+        XCTAssertFalse(gate.shouldSurface(
+            outcome: .writtenToPty, currentSendEpoch: 3, currentAgent: differentHarness))
+
+        // Confirmation (either via outcome or transcript match) drops the warning.
+        XCTAssertFalse(gate.shouldSurface(
+            outcome: .unsubmitted, currentSendEpoch: 3, currentAgent: sameAgentUpdated, isConfirmed: true))
+        XCTAssertFalse(gate.shouldSurface(
+            outcome: .submitted, currentSendEpoch: 3, currentAgent: sameAgentUpdated))
+        XCTAssertFalse(gate.shouldSurface(
+            outcome: .alreadyMatched, currentSendEpoch: 3, currentAgent: sameAgentUpdated))
+        XCTAssertFalse(gate.shouldSurface(
+            outcome: .cancelled, currentSendEpoch: 3, currentAgent: sameAgentUpdated))
     }
 
     func testBackgroundRunSchedulesProbesAndToleratesTransientFetchFailure() async throws {

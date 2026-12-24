@@ -195,8 +195,9 @@ public struct ParsedGitmootNote: Sendable, Equatable {
     public let cardExcerpt: String
 
     /// Number of referenced messages (drives the count badge when > 1 and sheet title).
+    /// Always matches `resolvedMessages.count` (#1469).
     public var messageCount: Int {
-        max(messageIDs.count, messages.count)
+        messageIDs.isEmpty ? messages.count : messageIDs.count
     }
 
     /// Bold sender label for the 8B card's first row, falling back to title / `"Gitmoot"`.
@@ -272,9 +273,32 @@ public enum GitmootNoteParser {
         }
         let content = String(body[..<contentEnd])
 
-        // Parse per-message blocks.
+        // Collect authoritative wire message IDs first (herdr #943) when present.
+        var orderedIDs: [String] = []
+        var seenIDs: Set<String> = []
+        func appendIDs(_ ids: [String]) {
+            for raw in ids {
+                let id = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !id.isEmpty, id.allSatisfy(\.isNumber), seenIDs.insert(id).inserted else { continue }
+                orderedIDs.append(id)
+            }
+        }
+        appendIDs(note.messageIDs)
+        let authoritativeWireIDs = seenIDs
+
+        // Parse per-message blocks. When wire `message_ids` is present, ignore quoted
+        // message headers for unrelated IDs inside excerpts (#1469).
         let contentNSRange = NSRange(content.startIndex..., in: content)
-        let matches = messageHeaderRegex.matches(in: content, range: contentNSRange)
+        let rawMatches = messageHeaderRegex.matches(in: content, range: contentNSRange)
+        let matches: [NSTextCheckingResult]
+        if authoritativeWireIDs.isEmpty {
+            matches = rawMatches
+        } else {
+            matches = rawMatches.filter { match in
+                guard let idRange = Range(match.range(at: 1), in: content) else { return false }
+                return authoritativeWireIDs.contains(String(content[idRange]))
+            }
+        }
         var parsedMessages: [GitmootNoteMessage] = []
         parsedMessages.reserveCapacity(matches.count)
 
@@ -310,20 +334,8 @@ public enum GitmootNoteParser {
             ))
         }
 
-        // Collect ordered, deduplicated message IDs.
-        var orderedIDs: [String] = []
-        var seenIDs: Set<String> = []
-        func appendIDs(_ ids: [String]) {
-            for raw in ids {
-                let id = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !id.isEmpty, id.allSatisfy(\.isNumber), seenIDs.insert(id).inserted else { continue }
-                orderedIDs.append(id)
-            }
-        }
-        // Authoritative wire field from herdr #943 when present; otherwise fall back to
-        // inline message headers, the summary prefix before the first message header, and
-        // the footer (older servers without message_ids, or truncated summaries).
-        appendIDs(note.messageIDs)
+        // Fall back to inline message headers, the summary prefix before the first message
+        // header, and the footer when the server did not supply wire `message_ids`.
         if orderedIDs.isEmpty {
             appendIDs(parsedMessages.map(\.id))
             let headerEnd = matches.first.flatMap { Range($0.range, in: content)?.lowerBound } ?? content.endIndex

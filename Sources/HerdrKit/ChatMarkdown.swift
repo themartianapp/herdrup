@@ -114,7 +114,7 @@ public enum ChatMarkdown {
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
             .components(separatedBy: "\n")
-        let lastCommentCloseLine = lines.lastIndex(where: { $0.contains("-->") })
+        let lastCommentCloseLine = lines.lastIndex(where: containsUnquotedCommentClose)
         var inHTMLComment = false
         let root = DirectiveNode(name: "", title: nil, colons: 0)
         var stack = [root]
@@ -124,24 +124,14 @@ public enum ChatMarkdown {
 
         func updateCommentState(for line: String, nextLineIndex: Int) {
             let hasLaterClose = lastCommentCloseLine.map { nextLineIndex <= $0 } ?? false
-            var rest = line[...]
-            while !rest.isEmpty {
-                if inHTMLComment {
-                    guard let closeRange = rest.range(of: "-->") else { return }
-                    inHTMLComment = false
-                    rest = rest[closeRange.upperBound...]
-                } else {
-                    guard let openRange = rest.range(of: "<!--") else { return }
-                    let afterOpen = rest[openRange.upperBound...]
-                    if let closeRange = afterOpen.range(of: "-->") {
-                        rest = afterOpen[closeRange.upperBound...]
-                    } else {
-                        if hasLaterClose {
-                            inHTMLComment = true
-                        }
-                        return
-                    }
+            if inHTMLComment {
+                guard let closeEnd = firstUnquotedCommentCloseEnd(in: line) else { return }
+                inHTMLComment = false
+                if hasLaterClose, hasUnclosedCommentOpen(in: line[closeEnd...]) {
+                    inHTMLComment = true
                 }
+            } else if hasLaterClose, startsUnclosedHTMLCommentBlock(line) {
+                inHTMLComment = true
             }
         }
 
@@ -226,6 +216,62 @@ public enum ChatMarkdown {
             }
         }
         return blocks
+    }
+
+    /// CommonMark type-2 HTML comment block opener: 0–3 leading spaces, `<!--`, and still
+    /// unclosed at the end of the line. Inline prose or backtick mentions of `<!--` never
+    /// open a multi-line comment block (#1468).
+    private static func startsUnclosedHTMLCommentBlock(_ line: String) -> Bool {
+        let indent = line.prefix { $0 == " " }.count
+        guard indent <= 3 else { return false }
+        let afterIndent = line.dropFirst(indent)
+        guard afterIndent.hasPrefix("<!--") else { return false }
+        return hasUnclosedCommentOpen(in: afterIndent)
+    }
+
+    private static func hasUnclosedCommentOpen(in slice: Substring) -> Bool {
+        var rest = slice
+        while let openRange = rest.range(of: "<!--") {
+            let afterOpen = rest[openRange.upperBound...]
+            if let closeRange = afterOpen.range(of: "-->") {
+                rest = afterOpen[closeRange.upperBound...]
+            } else {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func containsUnquotedCommentClose(_ line: String) -> Bool {
+        firstUnquotedCommentCloseEnd(in: line) != nil
+    }
+
+    /// End index of the first `-->` outside inline backtick code spans, or nil if none.
+    private static func firstUnquotedCommentCloseEnd(in line: String) -> String.Index? {
+        guard line.contains("-->") else { return nil }
+        var idx = line.startIndex
+        while idx < line.endIndex {
+            if line[idx] == "`" {
+                var ticks = 0
+                var scan = idx
+                while scan < line.endIndex, line[scan] == "`" {
+                    ticks += 1
+                    scan = line.index(after: scan)
+                }
+                let closer = String(repeating: "`", count: ticks)
+                if let closeRange = line[scan...].range(of: closer) {
+                    idx = closeRange.upperBound
+                    continue
+                }
+                idx = scan
+                continue
+            }
+            if line[idx...].hasPrefix("-->") {
+                return line.index(idx, offsetBy: 3)
+            }
+            idx = line.index(after: idx)
+        }
+        return nil
     }
 
     /// Up to three spaces, then at least three colons.

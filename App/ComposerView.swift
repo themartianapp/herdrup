@@ -382,7 +382,7 @@ struct AdaptiveComposer<Field: View, Accessory: View, Leading: View, Actions: Vi
             "draft": text, "focus": isFocused, "accessory": hasAccessory, "leading": showsLeading,
             "recording": isRecording, "width": contentWidth, "actionsWidth": actionsWidth,
             "leadingWidth": leadingWidth, "wrapped": wrapped, "editor": editorHeight,
-            "drag": dragStartHeight, "room": liveRoom, "card": cardHeight, "available": available])
+            "room": liveRoom, "card": cardHeight, "available": available])
         let preview = isRecording ? meter.liveDictation : nil
         let expanded = expanded || preview != nil
         // The send gate remains busy through permission and the whole upload. Only run

@@ -169,4 +169,76 @@ final class WaitTimesTests: XCTestCase {
         XCTAssertTrue(recorder.report().isEmpty)
         XCTAssertEqual(recorder.reportText(), "Waiting\n  No waits measured yet.")
     }
+
+    /// The server's answer counts once: a later check, or one after the message was shown, adds
+    /// nothing, and a failure after acceptance is not a failed send.
+    func testASendIsAcceptedOnceAtTheFirstAnswer() throws {
+        let (recorder, clock) = makeRecorder()
+        for shownFirst in [false, true] {
+            let id = "send-\(shownFirst)"
+            recorder.sendStarted(id: id)
+            clock.advance(ms: 100)
+            if shownFirst { recorder.sendShown(id: id) }
+            recorder.sendAccepted(id: id)
+            clock.advance(ms: 400)
+            recorder.sendAccepted(id: id)
+            recorder.sendFailed(id: id)
+        }
+        let report = recorder.report()
+        let accepted = try XCTUnwrap(report.sendAccepted)
+        XCTAssertEqual(accepted.count, 2)
+        XCTAssertEqual(accepted.max, 100, accuracy: 0.001)
+        XCTAssertEqual(report.failedSends, 0)
+    }
+
+    func testAnOpenEndsWhenTheTranscriptItselfIsThere() throws {
+        let (recorder, clock) = makeRecorder()
+        for cached in [false, true] {
+            var tracker = ChatOpenWaitTracker(recorder: recorder)
+            tracker.noteVisible(loaded: false)
+            clock.advance(ms: 200)
+            // A staged message changes the store, not the transcript.
+            tracker.update(loaded: false, cached: false, unsupported: false)
+            XCTAssertEqual(recorder.report().chatOpenServer?.count, cached ? 1 : nil)
+            clock.advance(ms: 100)
+            tracker.update(loaded: true, cached: cached, unsupported: false)
+            tracker.update(loaded: true, cached: false, unsupported: false)
+            tracker.noteLeft()
+        }
+        let report = recorder.report()
+        XCTAssertEqual(try XCTUnwrap(report.chatOpenServer).count, 1)
+        XCTAssertEqual(try XCTUnwrap(report.chatOpenServer).median, 300, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(report.chatOpenCached).count, 1)
+        XCTAssertEqual(report.leftBeforeLoad, 0)
+    }
+
+    /// Coming back to a chat whose transcript is still there is no wait, also after a failed poll.
+    func testReturningToALoadedChatRecordsNothing() {
+        let (recorder, clock) = makeRecorder()
+        var tracker = ChatOpenWaitTracker(recorder: recorder)
+        for _ in 0..<3 {
+            tracker.noteVisible(loaded: true)
+            clock.advance(ms: 9_000)
+            tracker.update(loaded: true, cached: false, unsupported: false)
+            tracker.noteLeft()
+        }
+        XCTAssertTrue(recorder.report().isEmpty)
+    }
+
+    func testOnlyTheOwnerLeavingCountsAsLeft() {
+        let (recorder, clock) = makeRecorder()
+        var tracker = ChatOpenWaitTracker(recorder: recorder)
+        // The app closes a chat it cannot show yet, and opens it again once it loaded.
+        tracker.noteVisible(loaded: false)
+        clock.advance(ms: 80)
+        tracker.update(loaded: false, cached: false, unsupported: true)
+        tracker.noteLeft()
+        tracker.noteVisible(loaded: true)
+        tracker.noteLeft()
+        XCTAssertTrue(recorder.report().isEmpty)
+        // The owner leaves while it loads.
+        tracker.noteVisible(loaded: false)
+        tracker.noteLeft()
+        XCTAssertEqual(recorder.report().leftBeforeLoad, 1)
+    }
 }
