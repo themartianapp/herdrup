@@ -2,14 +2,14 @@ import UIKit
 import XCTest
 
 final class ReplyListenTests: XCTestCase {
-    private func launch(fixture: String) -> XCUIApplication {
+    private func launch(fixture: String, _ environment: [String: String] = [:]) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication.launched(mock: "chatview", environment: [
             "HERDR_STEADY_CARET": "1",
             "HERDR_MOCK_STILL": "1",
             "HERDR_CHAT_UX_SMOKE": "1",
             "HERDR_LISTEN_FIXTURE": fixture,
-        ])
+        ].merging(environment) { _, new in new })
         let agent = app.staticTexts["herdr-app"].firstMatch
         if !agent.exists {
             let idle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch
@@ -19,6 +19,67 @@ final class ReplyListenTests: XCTestCase {
         agent.tap()
         XCTAssertTrue(app.descendants(matching: .any)["chat-view"].firstMatch.exists(within: 12), app.debugDescription)
         return app
+    }
+
+    /// The button `id` that can be tapped now. A page keeps its own player behind a sheet, with
+    /// the same identifiers, so the first match may be the covered one.
+    private func reachable(_ app: XCUIApplication, _ id: String, within timeout: TimeInterval = 5) -> XCUIElement? {
+        var found: XCUIElement?
+        _ = poll(timeout, every: 0.2) {
+            found = app.buttons.matching(identifier: id).allElementsBoundByIndex.last { $0.isHittableOnScreen }
+            return found != nil
+        }
+        return found
+    }
+
+    /// The setup notice is on screen, and the device voice plays from it.
+    private func noticeOffersTheDeviceVoice(_ app: XCUIApplication, _ place: String) {
+        guard let useDeviceVoice = reachable(app, "listen-device-voice") else {
+            return XCTFail("Listen without a key must show its notice in \(place): \(app.debugDescription)")
+        }
+        record(app, "Listen - needs setup in \(place)")
+        useDeviceVoice.tap()
+        XCTAssertNotNil(reachable(app, "listen-play-pause"), app.debugDescription)
+        guard let stop = reachable(app, "listen-stop") else {
+            return XCTFail("no × on the player in \(place): \(app.debugDescription)")
+        }
+        stop.tap()
+        XCTAssertTrue(poll(4, every: 0.1) {
+            !app.buttons["listen-device-voice"].firstMatch.exists
+                && reachable(app, "listen-stop", within: 0) == nil
+        }, "× closes the player in \(place)")
+    }
+
+    /// A topic's chat has its own composer: it must turn into the same notice and player.
+    func testListenWithoutKeyShowsItsNoticeInATopic() {
+        continueAfterFailure = false
+        let app = XCUIApplication.launched(mock: "chatview", environment: [
+            "HERDR_STEADY_CARET": "1", "HERDR_MOCK_STILL": "1",
+            "HERDR_MOCK_TOPICS": "1", "HERDR_LISTEN_FIXTURE": "no-key",
+        ])
+        let agent = app.staticTexts["herdr-app"].firstMatch
+        XCTAssertTrue(agent.exists(within: 12), app.debugDescription)
+        agent.tap()
+        let topics = app.buttons["chat-switch-topics"]
+        XCTAssertTrue(topics.exists(within: 12), app.debugDescription)
+        topics.tap()
+        let topic = app.buttons["topic-row-t-board"].firstMatch
+        XCTAssertTrue(topic.exists(within: 8), app.debugDescription)
+        topic.tap()
+        XCTAssertTrue(app.staticTexts["topic-chat-title"].firstMatch.exists(within: 10), app.debugDescription)
+        visibleListenButton(app).tap()
+        noticeOffersTheDeviceVoice(app, "a topic")
+    }
+
+    /// A subagent's conversation opens in a sheet over the page and its composer.
+    func testListenWithoutKeyShowsItsNoticeInAReadOnlySheet() {
+        let app = launch(fixture: "no-key", ["HERDR_CHAT_UX_SUBAGENTS": "1"])
+        let row = app.descendants(matching: .any).matching(identifier: "chat-subagent-row").element(boundBy: 1)
+        XCTAssertTrue(row.exists(within: 12), app.debugDescription)
+        row.tap()
+        XCTAssertTrue(app.buttons["chat-subagent-done"].exists(within: 10), app.debugDescription)
+        visibleListenButton(app).tap()
+        noticeOffersTheDeviceVoice(app, "a read-only sheet")
     }
 
     /// The Listen button of the newest reply on screen. Every turn's final reply has

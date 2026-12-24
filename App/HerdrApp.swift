@@ -3525,7 +3525,9 @@ struct TerminalHomeView: View {
     /// Switches to Settings › Voice from an active pane (works in both compact and regular).
     private func openVoiceSettings() {
         settingsAnchor = .voice
-        settingsRoute = SettingsRouteRequest(section: .voice)
+        // At regular width the anchor alone selects the page; a route would wait there and
+        // open Voice when the window next became compact.
+        settingsRoute = hSizeClass == .regular ? nil : SettingsRouteRequest(section: .voice)
         selectedTab = .settings
         setSidebarOverlay(false)
     }
@@ -3685,6 +3687,10 @@ struct TerminalHomeView: View {
     }
 
     var body: some View {
+        let _ = HangWatch.trace("home", id: "", [
+            "overlays": sidebarOverlays, "pinned": sidebarPinned, "overlayOpen": sidebarOverlayOpen,
+            "minimized": sidebarMinimized, "width": sidebarWidth, "front": frontID,
+            "covered": panesCovered, "slots": slots.count, "searchFocus": gramSearchFocused])
         #if DEBUG
         let _ = RosterRenderCounts.recordHome()
         #endif
@@ -6414,6 +6420,7 @@ private struct AgentRosterCard: View, Equatable {
     }
 
     var body: some View {
+        let _ = HangWatch.trace("row", id: "")
         #if DEBUG
         let _ = RosterRenderCounts.recordRow()
         #endif
@@ -7177,7 +7184,7 @@ struct TerminalPaneContent: View {
     /// so a pre-filled task sends as a proper prompt.
     @State private var agent: AgentInfo?
     /// The omp Chat view (#481): its conversation, kept across Chat ↔ Terminal switches.
-    @StateObject private var chatModel: ChatModel
+    @State private var chatModel: ChatModel
     /// The agent's Topics (jerryfane/herdr#475): its list, open topic and their chats, kept
     /// across switches like the Chat's.
     @StateObject private var topicsModel: TopicsModel
@@ -7523,7 +7530,7 @@ struct TerminalPaneContent: View {
             : .awake)
         _reply = State(initialValue: initialReply)
         _pendingPrefill = State(initialValue: !initialReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        _chatModel = StateObject(wrappedValue: ChatModel(target: paneID))
+        _chatModel = State(initialValue: ChatModel(target: paneID))
         _topicsModel = StateObject(wrappedValue: TopicsModel(target: paneID))
         _mode = State(initialValue: ChatPreference.mode(paneID: paneID))
     }
@@ -7821,6 +7828,14 @@ struct TerminalPaneContent: View {
     }
 
     var body: some View {
+        let _ = HangWatch.trace("page", id: paneID, [
+            "front": isForeground, "agent": agent?.agentStatus, "draft": reply, "sending": sending,
+            "replyFocus": replyFocused, "termFocus": terminalInputFocused, "findFocus": findFocused,
+            "keyboard": composerKeyboard.isVisible, "termHeight": terminalHeight, "header": headerInset,
+            "chrome": bottomChromeHeight, "note": chatNoteHeight, "block": bottomBlockHeight,
+            "width": paneWidth, "covered": chatCovered, "coveredAbove": chatCoveredAbove,
+            "atTail": terminalAtTail, "find": findOpen, "tool": tools.selection,
+            "chatTurns": chatModel.turnsRevision])
         #if DEBUG
         let _ = RosterRenderCounts.recordPane()
         #endif
@@ -7921,7 +7936,8 @@ struct TerminalPaneContent: View {
                                    showsInbox: inboxBesideTopics,
                                    onOpenInbox: { openInboxFromTopics() },
                                    onOpenTerminal: { setMode(.terminal) },
-                                   onToggleColumn: { selectMode(.topics) })
+                                   onToggleColumn: { selectMode(.topics) },
+                                   onOpenVoiceSettings: onOpenVoiceSettings)
                             // The layout the page chose (`topicsSizeClass`): a column only where it fits.
                             .environment(\.horizontalSizeClass, topicsSizeClass)
                             .padding(.top, topInset)
@@ -9420,6 +9436,8 @@ struct TerminalPaneContent: View {
                 reply += " " + clearedReply
             }
         }
+        // Keep rapid taps responsive, but dispatch their writes in order. A failure
+        // cancels keys already queued behind it rather than silently changing a chord.
         if isKeyAction {
             let targetPane: String
             switch plan {
@@ -9454,6 +9472,8 @@ struct TerminalPaneContent: View {
                         onKeyOutcome?(nil)
                     } catch PaneInputSender.DeliveryError.stopped where paneID != targetPane {
                         // Pane was switched before ack; do not show a stale note on the new pane.
+                    } catch PaneInputSender.DeliveryError.cancelled {
+                        // An earlier tap failed and its note already says so; this one never left.
                     } catch {
                         let message = TerminalKeyQueue.failureMessage(for: error, cancelledLaterKeys: false)
                         setActionNote(message)
@@ -9523,8 +9543,17 @@ struct TerminalPaneContent: View {
             return
         }
         sending = true
+        // Key-row taps made before this send, to the same pane, land first, whether or
+        // not they succeed (an Escape must not be overtaken by the prompt).
+        let sendPane: String
+        switch plan {
+        case .prompt(let pane, _), .text(let pane, _): sendPane = pane
+        default: sendPane = paneID
+        }
+        let earlierTaps = terminalInput.queuedTaps(for: sendPane)
         Task {
             await keyQueue.waitForPending()
+            await earlierTaps.settle(within: PaneInputSender.queuedTapsWaitLimit)
             defer { sending = false }
             if let outgoingModel, let outgoingID,
                !(await outgoingModel.prepareOutgoing(outgoingID, client: client, requireSnapshot: false)) {
@@ -9624,8 +9653,10 @@ struct TerminalPaneContent: View {
                 text: "Attachment from the terminal composer.", to: target, attachment: attachment
             ).id
         })
+        let earlierTaps = terminalInput.queuedTaps(for: paneID)
         Task {
             await keyQueue.waitForPending()
+            await earlierTaps.settle(within: PaneInputSender.queuedTapsWaitLimit)
             replyFailedAttachmentID = nil
             defer { sending = false; replySendingAttachmentID = nil }
             if let outgoingModel, let outgoingID,
@@ -10240,6 +10271,8 @@ struct SettingsView: View {
     @State private var showGestures = false
     /// The recorder's per-(machine, network) numbers as of the page's last refresh.
     @State private var latencyReports: [TypingLatencyReport] = []
+    /// Send and chat-open wait times as of the page's last refresh.
+    @State private var waitTimesReport: WaitTimesReport = .empty
     /// "Copied ✓" feedback on the Typing latency page's Copy report row.
     @State private var latencyCopied = false
     /// The "add a machine" federation setup guide, opened from the Federation
@@ -12220,17 +12253,36 @@ struct SettingsView: View {
                 .settingsRowShell()
                 .padding(.horizontal, 16).padding(.top, 10)
             }
+            sectionLabel("WAITING")
+            if waitTimesReport.isEmpty {
+                Text("No waits measured yet.")
+                    .font(Typography.app(15)).foregroundStyle(Palette.textFaint)
+                    .settingsRowShell()
+                    .padding(.horizontal, 16).padding(.top, 10)
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(waitTimesReport.plainLines(), id: \.self) { line in
+                        Text(line).font(Typography.app(15)).foregroundStyle(Palette.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .settingsRowShell()
+                .padding(.horizontal, 16).padding(.top, 10)
+            }
             sectionLabel("REPORT")
             actionRow(latencyCopied ? "Copied ✓" : "Copy report") { copyLatencyReport() }
                 .animation(AppMotion.fade(reduceMotion: reduceMotion), value: latencyCopied)
             actionRow("Reset") {
                 TypingLatencyRecorder.shared.reset()
+                WaitTimesRecorder.shared.reset()
                 latencyReports = TypingLatencyRecorder.shared.report()
+                waitTimesReport = WaitTimesRecorder.shared.report()
             }
         }
         .task {
             while !Task.isCancelled {
                 latencyReports = TypingLatencyRecorder.shared.report()
+                waitTimesReport = WaitTimesRecorder.shared.report()
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
         }
@@ -12238,9 +12290,10 @@ struct SettingsView: View {
 
     private func copyLatencyReport() {
         let info = Bundle.main.infoDictionary
-        UIPasteboard.general.string = TypingLatencyRecorder.shared.reportText(
+        let typing = TypingLatencyRecorder.shared.reportText(
             appVersion: info?["CFBundleShortVersionString"] as? String,
             build: info?["CFBundleVersion"] as? String)
+        UIPasteboard.general.string = typing + "\n\n" + WaitTimesRecorder.shared.reportText()
         latencyCopied = true
         AppHaptics.notification(.success)
         Task { try? await Task.sleep(nanoseconds: 2_000_000_000); latencyCopied = false }

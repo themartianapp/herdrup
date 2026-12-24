@@ -18,6 +18,8 @@ public enum CrashReport {
     /// The relay's cap on a report body. A report that would be larger drops the threads
     /// MetricKit did not attribute the crash to, then trims frames, and says so in `truncated`.
     public static let maxBytes = 65_536
+    /// The longest termination reason a report carries.
+    static let maxTerminationLength = 512
     /// Frames kept per thread, from the top of the stack.
     public static let maxFramesPerStack = 512
     /// Frames kept across all threads.
@@ -125,7 +127,9 @@ public enum CrashReport {
             exception["code"] = diagnostic.exceptionCode.flatMap(safeInteger)
             exception["signal"] = diagnostic.signal.flatMap(safeInteger)
             if !exception.isEmpty { fields["exception"] = exception }
-            if let reason = printable(diagnostic.terminationReason, limit: 512) { fields["termination"] = reason }
+            if let reason = printable(diagnostic.terminationReason, limit: Self.maxTerminationLength) {
+                fields["termination"] = reason
+            }
         case .hang:
             if let seconds = diagnostic.hangSeconds, seconds.isFinite, (0...86_400).contains(seconds) {
                 fields["hangSeconds"] = (seconds * 1000).rounded() / 1000

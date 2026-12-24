@@ -344,7 +344,8 @@ struct GuestPaneView: View {
                                    isHardwareCovered: isComposerCovered,
                                    inboxPreview: matchedAgent?.activityText,
                                    onOpenInbox: { tab = showsChat ? .chat : .terminal },
-                                   onOpenTerminal: { tab = .terminal })
+                                   onOpenTerminal: { tab = .terminal },
+                                   onOpenVoiceSettings: onOpenVoiceSettings)
                             .id(displayAccess.agentTarget)
                             .padding(.bottom, -(bottomChromeHeight + ComposerStyle.restingHeight + 8))
                     }
@@ -1762,7 +1763,6 @@ private final class GuestTargetModels: ObservableObject {
     private(set) var target: String
     private(set) var chat: ChatModel
     private(set) var topics: TopicsModel
-    private var chatCancellable: AnyCancellable?
     private var topicsCancellable: AnyCancellable?
 
     init(target: String) {
@@ -1783,9 +1783,6 @@ private final class GuestTargetModels: ObservableObject {
     }
 
     private func observeChildren() {
-        chatCancellable = chat.objectWillChange.sink { [weak self] _ in
-            self?.objectWillChange.send()
-        }
         topicsCancellable = topics.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }

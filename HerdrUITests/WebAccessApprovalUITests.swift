@@ -85,7 +85,7 @@ final class WebAccessApprovalUITests: XCTestCase {
         let fixture = app.descendants(matching: .any)["fixture-browser-code"]
         let deadline = Date().addingTimeInterval(10)
         while Date() < deadline {
-            if fixture.exists, fixture.label.count == 4 { return fixture.label }
+            if fixture.exists, fixture.label.count == 4, fixture.label.allSatisfy(\.isNumber) { return fixture.label }
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         }
         XCTFail("the mock browser never showed a code")

@@ -32,8 +32,14 @@ enum CrashReportsLaunch {
     private static let subscriber = Subscriber()
 
     static func start() {
+        #if DEBUG
+        if UITestConfig.environment["HERDR_MOCK_HANG"] == "1" {
+            HangWatch.start { text in Task { @MainActor in HangWatchProbe.shared.report = text } }
+        }
+        #endif
         guard let reporter else { return }
         MXMetricManager.shared.add(subscriber)
+        if UsagePing.isEnabled(in: .standard) { watchHangs(reporter) }
         #if DEBUG
         if let path = UITestConfig.environment["HERDR_MOCK_METRICKIT_PAYLOAD"],
            let json = FileManager.default.contents(atPath: path) {
@@ -45,9 +51,21 @@ enum CrashReportsLaunch {
         Task { await reporter.flush() }
     }
 
+    /// Runs only while reports may be sent: it wakes every second.
+    private static func watchHangs(_ reporter: CrashReporter) {
+        HangWatch.start { redraws in
+            let diagnostic = hangDiagnostic(redraws)
+            Task.detached { await reporter.receive([diagnostic]) }
+        }
+    }
+
     /// The usage-count switch changed. Off deletes every queued report at once.
     static func usageCountSwitched(on: Bool) {
-        guard !on else { return }
+        guard !on else {
+            if let reporter { watchHangs(reporter) }
+            return
+        }
+        HangWatch.stop()
         try? FileManager.default.removeItem(at: queueDirectory)
     }
 
@@ -76,6 +94,22 @@ enum CrashReportsLaunch {
                                    callStackTree: hang.callStackTree.jsonRepresentation())
         }
         return crashes + hangs
+    }
+
+    /// A hang found while it lasts. It takes the shape of a crash report because only that one
+    /// carries a reason text, and has no stacks.
+    private static func hangDiagnostic(_ redraws: String) -> CrashReport.Diagnostic {
+        let info = Bundle.main.infoDictionary
+        var system = utsname()
+        uname(&system)
+        let device = withUnsafeBytes(of: &system.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        return CrashReport.Diagnostic(kind: .crash,
+                                      version: info?["CFBundleShortVersionString"] as? String,
+                                      build: info?["CFBundleVersion"] as? String,
+                                      os: "iOS " + ProcessInfo.processInfo.operatingSystemVersionString,
+                                      device: device,
+                                      terminationReason: redraws,
+                                      callStackTree: nil)
     }
 
     private final class Subscriber: NSObject, MXMetricManagerSubscriber {
