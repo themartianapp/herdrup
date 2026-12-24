@@ -85,7 +85,7 @@ public struct PromptSendVerifier: Equatable, Sendable {
         return composerMatches ? .unsubmitted : .writtenToPty
     }
 
-    private static func sameAgent(_ a: AgentInfo, _ b: AgentInfo) -> Bool {
+    public static func sameAgent(_ a: AgentInfo, _ b: AgentInfo) -> Bool {
         if let ta = a.terminalID, let tb = b.terminalID, !ta.isEmpty, !tb.isEmpty, ta != tb {
             return false
         }
@@ -141,15 +141,32 @@ public struct PromptSendVerifier: Equatable, Sendable {
         }
         return .writtenToPty
     }
+}
 
-    /// Pure gate for whether a background verification outcome may surface a footer notice
-    /// (#1453): drops stale warnings when a newer send or refusal moved `currentNoteEpoch`.
-    public static func shouldSurfaceNotice(
+/// Pure gate deciding whether a background prompt-verification outcome may surface a
+/// footer notice (#1467). Unrelated note changes (attaching a file, a successful key cap)
+/// must NOT drop an unsubmitted-prompt warning; only something that supersedes the prompt
+/// may drop it: a newer send, the pane's agent changing, or the prompt being confirmed.
+public struct PromptNoticeGate: Equatable, Sendable {
+    public let sendEpoch: Int
+    public let promptedAgent: AgentInfo?
+
+    public init(sendEpoch: Int, promptedAgent: AgentInfo?) {
+        self.sendEpoch = sendEpoch
+        self.promptedAgent = promptedAgent
+    }
+
+    public func shouldSurface(
         outcome: PromptSendVerificationOutcome,
-        capturedNoteEpoch: Int,
-        currentNoteEpoch: Int
+        currentSendEpoch: Int,
+        currentAgent: AgentInfo?,
+        isConfirmed: Bool = false
     ) -> Bool {
-        guard capturedNoteEpoch == currentNoteEpoch else { return false }
+        guard sendEpoch == currentSendEpoch, !isConfirmed else { return false }
+        if let prompted = promptedAgent, let current = currentAgent,
+           !PromptSendVerifier.sameAgent(prompted, current) {
+            return false
+        }
         switch outcome {
         case .unsubmitted, .writtenToPty:
             return true

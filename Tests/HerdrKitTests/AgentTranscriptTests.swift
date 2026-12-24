@@ -1474,6 +1474,47 @@ final class TranscriptStoreTests: XCTestCase {
                       "sends staged after a live reload establishes a valid boundary must recover normally")
     }
 
+    /// #1470: pin that `cursor_expired` discards `afterCursor` before awaiting `reload`,
+    /// so even if `reload` fails transiently, the next `refresh` requests a fresh newest
+    /// page instead of sending the expired cursor again.
+    func testCursorExpiredDiscardsOldCursorAcrossFailedReload() async {
+        var round = 0
+        var sentAfterOnPostFailurePoll: String?
+        let (client, _) = scripted { params in
+            defer { round += 1 }
+            switch round {
+            case 0:
+                return Self.page([Self.entry("old", "user", extra: #""text":"Earlier","author":"owner""#)],
+                                 after: "a1", session: "session-A")
+            case 1:
+                return RecordingTransport.errorReply(code: "cursor_expired", message: "cursor expired")
+            case 2:
+                return RecordingTransport.errorReply(code: "transcript_unavailable", message: "transient")
+            case 3:
+                sentAfterOnPostFailurePoll = params["after"] as? String
+                if params["after"] != nil {
+                    return RecordingTransport.errorReply(code: "cursor_expired", message: "cursor expired")
+                }
+                return Self.page([], after: "b1", session: "session-B")
+            default:
+                return Self.page([], after: "b1", session: "session-B")
+            }
+        }
+        let store = TranscriptStore(target: "agent")
+        await store.refresh(client: client)
+
+        // Round 1: cursor_expired -> Round 2: failed reload.
+        await store.refresh(client: client)
+        XCTAssertEqual(round, 3)
+
+        // Round 3: next refresh must NOT send the expired cursor `"a1"` again.
+        await store.refresh(client: client)
+        XCTAssertNil(sentAfterOnPostFailurePoll,
+                     "expired cursor must be discarded so the next poll requests a newest page without `after`")
+        XCTAssertEqual(round, 4, "recovery poll must reload in one RPC without hitting cursor_expired again")
+        XCTAssertEqual(store.sessionID, "session-B")
+    }
+
     /// Invalidating recovery on `cursor_expired` must NOT clear `baselineReady`: if the follow-up
     /// newest-page reload succeeds in the same session and contains the user's prompt, ordinary
     /// transcript reconciliation must still match and remove the outgoing bubble.

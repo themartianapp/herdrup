@@ -185,6 +185,29 @@ final class GitmootNoteTests: XCTestCase {
         XCTAssertEqual(parsedWithoutWire.messageCount, 1)
     }
 
+    func testMessageCountMatchesResolvedSlotsWhenWireIDsAreAuthoritative() {
+        // #1469: when wire message_ids is authoritative (1 id) and the body quotes another
+        // message header, messageCount must equal resolvedMessages.count (1), and senders /
+        // cardExcerpt must not include the unreferenced quoted message.
+        let body = """
+        gitmoot reply event for org-reply:herdr-app: New inbox activity; message 702438 [message] thread 702411 from herdrup-ci; gitmoot message show 702438: herdrup-ci: quoting message 702409 [message] thread 701636 from fleetup; gitmoot message show 702409: please look
+        """
+        let note = TranscriptNote(
+            source: .gitmoot,
+            title: "New inbox activity",
+            from: nil,
+            body: body,
+            messageIDs: ["702438"]
+        )
+
+        let parsed = GitmootNoteParser.parse(note)
+        XCTAssertEqual(parsed.messageIDs, ["702438"])
+        XCTAssertEqual(parsed.resolvedMessages.count, 1)
+        XCTAssertEqual(parsed.messageCount, parsed.resolvedMessages.count)
+        XCTAssertEqual(parsed.senders, ["herdrup-ci"])
+        XCTAssertNotEqual(parsed.cardExcerpt, "please look")
+    }
+
     func testParserExtractsRecipientFromAwaitedFactFor() {
         let body = "awaited fact for herdr-app: message 702500 [review] thread 701000 from reviewer; gitmoot message show 702500: Approved."
         let note = TranscriptNote(source: .gitmoot, title: "Awaited fact", body: body)

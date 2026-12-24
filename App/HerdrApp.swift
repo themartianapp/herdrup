@@ -3690,7 +3690,7 @@ struct TerminalHomeView: View {
         let _ = HangWatch.trace("home", id: "", [
             "overlays": sidebarOverlays, "pinned": sidebarPinned, "overlayOpen": sidebarOverlayOpen,
             "minimized": sidebarMinimized, "width": sidebarWidth, "front": frontID,
-            "covered": panesCovered, "slots": slots.count, "searchFocus": gramSearchFocused])
+            "covered": panesCovered, "slots": slots.count])
         #if DEBUG
         let _ = RosterRenderCounts.recordHome()
         #endif
@@ -7225,6 +7225,10 @@ struct TerminalPaneContent: View {
     /// Monotonic token bumped on every `setActionNote` call so one-shot recovery actions
     /// (such as inline "Press Enter") stay bound to the exact notice they came from.
     @State private var actionNoteEpoch = 0
+    /// Monotonic token bumped only when a new prompt/text send begins (never by unrelated
+    /// note updates such as attach completion or key caps) so background prompt verification
+    /// drops its notice only when superseded by a newer send (#1467).
+    @State private var promptSendEpoch = 0
     /// Whether `actionNote` reports text left unsubmitted in the agent's composer
     /// (`agent_prompt_unsubmitted`), so Chat mode can offer an inline "Press Enter" action.
     @State private var actionNoteLeftInComposer = false
@@ -7834,8 +7838,7 @@ struct TerminalPaneContent: View {
             "keyboard": composerKeyboard.isVisible, "termHeight": terminalHeight, "header": headerInset,
             "chrome": bottomChromeHeight, "note": chatNoteHeight, "block": bottomBlockHeight,
             "width": paneWidth, "covered": chatCovered, "coveredAbove": chatCoveredAbove,
-            "atTail": terminalAtTail, "find": findOpen, "tool": tools.selection,
-            "chatTurns": chatModel.turnsRevision])
+            "atTail": terminalAtTail, "find": findOpen, "tool": tools.selection])
         #if DEBUG
         let _ = RosterRenderCounts.recordPane()
         #endif
@@ -8878,6 +8881,7 @@ struct TerminalPaneContent: View {
         // (the reply box's send is already gated by `sending`; the banner had no equivalent).
         guard !switchingTui else { return }
         switchingTui = true
+        promptSendEpoch += 1
         let pane = paneID
         // A confirmed send dismisses the banner. An uncertain result also dismisses
         // it: leaving a one-tap retry after the PTY may have received /tui default
@@ -9543,6 +9547,7 @@ struct TerminalPaneContent: View {
             return
         }
         sending = true
+        promptSendEpoch += 1
         // Key-row taps made before this send, to the same pane, land first, whether or
         // not they succeed (an Escape must not be overtaken by the prompt).
         let sendPane: String
@@ -9645,6 +9650,7 @@ struct TerminalPaneContent: View {
         } : nil
         if outgoingID != nil { acceptChatSend() }
         sending = true
+        promptSendEpoch += 1
         // Each file has been uploading since it was added: the sender posts the ones that
         // landed at once, waits on the rest (the Send button shows what is left), and only
         // uploads a file whose pre-upload failed or the host lost.
@@ -9787,6 +9793,8 @@ struct TerminalPaneContent: View {
             }
             return
         }
+        // Read before the call: a send that starts meanwhile is the newer one.
+        let sendEpoch = promptSendEpoch
         let receipt = try await client.promptWithReceipt(pane: pane, text: text)
         // Record every delivered owner prompt (including `.writtenToPty`) once on return,
         // matching `GitHubStarPrompt.swift` and `deliverPrefillOnce` (#1455).
@@ -9805,7 +9813,7 @@ struct TerminalPaneContent: View {
         // bubble while background verification runs rather than claiming "Accepted by agent"
         // before submission is verified.
         setActionNote(nil)
-        let capturedNoteEpoch = actionNoteEpoch
+        let noticeGate = PromptNoticeGate(sendEpoch: sendEpoch, promptedAgent: receipt.agent)
         outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
         let verifyToken = UUID()
         let promptedAgent = receipt.agent
@@ -9825,10 +9833,11 @@ struct TerminalPaneContent: View {
                 outgoingModel?.updateOutgoing(outgoingID, state: .submitted)
             case .unsubmitted:
                 outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
-                guard PromptSendVerifier.shouldSurfaceNotice(
+                guard noticeGate.shouldSurface(
                     outcome: outcome,
-                    capturedNoteEpoch: capturedNoteEpoch,
-                    currentNoteEpoch: actionNoteEpoch
+                    currentSendEpoch: promptSendEpoch,
+                    currentAgent: agent,
+                    isConfirmed: isOutgoingMatched(outgoingID, in: outgoingModel)
                 ) else { return }
                 setUnsubmittedPromptNotice(
                     showingChat
@@ -9839,10 +9848,11 @@ struct TerminalPaneContent: View {
                 )
             case .writtenToPty:
                 outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
-                guard PromptSendVerifier.shouldSurfaceNotice(
+                guard noticeGate.shouldSurface(
                     outcome: outcome,
-                    capturedNoteEpoch: capturedNoteEpoch,
-                    currentNoteEpoch: actionNoteEpoch
+                    currentSendEpoch: promptSendEpoch,
+                    currentAgent: agent,
+                    isConfirmed: isOutgoingMatched(outgoingID, in: outgoingModel)
                 ) else { return }
                 setPromptDeliveryNotice("Sent to terminal; agent submission not verified",
                                         outgoingModel: outgoingModel, outgoingID: outgoingID)
@@ -9942,6 +9952,7 @@ struct TerminalPaneContent: View {
         let ready = (try? await client.isPromptable(pane: paneID, listSentAfter: .now - .seconds(1))) == true
         switch router.prefillDelivery(pendingPrefill: pendingPrefill, isPromptable: ready) {
         case .prompt:
+            promptSendEpoch += 1
             do {
                 let delivery = try await client.prompt(pane: paneID, text: reply)
                 // The owner's task from New Agent is a prompt like any other (#602).
