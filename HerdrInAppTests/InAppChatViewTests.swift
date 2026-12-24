@@ -187,7 +187,12 @@ final class InAppChatViewTests: InAppTestCase {
         }
         try await openAgent("herdr-app")
         assertFound(await waitForID("chat-view", timeout: 10))
-        assertFound(await waitForID("chat-tools-panel", timeout: 5),
-                        "herdr-app's tools panel should still be open")
+        if hasSidebar {
+            assertFound(await waitForID("chat-tools-panel", timeout: 5),
+                            "herdr-app's tools panel should still be open")
+        } else {
+            assertHolds(await waitUntilGone(id: "chat-tools-panel", timeout: 5),
+                          "on phone width, returning must not open a covering tools panel")
+        }
     }
 }
