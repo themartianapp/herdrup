@@ -222,7 +222,7 @@ job builds the app for itself, so there are few, long shards:
 
 | Check | macserve template, device | What it runs |
 |---|---|---|
-| `mac-evidence/org-ios-sim-uitest-v1/iphone-terminal` | UI test, iPhone 18 Pro | `HerdrFontTests`, the terminal classes, `PagingTests`, `GramTests`, the three Topics classes, `ServerUpdateUITests`, `GitHubStarPromptTests` |
+| `mac-evidence/org-ios-sim-uitest-v1/iphone-terminal` | UI test, iPhone 18 Pro | The terminal classes, `PagingTests`, `GramTests`, the three Topics classes, `ServerUpdateUITests`, `GitHubStarPromptTests` |
 | `mac-evidence/org-ios-sim-uitest-v1/iphone-app` | UI test, iPhone 18 Pro | `ChatViewTests` and every other iPhone class |
 | `mac-evidence/org-ios-sim-uitest-v1/ipad` | UI test, iPad Pro 13-inch | iPad layout/sidebar/split-view rounds: `AgentListChromeTests`, `DuoTransitionTests`, `GramColumnTests`, `SelectAgentFieldTests`, `TopicsDesignShotsTests`, plus iPad-specific cases of resize, chat/tools, topics, Gram sidebar, guest rotation/sidebar, and account |
 | `mac-evidence/org-ios-sim-script-v1/settings-stack` | script, iPhone 18 Pro + its own iPad | `Tools/ci/macserve-settings-stack.sh`: the built-version check, the optimized Settings stack regression (#416) and its crash check, the SwiftTerm UIKit API tests on iPad and iPhone |
@@ -240,8 +240,8 @@ iphone-app/iphone-terminal, leaving three shards of ~1550-1610 s each.
 
 A shard holds one test bundle. When `HerdrFontTests` and `HerdrUITests` share a job, the
 simulator that ran the font tests often refuses to launch the UI test runner, and the job fails
-with no failed test. `font` (every `HerdrFontTests` class) is staged too: `iphone-terminal` keeps
-its copy until macserve's policy runs `font`.
+with no failed test. `HerdrFontTests` therefore runs in the `font` shard only
+(`mac-evidence/full/font`, required on main).
 
 `in-app` runs `HerdrInAppTests`: copies of 22 iPhone UI tests that run inside the app and send
 touches and keys with [Hammer](../Vendor/Hammer/VENDORED.md), in about half the test time. Its

@@ -4,10 +4,11 @@ Tools/ci/check.sh runs it in CI's Linux job.
 
 macserve's UI-test template runs exactly the -only-testing selectors a ui_test shard lists, so
 a new test class that no shard names would run nowhere. Every class with test methods in
-HerdrUITests and HerdrFontTests must therefore appear as a whole class in an iPhone shard
-(iphone-terminal or iphone-app, exactly one of them), or, for an iPad-only class, as a whole
-class in the ipad shard, or be one of the classes the `desktop-refs` script shard runs
-(Herdrup Desktop's references, ui-shard.sh DESKTOP_REFERENCE_CLASSES). Every selector must
+HerdrFontTests must therefore appear as a whole class in the `font` shard, and every one in
+HerdrUITests in an iPhone shard (iphone-terminal or iphone-app, exactly one of them), or, for
+an iPad-only class, as a whole class in the ipad shard, or be one of the classes the
+`desktop-refs` script shard runs (Herdrup Desktop's references, ui-shard.sh
+DESKTOP_REFERENCE_CLASSES). Every selector must
 name an existing class or method, and every script shard's `run` an executable file. The
 Herdr scheme's test action holds only hosted bundles: macserve's UI shards import one shared
 .xctestrun, which a hostless package test target would break.
@@ -29,8 +30,8 @@ those shards run. The cutover then makes iphone-3 a home and removes the overlap
 A shard names classes of one bundle only. When HerdrFontTests (hosted in the app) and
 HerdrUITests share a job, the simulator that ran the font tests often refuses to launch the UI
 test runner ("prevent launch"), and the job fails with no failed test (2026-12-22: 17 of 85 jobs,
-none in a shard with one bundle). `font` holds every HerdrFontTests class and is STAGED like
-iphone-3: until macserve's policy runs it, iphone-terminal keeps its copy (MIXED_UNTIL_FONT)."""
+none in a shard with one bundle). `font` holds every HerdrFontTests class; its check,
+mac-evidence/full/font, is required on main."""
 import json
 import os
 import pathlib
@@ -45,7 +46,6 @@ IPHONE_SHARDS = ("iphone-terminal", "iphone-app")
 SMOKE_SHARD = "smoke"
 STAGED_IPHONE_SHARD = "iphone-3"
 FONT_SHARD = "font"
-MIXED_UNTIL_FONT = "iphone-terminal"
 IN_APP_SHARD = "in-app"
 CAPTURES_SHARD = "captures"
 # Capture-only classes: they exist to attach screenshots, not to catch regressions.
@@ -62,7 +62,7 @@ def test_classes(target):
     classes = {}
     for path in sorted((ROOT / target).rglob("*.swift")):
         source = path.read_text()
-        heads = list(re.finditer(r"^\s*(?:@\w+\s+)*(?:final\s+)?class\s+(\w+)\s*:", source, re.M))
+        heads = list(re.finditer(r"^\s*(?:@\w+\s+)*(?:[a-z]\w*(?:\(\w+\))?\s+)*class\s+(\w+)\s*:\s*\w*Case\b", source, re.M))
         for index, head in enumerate(heads):
             end = heads[index + 1].start() if index + 1 < len(heads) else len(source)
             methods = set(re.findall(r"func\s+(test\w*)\s*\(", source[head.start():end]))
@@ -98,6 +98,8 @@ class MacserveShardTests(unittest.TestCase):
         whole = {shard: {s for s in selectors if s.count("/") == 1} for shard, selectors in self.ui.items()}
         captures = whole.get(CAPTURES_SHARD, set())
         for key in sorted(self.classes):
+            if key.startswith("HerdrFontTests/"):
+                continue  # test_font_tests_never_share_a_shard_with_ui_tests
             homes = [shard for shard in IPHONE_SHARDS if key in whole[shard]]
             if key in self.script_classes:
                 self.assertEqual(homes, [], "%s runs in desktop-refs; no iPhone shard needs it" % key)
@@ -161,9 +163,8 @@ class MacserveShardTests(unittest.TestCase):
         self.assertEqual(set(self.ui[FONT_SHARD]), {key for key in self.classes if key.startswith("HerdrFontTests/")},
                          "font runs every HerdrFontTests class and nothing else")
         for shard, selectors in self.ui.items():
-            if shard != MIXED_UNTIL_FONT:
-                self.assertEqual(len({s.split("/")[0] for s in selectors}), 1,
-                                 "%s mixes test bundles; font tests go in %s" % (shard, FONT_SHARD))
+            self.assertEqual(len({s.split("/")[0] for s in selectors}), 1,
+                             "%s mixes test bundles; font tests go in %s" % (shard, FONT_SHARD))
 
     def test_every_shard_fits_macserve(self):
         for shard, selectors in self.ui.items():
