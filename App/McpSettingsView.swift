@@ -85,7 +85,7 @@ final class McpSettingsModel: ObservableObject {
         await backend.loadGrantEditState(machines: connection.machines)
     }
 
-    func saveAgents(grantID: String, machineID: String, targets: [McpAgentTarget]) async throws {
+    func saveAgents(grantID: String, machineID: String, targets: [McpAgentTarget]) async throws -> McpGrantInfo {
         try await backend.updateGrantAgents(grantID: grantID, machineID: machineID, targets: targets)
     }
 }
@@ -664,23 +664,19 @@ struct McpEditAgentsSheet: View {
     private func save() async {
         saving = true
         errorMessage = nil
-        do {
-            for state in editableStates {
-                guard let machineID = state.machineID else { continue }
-                let selected = selections[state.id] ?? []
-                if selected == state.grantedTerminalIDs { continue }
-                let targets = McpConnectModel.selectedGrantTargets(
-                    existing: state.grantedTargets,
-                    agents: state.agents,
-                    selected: selected
-                )
-                try await model.saveAgents(grantID: state.grantID, machineID: machineID, targets: targets)
-            }
-            saving = false
-            onDone()
-        } catch {
-            saving = false
+        let model = self.model
+        let result = await McpConnectModel.saveGrantEdits(
+            states: states,
+            selections: selections
+        ) { grantID, machineID, targets in
+            try await model.saveAgents(grantID: grantID, machineID: machineID, targets: targets)
+        }
+        states = result.states
+        saving = false
+        if let error = result.error {
             errorMessage = McpConnectModel.describeError(error)
+        } else {
+            onDone()
         }
     }
 }

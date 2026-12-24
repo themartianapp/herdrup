@@ -674,6 +674,34 @@ final class McpConnectTests: XCTestCase {
             XCTAssertTrue(error.localizedDescription.contains("cleanup uncertain on Down Box"), error.localizedDescription)
             XCTAssertTrue(error.localizedDescription.contains("storage_busy: db locked"), error.localizedDescription)
         }
+
+        // Case D: create honours cancellation on timeout and daemon finishes storing the grant
+        // AFTER mcp.grant.list returns empty -> must report uncertain naming the machine.
+        let trLateStore = FakeMcpTransport(mcpGrants: true, hostID: "host-late", nodePub: testNodePub(4), relayURL: "https://guest.herdrup.app")
+        trLateStore.createDelaySeconds = 0.25
+        trLateStore.honourCancellationAndStoreLater = true
+        let mLate = McpConnectMachine(id: "m-late", label: "Late Box") {
+            McpMachineLink(client: HerdrClient(transport: trLateStore), close: {})
+        }
+        do {
+            _ = try await shortCoordinator.approve(
+                gateway: "https://mcp.herdrup.app",
+                requestID: "req-late-store",
+                code: "ABCD2345",
+                label: "Claude",
+                devicePub: devicePub,
+                selections: [McpConnectSelection(machineID: "m-late", agents: ["t1"])],
+                machines: [mLate],
+                session: session
+            )
+            XCTFail("expected timeout with uncertain cleanup notice")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Late Box"), error.localizedDescription)
+            XCTAssertTrue(error.localizedDescription.contains("cleanup uncertain"), error.localizedDescription)
+            XCTAssertTrue(error.localizedDescription.contains("access may still have been granted"), error.localizedDescription)
+        }
+        try await Task.sleep(nanoseconds: 350_000_000)
+        XCTAssertEqual(trLateStore.activeGrantCount, 1, "delayed daemon write landed after the empty list")
     }
 
     // MARK: - Review finding 3: Edit agents preserves archived/inactive granted agents & session pins
@@ -730,23 +758,183 @@ final class McpConnectTests: XCTestCase {
     // MARK: - Review finding 4: clearCache clears coordinator host-machine hints
 
     func testClearCacheEvictsHostMachineHint() async {
-        let tr = FakeMcpTransport(mcpGrants: true, hostID: "host-1", nodePub: testNodePub(1), relayURL: "https://guest.herdrup.app")
-        tr.seedActiveGrant("grant-1", agents: ["t1"])
+        let tr1 = FakeMcpTransport(mcpGrants: true, hostID: "host-other", nodePub: testNodePub(1), relayURL: "https://guest.herdrup.app")
+        let tr2 = FakeMcpTransport(mcpGrants: true, hostID: "host-1", nodePub: testNodePub(2), relayURL: "https://guest.herdrup.app")
+        tr2.seedActiveGrant("grant-1", agents: ["t1"])
+
+        final class OpenLog: @unchecked Sendable {
+            private let lock = NSLock()
+            private var items: [String] = []
+            func record(_ id: String) { lock.withLock { items.append(id) } }
+            func take() -> [String] { lock.withLock { defer { items = [] }; return items } }
+        }
+        let opens = OpenLog()
         let m1 = McpConnectMachine(id: "m1", label: "First") {
+            opens.record("m1")
+            return McpMachineLink(client: HerdrClient(transport: tr1), close: {})
+        }
+        let m2 = McpConnectMachine(id: "m2", label: "Second") {
+            opens.record("m2")
+            return McpMachineLink(client: HerdrClient(transport: tr2), close: {})
+        }
+        let target = [McpConnectionMachine(hostID: "host-1", machineLabel: "Second", grantID: "grant-1", agentCount: 1)]
+        let coordinator = McpConnectCoordinator(machineTimeout: 5)
+
+        // First lookup walks saved order [m1, m2] and caches host-1 -> m2.
+        let first = await coordinator.loadGrantEditState(connectionMachines: target, savedMachines: [m1, m2])
+        XCTAssertNil(first[0].error)
+        XCTAssertEqual(opens.take(), ["m1", "m2"])
+
+        // Cached lookup tries m2 first and never opens m1.
+        let second = await coordinator.loadGrantEditState(connectionMachines: target, savedMachines: [m1, m2])
+        XCTAssertNil(second[0].error)
+        XCTAssertEqual(opens.take(), ["m2"])
+
+        // After clearCache, saved order [m1, m2] is restored.
+        await coordinator.clearCache()
+        let third = await coordinator.loadGrantEditState(connectionMachines: target, savedMachines: [m1, m2])
+        XCTAssertNil(third[0].error)
+        XCTAssertEqual(opens.take(), ["m1", "m2"])
+    }
+
+    // MARK: - Review round 2: Edit agents baseline refresh & failed/unanswered retry
+
+    func testSaveGrantEditsRefreshesBaselineAndNeverSkipsFailedMachine() async throws {
+        let trA = FakeMcpTransport(
+            mcpGrants: true,
+            hostID: "host-a",
+            nodePub: testNodePub(1),
+            relayURL: "https://guest.herdrup.app",
+            agents: [
+                ["pane_id": "p1", "terminal_id": "t1", "name": "Agent 1", "agent": "omp"],
+                ["pane_id": "p2", "terminal_id": "t2", "name": "Agent 2", "agent": "claude"],
+            ]
+        )
+        trA.seedActiveGrant("grant-a", agents: ["t1"])
+
+        let trB = FakeMcpTransport(
+            mcpGrants: true,
+            hostID: "host-b",
+            nodePub: testNodePub(2),
+            relayURL: "https://guest.herdrup.app",
+            agents: [
+                ["pane_id": "p3", "terminal_id": "t1", "name": "Agent 1", "agent": "omp"],
+                ["pane_id": "p4", "terminal_id": "t2", "name": "Agent 2", "agent": "claude"],
+            ]
+        )
+        trB.seedActiveGrant("grant-b", agents: ["t1"])
+        trB.failGrantUpdate = APIError(code: "storage_busy", message: "db locked")
+
+        let machines = [
+            McpConnectMachine(id: "mA", label: "Machine A") { McpMachineLink(client: HerdrClient(transport: trA), close: {}) },
+            McpConnectMachine(id: "mB", label: "Machine B") { McpMachineLink(client: HerdrClient(transport: trB), close: {}) },
+        ]
+        let coordinator = McpConnectCoordinator(machineTimeout: 5)
+        let initial = await coordinator.loadGrantEditState(
+            connectionMachines: [
+                McpConnectionMachine(hostID: "host-a", machineLabel: "Machine A", grantID: "grant-a", agentCount: 1),
+                McpConnectionMachine(hostID: "host-b", machineLabel: "Machine B", grantID: "grant-b", agentCount: 1),
+            ],
+            savedMachines: machines
+        )
+        XCTAssertEqual(initial.count, 2)
+
+        // Save 1: A adds t2 (succeeds), B adds t2 (fails).
+        let sel1: [String: Set<String>] = [
+            initial[0].id: ["t1", "t2"],
+            initial[1].id: ["t1", "t2"],
+        ]
+        let res1 = await McpConnectModel.saveGrantEdits(states: initial, selections: sel1) { gid, mid, targets in
+            try await coordinator.updateGrantTargets(grantID: gid, machineID: mid, targets: targets, savedMachines: machines)
+        }
+        XCTAssertNotNil(res1.error)
+        XCTAssertEqual(res1.states[0].grantedTerminalIDs, ["t1", "t2"])
+        XCTAssertFalse(res1.states[0].baselineUncertain)
+        XCTAssertTrue(res1.states[1].baselineUncertain)
+        XCTAssertEqual(trA.grantTargets(for: "grant-a")?.map(\.terminalID), ["t1", "t2"])
+
+        // Owner puts A back to ["t1"] and retries Save after B recovers.
+        trB.failGrantUpdate = nil
+        let sel2: [String: Set<String>] = [
+            res1.states[0].id: ["t1"],
+            res1.states[1].id: ["t1", "t2"],
+        ]
+        let res2 = await McpConnectModel.saveGrantEdits(states: res1.states, selections: sel2) { gid, mid, targets in
+            try await coordinator.updateGrantTargets(grantID: gid, machineID: mid, targets: targets, savedMachines: machines)
+        }
+        XCTAssertNil(res2.error)
+        XCTAssertEqual(trA.grantTargets(for: "grant-a")?.map(\.terminalID), ["t1"], "A must not be skipped when reverted to its initial selection")
+        XCTAssertEqual(trB.grantTargets(for: "grant-b")?.map(\.terminalID), ["t1", "t2"])
+        XCTAssertFalse(res2.states[1].baselineUncertain)
+
+        // Unanswered update on one machine (applied on daemon, answer dropped):
+        // putting selection back to original must still send update on next Save.
+        trA.dropAfterUpdate = true
+        let sel3: [String: Set<String>] = [
+            res2.states[0].id: ["t1", "t2"],
+            res2.states[1].id: ["t1", "t2"],
+        ]
+        let res3 = await McpConnectModel.saveGrantEdits(states: res2.states, selections: sel3) { gid, mid, targets in
+            try await coordinator.updateGrantTargets(grantID: gid, machineID: mid, targets: targets, savedMachines: machines)
+        }
+        XCTAssertNotNil(res3.error)
+        XCTAssertTrue(res3.states[0].baselineUncertain)
+        XCTAssertEqual(trA.grantTargets(for: "grant-a")?.map(\.terminalID), ["t1", "t2"])
+
+        trA.dropAfterUpdate = false
+        let sel4: [String: Set<String>] = [
+            res3.states[0].id: ["t1"],
+            res3.states[1].id: ["t1", "t2"],
+        ]
+        let res4 = await McpConnectModel.saveGrantEdits(states: res3.states, selections: sel4) { gid, mid, targets in
+            try await coordinator.updateGrantTargets(grantID: gid, machineID: mid, targets: targets, savedMachines: machines)
+        }
+        XCTAssertNil(res4.error)
+        XCTAssertEqual(trA.grantTargets(for: "grant-a")?.map(\.terminalID), ["t1"], "uncertain machine must not be skipped even when selection matches pre-failure baseline")
+    }
+
+    // MARK: - Review round 2: failed host_id check surfaces real reason in both revoke and edit
+
+    func testHostIDCheckFailureReportsRealReasonInRevokeAndEdit() async throws {
+        let (session, gwClient, authority) = makeGatewaySession()
+        final class DeleteCounter: @unchecked Sendable { var count = 0 }
+        let deletes = DeleteCounter()
+        AccountServiceStub.handler = { req in
+            if req.path.hasPrefix("/v1/auth/") { return authority.handle(req) ?? .error(404, "not_found") }
+            if req.method == "DELETE" {
+                deletes.count += 1
+                return .json(200, ["ok": true])
+            }
+            return .error(404, "not_found")
+        }
+
+        let tr = FakeMcpTransport(mcpGrants: true, hostID: "host-1", nodePub: testNodePub(1), relayURL: "https://guest.herdrup.app")
+        tr.failOwnerAccessInfo = APIError(code: "owner_access_unsupported", message: "relay disabled")
+        let machine = McpConnectMachine(id: "m1", label: "Work Mac") {
             McpMachineLink(client: HerdrClient(transport: tr), close: {})
         }
-        let coordinator = McpConnectCoordinator(machineTimeout: 5)
-        _ = await coordinator.loadGrantEditState(
-            connectionMachines: [McpConnectionMachine(hostID: "host-1", machineLabel: "First", grantID: "grant-1", agentCount: 1)],
-            savedMachines: [m1]
-        )
-        await coordinator.clearCache()
-        // After clearCache, the next lookup does not assume m1 is host-1 if m1 is no longer passed.
-        let states = await coordinator.loadGrantEditState(
-            connectionMachines: [McpConnectionMachine(hostID: "host-1", machineLabel: "First", grantID: "grant-1", agentCount: 1)],
-            savedMachines: []
-        )
-        XCTAssertEqual(states[0].error, "First isn't saved on this device.")
+        let target = [McpConnectionMachine(hostID: "host-1", machineLabel: "Work Mac", grantID: "grant-missing", agentCount: 1)]
+        let coordinator = McpConnectCoordinator(gateway: gwClient, machineTimeout: 5)
+
+        do {
+            try await coordinator.revokeConnection(
+                cid: "cid-info-fail",
+                connectionMachines: target,
+                savedMachines: [machine],
+                session: session
+            )
+            XCTFail("revoke must fail closed when owner_access.info fails")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("owner_access_unsupported: relay disabled"), error.localizedDescription)
+            XCTAssertFalse(error.localizedDescription.contains("not saved on this device"), error.localizedDescription)
+        }
+        XCTAssertEqual(deletes.count, 0)
+
+        let editStates = await coordinator.loadGrantEditState(connectionMachines: target, savedMachines: [machine])
+        XCTAssertEqual(editStates.count, 1)
+        let err = editStates[0].error ?? ""
+        XCTAssertTrue(err.contains("owner_access_unsupported: relay disabled"), err)
+        XCTAssertFalse(err.contains("isn't saved on this device"), err)
     }
 
     // MARK: - Review finding 6: readable machine/timeout errors
@@ -763,6 +951,14 @@ final class McpConnectTests: XCTestCase {
         XCTAssertEqual(
             McpConnectModel.describeError(WebAccessApproval.Failure.timedOut),
             "timed out"
+        )
+        let tailscaleErr = McpConnectModel.describeError(TransportError.connectTimedOut(host: "work-mac", onTailnet: true))
+        XCTAssertTrue(tailscaleErr.contains("work-mac"), tailscaleErr)
+        XCTAssertTrue(tailscaleErr.contains("Tailscale"), tailscaleErr)
+        XCTAssertFalse(tailscaleErr.contains("TransportError error"), tailscaleErr)
+        XCTAssertEqual(
+            McpConnectModel.describeError(AccountError.unreachable),
+            "The HerdrUp account service can't be reached."
         )
 
         // End-to-end: APIError on updateGrantTargets surfaces code + message, never "HerdrKit.APIError error 1".
@@ -828,11 +1024,16 @@ private final class FakeMcpTransport: HerdrTransport, @unchecked Sendable {
     private var activeGrants: [String: StoredGrant] = [:]
     private var _revoked: [String] = []
     var createDelaySeconds: TimeInterval = 0
+    var honourCancellationAndStoreLater = false
     var dropAfterCreate = false
+    var dropAfterUpdate = false
     var failGrantList: APIError?
+    var failGrantUpdate: APIError?
+    var failOwnerAccessInfo: APIError?
 
     var revokedGrantIDs: [String] { lock.lock(); defer { lock.unlock() }; return _revoked }
     var activeGrantCount: Int { lock.lock(); defer { lock.unlock() }; return activeGrants.count }
+    func grantTargets(for id: String) -> [McpAgentTarget]? { lock.withLock { activeGrants[id]?.targets } }
 
     init(
         mcpGrants: Bool,
@@ -883,9 +1084,32 @@ private final class FakeMcpTransport: HerdrTransport, @unchecked Sendable {
         let params = obj["params"] as? [String: Any] ?? [:]
 
         if method == "mcp.grant.create" {
-            let delay: TimeInterval = lock.withLock { createDelaySeconds }
+            let (delay, honourCancel): (TimeInterval, Bool) = lock.withLock {
+                (createDelaySeconds, honourCancellationAndStoreLater)
+            }
             if delay > 0 {
-                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                if honourCancel {
+                    let reqAgents = Self.decodeTargets(params["agents"])
+                    let pub = (params["device_pub"] as? String) ?? nodePub
+                    let delayNs = UInt64(delay * 1_000_000_000)
+                    do {
+                        try await Task.sleep(nanoseconds: delayNs)
+                    } catch {
+                        // Transport caller saw CancellationError, while the daemon finishes storing later.
+                        Task.detached { [weak self] in
+                            try? await Task.sleep(nanoseconds: delayNs)
+                            guard let self else { return }
+                            self.lock.withLock {
+                                self.nextGrant += 1
+                                let gid = "grant-\(self.hostID)-\(self.nextGrant)"
+                                self.activeGrants[gid] = StoredGrant(targets: reqAgents, devicePub: pub)
+                            }
+                        }
+                        throw error
+                    }
+                } else {
+                    try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                }
             }
         }
 
@@ -900,6 +1124,14 @@ private final class FakeMcpTransport: HerdrTransport, @unchecked Sendable {
                     "capabilities": ["mcp_grants": mcpGrants],
                 ]
             case "owner_access.info":
+                if let err = failOwnerAccessInfo {
+                    let errEnvelope: [String: Any] = [
+                        "id": id,
+                        "error": ["code": err.code, "message": err.message],
+                    ]
+                    let raw = try JSONSerialization.data(withJSONObject: errEnvelope)
+                    return String(decoding: raw, as: UTF8.self)
+                }
                 result = [
                     "type": "owner_access_info",
                     "protocol": 2,
@@ -958,6 +1190,14 @@ private final class FakeMcpTransport: HerdrTransport, @unchecked Sendable {
                     "relay_url": relayURL,
                 ]
             case "mcp.grant.update":
+                if let err = failGrantUpdate {
+                    let errEnvelope: [String: Any] = [
+                        "id": id,
+                        "error": ["code": err.code, "message": err.message],
+                    ]
+                    let raw = try JSONSerialization.data(withJSONObject: errEnvelope)
+                    return String(decoding: raw, as: UTF8.self)
+                }
                 let gid = params["grant_id"] as? String ?? ""
                 guard let existing = activeGrants[gid] else {
                     let errEnvelope: [String: Any] = [
@@ -969,6 +1209,9 @@ private final class FakeMcpTransport: HerdrTransport, @unchecked Sendable {
                 }
                 let newAgents = Self.decodeTargets(params["agents"])
                 activeGrants[gid] = StoredGrant(targets: newAgents, devicePub: existing.devicePub)
+                if dropAfterUpdate {
+                    throw URLError(.networkConnectionLost)
+                }
                 result = [
                     "type": "mcp_grant_updated",
                     "grant": [

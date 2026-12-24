@@ -16,6 +16,7 @@ final class McpConnectSheetModel: ObservableObject {
     let pending: PendingMcpConnect
     private let backend: any McpConnectBackend
     private let account: HerdrUpAccount
+    private let onBusyChange: (Bool) -> Void
     private let onApproved: () -> Void
     private let onClose: () -> Void
 
@@ -38,7 +39,13 @@ final class McpConnectSheetModel: ObservableObject {
     }
     @Published var searchQuery = ""
     @Published var selected: Set<String> = []
-    @Published private(set) var busy = false
+    @Published private(set) var busy = false {
+        didSet {
+            if busy != oldValue {
+                onBusyChange(busy)
+            }
+        }
+    }
     @Published private(set) var ended = false
     @Published private(set) var problem: String?
 
@@ -46,12 +53,14 @@ final class McpConnectSheetModel: ObservableObject {
         pending: PendingMcpConnect,
         backend: any McpConnectBackend,
         account: HerdrUpAccount = .shared,
+        onBusyChange: @escaping (Bool) -> Void = { _ in },
         onApproved: @escaping () -> Void,
         onClose: @escaping () -> Void
     ) {
         self.pending = pending
         self.backend = backend
         self.account = account
+        self.onBusyChange = onBusyChange
         self.onApproved = onApproved
         self.onClose = onClose
     }
@@ -219,12 +228,14 @@ struct McpConnectSheet: View {
     init(
         pending: PendingMcpConnect,
         backend: any McpConnectBackend,
+        onBusyChange: @escaping (Bool) -> Void = { _ in },
         onApproved: @escaping () -> Void,
         onClose: @escaping () -> Void
     ) {
         _model = StateObject(wrappedValue: McpConnectSheetModel(
             pending: pending,
             backend: backend,
+            onBusyChange: onBusyChange,
             onApproved: onApproved,
             onClose: onClose
         ))

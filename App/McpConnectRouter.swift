@@ -27,6 +27,8 @@ final class McpConnectRouter: ObservableObject {
     @Published private(set) var connectionsVersion = 0
 
     let coordinator: McpConnectCoordinator
+    private var busyPendingID: UUID?
+    private var queuedPending: PendingMcpConnect?
 
     #if DEBUG
     var mockAPI: McpConnectMockAPI?
@@ -58,21 +60,51 @@ final class McpConnectRouter: ObservableObject {
     }
 
     /// Parses and queues an incoming `herdrup://mcp-connect` string.
+    /// If an approval is currently running, keeps the active sheet and holds one waiting
+    /// request (newest wins) to present once the running sheet finishes.
     func open(_ text: String) {
+        let next: PendingMcpConnect
         switch McpConnectModel.parseLink(text) {
         case .notMcpLink:
             return
         case .valid(let link):
-            pending = PendingMcpConnect(source: .link(link))
+            next = PendingMcpConnect(source: .link(link))
         case .invalid(let message):
-            pending = PendingMcpConnect(source: .invalidLink(message))
+            next = PendingMcpConnect(source: .invalidLink(message))
+        }
+        if let busyPendingID, pending?.id == busyPendingID {
+            queuedPending = next
+        } else {
+            queuedPending = nil
+            pending = next
+        }
+    }
+
+    func setBusy(_ busy: Bool, id: UUID) {
+        if busy {
+            if pending?.id == id {
+                busyPendingID = id
+            }
+        } else if busyPendingID == id {
+            busyPendingID = nil
         }
     }
 
     func dismiss(id: UUID) {
+        if busyPendingID == id {
+            busyPendingID = nil
+        }
         if pending?.id == id {
             pending = nil
         }
+    }
+
+    /// Presents any request that arrived while an approval was running, once the previous
+    /// sheet has finished dismissing.
+    func presentQueuedIfNeeded() {
+        guard pending == nil, busyPendingID == nil, let next = queuedPending else { return }
+        queuedPending = nil
+        pending = next
     }
 
     func notifyApproved() {
@@ -82,6 +114,8 @@ final class McpConnectRouter: ObservableObject {
     /// Drops any pending approval sheet and clears cached host-to-machine mappings on sign-out.
     func clearAfterSignOut() async {
         pending = nil
+        busyPendingID = nil
+        queuedPending = nil
         connectionsVersion = 0
         await coordinator.clearCache()
     }
@@ -105,6 +139,8 @@ final class McpConnectRouter: ObservableObject {
 
     func resetForUITest() {
         pending = nil
+        busyPendingID = nil
+        queuedPending = nil
         connectionsVersion = 0
         mockAPI = ScreenshotMock.mode != nil ? McpConnectMockAPI.fromEnvironment() : nil
         Task { await coordinator.clearCache() }
@@ -158,7 +194,7 @@ protocol McpConnectBackend: Sendable {
     func renameConnection(cid: String, label: String) async throws
     func revokeConnection(cid: String, machines: [McpConnectionMachine]) async throws
     func loadGrantEditState(machines: [McpConnectionMachine]) async -> [McpMachineGrantEditState]
-    func updateGrantAgents(grantID: String, machineID: String, targets: [McpAgentTarget]) async throws
+    func updateGrantAgents(grantID: String, machineID: String, targets: [McpAgentTarget]) async throws -> McpGrantInfo
 }
 
 /// Production backend talking to `McpConnectCoordinator` + `SavedHostsStore` + `HerdrUpAccount`.
@@ -223,9 +259,9 @@ struct LiveMcpConnectBackend: McpConnectBackend {
         return await coordinator.loadGrantEditState(connectionMachines: machines, savedMachines: saved)
     }
 
-    func updateGrantAgents(grantID: String, machineID: String, targets: [McpAgentTarget]) async throws {
+    func updateGrantAgents(grantID: String, machineID: String, targets: [McpAgentTarget]) async throws -> McpGrantInfo {
         let saved = await McpConnectMachines.current()
-        _ = try await coordinator.updateGrantTargets(
+        return try await coordinator.updateGrantTargets(
             grantID: grantID,
             machineID: machineID,
             targets: targets,
@@ -389,6 +425,17 @@ final class McpConnectMockAPI: McpConnectBackend, @unchecked Sendable {
         }
     }
 
-    func updateGrantAgents(grantID: String, machineID: String, targets: [McpAgentTarget]) async throws {}
+    func updateGrantAgents(grantID: String, machineID: String, targets: [McpAgentTarget]) async throws -> McpGrantInfo {
+        McpGrantInfo(
+            grantID: grantID,
+            label: "Claude",
+            devicePub: "",
+            fingerprint: "",
+            machineLabel: machineID == "m1" ? "Work Mac" : "Linux Box",
+            agents: targets,
+            createdMs: 0,
+            revoked: false
+        )
+    }
 }
 #endif

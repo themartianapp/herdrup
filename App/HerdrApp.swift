@@ -323,7 +323,9 @@ struct RootView: View {
         // "Pair ‹device›?" likewise.
         .pairApprovalSheet(pairApprovals, active: !herdrupAccount.screenVisible)
         // "Connect ‹AI app›?" from a herdrup://mcp-connect deep link.
-        .sheet(item: $mcpConnect.pending) { pending in
+        .sheet(item: $mcpConnect.pending, onDismiss: {
+            mcpConnect.presentQueuedIfNeeded()
+        }) { pending in
             let backend: any McpConnectBackend = {
                 #if DEBUG
                 if let mock = mcpConnect.mockAPI { return mock }
@@ -336,6 +338,7 @@ struct RootView: View {
             McpConnectSheet(
                 pending: pending,
                 backend: backend,
+                onBusyChange: { mcpConnect.setBusy($0, id: pending.id) },
                 onApproved: { mcpConnect.notifyApproved() },
                 onClose: { mcpConnect.dismiss(id: pending.id) }
             )
