@@ -780,7 +780,8 @@ final class TopicsTests: XCTestCase {
                       "the caption comes back for a retry")
         XCTAssertTrue(chip.exists, "and the file stays")
         XCTAssertEqual(probe("topic-send-calls", in: app).label, "none", "the topic got nothing")
-        XCTAssertEqual(gramPosts(in: app), 1)
+        // The probe refreshes every 0.3 s, so it can still show the state before the send.
+        XCTAssertTrue(poll(5, every: 0.25) { gramPosts(in: app) == 1 }, "the file's Gram was posted once")
 
         app.buttons["topic-send-button"].tap()
         let sends = probe("topic-send-calls", in: app)
