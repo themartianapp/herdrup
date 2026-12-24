@@ -1,0 +1,7 @@
+# Raw `.isHittable` sites deliberately kept outside HerdrUITests/Support/Waiting.swift
+# (Tools/ci/uitest_hittable_lint.py). Each entry is 'path: stripped line' with its reason above it.
+
+# Inside `poll(timeout, every: 0)` looping over `matches.count`: `visible = app.frame.insetBy(dx: -1, dy: -1)`
+# is read once per poll and `guard frame.width > 0, frame.height > 0, visible.contains(frame)` already runs
+# before `candidate.isHittable`, avoiding extra app/SpringBoard frame reads per candidate in a tight loop.
+HerdrUITests/TerminalResizeTests.swift: if requiringHittable && (!candidate.isEnabled || !candidate.isHittable) { continue }

@@ -138,7 +138,7 @@ final class DuoTransitionTests: TerminalInteractionTestCase {
             bravo.tap()
             XCTAssertNotNil(onscreen("Hide sidebar", requiringHittable: true),
                             "\(layout): choosing an agent leaves a pinned sidebar out")
-            XCTAssertTrue(bravo.isHittable, "\(layout): the roster is still there")
+            XCTAssertTrue(bravo.isHittableOnScreen, "\(layout): the roster is still there")
 
             try XCTUnwrap(onscreen("Unpin sidebar", requiringHittable: true)).tap()
             XCTAssertTrue(scrim.exists(within: 5), "\(layout): unpinned, it floats over the pane again")
@@ -414,7 +414,7 @@ final class DuoTransitionTests: TerminalInteractionTestCase {
         app.showSidebarIfHidden()
         XCTAssertTrue(scrim.exists(within: 5))
         let vetrina = app.descendants(matching: .any)["agent-row-w1:p2"]
-        for _ in 0..<3 where !vetrina.isHittable {
+        for _ in 0..<3 where !vetrina.isHittableOnScreen {
             scroll.swipeDown(velocity: .slow)
         }
         XCTAssertTrue(vetrina.waitForHittable(timeout: 5), "scrolling back to the top should bring vetrina into view")

@@ -325,7 +325,8 @@ bundle_short_version() {
 
 # THE ONE INFRASTRUCTURE RECOVERY OF A ROUND. A round whose simulator could not be prepared
 # (runtime, boot, readiness or install failed) or whose test runner died before any test case
-# ran has no test result. It gets one recovery and one more attempt; a second infrastructure
+# ran, or whose one case never got its app (lost_app_launch), has no test result. It gets
+# one recovery and one more attempt; a second infrastructure
 # failure, and every failure of a test case that ran, stands. Hosted runs needed each step:
 # a lost runtime (above) needs remounting; "Mach error -308 - (ipc/mig) server died" from
 # `simctl install` (41524978734, 41402657305, after CoreSimulator was silent for 151-375 s)
@@ -443,6 +444,24 @@ ran_no_test_case() {
     return 1
   fi
   bounded 300 xcrun xcresulttool get test-results tests --path "$bundle" 2>/dev/null | python3 "$XCRESULT_TESTS" ran-none
+}
+
+# Succeeds only when a one-case round failed because CoreSimulator lost the app's launch: the
+# case has exactly one error, and it is app.launch()'s "did not return a process handle nor
+# launch error" (j_a2260428, j_60e47a86), so the test checked nothing. An app that dies while
+# it starts could read the same, so a crash report attached to the case, or attachments that
+# cannot be read, keep the failure.
+lost_app_launch() {
+  local log="$1" bundle="$2" crash_check="$3" errors
+  [ "$(grep -cE "^Test Case '.*' started\." "$log")" -eq 1 ] || return 1
+  errors=$(grep -E ': error: -\[' "$log") || return 1
+  [ "$(printf '%s\n' "$errors" | wc -l)" -eq 1 ] || return 1
+  case "$errors" in
+    *"Failed to get launch progress"*"did not return a process handle nor launch error"*) ;;
+    *) return 1 ;;
+  esac
+  bounded 600 xcrun xcresulttool export attachments --path "$bundle" --output-path "$crash_check" >/dev/null || return 1
+  [ -d "$crash_check" ] && [ -z "$(find "$crash_check" -name '*.ips')" ]
 }
 
 # A SIMULATOR WHOSE ACCESSIBILITY STOPPED ANSWERING FAILS ITS ROUND AT ONCE. Herdrup #674's
@@ -1101,13 +1120,21 @@ case "$shard" in
     else
       # The simulator can refuse to launch the test runner ("prevent launch", j_11e57538,
       # j_db422e63: zero tests run). As in run_suite, such a round gets the one recovery and
-      # one more attempt; a round in which the test ran, and a timeout, never do.
-      settings_status=0
+      # one more attempt, and so does one whose app launch the simulator lost. A round in
+      # which the test got past its launch, and a timeout, never do.
+      settings_status=0 settings_reason=
       settings_device_run "${settings_runs[0]}" || settings_status=$?
       if [ "$settings_status" -ne 0 ] && [ "$settings_status" -ne 124 ] && [ "$settings_status" -ne 130 ] \
-          && [ -z "$watcher_failed" ] \
-          && ran_no_test_case TestReceipts/settings-device-stack-first.log TestReceipts/settings-device-stack-first.xcresult \
-          && recover_simulator "$IPAD_UDID" settings-device-stack "executed no test case (xcodebuild exit $settings_status)" reboot \
+          && [ -z "$watcher_failed" ]; then
+        if ran_no_test_case TestReceipts/settings-device-stack-first.log TestReceipts/settings-device-stack-first.xcresult; then
+          settings_reason="executed no test case (xcodebuild exit $settings_status)"
+        elif lost_app_launch TestReceipts/settings-device-stack-first.log TestReceipts/settings-device-stack-first.xcresult \
+            TestReceipts/settings-device-stack-launch-check; then
+          settings_reason="the simulator lost the app's launch (no process handle nor launch error)"
+        fi
+      fi
+      if [ -n "$settings_reason" ] \
+          && recover_simulator "$IPAD_UDID" settings-device-stack "$settings_reason" reboot \
           && reprepare_round settings-device-stack "$IPAD_UDID" "$SETTINGS_APP_UNDER_TEST" settings_device_setup; then
         settings_status=0
         settings_device_run "${settings_runs[0]}" || settings_status=$?
