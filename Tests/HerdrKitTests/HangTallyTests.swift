@@ -41,4 +41,36 @@ final class HangTallyTests: XCTestCase {
             XCTAssertTrue(text.last?.isNumber == true || text.hasSuffix("redraws"), text)
         }
     }
+
+    func testAHangIsSampledAndReportedOnce() {
+        var phase = HangPhase()
+        XCTAssertEqual((0..<7).map { _ in phase.tick() },
+                       [.ask, .none, .sample, .none, .report(ticks: 4), .none, .none])
+        XCTAssertEqual(phase.answered(), .none)
+        XCTAssertEqual(phase.tick(), .ask)
+    }
+
+    /// Redraws after the hang are ordinary ones and must not be reported as its cause.
+    func testTheSampleEndsWithTheHang() {
+        var phase = HangPhase()
+        for _ in 0..<3 { _ = phase.tick() }
+        XCTAssertEqual(phase.answered(), .drop, "a sample without a full tick says nothing")
+        XCTAssertEqual((0..<4).map { _ in phase.tick() }, [.ask, .none, .sample, .none])
+        XCTAssertEqual(phase.answered(), .report(ticks: 3))
+        XCTAssertEqual(phase.tick(), .ask)
+    }
+
+    func testAnAnsweringAppIsNeverSampledAndReportsAreLimited() {
+        var phase = HangPhase()
+        for _ in 0..<20 {
+            XCTAssertEqual(phase.tick(), .ask)
+            XCTAssertEqual(phase.answered(), .none)
+        }
+        var reports = 0
+        for _ in 0..<10 {
+            for _ in 0..<6 { if case .report = phase.tick() { reports += 1 } }
+            _ = phase.answered()
+        }
+        XCTAssertEqual(reports, 3)
+    }
 }

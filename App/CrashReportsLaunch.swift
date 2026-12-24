@@ -39,10 +39,7 @@ enum CrashReportsLaunch {
         #endif
         guard let reporter else { return }
         MXMetricManager.shared.add(subscriber)
-        HangWatch.start { redraws in
-            let diagnostic = hangDiagnostic(redraws)
-            Task.detached { await reporter.receive([diagnostic]) }
-        }
+        if UsagePing.isEnabled(in: .standard) { watchHangs(reporter) }
         #if DEBUG
         if let path = UITestConfig.environment["HERDR_MOCK_METRICKIT_PAYLOAD"],
            let json = FileManager.default.contents(atPath: path) {
@@ -54,9 +51,21 @@ enum CrashReportsLaunch {
         Task { await reporter.flush() }
     }
 
+    /// Runs only while reports may be sent: it wakes every second.
+    private static func watchHangs(_ reporter: CrashReporter) {
+        HangWatch.start { redraws in
+            let diagnostic = hangDiagnostic(redraws)
+            Task.detached { await reporter.receive([diagnostic]) }
+        }
+    }
+
     /// The usage-count switch changed. Off deletes every queued report at once.
     static func usageCountSwitched(on: Bool) {
-        guard !on else { return }
+        guard !on else {
+            if let reporter { watchHangs(reporter) }
+            return
+        }
+        HangWatch.stop()
         try? FileManager.default.removeItem(at: queueDirectory)
     }
 

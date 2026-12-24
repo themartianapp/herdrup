@@ -399,7 +399,7 @@ private struct HangProbeView: View {
     @State private var tick = 0
 
     var body: some View {
-        let _ = HangWatch.trace("probe", ["tick": tick])
+        let _ = HangWatch.trace("probe", id: "", ["tick": tick])
         HStack {
             // The nested run loop still redraws, but cannot drain the main queue it runs on.
             Button("hang \(tick)") {

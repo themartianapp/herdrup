@@ -3672,7 +3672,7 @@ struct TerminalHomeView: View {
     }
 
     var body: some View {
-        let _ = HangWatch.trace("home", [
+        let _ = HangWatch.trace("home", id: "", [
             "overlays": sidebarOverlays, "pinned": sidebarPinned, "overlayOpen": sidebarOverlayOpen,
             "minimized": sidebarMinimized, "width": sidebarWidth, "front": frontID,
             "covered": panesCovered, "slots": slots.count, "searchFocus": gramSearchFocused])
@@ -6405,7 +6405,7 @@ private struct AgentRosterCard: View, Equatable {
     }
 
     var body: some View {
-        let _ = HangWatch.trace("row")
+        let _ = HangWatch.trace("row", id: "")
         #if DEBUG
         let _ = RosterRenderCounts.recordRow()
         #endif

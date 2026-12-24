@@ -301,6 +301,8 @@ struct AdaptiveComposer<Field: View, Accessory: View, Leading: View, Actions: Vi
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var meter = VoiceLevelMeter()
+    /// Tells this composer apart from those of the other mounted pages (`HangWatch.trace`).
+    @Namespace private var instance
     @State private var contentWidth: CGFloat = 0
     @State private var actionsWidth: CGFloat = 0
     @State private var leadingWidth: CGFloat = 0
@@ -376,7 +378,7 @@ struct AdaptiveComposer<Field: View, Accessory: View, Leading: View, Actions: Vi
     }
 
     var body: some View {
-        let _ = HangWatch.trace("composer", [
+        let _ = HangWatch.trace("composer", id: "\(instance.hashValue)", [
             "draft": text, "focus": isFocused, "accessory": hasAccessory, "leading": showsLeading,
             "recording": isRecording, "width": contentWidth, "actionsWidth": actionsWidth,
             "leadingWidth": leadingWidth, "wrapped": wrapped, "editor": editorHeight,
