@@ -13,10 +13,12 @@ import XCTest
 class InAppTestCase: XCTestCase {
     var hammer: EventGenerator!
     private var animationsWereEnabled = true
+    private let watchdog = Watchdog()
 
     var hasSidebar: Bool { UIDevice.current.userInterfaceIdiom != .phone }
 
     override func setUp() async throws {
+        watchdog.start(test: name, limit: 90)
         try await super.setUp()
         continueAfterFailure = false
         animationsWereEnabled = UIView.areAnimationsEnabled
@@ -24,12 +26,14 @@ class InAppTestCase: XCTestCase {
     }
 
     override func tearDown() async throws {
+        watchdog.step("tearDown")
         if let hammer {
             try? await hammer.finish()
             self.hammer = nil
         }
         UIView.setAnimationsEnabled(animationsWereEnabled)
         try await super.tearDown()
+        watchdog.stop()
     }
 
     /// Resets the running app into `mock` with `environment` via `UITestReset` and
@@ -42,17 +46,22 @@ class InAppTestCase: XCTestCase {
         guard UITestConfig.hostsInAppTests else { throw HarnessError.plainApp }
         var env = environment
         env["HERDR_SCREENSHOT_MOCK"] = mock
+        watchdog.step("reset to \(mock)")
         if let problem = await UITestReset.shared.resetInProcess(environment: env) {
             throw HarnessError.reset(problem)
         }
+        watchdog.step("find the window")
         let window = try await activeWindow()
         var settings = EventGenerator.settings
         settings.waitTimeout = 10
         settings.windowReadyTimeout = 10
+        watchdog.step("wait for the window to be ready")
         let generator = try await EventGenerator(window: window, settings: settings)
         generator.showTouches = false
         hammer = generator
+        watchdog.step("wait for the first frame")
         try await generator.waitUntilFrameIsRendered()
+        watchdog.step("launched \(mock)")
     }
 
     private func activeWindow(timeout: TimeInterval = 5) async throws -> UIWindow {
@@ -204,12 +213,14 @@ class InAppTestCase: XCTestCase {
 
     /// Taps the given snapshot's underlying `AccessibilityElement`.
     func tap(_ snapshot: ElementSnapshot) async throws {
+        watchdog.step("tap \(snapshot.identifier ?? snapshot.label ?? "element")")
         try await hammer.fingerTap(at: snapshot.element)
     }
 
     /// Types text into the current first responder with autocorrection/smart-punctuation off
     /// so the typed characters match literally (per Hammer's keyboard guide).
     func type(_ text: String) async throws {
+        watchdog.step("type \(text)")
         disableAutocorrectionOnFirstResponder()
         try await hammer.keyType(text)
     }
