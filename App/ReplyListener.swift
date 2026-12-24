@@ -9,8 +9,8 @@ import MediaPlayer
 /// With an OpenRouter API key in Keychain: rewrites the reply into a spoken script
 /// (`google/gemini-3.1-flash-lite`), synthesizes MP3 audio (`hexgrad/kokoro-82m`), caches the
 /// bytes in memory (LRU 8), and plays them through `AVAudioPlayer` with live rate control.
-/// Without a key (or when the user taps "Use device voice"): reads cleaned plain text via
-/// `AVSpeechSynthesizer` for free on-device.
+/// Without a key: shows a setup notice pointing to Settings › Voice, with an option to read
+/// cleaned plain text via `AVSpeechSynthesizer` for free on-device.
 @MainActor
 final class ReplyListener: ObservableObject {
     static let shared = ReplyListener()
@@ -20,6 +20,7 @@ final class ReplyListener: ObservableObject {
         case preparing
         case playing
         case paused
+        case needsSetup
         case failed(String)
 
         var isActive: Bool { self != .idle }
@@ -112,6 +113,8 @@ final class ReplyListener: ObservableObject {
         case .paused:
             let info = pauseInfo ?? (source: .inApp, pausedAt: Self.now())
             return .paused(source: info.source, pausedAt: info.pausedAt)
+        case .needsSetup:
+            return .needsSetup
         case .failed:
             return .failed
         }
@@ -200,9 +203,15 @@ final class ReplyListener: ObservableObject {
             return
         }
 
-        guard let key = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else {
-            startDeviceVoice(text: trimmed)
+        let key: String
+        switch ReplyListenPolicy.startAction(apiKey: apiKey) {
+        case .needsOpenRouterSetup:
+            deactivatePlaybackSessionIfOwned()
+            state = .needsSetup
+            syncRemoteControls()
             return
+        case .synthesizeWithOpenRouter(let trimmedKey):
+            key = trimmedKey
         }
 
         let selectedVoice = ReplySpeechVoice.resolvedVoiceID(
@@ -354,12 +363,19 @@ final class ReplyListener: ObservableObject {
         prepareTask?.cancel()
         prepareTask = nil
         stopPlaybackOnly(deactivateSession: false)
+        #if DEBUG
+        if Self.fixtureMode != nil {
+            let wav = Self.makeFixtureWAV(durationSeconds: 30.0)
+            playAudioData(wav, usingDeviceVoice: true)
+            return
+        }
+        #endif
         startDeviceVoice(text: request.text)
     }
 
     // MARK: - Playback Engines
 
-    private func playAudioData(_ data: Data) {
+    private func playAudioData(_ data: Data, usingDeviceVoice: Bool = false) {
         stopPlaybackOnly(deactivateSession: false)
         activatePlaybackSession()
         do {
@@ -375,7 +391,7 @@ final class ReplyListener: ObservableObject {
                 return
             }
             audioPlayer = player
-            usingDeviceVoice = false
+            self.usingDeviceVoice = usingDeviceVoice
             durationSeconds = max(0, player.duration)
             elapsedSeconds = 0
             progress = 0
@@ -707,6 +723,12 @@ final class ReplyListener: ObservableObject {
 
     #if DEBUG
     private func runFixture(mode: String, attempt: Int) {
+        if mode == "no-key" {
+            deactivatePlaybackSessionIfOwned()
+            state = .needsSetup
+            syncRemoteControls()
+            return
+        }
         state = .preparing
         prepareTask = Task { [weak self] in
             do {

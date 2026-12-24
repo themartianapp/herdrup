@@ -943,11 +943,23 @@ struct GuestPaneMockHost: View {
     let scenario: GuestMockTransport.Scenario
     @StateObject private var features = GuestFeaturesModel()
     @State private var tab: GuestPaneTab = .terminal
+    @State private var showingVoiceSettings = false
 
     var body: some View {
         GuestPaneView(
             client: HerdrClient(transport: GuestMockTransport(scenario: scenario, onFeatures: features.sink())),
-            access: GuestMockTransport.access, features: features, tab: $tab, onClose: {})
+            access: GuestMockTransport.access, features: features, tab: $tab,
+            onOpenVoiceSettings: { showingVoiceSettings = true }, onClose: {})
+            .sheet(isPresented: $showingVoiceSettings) {
+                SettingsView(
+                    mode: .guest(GuestSettingsShare(
+                        access: GuestMockTransport.access, fingerprint: nil, client: nil,
+                        onLeave: { showingVoiceSettings = false },
+                        onConnectOwnMachine: nil)),
+                    agents: [], host: GuestMockTransport.access.machineLabel,
+                    onClose: { showingVoiceSettings = false },
+                    routeRequest: SettingsRouteRequest(section: .voice))
+            }
     }
 }
 #endif

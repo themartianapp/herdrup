@@ -2417,6 +2417,8 @@ struct TerminalHomeView: View {
     /// iPad: which grouped detail the sidebar index has selected (rendered in the split's
     /// detail column). Defaults to Machines so the split opens on a section, not blank.
     @State private var settingsAnchor: SettingsSection? = .machines
+    /// One-shot navigation request for compact Settings' NavigationStack (e.g. Listen → Voice).
+    @State private var settingsRoute: SettingsRouteRequest?
     /// iPad: the ⌘/ keyboard-shortcut reference sheet.
     @State private var showShortcuts = false
     /// Terminal font size preference (points), shared app-wide via UserDefaults with the
@@ -3197,6 +3199,7 @@ struct TerminalHomeView: View {
                                 open(PaneSlot(paneID: terminal.paneID, title: terminal.label, agent: nil,
                                               initialReply: "", siblings: []))
                             },
+                            onOpenVoiceSettings: { openVoiceSettings() },
                             sessionTerminals: sessionTerminals,
                             agentGroups: groups,
                             toolsMachineScope: toolsMachineScope,
@@ -3241,6 +3244,7 @@ struct TerminalHomeView: View {
                         canReconnect: rejectedFingerprint == nil,
                         onReconnect: onReconnect,
                         detail: hSizeClass == .regular ? (settingsAnchor ?? .machines) : nil,
+                        routeRequest: settingsRoute,
                         serverUpdate: serverUpdate,
                         promptLog: promptLog,
                         promptLogOpener: promptLogOpener)
@@ -3515,6 +3519,14 @@ struct TerminalHomeView: View {
     private func select(_ tab: HomeTab) {
         if tab == .gram, selectedTab == .gram { gramNewestToken += 1 }
         selectedTab = tab
+    }
+
+    /// Switches to Settings › Voice from an active pane (works in both compact and regular).
+    private func openVoiceSettings() {
+        settingsAnchor = .voice
+        settingsRoute = SettingsRouteRequest(section: .voice)
+        selectedTab = .settings
+        setSidebarOverlay(false)
     }
 
     /// The phone's tab bar selection, through `select`: the TabView sets it again with the
@@ -7122,6 +7134,7 @@ struct TerminalPaneContent: View {
     /// through `PaneKeepAliveSlot` (never via `EnvironmentValues`, because a closure is not
     /// `Equatable` and would redraw every kept-alive pane on every home render).
     let onOpenTerminal: ((SessionTerminal) -> Void)?
+    let onOpenVoiceSettings: (() -> Void)?
     /// The home's shared plain-shell terminal list, and the machine scope the right toolbar
     /// remembers its tab and terminal under. Passed through `PaneKeepAliveSlot` (compared
     /// there), never through the environment: the home rewrites its environment on every
@@ -7486,6 +7499,7 @@ struct TerminalPaneContent: View {
          onNavigate: @escaping (Int) -> Void = { _ in }, onClose: @escaping () -> Void = {},
          promptLog: PromptLogStore? = nil,
          onOpenTerminal: ((SessionTerminal) -> Void)? = nil,
+         onOpenVoiceSettings: (() -> Void)? = nil,
          sessionTerminals: SessionTerminalsStore? = nil,
          agentGroups: AgentGroupsStore? = nil,
          toolsMachineScope: String = "",
@@ -7498,6 +7512,7 @@ struct TerminalPaneContent: View {
         self.onClose = onClose
         self.promptLog = promptLog
         self.onOpenTerminal = onOpenTerminal
+        self.onOpenVoiceSettings = onOpenVoiceSettings
         self.sessionTerminals = sessionTerminals
         self.agentGroups = agentGroups
         self.toolsMachineScope = toolsMachineScope
@@ -7956,7 +7971,8 @@ struct TerminalPaneContent: View {
                                 hasDraft: !reply.isEmpty,
                                 cardInsets: EdgeInsets(top: Self.replyBarTopPadding, leading: 12,
                                                        bottom: Self.replyBarBottomPadding, trailing: 12),
-                                onShow: { replyFocused = false }
+                                onShow: { replyFocused = false },
+                                onOpenVoiceSettings: onOpenVoiceSettings
                             ) {
                                 replyBar
                             }
@@ -10145,6 +10161,12 @@ enum SettingsMode {
     case guest(GuestSettingsShare)
 }
 
+/// One-shot deep link into a specific `SettingsSection` when Settings uses its NavigationStack.
+struct SettingsRouteRequest: Equatable {
+    let id = UUID()
+    let section: SettingsSection
+}
+
 struct SettingsView: View {
     let mode: SettingsMode
     /// Live agents, mirrored in from the home view exactly like GramView's — the
@@ -10165,6 +10187,8 @@ struct SettingsView: View {
     /// column (no NavigationStack — the split view IS the nav). Nil = iPhone (and the
     /// screenshot mock): the whole root → page flow in a NavigationStack.
     var detail: SettingsSection? = nil
+    /// One-shot navigation request that pushes the requested section onto the NavigationStack.
+    var routeRequest: SettingsRouteRequest? = nil
     /// The connected machine's herdr update (herdrup#565): the card in Machines. Nil for
     /// guests and in screenshot fixtures drawn without it.
     var serverUpdate: ServerUpdateModel? = nil
@@ -10186,6 +10210,8 @@ struct SettingsView: View {
     /// `UsagePing.setEnabled`, which also deletes or makes the install ID.
     @AppStorage(UsagePing.Key.enabled) private var shareUsageCount = true
     @State private var copied = false
+    @State private var navigationPath = NavigationPath()
+    @State private var appliedRouteID: UUID?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The credential accounts (subscriptions) for the Accounts section. Fetched by
     /// this view itself (`.task` below) via the injected `client`, mirroring how the
@@ -10433,7 +10459,7 @@ struct SettingsView: View {
     /// value-based `NavigationLink`s; the one `navigationDestination` renders the shared
     /// page bodies with a back button.
     private var indexStack: some View {
-        NavigationStack {
+        NavigationStack(path: $navigationPath) {
             ZStack {
                 Palette.ground.ignoresSafeArea()
                 VStack(spacing: 0) {
@@ -10448,6 +10474,11 @@ struct SettingsView: View {
             .navigationDestination(for: SettingsSection.self) { section in
                 detailScreen(section, showBack: true)
             }
+        }
+        .onChange(of: routeRequest, initial: true) { _, request in
+            guard let request, appliedRouteID != request.id else { return }
+            appliedRouteID = request.id
+            navigationPath = NavigationPath([request.section])
         }
     }
 
