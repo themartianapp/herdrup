@@ -21,19 +21,33 @@ final class ReplyListenTests: XCTestCase {
         return app
     }
 
+    /// The button `id` that can be tapped now. A page keeps its own player behind a sheet, with
+    /// the same identifiers, so the first match may be the covered one.
+    private func reachable(_ app: XCUIApplication, _ id: String, within timeout: TimeInterval = 5) -> XCUIElement? {
+        var found: XCUIElement?
+        _ = poll(timeout, every: 0.2) {
+            found = app.buttons.matching(identifier: id).allElementsBoundByIndex.last { $0.isHittableOnScreen }
+            return found != nil
+        }
+        return found
+    }
+
     /// The setup notice is on screen, and the device voice plays from it.
     private func noticeOffersTheDeviceVoice(_ app: XCUIApplication, _ place: String) {
-        let useDeviceVoice = app.buttons["listen-device-voice"].firstMatch
-        XCTAssertTrue(useDeviceVoice.waitForHittable(timeout: 5),
-                      "Listen without a key must show its notice in \(place): \(app.debugDescription)")
+        guard let useDeviceVoice = reachable(app, "listen-device-voice") else {
+            return XCTFail("Listen without a key must show its notice in \(place): \(app.debugDescription)")
+        }
         record(app, "Listen - needs setup in \(place)")
         useDeviceVoice.tap()
-        let stop = app.buttons["listen-stop"].firstMatch
-        XCTAssertTrue(app.buttons["listen-play-pause"].firstMatch.waitForHittable(timeout: 5), app.debugDescription)
-        XCTAssertTrue(stop.waitForHittable(timeout: 5), app.debugDescription)
+        XCTAssertNotNil(reachable(app, "listen-play-pause"), app.debugDescription)
+        guard let stop = reachable(app, "listen-stop") else {
+            return XCTFail("no × on the player in \(place): \(app.debugDescription)")
+        }
         stop.tap()
-        XCTAssertTrue(poll(4, every: 0.1) { !useDeviceVoice.exists && !stop.isHittableOnScreen },
-                      "× closes the player in \(place)")
+        XCTAssertTrue(poll(4, every: 0.1) {
+            !app.buttons["listen-device-voice"].firstMatch.exists
+                && reachable(app, "listen-stop", within: 0) == nil
+        }, "× closes the player in \(place)")
     }
 
     /// A topic's chat has its own composer: it must turn into the same notice and player.
