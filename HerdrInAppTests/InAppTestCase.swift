@@ -18,6 +18,7 @@ class InAppTestCase: XCTestCase {
     var hasSidebar: Bool { UIDevice.current.userInterfaceIdiom != .phone }
 
     override func setUp() async throws {
+        UITestConfig.inAppTestBegan = true
         watchdog.start(test: name, limit: 90)
         try await super.setUp()
         continueAfterFailure = false

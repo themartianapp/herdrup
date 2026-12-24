@@ -21,6 +21,7 @@ enum HerdrMain {
     @MainActor static func main() {
         #if DEBUG
         if UITestReset.token != nil || UITestConfig.hostsInAppTests {
+            if UITestConfig.hostsInAppTests { UITestConfig.expectInAppTests(within: 60) }
             UITestReuseApp.main()
             return
         }
