@@ -72,11 +72,17 @@ final class ChatMarkdownDirectiveTests: XCTestCase {
         ])
     }
 
-    func testStrayCloserIsDropped() {
-        XCTAssertEqual(ChatMarkdown.blocks("one\n:::\ntwo"), [.paragraph("one\ntwo")])
+    func testStrayCloserStaysAsText() {
+        XCTAssertEqual(ChatMarkdown.blocks("one\n:::\ntwo"), [.paragraph("one\n:::\ntwo")])
+        XCTAssertEqual(ChatMarkdown.blocks("Heading\n::::::::::\nBody"), [.paragraph("Heading\n::::::::::\nBody")])
         XCTAssertEqual(ChatMarkdown.blocks(":::note\nx\n::::\ny\n:::"), [
-            .callout(kind: "note", title: "Note", blocks: [.paragraph("x\ny")]),
+            .callout(kind: "note", title: "Note", blocks: [.paragraph("x\n::::\ny")]),
         ])
+    }
+
+    func testDirectiveInsideHTMLCommentStaysSuppressed() {
+        let text = "<!--\n:::note\n![a](/tmp/a.png)\n:::\n-->"
+        XCTAssertEqual(ChatMarkdown.blocks(text, parseImages: true), [.paragraph(text)])
     }
 
     func testDetailsAndUnknownNames() {

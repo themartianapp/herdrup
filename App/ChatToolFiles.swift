@@ -94,9 +94,6 @@ struct ChatToolFiles: View {
         if let url = fetched.cached?.url {
             return url
         }
-        guard !fetched.data.isEmpty else {
-            throw CancellationError()
-        }
         return try GramPreviewRouter.preview(data: fetched.data, name: file.name, mime: file.mime, cachedAt: nil).fileURL
     }
 

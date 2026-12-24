@@ -446,9 +446,12 @@ public final class TranscriptStore {
         } catch AgentTranscriptError.cursorExpired {
             guard version == generation else { return false }
             // `herdr` rejects a session-A cursor with `cursor_expired` once the pane rolls
-            // to session B. Invalidate recovery before awaiting `reload` so both already-armed
-            // notices and late `agent_prompt_unsubmitted` receipts stay disarmed if `reload`
-            // fails (until a live page establishes a valid boundary).
+            // to session B. Discard the expired cursor and invalidate recovery before
+            // awaiting `reload` so both already-armed notices and late
+            // `agent_prompt_unsubmitted` receipts stay disarmed if `reload` fails, and
+            // subsequent polls keep requesting a fresh newest page until a live baseline
+            // is installed.
+            afterCursor = nil
             recoveryBaselineExpired = true
             let outboxBefore = outbox
             outbox.invalidateRecoveryBaselines()
