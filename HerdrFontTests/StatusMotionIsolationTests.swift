@@ -70,8 +70,11 @@ extension ActivitySpinnerTests {
         // Longer than one turn (0.8 s), read where the bar is drawn, not where it will end up.
         var drawn: [CGFloat] = []
         for _ in 0..<30 {
-            let layer = bar.layer.presentation() ?? bar.layer
-            drawn.append(layer.convert(CGPoint.zero, to: window.layer.presentation() ?? window.layer).y)
+            // Never the model layer: it holds the bar's final place, so a run that drew nothing
+            // would pass.
+            let layer = try XCTUnwrap(bar.layer.presentation(), "the bar was never drawn")
+            let drawnWindow = try XCTUnwrap(window.layer.presentation(), "the window was never drawn")
+            drawn.append(layer.convert(CGPoint.zero, to: drawnWindow).y)
             try await Task.sleep(for: .milliseconds(40))
         }
         XCTAssertEqual(try XCTUnwrap(drawn.max()), 350, accuracy: 0.5, "\(drawn)")

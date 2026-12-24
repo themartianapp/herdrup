@@ -129,6 +129,11 @@ final class UITestReset: ObservableObject {
         if UITestConfig.environment["HERDR_MOCK_COLUMN_WIDTH"] != "keep" {
             UserDefaults.standard.removeObject(forKey: ConversationColumnWidth.storageKey)
         }
+        // Every UI test starts with the sidebar shown and unpinned: both are saved, and a
+        // collapsed v3 sidebar is fully off screen, so one test that hid it would hide the roster
+        // and the section buttons from every later test on the same simulator.
+        UserDefaults.standard.removeObject(forKey: TerminalHomeView.sidebarMinimizedKey)
+        UserDefaults.standard.removeObject(forKey: TerminalHomeView.sidebarPinnedKey)
         // No prompts sent and no star card answered, unless `HERDR_MOCK_STAR_PROMPT=keep`.
         GitHubStarPrompt.resetForMockLaunch(UITestConfig.environment, in: .standard)
         // The default voice shortcut (⇧⌘Space), so a recorded one can't leak into the next test.
