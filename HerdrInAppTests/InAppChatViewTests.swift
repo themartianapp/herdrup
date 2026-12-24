@@ -15,7 +15,7 @@ final class InAppChatViewTests: InAppTestCase {
 
     private func openAgent(_ name: String) async throws {
         let row = await waitForLabel(name, timeout: 12)
-        XCTAssertNotNil(row, "the home should list \(name)")
+        assertFound(row, "the home should list \(name)")
         if let row { try await tap(row) }
     }
 

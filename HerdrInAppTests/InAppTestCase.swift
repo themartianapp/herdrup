@@ -21,7 +21,8 @@ class InAppTestCase: XCTestCase {
         UITestConfig.inAppTestBegan = true
         watchdog.start(test: name, limit: 90)
         try await super.setUp()
-        continueAfterFailure = false
+        // Leave `continueAfterFailure` on. Stopping at a failure makes XCTest run the async
+        // tearDown while the test still holds the main actor, and both then wait forever.
         animationsWereEnabled = UIView.areAnimationsEnabled
         UIView.setAnimationsEnabled(false)
     }
@@ -107,11 +108,13 @@ class InAppTestCase: XCTestCase {
 
     func require<T>(_ value: T?, _ message: String = "", file: StaticString = #filePath,
                     line: UInt = #line) throws -> T {
-        try XCTUnwrap(value, message, file: file, line: line)
+        if value == nil { NSLog("InAppTest: %@: %@", message, onScreen()) }
+        return try XCTUnwrap(value, message, file: file, line: line)
     }
 
     func assertFound(_ node: ElementSnapshot?, _ message: String = "", file: StaticString = #filePath,
                      line: UInt = #line) {
+        if node == nil { NSLog("InAppTest: %@: %@", message, onScreen()) }
         XCTAssertTrue(node != nil, message, file: file, line: line)
     }
 
@@ -165,12 +168,28 @@ class InAppTestCase: XCTestCase {
             ?? matches.first
     }
 
+    /// An agent's row is one element that reads "name, status, …". XCUITest also lists the
+    /// texts inside it; in the app only the row itself is there, so its name counts as its label.
+    private static func isLabelled(_ node: ElementSnapshot, _ label: String) -> Bool {
+        if node.label == label { return true }
+        return node.identifier?.hasPrefix("agent-row-") == true && node.label?.hasPrefix(label + ", ") == true
+    }
+
+    /// What is on screen, for a failure message.
+    private func onScreen() -> String {
+        let texts = allNodes().filter(\.isVisible).compactMap { node -> String? in
+            guard node.label != nil || node.identifier != nil else { return nil }
+            return "\(node.identifier ?? "-"): \((node.label ?? "").prefix(60))"
+        }
+        return "on screen: " + texts.joined(separator: " | ").prefix(3000)
+    }
+
     func node(id: String) -> ElementSnapshot? {
         node { $0.identifier == id }
     }
 
     func node(label: String, traits: UIAccessibilityTraits = []) -> ElementSnapshot? {
-        node { $0.label == label && $0.traits.contains(traits) }
+        node { Self.isLabelled($0, label) && $0.traits.contains(traits) }
     }
 
     func button(id: String) -> ElementSnapshot? {
@@ -197,7 +216,7 @@ class InAppTestCase: XCTestCase {
 
     func waitForLabel(_ label: String, traits: UIAccessibilityTraits = [],
                       timeout: TimeInterval = 10) async -> ElementSnapshot? {
-        await waitForNode(timeout: timeout) { $0.label == label && $0.traits.contains(traits) }
+        await waitForNode(timeout: timeout) { Self.isLabelled($0, label) && $0.traits.contains(traits) }
     }
 
     /// Waits until `condition()` returns true; returns false on timeout instead of throwing.
@@ -222,13 +241,24 @@ class InAppTestCase: XCTestCase {
     }
 
     func waitUntilGone(label: String, timeout: TimeInterval = 5) async -> Bool {
-        await waitUntilGone(timeout: timeout) { $0.label == label }
+        await waitUntilGone(timeout: timeout) { Self.isLabelled($0, label) }
     }
 
-    /// Taps the given snapshot's underlying `AccessibilityElement`.
+    /// Taps the element, dragging the content up first while it is below the fold (as XCUITest does).
     func tap(_ snapshot: ElementSnapshot) async throws {
-        watchdog.step("tap \(snapshot.identifier ?? snapshot.label ?? "element")")
-        try await hammer.fingerTap(at: snapshot.element)
+        let name = snapshot.identifier ?? snapshot.label ?? "element"
+        var target = snapshot
+        for _ in 0..<5 where !target.isVisible {
+            watchdog.step("scroll to \(name)")
+            let bounds = hammer.window.bounds
+            try await hammer.fingerDrag(from: CGPoint(x: bounds.midX, y: bounds.height * 0.8),
+                                        to: CGPoint(x: bounds.midX, y: bounds.height * 0.5), duration: 0.3)
+            try await hammer.waitUntilAnimationsAreFinished(timeout: 3)
+            // SwiftUI may have made a new element for the row.
+            target = node { $0.identifier == snapshot.identifier && $0.label == snapshot.label } ?? target
+        }
+        watchdog.step("tap \(name)")
+        try await hammer.fingerTap(at: target.element)
     }
 
     /// Types text into the current first responder with autocorrection/smart-punctuation off
