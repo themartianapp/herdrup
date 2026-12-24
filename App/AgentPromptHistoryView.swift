@@ -6,7 +6,7 @@ import SwiftUI
 /// and tapping any prompt jumps straight to it in `ChatView`.
 /// (The Agents list keeps using `PromptLogToolbarButton` for the cross-agent prompt log.)
 struct AgentPromptHistoryToolbarButton: View {
-    @ObservedObject var chatModel: ChatModel
+    let chatModel: ChatModel
     let client: HerdrClient
     let agentTitle: String
     /// The pane's one prompt-history availability input; no default. Unless it is `.chat` (e.g.
@@ -46,7 +46,7 @@ struct AgentPromptHistoryToolbarButton: View {
 /// (newest first) with timestamps and excerpts, plus a button to load earlier pages when
 /// `chatModel.hasOlder` is true. Strictly neutral rows using Herdrup design tokens.
 struct AgentPromptHistorySheet: View {
-    @ObservedObject var chatModel: ChatModel
+    let chatModel: ChatModel
     let client: HerdrClient
     let agentTitle: String
     let availability: AgentPromptHistoryAvailability

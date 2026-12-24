@@ -1526,7 +1526,7 @@ final class TopicDraft: ObservableObject {
 private struct TopicChat: View {
     let client: HerdrClient
     @ObservedObject var model: TopicsModel
-    @ObservedObject var chat: ChatModel
+    let chat: ChatModel
     let topic: AgentTopic
     let viewer: ChatViewer
     let eventsPaneID: String?
