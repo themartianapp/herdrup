@@ -57,10 +57,12 @@ final class PromptLogStore: ObservableObject {
     private var sequence = 0
     private var lastMachines: [GuestMachine] = []
     private var lastIncludeGuests = false
-    /// Monotonic counter bumped on each refresh; tracked per machine so a fast local
-    /// `prompt_log.changed` refresh does not discard an in-flight full peer refresh.
+    /// Monotonic counter bumped on each refresh; `appliedGeneration` tracks the newest applied
+    /// response per machine so a cancelled or failed newer refresh (e.g. quickly closing the
+    /// sheet) never discards an older in-flight refresh that succeeded (#1452), while a stale
+    /// older response still cannot overwrite a newer applied one.
     private var generation = 0
-    private var machineGeneration: [String: Int] = [:]
+    private var appliedGeneration: [String: Int] = [:]
     /// Bumped when `includeGuests` changes so an in-flight read for the old filter is dropped.
     private var filterGeneration = 0
     /// Skips federated peers known to lack `prompt_log` until re-probe, reachability change, or open.
@@ -123,7 +125,7 @@ final class PromptLogStore: ObservableObject {
             batchesByMachine = [:]
             peerFilter.reset()
             lastPeerSummaries = []
-            machineGeneration = [:]
+            appliedGeneration = [:]
             board = .empty
             badgeCount = 0
             return
@@ -148,9 +150,6 @@ final class PromptLogStore: ObservableObject {
         generation += 1
         let mine = generation
         let myFilter = filterGeneration
-        for target in targets {
-            machineGeneration[target.alias ?? ""] = mine
-        }
         sequence += 1
         let started = sequence
 
@@ -187,7 +186,7 @@ final class PromptLogStore: ObservableObject {
         var fresh = Set<String>()
         for result in results {
             let key = result.machine.alias ?? ""
-            guard activeKeys.contains(key), machineGeneration[key] == mine else { continue }
+            guard activeKeys.contains(key), mine > (appliedGeneration[key] ?? 0) else { continue }
             if let error = result.error {
                 if Self.isMissingFeature(error) {
                     // Peer daemon predates prompt_log: remember and skip it cleanly unless a
@@ -195,10 +194,12 @@ final class PromptLogStore: ObservableObject {
                     peerFilter.recordUnsupported(alias: result.machine.alias, at: finishedAt, startedSeq: started)
                     batchesByMachine.removeValue(forKey: key)
                 }
-                // Transient error: keep any stale batch for this machine.
+                // Transient error or cancellation: keep any stale batch and leave
+                // `appliedGeneration[key]` untouched so an older in-flight read can still land.
                 continue
             }
             if let list = result.list {
+                appliedGeneration[key] = mine
                 peerFilter.recordSupported(alias: result.machine.alias)
                 fresh.insert(key)
                 batchesByMachine[key] = PromptLogMachineBatch(
@@ -668,8 +669,12 @@ struct PromptLogSheet: View {
         // replaced theirs (Mark all read, the scroll view), and UI tests could not find them.
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("prompt-log-sheet")
-        .task {
-            await store.refreshOnOpen(client: client)
+        .onAppear {
+            // Detached from the sheet's view lifecycle so quickly dismissing the sheet does not
+            // cancel the store's refresh or discard newer unread replies (#1452).
+            Task { @MainActor in
+                await store.refreshOnOpen(client: client)
+            }
         }
     }
 
