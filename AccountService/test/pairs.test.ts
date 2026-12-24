@@ -558,7 +558,7 @@ describe("pair-request pushes", () => {
       capabilities.set(capability, device);
       expect((await call("PUT", "/v1/devices/self/push", device, { capability })).status).toBe(204);
     }
-    // A capability can only be stored by an iOS device; one in the table for a Mac is still never used.
+    // A capability can only be stored by a mobile device; one in the table for a Mac is still never used.
     await env.DB.prepare("INSERT INTO push_capabilities (device_id, account_id, capability, updated_ms) VALUES (?, ?, ?, ?)")
       .bind(mac.id, mac.accountId, `hpr1.${randomB64url(80)}`, Date.now())
       .run();
@@ -605,5 +605,21 @@ describe("pair-request pushes", () => {
     expect(await capabilityOf(down)).not.toBeNull();
     expect(await capabilityOf(erroring)).not.toBeNull();
     expect((await call("GET", `/v1/approvals/${pending.id}`, requester)).status).toBe(200);
+  });
+
+  it("allows Android devices to store push capabilities and receive pair-request pushes", async () => {
+    const requester = await party("macos", undefined, "Jerry's MacBook");
+    const android = await party("android", requester.accountId, "Jerry's Pixel");
+    const capability = `hpr1.${randomB64url(80)}`;
+    expect((await call("PUT", "/v1/devices/self/push", android, { capability })).status).toBe(204);
+    expect(await capabilityOf(android)).toBe(capability);
+    const sends = relay(() => 200);
+
+    const pending = await ask(requester);
+    await vi.waitFor(() => expect(sends).toHaveLength(1));
+    expect(sends[0].capability).toBe(capability);
+    expect(sends[0].payload.request_id).toBe(pending.id);
+    expect((await call("DELETE", "/v1/devices/self/push", android)).status).toBe(204);
+    expect(await capabilityOf(android)).toBeNull();
   });
 });

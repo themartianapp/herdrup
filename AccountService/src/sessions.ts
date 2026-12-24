@@ -22,7 +22,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const ACCESS_TOKEN = /^a1\.([A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{43})$/;
 const REFRESH_TOKEN = /^r1\.([A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{43})$/;
 
-export const PLATFORMS = ["ios", "ipados", "macos", "windows", "linux", "web"] as const;
+export const PLATFORMS = ["ios", "ipados", "android", "macos", "windows", "linux", "web"] as const;
 export type Platform = (typeof PLATFORMS)[number];
 
 export interface TokenPair {

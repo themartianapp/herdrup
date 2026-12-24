@@ -14,8 +14,8 @@ import { openAccountRequest } from "./auth";
 import type { Env } from "./env";
 import { errorResponse, log, readJsonObject } from "./http";
 
-/** The platforms the iOS app runs on: the only devices with an APNs token. */
-export const PUSH_PLATFORMS = ["ios", "ipados"];
+/** The mobile platforms that can register a PushRelay capability (APNs or FCM). */
+export const PUSH_PLATFORMS = ["ios", "ipados", "android"];
 /** PushRelay's own limit on a capability (MAX_CAPABILITY_LENGTH in PushRelay/src/relay.ts). */
 export const MAX_CAPABILITY_LENGTH = 512;
 const MAX_PUSH_BODY_BYTES = 1024;

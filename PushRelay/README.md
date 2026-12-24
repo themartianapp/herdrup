@@ -30,12 +30,13 @@ All bodies are JSON. Any other method or path returns 404.
 | Endpoint | Request | Responses |
 | --- | --- | --- |
 | `GET /v1/health` | none | 200 `{"ok":true,"version":"…"}` |
-| `POST /v1/enroll` | `{"kind":"device"\|"activity","token":"<hex>","environment":"production"\|"sandbox"}`, max 2 KB | 200 `{"capability":"hpr1.…"}`; 400 `invalid_request`; 429 `rate_limited` |
-| `POST /v1/send` | `{"capability","push_type":"alert"\|"liveactivity","priority":10\|5,"expiration"?,"collapse_id"?,"payload":{"aps":{…}}}`, max 8 KB | 200 `{"status":200,"apns_id":…}`; 410 when APNs says the token is gone (410 or `BadDeviceToken`); 502 for other APNs failures; 400 `invalid_request` / `invalid_capability` / `payload_too_large`; 429 `rate_limited` |
+| `POST /v1/enroll` | `{"kind":"device"\|"activity","token":"<hex>","environment":"production"\|"sandbox"}` (iOS/APNs) or `{"kind":"device","platform":"android","token":"<fcm-token>"}` (Android/FCM), max 2 KB | 200 `{"capability":"hpr1.…"}`; 400 `invalid_request`; 429 `rate_limited` |
+| `POST /v1/send` | `{"capability","push_type":"alert"\|"liveactivity","priority":10\|5,"expiration"?,"collapse_id"?,"payload":{"aps":{…}}}`, max 8 KB | 200 `{"status":200,"apns_id":…}` (APNs) or `{"status":200,"fcm_name":…}` (FCM); 410 when APNs/FCM says the token is gone; 502 for other upstream failures; 400 `invalid_request` / `invalid_capability` / `payload_too_large`; 429 `rate_limited` |
 
 Token rules:
-- A `device` token is 64–200 hex characters.
-- An `activity` token is 32–256 hex characters, so its sealed capability stays within the daemon's 512-character limit.
+- An iOS `device` token is 64–200 hex characters.
+- An iOS `activity` token is 32–256 hex characters, so its sealed capability stays within the daemon's 512-character limit.
+- An Android `device` token is 20–280 case-sensitive FCM token characters (`[A-Za-z0-9:_.-]`), also sealing within 512 characters.
 
 `alert` needs a `device` capability, and `liveactivity` needs an `activity`
 capability. The serialized `payload` can be at most 4096 bytes.
@@ -53,6 +54,7 @@ If you rotate that key, every enrolled device has to enroll again.
 | `APNS_KEY_P8` | PEM text of the APNs `.p8` key |
 | `APNS_KEY_ID` | Key ID of that key |
 | `APNS_TEAM_ID` | Apple team ID |
+| `FCM_SERVICE_ACCOUNT_JSON` | Google Firebase service-account JSON (`project_id`, `client_email`, `private_key`) for Android FCM HTTP v1 |
 | `RELAY_SEAL_KEY` | base64 of 32 random bytes (`openssl rand -base64 32`) |
 
 `wrangler.toml` declares two rate-limit bindings:
