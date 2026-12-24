@@ -17,8 +17,9 @@ final class SessionTerminalsStore {
     /// Plain-shell terminals from the latest `pane.list`, in server order.
     private(set) var terminals: [SessionTerminal] = []
     /// Lightweight scoping identity for live agents on this connection, used to include
-    /// folder-peer terminals in the chat toolbar without extra network requests or row redraws.
-    @ObservationIgnored private(set) var agentOwners: [SideTerminalOwnerByName] = []
+    /// folder-peer terminals in the chat toolbar without extra network requests. Observed, so
+    /// an open toolbar follows a roster that arrives after `pane.list`; no list row reads it.
+    private(set) var agentOwners: [SideTerminalOwnerByName] = []
     /// Authoritative availability of `pane.list` (pending, failed with last-known IDs, loaded, or unsupported).
     private(set) var listState: SideTerminalListState = .pending
 
