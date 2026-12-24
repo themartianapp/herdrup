@@ -765,6 +765,8 @@ struct TopicsPane: View {
     let onOpenTerminal: () -> Void
     /// The host's column toggle (the page's Topics switch); nil folds the column here.
     var onToggleColumn: (() -> Void)? = nil
+    /// Opens Settings directly on the Voice page (e.g. from the Listen setup notice).
+    var onOpenVoiceSettings: (() -> Void)? = nil
 
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var scenePhase
@@ -912,7 +914,8 @@ struct TopicsPane: View {
                   showsBack: compact,
                   onOpenInbox: onOpenInbox,
                   onShowColumn: !compact && model.columnHidden ? toggleColumn : nil,
-                  onOpenTerminal: onOpenTerminal, draft: model.draft(for: topic.id))
+                  onOpenTerminal: onOpenTerminal, onOpenVoiceSettings: onOpenVoiceSettings,
+                  draft: model.draft(for: topic.id))
             .id(topic.id)
     }
 }
@@ -1540,6 +1543,7 @@ private struct TopicChat: View {
     /// iPad, column folded: "Topics ⌥⌘T" at the header's left brings the column back.
     let onShowColumn: (() -> Void)?
     let onOpenTerminal: () -> Void
+    let onOpenVoiceSettings: (() -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var keyboard = ComposerKeyboard()
@@ -1614,10 +1618,18 @@ private struct TopicChat: View {
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { noteHeight = $0 }
                         .onDisappear { noteHeight = 0 }
                 }
-                composer
-                    .environment(\.composerEditorRoom, composerRoom)
-                    .padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 8)
-                    .conversationColumn()
+                ChatListenComposerSwap(
+                    enabled: isActive,
+                    hasDraft: !draft.reply.isEmpty,
+                    cardInsets: EdgeInsets(top: 4, leading: 12, bottom: 8, trailing: 12),
+                    onShow: { focused = false },
+                    onOpenVoiceSettings: onOpenVoiceSettings
+                ) {
+                    composer
+                        .environment(\.composerEditorRoom, composerRoom)
+                        .padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 8)
+                }
+                .conversationColumn()
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { pageHeight = $0 }
