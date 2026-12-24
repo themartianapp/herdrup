@@ -805,26 +805,25 @@ public struct PromptLogPeerFilter: Equatable, Sendable {
     }
 
     /// Clears cached unsupported peers whose `PeerSummary.reachability` changed (e.g. peer
-    /// restarted/upgraded and reconnected), stamping `clearedSeq` so an in-flight refresh's stale
-    /// `unsupported` answer cannot re-poison them. Peers absent from `next` (e.g. a saved federated
-    /// machine with zero agents on the board) are left untouched; `prune(keepingAliases:)` handles
-    /// removed machines.
+    /// restarted/upgraded and reconnected), and ALWAYS stamps `clearedSeq` for any peer whose
+    /// reachability changed — even when `unsupportedAt` is still empty — so a stale `unsupported`
+    /// reply from an in-flight first probe cannot poison a peer that upgraded mid-probe (#1451).
+    /// Peers absent from `next` (e.g. a saved federated machine with zero agents on the board)
+    /// are left untouched; `prune(keepingAliases:)` handles removed machines (#1309).
     @discardableResult
     public mutating func clearReconnected(
         previous: [PeerSummary],
         next: [PeerSummary],
         seq: Int
     ) -> [String] {
-        guard !unsupportedAt.isEmpty else { return [] }
         let prevByAlias = Dictionary(uniqueKeysWithValues: previous.map { ($0.alias, $0.reachability) })
-        let nextByAlias = Dictionary(uniqueKeysWithValues: next.map { ($0.alias, $0.reachability) })
         var cleared: [String] = []
-        for alias in Array(unsupportedAt.keys) {
-            guard let after = nextByAlias[alias] else { continue }
-            if prevByAlias[alias] != after {
-                unsupportedAt.removeValue(forKey: alias)
-                clearedSeq[alias] = seq
-                cleared.append(alias)
+        for peer in next {
+            if prevByAlias[peer.alias] != peer.reachability {
+                clearedSeq[peer.alias] = seq
+                if unsupportedAt.removeValue(forKey: peer.alias) != nil {
+                    cleared.append(peer.alias)
+                }
             }
         }
         return cleared
