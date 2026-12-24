@@ -16,6 +16,7 @@ struct SharedMachineHomeView: View {
     @StateObject private var inbox: GuestGramInbox
     @State private var settingsAccess: GuestAccess?
     @State private var settingsConnection: GuestConnection?
+    @State private var settingsRoute: SettingsRouteRequest?
     /// What each grant's row last read, so the Settings list tells apart agents that share
     /// a name.
     @State private var statuses = GuestShareStatusBoard()
@@ -117,6 +118,7 @@ struct SharedMachineHomeView: View {
                             ForEach(peers) { peer in
                                 GuestHomeView(access: peer, connect: { try inbox.connection(for: peer) }, inbox: inbox,
                                               onOpenGram: { _ in tab = .gram },
+                                              onOpenVoiceSettings: { openVoiceSettings(for: $0) },
                                               embedded: true, onBack: nil, onLeave: leftShare,
                                               statusBoard: statuses,
                                               onPaneOpen: { homeSwitch.setHold($0, for: peer.id, inSingleHome: false) })
@@ -142,6 +144,7 @@ struct SharedMachineHomeView: View {
                 NavigationStack {
                     List(peers) { peer in
                         Button {
+                            settingsRoute = nil
                             settingsConnection = try? connect(peer)
                             settingsAccess = peer
                         } label: {
@@ -175,7 +178,8 @@ struct SharedMachineHomeView: View {
                                 },
                                 onConnectOwnMachine: onConnectOwnMachine.map { connect -> () -> Void in { settingsAccess = nil; connect() } })),
                              agents: [], host: peer.machineLabel,
-                             onClose: { settingsAccess = nil })
+                             onClose: { settingsAccess = nil; settingsRoute = nil },
+                             routeRequest: settingsRoute)
             }
             .transformEnvironment(\.chatCoveredAbove) { [covered = settingsAccess != nil] in
                 $0 = $0 || covered
@@ -189,6 +193,13 @@ struct SharedMachineHomeView: View {
                 Text(syncedOpenError ?? "")
             }
         }
+    }
+
+    private func openVoiceSettings(for peer: GuestAccess) {
+        tab = .settings
+        settingsRoute = SettingsRouteRequest(section: .voice)
+        settingsConnection = try? connect(peer)
+        settingsAccess = peer
     }
 
     /// An unopened account-synced share on this machine: folder shares render as a folder row

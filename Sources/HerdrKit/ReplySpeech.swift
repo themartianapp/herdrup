@@ -1022,12 +1022,21 @@ public enum ReplyListenRemoteAction: Equatable, Sendable {
     case reject(cleanupStaleSession: Bool)
 }
 
+/// Action `ReplyListener.listen` takes after resolving the saved OpenRouter API key.
+public enum ReplyListenStartAction: Equatable, Sendable {
+    /// Synthesize with OpenRouter using the trimmed non-empty API key.
+    case synthesizeWithOpenRouter(apiKey: String)
+    /// No saved OpenRouter API key: show the setup notice without playing audio.
+    case needsOpenRouterSetup
+}
+
 /// Playback lifecycle phase evaluated by `ReplyListenPolicy`.
 public enum ReplyListenPhase: Equatable, Sendable {
     case idle
     case preparing
     case playing
     case paused(source: ReplyListenPauseSource, pausedAt: TimeInterval)
+    case needsSetup
     case failed
 }
 
@@ -1037,6 +1046,17 @@ public enum ReplyListenPolicy {
     /// Maximum time (seconds) a lock-screen/remote pause remains resumable from remote controls.
     /// After this window, remote Play will not wake up an old reply (e.g. on car Bluetooth connect).
     public static let remotePauseTimeout: TimeInterval = 300
+
+    /// Decides how Listen begins given the saved OpenRouter API key from Keychain.
+    /// Missing or whitespace-only keys show the setup notice instead of silently falling back
+    /// to the on-device voice.
+    public static func startAction(apiKey: String?) -> ReplyListenStartAction {
+        guard let trimmed = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return .needsOpenRouterSetup
+        }
+        return .synthesizeWithOpenRouter(apiKey: trimmed)
+    }
 
     /// Returns whether a `.paused(source: .remote, ...)` phase is still within its resume window.
     private static func isFreshRemotePause(
@@ -1054,7 +1074,7 @@ public enum ReplyListenPolicy {
         now: TimeInterval
     ) -> ReplyListenRemoteCommandState {
         switch phase {
-        case .idle, .preparing, .failed:
+        case .idle, .preparing, .needsSetup, .failed:
             return .disabled
         case .playing:
             return ReplyListenRemoteCommandState(
@@ -1098,7 +1118,7 @@ public enum ReplyListenPolicy {
         now: TimeInterval
     ) -> ReplyListenRemoteAction {
         switch phase {
-        case .idle, .preparing, .failed:
+        case .idle, .preparing, .needsSetup, .failed:
             return .reject(cleanupStaleSession: false)
         case .playing:
             switch command {
@@ -1133,11 +1153,12 @@ public enum ReplyListenPolicy {
     ///   while on the agent list.
     /// - `.paused`: must stop so an invisible paused session cannot linger off-chat or be woken
     ///   by remote Play.
+    /// - `.needsSetup`: clears the setup notice when leaving chat.
     /// - `.failed`: clears stale error state when leaving chat.
     /// - `.playing`: stays active so a user who deliberately started Listen can keep listening.
     public static func shouldStopWhenChatHidden(phase: ReplyListenPhase) -> Bool {
         switch phase {
-        case .preparing, .paused, .failed:
+        case .preparing, .paused, .needsSetup, .failed:
             return true
         case .idle, .playing:
             return false
