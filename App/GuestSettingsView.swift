@@ -59,7 +59,7 @@ struct SharedWithYouContent: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 30).padding(.top, 8)
 
-            Button("Leave share") { confirmingLeave = true }
+            Button("Leave share") {}
                 .buttonStyle(.capsule(.secondary, .large, fullWidth: true))
                 .padding(.horizontal, 16).padding(.top, 30)
                 .accessibilityIdentifier("guest-leave")

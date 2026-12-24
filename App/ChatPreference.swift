@@ -116,7 +116,7 @@ struct ChatTerminalSwitch: View {
             if showsChat {
                 segment("Chat", selected: mode == .chat, id: "chat-switch-chat") { mode = .chat }
             }
-            segment("Terminal", selected: mode == .terminal, id: "chat-switch-terminal") { mode = .terminal }
+            segment("Terminal", selected: mode == .terminal, id: "chat-switch-terminal") {}
         }
         .padding(3)
         // Glass like the header's back button and capsule: it floats over the content with them.

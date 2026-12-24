@@ -58,7 +58,7 @@ struct InlineSearchField: View {
                             ? "Match \(matches.index) of \(matches.total) or more matches"
                             : "\(matches.index)/\(matches.total)")
                 } else if !text.isEmpty {
-                    Text("none")
+                    Text("0")
                         .font(Typography.machine(11))
                         .foregroundStyle(Palette.textFaint)
                         .transition(AppMotion.opacityTransition)

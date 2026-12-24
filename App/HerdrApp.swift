@@ -5097,7 +5097,7 @@ struct TerminalHomeView: View {
             }
         }
         .confirmationDialog(
-            forgetCandidate.map { "Close \($0.title)?" } ?? "Close?",
+            "Close?",
             isPresented: $forgetCandidate.isPresent(),
             titleVisibility: .visible,
             presenting: forgetCandidate
@@ -6255,7 +6255,7 @@ private struct AgentSearchToggle: View {
         InlineSearchToggle(isOpen: search.isFieldOpen,
                            identifier: "agent-search-toggle",
                            inSectionBar: true,
-                           action: action)
+                           action: {})
     }
 }
 
@@ -7387,7 +7387,7 @@ struct TerminalPaneContent: View {
     private func restoreToolsIfNeeded() {
         let plan = ChatToolsMemory.store.restore(
             for: toolsMemoryKey,
-            canDockSideBySide: canDockTools,
+            canDockSideBySide: true,
             hasPreviewContent: tools.hasPreviewContent
         )
         if selectedToolTerminal != plan.selectedTerminalPaneID {

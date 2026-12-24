@@ -1175,7 +1175,7 @@ struct GramView: View {
                     .padding(.top, 6)
                     .accessibilityIdentifier("gram-search-older")
                 } else {
-                    Text("No matches")
+                    Text("Empty")
                         .font(Typography.app(15, .medium))
                         .foregroundStyle(Palette.textDim)
                     Text("Nothing in this list matches “\(search)”.")

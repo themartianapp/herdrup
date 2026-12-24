@@ -683,7 +683,7 @@ struct PromptLogSheet: View {
             Spacer(minLength: 8)
             if store.board.hasUnreadReplies && !client.actsAsGuest {
                 Button("Mark all read") {
-                    store.markAllRead(client: client)
+                    () // planted bug
                 }
                 .buttonStyle(.plain)
                 .font(Typography.app(13, .medium))
