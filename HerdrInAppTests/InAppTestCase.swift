@@ -81,26 +81,38 @@ class InAppTestCase: XCTestCase {
                 return key
             }
             let waited = Date().timeIntervalSince(start)
-            if waited >= 15, !asked {
-                // A host started in the background has no scene until something asks for one.
+            if waited >= 3, !asked {
+                // Xcode sometimes starts the host in the background, where it never gets a scene.
                 asked = true
-                states.append("after 15 s: \(UITestConfig.hostState())")
-                UIApplication.shared.activateSceneSession(for: UISceneSessionActivationRequest()) { error in
-                    NSLog("InAppTest: no scene: %@", String(describing: error))
-                }
+                states.append("after 3 s: \(UITestConfig.hostState())")
+                bringToFront()
             }
-            if waited >= 30 {
-                states.append("15 s after asking for a scene: \(UITestConfig.hostState())")
-                throw HarnessError.noWindow(states.joined(separator: " | "))
+            if waited >= 13 {
+                states.append("10 s after asking to come to the front: \(UITestConfig.hostState())")
+                NSLog("InAppTest: %@", states.joined(separator: " | "))
+                // No later test in this process would get one either. Xcode starts the host again.
+                fatalError("the app was started in the background and has no window")
             }
             try await Task.sleep(for: .milliseconds(50))
         }
     }
 
+    /// Asks the simulator to open the app it is already running. Private API, in the test bundle only.
+    private func bringToFront() {
+        let shared = NSSelectorFromString("defaultWorkspace")
+        let open = NSSelectorFromString("openApplicationWithBundleID:")
+        guard let type = NSClassFromString("LSApplicationWorkspace") as? NSObject.Type, type.responds(to: shared),
+              let workspace = type.perform(shared)?.takeUnretainedValue() as? NSObject, workspace.responds(to: open)
+        else { return NSLog("InAppTest: cannot ask to come to the front") }
+        typealias Open = @convention(c) (NSObject, Selector, NSString) -> Bool
+        let call = unsafeBitCast(workspace.method(for: open), to: Open.self)
+        let accepted = call(workspace, open, (Bundle.main.bundleIdentifier ?? "") as NSString)
+        NSLog("InAppTest: asked to come to the front, accepted %d", accepted ? 1 : 0)
+    }
+
     private enum HarnessError: Error {
         /// The app did not start with the resettable root (`UITestConfig.hostsInAppTests`).
         case plainApp
-        case noWindow(String)
         case reset(String)
     }
 
@@ -168,11 +180,12 @@ class InAppTestCase: XCTestCase {
             ?? matches.first
     }
 
-    /// An agent's row is one element that reads "name, status, …". XCUITest also lists the
-    /// texts inside it; in the app only the row itself is there, so its name counts as its label.
+    /// An agent's row is one element that reads "Initial J, needs you, jarvis, …". XCUITest also
+    /// lists the texts inside it; in the app only the row itself is there, so each part counts.
     private static func isLabelled(_ node: ElementSnapshot, _ label: String) -> Bool {
         if node.label == label { return true }
-        return node.identifier?.hasPrefix("agent-row-") == true && node.label?.hasPrefix(label + ", ") == true
+        guard node.identifier?.hasPrefix("agent-row-") == true, let text = node.label else { return false }
+        return text.components(separatedBy: ", ").contains(label)
     }
 
     /// What is on screen, for a failure message.
