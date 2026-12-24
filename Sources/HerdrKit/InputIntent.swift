@@ -179,6 +179,30 @@ public struct InputRouter: Sendable {
         }
     }
 
+    /// Plain keys whose byte sequence never depends on terminal cursor mode and
+    /// never aborts an agent turn. In Terminal mode (when the pane's live
+    /// `PaneInputSender` is available), these go straight onto the pane's ordered
+    /// byte stream alongside direct typing so tap order equals byte order.
+    ///
+    /// Escape, arrows, and Home/End/PageUp/PageDown stay on `agent.send_keys` for
+    /// named agents so the server encodes them for the pane's cursor mode and
+    /// records turn aborts.
+    public static func plainKeyBytes(for keys: [String]) -> String? {
+        guard !keys.isEmpty else { return nil }
+        var bytes = ""
+        for raw in keys {
+            guard let canonical = canonicalKey(raw) else { return nil }
+            switch canonical {
+            case "Enter": bytes.append("\r")
+            case "Tab": bytes.append("\t")
+            case "Backspace": bytes.append("\u{7f}")
+            case "Space": bytes.append(" ")
+            default: return nil
+            }
+        }
+        return bytes
+    }
+
     /// The terminal byte sequence for an allowed named key, or nil if the name is
     /// not one we send. Used to deliver a keycap to a pane with no agent (a shell /
     /// TUI) as raw bytes via `pane.send_text`, since `agent.send_keys` needs an

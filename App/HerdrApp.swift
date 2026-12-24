@@ -9404,9 +9404,48 @@ struct TerminalPaneContent: View {
                 reply += " " + clearedReply
             }
         }
-        // Keep rapid taps responsive, but dispatch their writes in order. A failure
-        // cancels keys already queued behind it rather than silently changing a chord.
         if isKeyAction {
+            let targetPane: String
+            switch plan {
+            case .rawText(let pane, _), .keys(let pane, _): targetPane = pane
+            default: targetPane = paneID
+            }
+            // In Terminal mode (or the side terminal) with a mounted live pane and no
+            // Chat recovery guard, enqueue synchronously onto the pane's `PaneInputSender`
+            // so keycap taps and direct keyboard typing share one FIFO order.
+            let canUseInputBox = ((!showingChat && mountsTerminal) || forSideTerminal)
+                && recoveryEpoch == nil && terminalInput.isAvailable(for: targetPane)
+            if canUseInputBox {
+                let receipt: PaneInputSender.DeliveryReceipt
+                switch plan {
+                case .rawText(_, let text):
+                    receipt = terminalInput.enqueue(text)
+                case .keys(let pane, let keys):
+                    if let bytes = InputRouter.plainKeyBytes(for: keys) {
+                        receipt = terminalInput.enqueue(bytes)
+                    } else {
+                        receipt = terminalInput.enqueueBarrier {
+                            try await client.sendKeys(pane: pane, keys: keys)
+                        }
+                    }
+                default:
+                    return
+                }
+                Task { @MainActor in
+                    do {
+                        try await receipt.wait()
+                        setActionNote(nil)
+                        onKeyOutcome?(nil)
+                    } catch PaneInputSender.DeliveryError.stopped where paneID != targetPane {
+                        // Pane was switched before ack; do not show a stale note on the new pane.
+                    } catch {
+                        let message = TerminalKeyQueue.failureMessage(for: error, cancelledLaterKeys: false)
+                        setActionNote(message)
+                        onKeyOutcome?(message)
+                    }
+                }
+                return
+            }
             keyQueue.enqueue(
                 operation: {
                     if let outgoingModel, let outgoingID,
@@ -9424,19 +9463,7 @@ struct TerminalPaneContent: View {
                                 return
                             }
                         }
-                        // Route raw/unmanaged/direct-byte keycaps through the pane's ordered
-                        // `PaneInputSender` (`pane.input.stream` when open, else `pane.send_text`)
-                        // INSIDE this single `keyQueue` ordering boundary so they stay strictly
-                        // ordered against `.keys` (`agent.send_keys`) and surface unacked delivery
-                        // uncertainty back to `actionNote` cleanly. Named-agent `.keys` plans stay
-                        // on validated `agent.send_keys` below.
-                        let canUseInputBox = ((!showingChat && mountsTerminal) || forSideTerminal)
-                            && recoveryEpoch == nil && terminalInput.isAvailable(for: pane)
-                        if canUseInputBox {
-                            try await terminalInput.send(text)
-                        } else {
-                            try await client.sendText(pane: pane, text: text)
-                        }
+                        try await client.sendText(pane: pane, text: text)
                         outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
                         if recoveryEpoch == nil || actionNoteEpoch == recoveryEpoch {
                             setActionNote(nil)
