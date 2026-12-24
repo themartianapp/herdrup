@@ -153,4 +153,57 @@ final class ReplyListenTests: XCTestCase {
         XCTAssertTrue(poll(4, every: 0.1) { !player.exists }, "Mini player should disappear after Stop")
         XCTAssertEqual(draft.value as? String, "guest draft kept")
     }
+
+    func testListenWithoutKeyShowsSetupNoticeAndBothActions() {
+        let app = launch(fixture: "no-key")
+
+        let player = app.descendants(matching: .any)["listen-player"].firstMatch
+        XCTAssertFalse(player.exists, "Mini player must stay hidden before Listen is tapped")
+
+        visibleListenButton(app).tap()
+
+        XCTAssertTrue(player.exists(within: 5), app.debugDescription)
+        let status = app.staticTexts["listen-status"].firstMatch
+        XCTAssertTrue(status.exists(within: 5), app.debugDescription)
+        XCTAssertEqual(status.label, "To listen to replies, set up OpenRouter in Settings › Voice.")
+        XCTAssertFalse(app.buttons["listen-play-pause"].firstMatch.exists,
+                       "Listen without an OpenRouter key must not start playback")
+
+        let openVoiceSettings = app.buttons["listen-open-voice-settings"].firstMatch
+        let useDeviceVoice = app.buttons["listen-device-voice"].firstMatch
+        let stopButton = app.buttons["listen-stop"].firstMatch
+        XCTAssertTrue(openVoiceSettings.waitForHittable(timeout: 5), app.debugDescription)
+        XCTAssertTrue(useDeviceVoice.waitForHittable(timeout: 5), app.debugDescription)
+        XCTAssertTrue(stopButton.waitForHittable(timeout: 5), app.debugDescription)
+        record(app, "Listen - needs setup")
+
+        // Dismissable like the failed state, and tapping Listen again shows the notice again.
+        stopButton.tap()
+        XCTAssertTrue(poll(4, every: 0.1) { !player.exists }, "Setup notice should dismiss on stop")
+
+        visibleListenButton(app).tap()
+        XCTAssertTrue(useDeviceVoice.waitForHittable(timeout: 5), app.debugDescription)
+
+        // Second action: reads this reply with the free on-device voice.
+        useDeviceVoice.tap()
+        let playPause = app.buttons["listen-play-pause"].firstMatch
+        XCTAssertTrue(playPause.waitForHittable(timeout: 5), app.debugDescription)
+        XCTAssertTrue(poll(4, every: 0.1) {
+            status.exists && status.label.contains("Playing") && status.label.contains("Device voice")
+        }, "Expected Playing · Device voice status, got \(status.label)")
+
+        XCTAssertTrue(stopButton.waitForHittable(timeout: 5), app.debugDescription)
+        stopButton.tap()
+        XCTAssertTrue(poll(4, every: 0.1) { !player.exists }, "Player should dismiss on stop")
+
+        // Primary action: opens Settings directly on the Voice page.
+        visibleListenButton(app).tap()
+        XCTAssertTrue(openVoiceSettings.waitForHittable(timeout: 5), app.debugDescription)
+        openVoiceSettings.tap()
+
+        let openRouterEngine = app.buttons["voice-engine-openrouter"].firstMatch
+        XCTAssertTrue(openRouterEngine.waitForHittable(timeout: 8),
+                      "Open Voice settings should land directly on Settings › Voice: \(app.debugDescription)")
+        record(app, "Listen - opened Voice settings")
+    }
 }

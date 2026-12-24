@@ -86,6 +86,8 @@ struct GuestHomeView: View {
     @ObservedObject var inbox: GuestGramInbox
     /// Embedded in a machine's list: the parent's Gram tab opens on this agent.
     let onOpenGram: ((GuestAccess) -> Void)?
+    /// Embedded in a machine's list: opens Settings › Voice for this share after the pane closes.
+    let onOpenVoiceSettings: ((GuestAccess) -> Void)?
 
     enum Tab: Hashable { case agents, gram, settings }
 
@@ -118,6 +120,10 @@ struct GuestHomeView: View {
     @State private var avatars = AgentAvatarDirectory()
     @State private var tab: Tab = .agents
     @State private var showingPane = false
+    /// One-shot navigation request into Settings › Voice for the non-embedded tab host.
+    @State private var settingsRoute: SettingsRouteRequest?
+    /// Embedded pane closed specifically to open Voice settings once the cover dismisses.
+    @State private var pendingVoiceSettings = false
     /// The agent screen's tab; a tapped push picks it.
     @State private var paneTab: GuestPaneTab = .terminal
     @State private var confirmingRemove = false
@@ -144,6 +150,7 @@ struct GuestHomeView: View {
 
     init(access: GuestAccess, connect: @escaping () throws -> GuestConnection,
          inbox: GuestGramInbox, onOpenGram: ((GuestAccess) -> Void)? = nil,
+         onOpenVoiceSettings: ((GuestAccess) -> Void)? = nil,
          pollInterval: Duration = .seconds(5), embedded: Bool = false,
          onBack: (() -> Void)?, onConnectOwnMachine: (() -> Void)? = nil,
          onLeave: @escaping () -> Void, statusBoard: GuestShareStatusBoard? = nil,
@@ -152,6 +159,7 @@ struct GuestHomeView: View {
         self.connect = connect
         self.inbox = inbox
         self.onOpenGram = onOpenGram
+        self.onOpenVoiceSettings = onOpenVoiceSettings
         self.pollInterval = pollInterval
         self.embedded = embedded
         self.onBack = onBack
@@ -186,6 +194,18 @@ struct GuestHomeView: View {
         }
     }
 
+    private func openVoiceSettings() {
+        if embedded {
+            pendingVoiceSettings = true
+            showingPane = false
+        } else {
+            settingsRoute = SettingsRouteRequest(section: .voice)
+            tab = .settings
+            showingPane = false
+            onOpenVoiceSettings?(liveAccess)
+        }
+    }
+
     private func pane(_ connection: GuestConnection, close: @escaping () -> Void) -> some View {
         let base = liveAccess
         let current: GuestAccess
@@ -198,6 +218,7 @@ struct GuestHomeView: View {
                              agentBinding: connection.agentBinding,
                              tab: $paneTab, gramUnread: inbox.unread(current.id),
                              onOpenGram: hasGram ? { openGram() } : nil,
+                             onOpenVoiceSettings: { openVoiceSettings() },
                              // The machine home's probes cover the inline pane; a full-screen cover
                              // (embedded) hides them, so the pane draws its own there.
                              callProbes: embedded, onClose: close)
@@ -212,7 +233,12 @@ struct GuestHomeView: View {
         Group {
             if embedded {
                 content
-                    .fullScreenCover(isPresented: $showingPane) {
+                    .fullScreenCover(isPresented: $showingPane, onDismiss: {
+                        if pendingVoiceSettings {
+                            pendingVoiceSettings = false
+                            onOpenVoiceSettings?(liveAccess)
+                        }
+                    }) {
                         if let connection { pane(connection) { showingPane = false } }
                     }
             } else {
@@ -230,7 +256,8 @@ struct GuestHomeView: View {
                 SettingsView(mode: .guest(GuestSettingsShare(access: liveAccess, fingerprint: connection?.fingerprint,
                                                             client: connection?.client, onLeave: leave,
                                                             onConnectOwnMachine: onConnectOwnMachine)),
-                             agents: [], host: liveAccess.machineLabel)
+                             agents: [], host: liveAccess.machineLabel,
+                             routeRequest: settingsRoute)
                     .tag(Tab.settings)
                     .tabItem { Label("Settings", systemImage: "gearshape") }
             }

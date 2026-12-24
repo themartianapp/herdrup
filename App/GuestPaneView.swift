@@ -17,6 +17,8 @@ struct GuestPaneView: View {
     let gramUnread: Int
     /// Opens the Gram tab with this agent's row selected; nil where no Gram inbox exists.
     let onOpenGram: (() -> Void)?
+    /// Opens Settings directly on the Voice page (e.g. from the Listen setup notice).
+    let onOpenVoiceSettings: (() -> Void)?
     /// DEBUG: draw the `guest-forbidden-calls` / `guest-host-calls` probes. Off where the
     /// guest shell around the pane already draws them (`GuestGramProbes`), so each identifier
     /// is on screen once.
@@ -28,6 +30,7 @@ struct GuestPaneView: View {
     init(client: HerdrClient, access: GuestAccess, features: GuestFeaturesModel,
          agentBinding: GuestAgentBindingModel = GuestAgentBindingModel(),
          tab: Binding<GuestPaneTab>, gramUnread: Int = 0, onOpenGram: (() -> Void)? = nil,
+         onOpenVoiceSettings: (() -> Void)? = nil,
          callProbes: Bool = true, onClose: @escaping () -> Void) {
         let initial = access.isFolder ? access : access.effective(with: agentBinding.latest)
         self.client = client
@@ -39,6 +42,7 @@ struct GuestPaneView: View {
         _tab = tab
         self.gramUnread = gramUnread
         self.onOpenGram = onOpenGram
+        self.onOpenVoiceSettings = onOpenVoiceSettings
         self.callProbes = callProbes
         self.onClose = onClose
     }
@@ -1088,7 +1092,8 @@ struct GuestPaneView: View {
                         enabled: showingChat,
                         hasDraft: !reply.isEmpty,
                         cardInsets: EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12),
-                        onShow: { replyFocused = false }
+                        onShow: { replyFocused = false },
+                        onOpenVoiceSettings: onOpenVoiceSettings
                     ) {
                         composer
                     }
