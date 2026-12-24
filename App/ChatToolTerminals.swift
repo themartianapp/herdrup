@@ -271,6 +271,8 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
                         failure = nil
                     } catch PaneInputSender.DeliveryError.stopped where selected != targetPane {
                         // Switched away from this shell before ack.
+                    } catch PaneInputSender.DeliveryError.cancelled {
+                        // An earlier tap failed and its note already says so.
                     } catch {
                         failure = TerminalKeyQueue.failureMessage(for: error, cancelledLaterKeys: false)
                     }
@@ -299,6 +301,8 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
                         failure = nil
                     } catch PaneInputSender.DeliveryError.stopped where selected != targetPane {
                         // Switched away from this shell before ack.
+                    } catch PaneInputSender.DeliveryError.cancelled {
+                        // An earlier tap failed and its note already says so.
                     } catch {
                         failure = TerminalKeyQueue.failureMessage(for: error, cancelledLaterKeys: false)
                     }

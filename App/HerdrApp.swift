@@ -9433,6 +9433,8 @@ struct TerminalPaneContent: View {
                 reply += " " + clearedReply
             }
         }
+        // Keep rapid taps responsive, but dispatch their writes in order. A failure
+        // cancels keys already queued behind it rather than silently changing a chord.
         if isKeyAction {
             let targetPane: String
             switch plan {
@@ -9467,6 +9469,8 @@ struct TerminalPaneContent: View {
                         onKeyOutcome?(nil)
                     } catch PaneInputSender.DeliveryError.stopped where paneID != targetPane {
                         // Pane was switched before ack; do not show a stale note on the new pane.
+                    } catch PaneInputSender.DeliveryError.cancelled {
+                        // An earlier tap failed and its note already says so; this one never left.
                     } catch {
                         let message = TerminalKeyQueue.failureMessage(for: error, cancelledLaterKeys: false)
                         setActionNote(message)
@@ -9536,8 +9540,17 @@ struct TerminalPaneContent: View {
             return
         }
         sending = true
+        // Key-row taps made before this send, to the same pane, land first, whether or
+        // not they succeed (an Escape must not be overtaken by the prompt).
+        let sendPane: String
+        switch plan {
+        case .prompt(let pane, _), .text(let pane, _): sendPane = pane
+        default: sendPane = paneID
+        }
+        let earlierTaps = terminalInput.queuedTaps(for: sendPane)
         Task {
             await keyQueue.waitForPending()
+            await earlierTaps.settle(within: PaneInputSender.queuedTapsWaitLimit)
             defer { sending = false }
             if let outgoingModel, let outgoingID,
                !(await outgoingModel.prepareOutgoing(outgoingID, client: client, requireSnapshot: false)) {
@@ -9637,8 +9650,10 @@ struct TerminalPaneContent: View {
                 text: "Attachment from the terminal composer.", to: target, attachment: attachment
             ).id
         })
+        let earlierTaps = terminalInput.queuedTaps(for: paneID)
         Task {
             await keyQueue.waitForPending()
+            await earlierTaps.settle(within: PaneInputSender.queuedTapsWaitLimit)
             replyFailedAttachmentID = nil
             defer { sending = false; replySendingAttachmentID = nil }
             if let outgoingModel, let outgoingID,

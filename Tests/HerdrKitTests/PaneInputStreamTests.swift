@@ -747,25 +747,26 @@ final class PaneInputSenderTests: XCTestCase {
         try? await Task.sleep(nanoseconds: 20_000_000)
         XCTAssertEqual(frames(bridge).map(\.text), ["ab"], "bytes must stay held while Escape is in flight")
 
-        // Escape finishes: "cd\r" goes out as frame 2; Up waits for frame 2's ack.
+        // Escape finishes: typed "cd" and the tapped Enter go out at once as frames 2 and 3
+        // (a tap is its own frame); Up waits for their acks.
         releaseEsc?.resume()
         try await escReceipt.wait()
-        await waitUntil("cd\\r written") { frames(bridge).count == 2 }
-        XCTAssertEqual(frames(bridge).map(\.text), ["ab", "cd\r"])
+        await waitUntil("cd and \\r written") { frames(bridge).count == 3 }
+        XCTAssertEqual(frames(bridge).map(\.text), ["ab", "cd", "\r"])
         try? await Task.sleep(nanoseconds: 20_000_000)
         XCTAssertEqual(events, ["esc-start", "esc-end"], "Up must wait until cd\\r is acknowledged")
 
-        // Ack "cd\r": Up starts, "ef" stays held until Up returns.
-        bridge.emit(#"{"seq":2,"ok":true}"#)
+        // Ack "cd" and "\r": Up starts, "ef" stays held until Up returns.
+        bridge.emit(#"{"seq":3,"ok":true}"#)
         try await enterReceipt.wait()
         await waitUntil("up started") { events == ["esc-start", "esc-end", "up-start"] }
-        XCTAssertEqual(frames(bridge).count, 2, "ef must stay held while Up is in flight")
+        XCTAssertEqual(frames(bridge).count, 3, "ef must stay held while Up is in flight")
 
-        // Up finishes: "ef" goes out as frame 3.
+        // Up finishes: "ef" goes out as frame 4.
         releaseUp?.resume()
         try await upReceipt.wait()
-        await waitUntil("ef written") { frames(bridge).count == 3 }
-        XCTAssertEqual(frames(bridge).map(\.text), ["ab", "cd\r", "ef"])
+        await waitUntil("ef written") { frames(bridge).count == 4 }
+        XCTAssertEqual(frames(bridge).map(\.text), ["ab", "cd", "\r", "ef"])
         XCTAssertEqual(events, ["esc-start", "esc-end", "up-start", "up-end"])
         sender.stop()
     }
@@ -820,7 +821,8 @@ final class PaneInputSenderTests: XCTestCase {
         let escReceipt = sender.enqueueBarrier {
             try await withCheckedThrowingContinuation { releaseEsc = $0 }
         }
-        let lettersReceipt = sender.enqueueForAck("we need")
+        // Typed, not tapped: a failed tap never cancels typed text.
+        let letters = sender.enqueue("we need")
 
         await waitUntil("esc waiting") { releaseEsc != nil }
         XCTAssertTrue(frames(bridge).isEmpty, "letters must be held while Escape is in flight")
@@ -837,42 +839,159 @@ final class PaneInputSenderTests: XCTestCase {
 
         // Held letters are released immediately despite the failed send_keys.
         await waitUntil("held letters released") { frames(bridge).map(\.text) == ["we need"] }
+        var acked: [UInt64] = []
+        sender.onAcked = { through, failed in if !failed { acked.append(through) } }
         bridge.emit(#"{"seq":1,"ok":true}"#)
-        try await lettersReceipt.wait()
+        await waitUntil("letters acked") { acked == [letters] }
         sender.stop()
     }
 
-    func testStopFailsActiveAndQueuedBarriersAndDropsHeldLetters() async throws {
+    func testFailedNavigationKeyCancelsTheTapsQueuedBehindIt() async throws {
         let sink = TextSink()
         let bridge = ScriptedBridge(responder: answerOpen)
         let sender = makeSender(sink: sink, bridge: bridge)
         sender.enqueue("init")
         await waitUntil("the stream opens") { sender.isStreaming }
 
-        var releaseEsc: CheckedContinuation<Void, Error>?
-        let escReceipt = sender.enqueueBarrier {
-            try await withCheckedThrowingContinuation { releaseEsc = $0 }
+        // Down (agent.send_keys) in flight; Down and Enter tapped behind it, then typed text.
+        var releaseDown: CheckedContinuation<Void, Error>?
+        let down = sender.enqueueBarrier {
+            try await withCheckedThrowingContinuation { releaseDown = $0 }
         }
-        let heldReceipt = sender.enqueueForAck("held")
-        let queuedBarrierReceipt = sender.enqueueBarrier {
-            XCTFail("queued barrier must not run after stop")
+        var secondDownRan = false
+        let secondDown = sender.enqueueBarrier { secondDownRan = true }
+        let enter = sender.enqueueForAck("\r")
+        sender.enqueue("ok")
+        await waitUntil("down in flight") { releaseDown != nil }
+
+        releaseDown?.resume(throwing: APIError(code: "timeout", message: "timed out"))
+        do {
+            try await down.wait()
+            XCTFail("expected the Down failure to surface")
+        } catch let apiError as APIError {
+            XCTAssertEqual(apiError.code, "timeout")
         }
-
-        await waitUntil("esc started") { releaseEsc != nil }
-        sender.stop()
-
-        // All receipts fail with .stopped without hanging.
-        for receipt in [escReceipt, heldReceipt, queuedBarrierReceipt] {
+        for receipt in [secondDown, enter] {
             do {
                 try await receipt.wait()
-                XCTFail("expected DeliveryError.stopped")
-            } catch let error as PaneInputSender.DeliveryError {
-                XCTAssertEqual(error, .stopped)
-            }
+                XCTFail("a tap queued behind a failed key must not be sent")
+            } catch {}
         }
-        releaseEsc?.resume()
+
+        // The typed text still goes; a tap made after the failure goes as usual.
+        let later = sender.enqueueForAck("\r")
+        await waitUntil("typed text and the later tap sent") { frames(bridge).count == 2 }
+        XCTAssertEqual(frames(bridge).map(\.text), ["ok", "\r"], "the Enter queued behind Down never went out")
+        XCTAssertFalse(secondDownRan)
+        bridge.emit(#"{"seq":2,"ok":true}"#)
+        try await later.wait()
+        sender.stop()
+    }
+
+    func testFailedRawKeyOnSendTextCancelsTheEnterTappedBehindIt() async throws {
+        let sink = TextSink()
+        let sender = PaneInputSender(
+            sendText: { text in
+                await sink.send(text)
+                if text == "\u{1b}[B" { throw APIError(code: "timeout", message: "timed out") }
+            },
+            openStream: nil,
+            recorder: TypingLatencyRecorder()
+        )
+        let down = sender.enqueueForAck("\u{1b}[B")
+        let enter = sender.enqueueForAck("\r")
+        do {
+            try await down.wait()
+            XCTFail("expected the Down failure to surface")
+        } catch {}
+        do {
+            try await enter.wait()
+            XCTFail("the Enter queued behind a failed Down must not be sent")
+        } catch {}
         try? await Task.sleep(nanoseconds: 20_000_000)
-        XCTAssertTrue(frames(bridge).isEmpty, "stopped sender must drop held letters")
+        XCTAssertEqual(sink.sent, ["\u{1b}[B"])
+        sender.stop()
+    }
+
+    func testQueuedTapsResolvesAfterTheTapsBeforeItEvenWhenTheyFail() async throws {
+        let sink = TextSink()
+        let sender = PaneInputSender(
+            sendText: { text in await sink.send(text) },
+            openStream: nil,
+            recorder: TypingLatencyRecorder()
+        )
+        try await sender.queuedTaps().wait()
+
+        var releaseEsc: CheckedContinuation<Void, Error>?
+        _ = sender.enqueueBarrier {
+            try await withCheckedThrowingContinuation { releaseEsc = $0 }
+        }
+        let earlier = sender.queuedTaps()
+        let settled = Counter()
+        let waiter = Task { @MainActor in
+            await earlier.settle(within: 5)
+            settled.increment()
+        }
+        // A tap made after the send is not waited for.
+        var releaseLater: CheckedContinuation<Void, Error>?
+        _ = sender.enqueueBarrier {
+            try await withCheckedThrowingContinuation { releaseLater = $0 }
+        }
+        await waitUntil("escape in flight") { releaseEsc != nil }
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(settled.value, 0, "a send waits for the Escape tapped before it")
+
+        releaseEsc?.resume()
+        await waiter.value
+        XCTAssertEqual(settled.value, 1)
+        await waitUntil("later tap in flight") { releaseLater != nil }
+
+        // A tap that never resolves (a stream that is down) is waited for only so long.
+        await sender.queuedTaps().settle(within: 0.05)
+
+        // A tap that fails still lets the send go.
+        let failing = sender.queuedTaps()
+        let failingWaiter = Task { @MainActor in await failing.settle(within: 5) }
+        releaseLater?.resume(throwing: APIError(code: "timeout", message: "timed out"))
+        await failingWaiter.value
+        sender.stop()
+    }
+
+    func testStopHandsOverTheQueuedTapsAndDropsFromTheFirstTypedBatch() async throws {
+        let sink = TextSink()
+        let bridge = ScriptedBridge(responder: answerOpen)
+        let sender = makeSender(sink: sink, bridge: bridge)
+        sender.enqueue("init")
+        await waitUntil("the stream opens") { sender.isStreaming }
+
+        // Frame "a" in flight, then Escape, Enter, typed "b" and a last tap queued.
+        sender.enqueue("a")
+        await waitUntil("frame a written") { frames(bridge).count == 1 }
+        var events: [String] = []
+        let esc = sender.enqueueBarrier { events.append("esc") }
+        let enter = sender.enqueueForAck("\r")
+        sender.enqueue("b")
+        var droppedRan = false
+        let dropped = sender.enqueueBarrier { droppedRan = true }
+
+        sender.stop()
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(events, [], "the handed-over Escape still waits for the frame in flight")
+        do {
+            try await dropped.wait()
+            XCTFail("a tap behind a dropped typed batch must not be sent")
+        } catch let error as PaneInputSender.DeliveryError {
+            XCTAssertEqual(error, .stopped)
+        }
+
+        // The frame resolves, the closed stream ends: Escape runs, then Enter on send_text.
+        bridge.emit(#"{"seq":1,"ok":true}"#)
+        try await esc.wait()
+        try await enter.wait()
+        XCTAssertEqual(events, ["esc"])
+        XCTAssertEqual(sink.sent, ["init", "\r"], "each handed-over tap goes out once; typed b is dropped")
+        XCTAssertFalse(droppedRan)
+        XCTAssertEqual(frames(bridge).map(\.text), ["a"])
     }
 
     func testCloseStreamWithInFlightFrameAndBarrierDrainsThenSendsHeldLetters() async throws {
@@ -936,14 +1055,11 @@ final class PaneInputSenderTests: XCTestCase {
         } catch let error as PaneInputSender.DeliveryError {
             XCTAssertEqual(error, .stopped)
         }
-        do {
-            try await heldA.wait()
-            XCTFail("expected .stopped on pane A held text")
-        } catch let error as PaneInputSender.DeliveryError {
-            XCTAssertEqual(error, .stopped)
-        }
-        XCTAssertTrue(sinkA.sent.isEmpty)
+        XCTAssertTrue(sinkA.sent.isEmpty, "pane A's handed-over tap waits for its barrier")
+        // Pane A's barrier returns: the tap made to pane A before the switch reaches pane A.
         releaseA?.resume()
+        try await heldA.wait()
+        XCTAssertEqual(sinkA.sent, ["stale"])
         senderB.stop()
     }
 }
