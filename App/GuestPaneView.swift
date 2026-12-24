@@ -1757,7 +1757,6 @@ private final class GuestTargetModels: ObservableObject {
     private(set) var target: String
     private(set) var chat: ChatModel
     private(set) var topics: TopicsModel
-    private var chatCancellable: AnyCancellable?
     private var topicsCancellable: AnyCancellable?
 
     init(target: String) {
@@ -1778,9 +1777,6 @@ private final class GuestTargetModels: ObservableObject {
     }
 
     private func observeChildren() {
-        chatCancellable = chat.objectWillChange.sink { [weak self] _ in
-            self?.objectWillChange.send()
-        }
         topicsCancellable = topics.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }

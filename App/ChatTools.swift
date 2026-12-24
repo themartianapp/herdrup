@@ -549,7 +549,7 @@ struct ChatToolsPanel<Terminal: View>: View {
 
 private struct ChatToolHistory: View {
     @Bindable var tools: ChatTools
-    @ObservedObject var model: ChatModel
+    let model: ChatModel
     let client: HerdrClient
     let jump: (String) -> Void
     let reuse: (String) -> Void

@@ -736,6 +736,40 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(app.buttons["chat-switch-terminal"].isSelected, "Answer in Terminal should switch to it")
     }
 
+    /// New work in an open chat redraws the chat, not the whole page with its reply box; and
+    /// agent search stays usable while that chat keeps growing.
+    func testAGrowingChatDoesNotRedrawThePage() throws {
+        let app = launch("chatview", ["HERDR_MOCK_CHAT_ANSWERED": "Yes, merge and deploy",
+                                      "HERDR_MOCK_CHAT_GROWTH": "2", "HERDR_RENDER_COUNTERS": "1"], still: false)
+        openAgent("herdr-app", in: app)
+        XCTAssertTrue(app.otherElements["chat-view"].firstMatch.exists(within: 10))
+        let field = app.textViews["terminal-reply-input"].firstMatch
+        XCTAssertTrue(field.waitForHittable(timeout: 10))
+        field.tap()
+        field.typeText("a draft kept while the agent works")
+        Thread.sleep(forTimeInterval: 4)
+        func pages() -> Int {
+            app.staticTexts["roster-render-counters"].label.split(separator: " ")
+                .first { $0.hasPrefix("panes=") }.flatMap { Int($0.dropFirst(6)) } ?? -1
+        }
+        let before = pages()
+        XCTAssertGreaterThan(before, 0)
+        // Chat polls every 3 s here, so this spans at least three answers with new work.
+        Thread.sleep(forTimeInterval: 12)
+        XCTAssertLessThanOrEqual(pages() - before, 2, "the page redrew with the chat")
+
+        let toggle = app.buttons["agent-search-toggle"].firstMatch
+        if !toggle.waitForHittable(timeout: 2) { app.buttons["Back"].firstMatch.tap() }
+        XCTAssertTrue(toggle.waitForHittable(timeout: 5))
+        toggle.tap()
+        let search = app.textFields["agent-search"].firstMatch
+        XCTAssertTrue(search.waitForHittable(timeout: 5))
+        search.typeText("llm")
+        Thread.sleep(forTimeInterval: 7)
+        search.typeText("-opt")
+        XCTAssertEqual(search.value as? String, "llm-opt")
+    }
+
     /// A message sent with a trailing space (an iOS keyboard suggestion adds one) is
     /// recorded trimmed by the agent; it must settle into ONE bubble, the transcript's, with
     /// no pending placeholder left beside it.

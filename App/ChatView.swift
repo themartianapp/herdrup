@@ -39,30 +39,32 @@ struct ChatSuggestionProblem: Equatable {
 /// The Chat view's state for SwiftUI: HerdrKit's `TranscriptStore` republished, plus the
 /// in-flight answer. Owned by the page (not the `ChatView`), so switching to the Terminal
 /// and back keeps what was loaded.
-@MainActor
-final class ChatModel: ObservableObject {
-    @Published private(set) var turns: [TranscriptTurn] = []
-    @Published private(set) var working: TranscriptWorking?
-    @Published private(set) var compacting: TranscriptCompacting?
-    @Published private(set) var outgoing: [TranscriptOutgoingMessage] = []
+@MainActor @Observable
+final class ChatModel {
+    private(set) var turns: [TranscriptTurn] = []
+    private(set) var working: TranscriptWorking?
+    private(set) var compacting: TranscriptCompacting?
+    private(set) var outgoing: [TranscriptOutgoingMessage] = []
     /// Outgoing message IDs positively matched against real user entries in the transcript.
-    @Published private(set) var matchedOutgoingIDs: Set<String> = []
-    @Published private(set) var sessionModel: TranscriptModel?
-    @Published private(set) var currentPlan: [TranscriptPlanItem] = []
+    private(set) var matchedOutgoingIDs: Set<String> = []
+    private(set) var sessionModel: TranscriptModel?
+    private(set) var currentPlan: [TranscriptPlanItem] = []
     /// omp's `task` subagents: running, and finished since the newest prompt.
-    @Published private(set) var subagents: [TranscriptSubagent] = []
+    private(set) var subagents: [TranscriptSubagent] = []
     /// The gitmoot reviews the agent requested: pending, and finished since the newest prompt.
-    @Published private(set) var reviews: [TranscriptReview] = []
+    private(set) var reviews: [TranscriptReview] = []
     /// CI / check summaries for PRs and workflow runs referenced by the agent (owner only).
-    @Published private(set) var ciChecks: [TranscriptCiCheck] = []
+    private(set) var ciChecks: [TranscriptCiCheck] = []
     /// Cold CI check IDs still actively fast-polling for their initial GitHub fetch.
-    /// Published separately so exhausting fast polls on a settled 404 immediately flips
+    /// Tracked separately so exhausting fast polls on a settled 404 immediately flips
     /// `"Checking…"` to `"Status unknown"` even when the wire payload is unchanged.
-    @Published private(set) var activeColdCiCheckIDs: Set<String> = []
-    @Published private(set) var recap: TranscriptRecap?
+    private(set) var activeColdCiCheckIDs: Set<String> = []
+    private(set) var recap: TranscriptRecap?
     /// One-shot jump trigger from the per-agent prompt history popover/sheet.
-    @Published private(set) var promptJumpToken = 0
-    private(set) var pendingPromptJumpTurnID: String?
+    private(set) var promptJumpToken = 0
+    /// Not tracked: `promptJumpToken` announces a request, and the reader's scroll clears it
+    /// per sample.
+    @ObservationIgnored private(set) var pendingPromptJumpTurnID: String?
 
     func requestPromptJump(turnID: String) {
         pendingPromptJumpTurnID = turnID
@@ -84,21 +86,21 @@ final class ChatModel: ObservableObject {
     /// The reply rows on the reader's screen once the chat has landed (`ChatView`), each with
     /// the sample it reported: the prompt history reads a reply once its row is seen, and only
     /// a sample taken at the current `turnsRevision` and `composerCover` that has held for the
-    /// dwell proves that (`PromptLogRowSample.isSeen`). Not published: nothing here draws it.
-    private(set) var seenReplies: [String: PromptLogRowSample] = [:]
+    /// dwell proves that (`PromptLogRowSample.isSeen`). Not tracked: nothing here draws it.
+    @ObservationIgnored private(set) var seenReplies: [String: PromptLogRowSample] = [:]
     /// How far the page's composer covers the chat's bottom now, as the page last measured it
     /// (`setComposerCover`). A change outdates every sample taken under the old cover until
     /// its row reports again.
-    private(set) var composerCover: Double = 0
+    @ObservationIgnored private(set) var composerCover: Double = 0
     /// When (`SeenClock`) the turns, the cover, the landed read or whether rows are reported
     /// at all last changed: a reply's dwell starts no earlier (`PromptLogSeenChat`'s `since`).
-    private(set) var seenSince: Double = -.infinity
+    @ObservationIgnored private(set) var seenSince: Double = -.infinity
     /// The store holds a fresh, error-free read of the session: a page kept from the last
     /// launch, or one a failed reload left, may not be the session as it is now, so the
     /// prompt history marks nothing from it.
-    private(set) var transcriptLanded = false
+    @ObservationIgnored private(set) var transcriptLanded = false
     /// Called when `seenReplies`, `composerCover`, `transcriptLanded` or the turns change.
-    var onSeenChange: (() -> Void)?
+    @ObservationIgnored var onSeenChange: (() -> Void)?
 
     func setSeenReplies(_ samples: [String: PromptLogRowSample]) {
         guard samples != seenReplies else { return }
@@ -122,50 +124,51 @@ final class ChatModel: ObservableObject {
             }
         }
     }
-    @Published private(set) var loaded = false
+    private(set) var loaded = false
     /// True once at least one live (non-cached, non-failed) transcript snapshot has loaded.
-    @Published private(set) var hasSnapshot = false
+    private(set) var hasSnapshot = false
     /// True while an initial live transcript refresh is in flight before any live snapshot exists.
-    @Published private(set) var loadingInitial = false
+    private(set) var loadingInitial = false
     /// The chat shows the page kept from the last launch (`TranscriptStore.isShowingCached`).
-    @Published private(set) var showingCached = false
-    @Published private(set) var failure: String?
-    @Published private(set) var manualRefreshing = false
+    private(set) var showingCached = false
+    private(set) var failure: String?
+    private(set) var manualRefreshing = false
     /// A manual refresh's result: "Up to date" goes by itself after a moment; a failure stays
     /// until dismissed (`refreshFailed`).
-    @Published var refreshReceipt: String?
-    @Published private(set) var refreshFailed = false
-    private var refreshReceiptExpiry: Task<Void, Never>?
-    @Published private(set) var hasOlder = false
-    @Published private(set) var loadingOlder = false
-    @Published private(set) var olderFailed = false
-    @Published private(set) var olderFailureMessage: String?
-    @Published private(set) var answeringAskID: String?
-    @Published private(set) var answerProblem: ChatAnswerProblem?
+    var refreshReceipt: String?
+    private(set) var refreshFailed = false
+    @ObservationIgnored private var refreshReceiptExpiry: Task<Void, Never>?
+    private(set) var hasOlder = false
+    private(set) var loadingOlder = false
+    private(set) var olderFailed = false
+    private(set) var olderFailureMessage: String?
+    private(set) var answeringAskID: String?
+    private(set) var answerProblem: ChatAnswerProblem?
     /// The topic suggestion whose Start or Not now is on its way.
-    @Published private(set) var suggestionBusyID: String?
-    @Published private(set) var suggestionProblem: ChatSuggestionProblem?
+    private(set) var suggestionBusyID: String?
+    private(set) var suggestionProblem: ChatSuggestionProblem?
     /// The guest's host keeps answers for the owner (a host older than guest answers): it
     /// withheld `answerable` from a question the buttons could answer, or refused a guest's
     /// `agent.answer` or `agent.answer_form` (`guest_forbidden`). A refused menu key is no
     /// such signal (herdrup#714). Questions wait for the owner for the session.
-    @Published private(set) var answersRefused = false
+    private(set) var answersRefused = false
     /// The server reads and answers omp's HTML-form asks (`ask_form`); nil until its ping answered.
-    @Published private(set) var formsSupported: Bool?
+    private(set) var formsSupported: Bool?
     /// The server serves inline reply images (`transcript_images`); nil until its ping answered.
-    @Published private(set) var imagesSupported: Bool?
+    private(set) var imagesSupported: Bool?
     /// The pending forms' answers in progress, by ask id: in memory, for as long as the ask is
-    /// pending, so scrolling and reloading the view keep them.
-    private var formDrafts: [String: AskFormDraft] = [:]
+    /// pending, so scrolling and reloading the view keep them. Not tracked: the chat's body
+    /// fills it (`formDraft`).
+    @ObservationIgnored private var formDrafts: [String: AskFormDraft] = [:]
     /// The server cannot give this agent a transcript (not omp, no session file, an older
     /// server or peer): the page shows the terminal only. Not final: an omp agent answers
     /// `transcript_unsupported` for its first seconds, until its integration reports a
     /// session (#604), so any later answer that is not a refusal clears it again.
-    @Published private(set) var unsupported = false
+    private(set) var unsupported = false
     /// Whether `unsupported` came specifically from a temporary `transcript_unsupported` refusal
     /// (e.g. a fresh omp or agy agent whose session file or conversation DB has not opened yet),
     /// rather than a permanent session refusal such as `guest_forbidden` or `forbidden`.
-    @Published private(set) var unsupportedRecoverable = false
+    private(set) var unsupportedRecoverable = false
     /// The chat's lines, flattened from `turns` and `outgoing` once per change of either
     /// (not per draw), with each row's position by id.
     fileprivate private(set) var rows: [ChatRow] = []
@@ -213,9 +216,9 @@ final class ChatModel: ObservableObject {
         return id
     }
 
-    /// When the newest send was staged (`CACurrentMediaTime`). Not published: only the
+    /// When the newest send was staged (`CACurrentMediaTime`). Not tracked: only the
     /// tail follow reads it, per frame.
-    private var stagedAt = -CFTimeInterval.infinity
+    @ObservationIgnored private var stagedAt = -CFTimeInterval.infinity
     /// A send was staged moments ago: the tail follow glides with its bubble
     /// (`ChatSendMotion.scrollGlideWindow`).
     var sendIsLanding: Bool { CACurrentMediaTime() - stagedAt < ChatSendMotion.scrollGlideWindow }
@@ -252,25 +255,25 @@ final class ChatModel: ObservableObject {
     static let activeCiPollSeconds: UInt64 = 10
     /// Until when a pending send keeps the poll fast: the minute before an unmatched send
     /// is demoted, plus the poll that demotes it.
-    private var fastPollUntil = Date.distantPast
+    @ObservationIgnored private var fastPollUntil = Date.distantPast
     /// The poll's current sleep; a staged or updated send, or a newly cold CI check, cancels it to poll sooner.
-    private var pollWait: Task<Void, Never>?
+    @ObservationIgnored private var pollWait: Task<Void, Never>?
     /// Duration (ms) of the active `pollWait`, used to avoid cancelling an already-fast sleep.
-    private var pollWaitDelayMs: UInt64 = 0
+    @ObservationIgnored private var pollWaitDelayMs: UInt64 = 0
     /// Whether the active `pollWait` is already a `.fastCold` CI poll sleep.
-    private var pollWaitIsFastCold = false
+    @ObservationIgnored private var pollWaitIsFastCold = false
     /// Cold-open fast-poll cadence while CI checks wait for their first GitHub fetch (`fetchedMs == nil`).
-    private var ciColdPoll = TranscriptCiColdPollSchedule()
+    @ObservationIgnored private var ciColdPoll = TranscriptCiColdPollSchedule()
     /// Last server session ID observed for `ciColdPoll`, so a new session in the same pane resets
     /// cold-poll attempts while same-session refreshes keep exhausted settled-404 IDs settled.
-    private var ciColdPollSessionID: String?
+    @ObservationIgnored private var ciColdPollSessionID: String?
 
     private func followSend() {
         fastPollUntil = Date().addingTimeInterval(TranscriptOutbox.unseenAfter + TimeInterval(Self.fastPollSeconds))
         pollWait?.cancel()
     }
 
-    private var activeInitialRefreshes = 0
+    @ObservationIgnored private var activeInitialRefreshes = 0
 
     private func runWithInitialRefreshTracking(_ work: () async -> Void) async {
         let tracked = !store.hasSnapshot
@@ -329,7 +332,7 @@ final class ChatModel: ObservableObject {
     /// Snapshot of visible row IDs captured synchronously right before `store.loadOlder` merges
     /// its fetched page, so scroll-anchor restoration reflects only the visible change caused by
     /// applying that page rather than updates that arrived across the network wait (#897).
-    private var rowIDsBeforeOlderMerge: [String]?
+    @ObservationIgnored private var rowIDsBeforeOlderMerge: [String]?
 
     @discardableResult
     func loadOlder(client: HerdrClient) async -> Bool {
@@ -598,7 +601,7 @@ final class ChatModel: ObservableObject {
     /// in seconds, the last one repeating: an agent or session that is still starting answers so
     /// for its first seconds, and a mounted chat recovers by itself (herdrup#775).
     static let recoveryPollSeconds: [UInt64] = [1, 2, 4, 8, 15, 30]
-    private var recoveryAttempt = 0
+    @ObservationIgnored private var recoveryAttempt = 0
 
     /// Sleeps until the next poll is due. Returns `.woken` when a staged/updated send or newly
     /// cold CI check cut the sleep short, or `.ready` when the sleep finished cleanly.
@@ -690,7 +693,7 @@ final class ChatModel: ObservableObject {
     /// Open suggestions as `agent.topics.list` reports them (the page's `TopicsModel`). One
     /// shows in the chat at once; its `topic_suggestion` entry reaches the transcript only after
     /// the Inbox's turn ends and then replaces it (same id).
-    private var listedSuggestions: [AgentTopicSuggestion] = []
+    @ObservationIgnored private var listedSuggestions: [AgentTopicSuggestion] = []
 
     /// One `agent.topics.list` answer, asked for at `requestedAt`. A list asked for after this
     /// reader's Start or Not now went through is the server's word: a suggestion it lists open
@@ -706,7 +709,7 @@ final class ChatModel: ObservableObject {
             settledAt[suggestion.id] = nil
             changed = true
         }
-        if changed { republishRows() }
+        if changed { rebuildRows() }
     }
 
     private func rebuildRows() {
@@ -722,20 +725,12 @@ final class ChatModel: ObservableObject {
         rowsRevision &+= 1
     }
 
-    /// Rows changed without a store change: `rows` is not `@Published`, and a transcript change
-    /// redraws only because `sync()` assigns the published `turns` first. A listed suggestion or
-    /// a local Start / Not now line changes no published value, so it announces itself, or a
-    /// mounted chat (`ChatView` is `.equatable()`) never draws it (herdrup#790).
-    private func republishRows() {
-        objectWillChange.send()
-        rebuildRows()
-    }
-
     /// Suggestions this reader started or set aside, by id, shown compactly at once; the
-    /// transcript's entry (same id) replaces each when it arrives.
-    private var settledSuggestions: [String: TranscriptTopicSuggestion] = [:]
+    /// transcript's entry (same id) replaces each when it arrives. Not tracked: a change
+    /// rebuilds `rows`, which the chat draws (herdrup#790).
+    @ObservationIgnored private var settledSuggestions: [String: TranscriptTopicSuggestion] = [:]
     /// When each local line was recorded: after its call returned.
-    private var settledAt: [String: Date] = [:]
+    @ObservationIgnored private var settledAt: [String: Date] = [:]
 
     private func settleLocally(_ id: String, state: TopicSuggestionState, topicID: String?) {
         let known = listedSuggestions.first { $0.id == id }.map {
@@ -749,11 +744,11 @@ final class ChatModel: ObservableObject {
                                                            messageIDs: known.messageIDs, state: state,
                                                            topicID: topicID, by: "owner")
         settledAt[id] = Date()
-        republishRows()
+        rebuildRows()
     }
 
     /// Republishes the store. Each value is assigned only when it changed: an equal
-    /// assignment still sends `objectWillChange`, which redraws the whole chat.
+    /// assignment still notifies the views that read it, which redraws them.
     private func sync() {
         let wasWorking = working != nil
         let turnsChanged = store.turns != turns
@@ -1465,7 +1460,7 @@ private struct ChatTailClearance: ViewModifier {
 /// older turns loading as the reader scrolls up (Gram's pattern). Owner and guest share it.
 struct ChatView: View {
     let client: HerdrClient
-    @ObservedObject var model: ChatModel
+    let model: ChatModel
     let viewer: ChatViewer
     /// The pane id to follow events for (owner); nil for a guest, who polls.
     let eventsPaneID: String?
@@ -3598,7 +3593,7 @@ private struct ChatCiCheckRow: View, Equatable {
 /// Observes `ChatModel` by canonical `checkID` so transcript refreshes update rows in place
 /// without dismissing the sheet or resetting its scroll position.
 private struct ChatCiCheckSheet: View {
-    @ObservedObject var model: ChatModel
+    let model: ChatModel
     let viewer: ChatViewer
     let guestTools: Bool
     let checkID: String
@@ -3918,7 +3913,7 @@ private struct ChatSheets: ViewModifier {
 /// A question opened from its card: the question, answerable, over the prompt it answers.
 private struct ChatQuestionSheet: View {
     let client: HerdrClient
-    @ObservedObject var model: ChatModel
+    let model: ChatModel
     let viewer: ChatViewer
     let questionID: String
     let onOpenTerminal: () -> Void
@@ -4000,14 +3995,14 @@ private struct ChatReadOnlySheet: View {
 
     let client: HerdrClient
     let source: Source
-    @StateObject private var model: ChatModel
+    @State private var model: ChatModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
 
     init(client: HerdrClient, target: String, source: Source) {
         self.client = client
         self.source = source
-        _model = StateObject(wrappedValue: source.model(target: target))
+        _model = State(initialValue: source.model(target: target))
     }
 
     var body: some View {
