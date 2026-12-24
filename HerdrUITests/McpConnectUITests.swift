@@ -35,11 +35,11 @@ final class McpConnectUITests: XCTestCase {
         let scroll = app.scrollViews["mcp-connect-scroll"]
         let lastAgent = app.buttons["mcp-agent-m2-term-100"]
         var swipes = 0
-        while !lastAgent.isHittable && swipes < 25 {
+        while !lastAgent.waitForHittable(timeout: 0.5), swipes < 25 {
             scroll.swipeUp(velocity: .fast)
             swipes += 1
         }
-        XCTAssertTrue(lastAgent.exists && lastAgent.isHittable, "100th agent must be reachable by scrolling")
+        XCTAssertTrue(lastAgent.waitForHittable(timeout: 5), "100th agent must be reachable by scrolling")
 
         lastAgent.tap()
         XCTAssertTrue(approve.isEnabled, "Approve should enable once code is entered and an agent is selected")
