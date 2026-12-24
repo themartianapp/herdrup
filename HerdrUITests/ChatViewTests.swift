@@ -340,8 +340,10 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(chatSwitch.exists(within: 30),
                       "Chat should come back once the agent's transcript can be read")
         XCTAssertTrue(chat.exists(within: 10), "an omp agent opens in Chat")
-        XCTAssertTrue(poll(15, every: 0.5) { self.turns(chat) > 0 },
-                      "the conversation loads; turns=\(turns(chat))")
+        // The chat seen above may be the page's first guess, which the refusals still replace
+        // with the terminal: read its turns only while it is there.
+        XCTAssertTrue(poll(15, every: 0.5) { chat.exists && self.turns(chat) > 0 },
+                      "the conversation loads")
         attach(app, "chat-after-startup")
     }
 
