@@ -21,7 +21,7 @@ final class PairFromDeviceTests: XCTestCase {
         XCTAssertTrue(sheet.exists(within: 20), "the sheet opens by itself while a device asks")
         XCTAssertTrue(app.staticTexts["Pair MacBook Air?"].exists)
 
-        let code = fixture(app, "fixture-pair-code") { $0.count == 4 }
+        let code = fixture(app, "fixture-pair-code") { $0.count == 4 && $0.allSatisfy(\.isNumber) }  // "none" is shown until there is a code
         let field = app.textFields["pair-approve-code"]
         XCTAssertTrue(field.waitForHittable(timeout: 10), "the code field opens once the device shows its code")
         field.tap()
@@ -146,7 +146,7 @@ final class PairFromDeviceTests: XCTestCase {
         XCTAssertTrue(app.buttons["pair-device-cancel"].exists)
         let shown = poll(20) { code.label.count == 4 && code.label.allSatisfy(\.isNumber) ? code.label : nil }
         XCTAssertNotNil(shown, "the code shows once the other device opened the request: \(code.label)")
-        XCTAssertEqual(shown, fixture(app, "fixture-pair-expected-code") { $0.count == 4 },
+        XCTAssertEqual(shown, fixture(app, "fixture-pair-expected-code") { $0.count == 4 && $0.allSatisfy(\.isNumber) },
                        "this device's code is the one the approver computes")
         attach(app, "pair-device-waiting")
 

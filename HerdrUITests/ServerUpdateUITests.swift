@@ -131,7 +131,7 @@ final class ServerUpdateUITests: XCTestCase {
         XCTAssertTrue(waitForTitle(app, "Update herdr on mac-mini"))
         confirmUpdate(app)
         XCTAssertTrue(waitForTitle(app, "herdr 0.9.5 is running", timeout: 40))
-        XCTAssertTrue(app.staticTexts["All 14 terminals stayed open. Folders and avatars are on."].exists)
+        XCTAssertTrue(app.staticTexts["All 14 terminals stayed open. Folders and avatars are on."].exists(within: 5))
         record(app, "done")
     }
 
