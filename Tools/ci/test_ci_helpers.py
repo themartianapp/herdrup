@@ -645,8 +645,10 @@ class BuildProgressTests(unittest.TestCase):
                 "--interval", "0.4",
                 "--",
                 sys.executable, "-c",
-                "import time; end=time.monotonic()+1.6; x=0\n"
-                "while time.monotonic()<end: x+=1\n"
+                # CPU seconds, not elapsed ones: ps counts whole CPU seconds, and a busy
+                # machine may give the command less than one in a fixed time.
+                "import time; x=0\n"
+                "while time.process_time()<3: x+=1\n"
                 "print('done'); raise SystemExit(7)",
             ],
         )
