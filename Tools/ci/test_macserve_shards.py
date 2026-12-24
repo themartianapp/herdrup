@@ -46,6 +46,7 @@ SMOKE_SHARD = "smoke"
 STAGED_IPHONE_SHARD = "iphone-3"
 FONT_SHARD = "font"
 MIXED_UNTIL_FONT = "iphone-terminal"
+IN_APP_SHARD = "in-app"
 CAPTURES_SHARD = "captures"
 # Capture-only classes: they exist to attach screenshots, not to catch regressions.
 CAPTURE_CLASSES = {
@@ -78,6 +79,7 @@ class MacserveShardTests(unittest.TestCase):
         cls.script = config["script"]["shards"]
         cls.project = (ROOT / "project.yml").read_text()
         cls.classes = {**test_classes("HerdrUITests"), **test_classes("HerdrFontTests")}
+        cls.in_app = test_classes("HerdrInAppTests")
         cls.ui_shard = (ROOT / "Tools/ci/ui-shard.sh").read_text()
         references = re.search(r"^DESKTOP_REFERENCE_CLASSES=\(([^)]*)\)", cls.ui_shard, re.M)
         cls.script_classes = {"HerdrUITests/" + name for name in references.group(1).split()}
@@ -87,9 +89,10 @@ class MacserveShardTests(unittest.TestCase):
             for selector in selectors:
                 target, name, *method = selector.split("/")
                 key = "%s/%s" % (target, name)
-                self.assertIn(key, self.classes, "%s: %s is no test class" % (shard, selector))
+                known = self.in_app if shard == IN_APP_SHARD else self.classes
+                self.assertIn(key, known, "%s: %s is no test class" % (shard, selector))
                 if method:
-                    self.assertIn(method[0].removesuffix("()"), self.classes[key], "%s: %s" % (shard, selector))
+                    self.assertIn(method[0].removesuffix("()"), known[key], "%s: %s" % (shard, selector))
 
     def test_every_class_runs_in_one_iphone_shard_or_on_ipad(self):
         whole = {shard: {s for s in selectors if s.count("/") == 1} for shard, selectors in self.ui.items()}
@@ -106,6 +109,32 @@ class MacserveShardTests(unittest.TestCase):
             self.assertTrue(homes or key in whole["ipad"],
                             "%s is in no shard: add it to %s, or to ipad if it is iPad-only" % (key, IPHONE_SHARDS))
         self.assertTrue(self.script_classes <= set(self.classes), "DESKTOP_REFERENCE_CLASSES names a missing class")
+
+    def test_the_in_app_shard_holds_every_in_app_class(self):
+        self.assertEqual(sorted(self.ui[IN_APP_SHARD]), sorted(c for c, methods in self.in_app.items() if methods),
+                         "every HerdrInAppTests class with tests runs in %s, once" % IN_APP_SHARD)
+
+    def test_in_app_tests_do_not_replace_their_originals_yet(self):
+        # Each in-app test names the UI test it copies. The originals stay until the group has
+        # shown 20 clean full runs; then this test goes, together with them.
+        named, copies = {}, []
+        for path in sorted((ROOT / "HerdrInAppTests").rglob("*.swift")):
+            above = []  # the comment and attribute lines right above the current line
+            for line in path.read_text().splitlines():
+                test = re.search(r"\bfunc\s+(test\w*)\s*\(", line)
+                if test:
+                    original = re.search(r"In-process version of `(HerdrUITests/\w+/\w+)`", "\n".join(above))
+                    self.assertTrue(original, "%s: %s names no original" % (path.name, test.group(1)))
+                    self.assertNotIn(original.group(1), named, "two in-app tests copy one original")
+                    named[original.group(1)] = path.name
+                    copies.append(test.group(1))
+                above = above + [line] if re.match(r"\s*(///|@)", line) else []
+        # A test in a class `test_classes` does not recognise would run in no shard.
+        self.assertEqual(sorted(copies), sorted(m for methods in self.in_app.values() for m in methods),
+                         "an in-app test is outside a recognised test class")
+        for selector, source in named.items():
+            key, method = selector.rsplit("/", 1)
+            self.assertIn(method, self.classes.get(key, ()), "%s copies %s, which is gone" % (source, selector))
 
     def test_captures_holds_exactly_the_capture_only_classes(self):
         self.assertEqual(set(self.ui[CAPTURES_SHARD]), CAPTURE_CLASSES,

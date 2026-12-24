@@ -243,6 +243,14 @@ simulator that ran the font tests often refuses to launch the UI test runner, an
 with no failed test. `font` (every `HerdrFontTests` class) is staged too: `iphone-terminal` keeps
 its copy until macserve's policy runs `font`.
 
+`in-app` runs `HerdrInAppTests`: copies of 22 iPhone UI tests that run inside the app and send
+touches and keys with [Hammer](../Vendor/Hammer/VENDORED.md), in about half the test time. Its
+check is not required to merge. The originals keep running until `in-app` has had 20 clean full
+runs. A test that leaves the app (home screen, links, a relaunch, launch arguments) stays in
+`HerdrUITests`. Two rules for new in-app tests: do not set `continueAfterFailure = false`, which
+hangs an async test at its first failure, and plant the bug a test is for before trusting it.
+Hammer uses private APIs, so only this bundle links it.
+
 The UI-test template runs a shard's `-only-testing` selectors as one `xcodebuild test`;
 [`Tools/ci/test_macserve_shards.py`](../Tools/ci/test_macserve_shards.py) fails the Linux job
 when a test class is in no shard. The script shards run what a plain selector list cannot:
