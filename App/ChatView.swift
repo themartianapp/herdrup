@@ -1663,6 +1663,10 @@ struct ChatView: View {
     private static let scrollSpace = "chat-scroll"
 
     var body: some View {
+        let _ = HangWatch.trace("chat", id: "\(ObjectIdentifier(model).hashValue)", [
+            "rows": model.rowsRevision, "turns": model.turnsRevision, "expanded": expanded.count,
+            "atBottom": atBottom, "following": followingLatest, "scrolling": userScrolling,
+            "landed": landed, "top": topVisible, "window": String(describing: drawWindow)])
         let hits = renderedSearchHits
         ScrollViewReader { proxy in
             transcriptScroll(proxy, hits: hits)
