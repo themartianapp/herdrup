@@ -54,6 +54,17 @@ final class LiveEventsTests: XCTestCase {
         XCTAssertLessThanOrEqual(used, 30)
     }
 
+    /// A hung main thread reports the view that keeps redrawing and the property behind it.
+    func testAHangReportsWhatKeepsRedrawing() {
+        let app = XCUIApplication.launched(mock: "rosterlive", environment: ["HERDR_MOCK_HANG": "1"])
+        let start = app.buttons["hang-start"].firstMatch
+        XCTAssertTrue(start.waitForHittable(timeout: 20))
+        start.tap()
+        let report = app.staticTexts["hang-report"]
+        XCTAssertTrue(poll(30, every: 1) { report.label.contains("probe(tick)") }, report.label)
+        XCTAssertTrue(report.label.hasPrefix("hang 4s, "), report.label)
+    }
+
     func testLaggedLineReloadsTheListAndADroppedStreamReconnects() {
         let app = XCUIApplication.launched(mock: "liveevents")
         let lead = row(app, "w1:p1")

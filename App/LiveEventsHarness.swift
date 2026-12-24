@@ -320,6 +320,7 @@ struct LiveEventsHarness: View {
                 if driver.rosterLive {
                     RosterRenderProbe()
                 }
+                if UITestConfig.environment["HERDR_MOCK_HANG"] == "1" { HangProbeView() }
                 HStack(spacing: 6) {
                     if driver.rosterLive {
                         control("burst", id: "live-emit-burst", action: driver.emitBurst)
@@ -383,6 +384,36 @@ enum RosterRenderCounts {
 
     static var summary: String {
         "pub=\(publications) rows=\(rows) avatars=\(avatars) panes=\(panes) home=\(home) folders=\(folders) filters=\(filters) measured=\(ComposerTextMetrics.measurements)"
+    }
+}
+
+/// `HERDR_MOCK_HANG=1`: hangs the main thread for six seconds while its own state keeps it
+/// redrawing, and shows what `HangWatch` reported (`hang-report`).
+@MainActor @Observable
+final class HangWatchProbe {
+    static let shared = HangWatchProbe()
+    var report = ""
+}
+
+private struct HangProbeView: View {
+    @State private var tick = 0
+
+    var body: some View {
+        let _ = HangWatch.trace("probe", id: "", ["tick": tick])
+        HStack {
+            // The nested run loop still redraws, but cannot drain the main queue it runs on.
+            Button("hang \(tick)") {
+                DispatchQueue.main.async {
+                    let end = Date().addingTimeInterval(6)
+                    while Date() < end {
+                        tick += 1
+                        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+                    }
+                }
+            }
+            .accessibilityIdentifier("hang-start")
+            Text(HangWatchProbe.shared.report).accessibilityIdentifier("hang-report")
+        }
     }
 }
 
