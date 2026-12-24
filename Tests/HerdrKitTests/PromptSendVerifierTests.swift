@@ -89,4 +89,108 @@ final class PromptSendVerifierTests: XCTestCase {
         let working = try agent(status: "working", seq: 6, composer: nil)
         XCTAssertEqual(verifier.observe(working, timedOut: false), .submitted)
     }
+
+    func testNilEchoedSnapshotDoesNotMisreportBusyAgentAsSubmitted() throws {
+        // #1454: when an older server returns no echoed AgentInfo snapshot (`prompted == nil`),
+        // an already-working agent must NOT be treated as an observed transition to `.submitted`.
+        var verifier = PromptSendVerifier(prompted: nil)
+        let busy = try agent(status: "working", seq: 9, composer: nil)
+        XCTAssertEqual(verifier.observe(busy, timedOut: false), .pending)
+        XCTAssertEqual(verifier.observe(busy, timedOut: true), .writtenToPty)
+    }
+
+    func testShouldSurfaceNoticeDropsStaleWarningsWhenNoteEpochMoved() {
+        // #1453: a quick second send or refusal advances `actionNoteEpoch`, suppressing stale
+        // warnings from an earlier send's background verification.
+        XCTAssertTrue(PromptSendVerifier.shouldSurfaceNotice(
+            outcome: .writtenToPty, capturedNoteEpoch: 3, currentNoteEpoch: 3))
+        XCTAssertTrue(PromptSendVerifier.shouldSurfaceNotice(
+            outcome: .unsubmitted, capturedNoteEpoch: 3, currentNoteEpoch: 3))
+        XCTAssertFalse(PromptSendVerifier.shouldSurfaceNotice(
+            outcome: .writtenToPty, capturedNoteEpoch: 3, currentNoteEpoch: 4))
+        XCTAssertFalse(PromptSendVerifier.shouldSurfaceNotice(
+            outcome: .unsubmitted, capturedNoteEpoch: 3, currentNoteEpoch: 4))
+        XCTAssertFalse(PromptSendVerifier.shouldSurfaceNotice(
+            outcome: .submitted, capturedNoteEpoch: 3, currentNoteEpoch: 3))
+        XCTAssertFalse(PromptSendVerifier.shouldSurfaceNotice(
+            outcome: .alreadyMatched, capturedNoteEpoch: 3, currentNoteEpoch: 3))
+        XCTAssertFalse(PromptSendVerifier.shouldSurfaceNotice(
+            outcome: .cancelled, capturedNoteEpoch: 3, currentNoteEpoch: 3))
+    }
+
+    func testBackgroundRunSchedulesProbesAndToleratesTransientFetchFailure() async throws {
+        // #1456: drive the real background probe loop with injected sleep and agent.get responses.
+        let initial = try agent(composer: ComposerState(state: "draft_present", attemptID: "att-10"))
+        let stillDraft = try agent(composer: ComposerState(state: "draft_present", attemptID: "att-10"))
+        let cleared = try agent(composer: ComposerState(
+            state: "empty",
+            attemptID: "att-10",
+            evidence: ComposerEvidence(region: "empty", cursor: "unavailable", style: "unavailable", frameStable: true)
+        ))
+        actor ProbeState {
+            var sleeps: [UInt64] = []
+            var responses: [AgentInfo?]
+            init(_ responses: [AgentInfo?]) { self.responses = responses }
+            func recordSleep(_ d: UInt64) { sleeps.append(d) }
+            func nextResponse() -> AgentInfo? { responses.isEmpty ? nil : responses.removeFirst() }
+        }
+        let state = ProbeState([nil, stillDraft, cleared])
+        let outcome = await PromptSendVerifier.run(
+            prompted: initial,
+            delays: [10, 20, 30, 40],
+            sleep: { await state.recordSleep($0) },
+            isMatched: { false },
+            fetchAgent: { await state.nextResponse() }
+        )
+        XCTAssertEqual(outcome, .submitted)
+        let recordedSleeps = await state.sleeps
+        XCTAssertEqual(recordedSleeps, [10, 20, 30])
+    }
+
+    func testBackgroundRunReturnsWrittenToPtyWhenLastFetchFailsAndSuppressesWhenMatched() async throws {
+        let initial = try agent(composer: ComposerState(state: "draft_present", attemptID: "att-11"))
+        let failedLast = await PromptSendVerifier.run(
+            prompted: initial,
+            delays: [1, 2],
+            sleep: { _ in },
+            isMatched: { false },
+            fetchAgent: { nil }
+        )
+        XCTAssertEqual(failedLast, .writtenToPty)
+
+        let matched = await PromptSendVerifier.run(
+            prompted: initial,
+            delays: [1, 2],
+            sleep: { _ in },
+            isMatched: { true },
+            fetchAgent: { nil }
+        )
+        XCTAssertEqual(matched, .alreadyMatched)
+    }
+
+    func testBackgroundRunStopsCleanlyWhenCancelledByNewerSend() async throws {
+        let initial = try agent(composer: ComposerState(state: "draft_present", attemptID: "att-12"))
+        actor Counter {
+            var fetches = 0
+            func inc() { fetches += 1 }
+        }
+        let counter = Counter()
+        let task = Task {
+            await PromptSendVerifier.run(
+                prompted: initial,
+                delays: [5_000_000_000],
+                sleep: { ns in try? await Task.sleep(nanoseconds: ns) },
+                isMatched: { false },
+                fetchAgent: {
+                    await counter.inc()
+                    return initial
+                }
+            )
+        }
+        task.cancel()
+        let outcome = await task.value
+        XCTAssertEqual(outcome, .cancelled)
+        let fetchCount = await counter.fetches
+        XCTAssertEqual(fetchCount, 0)
+    }
 }

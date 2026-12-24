@@ -4,8 +4,8 @@ import Foundation
 public enum PromptVerificationVerdict: Equatable, Sendable {
     /// Prompt has not yet settled; keep polling until the verification window ends.
     case pending
-    /// Submission confirmed (composer cleared cleanly, a newer write attempt took over,
-    /// or — on servers without composer attempt tracking — agent transitioned to working).
+    /// Submission confirmed (composer cleared cleanly, or — on servers without composer attempt
+    /// tracking — agent transitioned to working relative to a non-nil echoed snapshot).
     case submitted
     /// Verification window elapsed while this attempt's draft is still sitting unsubmitted
     /// in the agent's composer (`agent_prompt_unsubmitted` equivalent).
@@ -69,11 +69,13 @@ public struct PromptSendVerifier: Equatable, Sendable {
             return .writtenToPty
         }
         // Without attempt-bound composer evidence (older herdr or harness without
-        // composer detection), an observed transition into working confirms the turn.
-        if attemptID == nil,
+        // composer detection), an observed transition into working relative to a
+        // non-nil echoed snapshot confirms the turn (#1454).
+        if let prompted,
+           attemptID == nil,
            current.agentStatus == "working",
-           prompted?.agentStatus != "working"
-            || (current.stateChangeSeq ?? 0) > (prompted?.stateChangeSeq ?? 0)
+           prompted.agentStatus != "working"
+            || (current.stateChangeSeq ?? 0) > (prompted.stateChangeSeq ?? 0)
         {
             return .submitted
         }
@@ -100,4 +102,73 @@ public struct PromptSendVerifier: Equatable, Sendable {
             && evidence.cursor != "conflict"
             && evidence.style != "conflict"
     }
+
+    /// Runs the spaced `agent.get` verification loop with injected `sleep`, `isMatched`, and
+    /// `fetchAgent` hooks so both iOS (`HerdrApp`) and Linux Swift tests drive the exact same
+    /// probe scheduling, fetch-failure, cancellation, and match-suppression behavior (#1456).
+    public static func run(
+        prompted: AgentInfo?,
+        delays: [UInt64] = defaultProbeDelaysNanoseconds,
+        sleep: @Sendable (UInt64) async -> Void = { try? await Task.sleep(nanoseconds: $0) },
+        isMatched: @Sendable () async -> Bool,
+        fetchAgent: @Sendable () async -> AgentInfo?
+    ) async -> PromptSendVerificationOutcome {
+        var verifier = PromptSendVerifier(prompted: prompted)
+        for (index, delay) in delays.enumerated() {
+            await sleep(delay)
+            guard !Task.isCancelled else { return .cancelled }
+            if await isMatched() {
+                return .alreadyMatched
+            }
+            let isLast = index == delays.count - 1
+            guard let live = await fetchAgent() else {
+                if isLast {
+                    return await isMatched() ? .alreadyMatched : .writtenToPty
+                }
+                continue
+            }
+            guard !Task.isCancelled else { return .cancelled }
+            switch verifier.observe(live, timedOut: isLast) {
+            case .pending:
+                continue
+            case .submitted:
+                return .submitted
+            case .unsubmitted:
+                return await isMatched() ? .alreadyMatched : .unsubmitted
+            case .writtenToPty:
+                return await isMatched() ? .alreadyMatched : .writtenToPty
+            }
+        }
+        return .writtenToPty
+    }
+
+    /// Pure gate for whether a background verification outcome may surface a footer notice
+    /// (#1453): drops stale warnings when a newer send or refusal moved `currentNoteEpoch`.
+    public static func shouldSurfaceNotice(
+        outcome: PromptSendVerificationOutcome,
+        capturedNoteEpoch: Int,
+        currentNoteEpoch: Int
+    ) -> Bool {
+        guard capturedNoteEpoch == currentNoteEpoch else { return false }
+        switch outcome {
+        case .unsubmitted, .writtenToPty:
+            return true
+        case .cancelled, .alreadyMatched, .submitted:
+            return false
+        }
+    }
+}
+
+/// Final outcome of running the background post-write prompt verification loop (#1456).
+public enum PromptSendVerificationOutcome: Equatable, Sendable {
+    /// Task was cancelled (e.g. view disappeared or superseded by a newer send).
+    case cancelled
+    /// Prompt already appeared in the live transcript (no failure notice should show).
+    case alreadyMatched
+    /// Prompt submission was confirmed by `agent.get`.
+    case submitted
+    /// Prompt draft remained unsubmitted in the agent's composer at timeout.
+    case unsubmitted
+    /// Verification timed out, fetch failed on the final probe, or another attempt took over.
+    case writtenToPty
 }

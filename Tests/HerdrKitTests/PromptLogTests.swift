@@ -577,6 +577,17 @@ final class PromptLogTests: XCTestCase {
         let idleCleared = filter.clearReconnected(previous: otherPrev, next: otherNext, seq: 12)
         XCTAssertEqual(idleCleared, [])
         XCTAssertFalse(filter.shouldQuery(alias: "pi-burj", now: t0 + 60))
+
+        // #1451: peer upgrades and reconnects while its VERY FIRST probe (startedSeq=1) is still
+        // in flight and `unsupportedAt` is still empty. The stale `unsupported` reply from that
+        // first probe must NOT poison the peer, so the next ambient refresh still queries it.
+        var fresh = PromptLogPeerFilter(reprobeInterval: 600)
+        let firstPrev = [PeerSummary(alias: "pi", label: "pi", agentCount: 1, reachability: .offline)]
+        let firstNext = [PeerSummary(alias: "pi", label: "pi", agentCount: 1, reachability: .reachable)]
+        let firstCleared = fresh.clearReconnected(previous: firstPrev, next: firstNext, seq: 2)
+        XCTAssertEqual(firstCleared, [])
+        fresh.recordUnsupported(alias: "pi", at: t0 + 10, startedSeq: 1)
+        XCTAssertTrue(fresh.shouldQuery(alias: "pi", now: t0 + 20))
     }
 }
 
