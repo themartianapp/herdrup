@@ -215,7 +215,7 @@ final class WaitTimesTests: XCTestCase {
         syncTracker()
 
         clock.advance(ms: 100)
-        if let event = tracker.notePromptCallSucceeded(id: id1, delivery: .writtenToPty) {
+        if let event = tracker.notePromptCallSucceeded(id: id1) {
             recorder.record(event)
         }
         outbox.update(id1, state: .unconfirmed)
@@ -235,7 +235,7 @@ final class WaitTimesTests: XCTestCase {
         syncTracker()
 
         clock.advance(ms: 50)
-        if let event = tracker.notePromptCallSucceeded(id: id2, delivery: .writtenToPty) {
+        if let event = tracker.notePromptCallSucceeded(id: id2) {
             recorder.record(event)
         }
 
@@ -245,7 +245,7 @@ final class WaitTimesTests: XCTestCase {
         syncTracker()
 
         clock.advance(ms: 120)
-        if let event = tracker.notePromptCallSucceeded(id: id3, delivery: .writtenToPty) {
+        if let event = tracker.notePromptCallSucceeded(id: id3) {
             recorder.record(event)
         }
         outbox.update(id3, state: .unconfirmed)

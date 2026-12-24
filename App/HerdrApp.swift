@@ -9788,7 +9788,7 @@ struct TerminalPaneContent: View {
             return
         }
         let receipt = try await client.promptWithReceipt(pane: pane, text: text)
-        outgoingModel?.notePromptCallSucceeded(outgoingID, delivery: receipt.delivery)
+        outgoingModel?.notePromptCallSucceeded(outgoingID)
         // Record every delivered owner prompt (including `.writtenToPty`) once on return,
         // matching `GitHubStarPrompt.swift` and `deliverPrefillOnce` (#1455).
         GitHubStarPrompt.recordPrompt(author: .owner, delivery: receipt.delivery, in: .standard)

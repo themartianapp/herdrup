@@ -240,9 +240,9 @@ final class ChatModel {
         }
     }
 
-    func notePromptCallSucceeded(_ id: String?, delivery: PromptDelivery?) {
+    func notePromptCallSucceeded(_ id: String?) {
         guard let id,
-              let event = sendWaitTracker.notePromptCallSucceeded(id: id, delivery: delivery)
+              let event = sendWaitTracker.notePromptCallSucceeded(id: id)
         else { return }
         WaitTimesRecorder.shared.record(event)
     }

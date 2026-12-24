@@ -295,10 +295,9 @@ public struct ChatSendWaitTracker: Sendable, Equatable {
 
     public init() {}
 
-    /// The `agent.prompt` server call returned success (whether `.submitted`, `.writtenToPty`,
-    /// or `nil` from an older server). Records acceptance once immediately rather than waiting
+    /// The `agent.prompt` server call returned success (whatever delivery it reported). Records acceptance once immediately rather than waiting
     /// for any background verification probe.
-    public mutating func notePromptCallSucceeded(id: String, delivery _: PromptDelivery?) -> Event? {
+    public mutating func notePromptCallSucceeded(id: String) -> Event? {
         guard acceptedIDs.insert(id).inserted else { return nil }
         return .accepted(id)
     }
