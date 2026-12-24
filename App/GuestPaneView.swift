@@ -344,7 +344,8 @@ struct GuestPaneView: View {
                                    isHardwareCovered: isComposerCovered,
                                    inboxPreview: matchedAgent?.activityText,
                                    onOpenInbox: { tab = showsChat ? .chat : .terminal },
-                                   onOpenTerminal: { tab = .terminal })
+                                   onOpenTerminal: { tab = .terminal },
+                                   onOpenVoiceSettings: onOpenVoiceSettings)
                             .id(displayAccess.agentTarget)
                             .padding(.bottom, -(bottomChromeHeight + ComposerStyle.restingHeight + 8))
                     }

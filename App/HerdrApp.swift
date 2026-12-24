@@ -3525,7 +3525,9 @@ struct TerminalHomeView: View {
     /// Switches to Settings › Voice from an active pane (works in both compact and regular).
     private func openVoiceSettings() {
         settingsAnchor = .voice
-        settingsRoute = SettingsRouteRequest(section: .voice)
+        // At regular width the anchor alone selects the page; a route would wait there and
+        // open Voice when the window next became compact.
+        settingsRoute = hSizeClass == .regular ? nil : SettingsRouteRequest(section: .voice)
         selectedTab = .settings
         setSidebarOverlay(false)
     }
@@ -7934,7 +7936,8 @@ struct TerminalPaneContent: View {
                                    showsInbox: inboxBesideTopics,
                                    onOpenInbox: { openInboxFromTopics() },
                                    onOpenTerminal: { setMode(.terminal) },
-                                   onToggleColumn: { selectMode(.topics) })
+                                   onToggleColumn: { selectMode(.topics) },
+                                   onOpenVoiceSettings: onOpenVoiceSettings)
                             // The layout the page chose (`topicsSizeClass`): a column only where it fits.
                             .environment(\.horizontalSizeClass, topicsSizeClass)
                             .padding(.top, topInset)

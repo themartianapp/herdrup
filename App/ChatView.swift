@@ -4054,7 +4054,7 @@ private struct ChatReadOnlySheet: View {
 
     var body: some View {
         NavigationStack {
-            Group {
+            VStack(spacing: 0) {
                 // Like the page's chat, not mounted in the background (`ScenePhase.mountsChat`):
                 // the sheet stays open, its model keeps the conversation, and the chat mounts
                 // again on return.
@@ -4065,7 +4065,9 @@ private struct ChatReadOnlySheet: View {
                 } else {
                     Palette.groundMachine.ignoresSafeArea()
                 }
+                ChatListenSheetPlayer()
             }
+            .background(Palette.groundMachine)
             .navigationTitle(source.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -5554,6 +5556,20 @@ struct ChatListenComposerSwap<Composer: View>: View {
             }
             .animation(AppMotion.fade(reduceMotion: reduceMotion), value: playing)
             .onChange(of: playing) { _, now in if now { onShow() } }
+    }
+}
+
+/// The player for a chat without a composer (a read-only sheet): under the conversation while
+/// a reply is listened to. The page's own player is covered by the sheet.
+private struct ChatListenSheetPlayer: View {
+    @ObservedObject private var activity = ReplyListener.shared.activity
+
+    var body: some View {
+        if activity.isActive {
+            ChatListenPlayerBar(minHeight: ComposerStyle.restingHeight, onOpenVoiceSettings: nil)
+                .padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 8)
+                .conversationColumn()
+        }
     }
 }
 
