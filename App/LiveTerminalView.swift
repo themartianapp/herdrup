@@ -32,6 +32,10 @@ final class TerminalInputBox {
     private var attachedPaneID: String?
     private var enqueueHandler: (@MainActor (String) -> PaneInputSender.DeliveryReceipt)?
     private var barrierHandler: (@MainActor (@escaping PaneInputSender.BarrierOperation) -> PaneInputSender.DeliveryReceipt)?
+    private var queuedTapsHandler: (@MainActor () -> PaneInputSender.DeliveryReceipt)?
+    /// The taps a detached pane still had queued: its stopped sender hands them over, so
+    /// a send right after unmounting still waits for them.
+    private var detachedTaps: (paneID: String, receipt: PaneInputSender.DeliveryReceipt)?
 
     var isAvailable: Bool { enqueueHandler != nil }
 
@@ -43,20 +47,38 @@ final class TerminalInputBox {
         owner: UUID,
         paneID: String,
         enqueue: @escaping @MainActor (String) -> PaneInputSender.DeliveryReceipt,
-        enqueueBarrier: @escaping @MainActor (@escaping PaneInputSender.BarrierOperation) -> PaneInputSender.DeliveryReceipt
+        enqueueBarrier: @escaping @MainActor (@escaping PaneInputSender.BarrierOperation) -> PaneInputSender.DeliveryReceipt,
+        queuedTaps: @escaping @MainActor () -> PaneInputSender.DeliveryReceipt
     ) {
         ownerToken = owner
         attachedPaneID = paneID
         enqueueHandler = enqueue
         barrierHandler = enqueueBarrier
+        queuedTapsHandler = queuedTaps
     }
 
     func detach(owner: UUID) {
         guard ownerToken == owner else { return }
+        if let attachedPaneID, let queuedTapsHandler {
+            detachedTaps = (attachedPaneID, queuedTapsHandler())
+        }
         ownerToken = nil
         attachedPaneID = nil
         enqueueHandler = nil
         barrierHandler = nil
+        queuedTapsHandler = nil
+    }
+
+    /// Every key-row tap made so far to `paneID` (see `PaneInputSender.queuedTaps()`);
+    /// `.succeeded` when none can still be pending.
+    func queuedTaps(for paneID: String) -> PaneInputSender.DeliveryReceipt {
+        if attachedPaneID == paneID, let queuedTapsHandler {
+            return queuedTapsHandler()
+        }
+        if let detachedTaps, detachedTaps.paneID == paneID {
+            return detachedTaps.receipt
+        }
+        return .succeeded
     }
 
     func enqueue(_ text: String) -> PaneInputSender.DeliveryReceipt {
@@ -2719,8 +2741,9 @@ struct LiveTerminalView: UIViewRepresentable {
             scrollSendTask?.cancel()
             scrollSendTask = nil
             adoptHistoryCursor(nil)         // no page lands in a torn-down or exited pane
-            // No forwarded keystroke can reach an exited/replaced pane: the send in flight is
-            // cancelled and the input stream closed (frames it never acked count as lost).
+            // No new keystroke can reach an exited/replaced pane: the input stream closes
+            // (frames it never acked count as lost); what is in flight resolves as it lands
+            // and key-row taps already queued still go out (`PaneInputSender.stop`).
             if let inputSender { MainActor.assumeIsolated { inputSender.stop() } }
             prediction.detach()
             if !viewOnly { TypingLatencyRecorder.shared.abandonUnsent() }  // queued keys never go out
@@ -4133,6 +4156,9 @@ struct LiveTerminalView: UIViewRepresentable {
                     enqueueBarrier: { [weak self] operation in
                         guard let self else { return .failed(PaneInputSender.DeliveryError.stopped) }
                         return self.enqueueControlBarrier(operation)
+                    },
+                    queuedTaps: { [weak self] in
+                        self?.inputSender?.queuedTaps() ?? .succeeded
                     }
                 )
             }
