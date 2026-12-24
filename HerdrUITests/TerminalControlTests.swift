@@ -349,8 +349,9 @@ final class TerminalControlTests: TerminalInteractionTestCase {
         if softwareKeyboard {
             XCTAssertNotNil(onscreen("Collapse keyboard", timeout: 5),
                             "a visible software keyboard must be dismissible")
+            let rowsBeforeCollapse = probe()["rows"] as? Int ?? 0
             onscreen("Collapse keyboard")?.tap()
-            wait { ($0["focused"] as? Bool) == false }
+            wait { ($0["focused"] as? Bool) == false && ($0["rows"] as? Int ?? 0) > rowsBeforeCollapse }
         } else {
             XCTAssertNil(onscreen("Collapse keyboard", timeout: 2),
                          "a hidden software keyboard (or a hardware keyboard's shortcut bar) needs no dismissal")
