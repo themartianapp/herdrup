@@ -7838,8 +7838,7 @@ struct TerminalPaneContent: View {
             "keyboard": composerKeyboard.isVisible, "termHeight": terminalHeight, "header": headerInset,
             "chrome": bottomChromeHeight, "note": chatNoteHeight, "block": bottomBlockHeight,
             "width": paneWidth, "covered": chatCovered, "coveredAbove": chatCoveredAbove,
-            "atTail": terminalAtTail, "find": findOpen, "tool": tools.selection,
-            "chatTurns": chatModel.turnsRevision])
+            "atTail": terminalAtTail, "find": findOpen, "tool": tools.selection])
         #if DEBUG
         let _ = RosterRenderCounts.recordPane()
         #endif

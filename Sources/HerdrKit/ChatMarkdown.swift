@@ -266,6 +266,7 @@ public enum ChatMarkdown {
 
     /// End index of the first `-->` outside inline backtick code spans, or nil if none.
     private static func firstUnquotedCommentCloseEnd(in line: String) -> String.Index? {
+        guard line.contains("-->") else { return nil }
         var idx = line.startIndex
         while idx < line.endIndex {
             if line[idx] == "`" {

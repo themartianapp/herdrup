@@ -2056,10 +2056,7 @@ struct LiveTerminalView: UIViewRepresentable {
             let focusTap = UITapGestureRecognizer(target: self, action: #selector(handleFocusTap(_:)))
             focusTap.delegate = self
             focusTap.cancelsTouchesInView = false
-            // Attached to `surface` (the full pane) rather than `view` so a tap in the lower
-            // strip below `anchoredFrame()` during the ~0.5 s live-anchor window after keyboard
-            // dismissal still focuses the terminal without affecting selection/scroll (#1493).
-            surface.addGestureRecognizer(focusTap)
+            view.addGestureRecognizer(focusTap)
             // MENU TAP: repositions the Copy menu SwiftTerm puts in the wrong place, and
             // does nothing else. A review measured the menu overlapping the pane header —
             // the back chevron, the title, the NEEDS YOU badge and the refresh icon — by
