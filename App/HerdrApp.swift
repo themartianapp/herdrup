@@ -10183,7 +10183,7 @@ struct SettingsView: View {
     /// `UsagePing.setEnabled`, which also deletes or makes the install ID.
     @AppStorage(UsagePing.Key.enabled) private var shareUsageCount = true
     @State private var copied = false
-    @State private var navigationPath: [SettingsSection] = []
+    @State private var navigationPath = NavigationPath()
     @State private var appliedRouteID: UUID?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The credential accounts (subscriptions) for the Accounts section. Fetched by
@@ -10451,7 +10451,7 @@ struct SettingsView: View {
         .onChange(of: routeRequest, initial: true) { _, request in
             guard let request, appliedRouteID != request.id else { return }
             appliedRouteID = request.id
-            navigationPath = [request.section]
+            navigationPath = NavigationPath([request.section])
         }
     }
 
