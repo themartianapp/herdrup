@@ -376,6 +376,11 @@ struct AdaptiveComposer<Field: View, Accessory: View, Leading: View, Actions: Vi
     }
 
     var body: some View {
+        let _ = HangWatch.trace("composer", [
+            "draft": text, "focus": isFocused, "accessory": hasAccessory, "leading": showsLeading,
+            "recording": isRecording, "width": contentWidth, "actionsWidth": actionsWidth,
+            "leadingWidth": leadingWidth, "wrapped": wrapped, "editor": editorHeight,
+            "drag": dragStartHeight, "room": liveRoom, "card": cardHeight, "available": available])
         let preview = isRecording ? meter.liveDictation : nil
         let expanded = expanded || preview != nil
         // The send gate remains busy through permission and the whole upload. Only run

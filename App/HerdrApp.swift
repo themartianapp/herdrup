@@ -3672,6 +3672,10 @@ struct TerminalHomeView: View {
     }
 
     var body: some View {
+        let _ = HangWatch.trace("home", [
+            "overlays": sidebarOverlays, "pinned": sidebarPinned, "overlayOpen": sidebarOverlayOpen,
+            "minimized": sidebarMinimized, "width": sidebarWidth, "front": frontID,
+            "covered": panesCovered, "slots": slots.count, "searchFocus": gramSearchFocused])
         #if DEBUG
         let _ = RosterRenderCounts.recordHome()
         #endif
@@ -6401,6 +6405,7 @@ private struct AgentRosterCard: View, Equatable {
     }
 
     var body: some View {
+        let _ = HangWatch.trace("row")
         #if DEBUG
         let _ = RosterRenderCounts.recordRow()
         #endif
@@ -7805,6 +7810,14 @@ struct TerminalPaneContent: View {
     }
 
     var body: some View {
+        let _ = HangWatch.trace("page", id: paneID, [
+            "front": isForeground, "agent": agent?.agentStatus, "draft": reply, "sending": sending,
+            "replyFocus": replyFocused, "termFocus": terminalInputFocused, "findFocus": findFocused,
+            "keyboard": composerKeyboard.isVisible, "termHeight": terminalHeight, "header": headerInset,
+            "chrome": bottomChromeHeight, "note": chatNoteHeight, "block": bottomBlockHeight,
+            "width": paneWidth, "covered": chatCovered, "coveredAbove": chatCoveredAbove,
+            "atTail": terminalAtTail, "find": findOpen, "tool": tools.selection,
+            "chatTurns": chatModel.turnsRevision])
         #if DEBUG
         let _ = RosterRenderCounts.recordPane()
         #endif
