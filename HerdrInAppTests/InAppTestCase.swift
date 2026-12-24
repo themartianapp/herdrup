@@ -65,8 +65,10 @@ class InAppTestCase: XCTestCase {
         watchdog.step("launched \(mock)")
     }
 
-    private func activeWindow(timeout: TimeInterval = 5) async throws -> UIWindow {
-        let deadline = Date().addingTimeInterval(timeout)
+    private func activeWindow() async throws -> UIWindow {
+        let start = Date()
+        var states = ["at once: \(UITestConfig.hostState())"]
+        var asked = false
         while true {
             let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             let activeScenes = scenes.filter { $0.activationState == .foregroundActive }
@@ -74,10 +76,21 @@ class InAppTestCase: XCTestCase {
             if let key = candidates.first(where: { $0.isKeyWindow && !$0.isHidden })
                 ?? candidates.first(where: { !$0.isHidden && $0.rootViewController != nil })
             {
+                NSLog("InAppTest: window after %.1f s (asked %d); %@", Date().timeIntervalSince(start), asked ? 1 : 0, UITestConfig.hostState())
                 return key
             }
-            if Date() >= deadline {
-                throw HarnessError.noWindow
+            let waited = Date().timeIntervalSince(start)
+            if waited >= 15, !asked {
+                // A host started in the background has no scene until something asks for one.
+                asked = true
+                states.append("after 15 s: \(UITestConfig.hostState())")
+                UIApplication.shared.activateSceneSession(for: UISceneSessionActivationRequest()) { error in
+                    NSLog("InAppTest: no scene: %@", String(describing: error))
+                }
+            }
+            if waited >= 30 {
+                states.append("15 s after asking for a scene: \(UITestConfig.hostState())")
+                throw HarnessError.noWindow(states.joined(separator: " | "))
             }
             try await Task.sleep(for: .milliseconds(50))
         }
@@ -86,7 +99,7 @@ class InAppTestCase: XCTestCase {
     private enum HarnessError: Error {
         /// The app did not start with the resettable root (`UITestConfig.hostsInAppTests`).
         case plainApp
-        case noWindow
+        case noWindow(String)
         case reset(String)
     }
 
