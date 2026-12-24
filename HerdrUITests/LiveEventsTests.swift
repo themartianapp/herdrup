@@ -350,6 +350,129 @@ final class LiveEventsTests: XCTestCase {
         XCTAssertEqual(row(app, "w1:p049").value as? String, "needs you")
     }
 
+    /// Probe for the iOS agent-search 0x8BADF00D freeze (v1.3.74 / main): exercises both
+    /// compact (warm panes behind list) and regular/wide (pane open beside/under sidebar)
+    /// layouts with 1-line, 3-line and 8-line drafts, Chat and Terminal modes, focused
+    /// composer before opening search, and live roster events while search is open.
+    func testAgentSearchFreezeProbe() {
+        let app = XCUIApplication.launched(
+            mock: "rosterlive",
+            environment: [
+                "HERDR_MOCK_ROSTER_FOLDERS": "1",
+                "HERDR_MOCK_ROSTER_CHAT": "1",
+            ]
+        )
+        let first = row(app, "w1:p000")
+        XCTAssertTrue(first.exists(within: 15), "the 150-agent foldered roster should be listed")
+        _ = waitForSettledSubscription(app)
+
+        var logLines: [String] = []
+        func sample(_ label: String) -> String {
+            let s = app.staticTexts["roster-render-counters"].label
+            logLines.append("\(label): \(s)")
+            print("FREEZE_PROBE \(label): \(s)")
+            return s
+        }
+
+        let back = app.buttons["Back"].firstMatch
+        let sidebarToggle = app.buttons["terminal-sidebar-toggle"].firstMatch
+        let replyInput = app.textViews["terminal-reply-input"].firstMatch
+        let searchToggle = app.buttons["agent-search-toggle"].firstMatch
+        let searchField = app.textFields["agent-search"].firstMatch
+
+        func ensureSidebarVisible() {
+            if !searchToggle.exists {
+                if back.exists && back.waitForHittable(timeout: 2) {
+                    back.tap()
+                } else if sidebarToggle.exists && sidebarToggle.waitForHittable(timeout: 2) {
+                    sidebarToggle.tap()
+                }
+            }
+            _ = searchToggle.waitForHittable(timeout: 5)
+        }
+
+        func openPaneAndTypeDraft(_ pane: String, draft: String, switchToTerminal: Bool = false) {
+            ensureSidebarVisible()
+            let agent = row(app, pane)
+            XCTAssertTrue(agent.waitForHittable(timeout: 5), "\(pane) on list")
+            agent.tap()
+            XCTAssertTrue(replyInput.exists(within: 10), "\(pane) reply input should exist")
+            if switchToTerminal {
+                let termBtn = app.buttons["Terminal"].firstMatch
+                if termBtn.exists && termBtn.waitForHittable(timeout: 2) {
+                    termBtn.tap()
+                }
+            }
+            XCTAssertTrue(replyInput.waitForHittable(timeout: 5), "\(pane) reply input hittable")
+            replyInput.tap()
+            replyInput.typeText(draft)
+        }
+
+        // Seed 3 warm panes with 1-line, 3-line, and 8-line drafts.
+        openPaneAndTypeDraft("w1:p000", draft: "one line draft")
+        openPaneAndTypeDraft("w1:p001", draft: "line one\nline two\nline three")
+        openPaneAndTypeDraft("w1:p002", draft: "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8")
+
+        // Phase A: open Search while w1:p002 (8-line draft, Chat) is warm/open & composer focused.
+        ensureSidebarVisible()
+        _ = sample("before-search-A-chat-8line")
+        let beforeA = composerCount(app)
+        searchToggle.tap()
+        XCTAssertTrue(searchField.exists(within: 5), "search field opens (A)")
+        for sec in 1...3 {
+            Thread.sleep(forTimeInterval: 1.0)
+            _ = sample("open-search-A-t\(sec)s")
+        }
+        searchField.typeText("i")
+        Thread.sleep(forTimeInterval: 1.5)
+        _ = sample("typed-i-A")
+        let burstBtn = app.buttons["live-emit-burst"].firstMatch
+        if burstBtn.exists && burstBtn.waitForHittable(timeout: 2) {
+            burstBtn.tap()
+            Thread.sleep(forTimeInterval: 1.5)
+            _ = sample("burst-while-search-A")
+        }
+        let afterA = composerCount(app)
+        searchToggle.tap()
+        Thread.sleep(forTimeInterval: 1.0)
+        _ = sample("closed-search-A")
+
+        // Phase B: switch w1:p002 to Terminal mode with 8-line draft, open Search.
+        openPaneAndTypeDraft("w1:p002", draft: "", switchToTerminal: true)
+        ensureSidebarVisible()
+        _ = sample("before-search-B-term-8line")
+        let beforeB = composerCount(app)
+        searchToggle.tap()
+        XCTAssertTrue(searchField.exists(within: 5), "search field opens (B)")
+        for sec in 1...3 {
+            Thread.sleep(forTimeInterval: 1.0)
+            _ = sample("open-search-B-t\(sec)s")
+        }
+        let afterB = composerCount(app)
+        searchToggle.tap()
+        Thread.sleep(forTimeInterval: 1.0)
+        _ = sample("closed-search-B")
+
+        let report = logLines.joined(separator: "\n")
+        let attachment = XCTAttachment(string: report)
+        attachment.name = "freeze-probe-report"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+
+        // Flag any runaway composer re-evaluation loop (> 80 evaluations during a single search open).
+        XCTAssertLessThan(afterA - beforeA, 80, "Runaway AdaptiveComposer loop in Phase A:\n\(report)")
+        XCTAssertLessThan(afterB - beforeB, 80, "Runaway AdaptiveComposer loop in Phase B:\n\(report)")
+    }
+
+    private func composerCount(_ app: XCUIApplication) -> Int {
+        let label = app.staticTexts["roster-render-counters"].label
+        for pair in label.split(separator: " ") {
+            let parts = pair.split(separator: "=")
+            if parts.count == 2, parts[0] == "comp", let value = Int(parts[1]) { return value }
+        }
+        return -1
+    }
+
     // MARK: - Helpers
 
     private func renders(_ app: XCUIApplication)

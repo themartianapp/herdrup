@@ -16,7 +16,9 @@ final class LiveEventsDriver: ObservableObject {
         eventsV2: ScreenshotMock.mode != .liveEventsLegacy,
         rosterLive: ScreenshotMock.mode == .rosterLive,
         rosterFolders: ScreenshotMock.mode == .rosterLive
-            && UITestConfig.environment["HERDR_MOCK_ROSTER_FOLDERS"] == "1"
+            && UITestConfig.environment["HERDR_MOCK_ROSTER_FOLDERS"] == "1",
+        rosterChat: ScreenshotMock.mode == .rosterLive
+            && UITestConfig.environment["HERDR_MOCK_ROSTER_CHAT"] == "1"
     )
 
     /// The `rosterlive` roster: 105 agents, the first 60 working, the rest idle.
@@ -104,6 +106,8 @@ final class LiveEventsDriver: ObservableObject {
     let rosterLive: Bool
     /// The ~80-agent foldered roster (`HERDR_MOCK_ROSTER_FOLDERS=1` on `rosterlive`).
     let rosterFolders: Bool
+    /// Enables `agent_transcript` on the first three agents so probes can test Chat mode too.
+    let rosterChat: Bool
     @Published private(set) var agentListCalls = 0
     @Published private(set) var subscriptions = 0
 
@@ -115,10 +119,11 @@ final class LiveEventsDriver: ObservableObject {
     private var wakeBurst: Task<Void, Never>?
     private var seq: UInt64 = 100
 
-    init(eventsV2: Bool, rosterLive: Bool = false, rosterFolders: Bool = false) {
+    init(eventsV2: Bool, rosterLive: Bool = false, rosterFolders: Bool = false, rosterChat: Bool = false) {
         self.eventsV2 = eventsV2
         self.rosterLive = rosterLive
         self.rosterFolders = rosterFolders
+        self.rosterChat = rosterChat
         if rosterFolders {
             UserDefaults.standard.removeObject(forKey: AgentGroupsStore.openFoldersKey(host: ""))
             statuses = Dictionary(uniqueKeysWithValues: Self.folderedRoster.map { ($0.paneID, $0.initialStatus) })
@@ -147,8 +152,12 @@ final class LiveEventsDriver: ObservableObject {
             if eventsV2 { caps.append(#""events_v2":true"#) }
             if rosterLive { caps.append(#""pane_hibernation":true"#) }
             if rosterFolders { caps.append(#""agent_groups":true"#) }
+            if rosterChat { caps.append(#""agent_transcript":true"#) }
             let capabilities = "{\(caps.joined(separator: ","))}"
             return #"{"id":"mock","result":{"type":"pong","version":"0.9.5","protocol":22,"capabilities":\#(capabilities)}}"#
+        }
+        if rosterChat, requestLine.contains(#""method":"agent.transcript""#) {
+            return #"{"id":"mock","result":{"type":"agent_transcript","turns":[{"id":"t1","role":"user","text":"hello","timestamp":1766000000},{"id":"t2","role":"assistant","text":"ready","timestamp":1766000001}],"has_more":false}}"#
         }
         if requestLine.contains(#""method":"agent.list""#) {
             agentListCalls += 1
@@ -265,10 +274,11 @@ final class LiveEventsDriver: ObservableObject {
         func status(_ pane: String) -> String { statuses[pane] ?? "idle" }
         let origin = eventsV2 ? #","origin_capabilities":{"live_handoff":true,"events_v2":true}"# : ""
         if rosterFolders {
-            let rows = Self.folderedRoster.map { entry in
+            let rows = Self.folderedRoster.enumerated().map { idx, entry in
                 let st = status(entry.paneID)
                 let pending = st == "blocked" ? #","input_pending":true"# : ""
-                return #"{"pane_id":"\#(entry.paneID)","name":"\#(entry.name)","agent":"claude","agent_status":"\#(st)"\#(pending),"cwd":"/root/\#(entry.name)","terminal_title_stripped":"\#(entry.title)"}"#
+                let kind = (rosterChat && idx < 3) ? "omp" : "claude"
+                return #"{"pane_id":"\#(entry.paneID)","name":"\#(entry.name)","agent":"\#(kind)","agent_status":"\#(st)"\#(pending),"cwd":"/root/\#(entry.name)","terminal_title_stripped":"\#(entry.title)"}"#
             }
             return #"{"id":"mock","result":{"type":"agent_list","agents":[\#(rows.joined(separator: ","))]\#(origin)}}"#
         }
@@ -372,6 +382,8 @@ enum RosterRenderCounts {
     private(set) static var home = 0
     private(set) static var folders = 0
     private(set) static var filters = 0
+    private(set) static var composers = 0
+    private(set) static var composerRooms = 0
 
     static func recordPublication() { publications += 1 }
     static func recordRow() { rows += 1 }
@@ -380,9 +392,11 @@ enum RosterRenderCounts {
     static func recordHome() { home += 1 }
     static func recordFolder() { folders += 1 }
     static func recordFilter() { filters += 1 }
+    static func recordComposer() { composers += 1 }
+    static func recordComposerRoom() { composerRooms += 1 }
 
     static var summary: String {
-        "pub=\(publications) rows=\(rows) avatars=\(avatars) panes=\(panes) home=\(home) folders=\(folders) filters=\(filters)"
+        "pub=\(publications) rows=\(rows) avatars=\(avatars) panes=\(panes) home=\(home) folders=\(folders) filters=\(filters) comp=\(composers) croom=\(composerRooms)"
     }
 }
 

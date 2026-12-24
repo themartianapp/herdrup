@@ -355,6 +355,9 @@ struct AdaptiveComposer<Field: View, Accessory: View, Leading: View, Actions: Vi
     }
 
     var body: some View {
+        #if DEBUG
+        let _ = RosterRenderCounts.recordComposer()
+        #endif
         let preview = isRecording ? meter.liveDictation : nil
         let expanded = expanded || preview != nil
         // The send gate remains busy through permission and the whole upload. Only run
@@ -479,6 +482,9 @@ struct AdaptiveComposer<Field: View, Accessory: View, Leading: View, Actions: Vi
     /// The handle row is left out of that growth, so showing the handle cannot take away
     /// the room that made it appear.
     private func refreshAvailable() {
+        #if DEBUG
+        RosterRenderCounts.recordComposerRoom()
+        #endif
         guard !editorOpen, dragStartHeight == nil else { return }
         let handleRow = showsHandle ? Self.handleRowHeight : 0
         let grown = max(0, cardHeight - ComposerStyle.restingHeight - handleRow)
