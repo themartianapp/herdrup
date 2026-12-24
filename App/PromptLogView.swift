@@ -57,8 +57,15 @@ final class PromptLogStore: ObservableObject {
     private var sequence = 0
     private var lastMachines: [GuestMachine] = []
     private var lastIncludeGuests = false
-    /// Generation counter so a slower earlier load cannot overwrite a newer one.
+    /// Monotonic counter bumped on each refresh; tracked per machine so a fast local
+    /// `prompt_log.changed` refresh does not discard an in-flight full peer refresh.
     private var generation = 0
+    private var machineGeneration: [String: Int] = [:]
+    /// Bumped when `includeGuests` changes so an in-flight read for the old filter is dropped.
+    private var filterGeneration = 0
+    /// Skips federated peers known to lack `prompt_log` until re-probe, reachability change, or open.
+    private var peerFilter = PromptLogPeerFilter()
+    private var lastPeerSummaries: [PeerSummary] = []
     /// The chat the owner sees, if any (`chatShown`), and which of its replies went read.
     private var seen: SeenChat?
     /// The home's roster, for finding each prompt's agent (`updateRoster`). Not published:
@@ -88,7 +95,16 @@ final class PromptLogStore: ObservableObject {
         let error: Error?
     }
 
-    func refresh(client: HerdrClient, machines: [GuestMachine], includeGuests: Bool) async {
+    func refresh(
+        client: HerdrClient,
+        machines: [GuestMachine],
+        includeGuests: Bool,
+        onlyAliases: Set<String>? = nil,
+        includeUnsupported: Bool = false
+    ) async {
+        if includeGuests != lastIncludeGuests {
+            filterGeneration += 1
+        }
         lastMachines = machines
         lastIncludeGuests = includeGuests
         let caps: ServerCapabilities?
@@ -105,17 +121,38 @@ final class PromptLogStore: ObservableObject {
             supported = false
             loaded = true
             batchesByMachine = [:]
+            peerFilter.reset()
+            lastPeerSummaries = []
+            machineGeneration = [:]
             board = .empty
             badgeCount = 0
             return
         }
         supported = true
 
+        let allTargets = machines.isEmpty ? [GuestMachine(alias: nil, label: "")] : machines
+        let activePeerAliases = Set(allTargets.compactMap(\.alias).filter { !$0.isEmpty })
+        peerFilter.prune(keepingAliases: activePeerAliases)
+        let now = Date().timeIntervalSinceReferenceDate
+        let targets = allTargets.filter {
+            peerFilter.shouldQuery(alias: $0.alias, now: now, onlyAliases: onlyAliases, includeUnsupported: includeUnsupported)
+        }
+        guard !targets.isEmpty else {
+            let activeKeys = Set(allTargets.map { $0.alias ?? "" })
+            batchesByMachine = batchesByMachine.filter { activeKeys.contains($0.key) }
+            loaded = true
+            rebuildBoard()
+            return
+        }
+
         generation += 1
         let mine = generation
+        let myFilter = filterGeneration
+        for target in targets {
+            machineGeneration[target.alias ?? ""] = mine
+        }
         sequence += 1
         let started = sequence
-        let targets = machines.isEmpty ? [GuestMachine(alias: nil, label: "")] : machines
 
         let results = await withTaskGroup(of: (Int, MachineResult).self) { group in
             for (index, machine) in targets.enumerated() {
@@ -140,23 +177,29 @@ final class PromptLogStore: ObservableObject {
             for await result in group { out.append(result) }
             return out.sorted { $0.0 < $1.0 }.map(\.1)
         }
-        guard mine == generation else { return }
+        guard myFilter == filterGeneration else { return }
 
-        let activeKeys = Set(targets.map { $0.alias ?? "" })
+        let latestTargets = lastMachines.isEmpty ? [GuestMachine(alias: nil, label: "")] : lastMachines
+        let activeKeys = Set(latestTargets.map { $0.alias ?? "" })
         batchesByMachine = batchesByMachine.filter { activeKeys.contains($0.key) }
 
+        let finishedAt = Date().timeIntervalSinceReferenceDate
         var fresh = Set<String>()
         for result in results {
             let key = result.machine.alias ?? ""
+            guard activeKeys.contains(key), machineGeneration[key] == mine else { continue }
             if let error = result.error {
                 if Self.isMissingFeature(error) {
-                    // Peer daemon predates prompt_log: skip it cleanly.
+                    // Peer daemon predates prompt_log: remember and skip it cleanly unless a
+                    // newer reachability change cleared this peer while the pass was in flight.
+                    peerFilter.recordUnsupported(alias: result.machine.alias, at: finishedAt, startedSeq: started)
                     batchesByMachine.removeValue(forKey: key)
                 }
                 // Transient error: keep any stale batch for this machine.
                 continue
             }
             if let list = result.list {
+                peerFilter.recordSupported(alias: result.machine.alias)
                 fresh.insert(key)
                 batchesByMachine[key] = PromptLogMachineBatch(
                     machineAlias: result.machine.alias,
@@ -174,6 +217,32 @@ final class PromptLogStore: ObservableObject {
         loaded = true
         rebuildBoard()
         readSeenReplies()
+    }
+
+    /// Called when the sheet/popover opens so unsupported peers are re-probed on demand.
+    func refreshOnOpen(client: HerdrClient) async {
+        guard maySupport else { return }
+        await refresh(client: client, machines: lastMachines,
+                      includeGuests: lastIncludeGuests, includeUnsupported: true)
+    }
+
+    /// Updates tracked `PeerSummary` reachability; any peer whose reachability changed (e.g.
+    /// restarted/upgraded and reconnected) is cleared from the unsupported cache and re-probed.
+    func peersChanged(
+        _ next: [PeerSummary],
+        client: HerdrClient,
+        machines: [GuestMachine],
+        includeGuests: Bool
+    ) async {
+        sequence += 1
+        let cleared = peerFilter.clearReconnected(previous: lastPeerSummaries, next: next, seq: sequence)
+        lastPeerSummaries = next
+        if machines != lastMachines {
+            await refresh(client: client, machines: machines, includeGuests: includeGuests)
+        } else if !cleared.isEmpty {
+            await refresh(client: client, machines: machines, includeGuests: includeGuests,
+                          onlyAliases: Set(cleared))
+        }
     }
 
     /// Re-filters locally right away (so turning off hides guests immediately) and refetches
@@ -324,8 +393,10 @@ final class PromptLogStore: ObservableObject {
                 return settled
             }
             self.rebuildBoard()
+            let markedAliases = Set(marks.map { $0.machineAlias ?? "" })
             await self.refresh(client: client, machines: self.lastMachines,
-                               includeGuests: self.lastIncludeGuests)
+                               includeGuests: self.lastIncludeGuests,
+                               onlyAliases: markedAliases)
         }
     }
 
@@ -368,7 +439,10 @@ final class PromptLogStore: ObservableObject {
                     case .started:
                         backoffSeconds = 2
                     case .changed:
-                        await refresh(client: client, machines: lastMachines, includeGuests: lastIncludeGuests)
+                        // `prompt_log.changed` is local to the connected herdr (never relayed from
+                        // peers), so only refresh the local machine instead of fanning out to peers.
+                        await refresh(client: client, machines: lastMachines,
+                                      includeGuests: lastIncludeGuests, onlyAliases: [""])
                     case .other:
                         break
                     }
@@ -594,6 +668,9 @@ struct PromptLogSheet: View {
         // replaced theirs (Mark all read, the scroll view), and UI tests could not find them.
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("prompt-log-sheet")
+        .task {
+            await store.refreshOnOpen(client: client)
+        }
     }
 
     private var header: some View {

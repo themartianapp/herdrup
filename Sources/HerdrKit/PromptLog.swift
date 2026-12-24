@@ -754,3 +754,88 @@ public struct PromptLogPopoverState: Equatable, Sendable {
         activeSourceID = nil
     }
 }
+
+/// Tracks federated peers that answered `unsupported` / unknown method for `prompt_log.list` so
+/// ambient and event-driven refreshes skip them until `reprobeInterval` elapses, a peer's live
+/// reachability changes, the peer leaves and rejoins, or an explicit sheet open forces a re-probe.
+public struct PromptLogPeerFilter: Equatable, Sendable {
+    public static let defaultReprobeInterval: TimeInterval = 600
+
+    public let reprobeInterval: TimeInterval
+    private var unsupportedAt: [String: TimeInterval] = [:]
+    private var clearedSeq: [String: Int] = [:]
+
+    public init(reprobeInterval: TimeInterval = defaultReprobeInterval) {
+        self.reprobeInterval = reprobeInterval
+    }
+
+    /// True when `alias` (nil or `""` for the connected local herdr) should be queried in a
+    /// refresh pass at `now`. When `onlyAliases` is non-nil (e.g. `[""]` on local
+    /// `prompt_log.changed`), only aliases in that set are queried. When `includeUnsupported` is
+    /// true (e.g. user opened the prompt-history sheet), cached unsupported peers are re-probed.
+    public func shouldQuery(
+        alias: String?,
+        now: TimeInterval,
+        onlyAliases: Set<String>? = nil,
+        includeUnsupported: Bool = false
+    ) -> Bool {
+        let key = alias ?? ""
+        if let onlyAliases, !onlyAliases.contains(key) {
+            return false
+        }
+        if !includeUnsupported, !key.isEmpty, let seenAt = unsupportedAt[key], now - seenAt < reprobeInterval {
+            return false
+        }
+        return true
+    }
+
+    /// Records `alias` as lacking `prompt_log` unless a newer reachability/reconnect clear
+    /// (`clearedSeq[alias] > startedSeq`) happened while the pass was in flight.
+    public mutating func recordUnsupported(alias: String?, at now: TimeInterval, startedSeq: Int? = nil) {
+        guard let alias, !alias.isEmpty else { return }
+        if let startedSeq, let cleared = clearedSeq[alias], cleared > startedSeq {
+            return
+        }
+        unsupportedAt[alias] = now
+    }
+
+    public mutating func recordSupported(alias: String?) {
+        guard let alias, !alias.isEmpty else { return }
+        unsupportedAt.removeValue(forKey: alias)
+    }
+
+    /// Clears cached unsupported peers whose `PeerSummary.reachability` changed (e.g. peer
+    /// restarted/upgraded and reconnected), stamping `clearedSeq` so an in-flight refresh's stale
+    /// `unsupported` answer cannot re-poison them. Peers absent from `next` (e.g. a saved federated
+    /// machine with zero agents on the board) are left untouched; `prune(keepingAliases:)` handles
+    /// removed machines.
+    @discardableResult
+    public mutating func clearReconnected(
+        previous: [PeerSummary],
+        next: [PeerSummary],
+        seq: Int
+    ) -> [String] {
+        guard !unsupportedAt.isEmpty else { return [] }
+        let prevByAlias = Dictionary(uniqueKeysWithValues: previous.map { ($0.alias, $0.reachability) })
+        let nextByAlias = Dictionary(uniqueKeysWithValues: next.map { ($0.alias, $0.reachability) })
+        var cleared: [String] = []
+        for alias in Array(unsupportedAt.keys) {
+            guard let after = nextByAlias[alias] else { continue }
+            if prevByAlias[alias] != after {
+                unsupportedAt.removeValue(forKey: alias)
+                clearedSeq[alias] = seq
+                cleared.append(alias)
+            }
+        }
+        return cleared
+    }
+
+    public mutating func prune(keepingAliases active: Set<String>) {
+        unsupportedAt = unsupportedAt.filter { active.contains($0.key) }
+    }
+
+    public mutating func reset() {
+        unsupportedAt.removeAll()
+        clearedSeq.removeAll()
+    }
+}

@@ -2317,6 +2317,7 @@ struct TerminalHomeView: View {
     /// Internal so the DEBUG desktop reference resets both persisted sidebar keys.
     static let sidebarMinimizedKey = "ui.sidebarMinimized"
     static let sidebarWidthKey = "ui.sidebarWidth"
+    static let sidebarPinnedKey = "ui.sidebarPinned"
     /// Floating panel inset from the window's top, leading and bottom edges (v3 spec: 8 pt).
     private static let sidebarInset: CGFloat = DesignTokens.Space.stackMedium
     /// Whether the floating sidebar is currently visible on screen: over the pane while the
@@ -2345,6 +2346,11 @@ struct TerminalHomeView: View {
     /// portrait iPad): the sidebar floats over the pane, as Messages' does, instead of narrowing
     /// it (`SidebarSlide.overlays(in:)`). Mirrors the window `adaptiveLayout` reads.
     @State private var sidebarOverlays = false
+    /// The user pinned the sidebar: where it would float it stands beside the pane instead, if
+    /// both fit (`SidebarSlide.canPin(in:)`). Remembered across launches.
+    @AppStorage(Self.sidebarPinnedKey) private var sidebarPinned = false
+    /// The sidebar would float in this window unless pinned, and both fit: the pin button shows.
+    @State private var sidebarPinOffered = false
     /// Whether the overlay sidebar is out. Not remembered: it comes out when the pane has
     /// nothing to show (no agent open) and goes away when something is chosen in it.
     @State private var sidebarOverlayOpen = false
@@ -2824,10 +2830,16 @@ struct TerminalHomeView: View {
                 .tint(Palette.brand)
                 // Floating over the pane in a portrait or narrow window (iPadOS' rule). Entering
                 // that mode, the sidebar comes out only when the pane has nothing to show.
-                .onChange(of: SidebarSlide.overlays(in: window), initial: true) { _, overlays in
-                    guard sidebarOverlays != overlays else { return }
-                    sidebarOverlays = overlays
-                    sidebarOverlayOpen = overlays && overlayShowsByDefault
+                .onChange(of: SidebarSlide.overlays(in: window), initial: true) {
+                    updateSidebarPlacement(in: window)
+                }
+                .onChange(of: SidebarSlide.canPin(in: window)) { updateSidebarPlacement(in: window) }
+                .onChange(of: sidebarPinned) {
+                    withAnimation(AppMotion.sidebar(reduceMotion: reduceMotion)) {
+                        updateSidebarPlacement(in: window)
+                        // Unpinned from inside the sidebar: it stays out until put away.
+                        if sidebarOverlays { sidebarOverlayOpen = true }
+                    }
                 }
                 // Closing the agent open in the pane brings the overlay sidebar back to pick the
                 // next one (Gram's own push leaves Agents, so it stays away).
@@ -3006,6 +3018,7 @@ struct TerminalHomeView: View {
                 VStack(spacing: 0) {
                     SectionTopBar(title: "Settings") {
                         hideSidebarButton
+                        pinSidebarButton
                         promptLogButton(identifier: "settings-prompt-log-button")
                     }
                     settingsIndex   // the section index; each jumps the detail pane
@@ -3148,6 +3161,7 @@ struct TerminalHomeView: View {
                                               initialReply: "", siblings: []))
                             },
                             sessionTerminals: sessionTerminals,
+                            agentGroups: groups,
                             toolsMachineScope: toolsMachineScope,
                             // While the sidebar floats over the pane, its leading pull strip owns
                             // the window's left edge, so the front pane must not also run EdgeSwipeBack.
@@ -3269,6 +3283,7 @@ struct TerminalHomeView: View {
                     SectionBackSlot(.leading) { sectionBackButton }
                 }) {
                     hideSidebarButton
+                    pinSidebarButton
                     SectionBackSlot(.trailing) { sectionBackButton }
                     promptLogButton(identifier: "gram-prompt-log-button")
                     if !gramShowingSaved, count > 0 {
@@ -3530,6 +3545,31 @@ struct TerminalHomeView: View {
         .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: count)
     }
 
+    /// Pins the sidebar beside the page where it would otherwise float over it.
+    @ViewBuilder private var pinSidebarButton: some View {
+        if sidebarPinOffered {
+            SectionBarButton(icon: sidebarPinned ? "pin.fill" : "pin",
+                             label: sidebarPinned ? "Unpin sidebar" : "Pin sidebar",
+                             identifier: "sidebar-pin-toggle",
+                             help: sidebarPinned ? "Let the sidebar float over the page" : "Keep the sidebar beside the page",
+                             action: {
+                                 if !sidebarPinned { sidebarMinimized = false }
+                                 sidebarPinned.toggle()
+                             })
+        }
+    }
+
+    /// Puts the sidebar over the pane or beside it, as the window and the pin say.
+    private func updateSidebarPlacement(in window: CGSize) {
+        let floats = SidebarSlide.overlays(in: window)
+        let canPin = SidebarSlide.canPin(in: window)
+        sidebarPinOffered = floats && canPin
+        let overlays = floats && !(sidebarPinned && canPin)
+        guard sidebarOverlays != overlays else { return }
+        sidebarOverlays = overlays
+        sidebarOverlayOpen = overlays && overlayShowsByDefault
+    }
+
     /// Collapses or expands the floating sidebar with `AppMotion.sidebar` (`smooth(0.3)`,
     /// honouring Reduce Motion). Only explicit user actions change the persisted choice.
     /// Over the pane (`sidebarOverlays`) it brings the overlay out or puts it away instead,
@@ -3757,9 +3797,16 @@ struct TerminalHomeView: View {
                                                  machines: promptLogMachines())
             }
         }
-        .onChange(of: PeerSummary.peerSummaries(from: agents).map(\.alias)) { _, _ in
+        .onChange(of: PeerSummary.peerSummaries(from: agents)) { _, summaries in
             guard promptLog.maySupport else { return }
-            Task { await refreshPromptLog() }
+            Task {
+                await promptLog.peersChanged(
+                    summaries,
+                    client: client,
+                    machines: promptLogMachines(),
+                    includeGuests: promptLogIncludeGuests
+                )
+            }
         }
         // First launch: show the gestures tutorial once — but NOT over a pending push
         // deep-link (openGramIfPending / applyDeepLink would dismiss it to show Gram or
@@ -4281,7 +4328,10 @@ struct TerminalHomeView: View {
         SectionTopBar(title: "Agents", leading: {
             SectionBackSlot(.leading) { sectionBackButton }
         }) {
-            if hSizeClass == .regular { hideSidebarButton }
+            if hSizeClass == .regular {
+                hideSidebarButton
+                pinSidebarButton
+            }
             SectionBackSlot(.trailing) { sectionBackButton }
             if canSearchAgents {
                 AgentSearchToggle(search: agentSearch) {
@@ -5797,6 +5847,7 @@ struct TerminalHomeView: View {
             // actually changed, because receiveRoster is equality-gated.
             let latestAccounts = latestRoster().accounts
             submitRoster(agents: fetched, accounts: latestAccounts, coalesce: coalesce)
+            sessionTerminals.updateAgentOwners(fetched)
             sessionCache?.store(fetched, session: session)
             if showingCachedRoster { showingCachedRoster = false }   // fresh rows replaced the kept ones
             if !rosterValidated { rosterValidated = true }
@@ -7024,6 +7075,7 @@ struct TerminalPaneContent: View {
     /// keyboard frame (`adaptiveLayout`'s GeometryReader), and an environment reader in this
     /// body would redraw every hidden kept-alive pane with it.
     private let sessionTerminals: SessionTerminalsStore?
+    private let agentGroups: AgentGroupsStore?
     private let toolsMachineScope: String
     @State private var reply: String
     @StateObject private var composerKeyboard = ComposerKeyboard()
@@ -7110,6 +7162,8 @@ struct TerminalPaneContent: View {
     /// Outgoing chat bubble id whose send produced `actionNote`, if any. Once that bubble is
     /// positively matched in the transcript (`chatModel.matchedOutgoingIDs`), the notice clears.
     @State private var actionNoteOutgoingID: String?
+    /// Background post-write submission verification tasks keyed by send token, cancelled on disappear.
+    @State private var promptVerifyTasks: [UUID: Task<Void, Never>] = [:]
     /// In-flight guard for the [Switch] banner action, so repeated taps don't queue multiple
     /// `/tui default` prompts (the reply box's send is gated by `sending`; this is its analogue).
     @State private var switchingTui = false
@@ -7380,6 +7434,7 @@ struct TerminalPaneContent: View {
          promptLog: PromptLogStore? = nil,
          onOpenTerminal: ((SessionTerminal) -> Void)? = nil,
          sessionTerminals: SessionTerminalsStore? = nil,
+         agentGroups: AgentGroupsStore? = nil,
          toolsMachineScope: String = "",
          sidebarOwnsLeadingEdge: Bool = false) {
         self.client = client
@@ -7391,6 +7446,7 @@ struct TerminalPaneContent: View {
         self.promptLog = promptLog
         self.onOpenTerminal = onOpenTerminal
         self.sessionTerminals = sessionTerminals
+        self.agentGroups = agentGroups
         self.toolsMachineScope = toolsMachineScope
         self.sidebarOwnsLeadingEdge = sidebarOwnsLeadingEdge
         _agent = State(initialValue: agent)
@@ -8089,6 +8145,8 @@ struct TerminalPaneContent: View {
         }
         .onDisappear {
             ctrlArmed = false
+            for task in promptVerifyTasks.values { task.cancel() }
+            promptVerifyTasks.removeAll()
             promptLog?.chatHidden(paneID: paneID)
             if isForeground {
                 ReplyListener.shared.handleChatHidden()
@@ -8191,6 +8249,7 @@ struct TerminalPaneContent: View {
                 memoryKey: toolsMemoryKey,
                 client: client,
                 sessionTerminals: sessionTerminals,
+                agentGroups: agentGroups,
                 agentPaneID: paneID,
                 agent: agent,
                 isForeground: isForeground,
@@ -9573,30 +9632,98 @@ struct TerminalPaneContent: View {
     }
 
     /// A successful PTY write is not proof that the agent submitted a turn.
-    /// Keep its receipt visible rather than inviting a duplicate send.
+    /// For owner sessions, return as soon as the prompt is written to the terminal
+    /// (showing it sent immediately) and verify submission via `agent.get` in the
+    /// background so unsubmitted/unverified failures are still surfaced without
+    /// blocking the composer for 1.2–6 s on every send.
     private func submitPrompt(pane: String, text: String,
                               outgoingModel: ChatModel? = nil, outgoingID: String? = nil) async throws {
         outgoingModel?.updateOutgoing(outgoingID, state: .sending, wireText: text)
-        let result = try await client.prompt(
-            pane: pane, text: text,
-            waitUntil: HerdrClient.anyAgentStatus, timeoutMs: 6000)
-        // This pane is the owner's: a delivered prompt counts toward the GitHub star card.
-        GitHubStarPrompt.recordPrompt(author: .owner, delivery: result, in: .standard)
-        let hasTrackedBubble = isOutgoingTracked(outgoingID, in: outgoingModel)
-        let alreadyMatched = isOutgoingMatched(outgoingID, in: outgoingModel)
-        switch result {
-        case .submitted:
+        if client.actsAsGuest {
+            let result = try await client.prompt(
+                pane: pane, text: text,
+                waitUntil: HerdrClient.anyAgentStatus, timeoutMs: 6000)
+            let hasTrackedBubble = isOutgoingTracked(outgoingID, in: outgoingModel)
+            let alreadyMatched = isOutgoingMatched(outgoingID, in: outgoingModel)
+            switch result {
+            case .submitted:
+                setActionNote(nil)
+                outgoingModel?.updateOutgoing(outgoingID, state: .submitted)
+            case .writtenToPty:
+                outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
+                setActionNote((hasTrackedBubble || alreadyMatched) ? nil : "Sent to terminal; agent submission not verified",
+                              outgoingID: hasTrackedBubble ? outgoingID : nil)
+            case nil:
+                outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
+                setActionNote((hasTrackedBubble || alreadyMatched) ? nil : "couldn't confirm delivery — check the terminal before sending again",
+                              outgoingID: hasTrackedBubble ? outgoingID : nil)
+            }
+            return
+        }
+        let receipt = try await client.promptWithReceipt(pane: pane, text: text)
+        var verifier = PromptSendVerifier(prompted: receipt.agent)
+        if receipt.delivery == .submitted || verifier.alreadySubmitted() {
+            GitHubStarPrompt.recordPrompt(author: .owner, delivery: .submitted, in: .standard)
             setActionNote(nil)
             outgoingModel?.updateOutgoing(outgoingID, state: .submitted)
-        case .writtenToPty:
-            outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
-            setActionNote((hasTrackedBubble || alreadyMatched) ? nil : "Sent to terminal; agent submission not verified",
-                          outgoingID: hasTrackedBubble ? outgoingID : nil)
-        case nil:
-            outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
-            setActionNote((hasTrackedBubble || alreadyMatched) ? nil : "couldn't confirm delivery — check the terminal before sending again",
-                          outgoingID: hasTrackedBubble ? outgoingID : nil)
+            return
         }
+        // Prompt reached the PTY: keep a neutral `.unconfirmed` ("Confirmation pending")
+        // bubble while background verification runs rather than claiming "Accepted by agent"
+        // before submission is verified.
+        setActionNote(nil)
+        outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
+        let verifyToken = UUID()
+        let initialVerifier = verifier
+        let task = Task { @MainActor in
+            defer { promptVerifyTasks.removeValue(forKey: verifyToken) }
+            var activeVerifier = initialVerifier
+            let delays = PromptSendVerifier.defaultProbeDelaysNanoseconds
+            for (index, delay) in delays.enumerated() {
+                try? await Task.sleep(nanoseconds: delay)
+                guard !Task.isCancelled else { return }
+                if isOutgoingMatched(outgoingID, in: outgoingModel) {
+                    GitHubStarPrompt.recordPrompt(author: .owner, delivery: .submitted, in: .standard)
+                    return
+                }
+                let isLast = index == delays.count - 1
+                guard let live = try? await client.agentGet(target: pane) else {
+                    if isLast, !isOutgoingMatched(outgoingID, in: outgoingModel) {
+                        outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
+                        setPromptDeliveryNotice("Sent to terminal; agent submission not verified",
+                                                outgoingModel: outgoingModel, outgoingID: outgoingID)
+                    }
+                    continue
+                }
+                guard !Task.isCancelled else { return }
+                switch activeVerifier.observe(live, timedOut: isLast) {
+                case .pending:
+                    continue
+                case .submitted:
+                    outgoingModel?.updateOutgoing(outgoingID, state: .submitted)
+                    GitHubStarPrompt.recordPrompt(author: .owner, delivery: .submitted, in: .standard)
+                    return
+                case .unsubmitted:
+                    guard !isOutgoingMatched(outgoingID, in: outgoingModel) else { return }
+                    outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
+                    setUnsubmittedPromptNotice(
+                        showingChat
+                            ? "Left in the agent's prompt"
+                            : "left unsubmitted in the agent's prompt — tap Enter to send it",
+                        outgoingModel: outgoingModel,
+                        outgoingID: outgoingID
+                    )
+                    return
+                case .writtenToPty:
+                    guard !isOutgoingMatched(outgoingID, in: outgoingModel) else { return }
+                    outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
+                    setPromptDeliveryNotice("Sent to terminal; agent submission not verified",
+                                            outgoingModel: outgoingModel, outgoingID: outgoingID)
+                    return
+                }
+            }
+        }
+        promptVerifyTasks[verifyToken] = task
     }
 
     /// Maps a prompt rejection to a note the reader can act on — no more silent

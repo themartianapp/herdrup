@@ -6,6 +6,8 @@ public struct PaneInfo: Equatable, Hashable, Sendable, Decodable {
     public let terminalID: String?
     public let workspaceID: String?
     public let tabID: String?
+    public let cwd: String?
+    public let foregroundCwd: String?
     public let label: String?
     public let agent: String?
     /// True when `agent_session` is present and non-empty (non-empty string or non-empty object).
@@ -16,6 +18,8 @@ public struct PaneInfo: Equatable, Hashable, Sendable, Decodable {
         terminalID: String? = nil,
         workspaceID: String? = nil,
         tabID: String? = nil,
+        cwd: String? = nil,
+        foregroundCwd: String? = nil,
         label: String? = nil,
         agent: String? = nil,
         hasAgentSession: Bool = false
@@ -24,6 +28,8 @@ public struct PaneInfo: Equatable, Hashable, Sendable, Decodable {
         self.terminalID = terminalID
         self.workspaceID = workspaceID
         self.tabID = tabID
+        self.cwd = cwd
+        self.foregroundCwd = foregroundCwd
         self.label = label
         self.agent = agent
         self.hasAgentSession = hasAgentSession
@@ -34,6 +40,8 @@ public struct PaneInfo: Equatable, Hashable, Sendable, Decodable {
         case terminalID = "terminal_id"
         case workspaceID = "workspace_id"
         case tabID = "tab_id"
+        case cwd
+        case foregroundCwd = "foreground_cwd"
         case label
         case agent
         case agentSession = "agent_session"
@@ -68,6 +76,8 @@ public struct PaneInfo: Equatable, Hashable, Sendable, Decodable {
         terminalID = try c.decodeIfPresent(String.self, forKey: .terminalID)
         workspaceID = try c.decodeIfPresent(String.self, forKey: .workspaceID)
         tabID = try c.decodeIfPresent(String.self, forKey: .tabID)
+        cwd = try c.decodeIfPresent(String.self, forKey: .cwd)
+        foregroundCwd = try c.decodeIfPresent(String.self, forKey: .foregroundCwd)
         label = try c.decodeIfPresent(String.self, forKey: .label)
         agent = try c.decodeIfPresent(String.self, forKey: .agent)
         if let presence = try c.decodeIfPresent(AgentSessionPresence.self, forKey: .agentSession) {
@@ -98,16 +108,31 @@ public struct SessionTerminal: Identifiable, Equatable, Hashable, Sendable {
     public let terminalID: String?
     public let workspaceID: String?
     public let tabID: String?
+    public let cwd: String?
+    public let foregroundCwd: String?
     /// Display name: the server `label` when non-empty, else "Terminal".
     public let label: String
     /// True when the server carries a non-empty `label` for this pane.
     public let hasServerLabel: Bool
+
+    /// The terminal's live directory when reported (`foreground_cwd` preferred over `cwd`).
+    public var effectiveCwd: String? {
+        if let fg = foregroundCwd?.trimmingCharacters(in: .whitespacesAndNewlines), !fg.isEmpty {
+            return fg
+        }
+        if let dir = cwd?.trimmingCharacters(in: .whitespacesAndNewlines), !dir.isEmpty {
+            return dir
+        }
+        return nil
+    }
 
     public init(pane: PaneInfo) {
         self.paneID = pane.paneID
         self.terminalID = pane.terminalID
         self.workspaceID = pane.workspaceID
         self.tabID = pane.tabID
+        self.cwd = pane.cwd
+        self.foregroundCwd = pane.foregroundCwd
         if let trimmed = pane.trimmedLabel {
             self.label = trimmed
             self.hasServerLabel = true
