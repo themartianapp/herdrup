@@ -31,6 +31,11 @@ struct ChatViewMockHome: View {
         TerminalHomeView(client: client, onDisconnect: {}, hostKey: "chat-mock",
                          onTrustHostKey: { _ in false },
                          livePaneIDs: [ChatMockTransport.paneID, "w9:p2", "w9:p3"])
+            .overlay(alignment: .top) {
+                if UITestConfig.environment["HERDR_RENDER_COUNTERS"] == "1" {
+                    RosterRenderProbe().font(.system(size: 6)).allowsHitTesting(false)
+                }
+            }
             .frame(width: windowWidth)
             // `HERDR_SNAPSHOT_STRESS`: hours of use played over this home (`SnapshotStress`).
             .task { SnapshotStress.startIfRequested() }

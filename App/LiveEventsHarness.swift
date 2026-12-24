@@ -388,7 +388,7 @@ enum RosterRenderCounts {
 
 /// The `roster-render-counters` probe: `RosterRenderCounts` as its text, polled. Its own view
 /// and state, so the poll re-renders this probe alone, never the list whose rows it counts.
-private struct RosterRenderProbe: View {
+struct RosterRenderProbe: View {
     @State private var summary = ""
 
     var body: some View {
