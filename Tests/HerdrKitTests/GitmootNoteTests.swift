@@ -161,6 +161,30 @@ final class GitmootNoteTests: XCTestCase {
         XCTAssertEqual(parsed.cardExcerpt, "design draft at ...")
     }
 
+    func testParserIgnoresMessageCountPhrasesInsideExcerpts() {
+        let body = "gitmoot reply event for org-reply:herdr-app: New inbox activity; message 702438 [message] thread 702411 from herdrup-ci; gitmoot message show 702438: herdrup-ci: retried 2 messages: 41, 97 and both passed"
+        let withWireIDs = TranscriptNote(
+            source: .gitmoot,
+            title: "New inbox activity",
+            from: nil,
+            body: body,
+            messageIDs: ["702438"]
+        )
+        let parsedWithWire = GitmootNoteParser.parse(withWireIDs)
+        XCTAssertEqual(parsedWithWire.messageIDs, ["702438"])
+        XCTAssertEqual(parsedWithWire.messageCount, 1)
+
+        let withoutWireIDs = TranscriptNote(
+            source: .gitmoot,
+            title: "New inbox activity",
+            from: nil,
+            body: body
+        )
+        let parsedWithoutWire = GitmootNoteParser.parse(withoutWireIDs)
+        XCTAssertEqual(parsedWithoutWire.messageIDs, ["702438"])
+        XCTAssertEqual(parsedWithoutWire.messageCount, 1)
+    }
+
     func testParserExtractsRecipientFromAwaitedFactFor() {
         let body = "awaited fact for herdr-app: message 702500 [review] thread 701000 from reviewer; gitmoot message show 702500: Approved."
         let note = TranscriptNote(source: .gitmoot, title: "Awaited fact", body: body)
