@@ -525,6 +525,7 @@ final class HerdrUpAccount: ObservableObject {
     private func clearAfterSignOut() async {
         syncLoop.cancel()
         await statements.clear()
+        await McpConnectRouter.shared.clearAfterSignOut()
         do {
             try await sync.clear()
         } catch {

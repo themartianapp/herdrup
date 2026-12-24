@@ -352,6 +352,8 @@ public struct AccountHealth: Decodable, Equatable, Sendable {
     /// Sync of non-secret voice preferences (`voice.engine`, `voice.openRouterModel`,
     /// `voice.dictionary`) in `SyncCollection.settings`.
     public static let voiceSettings = "voice_settings"
+    /// Remote AI app connections via `mcp.herdrup.app` (MCP slice 4).
+    public static let mcpConnections = "mcp_connections"
 
     public let version: String
     public let features: [String]
