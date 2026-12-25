@@ -163,4 +163,19 @@ final class SharedMachineHomeSwitchTests: XCTestCase {
         XCTAssertNil(homeSwitch.singleHomeID(peers: [Self.shareA], syncedCount: 0),
                      "closing shareB must leave earlier-opened shareA protected")
     }
+
+    func testHeldPeerIDsReflectActiveHoldsAndPruning() {
+        var homeSwitch = SharedMachineHomeSwitch()
+        XCTAssertTrue(homeSwitch.heldPeerIDs.isEmpty)
+
+        homeSwitch.setHold(true, for: Self.shareA, inSingleHome: false)
+        homeSwitch.setHold(true, for: Self.shareB, inSingleHome: false)
+        XCTAssertEqual(homeSwitch.heldPeerIDs, [Self.shareA, Self.shareB])
+
+        homeSwitch.setHold(false, for: Self.shareA, inSingleHome: false)
+        XCTAssertEqual(homeSwitch.heldPeerIDs, [Self.shareB])
+
+        homeSwitch.prune(livePeers: [Self.shareA])
+        XCTAssertTrue(homeSwitch.heldPeerIDs.isEmpty)
+    }
 }

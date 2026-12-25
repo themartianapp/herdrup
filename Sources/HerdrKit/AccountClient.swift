@@ -324,6 +324,14 @@ public enum AccountError: Error, Equatable, Sendable {
         guard case .refused(401, let code, _, _, _) = self else { return false }
         return code == "invalid_token" || code == "token_expired"
     }
+
+    /// The service's own final refusal of a refresh token (`401 invalid_token`, `token_expired`,
+    /// or `session_revoked`). Proxies, firewalls and captive portals can answer 401 without the
+    /// service's JSON (empty `code`) or any other 4xx; none of those may end the session.
+    var rejectsRefreshToken: Bool {
+        guard case .refused(401, let code, _, _, _) = self else { return false }
+        return code == "invalid_token" || code == "token_expired" || code == "session_revoked"
+    }
 }
 
 public enum AccountProvider: String, Codable, Sendable {

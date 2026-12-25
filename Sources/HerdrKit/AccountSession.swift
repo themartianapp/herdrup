@@ -180,10 +180,10 @@ public actor AccountSession {
     }
 
     /// Removes a device. Removing this session's own device (`current`) ends this session on
-    /// the service, so it signs out here too.
+    /// the service, so it signs out here too as a deliberate user sign-out.
     public func removeDevice(_ device: AccountDevice) async throws {
         try await authorized { [client] in try await client.removeDevice(id: device.id, accessToken: $0) }
-        if device.current { end(.sessionEnded) }
+        if device.current { end(.user) }
     }
 
     // MARK: Tokens
@@ -223,9 +223,9 @@ public actor AccountSession {
         let tokens: AccountTokens
         do {
             tokens = try await client.refresh(refreshToken: presented)
-        } catch AccountError.refused(let status, let code, _, _, _) where (400..<500).contains(status) && status != 429 {
+        } catch let error as AccountError where error.rejectsRefreshToken {
             // Refused for good: a revoked, expired or unknown session, or reuse detected.
-            if generation == started { end(code == "session_revoked" ? .sessionRevoked : .sessionEnded) }
+            if generation == started { end(error.code == "session_revoked" ? .sessionRevoked : .sessionEnded) }
             throw AccountError.signedOut
         }
         // Signed out (or in again) while this refresh ran: its tokens belong to no one.
@@ -234,15 +234,13 @@ public actor AccountSession {
         return tokens.accessToken
     }
 
-    /// Keeps a new pair: the refresh token goes to the store first, so a store failure leaves
-    /// this device without a session rather than with one it can't resume.
+    /// Keeps a new pair: the refresh token goes to the store first. A store failure keeps the
+    /// previous stored token and never adopts the new pair, so the caller gets a retryable error
+    /// instead of losing the session immediately. Once the service allows reusing the replaced
+    /// refresh token until the new pair is first used (#1523), the next retry recovers cleanly;
+    /// on an older service without #1523, the next retry is refused as reuse and ends the session.
     private func adopt(_ tokens: AccountTokens, issuedAt: Date) throws {
-        do {
-            try store.saveRefreshToken(tokens.refreshToken)
-        } catch {
-            end(.sessionEnded)
-            throw error
-        }
+        try store.saveRefreshToken(tokens.refreshToken)
         loaded = true
         refreshToken = tokens.refreshToken
         accessToken = tokens.accessToken

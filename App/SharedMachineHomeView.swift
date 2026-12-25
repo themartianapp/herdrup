@@ -13,6 +13,7 @@ struct SharedMachineHomeView: View {
     let onConnectOwnMachine: (() -> Void)?
     let onLeave: () -> Void
     @ObservedObject private var store = SharedMachinesStore.shared
+    @ObservedObject private var account = HerdrUpAccount.shared
     @StateObject private var inbox: GuestGramInbox
     @State private var settingsAccess: GuestAccess?
     @State private var settingsConnection: GuestConnection?
@@ -23,6 +24,7 @@ struct SharedMachineHomeView: View {
     @State private var tab: GuestHomeView.Tab = .agents
     @State private var openingSyncedID: AccountShare.ID?
     @State private var syncedOpenError: String?
+    @State private var showingSignIn = false
     /// Holds back a switch between the one-share home and the machine list while any share has
     /// an open pane or pending folder navigation (#1395, #1410, #1411).
     @State private var homeSwitch = SharedMachineHomeSwitch()
@@ -63,6 +65,13 @@ struct SharedMachineHomeView: View {
         shell
             .onChange(of: store.machines, initial: true) { _, machines in inbox.sync(machines) }
             .onChange(of: peers.map(\.id)) { _, ids in homeSwitch.prune(livePeers: ids) }
+            .onChange(of: account.sessionReady) { _, ready in
+                guard ready else { return }
+                statuses.signedOutIDs.removeAll()
+                if showingSignIn && account.notice == nil {
+                    showingSignIn = false
+                }
+            }
             // Shares on other machines have no Agents screen polling them: ask those without
             // Gram again now and then, so an owner turning it on (or a host back online) shows.
             .task { await inbox.rediscover() }
@@ -101,6 +110,14 @@ struct SharedMachineHomeView: View {
                 .id(only.id)
         } else {
             let lead = peers.first ?? access
+            let partition = SharedMachineHomePartition(
+                peers: peers,
+                synced: synced,
+                accountSignedIn: account.signedIn,
+                signedOutPeerIDs: statuses.signedOutIDs,
+                heldPeerIDs: homeSwitch.heldPeerIDs
+            )
+            let signedOutPeerIDs = Set(partition.signedOutPeers.map(\.id))
             TabView(selection: $tab) {
                 VStack(spacing: 0) {
                     SectionTopBar(title: "Agents", leading: {
@@ -128,7 +145,7 @@ struct SharedMachineHomeView: View {
                                     .font(Typography.app(14)).foregroundStyle(Palette.textDim)
                             }
                             .padding(.horizontal, 20).padding(.vertical, 10)
-                            ForEach(peers) { peer in
+                            ForEach(partition.activePeers) { peer in
                                 GuestHomeView(access: peer, connect: { try inbox.connection(for: peer) }, inbox: inbox,
                                               tab: $tab,
                                               onOpenVoiceSettings: { openVoiceSettings(for: $0) },
@@ -136,8 +153,11 @@ struct SharedMachineHomeView: View {
                                               statusBoard: statuses,
                                               onHoldsHomeChange: { homeSwitch.setHold($0, for: peer.id, inSingleHome: false) })
                             }
-                            ForEach(synced) { share in
+                            ForEach(partition.activeSynced) { share in
                                 syncedShareRow(share)
+                            }
+                            if partition.showsSignedOutNotice {
+                                GuestSignedOutNotice { showingSignIn = true }
                             }
                         }
                     }
@@ -164,7 +184,7 @@ struct SharedMachineHomeView: View {
                             Label {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(peer.displayTitle)
-                                    Text(statuses.summaries[peer.id] ?? "connecting")
+                                    Text(signedOutPeerIDs.contains(peer.id) ? "signed out" : (statuses.summaries[peer.id] ?? "connecting"))
                                         .font(Typography.app(13)).foregroundStyle(Palette.textDim)
                                 }
                             } icon: {
@@ -179,6 +199,9 @@ struct SharedMachineHomeView: View {
                 .tabItem { Label("Settings", systemImage: "gearshape") }
             }
             .tint(Palette.text)
+            .sheet(isPresented: $showingSignIn) {
+                HerdrUpAccountSheet { showingSignIn = false }
+            }
             .sheet(item: $settingsAccess) { peer in
                 SettingsView(mode: .guest(GuestSettingsShare(
                                 access: peer, fingerprint: settingsConnection?.fingerprint,
@@ -194,7 +217,7 @@ struct SharedMachineHomeView: View {
                              onClose: { settingsAccess = nil; settingsRoute = nil },
                              routeRequest: settingsRoute)
             }
-            .transformEnvironment(\.chatCoveredAbove) { [covered = settingsAccess != nil] in
+            .transformEnvironment(\.chatCoveredAbove) { [covered = settingsAccess != nil || showingSignIn] in
                 $0 = $0 || covered
             }
             .alert("Couldn't open share", isPresented: Binding(
@@ -303,4 +326,7 @@ struct SharedMachineHomeView: View {
 @Observable
 final class GuestShareStatusBoard {
     var summaries: [GuestAccess.ID: String] = [:]
+    /// Shares whose live poll reported `.signedOut`, so the machine home collapses them into
+    /// its single signed-out notice even if `accountBound` was false locally.
+    var signedOutIDs: Set<GuestAccess.ID> = []
 }
