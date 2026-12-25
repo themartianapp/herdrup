@@ -758,6 +758,33 @@ describe("read_agent paging and framing", () => {
     expect(firstFailed.content[0]!.text).toContain("cursor_expired");
   });
 
+  it("never hands out a cursor past entries it dropped when the smaller refetch fails", async () => {
+    const turns = makeTurns(6);
+    for (const failure of ["drop", { error: { code: "cursor_expired", message: "cursor expired" } }] as const) {
+      let calls = 0;
+      const host = pagedTranscriptHost(turns, { onCall: () => (++calls === 2 ? failure : undefined) });
+      const { tokens } = await connect(accounts, [host]);
+      const read = await callTool(tokens.access_token, "read_agent", { agent: `${host.hostId}/t1`, limit: 1 });
+      expect(read.isError).toBeUndefined();
+      const body = read.structuredContent as { entries: { text: string }[]; truncated: boolean; older_cursor?: string };
+      expect(body.entries.map((entry) => entry.text)).toEqual(["reply-5"]);
+      expect(body.truncated).toBe(true);
+      expect(body.older_cursor).toBeUndefined();
+    }
+  });
+
+  it("wait_for_reply without turn_id does not let herdr cut the turn by bytes", async () => {
+    const seen: Record<string, unknown>[] = [];
+    const host = pagedTranscriptHost(makeTurns(3), { onCall: (params) => (seen.push(params), undefined) });
+    const { tokens } = await connect(accounts, [host]);
+    await callTool(tokens.access_token, "wait_for_reply", { agent: `${host.hostId}/t1` });
+    expect(seen.length).toBeGreaterThan(0);
+    for (const params of seen) {
+      expect(params.limit).toBe(1);
+      expect(params.max_bytes).toBeUndefined();
+    }
+  });
+
   it("falls back to tail-cutting without looping when a server ignores max_bytes", async () => {
     const turns: SimulatedTurn[] = [
       ...makeTurns(2),

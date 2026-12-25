@@ -381,7 +381,12 @@ export async function readTranscript(
         const rawBytes = utf8(JSON.stringify(rawEntries)).length;
         const nextMaxBytes = Math.max(1, Math.floor(Math.min(maxBytes, rawBytes) / 2));
         const smaller = await fetchPage(nextBefore, nextMaxBytes);
-        if (smaller === null) break;
+        if (smaller === null) {
+          // The trim below drops entries that this page's `before` lies past: hand back
+          // the cursor the page was read with, so no later read can skip them.
+          pageBefore = nextBefore;
+          break;
+        }
         const smallerRaw = Array.isArray(smaller.entries) ? smaller.entries : [];
         if (smallerRaw.length >= rawEntries.length) break;
         maxBytes = nextMaxBytes;
@@ -530,7 +535,7 @@ async function waitForReply(ctx: ToolContext, args: Record<string, unknown>): Pr
     }
     let page: Record<string, unknown>;
     try {
-      page = await transcript(session, target.terminal, turnId === undefined ? { limit: 1, max_bytes: PAGE_MAX_BYTES } : { after: turnId });
+      page = await transcript(session, target.terminal, turnId === undefined ? { limit: 1 } : { after: turnId });
     } catch (error) {
       if (!isUnsupported(error)) throw error;
       return { agent: target.agent, status, reply: "", turn_id: turnId ?? null, pending_question: null };
