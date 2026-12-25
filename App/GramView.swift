@@ -2958,11 +2958,7 @@ struct GramView: View {
             id: id,
             purpose: .open,
             expectedBytes: expectedBytes,
-            transfer: Downloads.transfer(
-                id,
-                client: client,
-                expectedSize: expectedBytes.flatMap { $0 > 0 ? UInt64($0) : nil }
-            )
+            transfer: Downloads.transfer(id, client: client)
         ) else { return }
         followHeldDownload()
     }
@@ -3073,11 +3069,7 @@ struct GramView: View {
             id: id,
             purpose: .save,
             expectedBytes: expectedBytes,
-            transfer: Downloads.transfer(
-                id,
-                client: client,
-                expectedSize: expectedBytes.flatMap { $0 > 0 ? UInt64($0) : nil }
-            )
+            transfer: Downloads.transfer(id, client: client)
         ) else { return }
         followHeldDownload()
     }
@@ -3139,7 +3131,7 @@ struct GramView: View {
         _ = try? await downloads.fetch(
             id: message.id,
             expectedBytes: Self.expectedFileBytes(for: file.size),
-            transfer: Downloads.transfer(message.id, client: client, expectedSize: file.size)
+            transfer: Downloads.transfer(message.id, client: client)
         )
     }
 
