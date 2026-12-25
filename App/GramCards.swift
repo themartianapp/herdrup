@@ -123,7 +123,7 @@ enum GramDates {
     /// "Today" / "Yesterday" / a weekday within the last week / a date, plus the time.
     static func separator(for date: Date, now: Date = GramDates.clockNow(), calendar: Calendar = .current) -> (day: String, time: String) {
         let time = timeFormatter.string(from: date)
-        switch day(of: date, now: now, calendar: calendar) {
+        switch RelativeCalendarDay.classify(date, relativeTo: now, calendar: calendar) {
         case .today: return ("Today", time)
         case .yesterday: return ("Yesterday", time)
         case .thisWeek: return (weekdayFormatter.string(from: date), time)
@@ -134,7 +134,7 @@ enum GramDates {
 
     /// A sidebar row's time: the time today, then "Yesterday", a weekday, a short date.
     static func rowTime(for date: Date, now: Date = GramDates.clockNow(), calendar: Calendar = .current) -> String {
-        switch day(of: date, now: now, calendar: calendar) {
+        switch RelativeCalendarDay.classify(date, relativeTo: now, calendar: calendar) {
         case .today: return timeFormatter.string(from: date)
         case .yesterday: return "Yesterday"
         case .thisWeek: return weekdayFormatter.string(from: date)
@@ -142,16 +142,17 @@ enum GramDates {
         }
     }
 
-    private enum Day { case today, yesterday, thisWeek, thisYear, earlier }
-
-    private static func day(of date: Date, now: Date, calendar: Calendar) -> Day {
-        if calendar.isDate(date, inSameDayAs: now) { return .today }
-        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
-           calendar.isDate(date, inSameDayAs: yesterday) { return .yesterday }
-        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date),
-                                           to: calendar.startOfDay(for: now)).day ?? .max
-        if (2..<7).contains(days) { return .thisWeek }
-        return calendar.isDate(date, equalTo: now, toGranularity: .year) ? .thisYear : .earlier
+    /// Compact timestamp for sheet metadata: today is time only (e.g. "09:24" / "9:24 AM"),
+    /// other days are short day + time ("Yesterday 9:24 AM", "Sun 9:24 AM", "Dec 20 9:24 AM").
+    static func shortLabel(for date: Date, now: Date = GramDates.clockNow(), calendar: Calendar = .current) -> String {
+        let time = date.formatted(date: .omitted, time: .shortened)
+        switch RelativeCalendarDay.classify(date, relativeTo: now, calendar: calendar) {
+        case .today: return time
+        case .yesterday: return "Yesterday \(time)"
+        case .thisWeek: return "\(date.formatted(.dateTime.weekday(.abbreviated))) \(time)"
+        case .thisYear: return "\(date.formatted(.dateTime.month(.abbreviated).day())) \(time)"
+        case .earlier: return "\(date.formatted(.dateTime.month(.abbreviated).day().year())) \(time)"
+        }
     }
 
     private static func formatter(template: String) -> DateFormatter {

@@ -5371,17 +5371,13 @@ private struct GitmootNoteSheetBody: View {
     }
 
     private func formattedReceivedTime(loaded: GitmootMessage?) -> String? {
-        #if DEBUG
-        let now = MockClock.pinned ?? Date()
-        #else
-        let now = Date()
-        #endif
+        let now = GramDates.clockNow()
         if let date = loaded?.createdAtDate {
-            return ChatDay.shortLabel(date: date, now: now)
+            return GramDates.shortLabel(for: date, now: now)
         }
         if tsMs > 0 {
             let date = Date(timeIntervalSince1970: TimeInterval(tsMs) / 1000)
-            return ChatDay.shortLabel(date: date, now: now)
+            return GramDates.shortLabel(for: date, now: now)
         }
         return nil
     }
@@ -5492,36 +5488,14 @@ enum ChatDay {
     /// ("Today", "2:05 PM"), ("Yesterday", …), a weekday this week, else the date.
     static func label(ms: UInt64, now: Date) -> (String, String) {
         let date = Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
-        let calendar = Calendar.current
         let time = date.formatted(date: .omitted, time: .shortened)
-        if calendar.isDate(date, inSameDayAs: now) { return ("Today", time) }
-        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
-           calendar.isDate(date, inSameDayAs: yesterday) { return ("Yesterday", time) }
-        if let days = calendar.dateComponents([.day], from: date, to: now).day, days < 7 {
-            return (date.formatted(.dateTime.weekday(.wide)), time)
+        switch RelativeCalendarDay.classify(date, relativeTo: now) {
+        case .today: return ("Today", time)
+        case .yesterday: return ("Yesterday", time)
+        case .thisWeek: return (date.formatted(.dateTime.weekday(.wide)), time)
+        case .thisYear: return (date.formatted(.dateTime.month(.abbreviated).day()), time)
+        case .earlier: return (date.formatted(.dateTime.month(.abbreviated).day().year()), time)
         }
-        if calendar.component(.year, from: date) == calendar.component(.year, from: now) {
-            return (date.formatted(.dateTime.month(.abbreviated).day()), time)
-        }
-        return (date.formatted(.dateTime.month(.abbreviated).day().year()), time)
-    }
-
-    /// Compact timestamp for sheet metadata: today is time only (e.g. "09:24" / "9:24 AM"),
-    /// other days are short day + time ("Yesterday 9:24 AM", "Sun 9:24 AM", "Dec 20 9:24 AM").
-    static func shortLabel(date: Date, now: Date) -> String {
-        let calendar = Calendar.current
-        let time = date.formatted(date: .omitted, time: .shortened)
-        if calendar.isDate(date, inSameDayAs: now) { return time }
-        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
-           calendar.isDate(date, inSameDayAs: yesterday) { return "Yesterday \(time)" }
-        if let days = calendar.dateComponents([.day], from: date, to: now).day,
-           days > 0, days < 7 {
-            return "\(date.formatted(.dateTime.weekday(.abbreviated))) \(time)"
-        }
-        if calendar.component(.year, from: date) == calendar.component(.year, from: now) {
-            return "\(date.formatted(.dateTime.month(.abbreviated).day())) \(time)"
-        }
-        return "\(date.formatted(.dateTime.month(.abbreviated).day().year())) \(time)"
     }
 
     /// The collapsed thought line: its first sentence (the line truncates the rest).
