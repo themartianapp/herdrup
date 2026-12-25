@@ -83,4 +83,73 @@ final class TranscriptAttachmentTests: XCTestCase {
         XCTAssertNil(try turn(duplicate).attachmentPrompt)
         XCTAssertNil(try turn(malformed).attachmentPrompt)
     }
+
+    func testCollapsedVisibleCountFitsWithinStripWidth() {
+        func image(_ i: Int) -> TranscriptAttachment {
+            TranscriptAttachment(id: "img-\(i)", name: "img-\(i).png", isImage: true, messageID: "gram-i\(i)")
+        }
+        func file(_ i: Int) -> TranscriptAttachment {
+            TranscriptAttachment(id: "file-\(i)", name: "doc-\(i).pdf", isImage: false, messageID: "gram-f\(i)")
+        }
+
+        // Compact width (iPhone): maxWidth 296, image/overflow 58, file 108, spacing 6.
+        // 3 images + 2 more: 3*58 + 3*6 + 58 = 250 <= 296 -> shows 3 (+2).
+        XCTAssertEqual(
+            TranscriptAttachment.collapsedVisibleCount(
+                for: [image(1), image(2), image(3), image(4), image(5)],
+                maxWidth: 296, imageWidth: 58, fileWidth: 108, overflowWidth: 58, spacing: 6
+            ),
+            3
+        )
+        // 3 files: 3*108 + 2*6 = 336 > 296 -> shrinks to 2 (+1 file: 2*108 + 2*6 + 58 = 286 <= 296).
+        XCTAssertEqual(
+            TranscriptAttachment.collapsedVisibleCount(
+                for: [file(1), file(2), file(3)],
+                maxWidth: 296, imageWidth: 58, fileWidth: 108, overflowWidth: 58, spacing: 6
+            ),
+            2
+        )
+        // 4 files: 2*108 + 2*6 + 58 = 286 <= 296 -> shows 2 (+2 files).
+        XCTAssertEqual(
+            TranscriptAttachment.collapsedVisibleCount(
+                for: [file(1), file(2), file(3), file(4)],
+                maxWidth: 296, imageWidth: 58, fileWidth: 108, overflowWidth: 58, spacing: 6
+            ),
+            2
+        )
+        // 2 files: 2*108 + 6 = 222 <= 296 -> shows both without overflow.
+        XCTAssertEqual(
+            TranscriptAttachment.collapsedVisibleCount(
+                for: [file(1), file(2)],
+                maxWidth: 296, imageWidth: 58, fileWidth: 108, overflowWidth: 58, spacing: 6
+            ),
+            2
+        )
+        // 1 file + 2 images + 1 more: 108+58+58+18+58 = 300 > 296 -> shows 2 (+2 files: 236 <= 296).
+        XCTAssertEqual(
+            TranscriptAttachment.collapsedVisibleCount(
+                for: [file(1), image(1), image(2), image(3)],
+                maxWidth: 296, imageWidth: 58, fileWidth: 108, overflowWidth: 58, spacing: 6
+            ),
+            2
+        )
+
+        // Regular width (iPad): maxWidth 480, image/overflow 68, file 132, spacing 6.
+        // 3 files (no overflow): 3*132 + 2*6 = 408 <= 480 -> shows all 3.
+        XCTAssertEqual(
+            TranscriptAttachment.collapsedVisibleCount(
+                for: [file(1), file(2), file(3)],
+                maxWidth: 480, imageWidth: 68, fileWidth: 132, overflowWidth: 68, spacing: 6
+            ),
+            3
+        )
+        // 4 files: 3*132 + 3*6 + 68 = 482 > 480 -> shrinks to 2 (+2 files: 344 <= 480).
+        XCTAssertEqual(
+            TranscriptAttachment.collapsedVisibleCount(
+                for: [file(1), file(2), file(3), file(4)],
+                maxWidth: 480, imageWidth: 68, fileWidth: 132, overflowWidth: 68, spacing: 6
+            ),
+            2
+        )
+    }
 }

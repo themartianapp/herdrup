@@ -321,6 +321,7 @@ private struct ChatImageViewerPage: View {
     let onFileReady: (URL, Bool) -> Void
     let onThumbnailReady: (UIImage) -> Void
 
+    @Environment(\.gramDownloads) private var downloads
     @State private var fullImage: UIImage?
     @State private var previewImage: UIImage?
     @State private var loading = false
@@ -409,8 +410,9 @@ private struct ChatImageViewerPage: View {
         case .gramAttachment(_, let messageID, _, _):
             // Only use an already-cached local file for the quick preview; a cache miss
             // goes straight to `loadFullIfNeeded()` so the viewer shows progress and errors.
-            if let hit = GramFileCache.cached(id: messageID, in: GramView.Downloads.root),
+            if let hit = await ChatGramAttachment.cachedOffMain(messageID),
                let decoded = await Self.decodeLocal(url: hit.url, maxPixelSize: 256) {
+                guard !Task.isCancelled else { return }
                 previewImage = decoded
                 onThumbnailReady(decoded)
             }
@@ -478,24 +480,8 @@ private struct ChatImageViewerPage: View {
 
         case .gramAttachment(_, let messageID, _, let client):
             do {
-                let epoch = GramView.Downloads.currentEpoch
-                let opened = try await GramFileCache.open(
-                    id: messageID,
-                    in: GramView.Downloads.root,
-                    download: {
-                        try await client.gramGetFileChunked(id: messageID) { received, total in
-                            Task { @MainActor in
-                                progress = (received, total)
-                            }
-                        }
-                    },
-                    store: { data, name, mime in
-                        GramView.Downloads.store(data, id: messageID, name: name, mime: mime, epoch: epoch)
-                    }
-                )
-                try Task.checkCancellation()
-                switch opened {
-                case .cached(let hit):
+                if let hit = await ChatGramAttachment.cachedOffMain(messageID) {
+                    try Task.checkCancellation()
                     onFileReady(hit.url, false)
                     if let decoded = await Self.decodeLocal(url: hit.url, maxPixelSize: 4096) {
                         fullImage = decoded
@@ -503,29 +489,46 @@ private struct ChatImageViewerPage: View {
                     } else {
                         failure = "Couldn't decode image"
                     }
-                case .downloaded(let name, let mime, let data, let cached):
-                    if let cached {
-                        onFileReady(cached.url, false)
-                        if let decoded = await Self.decodeLocal(url: cached.url, maxPixelSize: 4096) {
-                            fullImage = decoded
-                            if previewImage == nil { onThumbnailReady(decoded) }
-                        } else if let img = UIImage(data: data) {
-                            fullImage = img
-                            if previewImage == nil { onThumbnailReady(img) }
-                        } else {
-                            failure = "Couldn't decode image"
-                        }
+                    return
+                }
+                let fetched: GramDownloadStore.Fetched
+                do {
+                    fetched = try await downloads.fetch(
+                        id: messageID,
+                        onProgress: { received, total in progress = (received, total) },
+                        transfer: GramView.Downloads.transfer(messageID, client: client)
+                    )
+                } catch GramError.fileTooLarge {
+                    // Joined a capped thumbnail prefetch that aborted on chunk 0 for an image
+                    // over the prefetch limit; retry uncapped for the explicit full view.
+                    fetched = try await downloads.fetch(
+                        id: messageID,
+                        onProgress: { received, total in progress = (received, total) },
+                        transfer: GramView.Downloads.transfer(messageID, client: client)
+                    )
+                }
+                try Task.checkCancellation()
+                if let cached = fetched.cached {
+                    onFileReady(cached.url, false)
+                    if let decoded = await Self.decodeLocal(url: cached.url, maxPixelSize: 4096) {
+                        fullImage = decoded
+                        if previewImage == nil { onThumbnailReady(decoded) }
+                    } else if !fetched.data.isEmpty, let img = UIImage(data: fetched.data) {
+                        fullImage = img
+                        if previewImage == nil { onThumbnailReady(img) }
                     } else {
-                        let routed = try? GramPreviewRouter.preview(data: data, name: name, mime: mime, cachedAt: nil)
-                        if case .quickLook(let url) = routed {
-                            onFileReady(url, true)
-                        }
-                        if let img = UIImage(data: data) {
-                            fullImage = img
-                            if previewImage == nil { onThumbnailReady(img) }
-                        } else {
-                            failure = "Couldn't decode image"
-                        }
+                        failure = "Couldn't decode image"
+                    }
+                } else {
+                    let routed = try? GramPreviewRouter.preview(data: fetched.data, name: fetched.name, mime: fetched.mime, cachedAt: nil)
+                    if case .quickLook(let url) = routed {
+                        onFileReady(url, true)
+                    }
+                    if let img = UIImage(data: fetched.data) {
+                        fullImage = img
+                        if previewImage == nil { onThumbnailReady(img) }
+                    } else {
+                        failure = "Couldn't decode image"
                     }
                 }
             } catch is CancellationError {

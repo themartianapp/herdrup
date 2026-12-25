@@ -288,11 +288,13 @@ public final class GramDownloadStore {
             case .requestTimedOut, .connectTimedOut, .daemonUnavailable:
                 return "Couldn't \(verb) the file: the machine stopped answering."
             case .closedBeforeResponse, .writeFailed, .connectFailed, .socketCreationFailed,
-                 .bridgeFailed, .remoteShellFailed, .machineCommandFailed,
-                 .hostKeyRejected, .herdrNotInstalled, .herdrIncompatible,
-                 .passwordAuthUnsupported, .authenticationFailed,
-                 .pathTooLong, .requestTooLarge:
+                 .bridgeFailed, .remoteShellFailed, .machineCommandFailed:
                 return "Couldn't \(verb) the file: the connection dropped."
+            case .hostKeyRejected, .herdrNotInstalled, .herdrIncompatible,
+                 .passwordAuthUnsupported, .authenticationFailed, .requestTooLarge:
+                return "Couldn't \(verb) the file: \(transport.description)."
+            case .pathTooLong:
+                return "Couldn't \(verb) the file."
             }
         }
         return "Couldn't \(verb) the file."
