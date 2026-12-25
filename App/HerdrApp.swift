@@ -288,7 +288,10 @@ struct RootView: View {
         // jetsam kill runs no cleanup) here rather than on the Gram page: bytes from a
         // killed session — up to ten 100 MB attachments — would otherwise survive every
         // launch in which the user never opens the Gram tab.
-        .task { await ComposerStaging.sweepAbandonedOffMainActor() }
+        .task {
+            await ComposerStaging.sweepAbandonedOffMainActor()
+            await GramView.Downloads.sweepAbandonedStagingOffMainActor()
+        }
         // Back in the foreground the held request channels may have died with the
         // network while the app was suspended (#391): have each ping before its next
         // request instead of letting that request find out by timing out.

@@ -12,6 +12,53 @@ public struct TranscriptAttachment: Identifiable, Sendable, Equatable {
         self.isImage = isImage
         self.messageID = messageID
     }
+
+    /// How many leading tiles fit in a collapsed attachment strip of width `maxWidth`
+    /// without overflowing, reserving space for the `+N` overflow tile whenever any
+    /// attachment remains hidden. Always returns at least 1 when `files` is non-empty.
+    public static func collapsedVisibleCount(
+        for files: [TranscriptAttachment],
+        maxWidth: Double,
+        imageWidth: Double,
+        fileWidth: Double,
+        overflowWidth: Double,
+        spacing: Double,
+        limit: Int = 3
+    ) -> Int {
+        guard !files.isEmpty else { return 0 }
+        if files.count == 1 { return 1 }
+        let cap = min(files.count, max(1, limit))
+        func tileWidth(_ file: TranscriptAttachment) -> Double {
+            file.isImage ? imageWidth : fileWidth
+        }
+
+        // If every file fits within both `limit` and `maxWidth`, no overflow tile is needed.
+        if files.count <= cap {
+            var total = 0.0
+            for (index, file) in files.enumerated() {
+                total += (index == 0 ? 0 : spacing) + tileWidth(file)
+            }
+            if total <= maxWidth {
+                return files.count
+            }
+        }
+
+        // Otherwise reserve room for the trailing `+N` tile and show as many leading
+        // files (up to `min(files.count - 1, cap)`) as fit beside it.
+        let maxWithOverflow = min(files.count - 1, cap)
+        var best = 1
+        var prefixWidth = 0.0
+        for count in 1...maxWithOverflow {
+            prefixWidth += (count == 1 ? 0 : spacing) + tileWidth(files[count - 1])
+            let rowWidth = prefixWidth + spacing + overflowWidth
+            if rowWidth <= maxWidth {
+                best = count
+            } else {
+                break
+            }
+        }
+        return best
+    }
 }
 
 extension GramAttachmentPrompt {

@@ -34,14 +34,22 @@ enum ChatAttachmentThumbnailCache {
     }
 }
 
+/// Shared concurrency cap for unasked sent-attachment image thumbnail prefetches so
+/// scrolling past many attachment bundles bounds in-flight downloads to the same policy
+/// as Gram (`GramImagePreview.maxConcurrentPrefetches`).
+private enum ChatAttachmentPrefetch {
+    static let slots = AsyncSlots(limit: GramImagePreview.maxConcurrentPrefetches)
+}
+
 /// 7B sent attachments strip (owner pick 2026-12-20): right-aligned single row of square
 /// image thumbnails and compact file tiles under the user bubble, capped at 3 visible items
-/// plus a quiet "+N files" tile that expands into a right-aligned wrapped grid (collapsible
-/// again). Every image and file opens through the existing authenticated Gram download/cache
-/// path (`GramFileCache.open`).
+/// (or fewer when needed to fit the bubble's width) plus a quiet "+N files" tile that expands
+/// into a right-aligned wrapped grid (collapsible again). Every image and file opens through
+/// the shared `GramDownloadStore` and `GramFileCache` path.
 struct ChatAttachmentBundle: View {
     let files: [TranscriptAttachment]
     let client: HerdrClient
+    let maxWidth: CGFloat
     var bundleID: String? = nil
     @State private var expanded = false
     @State private var downloadingID: String?
@@ -51,6 +59,7 @@ struct ChatAttachmentBundle: View {
     @State private var imageViewerSession: ChatImageViewerSession?
     @State private var openTask: Task<Void, Never>?
 
+    @Environment(\.gramDownloads) private var downloads
     @Environment(\.chatTextScale) private var textScale
     @Environment(\.chatSearchQuery) private var searchQuery
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -63,15 +72,27 @@ struct ChatAttachmentBundle: View {
     private var fileTileWidth: CGFloat { isRegular ? 132 : 108 }
     private var tileRadius: CGFloat { isRegular ? DesignTokens.Radius.selection : DesignTokens.Radius.tile }
 
-    private var hasOverflow: Bool { files.count > Self.collapsedLimit }
+    private var collapsedCount: Int {
+        TranscriptAttachment.collapsedVisibleCount(
+            for: files,
+            maxWidth: Double(maxWidth),
+            imageWidth: Double(tileHeight),
+            fileWidth: Double(fileTileWidth),
+            overflowWidth: Double(tileHeight),
+            spacing: Double(DesignTokens.Space.stackSmall),
+            limit: Self.collapsedLimit
+        )
+    }
+
+    private var hasOverflow: Bool { files.count > collapsedCount }
 
     private var showingAll: Bool {
         expanded || (hasOverflow && !searchQuery.isEmpty
-            && files.dropFirst(Self.collapsedLimit).contains { $0.name.localizedCaseInsensitiveContains(searchQuery) })
+            && files.dropFirst(collapsedCount).contains { $0.name.localizedCaseInsensitiveContains(searchQuery) })
     }
 
     private var visibleFiles: ArraySlice<TranscriptAttachment> {
-        showingAll ? files[...] : files.prefix(Self.collapsedLimit)
+        showingAll ? files[...] : files.prefix(collapsedCount)
     }
 
     var body: some View {
@@ -91,7 +112,7 @@ struct ChatAttachmentBundle: View {
                         attachmentTile(file, index: index)
                     }
                     if hasOverflow {
-                        overflowTile(remaining: files.count - Self.collapsedLimit)
+                        overflowTile(remaining: files.count - collapsedCount)
                     }
                 }
             }
@@ -127,6 +148,7 @@ struct ChatAttachmentBundle: View {
             ChatAttachmentImageTile(
                 file: file,
                 client: client,
+                downloads: downloads,
                 size: tileHeight,
                 fileTileWidth: fileTileWidth,
                 cornerRadius: tileRadius,
@@ -235,27 +257,21 @@ struct ChatAttachmentBundle: View {
         openTask = Task { @MainActor in
             defer { downloadingID = nil; progress = nil }
             do {
-                let epoch = GramView.Downloads.currentEpoch
-                let opened = try await GramFileCache.open(
+                if let hit = await ChatGramAttachment.cachedOffMain(messageID) {
+                    try Task.checkCancellation()
+                    preview = try await Self.cachedPreview(hit)
+                    return
+                }
+                let fetched = try await downloads.fetch(
                     id: messageID,
-                    in: GramView.Downloads.root,
-                    download: {
-                        try await client.gramGetFileChunked(id: messageID) { received, total in
-                            Task { @MainActor in progress = (received, total) }
-                        }
-                    },
-                    store: { data, name, mime in
-                        GramView.Downloads.store(data, id: messageID, name: name, mime: mime, epoch: epoch)
-                    }
+                    onProgress: { received, total in progress = (received, total) },
+                    transfer: GramView.Downloads.transfer(messageID, client: client)
                 )
                 try Task.checkCancellation()
-                switch opened {
-                case .cached(let hit):
-                    let data = GramPreviewRouter.needsBytes(name: hit.name, mime: hit.mime)
-                        ? try Data(contentsOf: hit.url, options: .mappedIfSafe) : nil
-                    preview = try GramPreviewRouter.preview(data: data, name: hit.name, mime: hit.mime, cachedAt: hit.url)
-                case .downloaded(let name, let mime, let data, let cached):
-                    preview = try GramPreviewRouter.preview(data: data, name: name, mime: mime, cachedAt: cached?.url)
+                if fetched.data.isEmpty, let cached = fetched.cached {
+                    preview = try await Self.cachedPreview(cached)
+                } else {
+                    preview = try GramPreviewRouter.preview(data: fetched.data, name: fetched.name, mime: fetched.mime, cachedAt: fetched.cached?.url)
                 }
             } catch is CancellationError {
             } catch {
@@ -267,6 +283,19 @@ struct ChatAttachmentBundle: View {
             }
         }
     }
+
+    private static func cachedPreview(_ cached: CachedGramFile) async throws -> GramPreview {
+        let data: Data?
+        if GramPreviewRouter.needsBytes(name: cached.name, mime: cached.mime) {
+            data = try await Task.detached(priority: .userInitiated) {
+                try Data(contentsOf: cached.url, options: .mappedIfSafe)
+            }.value
+            try Task.checkCancellation()
+        } else {
+            data = nil
+        }
+        return try GramPreviewRouter.preview(data: data, name: cached.name, mime: cached.mime, cachedAt: cached.url)
+    }
 }
 
 // MARK: - Image Thumbnail Tile
@@ -274,6 +303,7 @@ struct ChatAttachmentBundle: View {
 private struct ChatAttachmentImageTile: View {
     let file: TranscriptAttachment
     let client: HerdrClient
+    let downloads: GramDownloadStore
     let size: CGFloat
     let fileTileWidth: CGFloat
     let cornerRadius: CGFloat
@@ -283,6 +313,7 @@ private struct ChatAttachmentImageTile: View {
     let onTap: () -> Void
 
     @State private var thumbnail: UIImage?
+    @State private var skippedPrefetch = false
     @State private var failed = false
 
     private var matchesSearch: Bool {
@@ -314,7 +345,7 @@ private struct ChatAttachmentImageTile: View {
                     } else {
                         ZStack {
                             Palette.surface
-                            if file.messageID == nil {
+                            if file.messageID == nil || skippedPrefetch {
                                 Image(systemName: "photo")
                                     .font(.system(size: 16))
                                     .foregroundStyle(Palette.textFaint)
@@ -361,32 +392,48 @@ private struct ChatAttachmentImageTile: View {
         }
         let epoch = GramView.Downloads.currentEpoch
         let maxPx = Int(size * 3)
-        if let hit = GramFileCache.cached(id: messageID, in: GramView.Downloads.root),
+        if let hit = await ChatGramAttachment.cachedOffMain(messageID),
            let decoded = await Self.decodeThumbnail(url: hit.url, maxPixelSize: maxPx) {
+            guard !Task.isCancelled else { return }
             ChatAttachmentThumbnailCache.store(decoded, for: messageID, epoch: epoch)
             thumbnail = decoded
             return
         }
         do {
-            let opened = try await GramFileCache.open(
+            try await ChatAttachmentPrefetch.slots.acquire()
+        } catch {
+            return
+        }
+        defer { ChatAttachmentPrefetch.slots.release() }
+
+        if let cached = ChatAttachmentThumbnailCache.image(for: messageID) {
+            thumbnail = cached
+            return
+        }
+        if let hit = await ChatGramAttachment.cachedOffMain(messageID),
+           let decoded = await Self.decodeThumbnail(url: hit.url, maxPixelSize: maxPx) {
+            guard !Task.isCancelled else { return }
+            ChatAttachmentThumbnailCache.store(decoded, for: messageID, epoch: epoch)
+            thumbnail = decoded
+            return
+        }
+        do {
+            let maxPrefetchBytes = Int(GramImagePreview.maxPrefetchBytes)
+            let fetched = try await downloads.fetch(
                 id: messageID,
-                in: GramView.Downloads.root,
-                download: { try await client.gramGetFileChunked(id: messageID) },
-                store: { data, name, mime in
-                    GramView.Downloads.store(data, id: messageID, name: name, mime: mime, epoch: epoch)
-                }
+                maxBytes: maxPrefetchBytes,
+                transfer: GramView.Downloads.transfer(
+                    messageID,
+                    client: client,
+                    maxBytes: maxPrefetchBytes
+                )
             )
             try Task.checkCancellation()
             let decoded: UIImage?
-            switch opened {
-            case .cached(let hit):
-                decoded = await Self.decodeThumbnail(url: hit.url, maxPixelSize: maxPx)
-            case .downloaded(_, _, let data, let cached):
-                if let cached {
-                    decoded = await Self.decodeThumbnail(url: cached.url, maxPixelSize: maxPx)
-                } else {
-                    decoded = await Self.decodeThumbnail(data: data, maxPixelSize: maxPx)
-                }
+            if let cached = fetched.cached {
+                decoded = await Self.decodeThumbnail(url: cached.url, maxPixelSize: maxPx)
+            } else {
+                decoded = await Self.decodeThumbnail(data: fetched.data, maxPixelSize: maxPx)
             }
             if let decoded {
                 ChatAttachmentThumbnailCache.store(decoded, for: messageID, epoch: epoch)
@@ -395,6 +442,8 @@ private struct ChatAttachmentImageTile: View {
                 failed = true
             }
         } catch is CancellationError {
+        } catch GramError.fileTooLarge {
+            skippedPrefetch = true
         } catch {
             failed = true
         }

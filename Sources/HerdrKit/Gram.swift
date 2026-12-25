@@ -14,13 +14,17 @@ public enum GramDirection: String, Decodable, Sendable, Equatable {
 }
 
 /// A gram-specific client failure that isn't a server `APIError`.
-public enum GramError: Error, CustomStringConvertible {
+public enum GramError: Error, Equatable, CustomStringConvertible {
     /// `gram.get_file` returned data that was not valid base64 (should not happen).
     case invalidFileData
+    /// The file exceeds the caller's size cap (e.g., thumbnail prefetch cap).
+    case fileTooLarge
     public var description: String {
         switch self {
         case .invalidFileData:
             return "the server returned file data that could not be decoded"
+        case .fileTooLarge:
+            return "the file exceeds the download size limit"
         }
     }
 }
@@ -54,15 +58,6 @@ public struct GramFile: Decodable, Sendable, Equatable {
         if bytes < 1024 { return "\(size) B" }
         if bytes < 1024 * 1024 { return String(format: "%.0f KB", bytes / 1024) }
         return String(format: "%.1f MB", bytes / (1024 * 1024))
-    }
-
-    /// A download's progress as "<done> of <size>", in FILE bytes: the reply is base64, so
-    /// the wire carries about 4/3 of the file and `received` channel bytes are scaled by 3/4
-    /// (never past `fileSize`). Nil while there is no measurement (`total` is 0).
-    public static func downloadedLabel(received: Int, total: Int, fileSize: UInt64) -> String? {
-        guard total > 0 else { return nil }
-        let done = min(UInt64(Double(received) * 3.0 / 4.0), fileSize)
-        return "\(displaySize(of: done)) of \(displaySize(of: fileSize))"
     }
 
     /// A one-line preview of an attachment the store expired: "<name> (expired)".

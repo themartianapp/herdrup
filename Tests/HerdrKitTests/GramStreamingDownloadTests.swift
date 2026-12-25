@@ -190,7 +190,7 @@ final class GramStreamingDownloadTests: XCTestCase {
         let payload = Data("legacy-daemon-bytes".utf8)
         let transport = RecordingTransport { method, _ in
             if method == "gram.get_file_chunk" {
-                return #"{"id":"x","error":{"code":"invalid_request","message":"unknown method"}}"#
+                return #"{"id":"x","error":{"code":"invalid_request","message":"unknown variant `gram.get_file_chunk`, expected one of ..."}}"#
             }
             if method == "gram.get_file" {
                 return #"{"id":"x","result":{"type":"gram_file_content","name":"old.mp4","mime":"video/mp4","size":\#(payload.count),"sha256":"x","data_base64":"\#(payload.base64EncodedString())"}}"#
@@ -212,6 +212,73 @@ final class GramStreamingDownloadTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: destination), payload)
         XCTAssertEqual(transport.requests.map(\.method), ["gram.get_file_chunk", "gram.get_file"])
         XCTAssertEqual(try directoryEntries(), ["old.mp4"])
+    }
+
+    func testStreamingDownloadOwnerFallsBackOnUnknownMethodCode() async throws {
+        let payload = Data("unknown-method-fallback".utf8)
+        let transport = RecordingTransport { method, _ in
+            if method == "gram.get_file_chunk" {
+                return #"{"id":"x","error":{"code":"unknown_method","message":"unknown method"}}"#
+            }
+            if method == "gram.get_file" {
+                return #"{"id":"x","result":{"type":"gram_file_content","name":"old.png","mime":"image/png","size":\#(payload.count),"sha256":"x","data_base64":"\#(payload.base64EncodedString())"}}"#
+            }
+            return #"{"id":"x","error":{"code":"unexpected","message":"unexpected"}}"#
+        }
+        let destination = tempDir.appendingPathComponent("old.png")
+
+        let result = try await HerdrClient(transport: transport).gramDownloadFile(
+            id: "m1",
+            to: destination,
+            expectedSize: UInt64(payload.count),
+            isGuest: false
+        )
+
+        XCTAssertEqual(result.size, payload.count)
+        XCTAssertEqual(try Data(contentsOf: destination), payload)
+        XCTAssertEqual(transport.requests.map(\.method), ["gram.get_file_chunk", "gram.get_file"])
+    }
+
+    func testStreamingDownloadOwnerDoesNotFallBackOnGenuineInvalidRequest() async throws {
+        let transport = RecordingTransport { _, _ in
+            #"{"id":"x","error":{"code":"invalid_request","message":"offset out of bounds"}}"#
+        }
+        let destination = tempDir.appendingPathComponent("bad.mp4")
+
+        do {
+            _ = try await HerdrClient(transport: transport).gramDownloadFile(
+                id: "m1",
+                to: destination,
+                expectedSize: 10,
+                isGuest: false
+            )
+            XCTFail("Genuine invalid_request must not silently retry via gram.get_file")
+        } catch let error as APIError {
+            XCTAssertEqual(error.code, "invalid_request")
+        }
+
+        XCTAssertEqual(transport.requests.map(\.method), ["gram.get_file_chunk"])
+        XCTAssertEqual(try directoryEntries(), [])
+    }
+
+    func testStreamingDownloadRespectsCallerMaxBytesCapAndDeletesPartialFile() async throws {
+        let bytes = Data(repeating: 0xAA, count: 16)
+        let transport = RecordingTransport { _, _ in
+            #"{"id":"x","result":{"type":"gram_file_chunk","name":"huge.png","mime":"image/png","size":10485760,"sha256":"x","offset":0,"data_base64":"\#(bytes.base64EncodedString())"}}"#
+        }
+        let destination = tempDir.appendingPathComponent("huge.png")
+
+        do {
+            _ = try await HerdrClient(transport: transport).gramDownloadFile(
+                id: "m1",
+                to: destination,
+                maxBytes: Int(GramImagePreview.maxPrefetchBytes)
+            )
+            XCTFail("File exceeding caller maxBytes cap must fail with GramError.fileTooLarge")
+        } catch GramError.fileTooLarge {}
+
+        XCTAssertEqual(transport.requests.count, 1, "Must stop after inspecting chunk 0 size")
+        XCTAssertEqual(try directoryEntries(), [], "Partial file must be deleted when capped")
     }
 
     func testStreamingDownloadGuestDoesNotFallBackToGramGetFile() async throws {
@@ -271,11 +338,11 @@ final class GramStreamingDownloadTests: XCTestCase {
         }
 
         while reportFn == nil { await Task.yield() }
-        reportFn?(100)
-        reportFn?(102) // < 1% step, coalesced
-        reportFn?(50)  // backwards, ignored
-        reportFn?(500)
-        reportFn?(1000)
+        reportFn?(100, nil)
+        reportFn?(102, nil) // < 1% step, coalesced
+        reportFn?(50, nil)  // backwards, ignored
+        reportFn?(500, nil)
+        reportFn?(1000, nil)
 
         // Let the MainActor progress tasks drain before completing.
         for _ in 0..<10 { await Task.yield() }
@@ -334,6 +401,25 @@ final class GramStreamingDownloadTests: XCTestCase {
             GramDownloadStore.failureMessage(for: GramError.invalidFileData, purpose: .save),
             "Couldn't save the file."
         )
+
+        // Non-drop transport failures must never claim "the connection dropped".
+        let nonDropErrors: [TransportError] = [
+            .hostKeyRejected(host: "box", fingerprint: "SHA256:abc"),
+            .herdrNotInstalled(host: "box"),
+            .herdrIncompatible(host: "box"),
+            .passwordAuthUnsupported(host: "box"),
+            .authenticationFailed(host: "box"),
+            .requestTooLarge(bytes: 200_000, max: 100_000),
+            .pathTooLong("/very/long/path"),
+        ]
+        for error in nonDropErrors {
+            let message = GramDownloadStore.failureMessage(for: error, purpose: .open)
+            XCTAssertFalse(
+                message.contains("connection dropped"),
+                "Unexpected 'connection dropped' for \(error): \(message)"
+            )
+            XCTAssertTrue(message.hasPrefix("Couldn't open the file"))
+        }
     }
 
     @MainActor
@@ -360,7 +446,7 @@ final class GramStreamingDownloadTests: XCTestCase {
                 to: staged,
                 expectedSize: nil,
                 isGuest: false,
-                onProgress: { received, _ in report(received) }
+                onProgress: { received, total in report(received, total > 0 ? total : nil) }
             )
             let cached = GramFileCache.store(movingFile: staged, id: "big1", name: name, mime: mime, in: cacheRoot)
             return (name, mime, Data(), cached)
