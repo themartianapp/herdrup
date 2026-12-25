@@ -9,10 +9,14 @@
 // token in spent_refresh_tokens and marks the account seen, all in one D1 batch, which is a
 // transaction: if any statement fails, none of them happened and the presented token still
 // works. D1 runs one batch at a time, so it decides every race: of two refreshes with the
-// same token, the first rotates it and the second finds it spent. Any refresh token the
-// session ever rotated away (and that has not expired on its own) is treated as stolen when
-// presented again: the session row is deleted, which ends every token of the family. There
-// is no grace window, so clients refresh one at a time.
+// same token, the second replaces the pair the first was given.
+//
+// An answer can get lost on the way (a phone changing networks, an app closed mid-request), so
+// the client still holds the token that was just rotated away. prev_refresh_hash names that
+// token until the pair that replaced it is first used; until then it may be presented again,
+// and the unused pair is replaced. Any other refresh token the session ever rotated away (and
+// that has not expired on its own) is treated as stolen when presented: the session row is
+// deleted, which ends every token of the family.
 import { randomB64url, sameString, sha256Hex } from "./bytes";
 
 export const ACCESS_TTL_MS = 60 * 60 * 1000;
@@ -94,21 +98,25 @@ export async function refreshSession(db: D1Database, refreshToken: string, nowMs
   const [, sessionId, secret] = match;
   const presented = await sha256Hex(secret);
   const minted = await mint(sessionId);
-  // The three statements share one condition: the presented token is the session's current,
-  // unexpired one. The spent row is written first, while the row still holds the old expiry;
-  // the account touch runs last and finds the session by its new hash.
+  // The first two statements share one condition: the presented token is the session's current,
+  // unexpired one, or the unexpired one before it while the current pair was never used. The
+  // spent row is written first, while the row still holds the old hash and expiry; the account
+  // touch runs last and finds the session by its new hash.
   const [, rotation] = await db.batch<{ account_id: string }>([
     db
       .prepare(
         `INSERT INTO spent_refresh_tokens (session_id, token_hash, exp_ms)
-         SELECT id, refresh_hash, refresh_exp_ms FROM sessions WHERE id = ?1 AND refresh_hash = ?2 AND refresh_exp_ms > ?3`,
+         SELECT id, refresh_hash, refresh_exp_ms FROM sessions
+          WHERE id = ?1 AND ((refresh_hash = ?2 AND refresh_exp_ms > ?3) OR (prev_refresh_hash = ?2
+            AND EXISTS (SELECT 1 FROM spent_refresh_tokens WHERE session_id = ?1 AND token_hash = ?2 AND exp_ms > ?3)))`,
       )
       .bind(sessionId, presented, nowMs),
     db
       .prepare(
         `UPDATE sessions
-            SET access_hash = ?1, access_exp_ms = ?2, refresh_hash = ?3, refresh_exp_ms = ?4
-          WHERE id = ?5 AND refresh_hash = ?6 AND refresh_exp_ms > ?7
+            SET access_hash = ?1, access_exp_ms = ?2, refresh_hash = ?3, refresh_exp_ms = ?4, prev_refresh_hash = ?6
+          WHERE id = ?5 AND ((refresh_hash = ?6 AND refresh_exp_ms > ?7) OR (prev_refresh_hash = ?6
+            AND EXISTS (SELECT 1 FROM spent_refresh_tokens WHERE session_id = ?5 AND token_hash = ?6 AND exp_ms > ?7)))
         RETURNING account_id`,
       )
       .bind(minted.accessHash, nowMs + ACCESS_TTL_MS, minted.refreshHash, nowMs + REFRESH_TTL_MS, sessionId, presented, nowMs),
@@ -121,7 +129,7 @@ export async function refreshSession(db: D1Database, refreshToken: string, nowMs
   ]);
   const rotated = rotation.results[0];
   if (rotated !== undefined) return { ok: true, tokens: pair(rotated.account_id, minted) };
-  // Not the current token. If the session ever rotated it away, someone else holds the
+  // Not a token that may refresh. If the session ever rotated it away, someone else holds the
   // family's current token: end the whole session.
   const revoked = await db
     .prepare(
@@ -155,10 +163,18 @@ export async function authenticate(db: D1Database, authorization: string | null,
   if (match === null) return { ok: false, error: "invalid_token" };
   const [, sessionId, secret] = match;
   const row = await db
-    .prepare("SELECT account_id, device_id, access_hash, access_exp_ms FROM sessions WHERE id = ?")
+    .prepare("SELECT account_id, device_id, access_hash, access_exp_ms, prev_refresh_hash FROM sessions WHERE id = ?")
     .bind(sessionId)
-    .first<{ account_id: string; device_id: string | null; access_hash: string; access_exp_ms: number }>();
+    .first<{ account_id: string; device_id: string | null; access_hash: string; access_exp_ms: number; prev_refresh_hash: string | null }>();
   if (row === null || !sameString(await sha256Hex(secret), row.access_hash)) return { ok: false, error: "invalid_token" };
   if (row.access_exp_ms <= nowMs) return { ok: false, error: "token_expired" };
+  if (row.prev_refresh_hash !== null) {
+    // The pair's first use: its answer arrived, so the token before it is spent for good.
+    const used = await db
+      .prepare("UPDATE sessions SET prev_refresh_hash = NULL WHERE id = ? AND access_hash = ?")
+      .bind(sessionId, row.access_hash)
+      .run();
+    if (used.meta.changes === 0) return { ok: false, error: "invalid_token" };
+  }
   return { ok: true, principal: { accountId: row.account_id, sessionId, deviceId: row.device_id } };
 }

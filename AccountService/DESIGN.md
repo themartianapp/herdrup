@@ -114,7 +114,7 @@ AccountService/
 | `identities` | `(provider, subject_hash)`, `account_id`, `created_ms` | `subject_hash = HMAC-SHA256(K_subject, provider‖sub)`; a raw `sub` is never stored |
 | `devices` | `id`, `account_id`, `device_pub` (32 B, UNIQUE), `name` (≤64), `platform` (enum), `created_ms`, `last_statement_day` | A device key belongs to at most one account |
 | `sessions` | `id`, `account_id`, `device_id` (nullable until enrolment), `access_hash`, `access_exp_ms`, `refresh_hash`, `refresh_exp_ms`, `platform`, `created_ms` | Token hashes are SHA-256 of 32 random bytes; one row is one session family (§2.5) |
-| `spent_refresh_tokens` | `(session_id, token_hash)`, `exp_ms` | Every refresh token the session rotated away, until that token's own expiry; reuse of any of them revokes the session (§2.5) |
+| `spent_refresh_tokens` | `(session_id, token_hash)`, `exp_ms` | Every refresh token the session rotated away, until that token's own expiry; reuse revokes the session, except a retry whose new pair was never used (§2.5) |
 | `used_nonces` | `nonce_hash`, `exp_ms` | Single use of sign-in nonces |
 | `enrol_challenges` | `id`, `account_id`, `session_id`, `server_pkcs8`, `salt`, `exp_ms` | 60 s; bound to the session that asked; deleted when used |
 | `web_flows` | `state_hash`, `provider`, `client` (app\|web), `platform`, `browser_hash`, `nonce`, `pkce_verifier`, `handoff_challenge`, `exp_ms` | 10 min; taken by its callback (migration 0004, §2.6) |
@@ -270,12 +270,20 @@ A dump of D1 can't be joined against Google user ids. Apple's server notificatio
   If any statement fails, none of them happened: the presented token still works and a retry
   succeeds. (Rotating first and touching the account in a second write would leave a spent
   token and no new pair when the second write failed.)
-  - If two requests race with the same refresh token, D1 runs them one at a time: the first
-    rotates it; the second finds it spent.
-  - Any request that presents **any** refresh token the session ever rotated away (not only
-    the last one), including the loser of such a race, counts as **theft**: the whole session
+  - **A lost answer costs nothing.** The row also keeps the hash of the token the current pair
+    replaced (`prev_refresh_hash`) until that pair is first used by an authenticated request or
+    a refresh. Until then the replaced token may be presented again: the pair nobody used is
+    itself rotated away and a new one is returned. A phone that changes networks or an app
+    closed between the rotation and its answer therefore stays signed in, however late it
+    retries (within the token's own 90 days).
+  - If two requests race with the same refresh token, D1 runs them one at a time: both get a
+    pair and only the second one's works (two tabs of the web guest share one cookie, so the
+    tab whose pair was replaced refreshes again).
+  - Any request that presents **any other** refresh token the session ever rotated away, and the
+    replaced one after the new pair's first use, counts as **theft**: the whole session
     family (the session row, so every rotation of it and its access token; the spent rows go
-    with it) is deleted, and the answer is `401 session_revoked`. There is no grace window.
+    with it) is deleted, and the answer is `401 session_revoked`. A thief who presents the
+    replaced token first gets a pair, and the owner's next call then ends the session.
     Remembering only the previous hash would let an attacker who rotates twice replay the
     oldest token without tripping revocation.
   - Spent hashes are kept until the spent token's own expiry (90 days from when it was
