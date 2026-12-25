@@ -90,16 +90,23 @@ final class ReplyListenTests: XCTestCase {
         topic.tap()
         XCTAssertTrue(app.staticTexts["topic-chat-title"].firstMatch.exists(within: 10), app.debugDescription)
 
-        visibleListenButton(app).tap()
+        // The topic page slides in: a tap on the moving button misses it.
+        let listen = visibleListenButton(app)
+        var frame = CGRect.null
+        XCTAssertTrue(poll(8, every: 0.3) {
+            defer { frame = listen.frame }
+            return listen.frame == frame
+        }, "the Listen button never came to rest")
+        listen.tap()
         let player = app.descendants(matching: .any)["listen-player"].firstMatch
         XCTAssertTrue(player.exists(within: 5), app.debugDescription)
         let status = app.staticTexts["listen-status"].firstMatch
-        XCTAssertTrue(status.exists(within: 5), app.debugDescription)
-        XCTAssertTrue(status.label.contains("Playing"), "Expected Playing status, got \(status.label)")
-
+        // "Preparing" has the player and its status, but no play button yet.
         guard let playPause = reachable(app, "listen-play-pause") else {
             return XCTFail("Expected play/pause button in topic player: \(app.debugDescription)")
         }
+        XCTAssertTrue(poll(4, every: 0.1) { status.exists && status.label.contains("Playing") },
+                      "Expected Playing status, got \(status.label)")
         playPause.tap()
         XCTAssertTrue(poll(4, every: 0.1) { status.exists && status.label.contains("Paused") },
                       "Expected Paused status, got \(status.label)")
