@@ -575,9 +575,6 @@ struct GramView: View {
             // During a search only the reader's own arrival at the top searches older
             // history: a short result list shows the sentinel at once, which asks nothing.
             feedVisibility.pageArmed = new.isEmpty
-            // Clearing a search returns to the unfiltered inbox; sweep visible unread rows
-            // once layout settles so rows already on screen mark read without a scroll event.
-            if new.isEmpty { schedulePostLayoutReadSweep() }
         }
         // Reset the expanded render window, unread-rule capture, and read-retry backoff when
         // going to `.background` or leaving the tab so returning never remounts hundreds of

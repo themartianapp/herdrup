@@ -52,10 +52,14 @@ extension XCUIApplication {
                       file: file, line: line)
     }
 
+    typealias RosterRenderCounts = (
+        publications: Int, rows: Int, avatars: Int, panes: Int,
+        home: Int, folders: Int, filters: Int, measured: Int
+    )
+
     /// Parses the DEBUG `roster-render-counters` label (`RosterRenderCounts.summary`) into its
     /// named counters; missing fields default to `-1`.
-    func rosterRenderCounts()
-        -> (publications: Int, rows: Int, avatars: Int, panes: Int, home: Int, folders: Int, filters: Int) {
+    func rosterRenderCounts() -> RosterRenderCounts {
         let label = staticTexts["roster-render-counters"].label
         var values: [String: Int] = [:]
         for pair in label.split(separator: " ") {
@@ -63,6 +67,6 @@ extension XCUIApplication {
             if parts.count == 2, let value = Int(parts[1]) { values[String(parts[0])] = value }
         }
         return (values["pub"] ?? -1, values["rows"] ?? -1, values["avatars"] ?? -1, values["panes"] ?? -1,
-                values["home"] ?? -1, values["folders"] ?? -1, values["filters"] ?? -1)
+                values["home"] ?? -1, values["folders"] ?? -1, values["filters"] ?? -1, values["measured"] ?? -1)
     }
 }

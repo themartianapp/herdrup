@@ -309,7 +309,6 @@ public struct AgentFolderLayout: Equatable, Sendable {
         let groups = groups ?? AgentGroupsDocument()
         let stars = Set(groups.stars)
         func starred(_ row: AgentRow) -> Bool { Self.isStarred(row, stars: stars) }
-        func starredFirst(_ rows: [AgentRow]) -> [AgentRow] { Self.starredFirst(rows, stars: stars) }
 
         // Each agent name belongs to the first folder that lists it.
         var folderOf: [String: String] = [:]
@@ -321,7 +320,7 @@ public struct AgentFolderLayout: Equatable, Sendable {
         // Folder members, most urgent first: the sections are already in state order.
         var membersByFolder: [String: [AgentRow]] = [:]
         for section in sections {
-            for row in starredFirst(section.rows) {
+            for row in Self.starredFirst(section.rows, stars: stars) {
                 if let id = folderID(row) { membersByFolder[id, default: []].append(row) }
             }
         }
