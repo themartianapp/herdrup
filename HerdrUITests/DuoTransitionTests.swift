@@ -268,7 +268,10 @@ final class DuoTransitionTests: TerminalInteractionTestCase {
     /// the feed landed so incoming unread caption+file messages settle at the bottom and mark
     /// themselves read (clearing the sidebar Read-all indicator) without scrolling.
     func testGramUnreadAtBottomMarksReadAcrossCompactRegularTransition() throws {
-        try start(environment: ["HERDR_MOCK_GRAM_BOTTOM_ARRIVAL": "1"])
+        try start(environment: [
+            "HERDR_MOCK_GRAM_BOTTOM_ARRIVAL": "1",
+            "HERDR_MOCK_GRAM_BOTTOM_ARRIVAL_MANUAL": "1",
+        ])
         // Open Gram in the launch layout, as the sibling tests do, then fold: on the iPad shard
         // no hittable "Gram" section button was found right after switching to compact
         // (mac-evidence j_ff22a4e6f7). Gram stays selected across transitions.
@@ -287,6 +290,11 @@ final class DuoTransitionTests: TerminalInteractionTestCase {
 
         // Unfold into regular width (split/sidebar layout) before the next poll delivers unread rows.
         transition("regular")
+        let deliver = app.buttons["fixture-gram-bottom-arrive"]
+        XCTAssertTrue(deliver.waitForHittable(timeout: 5), "manual bottom-arrival trigger should be visible")
+        deliver.tap()
+        XCTAssertTrue(poll(5, every: 0.1) { (deliver.value as? String) == "released" },
+                      "manual bottom-arrival trigger should release mock arrivals")
 
         let newestArrival = app.descendants(matching: .any)["gram-bubble-gb4"]
         XCTAssertTrue(newestArrival.exists(within: 12),
