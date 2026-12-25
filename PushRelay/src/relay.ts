@@ -12,6 +12,9 @@ const APNS_HOSTS = {
   production: "https://api.push.apple.com",
   sandbox: "https://api.sandbox.push.apple.com",
 } as const;
+const DEFAULT_GOOGLE_TOKEN_URI = "https://oauth2.googleapis.com/token";
+const FCM_SCOPE = "https://www.googleapis.com/auth/firebase.messaging";
+const FCM_TOKEN_REFRESH_BUFFER_SECONDS = 5 * 60;
 
 const CAPABILITY_PREFIX = "hpr1.";
 const SEAL_AAD = new TextEncoder().encode("hpr1");
@@ -26,6 +29,7 @@ const JWT_MAX_AGE_SECONDS = 50 * 60;
 
 export type Kind = "device" | "activity";
 export type Environment = "production" | "sandbox";
+export type Platform = "ios" | "android";
 export type PushType = "alert" | "liveactivity";
 
 export interface RateLimit {
@@ -36,18 +40,30 @@ export interface Env {
   APNS_KEY_P8?: string;
   APNS_KEY_ID?: string;
   APNS_TEAM_ID?: string;
+  FCM_SERVICE_ACCOUNT_JSON?: string;
   RELAY_SEAL_KEY?: string;
   ENROLL_LIMIT?: RateLimit;
   SEND_LIMIT?: RateLimit;
 }
 
-export interface CapabilityClaims {
+export interface ApnsCapabilityClaims {
   v: 1;
   k: Kind;
+  p?: undefined;
   t: string;
   e: Environment;
   iat: number;
 }
+
+export interface FcmCapabilityClaims {
+  v: 1;
+  k: "device";
+  p: "fcm";
+  t: string;
+  iat: number;
+}
+
+export type CapabilityClaims = ApnsCapabilityClaims | FcmCapabilityClaims;
 
 export interface LogLine {
   endpoint: string;
@@ -112,7 +128,31 @@ async function enroll(request: Request, env: Env, deps: Deps): Promise<Response>
   if (body === TOO_LARGE) return bad("body exceeds 2048 bytes");
   if (!isObject(body)) return bad("body must be a JSON object");
 
-  const { kind, token, environment } = body;
+  const { kind, token, environment, platform } = body;
+  if (platform !== undefined && platform !== "ios" && platform !== "android") {
+    return bad("platform must be ios or android");
+  }
+
+  if (platform === "android") {
+    if (kind !== "device") return bad("android kind must be device");
+    if (environment !== undefined && environment !== "production" && environment !== "sandbox") {
+      return bad("environment must be production or sandbox");
+    }
+    if (typeof token !== "string" || !validFcmToken(token)) {
+      const [min, max] = FCM_TOKEN_BOUNDS;
+      return bad(`token must be ${min}-${max} valid FCM token chars`);
+    }
+    const capability = await sealCapability(sealKey, {
+      v: 1,
+      k: "device",
+      p: "fcm",
+      t: token,
+      iat: deps.now(),
+    });
+    deps.log({ endpoint, outcome: "ok" });
+    return json(200, { capability });
+  }
+
   if (kind !== "device" && kind !== "activity") return bad("kind must be device or activity");
   if (environment !== "production" && environment !== "sandbox") {
     return bad("environment must be production or sandbox");
@@ -140,6 +180,11 @@ async function enroll(request: Request, env: Env, deps: Deps): Promise<Response>
  * Activity push tokens are well under 256.
  */
 export const TOKEN_HEX_BOUNDS: Record<Kind, [number, number]> = { device: [64, 200], activity: [32, 256] };
+/**
+ * Accepted FCM registration token bounds. Real tokens are case-sensitive ASCII (~140-180 chars)
+ * containing base64url characters and colons; 280 chars still seals under MAX_CAPABILITY_LENGTH.
+ */
+export const FCM_TOKEN_BOUNDS: [number, number] = [20, 280];
 /** The daemons' limit on a stored capability. */
 export const MAX_CAPABILITY_LENGTH = 512;
 
@@ -148,15 +193,17 @@ export function validToken(kind: Kind, token: string): boolean {
   return token.length >= min && token.length <= max && /^[0-9a-fA-F]+$/.test(token);
 }
 
+export function validFcmToken(token: string): boolean {
+  const [min, max] = FCM_TOKEN_BOUNDS;
+  return token.length >= min && token.length <= max && /^[A-Za-z0-9:_.-]+$/.test(token);
+}
+
 // ---------------------------------------------------------------- send
 
 async function send(request: Request, env: Env, deps: Deps): Promise<Response> {
   const endpoint = "/v1/send";
   const limiter = requireBinding(env.SEND_LIMIT);
   const sealKey = await sealKeyFrom(env.RELAY_SEAL_KEY);
-  const keyId = requireSecret(env.APNS_KEY_ID);
-  const teamId = requireSecret(env.APNS_TEAM_ID);
-  const p8 = requireSecret(env.APNS_KEY_P8);
 
   const bad = (detail: string) => {
     deps.log({ endpoint, outcome: "invalid_request" });
@@ -204,6 +251,24 @@ async function send(request: Request, env: Env, deps: Deps): Promise<Response> {
   const payloadJson = JSON.stringify(payload);
   if (new TextEncoder().encode(payloadJson).length > PAYLOAD_MAX) return tooLarge();
 
+  if (claims.p === "fcm") {
+    return sendFcm(
+      claims,
+      {
+        priority,
+        expiration: expiration as number | undefined,
+        collapseId: collapseId as string | undefined,
+        payload,
+      },
+      env,
+      deps,
+    );
+  }
+
+  const keyId = requireSecret(env.APNS_KEY_ID);
+  const teamId = requireSecret(env.APNS_TEAM_ID);
+  const p8 = requireSecret(env.APNS_KEY_P8);
+
   const headers: Record<string, string> = {
     authorization: `bearer ${await apnsJwt(p8, keyId, teamId, deps.now())}`,
     "content-type": "application/json",
@@ -237,6 +302,175 @@ async function send(request: Request, env: Env, deps: Deps): Promise<Response> {
   }
   deps.log({ endpoint, outcome: "apns_error", status: apns.status, reason });
   return json(502, { status: apns.status, reason });
+}
+
+interface FcmServiceAccount {
+  raw: string;
+  projectId: string;
+  clientEmail: string;
+  privateKeyPem: string;
+  tokenUri: string;
+}
+
+function parseFcmServiceAccount(rawSecret: string | undefined): FcmServiceAccount {
+  const raw = requireSecret(rawSecret);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new NotConfigured();
+  }
+  if (!isObject(parsed)) throw new NotConfigured();
+  const projectId = typeof parsed.project_id === "string" ? parsed.project_id.trim() : "";
+  const clientEmail = typeof parsed.client_email === "string" ? parsed.client_email.trim() : "";
+  const privateKeyPem = typeof parsed.private_key === "string" ? parsed.private_key.trim() : "";
+  const tokenUri =
+    typeof parsed.token_uri === "string" && parsed.token_uri.trim().startsWith("https://")
+      ? parsed.token_uri.trim()
+      : DEFAULT_GOOGLE_TOKEN_URI;
+  if (!projectId || !clientEmail || !privateKeyPem) throw new NotConfigured();
+  return { raw, projectId, clientEmail, privateKeyPem, tokenUri };
+}
+
+/**
+ * Translates Herdr's APNs-shaped alert payload into an FCM HTTP v1 message body.
+ * Every non-`aps` field is flattened into string-only `data` values so Android's
+ * PushPlugin receives them verbatim from Intent extras and RemoteMessage.data.
+ */
+export function buildFcmMessage(
+  token: string,
+  payload: Record<string, unknown>,
+  opts: { priority: 10 | 5; expiration?: number; collapseId?: string; now: number },
+): Record<string, unknown> {
+  const aps = isObject(payload.aps) ? payload.aps : {};
+  const notification: Record<string, string> = {};
+  if (typeof aps.alert === "string" && aps.alert.length > 0) {
+    notification.body = aps.alert;
+  } else if (isObject(aps.alert)) {
+    if (typeof aps.alert.title === "string" && aps.alert.title.length > 0) {
+      notification.title = aps.alert.title;
+    }
+    if (typeof aps.alert.body === "string" && aps.alert.body.length > 0) {
+      notification.body = aps.alert.body;
+    }
+  }
+
+  const data: Record<string, string> = {};
+  for (const [key, value] of Object.entries(payload)) {
+    if (key === "aps" || value === undefined || value === null) continue;
+    data[key] = typeof value === "string" ? value : JSON.stringify(value);
+  }
+  if (typeof aps.category === "string" && aps.category.length > 0 && data.category === undefined) {
+    data.category = aps.category;
+  }
+
+  const android: Record<string, unknown> = {
+    priority: opts.priority === 10 ? "HIGH" : "NORMAL",
+  };
+  if (opts.collapseId !== undefined) android.collapse_key = opts.collapseId;
+  if (opts.expiration !== undefined) {
+    const ttlSeconds = Math.max(0, Math.floor(opts.expiration - opts.now));
+    android.ttl = `${ttlSeconds}s`;
+  }
+  if (typeof aps.sound === "string" && aps.sound.length > 0) {
+    android.notification = { sound: aps.sound };
+  }
+
+  const message: Record<string, unknown> = { token, android };
+  if (Object.keys(notification).length > 0) message.notification = notification;
+  if (Object.keys(data).length > 0) message.data = data;
+  return { message };
+}
+
+async function sendFcm(
+  claims: FcmCapabilityClaims,
+  opts: { priority: 10 | 5; expiration?: number; collapseId?: string; payload: Record<string, unknown> },
+  env: Env,
+  deps: Deps,
+): Promise<Response> {
+  const endpoint = "/v1/send";
+  const sa = parseFcmServiceAccount(env.FCM_SERVICE_ACCOUNT_JSON);
+  let accessToken: string;
+  try {
+    accessToken = await fcmAccessToken(sa, deps);
+  } catch (err) {
+    if (err instanceof NotConfigured) throw err;
+    deps.log({ endpoint, outcome: "fcm_auth_error" });
+    return json(502, { status: 0, reason: null });
+  }
+
+  const messageBody = buildFcmMessage(claims.t, opts.payload, {
+    priority: opts.priority,
+    expiration: opts.expiration,
+    collapseId: opts.collapseId,
+    now: deps.now(),
+  });
+
+  let fcm: Response;
+  try {
+    fcm = await deps.fetch(
+      `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(sa.projectId)}/messages:send`,
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${accessToken}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(messageBody),
+      },
+    );
+  } catch {
+    deps.log({ endpoint, outcome: "fcm_unreachable" });
+    return json(502, { status: 0, reason: null });
+  }
+
+  if (fcm.status === 200) {
+    let fcmName: string | null = null;
+    try {
+      const okBody: unknown = await fcm.json();
+      if (isObject(okBody) && typeof okBody.name === "string") fcmName = okBody.name;
+    } catch {
+      // ignore empty/non-JSON body
+    }
+    deps.log({ endpoint, outcome: "ok", status: 200 });
+    return json(200, { status: 200, fcm_name: fcmName });
+  }
+
+  if (fcm.status === 401) {
+    fcmTokenCache = null;
+  }
+  const { code: reason, message } = await fcmErrorInfo(fcm);
+  const invalidRegistrationToken =
+    fcm.status === 400 &&
+    reason === "INVALID_ARGUMENT" &&
+    message !== null &&
+    /registration token/i.test(message);
+  if (fcm.status === 404 || reason === "UNREGISTERED" || invalidRegistrationToken) {
+    deps.log({ endpoint, outcome: "gone", status: fcm.status, reason });
+    return json(410, { status: fcm.status, reason });
+  }
+  deps.log({ endpoint, outcome: "fcm_error", status: fcm.status, reason });
+  return json(502, { status: fcm.status, reason });
+}
+
+async function fcmErrorInfo(response: Response): Promise<{ code: string | null; message: string | null }> {
+  try {
+    const body: unknown = await response.json();
+    if (!isObject(body) || !isObject(body.error)) return { code: null, message: null };
+    const err = body.error;
+    const message = typeof err.message === "string" ? err.message : null;
+    if (Array.isArray(err.details)) {
+      for (const detail of err.details) {
+        if (isObject(detail) && typeof detail.errorCode === "string" && detail.errorCode.length > 0) {
+          return { code: detail.errorCode, message };
+        }
+      }
+    }
+    const status = typeof err.status === "string" && err.status.length > 0 ? err.status : null;
+    return { code: status, message };
+  } catch {
+    return { code: null, message: null };
+  }
 }
 
 async function apnsReason(response: Response): Promise<string | null> {
@@ -289,29 +523,86 @@ export async function openCapability(key: CryptoKey, capability: string): Promis
   } catch {
     return null;
   }
+  if (!isObject(claims) || claims.v !== 1 || !Number.isSafeInteger(claims.iat) || typeof claims.t !== "string") {
+    return null;
+  }
+  if (claims.p === "fcm") {
+    if (claims.k !== "device" || !validFcmToken(claims.t)) return null;
+    return claims as unknown as FcmCapabilityClaims;
+  }
   if (
-    !isObject(claims) ||
-    claims.v !== 1 ||
+    claims.p !== undefined ||
     (claims.k !== "device" && claims.k !== "activity") ||
     (claims.e !== "production" && claims.e !== "sandbox") ||
-    typeof claims.t !== "string" ||
-    !/^[0-9a-f]+$/.test(claims.t) ||
-    !Number.isSafeInteger(claims.iat)
+    !/^[0-9a-f]+$/.test(claims.t)
   ) {
     return null;
   }
-  return claims as unknown as CapabilityClaims;
+  return claims as unknown as ApnsCapabilityClaims;
 }
 
-// ---------------------------------------------------------------- APNs provider token
+// ---------------------------------------------------------------- APNs & FCM provider tokens
 
 let jwtCache: { token: string; iat: number; keyId: string; teamId: string; pem: string } | null = null;
 let signingKeyCache: { pem: string; key: CryptoKey } | null = null;
+let fcmTokenCache: { token: string; expiresAt: number; rawSa: string } | null = null;
+let fcmSigningKeyCache: { pem: string; key: CryptoKey } | null = null;
 
-/** Test hook: forget the per-isolate JWT and signing key. */
+/** Test hook: forget per-isolate APNs and FCM tokens and signing keys. */
 export function resetJwtCache(): void {
   jwtCache = null;
   signingKeyCache = null;
+  fcmTokenCache = null;
+  fcmSigningKeyCache = null;
+}
+
+async function fcmSigningKey(pem: string): Promise<CryptoKey> {
+  if (fcmSigningKeyCache?.pem === pem) return fcmSigningKeyCache.key;
+  const der = base64Decode(pem.replace(/-----(BEGIN|END) PRIVATE KEY-----/g, "").replace(/\s+/g, ""));
+  if (!der) throw new NotConfigured();
+  let key: CryptoKey;
+  try {
+    key = await crypto.subtle.importKey("pkcs8", der, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
+  } catch {
+    throw new NotConfigured();
+  }
+  fcmSigningKeyCache = { pem, key };
+  return key;
+}
+
+async function fcmAccessToken(sa: FcmServiceAccount, deps: Deps): Promise<string> {
+  const now = deps.now();
+  if (fcmTokenCache && fcmTokenCache.rawSa === sa.raw && now < fcmTokenCache.expiresAt - FCM_TOKEN_REFRESH_BUFFER_SECONDS) {
+    return fcmTokenCache.token;
+  }
+  const key = await fcmSigningKey(sa.privateKeyPem);
+  const encode = (value: object) => base64UrlEncode(new TextEncoder().encode(JSON.stringify(value)));
+  const signingInput = `${encode({ alg: "RS256", typ: "JWT" })}.${encode({
+    iss: sa.clientEmail,
+    scope: FCM_SCOPE,
+    aud: sa.tokenUri,
+    iat: now,
+    exp: now + 3600,
+  })}`;
+  const signature = await crypto.subtle.sign(
+    { name: "RSASSA-PKCS1-v1_5" },
+    key,
+    new TextEncoder().encode(signingInput),
+  );
+  const assertion = `${signingInput}.${base64UrlEncode(new Uint8Array(signature))}`;
+  const res = await deps.fetch(sa.tokenUri, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: `grant_type=${encodeURIComponent("urn:ietf:params:oauth:grant-type:jwt-bearer")}&assertion=${encodeURIComponent(assertion)}`,
+  });
+  if (!res.ok) throw new Error(`oauth token HTTP ${res.status}`);
+  const data: unknown = await res.json();
+  if (!isObject(data) || typeof data.access_token !== "string" || !data.access_token) {
+    throw new Error("oauth token missing access_token");
+  }
+  const expiresIn = typeof data.expires_in === "number" && Number.isFinite(data.expires_in) ? data.expires_in : 3600;
+  fcmTokenCache = { token: data.access_token, expiresAt: now + expiresIn, rawSa: sa.raw };
+  return data.access_token;
 }
 
 /** ES256 provider token, reused per isolate for up to 50 minutes. */
