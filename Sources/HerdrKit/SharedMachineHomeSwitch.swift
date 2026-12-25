@@ -4,12 +4,6 @@ import Foundation
 /// shares, holding back a switch triggered by a background account sync while a share has an
 /// open pane or an in-flight folder notification (#1395, #1410, #1411).
 public struct SharedMachineHomeSwitch: Equatable, Sendable {
-    /// Which home `SharedMachineHomeView` renders.
-    public enum Home: Equatable, Sendable {
-        case single(GuestAccess.ID)
-        case list
-    }
-
     private enum HoldKind: Equatable, Sendable {
         case single
         case list
@@ -37,29 +31,35 @@ public struct SharedMachineHomeSwitch: Equatable, Sendable {
         }
     }
 
-    /// The home to show for the machine's current live `peers` and unopened `syncedCount`.
+    /// Drops holds for shares that are no longer in `livePeers`, so a share removed while held
+    /// does not re-apply a stale hold if it later returns (#1423).
+    public mutating func prune(livePeers: [GuestAccess.ID]) {
+        let live = Set(livePeers)
+        holds = holds.filter { live.contains($0.key) }
+    }
+
+    /// The share ID to show as the one-share home, or `nil` for the machine's list of shares.
     /// When any live peer holds its home, that home stays mounted; otherwise a single live
     /// peer with no unopened synced shares uses the one-share home, and anything else uses
     /// the machine list.
-    public func home(peers: [GuestAccess.ID], syncedCount: Int) -> Home {
+    func singleHomeID(peers: [GuestAccess.ID], syncedCount: Int) -> GuestAccess.ID? {
         for peer in peers {
             if let kind = holds[peer] {
                 switch kind {
-                case .single: return .single(peer)
-                case .list: return .list
+                case .single: return peer
+                case .list: return nil
                 }
             }
         }
         if peers.count == 1 && syncedCount == 0, let only = peers.first {
-            return .single(only)
+            return only
         }
-        return .list
+        return nil
     }
 
-    /// Convenience for callers holding `[GuestAccess]`: returns the share shown as the whole
-    /// home, or `nil` for the machine's list of shares.
+    /// The share shown as the whole home, or `nil` for the machine's list of shares.
     public func singleHome(peers: [GuestAccess], syncedCount: Int) -> GuestAccess? {
-        guard case .single(let id) = home(peers: peers.map(\.id), syncedCount: syncedCount) else {
+        guard let id = singleHomeID(peers: peers.map(\.id), syncedCount: syncedCount) else {
             return nil
         }
         return peers.first { $0.id == id }

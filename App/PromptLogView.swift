@@ -910,7 +910,7 @@ private struct PromptLogRow: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            .background(hovered ? Palette.surface : Palette.ground)
+            .background(hovered ? Palette.surface : Color.clear)
             .contentShape(Rectangle())
         }
         .buttonStyle(.listRow)

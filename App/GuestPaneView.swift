@@ -260,6 +260,14 @@ struct GuestPaneView: View {
             && (topicsModel.offered || matchedAgent?.topicSessions?.contains { !$0.topicID.isEmpty } == true)
     }
     private var showingTopics: Bool { showsTopics && tab == .topics }
+    /// The topic whose chat is actually mounted on screen, or nil when Topics is not showing
+    /// or the selected topic is no longer in the list.
+    private var visibleTopicChatID: String? {
+        ReplyListenPolicy.visibleTopicID(
+            showingTopics: showingTopics,
+            resolvedTopicID: topicsModel.topic(topicsModel.selectedTopicID)?.id
+        )
+    }
     /// iPhone, a topic open: the topic is its own screen, with its own "‹ Topics" and
     /// "Terminal" header, so the guest page's header, status row and tab strip step aside.
     private var topicFullScreen: Bool {
@@ -526,6 +534,13 @@ struct GuestPaneView: View {
                 ReplyListener.shared.handleChatHidden()
             } else {
                 restoreToolsIfNeeded()
+            }
+        }
+        // Leaving, switching, or losing the open topic from a refreshed list stops a hidden
+        // Listen without relying on `TopicChat.onDisappear`, which also fires on backgrounding (#1404).
+        .onChange(of: visibleTopicChatID) { old, next in
+            if ReplyListenPolicy.shouldStopWhenVisibleTopicChanges(from: old, to: next) {
+                ReplyListener.shared.handleChatHidden()
             }
         }
         .onChange(of: guestToolsCapable) { _, capable in
