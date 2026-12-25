@@ -247,7 +247,10 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
             case .named(let key): action = .key(key)
             case .rawSequence(let sequence): action = .rawSequence(sequence)
             }
-            onAgentKey(action) { message in failure = message }
+            onAgentKey(action) { message in
+                guard selected == nil else { return }
+                failure = message
+            }
             return
         }
         guard case .rawText(let targetPane, let text) = keyRouter.plan(press, target: target, agentInputBusy: agentInputBusy) else {
@@ -257,7 +260,9 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
         if shellInput.isAvailable(for: targetPane) {
             let receipt = shellInput.enqueue(text)
             Task { @MainActor in
-                switch await TerminalInputBox.awaitKey(receipt, isCurrent: { selected == targetPane }) {
+                let outcome = await TerminalInputBox.awaitKey(receipt)
+                guard selected == targetPane else { return }
+                switch outcome {
                 case .delivered:
                     failure = nil
                 case .ignored:

@@ -219,11 +219,7 @@ final class ChatModel {
 
     @ObservationIgnored private var openWaitTracker = ChatOpenWaitTracker(recorder: .shared)
 
-    /// A transcript is on screen, from the server or the disk cache; a later failed refresh
-    /// leaves it there.
-    private var hasLoadedTranscript: Bool { store.hasLoadedTranscript }
-
-    func noteVisible() { openWaitTracker.noteVisible(loaded: hasLoadedTranscript) }
+    func noteVisible() { openWaitTracker.noteVisible(loaded: store.hasLoadedTranscript) }
 
     func noteLeft() { openWaitTracker.noteLeft() }
 
@@ -863,7 +859,7 @@ final class ChatModel {
             assign(\.unsupportedRecoverable, false)
             assign(\.failure, nil)
         }
-        openWaitTracker.update(loaded: hasLoadedTranscript, cached: store.isShowingCached,
+        openWaitTracker.update(loaded: store.hasLoadedTranscript, cached: store.isShowingCached,
                                unsupported: unsupported)
         let landed = store.hasSnapshot && !store.isShowingCached && store.lastError == nil
         if turnsChanged || landed != transcriptLanded {

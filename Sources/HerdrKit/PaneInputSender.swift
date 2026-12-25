@@ -70,41 +70,39 @@ public final class PaneInputSender {
     public struct DeliveryReceipt {
         private let slot: AckSlot?
         private let immediate: Result<Void, Error>?
-        private let multi: [DeliveryReceipt]?
 
         public static var succeeded: DeliveryReceipt {
-            DeliveryReceipt(slot: nil, immediate: .success(()), multi: nil)
+            DeliveryReceipt(slot: nil, immediate: .success(()))
         }
 
         public static func failed(_ error: Error) -> DeliveryReceipt {
-            DeliveryReceipt(slot: nil, immediate: .failure(error), multi: nil)
+            DeliveryReceipt(slot: nil, immediate: .failure(error))
         }
 
-        /// Combines multiple receipts into one that settles once every constituent receipt has.
-        public static func all(_ receipts: [DeliveryReceipt]) -> DeliveryReceipt {
-            let pending = receipts.filter { !$0.isResolved }
-            if pending.isEmpty { return .succeeded }
-            if pending.count == 1 { return pending[0] }
-            return DeliveryReceipt(slot: nil, immediate: nil, multi: pending)
+        /// Returns once every receipt in `receipts` has resolved, or after `limit` seconds
+        /// total across the list, whichever comes first.
+        public static func settleAll(_ receipts: [DeliveryReceipt], within limit: TimeInterval) async {
+            let end = ProcessInfo.processInfo.systemUptime + max(0, limit)
+            for receipt in receipts where !receipt.isResolved {
+                let remaining = end - ProcessInfo.processInfo.systemUptime
+                guard remaining > 0 else { return }
+                await receipt.settle(within: remaining)
+            }
         }
 
         public var isResolved: Bool {
             if immediate != nil { return true }
-            if let slot { return slot.isResolved }
-            if let multi { return multi.allSatisfy(\.isResolved) }
-            return true
+            return slot?.isResolved ?? true
         }
 
         fileprivate init(slot: AckSlot) {
             self.slot = slot
             self.immediate = nil
-            self.multi = nil
         }
 
-        private init(slot: AckSlot?, immediate: Result<Void, Error>?, multi: [DeliveryReceipt]?) {
+        private init(slot: AckSlot?, immediate: Result<Void, Error>?) {
             self.slot = slot
             self.immediate = immediate
-            self.multi = multi
         }
 
         public func wait() async throws {
@@ -113,11 +111,6 @@ public final class PaneInputSender {
             }
             if let slot {
                 try await slot.wait()
-            }
-            if let multi {
-                for receipt in multi {
-                    try await receipt.wait()
-                }
             }
         }
 
@@ -154,15 +147,6 @@ public final class PaneInputSender {
         /// Returns once the batch resolved, however it went, or after `limit` seconds,
         /// whichever comes first.
         public func settle(within limit: TimeInterval) async {
-            if let multi {
-                let end = ProcessInfo.processInfo.systemUptime + max(0, limit)
-                for receipt in multi where !receipt.isResolved {
-                    let remaining = end - ProcessInfo.processInfo.systemUptime
-                    guard remaining > 0 else { return }
-                    await receipt.settle(within: remaining)
-                }
-                return
-            }
             guard let slot, !slot.isResolved else { return }
             let gate = AckSlot()
             slot.followers.append(gate)

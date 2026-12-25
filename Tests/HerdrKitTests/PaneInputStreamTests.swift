@@ -1204,7 +1204,7 @@ final class PaneInputSenderTests: XCTestCase {
         sender.stop()
     }
 
-    func testDeliveryReceiptAllWaitsForAllConstituents() async throws {
+    func testDeliveryReceiptSettleAllWaitsForAllAndSharesDeadline() async throws {
         let sink = TextSink()
         let senderA = PaneInputSender(sendText: { await sink.send($0) }, openStream: nil, recorder: TypingLatencyRecorder())
         let senderB = PaneInputSender(sendText: { await sink.send($0) }, openStream: nil, recorder: TypingLatencyRecorder())
@@ -1215,16 +1215,32 @@ final class PaneInputSenderTests: XCTestCase {
         _ = senderB.enqueueBarrier { try await withCheckedThrowingContinuation { releaseB = $0 } }
         await waitUntil("both barriers in flight") { releaseA != nil && releaseB != nil }
 
-        let combined = PaneInputSender.DeliveryReceipt.all([senderA.queuedTaps(), senderB.queuedTaps()])
-        XCTAssertFalse(combined.isResolved)
+        let receiptA = senderA.queuedTaps()
+        let receiptB = senderB.queuedTaps()
+        XCTAssertFalse(receiptA.isResolved)
+        XCTAssertFalse(receiptB.isResolved)
 
+        let start = ProcessInfo.processInfo.systemUptime
+        await PaneInputSender.DeliveryReceipt.settleAll([receiptA, receiptB], within: 0.05)
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        XCTAssertLessThan(elapsed, 0.5)
+        XCTAssertFalse(receiptA.isResolved)
+        XCTAssertFalse(receiptB.isResolved)
+
+        var settled = false
+        let waitTask = Task { @MainActor in
+            await PaneInputSender.DeliveryReceipt.settleAll([receiptA, receiptB], within: 5)
+            settled = true
+        }
         releaseA?.resume()
-        await waitUntil("senderA drained") { senderA.queuedTaps().isResolved }
-        XCTAssertFalse(combined.isResolved)
+        await waitUntil("senderA drained") { receiptA.isResolved }
+        await Task.yield()
+        XCTAssertFalse(settled)
 
         releaseB?.resume()
-        await combined.settle(within: 5)
-        XCTAssertTrue(combined.isResolved)
+        await waitTask.value
+        XCTAssertTrue(settled)
+        XCTAssertTrue(receiptB.isResolved)
         senderA.stop()
         senderB.stop()
     }

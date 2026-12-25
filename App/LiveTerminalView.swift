@@ -40,9 +40,9 @@ final class TerminalInputBox {
     private var enqueueHandler: (@MainActor (String) -> PaneInputSender.DeliveryReceipt)?
     private var barrierHandler: (@MainActor (@escaping PaneInputSender.BarrierOperation) -> PaneInputSender.DeliveryReceipt)?
     private var queuedTapsHandler: (@MainActor () -> PaneInputSender.DeliveryReceipt)?
-    /// Draining taps from previously attached senders per pane (including across a remount
-    /// where the new view attaches before the old one detaches).
-    private var drainingByPane: [String: [PaneInputSender.DeliveryReceipt]] = [:]
+    /// Draining taps from previously attached senders (including across a remount where
+    /// the new view attaches before the old one detaches).
+    private var drainingReceipts: [PaneInputSender.DeliveryReceipt] = []
 
     func isAvailable(for paneID: String) -> Bool {
         enqueueHandler != nil && attachedPaneID == paneID
@@ -76,46 +76,30 @@ final class TerminalInputBox {
     }
 
     private func recordDrainingFromCurrent() {
-        guard let attachedPaneID, let queuedTapsHandler else { return }
+        drainingReceipts.removeAll { $0.isResolved }
+        guard let queuedTapsHandler else { return }
         let receipt = queuedTapsHandler()
         guard !receipt.isResolved else { return }
-        var list = (drainingByPane[attachedPaneID] ?? []).filter { !$0.isResolved }
-        list.append(receipt)
-        drainingByPane[attachedPaneID] = list
+        drainingReceipts.append(receipt)
     }
 
     /// Every key-row tap made so far to `paneID` (see `PaneInputSender.queuedTaps()`),
-    /// including any still draining from a previous sender for the same pane;
-    /// `.succeeded` when none can still be pending.
-    func queuedTaps(for paneID: String) -> PaneInputSender.DeliveryReceipt {
-        var receipts: [PaneInputSender.DeliveryReceipt] = []
-        if let stored = drainingByPane[paneID] {
-            let pending = stored.filter { !$0.isResolved }
-            if pending.isEmpty {
-                drainingByPane.removeValue(forKey: paneID)
-            } else {
-                drainingByPane[paneID] = pending
-                receipts.append(contentsOf: pending)
-            }
-        }
+    /// including any still draining from previously attached senders.
+    func queuedTaps(for paneID: String) -> [PaneInputSender.DeliveryReceipt] {
+        drainingReceipts.removeAll { $0.isResolved }
+        var receipts = drainingReceipts
         if attachedPaneID == paneID, let queuedTapsHandler {
             let current = queuedTapsHandler()
             if !current.isResolved {
                 receipts.append(current)
             }
         }
-        return PaneInputSender.DeliveryReceipt.all(receipts)
+        return receipts
     }
 
-    /// Awaits a key-row tap receipt and turns it into a UI outcome, ignoring any result
-    /// once the user has switched away from the target pane (`isCurrent()` is false).
-    static func awaitKey(
-        _ receipt: PaneInputSender.DeliveryReceipt,
-        isCurrent: @MainActor () -> Bool
-    ) async -> KeyOutcome {
-        let outcome = await receipt.waitForOutcome()
-        guard isCurrent() else { return .ignored }
-        switch outcome {
+    /// Awaits a key-row tap receipt and turns it into a UI outcome.
+    static func awaitKey(_ receipt: PaneInputSender.DeliveryReceipt) async -> KeyOutcome {
+        switch await receipt.waitForOutcome() {
         case .delivered:
             return .delivered
         case .cancelled:

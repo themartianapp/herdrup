@@ -9470,7 +9470,7 @@ struct TerminalPaneContent: View {
                     return
                 }
                 Task { @MainActor in
-                    switch await TerminalInputBox.awaitKey(receipt, isCurrent: { paneID == targetPane }) {
+                    switch await TerminalInputBox.awaitKey(receipt) {
                     case .delivered:
                         setActionNote(nil)
                         onKeyOutcome?(nil)
@@ -9754,14 +9754,17 @@ struct TerminalPaneContent: View {
         send(.rawSequence(String(ctrl)))
     }
 
-    /// Captures all key-row taps queued on this pane synchronously before a composer send
-    /// starts, returning a single wait across both `keyQueue` and `terminalInput`.
+    /// Captures `terminalInput`'s queued key-row taps synchronously before a composer send
+    /// starts, and returns a wait that also drains `keyQueue` when the send task runs.
     @MainActor
     private func capturePendingKeysWait() -> (@MainActor () async -> Void) {
         let earlierTaps = terminalInput.queuedTaps(for: paneID)
         return {
             await keyQueue.waitForPending()
-            await earlierTaps.settle(within: PaneInputSender.queuedTapsWaitLimit)
+            await PaneInputSender.DeliveryReceipt.settleAll(
+                earlierTaps,
+                within: PaneInputSender.queuedTapsWaitLimit
+            )
         }
     }
 
