@@ -178,10 +178,10 @@ launch() { # <screen>
     t 300 xcrun simctl install "$UDID" "$APP" || return 1
     t 60 xcrun simctl launch "$UDID" "$BUNDLE_ID" || return 1
   else
-    # The mock name, then any extra environment and launch arguments the screen needs.
+    # The mock name, then any extra environment the screen needs.
     # A subshell, so one screen's environment never reaches the next launch.
     (
-      mock=$1; set --
+      mock=$1
       case $mock in
         split) mock=list; export SIMCTL_CHILD_HERDR_MOCK_PUSH_TAP='{"pane_id":"w1:p1"}' ;;
         tools)
@@ -191,7 +191,7 @@ launch() { # <screen>
         gram-unread) mock=gram; export SIMCTL_CHILD_HERDR_MOCK_GRAM_NEWER=1 ;;
       esac
       export SIMCTL_CHILD_HERDR_SCREENSHOT_MOCK=$mock
-      t 60 xcrun simctl launch "$UDID" "$BUNDLE_ID" ${1+"$@"}
+      t 60 xcrun simctl launch "$UDID" "$BUNDLE_ID"
     ) || return 1
   fi
   sleep "$SETTLE"

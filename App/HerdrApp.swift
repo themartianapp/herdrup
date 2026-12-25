@@ -7596,6 +7596,14 @@ struct TerminalPaneContent: View {
     }
     /// A topic's chat is open; it brings its own composer.
     private var showingTopicChat: Bool { showingTopics && !inboxBesideTopics }
+    /// The topic whose chat is actually mounted on screen, or nil when Topics is not showing
+    /// or no listed topic is open.
+    private var visibleTopicChatID: String? {
+        ReplyListenPolicy.visibleTopicID(
+            showingTopics: showingTopicChat,
+            resolvedTopicID: topicsModel.topic(topicsModel.selectedTopicID)?.id
+        )
+    }
     /// How Topics lays out: as a column beside the conversation (`.regular`) only where the pane
     /// fits both. A regular size class says nothing about the width the Agents sidebar leaves (a
     /// 744 pt iPad with it open leaves 336 pt). Narrower, Topics lays out as on iPhone: a panel over
@@ -8089,13 +8097,9 @@ struct TerminalPaneContent: View {
         }
         // Find searches the open conversation: a topic chosen from the list (which sets the
         // selection directly, not through `setMode`) closes the Inbox's search, whose toggle the
-        // topic's header does not show. Leaving or switching topics also stops a hidden Listen
-        // without relying on `TopicChat.onDisappear`, which also fires on backgrounding (#1405).
-        .onChange(of: topicsModel.selectedTopicID) { old, selected in
+        // topic's header does not show.
+        .onChange(of: topicsModel.selectedTopicID) { _, selected in
             if selected != nil, findOpen { toggleFind() }
-            if isForeground, old != nil, old != selected {
-                ReplyListener.shared.handleChatHidden()
-            }
         }
         // Left-edge swipe → back to the agents list. Edge-only, so it never fights the
         // terminal scroll. Rendered ONLY for the front pane and ONLY when the overlay sidebar
@@ -8235,8 +8239,10 @@ struct TerminalPaneContent: View {
                 ReplyListener.shared.handleChatHidden()
             }
         }
-        .onChange(of: showingTopicChat) { _, nowShowingTopicChat in
-            if isForeground && !nowShowingTopicChat {
+        // Leaving, switching, or losing the open topic stops a hidden Listen without relying on
+        // `TopicChat.onDisappear`, which also fires on backgrounding (#1404).
+        .onChange(of: visibleTopicChatID) { old, next in
+            if isForeground, ReplyListenPolicy.shouldStopWhenVisibleTopicChanges(from: old, to: next) {
                 ReplyListener.shared.handleChatHidden()
             }
         }

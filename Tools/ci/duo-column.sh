@@ -94,16 +94,15 @@ t 900 xcrun simctl bootstatus "$UDID" -b >/dev/null || { echo "bootstatus failed
 t 300 xcrun simctl install "$UDID" "$APP" || { echo "install failed"; exit 1; }
 t 300 duoctl state || t 300 duoctl state || { echo "duoctl state failed"; exit 1; }
 
-# Launches the app on a mock; extra arguments go to the app (the argument domain). The
-# chatview mock opens herdr-app's chat (pane w9:p1) as a notification tap would, so the chat
-# shows without a tap on the list.
-launch() { # <mock> [app arguments...]
-  local mock=$1 tap=; shift
+# Launches the app on a mock. The chatview mock opens herdr-app's chat (pane w9:p1) as a
+# notification tap would, so the chat shows without a tap on the list.
+launch() { # <mock>
+  local mock=$1 tap=
   [ "$mock" = chatview ] && tap='{"pane_id":"w9:p1"}'
   t 60 xcrun simctl terminate "$UDID" "$BUNDLE_ID" 2>/dev/null || true
   SIMCTL_CHILD_HERDR_SCREENSHOT_MOCK=$mock SIMCTL_CHILD_HERDR_COLUMN_WIDTH_READOUT_HOLD=8 \
     SIMCTL_CHILD_HERDR_MOCK_PUSH_TAP=$tap SIMCTL_CHILD_HERDR_MOCK_STILL=1 \
-    t 60 xcrun simctl launch "$UDID" "$BUNDLE_ID" ${1+"$@"} || return 1
+    t 60 xcrun simctl launch "$UDID" "$BUNDLE_ID" || return 1
   sleep "$SETTLE"
 }
 export -f launch t log
@@ -214,12 +213,11 @@ if pose == "fold":
               "| wide again", column_width(back), flush=True)
     cases = []
 else:
-    cases = [("chat", "chatview", [], "left"), ("chat", "chatview", [], "right"),
-             ("gram", "gram", [], "left"), ("gram", "gram", [], "right")]
-for name, mock, args, edge in cases:
-    surface = name.split("-")[0]
-    case = f"{name}-{edge}"
-    r = sh("bash", "-c", 'launch "$@"', "launch", mock, *args)
+    cases = [("chat", "chatview", "left"), ("chat", "chatview", "right"),
+             ("gram", "gram", "left"), ("gram", "gram", "right")]
+for surface, mock, edge in cases:
+    case = f"{surface}-{edge}"
+    r = sh("bash", "-c", 'launch "$1"', "launch", mock)
     if r.returncode:
         failure(f"{pose}/{case}: launch failed {r.stderr}"); continue
     els = elements()

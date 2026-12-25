@@ -84,8 +84,6 @@ struct GuestHomeView: View {
     let embedded: Bool
     /// The guest's Gram inbox, for the Gram tab and the agent page's Gram button.
     @ObservedObject var inbox: GuestGramInbox
-    /// Embedded in a machine's list: the parent's Gram tab opens on this agent.
-    let onOpenGram: ((GuestAccess) -> Void)?
     /// Embedded in a machine's list: opens Settings › Voice for this share after the pane closes.
     let onOpenVoiceSettings: ((GuestAccess) -> Void)?
 
@@ -152,7 +150,6 @@ struct GuestHomeView: View {
 
     init(access: GuestAccess, connect: @escaping () throws -> GuestConnection,
          inbox: GuestGramInbox, tab: Binding<Tab>,
-         onOpenGram: ((GuestAccess) -> Void)? = nil,
          onOpenVoiceSettings: ((GuestAccess) -> Void)? = nil,
          pollInterval: Duration = .seconds(5), embedded: Bool = false,
          onBack: (() -> Void)?, onConnectOwnMachine: (() -> Void)? = nil,
@@ -162,7 +159,6 @@ struct GuestHomeView: View {
         self.connect = connect
         self.inbox = inbox
         self._tab = tab
-        self.onOpenGram = onOpenGram
         self.onOpenVoiceSettings = onOpenVoiceSettings
         self.pollInterval = pollInterval
         self.embedded = embedded
@@ -187,13 +183,10 @@ struct GuestHomeView: View {
     }
 
     /// The agent page's Gram button, and a tapped Gram push: the Gram tab, on this agent.
-    /// Always notifies `onOpenGram` too so if closing the pane lets a deferred switch to the
-    /// machine list happen, the machine home lands on its Gram tab (#1410).
     private func openGram() {
         inbox.selection = .grant(access.id)
         showingPane = false
         tab = .gram
-        onOpenGram?(access)
     }
 
     private func openVoiceSettings() {

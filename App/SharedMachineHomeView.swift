@@ -85,12 +85,7 @@ struct SharedMachineHomeView: View {
             GuestHomeView(access: only, connect: { try inbox.connection(for: only) }, inbox: inbox,
                           tab: $tab,
                           onOpenVoiceSettings: { peer in
-                              tab = .settings
-                              if singleHome == nil {
-                                  openVoiceSettings(for: peer)
-                              } else {
-                                  pendingSingleHomeVoiceSettings = peer
-                              }
+                              pendingSingleHomeVoiceSettings = peer
                           },
                           onBack: onBack, onConnectOwnMachine: onConnectOwnMachine, onLeave: leftShare,
                           onHoldsHomeChange: { active in
