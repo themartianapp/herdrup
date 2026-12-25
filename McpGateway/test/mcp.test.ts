@@ -202,7 +202,8 @@ describe("tools over the relay", () => {
       },
     });
     await callTool(tokens.access_token, "read_agent", { agent, cursor: "cur-0" });
-    expect(host.calls.at(-1)).toEqual({ method: "agent.transcript", params: { target: "t1", before: "cur-0" } });
+    expect(host.calls.at(-1)).toMatchObject({ method: "agent.transcript", params: { target: "t1", before: "cur-0" } });
+    expect(typeof host.calls.at(-1)!.params.limit).toBe("number");
 
     const bare = scriptedHost({ "agent.transcript": () => ({ error: { code: "unsupported", message: "no transcript" } }) });
     const second = await connect(accounts, [bare]);
@@ -366,6 +367,253 @@ describe("tools over the relay", () => {
     const result = await callTool(tokens.access_token, "list_agents");
     expect(result.structuredContent).toMatchObject({ agents: [], errors: [{ message: "the connection to the machine closed" }] });
     expect(host.calls).toEqual([]);
+  });
+});
+
+interface SimulatedTurn {
+  entries: Record<string, unknown>[];
+}
+
+/** Simulates herdr's agent.transcript paging: `limit` counts user turns (default 20), `before` is the
+ *  oldest turn index of the previous page, and `max_bytes` caps the entries JSON while keeping at least
+ *  one turn's entries. */
+function pagedTranscriptHost(
+  turns: SimulatedTurn[],
+  options: { onCall?: (params: Record<string, unknown>) => Answer | undefined } = {},
+): FakeHost {
+  return scriptedHost({
+    "agent.transcript": (params) => {
+      const custom = options.onCall?.(params);
+      if (custom !== undefined) return custom;
+      const before = typeof params.before === "string" && params.before.startsWith("turn-") ? Number(params.before.slice(5)) : turns.length;
+      const end = Number.isInteger(before) ? Math.max(0, Math.min(turns.length, before)) : turns.length;
+      const reqLimit = typeof params.limit === "number" ? Math.max(1, Math.min(50, params.limit)) : 20;
+      const maxBytes = typeof params.max_bytes === "number" ? params.max_bytes : undefined;
+      let start = Math.max(0, end - reqLimit);
+      if (maxBytes !== undefined && start < end) {
+        let total = 2;
+        let kept = end;
+        for (let i = end - 1; i >= start; i--) {
+          const size = JSON.stringify(turns[i]!.entries).length;
+          if (kept < end && total + size > maxBytes) break;
+          total += size;
+          kept = i;
+        }
+        start = kept;
+      }
+      const entries = turns.slice(start, end).flatMap((turn) => turn.entries);
+      return {
+        result: {
+          type: "agent_transcript",
+          entries,
+          ...(start > 0 ? { before: `turn-${start}` } : {}),
+          after: `after-${turns.length}`,
+          pending_ask: null,
+          working: false,
+        },
+      };
+    },
+  });
+}
+
+function makeTurns(count: number, bodyFor = (i: number) => `reply-${i}`): SimulatedTurn[] {
+  return Array.from({ length: count }, (_, i) => ({
+    entries: [
+      { kind: "user", text: `user-${i}`, ts_ms: i * 2 + 1 },
+      { kind: "reply", text: bodyFor(i), ts_ms: i * 2 + 2 },
+    ],
+  }));
+}
+
+describe("read_agent paging and framing", () => {
+  it("requests bounded pages on a large chat instead of asking for everything", async () => {
+    // 25 user turns with large tool payloads: asking without a limit (old code) would return >1 MB.
+    const turns: SimulatedTurn[] = Array.from({ length: 25 }, (_, i) => ({
+      entries: [
+        { kind: "user", text: `q-${i}`, ts_ms: i * 2 + 1 },
+        { kind: "tool", text: "x".repeat(45_000) },
+        { kind: "reply", text: `a-${i}`, ts_ms: i * 2 + 2 },
+      ],
+    }));
+    const host = pagedTranscriptHost(turns, {
+      onCall: (params) => {
+        if (typeof params.limit !== "number" || params.limit > 10) return "drop";
+        return undefined;
+      },
+    });
+    const { tokens } = await connect(accounts, [host]);
+    const agent = `${host.hostId}/t1`;
+    const result = await callTool(tokens.access_token, "read_agent", { agent });
+    expect(result.isError).toBeUndefined();
+    const content = result.structuredContent as { entries: { type: string; text: string }[]; truncated: boolean; older_cursor?: string };
+    expect(content.entries.length).toBeGreaterThan(0);
+    expect(content.entries.length).toBeLessThanOrEqual(20);
+    expect(content.entries.at(-1)).toEqual({ type: "reply", text: "a-24", ts_ms: 50 });
+    expect(content.truncated).toBe(true);
+    expect(content.older_cursor).toBeDefined();
+    for (const call of host.calls.filter((c) => c.method === "agent.transcript")) {
+      expect(typeof call.params.limit).toBe("number");
+      expect(call.params.limit as number).toBeLessThanOrEqual(10);
+    }
+  });
+
+  it("maintains cursor continuity over several reads with no gap or repeat", async () => {
+    const turns = makeTurns(15);
+    const host = pagedTranscriptHost(turns);
+    const { tokens } = await connect(accounts, [host]);
+    const agent = `${host.hostId}/t1`;
+
+    const pages: { type: string; text: string; ts_ms?: number }[][] = [];
+    let cursor: string | undefined;
+    for (let step = 0; step < 20; step++) {
+      const read = await callTool(tokens.access_token, "read_agent", { agent, limit: 5, ...(cursor === undefined ? {} : { cursor }) });
+      expect(read.isError).toBeUndefined();
+      const body = read.structuredContent as { entries: { type: string; text: string; ts_ms?: number }[]; truncated: boolean; older_cursor?: string };
+      expect(body.entries.length).toBeGreaterThan(0);
+      expect(body.entries.length).toBeLessThanOrEqual(5);
+      pages.push(body.entries);
+      if (body.older_cursor === undefined) {
+        expect(body.truncated).toBe(false);
+        break;
+      }
+      cursor = body.older_cursor;
+    }
+    const all = pages.reverse().flat();
+    const expected = turns.flatMap((t) => t.entries.map((e) => ({ type: e.kind, text: e.text, ts_ms: e.ts_ms })));
+    expect(all).toEqual(expected);
+  });
+
+  it("stops paging at max_chars and continues cleanly from older_cursor", async () => {
+    const turns = makeTurns(12, (i) => `R${String(i).padStart(2, "0")}:` + "m".repeat(196));
+    const host = pagedTranscriptHost(turns);
+    const { tokens } = await connect(accounts, [host]);
+    const agent = `${host.hostId}/t1`;
+
+    const first = await callTool(tokens.access_token, "read_agent", { agent, limit: 20, max_chars: 500 });
+    expect(first.isError).toBeUndefined();
+    const body1 = first.structuredContent as { entries: { text: string }[]; truncated: boolean; older_cursor?: string };
+    expect(body1.truncated).toBe(true);
+    expect(body1.older_cursor).toBeDefined();
+    const chars1 = body1.entries.reduce((sum, e) => sum + e.text.length, 0);
+    expect(chars1).toBeLessThanOrEqual(500);
+    // Stopped early instead of fetching all 12 turns.
+    expect(host.calls.filter((c) => c.method === "agent.transcript").length).toBeLessThan(6);
+
+    // Follow older_cursor to collect the rest without gap or repeat.
+    const collected = [body1.entries];
+    let cursor = body1.older_cursor;
+    while (cursor !== undefined) {
+      const next = await callTool(tokens.access_token, "read_agent", { agent, limit: 20, max_chars: 500, cursor });
+      expect(next.isError).toBeUndefined();
+      const body = next.structuredContent as { entries: { text: string }[]; older_cursor?: string };
+      collected.push(body.entries);
+      cursor = body.older_cursor;
+    }
+    const allTexts = collected.reverse().flat().map((e) => e.text);
+    const expectedTexts = turns.flatMap((t) => t.entries.map((e) => String(e.text)));
+    expect(allTexts).toEqual(expectedTexts);
+  });
+
+  it("stops paging at limit without reading the entire history", async () => {
+    const turns = makeTurns(20);
+    const host = pagedTranscriptHost(turns);
+    const { tokens } = await connect(accounts, [host]);
+    const agent = `${host.hostId}/t1`;
+
+    const read = await callTool(tokens.access_token, "read_agent", { agent, limit: 4 });
+    expect(read.isError).toBeUndefined();
+    const body = read.structuredContent as { entries: { text: string }[]; truncated: boolean; older_cursor?: string };
+    expect(body.entries.length).toBeLessThanOrEqual(4);
+    expect(body.truncated).toBe(true);
+    expect(body.older_cursor).toBeDefined();
+    expect(host.calls.filter((c) => c.method === "agent.transcript").length).toBeLessThanOrEqual(2);
+  });
+
+  it("reads a short chat completely with truncated false and no older_cursor", async () => {
+    const turns = makeTurns(2);
+    const host = pagedTranscriptHost(turns);
+    const { tokens } = await connect(accounts, [host]);
+    const agent = `${host.hostId}/t1`;
+
+    const read = await callTool(tokens.access_token, "read_agent", { agent });
+    expect(read.isError).toBeUndefined();
+    const body = read.structuredContent as { entries: { text: string }[]; truncated: boolean; older_cursor?: string };
+    expect(body.entries).toHaveLength(4);
+    expect(body.truncated).toBe(false);
+    expect(body.older_cursor).toBeUndefined();
+  });
+
+  it("returns a tail-truncated answer for one huge entry without timing out", async () => {
+    const huge = "A".repeat(75_000) + "TAIL-MARKER";
+    const turns: SimulatedTurn[] = [
+      ...makeTurns(3),
+      { entries: [{ kind: "reply", text: huge, ts_ms: 99 }] },
+    ];
+    const host = pagedTranscriptHost(turns);
+    const { tokens } = await connect(accounts, [host]);
+    const agent = `${host.hostId}/t1`;
+
+    const read = await callTool(tokens.access_token, "read_agent", { agent, max_chars: 16_000 });
+    expect(read.isError).toBeUndefined();
+    const body = read.structuredContent as { entries: { type: string; text: string }[]; truncated: boolean; older_cursor?: string };
+    expect(body.entries).toHaveLength(1);
+    expect(body.entries[0]!.text).toHaveLength(16_000);
+    expect(body.entries[0]!.text.endsWith("TAIL-MARKER")).toBe(true);
+    expect(body.truncated).toBe(true);
+    expect(body.older_cursor).toBe("turn-3");
+  });
+
+  it("stops paging when the read time budget is spent and returns what was collected", async () => {
+    const turns = makeTurns(20);
+    let now = 1_000_000;
+    const host = pagedTranscriptHost(turns, {
+      onCall: () => {
+        // Each page advances the clock by 15s, past the read budget after the first page.
+        now += 15_000;
+        return undefined;
+      },
+    });
+    const { tokens } = await connect(accounts, [host]);
+    const token = await Keyring.fromEnv(env).unseal<AccessToken>("at", tokens.access_token);
+    const clock: Clock = { now: () => now, sleep: async () => {} };
+
+    const result = await runTool({ env, token: token!, clock }, "read_agent", { agent: `${host.hostId}/t1`, limit: 20 });
+    expect(result?.isError).toBeUndefined();
+    const body = result?.structuredContent as { entries: { text: string }[]; truncated: boolean; older_cursor?: string };
+    expect(body.entries.length).toBeGreaterThan(0);
+    expect(body.entries.length).toBeLessThan(20);
+    expect(body.truncated).toBe(true);
+    expect(body.older_cursor).toBeDefined();
+    expect(host.calls.filter((c) => c.method === "agent.transcript")).toHaveLength(1);
+  });
+
+  it("decodes multi-byte UTF-8 characters split across 65 KiB Noise frames", async () => {
+    // Place 3-byte (—) and 4-byte (😀) UTF-8 characters so one straddles the 65,519-byte Noise frame boundary.
+    const filler = "a".repeat(65_350) + "—😀".repeat(60) + "END-UTF8";
+    const turns: SimulatedTurn[] = [{ entries: [{ kind: "reply", text: filler, ts_ms: 1 }] }];
+    const host = pagedTranscriptHost(turns);
+    const { tokens } = await connect(accounts, [host]);
+    const agent = `${host.hostId}/t1`;
+
+    const read = await callTool(tokens.access_token, "read_agent", { agent, max_chars: 100_000 });
+    expect(read.isError).toBeUndefined();
+    const body = read.structuredContent as { entries: { text: string }[] };
+    expect(body.entries).toHaveLength(1);
+    expect(body.entries[0]!.text).toBe(filler);
+  });
+
+  it("wait_for_reply without turn_id bounds its agent.transcript request", async () => {
+    const turns = makeTurns(20);
+    const host = pagedTranscriptHost(turns, {
+      onCall: (params) => {
+        if (typeof params.limit !== "number" || params.limit > 5) return "drop";
+        return undefined;
+      },
+    });
+    const { tokens } = await connect(accounts, [host]);
+    const result = await callTool(tokens.access_token, "wait_for_reply", { agent: `${host.hostId}/t1` });
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent).toMatchObject({ status: "idle", reply: "reply-19" });
   });
 });
 
