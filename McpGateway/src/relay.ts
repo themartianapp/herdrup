@@ -15,6 +15,7 @@ export const RPC_TIMEOUT_MS = 20_000;
 export const GATEWAY_ACCOUNT_HEADER = "X-Herdr-Mcp-Account";
 const HELLO = utf8(JSON.stringify({ v: 1, mode: "mcp" }));
 const REVOKED = "access was revoked in HerdrUp";
+const TIMEOUT = "the machine did not answer in time";
 
 /** A failure the MCP client sees as the tool's error text. */
 export class ToolError extends Error {}
@@ -101,14 +102,15 @@ class Inbox {
 }
 
 export interface Session {
-  call(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>>;
+  call(method: string, params: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown>>;
   close(): void;
 }
 
 class McpSession implements Session {
   #next = 1;
-  #pending = "";
+  #pendingChunks: string[] = [];
   #lines: string[] = [];
+  #decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
 
   constructor(
     private readonly ws: WebSocket,
@@ -129,24 +131,33 @@ class McpSession implements Session {
       const line = this.#lines.shift();
       if (line !== undefined) return line;
       const frame = await this.inbox.next(deadline);
-      if (frame === "timeout") throw new ToolError("the machine did not answer in time");
+      if (frame === "timeout") throw new ToolError(TIMEOUT);
       if (frame.kind === "close") throw closeError(frame.code, frame.reason);
       let text: string;
       try {
-        text = fromUtf8(this.noise.decrypt(frame.bytes));
+        text = this.#decoder.decode(this.noise.decrypt(frame.bytes), { stream: true });
       } catch {
         throw new ToolError("the machine sent an unreadable reply");
       }
-      const parts = (this.#pending + text).split("\n");
-      this.#pending = parts.pop() ?? "";
-      this.#lines.push(...parts.filter((part) => part.length > 0));
+      if (!text.includes("\n")) {
+        if (text.length > 0) this.#pendingChunks.push(text);
+        continue;
+      }
+      const combined = this.#pendingChunks.length === 0 ? text : this.#pendingChunks.join("") + text;
+      this.#pendingChunks = [];
+      const parts = combined.split("\n");
+      const tail = parts.pop() ?? "";
+      if (tail.length > 0) this.#pendingChunks.push(tail);
+      for (const part of parts) {
+        if (part.length > 0) this.#lines.push(part);
+      }
     }
   }
 
-  async call(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+  async call(method: string, params: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown>> {
     const id = String(this.#next++);
     this.#send(JSON.stringify({ id, method, params }) + "\n");
-    const deadline = Date.now() + this.timeoutMs;
+    const deadline = Date.now() + (timeoutMs ?? this.timeoutMs);
     for (;;) {
       let reply: unknown;
       try {
@@ -229,7 +240,7 @@ export async function openSession(env: Env, machine: TokenMachine, secret: Uint8
     });
     ws.send(await initiator.writeHello(HELLO));
     const frame = await inbox.next(Date.now() + timeoutMs);
-    if (frame === "timeout") throw new ToolError("the machine did not answer in time");
+    if (frame === "timeout") throw new ToolError(TIMEOUT);
     if (frame.kind === "close") throw closeError(frame.code, frame.reason);
     if (frame.bytes.length > MAX_NOISE_MESSAGE) throw new ToolError("the machine sent an unreadable reply");
     let admission: unknown;
