@@ -8,7 +8,7 @@ import Foundation
 /// never submit or clear the chat reply draft.
 public struct SideTerminalKeyRouter: Sendable {
     public enum Target: Equatable, Sendable {
-        case agent(paneID: String, mode: InputMode)
+        case agent(paneID: String)
         case shell(paneID: String)
         case unavailable
     }
@@ -43,9 +43,7 @@ public struct SideTerminalKeyRouter: Sendable {
               agent?.isHibernated != true else {
             return .unavailable
         }
-        // The side panel drives the live terminal, never the chat composer, so blocked/menu
-        // or unmanaged panes route as `.rawKeys` just like the full-screen Terminal tab.
-        return .agent(paneID: agentPaneID, mode: router.mode(for: agent, inChat: false))
+        return .agent(paneID: agentPaneID)
     }
 
     /// Whether key caps (other than local jump-to-latest) accept taps.
@@ -57,9 +55,13 @@ public struct SideTerminalKeyRouter: Sendable {
         }
     }
 
-    /// Plans the wire send for a side-terminal key tap. Never produces `.prompt`.
+    /// Plans the raw byte send for a side-shell key tap. Agent presses go straight to the
+    /// host's agent send path rather than being planned here.
     public func plan(_ press: KeyPress, target: Target, agentInputBusy: Bool = false) -> InputPlan {
         guard isInputEnabled(target: target, agentInputBusy: agentInputBusy) else {
+            return .refused(reason: "terminal unavailable")
+        }
+        guard case .shell(let paneID) = target else {
             return .refused(reason: "terminal unavailable")
         }
         let action: InputAction
@@ -67,13 +69,6 @@ public struct SideTerminalKeyRouter: Sendable {
         case .named(let key): action = .key(key)
         case .rawSequence(let sequence): action = .rawSequence(sequence)
         }
-        switch target {
-        case .unavailable:
-            return .refused(reason: "terminal unavailable")
-        case .shell(let paneID):
-            return router.plan(action: action, pane: paneID, mode: .rawKeys)
-        case .agent(let paneID, let mode):
-            return router.plan(action: action, pane: paneID, mode: mode)
-        }
+        return router.plan(action: action, pane: paneID, mode: .rawKeys)
     }
 }

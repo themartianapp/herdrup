@@ -294,6 +294,10 @@ public final class TranscriptStore {
     /// A page kept from an earlier launch is on screen and the first refresh has not
     /// answered yet (`showCached`). A loaded page or a failed refresh ends it.
     public private(set) var isShowingCached = false
+    /// True once `showCached` has painted a kept disk page (remains true even if a
+    /// subsequent refresh fails, because the cached page stays on screen until a live
+    /// snapshot replaces it).
+    public private(set) var hasCachedPage = false
     public var onChange: (() -> Void)?
     /// Called after every live server transcript page is applied (`applyNewest` or `mergeAfter`),
     /// even when the payload is identical and `onChange` is skipped to avoid redrawing the chat.
@@ -360,6 +364,10 @@ public final class TranscriptStore {
 
     public var isWorking: Bool { working != nil }
     public var isCompacting: Bool { compacting != nil }
+
+    /// True when the store has painted a transcript from either the server or the disk cache
+    /// (including after a later refresh fails while keeping the cached page on screen).
+    public var hasLoadedTranscript: Bool { hasSnapshot || hasCachedPage }
 
     /// True ONLY when an initial live transcript load actually failed and no live snapshot has
     /// loaded yet. False before the first refresh settles and false while showing a cached page
@@ -511,6 +519,7 @@ public final class TranscriptStore {
         compacting = page.compacting
         loaded = true
         isShowingCached = true
+        hasCachedPage = true
         regroup()
     }
 

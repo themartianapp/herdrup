@@ -45,14 +45,7 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
     }
 
     private var terminalListState: SideTerminalListState {
-        guard let sessionTerminals else { return .unsupported }
-        if !canShare {
-            if agent == nil && !client.actsAsGuest && sessionTerminals.supported && !agentPaneID.contains("/") {
-                return .pending
-            }
-            return .unsupported
-        }
-        return sessionTerminals.listState
+        sessionTerminals?.listState(for: agent, paneID: agentPaneID, client: client) ?? .unsupported
     }
 
     private func scopedTerminals(from shells: [SessionTerminal]) -> SideTerminalScopeResult {
@@ -247,75 +240,49 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
     }
 
     private func sendKey(_ press: SideTerminalKeyRouter.KeyPress, target: SideTerminalKeyRouter.Target) {
-        let plan = keyRouter.plan(press, target: target, agentInputBusy: agentInputBusy)
+        guard keyRouter.isInputEnabled(target: target, agentInputBusy: agentInputBusy) else { return }
         if case .agent = target {
-            guard case .refused = plan else {
-                let action: InputAction
-                switch press {
-                case .named(let key): action = .key(key)
-                case .rawSequence(let sequence): action = .rawSequence(sequence)
-                }
-                onAgentKey(action) { message in failure = message }
-                return
+            let action: InputAction
+            switch press {
+            case .named(let key): action = .key(key)
+            case .rawSequence(let sequence): action = .rawSequence(sequence)
+            }
+            onAgentKey(action) { message in
+                guard selected == nil else { return }
+                failure = message
             }
             return
         }
-        switch plan {
-        case .rawText(let targetPane, let text):
-            shellUserInputToken += 1
-            if shellInput.isAvailable(for: targetPane) {
-                let receipt = shellInput.enqueue(text)
-                Task { @MainActor in
-                    do {
-                        try await receipt.wait()
-                        failure = nil
-                    } catch PaneInputSender.DeliveryError.stopped where selected != targetPane {
-                        // Switched away from this shell before ack.
-                    } catch PaneInputSender.DeliveryError.cancelled {
-                        // An earlier tap failed and its note already says so.
-                    } catch {
-                        failure = TerminalKeyQueue.failureMessage(for: error, cancelledLaterKeys: false)
-                    }
+        guard case .rawText(let targetPane, let text) = keyRouter.plan(press, target: target, agentInputBusy: agentInputBusy) else {
+            return
+        }
+        shellUserInputToken += 1
+        if shellInput.isAvailable(for: targetPane) {
+            let receipt = shellInput.enqueue(text)
+            Task { @MainActor in
+                let outcome = await TerminalInputBox.awaitKey(receipt)
+                guard selected == targetPane else { return }
+                switch outcome {
+                case .delivered:
+                    failure = nil
+                case .ignored:
+                    break
+                case .failed(let message):
+                    failure = message
                 }
-            } else {
-                shellKeyQueue.enqueue(
-                    operation: { try await client.sendText(pane: targetPane, text: text) },
-                    onSuccess: { failure = nil },
-                    onFailure: { _, message in failure = message }
-                )
             }
-        case .keys(let targetPane, let keys):
-            shellUserInputToken += 1
-            if shellInput.isAvailable(for: targetPane) {
-                let receipt: PaneInputSender.DeliveryReceipt
-                if let bytes = InputRouter.plainKeyBytes(for: keys) {
-                    receipt = shellInput.enqueue(bytes)
-                } else {
-                    receipt = shellInput.enqueueBarrier {
-                        try await client.sendKeys(pane: targetPane, keys: keys)
-                    }
+        } else {
+            shellKeyQueue.enqueue(
+                operation: { try await client.sendText(pane: targetPane, text: text) },
+                onSuccess: {
+                    guard selected == targetPane else { return }
+                    failure = nil
+                },
+                onFailure: { _, message in
+                    guard selected == targetPane else { return }
+                    failure = message
                 }
-                Task { @MainActor in
-                    do {
-                        try await receipt.wait()
-                        failure = nil
-                    } catch PaneInputSender.DeliveryError.stopped where selected != targetPane {
-                        // Switched away from this shell before ack.
-                    } catch PaneInputSender.DeliveryError.cancelled {
-                        // An earlier tap failed and its note already says so.
-                    } catch {
-                        failure = TerminalKeyQueue.failureMessage(for: error, cancelledLaterKeys: false)
-                    }
-                }
-            } else {
-                shellKeyQueue.enqueue(
-                    operation: { try await client.sendKeys(pane: targetPane, keys: keys) },
-                    onSuccess: { failure = nil },
-                    onFailure: { _, message in failure = message }
-                )
-            }
-        case .refused, .prompt, .text:
-            break
+            )
         }
     }
 
