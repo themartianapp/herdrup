@@ -36,6 +36,19 @@ class RawHittableTests(unittest.TestCase):
             """)
         self.assertEqual(len(hits), 3)
 
+    def test_hittable_predicates_fail(self):
+        hits = scan("""
+            func testExample() {
+                let shown = NSPredicate(format: "hittable == true")
+                let gone = NSPredicate(format: "exists == false OR hittable == false")
+                let named = NSPredicate(format: "isHittable == %@", true)
+                let label = NSPredicate(format: "label == %@", "hittable")
+                // let old = NSPredicate(format: "hittable == true")
+                let text = "NSPredicate(format: hittable)"
+            }
+            """)
+        self.assertEqual([line for line, _ in hits], [3, 4, 5])
+
     def test_safe_helpers_pass(self):
         hits = scan("""
             func testExample() {

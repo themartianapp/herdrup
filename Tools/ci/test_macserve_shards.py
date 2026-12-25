@@ -201,14 +201,17 @@ class MacserveShardTests(unittest.TestCase):
         refused, ran, late = ("65", "none"), ("65", "failed"), ("124", "none")
         died, stopped, broken = ("65", "started"), ("130", "none"), ("65", "broken")
         # The simulator lost app.launch(): alone, with a second error, with a crash report,
-        # with attachments that cannot be read, and as a timeout.
+        # with attachments that cannot be read, and as a timeout. `later` lost the app after
+        # the launch, and `asserted` is one failed check.
         lost, more, crashed, unread = ("65", "lost"), ("65", "lost-more"), ("65", "lost-crash"), ("65", "lost-unread")
+        later, asserted = ("65", "lost-later"), ("65", "asserted")
         for attempts, runs, passes in (
                 ([("0", "passed")], 1, True), ([refused, ("0", "passed")], 2, True), ([refused, refused], 2, False),
                 ([refused, ran], 2, False), ([ran, ("0", "passed")], 1, False), ([late, ("0", "passed")], 1, False),
                 ([died, ("0", "passed")], 1, False), ([stopped, ("0", "passed")], 1, False),
                 ([broken, ("0", "passed")], 1, False), ([lost, ("0", "passed")], 2, True), ([lost, lost], 2, False),
                 ([lost, ran], 2, False), ([more, ("0", "passed")], 1, False), ([crashed, ("0", "passed")], 1, False),
+                ([later, ("0", "passed")], 1, False), ([asserted, ("0", "passed")], 1, False),
                 ([unread, ("0", "passed")], 1, False), (["124 lost".split(), ("0", "passed")], 1, False)):
             with self.subTest(attempts=attempts), tempfile.TemporaryDirectory() as work:
                 work = pathlib.Path(work)
@@ -247,9 +250,14 @@ class MacserveShardTests(unittest.TestCase):
                         none) echo "encountered an error" ;;
                         broken) watcher_failed=1 ;;
                         started) echo "$line started." ;;
-                        lost*)
+                        asserted)
                           echo "$line started."
-                          echo "/w/Launch.swift:33: error: -[HerdrUITests.SettingsTests testCompactSettingsSurviveResizeAndResume] : Failed to get launch progress for <XCUIApplicationImpl: 0x1 com.jerryfane.herdr at /w/Herdr.app>: Simulator device failed to launch com.jerryfane.herdr. No such process. (Underlying Error: Application launch for 'com.jerryfane.herdr' did not return a process handle nor launch error. No such process)"
+                          echo "/w/SettingsTests.swift:84: error: -[HerdrUITests.SettingsTests testCompactSettingsSurviveResizeAndResume] : XCTAssertTrue failed"
+                          echo "$line failed (6.553 seconds)." ;;
+                        lost*)
+                          at=Launch.swift:33; [ "$what" != lost-later ] || at=SettingsTests.swift:61
+                          echo "$line started."
+                          echo "/w/$at: error: -[HerdrUITests.SettingsTests testCompactSettingsSurviveResizeAndResume] : Failed to get launch progress for <XCUIApplicationImpl: 0x1 com.jerryfane.herdr at /w/Herdr.app>: Simulator device failed to launch com.jerryfane.herdr. No such process. (Underlying Error: Application launch for 'com.jerryfane.herdr' did not return a process handle nor launch error. No such process)"
                           [ "$what" != lost-more ] || echo "/w/SettingsTests.swift:84: error: -[HerdrUITests.SettingsTests testCompactSettingsSurviveResizeAndResume] : XCTAssertTrue failed"
                           echo "$line failed (6.553 seconds)." ;;
                         *) echo "$line started."; echo "$line $what (1.000 seconds)." ;;

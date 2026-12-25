@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Keeps raw XCUITest `.isHittable` behind HerdrUITests/Support/Waiting.swift.
+"""Keeps raw XCUITest `.isHittable` and "hittable" predicates behind HerdrUITests/Support/Waiting.swift.
 
 Asking raw `isHittable` on an element that exists but is off screen, empty, or
-clipped can record a test failure ("Activation point invalid and no suggested
-hit points based on element frame") instead of returning false. UI tests must
+clipped can record a test failure ("Activation point invalid and no suggested hit points based on element frame") instead of returning false. An
+`NSPredicate(format: "hittable == true")` asks the same thing. UI tests must
 use `isHittableOnScreen`, `waitForHittable(timeout:)`, or
 `waitForNotHittable(timeout:)` from HerdrUITests/Support/Waiting.swift, outside
 the explicitly justified sites in Tools/ci/uitest-hittable-allowlist.txt.
@@ -22,6 +22,9 @@ HELPER_FILE = "HerdrUITests/Support/Waiting.swift"
 ALLOWLIST = REPO / "Tools/ci/uitest-hittable-allowlist.txt"
 
 RAW_HITTABLE = re.compile(r"\.\s*isHittable\b")
+# Read from the raw line, as the name sits in a string; the code line shows it is no comment.
+PREDICATE = re.compile(r"\bNSPredicate\s*\(\s*format:")
+PREDICATE_HITTABLE = re.compile(r'\bNSPredicate\s*\(\s*format:\s*"[^"]*\b(?:isH|h)ittable\b')
 
 
 def strip_comments_and_strings(text: str) -> list[str]:
@@ -91,7 +94,8 @@ def strip_comments_and_strings(text: str) -> list[str]:
 
 
 def scan(path: Path, text: str) -> list[tuple[int, str]]:
-    """Return [(1-based line, 'path: stripped line')] for raw `.isHittable` outside Waiting.swift."""
+    """Return [(1-based line, 'path: stripped line')] for raw `.isHittable` and "hittable"
+    predicates outside Waiting.swift."""
     rel = path.as_posix()
     if rel.endswith(HELPER_FILE):
         return []
@@ -99,9 +103,9 @@ def scan(path: Path, text: str) -> list[tuple[int, str]]:
     code_lines = strip_comments_and_strings(text)
     hits: list[tuple[int, str]] = []
     for i, code in enumerate(code_lines):
-        if RAW_HITTABLE.search(code):
-            stripped = raw_lines[i].strip() if i < len(raw_lines) else ""
-            hits.append((i + 1, f"{rel}: {stripped}"))
+        raw = raw_lines[i] if i < len(raw_lines) else ""
+        if RAW_HITTABLE.search(code) or (PREDICATE.search(code) and PREDICATE_HITTABLE.search(raw)):
+            hits.append((i + 1, f"{rel}: {raw.strip()}"))
     return hits
 
 

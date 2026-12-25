@@ -448,7 +448,9 @@ ran_no_test_case() {
 
 # Succeeds only when a one-case round failed because CoreSimulator lost the app's launch: the
 # case has exactly one error, and it is app.launch()'s "did not return a process handle nor
-# launch error" (j_a2260428, j_60e47a86), so the test checked nothing. An app that dies while
+# launch error" (j_a2260428, j_60e47a86) in the launch helper (Support/Launch.swift), so the
+# test checked nothing. The same error from a later line, as at app.activate(), comes after
+# checks and stands. An app that dies while
 # it starts could read the same, so a crash report attached to the case, or attachments that
 # cannot be read, keep the failure.
 lost_app_launch() {
@@ -457,7 +459,7 @@ lost_app_launch() {
   errors=$(grep -E ': error: -\[' "$log") || return 1
   [ "$(printf '%s\n' "$errors" | wc -l)" -eq 1 ] || return 1
   case "$errors" in
-    *"Failed to get launch progress"*"did not return a process handle nor launch error"*) ;;
+    */Launch.swift:*"Failed to get launch progress"*"did not return a process handle nor launch error"*) ;;
     *) return 1 ;;
   esac
   bounded 600 xcrun xcresulttool export attachments --path "$bundle" --output-path "$crash_check" >/dev/null || return 1
