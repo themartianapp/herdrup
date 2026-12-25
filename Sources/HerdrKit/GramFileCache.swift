@@ -157,31 +157,6 @@ public enum GramFileCache {
                      in: root, maxBytes: maxBytes)
     }
 
-    /// What an open got: the cached entry (no request was made), or freshly downloaded
-    /// bytes together with the entry they were stored under (nil when not cached).
-    public enum Opened: Sendable {
-        case cached(CachedGramFile)
-        case downloaded(name: String, mime: String, data: Data, cached: CachedGramFile?)
-    }
-
-    /// Open the file of gram message `id`: from the cache when this device holds it,
-    /// with no request at all; otherwise downloaded ONCE and stored, so the next open
-    /// is a hit. `store` replaces the plain write (the app checks its session epoch
-    /// around it); a failed store never fails the open.
-    public static func open(
-        id: String,
-        in root: URL,
-        download: () async throws -> (name: String, mime: String, data: Data),
-        store: ((_ data: Data, _ name: String, _ mime: String) -> CachedGramFile?)? = nil
-    ) async throws -> Opened {
-        if let hit = cached(id: id, in: root) { return .cached(hit) }
-        let (name, mime, data) = try await download()
-        try Task.checkCancellation()
-        let stored = store.map { $0(data, name, mime) }
-            ?? Self.store(data, id: id, name: name, mime: mime, in: root)
-        return .downloaded(name: name, mime: mime, data: data, cached: stored)
-    }
-
     /// Write one entry: the payload through `write`, then its metadata.
     private static func place(
         id: String, name: String, mime: String, size: Int, in root: URL, maxBytes: Int,

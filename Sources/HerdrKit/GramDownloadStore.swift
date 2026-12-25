@@ -33,8 +33,9 @@ import Observation
 @MainActor
 public final class GramDownloadStore {
     public typealias Fetched = (name: String, mime: String, data: Data, cached: CachedGramFile?)
-    /// Reports the bytes received so far, from whatever thread the transport calls on.
-    public typealias Report = @Sendable (_ received: Int) -> Void
+    /// Reports the bytes received so far (and the total size when known by the transport),
+    /// from whatever thread the transport calls on.
+    public typealias Report = @Sendable (_ received: Int, _ total: Int?) -> Void
     /// Fetches a file, keeps it in the download cache, and returns it.
     public typealias Transfer = @MainActor (_ report: @escaping Report) async throws -> Fetched
     /// A page reserves this synchronously, then waits in its cancellable page task.
@@ -104,8 +105,10 @@ public final class GramDownloadStore {
         var waiters: [UUID: CheckedContinuation<Fetched?, Error>] = [:]
         var progressObservers: [UUID: @MainActor (Int, Int) -> Void] = [:]
         var expectedBytes: Int?
+        var maxBytes: Int?
         var progress: (received: Int, total: Int)?
         var task: Task<Void, Never>?
+        var transferGeneration = 0
         /// The reader started or adopted it: it runs whether or not anyone waits.
         var kept = false
         /// The waiters that are a page's `join`, which reports a failure; a prefetch does not.
@@ -130,12 +133,15 @@ public final class GramDownloadStore {
     /// it, and keeps it running until it ends on its own, `cancel` or `cancelAll`. False,
     /// starting nothing, while another held download runs. The caller waits with `join`.
     @discardableResult
-    public func start(id: String, purpose: Purpose, expectedBytes: Int?, transfer: @escaping Transfer) -> Bool {
+    public func start(
+        id: String,
+        purpose: Purpose,
+        expectedBytes: Int?,
+        maxBytes: Int? = nil,
+        transfer: @escaping Transfer
+    ) -> Bool {
         guard storedHeld == nil else { return false }
-        let entry = entries[id] ?? begin(id: id, transfer: transfer)
-        if entry.expectedBytes == nil, let expectedBytes, expectedBytes > 0 {
-            entry.expectedBytes = expectedBytes
-        }
+        let entry = entryForTransfer(id: id, expectedBytes: expectedBytes, maxBytes: maxBytes, transfer: transfer)
         entry.kept = true
         heldEntry = entry
         unreported = nil
@@ -149,15 +155,13 @@ public final class GramDownloadStore {
     public func fetch(
         id: String,
         expectedBytes: Int? = nil,
+        maxBytes: Int? = nil,
         onProgress: (@MainActor (Int, Int) -> Void)? = nil,
         transfer: @escaping Transfer
     ) async throws -> Fetched {
         try Task.checkCancellation()
         // Never nil: the transfer is started when none runs.
-        let entry = entries[id] ?? begin(id: id, transfer: transfer)
-        if entry.expectedBytes == nil, let expectedBytes, expectedBytes > 0 {
-            entry.expectedBytes = expectedBytes
-        }
+        let entry = entryForTransfer(id: id, expectedBytes: expectedBytes, maxBytes: maxBytes, transfer: transfer)
         guard let fetched = try await wait(entry: entry, id: id, joining: false, onProgress: onProgress) else {
             throw CancellationError()
         }
@@ -236,26 +240,68 @@ public final class GramDownloadStore {
         }
     }
 
-    private func begin(id: String, transfer: @escaping Transfer) -> Entry {
+    private static func needsHigherLimit(existing: Int?, requested: Int?) -> Bool {
+        guard let existing else { return false }
+        guard let requested else { return true }
+        return requested > existing
+    }
+
+    private func entryForTransfer(
+        id: String,
+        expectedBytes: Int?,
+        maxBytes: Int?,
+        transfer: @escaping Transfer
+    ) -> Entry {
+        let entry: Entry
+        if let existing = entries[id] {
+            entry = existing
+            if Self.needsHigherLimit(existing: existing.maxBytes, requested: maxBytes) {
+                restart(existing, id: id, maxBytes: maxBytes, transfer: transfer)
+            }
+        } else {
+            entry = begin(id: id, maxBytes: maxBytes, transfer: transfer)
+        }
+        if entry.expectedBytes == nil, let expectedBytes, expectedBytes > 0 {
+            entry.expectedBytes = expectedBytes
+        }
+        return entry
+    }
+
+    private func begin(id: String, maxBytes: Int?, transfer: @escaping Transfer) -> Entry {
         let entry = Entry()
         entries[id] = entry
+        launch(entry, id: id, maxBytes: maxBytes, transfer: transfer)
+        return entry
+    }
+
+    private func restart(_ entry: Entry, id: String, maxBytes: Int?, transfer: @escaping Transfer) {
+        let previous = entry.task
+        entry.progress = nil
+        launch(entry, id: id, maxBytes: maxBytes, transfer: transfer)
+        previous?.cancel()
+    }
+
+    private func launch(_ entry: Entry, id: String, maxBytes: Int?, transfer: @escaping Transfer) {
+        entry.maxBytes = maxBytes
+        entry.transferGeneration += 1
+        let generation = entry.transferGeneration
         // Weak: the transport may hold the callback past the transfer's end.
-        let report: Report = { [weak self, weak entry] received in
+        let report: Report = { [weak self, weak entry] received, total in
             Task { @MainActor [weak self, weak entry] in
                 guard let self, let entry else { return }
-                self.report(received, for: entry)
+                self.report(received, total: total, generation: generation, for: entry)
             }
         }
         entry.task = Task { @MainActor in
             let result: Result<Fetched?, Error>
             do { result = .success(try await transfer(report)) } catch { result = .failure(error) }
             // Freed first, so a fetch arriving after this starts a new transfer rather than
-            // joining a finished one. Already gone when `cancel` ended it.
-            guard self.entries[id] === entry else { return }
+            // joining a finished one. Already gone when `cancel` ended it, or superseded when
+            // an uncapped open restarted a capped prefetch.
+            guard self.entries[id] === entry, entry.transferGeneration == generation else { return }
             self.entries[id] = nil
             self.end(entry, with: result)
         }
-        return entry
     }
 
     /// Resumes every waiter with `result` and clears the ring if it is this transfer's. The
@@ -329,7 +375,11 @@ public final class GramDownloadStore {
     /// - COALESCED: a 40 MB file is ~56 MB of base64 in ~32 KB chunks, ~1.7k callbacks, each
     ///   of which would redraw the page. One percent of the file is the smallest step worth
     ///   a redraw; the final chunk always lands so the bar reaches its end.
-    private func report(_ received: Int, for entry: Entry) {
+    private func report(_ received: Int, total reportedTotal: Int?, generation: Int, for entry: Entry) {
+        guard entry.transferGeneration == generation else { return }
+        if entry.expectedBytes == nil, let reportedTotal, reportedTotal > 0 {
+            entry.expectedBytes = reportedTotal
+        }
         if let total = entry.expectedBytes, total > 0 {
             let clamped = min(received, total)
             let shouldUpdate: Bool
@@ -346,8 +396,9 @@ public final class GramDownloadStore {
                 }
             }
         }
-        guard heldEntry === entry, var current = storedHeld,
-              let total = current.expectedBytes, total > 0 else { return }
+        guard heldEntry === entry, var current = storedHeld else { return }
+        let total = current.expectedBytes ?? entry.expectedBytes ?? 0
+        guard total > 0 else { return }
         let clamped = min(received, total)
         if let shown = current.progress {
             guard clamped > shown.received,

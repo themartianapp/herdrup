@@ -58,7 +58,7 @@ extension ChatMarkdownBlock {
 
 /// An image shown inside `ChatImageViewer`: either an inline reply image loaded through
 /// `ChatReplyImageStore`, an already-local image file, or a sent Gram image attachment
-/// loaded lazily through `GramFileCache` + `HerdrClient.gramGetFileChunked`.
+/// loaded lazily through `GramDownloadStore` + `HerdrClient.gramDownloadFile`.
 enum ChatImageViewerItem: Identifiable, Equatable {
     case reply(id: String, context: ChatReplyImageContext, path: String, alt: String)
     case local(id: String, url: URL, name: String)
@@ -491,22 +491,11 @@ private struct ChatImageViewerPage: View {
                     }
                     return
                 }
-                let fetched: GramDownloadStore.Fetched
-                do {
-                    fetched = try await downloads.fetch(
-                        id: messageID,
-                        onProgress: { received, total in progress = (received, total) },
-                        transfer: GramView.Downloads.transfer(messageID, client: client)
-                    )
-                } catch GramError.fileTooLarge {
-                    // Joined a capped thumbnail prefetch that aborted on chunk 0 for an image
-                    // over the prefetch limit; retry uncapped for the explicit full view.
-                    fetched = try await downloads.fetch(
-                        id: messageID,
-                        onProgress: { received, total in progress = (received, total) },
-                        transfer: GramView.Downloads.transfer(messageID, client: client)
-                    )
-                }
+                let fetched = try await downloads.fetch(
+                    id: messageID,
+                    onProgress: { received, total in progress = (received, total) },
+                    transfer: GramView.Downloads.transfer(messageID, client: client)
+                )
                 try Task.checkCancellation()
                 if let cached = fetched.cached {
                     onFileReady(cached.url, false)

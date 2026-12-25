@@ -3222,7 +3222,7 @@ struct GramView: View {
                     expectedSize: expectedSize,
                     maxBytes: maxBytes,
                     isGuest: isGuest,
-                    onProgress: { received, _ in report(received) }
+                    onProgress: { received, total in report(received, total > 0 ? total : nil) }
                 )
                 // Cancelled (the reader's cancel, the session's end, or the last prefetch
                 // scrolled away): stop before moving any file into the cache, so a late
@@ -3260,25 +3260,11 @@ struct GramView: View {
 
         static var currentEpoch: Int { lock.withLock { epoch } }
 
-        /// Store bytes downloaded during `epoch`. Refused when the session has ended
-        /// since, and re-checked AFTER the write, because `disconnect()` can wipe the
-        /// root while this is mid-flight and a late write would otherwise leave an
-        /// attachment on disk after sign-out.
-        @discardableResult
-        static func store(
-            _ data: Data, id: String, name: String, mime: String, epoch storeEpoch: Int
-        ) -> CachedGramFile? {
-            guard currentEpoch == storeEpoch else { return nil }
-            let stored = GramFileCache.store(data, id: id, name: name, mime: mime, in: root)
-            guard currentEpoch == storeEpoch else {
-                GramFileCache.remove(id: id, in: root)
-                return nil
-            }
-            return stored
-        }
-
-        /// Store a streamed file on disk by moving it into the cache without reading its
-        /// bytes into memory. Same session-epoch check as `store(_ data:)`.
+        /// Store a streamed file on disk during `epoch` by moving it into the cache without
+        /// reading its bytes into memory. Refused when the session has ended since, and
+        /// re-checked AFTER the write, because `disconnect()` can wipe the root while this
+        /// is mid-flight and a late write would otherwise leave an attachment on disk after
+        /// sign-out.
         @discardableResult
         static func store(
             movingFile source: URL, id: String, name: String, mime: String, epoch storeEpoch: Int

@@ -49,6 +49,7 @@ private enum ChatAttachmentPrefetch {
 struct ChatAttachmentBundle: View {
     let files: [TranscriptAttachment]
     let client: HerdrClient
+    let maxWidth: CGFloat
     var bundleID: String? = nil
     @State private var expanded = false
     @State private var downloadingID: String?
@@ -67,7 +68,6 @@ struct ChatAttachmentBundle: View {
     private static let collapsedLimit = 3
 
     private var isRegular: Bool { sizeClass == .regular }
-    private var maxStripWidth: CGFloat { isRegular ? 480 : 296 }
     private var tileHeight: CGFloat { isRegular ? 68 : 58 }
     private var fileTileWidth: CGFloat { isRegular ? 132 : 108 }
     private var tileRadius: CGFloat { isRegular ? DesignTokens.Radius.selection : DesignTokens.Radius.tile }
@@ -75,7 +75,7 @@ struct ChatAttachmentBundle: View {
     private var collapsedCount: Int {
         TranscriptAttachment.collapsedVisibleCount(
             for: files,
-            maxWidth: Double(maxStripWidth),
+            maxWidth: Double(maxWidth),
             imageWidth: Double(tileHeight),
             fileWidth: Double(fileTileWidth),
             overflowWidth: Double(tileHeight),
@@ -259,16 +259,7 @@ struct ChatAttachmentBundle: View {
             do {
                 if let hit = await ChatGramAttachment.cachedOffMain(messageID) {
                     try Task.checkCancellation()
-                    let data: Data?
-                    if GramPreviewRouter.needsBytes(name: hit.name, mime: hit.mime) {
-                        data = try await Task.detached(priority: .userInitiated) {
-                            try Data(contentsOf: hit.url, options: .mappedIfSafe)
-                        }.value
-                        try Task.checkCancellation()
-                    } else {
-                        data = nil
-                    }
-                    preview = try GramPreviewRouter.preview(data: data, name: hit.name, mime: hit.mime, cachedAt: hit.url)
+                    preview = try await Self.cachedPreview(hit)
                     return
                 }
                 let fetched = try await downloads.fetch(
@@ -278,16 +269,7 @@ struct ChatAttachmentBundle: View {
                 )
                 try Task.checkCancellation()
                 if fetched.data.isEmpty, let cached = fetched.cached {
-                    let data: Data?
-                    if GramPreviewRouter.needsBytes(name: fetched.name, mime: fetched.mime) {
-                        data = try await Task.detached(priority: .userInitiated) {
-                            try Data(contentsOf: cached.url, options: .mappedIfSafe)
-                        }.value
-                        try Task.checkCancellation()
-                    } else {
-                        data = nil
-                    }
-                    preview = try GramPreviewRouter.preview(data: data, name: fetched.name, mime: fetched.mime, cachedAt: cached.url)
+                    preview = try await Self.cachedPreview(cached)
                 } else {
                     preview = try GramPreviewRouter.preview(data: fetched.data, name: fetched.name, mime: fetched.mime, cachedAt: fetched.cached?.url)
                 }
@@ -300,6 +282,19 @@ struct ChatAttachmentBundle: View {
                 }
             }
         }
+    }
+
+    private static func cachedPreview(_ cached: CachedGramFile) async throws -> GramPreview {
+        let data: Data?
+        if GramPreviewRouter.needsBytes(name: cached.name, mime: cached.mime) {
+            data = try await Task.detached(priority: .userInitiated) {
+                try Data(contentsOf: cached.url, options: .mappedIfSafe)
+            }.value
+            try Task.checkCancellation()
+        } else {
+            data = nil
+        }
+        return try GramPreviewRouter.preview(data: data, name: cached.name, mime: cached.mime, cachedAt: cached.url)
     }
 }
 
@@ -423,12 +418,14 @@ private struct ChatAttachmentImageTile: View {
             return
         }
         do {
+            let maxPrefetchBytes = Int(GramImagePreview.maxPrefetchBytes)
             let fetched = try await downloads.fetch(
                 id: messageID,
+                maxBytes: maxPrefetchBytes,
                 transfer: GramView.Downloads.transfer(
                     messageID,
                     client: client,
-                    maxBytes: Int(GramImagePreview.maxPrefetchBytes)
+                    maxBytes: maxPrefetchBytes
                 )
             )
             try Task.checkCancellation()

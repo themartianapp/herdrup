@@ -151,5 +151,13 @@ final class TranscriptAttachmentTests: XCTestCase {
             ),
             2
         )
+        // Single tile wider than maxWidth must return 1 instead of trapping.
+        XCTAssertEqual(
+            TranscriptAttachment.collapsedVisibleCount(
+                for: [file(1)],
+                maxWidth: 80, imageWidth: 58, fileWidth: 108, overflowWidth: 58, spacing: 6
+            ),
+            1
+        )
     }
 }

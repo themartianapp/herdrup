@@ -377,22 +377,118 @@ final class GramDownloadStoreTests: XCTestCase {
         await until("both run") { reporters["g2"] != nil && reporters["g3"] != nil }
         XCTAssertNil(store.held?.progress, "nil until the transport reports a byte")
 
-        reporters["g3"]?(700)
+        reporters["g3"]?(700, nil)
         await settle()
         XCTAssertNil(store.held?.progress, "a prefetch nobody opened draws on no ring")
 
-        reporters["g2"]?(500)
+        reporters["g2"]?(500, nil)
         await until("the open's bytes draw") { store.held?.progress?.received == 500 }
         XCTAssertEqual(store.held?.progress?.total, 1000)
-        reporters["g2"]?(300)
-        reporters["g2"]?(505)
+        reporters["g2"]?(300, nil)
+        reporters["g2"]?(505, nil)
         await settle()
         XCTAssertEqual(store.held?.progress?.received, 500, "never backwards, nor under a percent at a time")
-        reporters["g2"]?(1400)
+        reporters["g2"]?(1400, nil)
         await until("the last chunk always lands, clamped to the end") { store.held?.progress?.received == 1000 }
 
         await finish("g2")
         card.cancel()
         await until("the ring goes") { store.held == nil }
+    }
+
+    /// P2 #1: Opening a sent chat attachment (unknown expectedBytes) must still deliver
+    /// download progress once the transfer learns the file size from chunk 0.
+    func testFetchWithoutExpectedBytesStillReportsProgressFromTransferTotal() async throws {
+        let store = GramDownloadStore()
+        var seen: [(Int, Int)] = []
+        let task = Task { @MainActor in
+            try await store.fetch(
+                id: "sent-1",
+                onProgress: { received, total in seen.append((received, total)) },
+                transfer: transfer("sent-1")
+            )
+        }
+        await until("transfer starts") { reporters["sent-1"] != nil }
+        reporters["sent-1"]?(250, 1000)
+        reporters["sent-1"]?(255, 1000) // < 1% step, coalesced
+        reporters["sent-1"]?(100, 1000) // backwards, ignored
+        reporters["sent-1"]?(1000, 1000)
+        await until("progress reaches end") { seen.last?.0 == 1000 }
+        await finish("sent-1")
+        _ = try await task.value
+        XCTAssertEqual(seen.map(\.0), [250, 1000])
+        XCTAssertEqual(seen.map(\.1), [1000, 1000])
+    }
+
+    /// P2 #2: An explicit uncapped open (fetch or start) must replace a running capped
+    /// thumbnail prefetch instead of inheriting its byte limit and failing with fileTooLarge.
+    func testUncappedFetchAndStartReplaceCappedPrefetch() async throws {
+        // Case 1: uncapped fetch replaces capped prefetch.
+        do {
+            let store = GramDownloadStore()
+            var cappedCancelled = false
+            var cappedCont: CheckedContinuation<GramDownloadStore.Fetched, Error>?
+            let prefetchTask = Task { @MainActor in
+                try await store.fetch(id: "big-img", maxBytes: 8 * 1024 * 1024) { _ in
+                    try await withTaskCancellationHandler {
+                        try await withCheckedThrowingContinuation { cont in
+                            cappedCont = cont
+                        }
+                    } onCancel: {
+                        Task { @MainActor in
+                            cappedCancelled = true
+                            cappedCont?.resume(throwing: GramError.fileTooLarge)
+                            cappedCont = nil
+                        }
+                    }
+                }
+            }
+            await until("capped prefetch is in flight") { cappedCont != nil }
+
+            let openTask = Task { @MainActor in
+                try await store.fetch(id: "big-img") { _ in
+                    ("big.png", "image/png", Data("full-bytes".utf8), nil)
+                }
+            }
+            let fetched = try await openTask.value
+            XCTAssertEqual(fetched.data, Data("full-bytes".utf8))
+            XCTAssertTrue(cappedCancelled)
+            let prefetched = try await prefetchTask.value
+            XCTAssertEqual(prefetched.data, Data("full-bytes".utf8))
+        }
+
+        // Case 2: uncapped start replaces capped prefetch.
+        do {
+            let store = GramDownloadStore()
+            var cappedCancelled = false
+            var cappedCont: CheckedContinuation<GramDownloadStore.Fetched, Error>?
+            let prefetchTask = Task { @MainActor in
+                try await store.fetch(id: "big-img-2", maxBytes: 8 * 1024 * 1024) { _ in
+                    try await withTaskCancellationHandler {
+                        try await withCheckedThrowingContinuation { cont in
+                            cappedCont = cont
+                        }
+                    } onCancel: {
+                        Task { @MainActor in
+                            cappedCancelled = true
+                            cappedCont?.resume(throwing: GramError.fileTooLarge)
+                            cappedCont = nil
+                        }
+                    }
+                }
+            }
+            await until("capped prefetch 2 is in flight") { cappedCont != nil }
+
+            let started = store.start(id: "big-img-2", purpose: .open, expectedBytes: nil) { _ in
+                ("big2.png", "image/png", Data("full-bytes-2".utf8), nil)
+            }
+            XCTAssertTrue(started)
+            let wait = store.join(id: "big-img-2")
+            let fetched = try await wait()
+            XCTAssertEqual(fetched?.data, Data("full-bytes-2".utf8))
+            XCTAssertTrue(cappedCancelled)
+            let prefetched = try await prefetchTask.value
+            XCTAssertEqual(prefetched.data, Data("full-bytes-2".utf8))
+        }
     }
 }

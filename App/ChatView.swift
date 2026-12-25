@@ -4388,6 +4388,8 @@ private struct ChatRowView: View, Equatable {
             .accessibilityIdentifier("chat-day")
     }
 
+    private var promptBubbleMaxWidth: CGFloat { sizeClass == .regular ? 480 : 296 }
+
     @ViewBuilder
     private func promptBubble(_ prompt: ChatPrompt) -> some View {
         let byline = byline(for: prompt.author)
@@ -4398,8 +4400,8 @@ private struct ChatRowView: View, Equatable {
             }
             if let attachment = prompt.attachment {
                 if !attachment.caption.isEmpty { promptText(attachment.caption) }
-                ChatAttachmentBundle(files: attachment.files, client: client, bundleID: prompt.id)
-                    .frame(maxWidth: sizeClass == .regular ? 480 : 296, alignment: .trailing)
+                ChatAttachmentBundle(files: attachment.files, client: client, maxWidth: promptBubbleMaxWidth, bundleID: prompt.id)
+                    .frame(maxWidth: promptBubbleMaxWidth, alignment: .trailing)
             } else {
                 promptText(prompt.text)
             }
@@ -4431,7 +4433,7 @@ private struct ChatRowView: View, Equatable {
                     .accessibilityHidden(true)
             }
             .stableContextMenu(previewCornerRadius: GramBubble.radius) { messageMenu(text, markdown: false) }
-            .frame(maxWidth: sizeClass == .regular ? 480 : 296, alignment: .trailing)
+            .frame(maxWidth: promptBubbleMaxWidth, alignment: .trailing)
             .accessibilityIdentifier("chat-user-bubble")
     }
 
@@ -4479,8 +4481,8 @@ private struct ChatRowView: View, Equatable {
         return VStack(alignment: .trailing, spacing: 4) {
             if !message.text.isEmpty { promptText(message.text) }
             if !message.files.isEmpty {
-                ChatAttachmentBundle(files: message.files, client: client, bundleID: message.id)
-                    .frame(maxWidth: sizeClass == .regular ? 480 : 296, alignment: .trailing)
+                ChatAttachmentBundle(files: message.files, client: client, maxWidth: promptBubbleMaxWidth, bundleID: message.id)
+                    .frame(maxWidth: promptBubbleMaxWidth, alignment: .trailing)
             }
             Text(receipt).font(Typography.app(11 * textScale)).foregroundStyle(Palette.textFaint)
                 .padding(.trailing, 6)

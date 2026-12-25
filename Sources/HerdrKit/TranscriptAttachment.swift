@@ -26,6 +26,7 @@ public struct TranscriptAttachment: Identifiable, Sendable, Equatable {
         limit: Int = 3
     ) -> Int {
         guard !files.isEmpty else { return 0 }
+        if files.count == 1 { return 1 }
         let cap = min(files.count, max(1, limit))
         func tileWidth(_ file: TranscriptAttachment) -> Double {
             file.isImage ? imageWidth : fileWidth

@@ -338,11 +338,11 @@ final class GramStreamingDownloadTests: XCTestCase {
         }
 
         while reportFn == nil { await Task.yield() }
-        reportFn?(100)
-        reportFn?(102) // < 1% step, coalesced
-        reportFn?(50)  // backwards, ignored
-        reportFn?(500)
-        reportFn?(1000)
+        reportFn?(100, nil)
+        reportFn?(102, nil) // < 1% step, coalesced
+        reportFn?(50, nil)  // backwards, ignored
+        reportFn?(500, nil)
+        reportFn?(1000, nil)
 
         // Let the MainActor progress tasks drain before completing.
         for _ in 0..<10 { await Task.yield() }
@@ -446,7 +446,7 @@ final class GramStreamingDownloadTests: XCTestCase {
                 to: staged,
                 expectedSize: nil,
                 isGuest: false,
-                onProgress: { received, _ in report(received) }
+                onProgress: { received, total in report(received, total > 0 ? total : nil) }
             )
             let cached = GramFileCache.store(movingFile: staged, id: "big1", name: name, mime: mime, in: cacheRoot)
             return (name, mime, Data(), cached)
