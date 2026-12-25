@@ -48,11 +48,10 @@ LAPTOP_ANGLE=130             # Device Hub's "Partially Open" preset
 TENT_ANGLES="80 60 45"       # tried in order until the cover stays active
 
 POSES="closed-portrait closed-landscape tent open open-rotated laptop"
-# split: the Agents home with an agent's terminal open beside the list (a notification tap
-# on w1:p1 fronts it). rail: the same with the list minimised to the icon rail, the
-# terminal at full width. gram-unread: Gram with fourteen read messages newer than the
-# three unread ones, so the opening position shows (the first unread, or the newest).
-SCREENS="connect list split rail tools pane gram gram-unread settings onboarding"
+# split: the Agents home with an agent's terminal open (a notification tap on w1:p1
+# fronts it). gram-unread: Gram with fourteen read messages newer than the three unread
+# ones, so the opening position shows (the first unread, or the newest).
+SCREENS="connect list split tools pane gram gram-unread settings onboarding"
 
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
@@ -185,15 +184,10 @@ launch() { # <screen>
       mock=$1; set --
       case $mock in
         split) mock=list; export SIMCTL_CHILD_HERDR_MOCK_PUSH_TAP='{"pane_id":"w1:p1"}' ;;
-        rail)
-          mock=list; export SIMCTL_CHILD_HERDR_MOCK_PUSH_TAP='{"pane_id":"w1:p1"}'
-          # The argument domain overrides the stored preference for this launch only.
-          set -- -ui.sidebarMinimized YES ;;
         tools)
           mock=chatview; export SIMCTL_CHILD_HERDR_MOCK_PUSH_TAP='{"pane_id":"w9:p1"}'
           export SIMCTL_CHILD_HERDR_CHAT_UX_SMOKE=1 SIMCTL_CHILD_HERDR_CHAT_UX_STATIC=1
-          export SIMCTL_CHILD_HERDR_CHAT_UX_TOOLS=1 SIMCTL_CHILD_HERDR_CHAT_TOOLS_SHOT=1
-          set -- -ui.sidebarMinimized YES ;;
+          export SIMCTL_CHILD_HERDR_CHAT_UX_TOOLS=1 SIMCTL_CHILD_HERDR_CHAT_TOOLS_SHOT=1 ;;
         gram-unread) mock=gram; export SIMCTL_CHILD_HERDR_MOCK_GRAM_NEWER=1 ;;
       esac
       export SIMCTL_CHILD_HERDR_SCREENSHOT_MOCK=$mock

@@ -1637,13 +1637,6 @@ private struct TopicChat: View {
         .overlay(alignment: .topLeading) { callsProbe }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("topic-chat")
-        .onDisappear {
-            // The chat is also unmounted when the app goes to the background
-            // (`ScenePhase.mountsChat`). That is not leaving the topic: a paused or preparing
-            // Listen is still there on return, as in the Inbox chat (#1391).
-            guard UIApplication.shared.applicationState != .background else { return }
-            ReplyListener.shared.handleChatHidden()
-        }
         .chatSheets(client: client, model: chat, viewer: viewer, presents: isActive, onOpenTerminal: onOpenTerminal)
     }
 

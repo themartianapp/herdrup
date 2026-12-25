@@ -21,44 +21,48 @@ final class SharedMachineHomeSwitchTests: XCTestCase {
 
     func testOpenPaneInSingleHomeSurvivesSyncAddingPeerOrSyncedShare() {
         var homeSwitch = SharedMachineHomeSwitch()
-        XCTAssertEqual(homeSwitch.home(peers: [Self.shareA], syncedCount: 0), .single(Self.shareA))
+        XCTAssertEqual(homeSwitch.singleHomeID(peers: [Self.shareA], syncedCount: 0), Self.shareA)
 
         homeSwitch.setHold(true, for: Self.shareA, inSingleHome: true)
 
         // Sync adds a second live share: one-share home stays mounted while the pane is open.
-        XCTAssertEqual(homeSwitch.home(peers: [Self.shareA, Self.shareB], syncedCount: 0), .single(Self.shareA))
+        XCTAssertEqual(homeSwitch.singleHomeID(peers: [Self.shareA, Self.shareB], syncedCount: 0), Self.shareA)
         // Sync adds an unopened account share: one-share home still stays mounted.
-        XCTAssertEqual(homeSwitch.home(peers: [Self.shareA], syncedCount: 1), .single(Self.shareA))
+        XCTAssertEqual(homeSwitch.singleHomeID(peers: [Self.shareA], syncedCount: 1), Self.shareA)
 
         // Closing the pane lets the deferred switch to the machine list happen.
         homeSwitch.setHold(false, for: Self.shareA, inSingleHome: true)
-        XCTAssertEqual(homeSwitch.home(peers: [Self.shareA, Self.shareB], syncedCount: 0), .list)
-        XCTAssertEqual(homeSwitch.home(peers: [Self.shareA], syncedCount: 1), .list)
+        XCTAssertNil(homeSwitch.singleHomeID(peers: [Self.shareA, Self.shareB], syncedCount: 0))
+        XCTAssertNil(homeSwitch.singleHomeID(peers: [Self.shareA], syncedCount: 1))
     }
 
     func testOpenPaneOnMachineListSurvivesSyncDroppingOtherShare() {
         var homeSwitch = SharedMachineHomeSwitch()
-        XCTAssertEqual(homeSwitch.home(peers: [Self.shareA, Self.shareB], syncedCount: 0), .list)
+        XCTAssertNil(homeSwitch.singleHomeID(peers: [Self.shareA, Self.shareB], syncedCount: 0))
 
         homeSwitch.setHold(true, for: Self.shareA, inSingleHome: false)
 
         // Sync drops shareB leaving only shareA: machine list stays mounted while shareA's pane is open.
-        XCTAssertEqual(homeSwitch.home(peers: [Self.shareA], syncedCount: 0), .list)
+        XCTAssertNil(homeSwitch.singleHomeID(peers: [Self.shareA], syncedCount: 0))
 
         // Closing shareA's pane lets the deferred switch to the one-share home happen.
         homeSwitch.setHold(false, for: Self.shareA, inSingleHome: false)
-        XCTAssertEqual(homeSwitch.home(peers: [Self.shareA], syncedCount: 0), .single(Self.shareA))
+        XCTAssertEqual(homeSwitch.singleHomeID(peers: [Self.shareA], syncedCount: 0), Self.shareA)
     }
 
-    func testRemovedHeldShareDoesNotStickHome() {
+    func testRemovedHeldShareDoesNotStickHomeAndPruneDropsStaleHold() {
         var homeSwitch = SharedMachineHomeSwitch()
         homeSwitch.setHold(true, for: Self.shareA, inSingleHome: true)
 
         // Share A itself was left elsewhere and removed by sync: home does not stay stuck on A.
-        XCTAssertEqual(homeSwitch.home(peers: [Self.shareB], syncedCount: 0), .single(Self.shareB))
+        XCTAssertEqual(homeSwitch.singleHomeID(peers: [Self.shareB], syncedCount: 0), Self.shareB)
+
+        // Pruning drops A's hold so if A later returns alongside B, the stale hold does not re-apply (#1423).
+        homeSwitch.prune(livePeers: [Self.shareB])
+        XCTAssertNil(homeSwitch.singleHomeID(peers: [Self.shareA, Self.shareB], syncedCount: 0))
     }
 
-    // MARK: - #1410: pending folder navigation holds the one-share home until it settles
+    // MARK: - #1410 / #1440: pending folder navigation holds the one-share home until it settles or access is lost
 
     func testPendingFolderNotificationHoldsSingleHomeUntilNavigationSettles() throws {
         var homeSwitch = SharedMachineHomeSwitch()
@@ -73,7 +77,7 @@ final class SharedMachineHomeSwitchTests: XCTestCase {
         var showingPane = true
         homeSwitch.setHold(SharedMachineHomeSwitch.shareHoldsHome(showingPane: showingPane, folderNavigation: nav),
                            for: Self.shareA, inSingleHome: true)
-        XCTAssertEqual(homeSwitch.home(peers: [Self.shareA, Self.shareB], syncedCount: 0), .single(Self.shareA))
+        XCTAssertEqual(homeSwitch.singleHomeID(peers: [Self.shareA, Self.shareB], syncedCount: 0), Self.shareA)
 
         // Tapping a notification for another folder member closes the current pane and sets pendingRoute.
         nav.notificationTapped(route)
@@ -81,7 +85,7 @@ final class SharedMachineHomeSwitchTests: XCTestCase {
         let holdsDuringLoad = SharedMachineHomeSwitch.shareHoldsHome(showingPane: showingPane, folderNavigation: nav)
         XCTAssertTrue(holdsDuringLoad, "pending folder route must keep holding the one-share home")
         homeSwitch.setHold(holdsDuringLoad, for: Self.shareA, inSingleHome: true)
-        XCTAssertEqual(homeSwitch.home(peers: [Self.shareA, Self.shareB], syncedCount: 0), .single(Self.shareA))
+        XCTAssertEqual(homeSwitch.singleHomeID(peers: [Self.shareA, Self.shareB], syncedCount: 0), Self.shareA)
 
         // Roster lands with the notified member: pane reopens and home stays mounted.
         let askedFor = nav.pendingRoute
@@ -93,7 +97,7 @@ final class SharedMachineHomeSwitchTests: XCTestCase {
         let holdsAfterOpen = SharedMachineHomeSwitch.shareHoldsHome(showingPane: showingPane, folderNavigation: nav)
         XCTAssertTrue(holdsAfterOpen)
         homeSwitch.setHold(holdsAfterOpen, for: Self.shareA, inSingleHome: true)
-        XCTAssertEqual(homeSwitch.home(peers: [Self.shareA, Self.shareB], syncedCount: 0), .single(Self.shareA))
+        XCTAssertEqual(homeSwitch.singleHomeID(peers: [Self.shareA, Self.shareB], syncedCount: 0), Self.shareA)
 
         // Tapping a notification for a missing member settles on the list and releases the hold.
         let missingRoute = GuestPushRoute(hostID: "host-1", guestID: "g-a", kind: .status,
@@ -102,7 +106,7 @@ final class SharedMachineHomeSwitchTests: XCTestCase {
         showingPane = false
         homeSwitch.setHold(SharedMachineHomeSwitch.shareHoldsHome(showingPane: showingPane, folderNavigation: nav),
                            for: Self.shareA, inSingleHome: true)
-        XCTAssertEqual(homeSwitch.home(peers: [Self.shareA, Self.shareB], syncedCount: 0), .single(Self.shareA))
+        XCTAssertEqual(homeSwitch.singleHomeID(peers: [Self.shareA, Self.shareB], syncedCount: 0), Self.shareA)
 
         let askedMissing = nav.pendingRoute
         if case .list? = nav.rosterLanded([workerAgent], askedFor: askedMissing, deleted: false) {
@@ -113,7 +117,27 @@ final class SharedMachineHomeSwitchTests: XCTestCase {
         let holdsAfterSettle = SharedMachineHomeSwitch.shareHoldsHome(showingPane: showingPane, folderNavigation: nav)
         XCTAssertFalse(holdsAfterSettle)
         homeSwitch.setHold(holdsAfterSettle, for: Self.shareA, inSingleHome: true)
-        XCTAssertEqual(homeSwitch.home(peers: [Self.shareA, Self.shareB], syncedCount: 0), .list)
+        XCTAssertNil(homeSwitch.singleHomeID(peers: [Self.shareA, Self.shareB], syncedCount: 0))
+    }
+
+    func testAccessLostDropsPendingFolderNotificationAndReleasesHold() {
+        var homeSwitch = SharedMachineHomeSwitch()
+        var nav = GuestFolderNavigation()
+        let route = GuestPushRoute(hostID: "host-1", guestID: "g-a", kind: .status,
+                                   folderID: "f-1", target: "t-worker", agentName: "worker")
+
+        nav.notificationTapped(route)
+        homeSwitch.setHold(SharedMachineHomeSwitch.shareHoldsHome(showingPane: false, folderNavigation: nav),
+                           for: Self.shareA, inSingleHome: true)
+        XCTAssertEqual(homeSwitch.singleHomeID(peers: [Self.shareA, Self.shareB], syncedCount: 0), Self.shareA)
+
+        // Share access is revoked before a roster can land: pending route drops and hold releases (#1440).
+        nav.accessLost()
+        XCTAssertNil(nav.pendingRoute)
+        let stillHolds = SharedMachineHomeSwitch.shareHoldsHome(showingPane: false, folderNavigation: nav)
+        XCTAssertFalse(stillHolds)
+        homeSwitch.setHold(stillHolds, for: Self.shareA, inSingleHome: true)
+        XCTAssertNil(homeSwitch.singleHomeID(peers: [Self.shareA, Self.shareB], syncedCount: 0))
     }
 
     // MARK: - #1411: closing one share's pane does not clear another share's protection
@@ -125,18 +149,18 @@ final class SharedMachineHomeSwitchTests: XCTestCase {
         homeSwitch.setHold(true, for: Self.shareA, inSingleHome: false)
         homeSwitch.setHold(false, for: Self.shareB, inSingleHome: false)
 
-        XCTAssertEqual(homeSwitch.home(peers: [Self.shareA], syncedCount: 0), .list,
-                       "closing shareB must not clear shareA's protection")
+        XCTAssertNil(homeSwitch.singleHomeID(peers: [Self.shareA], syncedCount: 0),
+                     "closing shareB must not clear shareA's protection")
 
         homeSwitch.setHold(false, for: Self.shareA, inSingleHome: false)
-        XCTAssertEqual(homeSwitch.home(peers: [Self.shareA], syncedCount: 0), .single(Self.shareA))
+        XCTAssertEqual(homeSwitch.singleHomeID(peers: [Self.shareA], syncedCount: 0), Self.shareA)
 
         // Reverse open order: A opens first, B opens second, B closes while A is still open.
         homeSwitch.setHold(true, for: Self.shareA, inSingleHome: false)
         homeSwitch.setHold(true, for: Self.shareB, inSingleHome: false)
         homeSwitch.setHold(false, for: Self.shareB, inSingleHome: false)
 
-        XCTAssertEqual(homeSwitch.home(peers: [Self.shareA], syncedCount: 0), .list,
-                       "closing shareB must leave earlier-opened shareA protected")
+        XCTAssertNil(homeSwitch.singleHomeID(peers: [Self.shareA], syncedCount: 0),
+                     "closing shareB must leave earlier-opened shareA protected")
     }
 }

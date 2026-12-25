@@ -26,6 +26,9 @@ struct SharedMachineHomeView: View {
     /// Holds back a switch between the one-share home and the machine list while any share has
     /// an open pane or pending folder navigation (#1395, #1410, #1411).
     @State private var homeSwitch = SharedMachineHomeSwitch()
+    /// Voice settings requested from a single-home pane while closing it may release a deferred
+    /// switch to the machine list (#1487).
+    @State private var pendingSingleHomeVoiceSettings: GuestAccess?
     @Environment(\.displayScale) private var displayScale
 
     init(access: GuestAccess, connect: @escaping (GuestAccess) throws -> GuestConnection = GuestConnection.open,
@@ -59,6 +62,7 @@ struct SharedMachineHomeView: View {
     var body: some View {
         shell
             .onChange(of: store.machines, initial: true) { _, machines in inbox.sync(machines) }
+            .onChange(of: peers.map(\.id)) { _, ids in homeSwitch.prune(livePeers: ids) }
             // Shares on other machines have no Agents screen polling them: ask those without
             // Gram again now and then, so an owner turning it on (or a host back online) shows.
             .task { await inbox.rediscover() }
@@ -79,11 +83,25 @@ struct SharedMachineHomeView: View {
         let synced = self.syncedShares
         if let only = singleHome {
             GuestHomeView(access: only, connect: { try inbox.connection(for: only) }, inbox: inbox,
-                          onOpenGram: { _ in tab = .gram },
+                          tab: $tab,
+                          onOpenVoiceSettings: { peer in
+                              tab = .settings
+                              if singleHome == nil {
+                                  openVoiceSettings(for: peer)
+                              } else {
+                                  pendingSingleHomeVoiceSettings = peer
+                              }
+                          },
                           onBack: onBack, onConnectOwnMachine: onConnectOwnMachine, onLeave: leftShare,
-                          onPaneOpen: { active in
+                          onHoldsHomeChange: { active in
                               if active { tab = .agents }
                               homeSwitch.setHold(active, for: only.id, inSingleHome: true)
+                              if !active, let voicePeer = pendingSingleHomeVoiceSettings {
+                                  pendingSingleHomeVoiceSettings = nil
+                                  if singleHome == nil {
+                                      openVoiceSettings(for: voicePeer)
+                                  }
+                              }
                           })
                 .id(only.id)
         } else {
@@ -117,11 +135,11 @@ struct SharedMachineHomeView: View {
                             .padding(.horizontal, 20).padding(.vertical, 10)
                             ForEach(peers) { peer in
                                 GuestHomeView(access: peer, connect: { try inbox.connection(for: peer) }, inbox: inbox,
-                                              onOpenGram: { _ in tab = .gram },
+                                              tab: $tab,
                                               onOpenVoiceSettings: { openVoiceSettings(for: $0) },
                                               embedded: true, onBack: nil, onLeave: leftShare,
                                               statusBoard: statuses,
-                                              onPaneOpen: { homeSwitch.setHold($0, for: peer.id, inSingleHome: false) })
+                                              onHoldsHomeChange: { homeSwitch.setHold($0, for: peer.id, inSingleHome: false) })
                             }
                             ForEach(synced) { share in
                                 syncedShareRow(share)

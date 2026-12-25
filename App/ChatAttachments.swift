@@ -42,7 +42,7 @@ enum ChatAttachmentThumbnailCache {
 struct ChatAttachmentBundle: View {
     let files: [TranscriptAttachment]
     let client: HerdrClient
-    var bundleID: String? = nil
+    let bundleID: String
     @State private var expanded = false
     @State private var downloadingID: String?
     @State private var progress: (received: Int, total: Int)?
@@ -101,7 +101,7 @@ struct ChatAttachmentBundle: View {
                     label: "Downloading attachment",
                     fraction: Double(progress.received) / Double(progress.total)
                 )
-                .frame(maxWidth: 200, alignment: .trailing)
+                .frame(maxWidth: 200)
             }
             if let failure {
                 Text(failure)
@@ -113,7 +113,7 @@ struct ChatAttachmentBundle: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityValue(hasOverflow ? (showingAll ? "Expanded" : "Collapsed") : "")
-        .accessibilityIdentifier(bundleID.map { "chat-attachment-bundle-\($0)" } ?? "chat-attachment-bundle")
+        .accessibilityIdentifier("chat-attachment-bundle-\(bundleID)")
         .gramFileViewer($preview)
         .fullScreenCover(item: $imageViewerSession) { session in
             ChatImageViewer(items: session.items, initialIndex: session.initialIndex)

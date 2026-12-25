@@ -519,13 +519,21 @@ struct GuestPaneView: View {
                 tab = showsChat ? .chat : .terminal
             }
         }
-        .onChange(of: tab, initial: true) { _, newTab in
+        .onChange(of: tab, initial: true) { oldTab, newTab in
             if findOpen { toggleFind() }
             if newTab != .chat {
                 tools.selection = nil
                 ReplyListener.shared.handleChatHidden()
             } else {
+                if oldTab == .topics {
+                    ReplyListener.shared.handleChatHidden()
+                }
                 restoreToolsIfNeeded()
+            }
+        }
+        .onChange(of: topicsModel.selectedTopicID) { old, selected in
+            if old != nil, old != selected {
+                ReplyListener.shared.handleChatHidden()
             }
         }
         .onChange(of: guestToolsCapable) { _, capable in

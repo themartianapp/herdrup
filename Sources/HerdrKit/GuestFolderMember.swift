@@ -166,6 +166,12 @@ public struct GuestFolderNavigation: Equatable, Sendable {
         open = nil
     }
 
+    /// The share lost access before a roster could answer a tapped notification: drop the
+    /// pending route so the home is no longer held waiting for a roster that will never arrive.
+    public mutating func accessLost() {
+        pendingRoute = nil
+    }
+
     /// A notification for this folder was tapped: whatever pane is open closes now, and the
     /// route waits for a roster fetched after the tap.
     public mutating func notificationTapped(_ route: GuestPushRoute) {

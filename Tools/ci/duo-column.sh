@@ -96,7 +96,7 @@ t 300 duoctl state || t 300 duoctl state || { echo "duoctl state failed"; exit 1
 
 # Launches the app on a mock; extra arguments go to the app (the argument domain). The
 # chatview mock opens herdr-app's chat (pane w9:p1) as a notification tap would, so the chat
-# shows beside the agent list (or the rail) without a tap on the list.
+# shows without a tap on the list.
 launch() { # <mock> [app arguments...]
   local mock=$1 tap=; shift
   [ "$mock" = chatview ] && tap='{"pane_id":"w9:p1"}'
@@ -215,7 +215,6 @@ if pose == "fold":
     cases = []
 else:
     cases = [("chat", "chatview", [], "left"), ("chat", "chatview", [], "right"),
-             ("chat-rail", "chatview", ["-ui.sidebarMinimized", "YES"], "left"),
              ("gram", "gram", [], "left"), ("gram", "gram", [], "right")]
 for name, mock, args, edge in cases:
     surface = name.split("-")[0]

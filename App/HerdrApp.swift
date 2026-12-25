@@ -8089,9 +8089,13 @@ struct TerminalPaneContent: View {
         }
         // Find searches the open conversation: a topic chosen from the list (which sets the
         // selection directly, not through `setMode`) closes the Inbox's search, whose toggle the
-        // topic's header does not show.
-        .onChange(of: topicsModel.selectedTopicID) { _, selected in
+        // topic's header does not show. Leaving or switching topics also stops a hidden Listen
+        // without relying on `TopicChat.onDisappear`, which also fires on backgrounding (#1405).
+        .onChange(of: topicsModel.selectedTopicID) { old, selected in
             if selected != nil, findOpen { toggleFind() }
+            if isForeground, old != nil, old != selected {
+                ReplyListener.shared.handleChatHidden()
+            }
         }
         // Left-edge swipe → back to the agents list. Edge-only, so it never fights the
         // terminal scroll. Rendered ONLY for the front pane and ONLY when the overlay sidebar
@@ -8228,6 +8232,11 @@ struct TerminalPaneContent: View {
         }
         .onChange(of: showingChat) { _, nowShowingChat in
             if isForeground && !nowShowingChat {
+                ReplyListener.shared.handleChatHidden()
+            }
+        }
+        .onChange(of: showingTopicChat) { _, nowShowingTopicChat in
+            if isForeground && !nowShowingTopicChat {
                 ReplyListener.shared.handleChatHidden()
             }
         }

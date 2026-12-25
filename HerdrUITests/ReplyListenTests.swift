@@ -71,6 +71,61 @@ final class ReplyListenTests: XCTestCase {
         noticeOffersTheDeviceVoice(app, "a topic")
     }
 
+    /// Backgrounding while paused in a topic keeps Listen paused on return; leaving the topic
+    /// stops it (#1391, #1404).
+    func testTopicListenSurvivesBackgroundAndStopsWhenLeavingTopic() {
+        continueAfterFailure = false
+        let app = XCUIApplication.launched(mock: "chatview", environment: [
+            "HERDR_STEADY_CARET": "1", "HERDR_MOCK_STILL": "1",
+            "HERDR_MOCK_TOPICS": "1", "HERDR_LISTEN_FIXTURE": "1",
+        ])
+        let agent = app.staticTexts["herdr-app"].firstMatch
+        XCTAssertTrue(agent.exists(within: 12), app.debugDescription)
+        agent.tap()
+        let topics = app.buttons["chat-switch-topics"]
+        XCTAssertTrue(topics.exists(within: 12), app.debugDescription)
+        topics.tap()
+        let topic = app.buttons["topic-row-t-board"].firstMatch
+        XCTAssertTrue(topic.exists(within: 8), app.debugDescription)
+        topic.tap()
+        XCTAssertTrue(app.staticTexts["topic-chat-title"].firstMatch.exists(within: 10), app.debugDescription)
+
+        visibleListenButton(app).tap()
+        let player = app.descendants(matching: .any)["listen-player"].firstMatch
+        XCTAssertTrue(player.exists(within: 5), app.debugDescription)
+        let status = app.staticTexts["listen-status"].firstMatch
+        XCTAssertTrue(status.exists(within: 5), app.debugDescription)
+        XCTAssertTrue(status.label.contains("Playing"), "Expected Playing status, got \(status.label)")
+
+        guard let playPause = reachable(app, "listen-play-pause") else {
+            return XCTFail("Expected play/pause button in topic player: \(app.debugDescription)")
+        }
+        playPause.tap()
+        XCTAssertTrue(poll(4, every: 0.1) { status.exists && status.label.contains("Paused") },
+                      "Expected Paused status, got \(status.label)")
+
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+
+        XCTAssertTrue(app.staticTexts["topic-chat-title"].firstMatch.exists(within: 10), app.debugDescription)
+        XCTAssertTrue(player.exists(within: 5), "Paused player must survive backgrounding in a topic")
+        XCTAssertTrue(poll(4, every: 0.1) { status.exists && status.label.contains("Paused") },
+                      "Expected Paused status after returning from background, got \(status.label)")
+
+        // Leaving the topic stops Listen.
+        let back = app.buttons["topic-back"].firstMatch
+        if back.exists(within: 3) {
+            back.tap()
+        }
+        let inboxRow = app.buttons["topics-inbox-row"].firstMatch
+        XCTAssertTrue(inboxRow.exists(within: 8), app.debugDescription)
+        inboxRow.tap()
+        XCTAssertTrue(poll(4, every: 0.1) { !player.exists },
+                      "Leaving the topic must stop the paused Listen player")
+    }
+
     /// A subagent's conversation opens in a sheet over the page and its composer.
     func testListenWithoutKeyShowsItsNoticeInAReadOnlySheet() {
         let app = launch(fixture: "no-key", ["HERDR_CHAT_UX_SUBAGENTS": "1"])
