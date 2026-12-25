@@ -103,11 +103,16 @@ public struct AgentWakeTracker: Equatable, Sendable {
 
     public init() {}
 
+    /// Fallback wake phase derived from `info` when no phase is tracked for a pane yet.
+    public static func fallbackPhase(for info: AgentInfo?) -> AgentWakePhase {
+        guard let info, info.isHibernated else { return .awake }
+        return .sleeping(sinceUnixMs: info.hibernatedSinceUnixMs)
+    }
+
     /// The current wake phase for `paneID`, falling back to `info` if no entry is tracked yet.
     public func phase(for paneID: String, fallback info: AgentInfo? = nil) -> AgentWakePhase {
         if let tracked = phases[paneID] { return tracked }
-        guard let info, info.isHibernated else { return .awake }
-        return .sleeping(sinceUnixMs: info.hibernatedSinceUnixMs)
+        return Self.fallbackPhase(for: info)
     }
 
     /// Reconciles one agent's tracked phase without touching other panes.

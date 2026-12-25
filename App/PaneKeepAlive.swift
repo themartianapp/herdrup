@@ -26,8 +26,7 @@ final class PaneWakeStore {
     func phase(for paneID: String, fallback info: AgentInfo? = nil) -> AgentWakePhase {
         let entry = entry(for: paneID)
         if let tracked = entry.phase { return tracked }
-        guard let info, info.isHibernated else { return .awake }
-        return .sleeping(sinceUnixMs: info.hibernatedSinceUnixMs)
+        return AgentWakeTracker.fallbackPhase(for: info)
     }
 
     func sync(agent: AgentInfo) {

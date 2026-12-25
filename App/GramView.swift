@@ -3392,14 +3392,13 @@ struct GramView: View {
 
     /// Sweeps currently on-screen unread rows through `readTracker`, retrying any whose
     /// earlier `gram.mark_read` failed transiently once their cooldown has elapsed (or after
-    /// `resetBackoff()`). Only runs once the feed has landed and the unfiltered inbox is active.
+    /// `resetBackoff()`). Only runs once the feed has landed and Saved is not showing.
     private func markVisibleUnreadIfNeeded() {
         guard GramReadTracker.canAutoMarkRead(
             didInitialScroll: didInitialScroll,
             isTabActive: isTabActive,
             mountsChat: scenePhase.mountsChat,
-            showingSaved: showingSaved,
-            isSearching: !search.isEmpty
+            showingSaved: showingSaved
         ) else { return }
         for message in readTracker.dueForMarkRead(visibleIDs: feedVisibility.rows, messages: messages) {
             markReadIfNeeded(message)
@@ -3417,8 +3416,7 @@ struct GramView: View {
             didInitialScroll: didInitialScroll,
             isTabActive: isTabActive,
             mountsChat: scenePhase.mountsChat,
-            showingSaved: showingSaved,
-            isSearching: !search.isEmpty
+            showingSaved: showingSaved
         ) else { return }
         guard let delay = readTracker.nextRetryDelay(visibleIDs: feedVisibility.rows, messages: messages) else {
             return
@@ -3557,8 +3555,7 @@ struct GramView: View {
             didInitialScroll: true,
             isTabActive: isTabActive,
             mountsChat: scenePhase.mountsChat,
-            showingSaved: showingSaved,
-            isSearching: !search.isEmpty
+            showingSaved: showingSaved
         ) else { return }
         if !unreadRuleCaptured { captureUnreadRule() }
         // Skip if already read, currently in flight, or inside its transient-failure cooldown.

@@ -270,7 +270,7 @@ struct SharedMachineHomeView: View {
         openingSyncedID = share.id
         Task {
             do {
-                _ = try await store.open(share)
+                try await store.open(share)
             } catch {
                 syncedOpenError = GuestDevice.describe(error, machine: share.machineLabel)
             }

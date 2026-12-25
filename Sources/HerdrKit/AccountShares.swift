@@ -33,8 +33,9 @@ public struct AccountShare: Equatable, Hashable, Sendable, Identifiable {
         self.agentName = agentName
         self.ownerName = ownerName
         self.machineLabel = machineLabel
-        self.folderID = folderID.flatMap { $0.isEmpty ? nil : $0 }
-        self.folderName = folderName.flatMap { $0.isEmpty ? nil : $0 }
+        let normalizedFolderID = folderID.flatMap { $0.isEmpty ? nil : $0 }
+        self.folderID = normalizedFolderID
+        self.folderName = normalizedFolderID != nil ? folderName.flatMap { $0.isEmpty ? nil : $0 } : nil
     }
 
     /// The account's item as a share to list; nil when its relay or node key can't be used.

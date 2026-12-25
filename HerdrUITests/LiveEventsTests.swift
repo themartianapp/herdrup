@@ -390,14 +390,7 @@ final class LiveEventsTests: XCTestCase {
 
     private func renders(_ app: XCUIApplication)
         -> (publications: Int, rows: Int, avatars: Int, panes: Int, home: Int, folders: Int, filters: Int) {
-        let label = app.staticTexts["roster-render-counters"].label
-        var values: [String: Int] = [:]
-        for pair in label.split(separator: " ") {
-            let parts = pair.split(separator: "=")
-            if parts.count == 2, let value = Int(parts[1]) { values[String(parts[0])] = value }
-        }
-        return (values["pub"] ?? -1, values["rows"] ?? -1, values["avatars"] ?? -1, values["panes"] ?? -1,
-                values["home"] ?? -1, values["folders"] ?? -1, values["filters"] ?? -1)
+        app.rosterRenderCounts()
     }
 
     /// The counters once they stop moving: a render the previous keystroke caused can land
