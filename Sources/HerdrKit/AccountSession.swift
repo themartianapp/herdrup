@@ -223,9 +223,9 @@ public actor AccountSession {
         let tokens: AccountTokens
         do {
             tokens = try await client.refresh(refreshToken: presented)
-        } catch AccountError.refused(let status, let code, _, _, _) where (400..<500).contains(status) && status != 429 {
+        } catch let error as AccountError where error.rejectsRefreshToken {
             // Refused for good: a revoked, expired or unknown session, or reuse detected.
-            if generation == started { end(code == "session_revoked" ? .sessionRevoked : .sessionEnded) }
+            if generation == started { end(error.code == "session_revoked" ? .sessionRevoked : .sessionEnded) }
             throw AccountError.signedOut
         }
         // Signed out (or in again) while this refresh ran: its tokens belong to no one.
@@ -234,15 +234,12 @@ public actor AccountSession {
         return tokens.accessToken
     }
 
-    /// Keeps a new pair: the refresh token goes to the store first, so a store failure leaves
-    /// this device without a session rather than with one it can't resume.
+    /// Keeps a new pair: the refresh token goes to the store first. A store failure keeps the
+    /// previous stored token and never adopts the new pair (the service accepts the old refresh
+    /// token again as long as the new pair was never used), so the caller gets a retryable error
+    /// and the session stays intact.
     private func adopt(_ tokens: AccountTokens, issuedAt: Date) throws {
-        do {
-            try store.saveRefreshToken(tokens.refreshToken)
-        } catch {
-            end(.sessionEnded)
-            throw error
-        }
+        try store.saveRefreshToken(tokens.refreshToken)
         loaded = true
         refreshToken = tokens.refreshToken
         accessToken = tokens.accessToken

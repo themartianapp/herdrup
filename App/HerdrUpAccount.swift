@@ -512,17 +512,20 @@ final class HerdrUpAccount: ObservableObject {
     }
 
     /// `AccountSession.onSignOut`, on the main actor (HerdrKit's guidance): statements and the
-    /// sync state go; the app's machines and prompts stay.
+    /// sync state go; the app's machines and prompts stay. When the session ended without the
+    /// user asking for it, account shares stay on the device too so nothing vanishes before
+    /// they sign back in.
     private func sessionEnded(_ reason: AccountSession.SignOutReason) {
         let wasSignedIn = signedIn
-        Task { await clearAfterSignOut() }
-        if wasSignedIn, reason == .sessionEnded || reason == .sessionRevoked {
+        let keepAccountShares = reason == .sessionEnded || reason == .sessionRevoked
+        Task { await clearAfterSignOut(keepAccountShares: keepAccountShares) }
+        if wasSignedIn, keepAccountShares {
             notice = AccountNotice(title: "Signed out of your HerdrUp account",
                                    message: "The account ended this session. Your machines and prompts stay on this \(Self.deviceKind); sign in again to sync.")
         }
     }
 
-    private func clearAfterSignOut() async {
+    private func clearAfterSignOut(keepAccountShares: Bool = false) async {
         syncLoop.cancel()
         await statements.clear()
         await McpConnectRouter.shared.clearAfterSignOut()
@@ -537,8 +540,11 @@ final class HerdrUpAccount: ObservableObject {
         }
         SavedStoresAccountLocal.forget(defaults)
         // The ledger stays with the shares: which account each belongs to, and leaves still
-        // to write (#849 review F1).
-        SharedMachinesStore.shared.setAccountShares([])
+        // to write (#849 review F1). Unopened account shares stay when the session ended on its
+        // own; an explicit sign-out or account deletion clears them.
+        if !keepAccountShares {
+            SharedMachinesStore.shared.setAccountShares([])
+        }
         accountID = nil
         forgetProfile()
         signedIn = false

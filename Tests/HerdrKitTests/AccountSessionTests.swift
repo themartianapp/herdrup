@@ -247,6 +247,134 @@ final class AccountSessionTests: XCTestCase {
         XCTAssertEqual(try store.loadRefreshToken(), StubTokens.refresh(0))
     }
 
+    func testProxyAndNonFinal4xxRefreshRepliesKeepTheSession() async throws {
+        let cases: [(status: Int, body: String, expectedCode: String)] = [
+            (403, "<html>Blocked by corporate proxy</html>", ""),
+            (404, "<html>Not found</html>", ""),
+            (408, "", ""),
+            (401, "<html>Captive portal login</html>", ""),
+            (401, #"{"error":"proxy_auth_required"}"#, "proxy_auth_required"),
+            (400, #"{"error":"bad_request"}"#, "bad_request"),
+        ]
+        for testCase in cases {
+            AccountServiceStub.reset()
+            let authority = StubAuthority()
+            authority.refreshReply = AccountServiceStub.Reply(status: testCase.status, body: testCase.body)
+            serveAccount(authority)
+            let store = InMemoryAccountTokenStore(refreshToken: StubTokens.refresh(0))
+            let signOuts = SignOuts()
+            let session = makeStubSession(store: store, onSignOut: { reason in signOuts.record(reason) })
+
+            do {
+                _ = try await session.account()
+                XCTFail("expected retryable refusal for HTTP \(testCase.status)")
+            } catch let error as AccountError {
+                XCTAssertNotEqual(error, .signedOut, "HTTP \(testCase.status) (\(testCase.expectedCode)) must not sign out")
+                if case .refused(let status, let code, _, _, _) = error {
+                    XCTAssertEqual(status, testCase.status)
+                    XCTAssertEqual(code, testCase.expectedCode)
+                } else {
+                    XCTFail("expected .refused for HTTP \(testCase.status), got \(error)")
+                }
+            }
+            XCTAssertEqual(try store.loadRefreshToken(), StubTokens.refresh(0),
+                           "HTTP \(testCase.status) must keep the stored refresh token")
+            XCTAssertEqual(signOuts.reasons, [], "HTTP \(testCase.status) must not trigger onSignOut")
+            let signedIn = try await session.isSignedIn()
+            XCTAssertTrue(signedIn, "HTTP \(testCase.status) must keep the session signed in")
+
+            // Once the proxy/network clears, the preserved token refreshes normally.
+            authority.refreshReply = nil
+            _ = try await session.account()
+            XCTAssertEqual(try store.loadRefreshToken(), StubTokens.refresh(1))
+        }
+    }
+
+    func testTokenExpiredRefreshRefusalSignsOut() async throws {
+        let authority = StubAuthority()
+        authority.refreshReply = .error(401, "token_expired")
+        serveAccount(authority)
+        let store = InMemoryAccountTokenStore(refreshToken: StubTokens.refresh(0))
+        let signOuts = SignOuts()
+        let session = makeStubSession(store: store, onSignOut: { reason in signOuts.record(reason) })
+
+        do {
+            _ = try await session.account()
+            XCTFail("expected signedOut")
+        } catch {
+            XCTAssertEqual(error as? AccountError, .signedOut)
+        }
+        XCTAssertEqual(signOuts.reasons, [.sessionEnded])
+        XCTAssertNil(try store.loadRefreshToken())
+    }
+
+    func testKeychainWriteFailureDuringRefreshKeepsOldTokenAndSession() async throws {
+        struct KeychainLockedError: Error, Equatable {}
+        final class FlakySaveTokenStore: AccountTokenStore, @unchecked Sendable {
+            private let lock = NSLock()
+            private var token: String?
+            var failSave = true
+
+            init(refreshToken: String?) { token = refreshToken }
+
+            func loadRefreshToken() throws -> String? {
+                lock.lock(); defer { lock.unlock() }
+                return token
+            }
+
+            func saveRefreshToken(_ token: String) throws {
+                lock.lock(); defer { lock.unlock() }
+                if failSave { throw KeychainLockedError() }
+                self.token = token
+            }
+
+            func deleteRefreshToken() throws {
+                lock.lock(); defer { lock.unlock() }
+                token = nil
+            }
+        }
+
+        let store = FlakySaveTokenStore(refreshToken: StubTokens.refresh(0))
+        let signOuts = SignOuts()
+        var refreshCalls = 0
+        AccountServiceStub.handler = { request in
+            switch request.path {
+            case "/v1/auth/refresh":
+                refreshCalls += 1
+                // Service accepts the old refresh token again while the previous pair was never used.
+                if request.json["refresh_token"] as? String == StubTokens.refresh(0) {
+                    return .json(200, StubTokens.pair(refreshCalls))
+                }
+                return .error(401, "invalid_token")
+            case "/v1/account":
+                return .json(200, ["account_id": "AccountAAAAAAAAAAAAAAA", "created_ms": 1_700_000_000_000])
+            default:
+                return .error(404, "not_found")
+            }
+        }
+        let session = AccountSession(client: AccountServiceStub.client(), store: store,
+                                     onSignOut: { reason in signOuts.record(reason) })
+
+        do {
+            _ = try await session.account()
+            XCTFail("expected Keychain write failure")
+        } catch {
+            XCTAssertEqual(error as? KeychainLockedError, KeychainLockedError())
+        }
+        XCTAssertEqual(try store.loadRefreshToken(), StubTokens.refresh(0), "old refresh token must stay in store")
+        XCTAssertEqual(signOuts.reasons, [], "Keychain write failure must not sign out")
+        let signedIn = try await session.isSignedIn()
+        XCTAssertTrue(signedIn)
+        let accountID = await session.currentAccountID
+        XCTAssertNil(accountID, "failed adopt must not install the new pair in memory")
+
+        // Once Keychain writes succeed again, the preserved old token retries and succeeds.
+        store.failSave = false
+        let info = try await session.account()
+        XCTAssertEqual(info.accountID, "AccountAAAAAAAAAAAAAAA")
+        XCTAssertEqual(try store.loadRefreshToken(), StubTokens.refresh(2))
+    }
+
     func testAccessTokenIsRefreshedBeforeItExpires() async throws {
         let authority = StubAuthority()
         serveAccount(authority)

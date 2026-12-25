@@ -97,13 +97,16 @@ struct GuestHomeView: View {
         /// Live folder share listing: current members (possibly empty) and whether deleted.
         case liveFolder([AgentRow], deleted: Bool)
         case offline
+        case signedOut
         case lost(String)
         case failed(String)
     }
 
+    @ObservedObject private var account = HerdrUpAccount.shared
     @State private var connection: GuestConnection?
     @State private var connectError: String?
     @State private var status: Status = .loading
+    @State private var showingSignIn = false
     /// Live folder metadata from `agent.list` for a dynamic folder share.
     @State private var liveFolder: GuestFolderInfo?
     /// Which folder member's pane is open, by terminal, and a tapped notification waiting for
@@ -137,6 +140,15 @@ struct GuestHomeView: View {
     /// Latest persisted view of this share (picks up live folder renames / deletions).
     private var liveAccess: GuestAccess {
         SharedMachinesStore.shared.access(id: access.id) ?? access
+    }
+
+    /// True once the account has a signed-in, enrolled session. Waiting for enrolment avoids a
+    /// transient `403 device_required` flash right after sign-in.
+    private var accountSessionReady: Bool {
+        guard account.signedIn else { return false }
+        if case .signingIn = account.busy { return false }
+        if account.enrolment == .enrolling { return false }
+        return true
     }
 
     private var folderTitle: String {
@@ -270,6 +282,34 @@ struct GuestHomeView: View {
         .task { await poll() }
         .onChange(of: statusSummary, initial: true) { _, summary in
             statusBoard?.summaries[access.id] = summary
+        }
+        .onChange(of: status == .signedOut, initial: true) { _, isSignedOut in
+            if isSignedOut {
+                statusBoard?.signedOutIDs.insert(access.id)
+            } else {
+                statusBoard?.signedOutIDs.remove(access.id)
+            }
+        }
+        .onChange(of: account.signedIn, initial: true) { _, isSignedIn in
+            if !isSignedIn && liveAccess.accountBound {
+                status = .signedOut
+            }
+        }
+        .onChange(of: accountSessionReady) { _, ready in
+            guard ready else { return }
+            if showingSignIn && account.notice == nil {
+                showingSignIn = false
+            }
+            switch status {
+            case .signedOut, .loading, .failed:
+                status = .loading
+                Task { await load() }
+            default:
+                break
+            }
+        }
+        .sheet(isPresented: $showingSignIn) {
+            HerdrUpAccountSheet { showingSignIn = false }
         }
         // Each connection registers this phone's push token with the host once it learns the
         // host's features, so the host holds the current token and Gram preference.
@@ -466,6 +506,9 @@ struct GuestHomeView: View {
                     message(icon: "wifi.slash", title: "\(liveAccess.machineLabel) is offline",
                             body: "\(targetName) will show here again when the machine is back.")
                         .transition(AppMotion.opacityTransition)
+                case .signedOut:
+                    GuestSignedOutNotice { showingSignIn = true }
+                        .transition(AppMotion.opacityTransition)
                 case .lost(let why):
                     message(icon: "person.crop.circle.badge.xmark", title: "\(targetName): access removed", body: why) {
                         removeShareButton.padding(.top, 6)
@@ -586,6 +629,7 @@ struct GuestHomeView: View {
             else if rows.isEmpty { "empty folder" }
             else { rows.count == 1 ? "1 agent" : "\(rows.count) agents" }
         case .offline: "offline"
+        case .signedOut: "signed out"
         case .lost: "access removed"
         case .failed: "can't reach"
         }
@@ -650,28 +694,7 @@ struct GuestHomeView: View {
     private func message<Extra: View>(
         icon: String, title: String, body: String, @ViewBuilder extra: () -> Extra = { EmptyView() }
     ) -> some View {
-        VStack(spacing: 0) {
-            Image(systemName: icon)
-                .font(.system(size: 18, weight: .semibold)).foregroundStyle(Palette.textDim)
-                .frame(width: 46, height: 46)
-                .background(Palette.surfaceRaised, in: Circle())
-                .padding(.bottom, 12)
-            Text(title)
-                .font(Typography.app(17, .semibold)).foregroundStyle(Palette.text)
-                .padding(.bottom, 6)
-            Text(body)
-                .font(Typography.app(14)).foregroundStyle(Palette.textDim).lineSpacing(3.5)
-            extra()
-        }
-        .multilineTextAlignment(.center)
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 20).padding(.vertical, 22)
-        .background(Palette.surface, in: RoundedRectangle(cornerRadius: 20))
-        .overlay(RoundedRectangle(cornerRadius: 20).stroke(Palette.hairline, lineWidth: 1))
-        .padding(.horizontal, 24).padding(.top, 26)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("guest-home-message")
+        GuestHomeMessage(icon: icon, title: title, bodyText: body, extra: extra)
     }
 
     private func poll() async {
@@ -689,10 +712,20 @@ struct GuestHomeView: View {
     }
 
     private func load() async {
+        let baseAccess = liveAccess
+        if baseAccess.accountBound {
+            if !account.signedIn {
+                status = .signedOut
+                return
+            }
+            if !accountSessionReady {
+                status = .loading
+                return
+            }
+        }
         guard let connection else { return }
         let client = connection.client
         let bindingModel = connection.agentBinding
-        let baseAccess = liveAccess
         let shareID = access.id
         // A notification waiting for its member is matched only against a listing asked for
         // after it arrived.
@@ -753,18 +786,17 @@ struct GuestHomeView: View {
         } catch {
             let current = (SharedMachinesStore.shared.access(id: access.id) ?? access)
                 .effective(with: connection.agentBinding.latest)
-            guard let guest = GuestError.classify(error) else {
-                status = .failed(GuestDevice.describe(error, machine: current.machineLabel))
-                return
-            }
             let targetName = current.isFolder ? "folder \(current.displayTitle)" : current.displayTitle
-            if guest.isAccessLost {
+            switch GuestShareFailureState.classify(error) {
+            case .signedOut:
+                status = .signedOut
+            case .lost:
                 folderNav.accessLost()
                 status = .lost("\(current.ownerName) no longer shares \(targetName) with you.")
-            } else if guest == .hostOffline {
+            case .offline:
                 status = .offline
-            } else {
-                status = .failed(GuestDevice.describe(guest, machine: current.machineLabel))
+            case .failed:
+                status = .failed(GuestDevice.describe(error, machine: current.machineLabel))
             }
         }
     }
@@ -772,5 +804,65 @@ struct GuestHomeView: View {
     private func leave() {
         SharedMachinesStore.shared.remove(access)
         onLeave()
+    }
+}
+
+/// The guest home's neutral notice card (shared by per-share notices and the machine-level
+/// signed-out notice).
+struct GuestHomeMessage<Extra: View>: View {
+    let icon: String
+    let title: String
+    let bodyText: String
+    @ViewBuilder let extra: () -> Extra
+
+    init(icon: String, title: String, bodyText: String, @ViewBuilder extra: () -> Extra = { EmptyView() }) {
+        self.icon = icon
+        self.title = title
+        self.bodyText = bodyText
+        self.extra = extra
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Image(systemName: icon)
+                .font(.system(size: 18, weight: .semibold)).foregroundStyle(Palette.textDim)
+                .frame(width: 46, height: 46)
+                .background(Palette.surfaceRaised, in: Circle())
+                .padding(.bottom, 12)
+            Text(title)
+                .font(Typography.app(17, .semibold)).foregroundStyle(Palette.text)
+                .padding(.bottom, 6)
+            Text(bodyText)
+                .font(Typography.app(14)).foregroundStyle(Palette.textDim).lineSpacing(3.5)
+            extra()
+        }
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 20).padding(.vertical, 22)
+        .background(Palette.surface, in: RoundedRectangle(cornerRadius: 20))
+        .overlay(RoundedRectangle(cornerRadius: 20).stroke(Palette.hairline, lineWidth: 1))
+        .padding(.horizontal, 24).padding(.top, 26)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("guest-home-message")
+    }
+}
+
+/// One notice for all account-bound shares on a machine (or a single share on its own home)
+/// when this device is signed out of HerdrUp.
+struct GuestSignedOutNotice: View {
+    let onSignIn: () -> Void
+
+    var body: some View {
+        GuestHomeMessage(
+            icon: "person.crop.circle",
+            title: "You're signed out",
+            bodyText: "Sign in to your HerdrUp account to open the agents shared with you."
+        ) {
+            Button("Sign in", action: onSignIn)
+                .buttonStyle(.capsule(.filled))
+                .padding(.top, 12)
+                .accessibilityIdentifier("guest-sign-in")
+        }
     }
 }

@@ -104,9 +104,27 @@ struct GuestMockTransport: HerdrTransport {
         ownerName: access.ownerName, agentName: "", agentTarget: "", endpoint: access.endpoint,
         acceptedAt: access.acceptedAt, folderID: "research", folderName: "Research")
 
+    /// `HERDR_MOCK_GUEST_ACCOUNT_BOUND`: `1` marks all seeded guest shares as account-bound;
+    /// `mixed` leaves `llm-opt` device-only and marks the remaining machine shares as
+    /// account-bound, for signed-out guest home tests.
+    private static var accountBoundMode: String? {
+        UITestConfig.environment["HERDR_MOCK_GUEST_ACCOUNT_BOUND"]
+    }
+
+    private static func applyingAccountBound(_ share: GuestAccess, bound: Bool) -> GuestAccess {
+        guard bound != share.accountBound else { return share }
+        return GuestAccess(
+            guestID: share.guestID, guestName: share.guestName, machineLabel: share.machineLabel,
+            ownerName: share.ownerName, agentName: share.agentName, agentTarget: share.agentTarget,
+            endpoint: share.endpoint, acceptedAt: share.acceptedAt, accountBound: bound,
+            folderID: share.folderID, folderName: share.folderName, folderDeleted: share.folderDeleted
+        )
+    }
+
     /// The share the `guest` screenshot mode seeds: Research under `HERDR_MOCK_GUEST_FOLDER=1`.
     static var homeAccess: GuestAccess {
-        UITestConfig.environment["HERDR_MOCK_GUEST_FOLDER"] == "1" ? folderAccess : access
+        let base = UITestConfig.environment["HERDR_MOCK_GUEST_FOLDER"] == "1" ? folderAccess : access
+        return applyingAccountBound(base, bound: accountBoundMode == "1")
     }
 
     /// `HERDR_MOCK_GUEST_ACCT=1`: the host takes HerdrUp accounts (`"acct": 1`), so Accept
@@ -148,14 +166,21 @@ struct GuestMockTransport: HerdrTransport {
     /// its row reads "Agent unavailable" while the share itself still exists. Under
     /// `HERDR_MOCK_GUEST_FOLDER=1` the folder share Research (llm-opt and enyo-ui) follows.
     static var machineAccesses: [GuestAccess] {
-        [access, share("g-enyo-a", target: "w2-4"), share("g-enyo-b", target: "w2-9")]
-            + (UITestConfig.environment["HERDR_MOCK_GUEST_FOLDER"] == "1" ? [folderAccess] : [])
+        let mode = accountBoundMode
+        let firstBound = mode == "1"
+        let restBound = mode == "1" || mode == "mixed"
+        return [
+            applyingAccountBound(access, bound: firstBound),
+            share("g-enyo-a", target: "w2-4", accountBound: restBound),
+            share("g-enyo-b", target: "w2-9", accountBound: restBound),
+        ] + (UITestConfig.environment["HERDR_MOCK_GUEST_FOLDER"] == "1"
+             ? [applyingAccountBound(folderAccess, bound: restBound)] : [])
     }
 
-    private static func share(_ guestID: String, target: String) -> GuestAccess {
+    private static func share(_ guestID: String, target: String, accountBound: Bool = false) -> GuestAccess {
         GuestAccess(guestID: guestID, guestName: access.guestName, machineLabel: access.machineLabel,
                     ownerName: access.ownerName, agentName: "enyo-ui", agentTarget: target,
-                    endpoint: access.endpoint, acceptedAt: access.acceptedAt)
+                    endpoint: access.endpoint, acceptedAt: access.acceptedAt, accountBound: accountBound)
     }
 
     /// A guest connection to the mock host as `share`, running scenario: what the guest

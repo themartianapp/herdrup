@@ -181,4 +181,84 @@ final class AccountSharesTests: XCTestCase {
         // Had the account kept it, the next sync would list it again with nothing to accept.
         XCTAssertFalse(poll(6, every: 0.5) { self.rows(app).count > 0 }, "the share left the account too")
     }
+
+    // MARK: Signed-out guest homes
+
+    func testSignedOutMachineHomeShowsOneNoticeAndReconnectsAfterSignIn() {
+        let app = XCUIApplication.launched(mock: "guestmachine", environment: [
+            "HERDR_MOCK_GUEST_ACCOUNT_BOUND": "1",
+            "HERDR_MOCK_STILL": "1",
+            "HERDR_MOCK_ACCOUNT_FEATURES": "native_sign_in,native_sign_in_google,devices,statements,sync,delete",
+        ])
+        XCTAssertTrue(app.staticTexts["You're signed out"].exists(within: 10),
+                      "machine home should show the signed-out notice")
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", "You're signed out")).count, 1,
+                       "all account-bound shares on one machine collapse into one notice")
+        XCTAssertEqual(app.buttons.matching(identifier: "guest-sign-in").count, 1,
+                       "all account-bound shares on one machine share one Sign in button")
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Can\\'t reach'")).count, 0,
+                       "signed-out shares must not show Can't reach cards")
+        XCTAssertEqual(app.buttons.matching(identifier: "guest-agent-row").count, 0)
+
+        let signIn = app.buttons["guest-sign-in"]
+        XCTAssertTrue(signIn.waitForHittable(timeout: 10), "notice should offer a Sign in button")
+        signIn.tap()
+
+        let google = app.buttons["account-continue-google"]
+        XCTAssertTrue(google.waitForHittable(timeout: 10), "Sign in should open the existing account sign-in sheet")
+        google.tap()
+
+        XCTAssertTrue(poll(15, every: 0.3) { app.buttons.matching(identifier: "guest-agent-row").count == 3 },
+                      "all three shares should connect automatically after signing in")
+        XCTAssertFalse(app.staticTexts["You're signed out"].exists, "signed-out notice should clear after sign-in")
+    }
+
+    func testSignedOutMachineHomeKeepsDeviceOnlySharesVisible() {
+        let app = XCUIApplication.launched(mock: "guestmachine", environment: [
+            "HERDR_MOCK_GUEST_ACCOUNT_BOUND": "mixed",
+            "HERDR_MOCK_STILL": "1",
+            "HERDR_MOCK_ACCOUNT_FEATURES": "native_sign_in,native_sign_in_google,devices,statements,sync,delete",
+        ])
+        XCTAssertTrue(app.staticTexts["You're signed out"].exists(within: 10),
+                      "account-bound shares should show one signed-out notice")
+        XCTAssertTrue(poll(10, every: 0.3) { app.buttons.matching(identifier: "guest-agent-row").count == 1 },
+                      "device-only share should stay visible alongside the signed-out notice")
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", "You're signed out")).count, 1)
+        XCTAssertEqual(app.buttons.matching(identifier: "guest-sign-in").count, 1)
+
+        let signIn = app.buttons["guest-sign-in"]
+        XCTAssertTrue(signIn.waitForHittable(timeout: 10))
+        signIn.tap()
+
+        let google = app.buttons["account-continue-google"]
+        XCTAssertTrue(google.waitForHittable(timeout: 10))
+        google.tap()
+
+        XCTAssertTrue(poll(15, every: 0.3) { app.buttons.matching(identifier: "guest-agent-row").count == 3 },
+                      "account-bound shares should connect alongside the device-only share after sign-in")
+        XCTAssertFalse(app.staticTexts["You're signed out"].exists)
+    }
+
+    func testSignedOutSingleShareHomeShowsNoticeAndReconnectsAfterSignIn() {
+        let app = XCUIApplication.launched(mock: "guest", environment: [
+            "HERDR_MOCK_GUEST_ACCOUNT_BOUND": "1",
+            "HERDR_MOCK_STILL": "1",
+            "HERDR_MOCK_ACCOUNT_FEATURES": "native_sign_in,native_sign_in_google,devices,statements,sync,delete",
+        ])
+        XCTAssertTrue(app.staticTexts["You're signed out"].exists(within: 10),
+                      "single share home should show the signed-out notice")
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Can\\'t reach'")).count, 0)
+
+        let signIn = app.buttons["guest-sign-in"]
+        XCTAssertTrue(signIn.waitForHittable(timeout: 10))
+        signIn.tap()
+
+        let google = app.buttons["account-continue-google"]
+        XCTAssertTrue(google.waitForHittable(timeout: 10))
+        google.tap()
+
+        XCTAssertTrue(app.buttons["guest-agent-row"].exists(within: 15),
+                      "single share should connect automatically after signing in")
+        XCTAssertFalse(app.staticTexts["You're signed out"].exists)
+    }
 }
