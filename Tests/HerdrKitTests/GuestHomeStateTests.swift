@@ -37,10 +37,17 @@ final class GuestHomeStateTests: XCTestCase {
     // MARK: Error state classification
 
     func testSignedOutErrorsClassifyAsSignedOutNotFailed() {
-        XCTAssertEqual(GuestShareFailureState.classify(GuestError.accountStatement(.signedOut)), .signedOut)
-        XCTAssertEqual(GuestShareFailureState.classify(GuestError.refused(.accountRequired)), .signedOut)
-        XCTAssertEqual(GuestShareFailureState.classify(AccountError.signedOut), .signedOut)
-        XCTAssertEqual(GuestShareFailureState.classify(AccountStatementFailure.signedOut), .signedOut)
+        XCTAssertEqual(GuestShareFailureState.classify(GuestError.accountStatement(.signedOut), accountSignedIn: false), .signedOut)
+        XCTAssertEqual(GuestShareFailureState.classify(GuestError.refused(.accountRequired), accountSignedIn: false), .signedOut)
+        XCTAssertEqual(GuestShareFailureState.classify(AccountError.signedOut, accountSignedIn: false), .signedOut)
+        XCTAssertEqual(GuestShareFailureState.classify(AccountStatementFailure.signedOut, accountSignedIn: false), .signedOut)
+    }
+
+    func testAccountRequiredWhileSignedInIsAccountCheckFailedNotSignedOut() {
+        XCTAssertEqual(GuestShareFailureState.classify(GuestError.refused(.accountRequired), accountSignedIn: true),
+                       .accountCheckFailed)
+        XCTAssertEqual(GuestShareFailureState.classify(GuestError.refused(.accountRequired), accountSignedIn: false),
+                       .signedOut)
     }
 
     func testOtherErrorsKeepTheirOwnStates() {
@@ -110,34 +117,43 @@ final class GuestHomeStateTests: XCTestCase {
         XCTAssertFalse(signedIn.showsSignedOutNotice)
     }
 
-    func testRuntimeSignedOutPeerIDCollapsesEvenIfAccountBoundFlagWasFalse() {
+    func testRuntimeSignedOutPeerIDCollapsesOnlyWhileSignedOut() {
         let peer = access(id: "g-legacy", agent: "legacy", accountBound: false)
-        let partition = SharedMachineHomePartition(peers: [peer], accountSignedIn: false, signedOutPeerIDs: [peer.id])
-        XCTAssertTrue(partition.activePeers.isEmpty)
-        XCTAssertEqual(partition.signedOutPeers.map(\.guestID), ["g-legacy"])
-        XCTAssertTrue(partition.showsSignedOutNotice)
+        let signedOut = SharedMachineHomePartition(peers: [peer], accountSignedIn: false, signedOutPeerIDs: [peer.id])
+        XCTAssertTrue(signedOut.activePeers.isEmpty)
+        XCTAssertEqual(signedOut.signedOutPeers.map(\.guestID), ["g-legacy"])
+        XCTAssertTrue(signedOut.showsSignedOutNotice)
+
+        // Signed in: never collapse into "You're signed out", even if signedOutPeerIDs contains the peer.
+        let signedIn = SharedMachineHomePartition(peers: [peer], accountSignedIn: true, signedOutPeerIDs: [peer.id])
+        XCTAssertEqual(signedIn.activePeers.map(\.guestID), ["g-legacy"])
+        XCTAssertTrue(signedIn.signedOutPeers.isEmpty)
+        XCTAssertFalse(signedIn.showsSignedOutNotice)
     }
 
-    func testGroupByMachinePartitionsEachMachineIndependently() {
-        let machineA = endpoint(hostID: "HostAAAAAAAAAAAAAAAAAA", keyByte: 1)
-        let machineB = endpoint(hostID: "HostBBBBBBBBBBBBBBBBBB", keyByte: 2)
-        let peers = [
-            access(id: "a1", agent: "a1", endpoint: machineA, accountBound: true),
-            access(id: "b1", agent: "b1", endpoint: machineB, accountBound: false),
-            access(id: "a2", agent: "a2", endpoint: machineA, accountBound: true),
-            access(id: "b2", agent: "b2", endpoint: machineB, accountBound: true),
-        ]
+    func testHeldPeerStaysActiveWhenSessionEndsUntilPaneCloses() {
+        let bound1 = access(id: "g-acct-1", agent: "acct-1", accountBound: true)
+        let bound2 = access(id: "g-acct-2", agent: "acct-2", accountBound: true)
 
-        let groups = SharedMachineHomePartition.groupByMachine(peers: peers, accountSignedIn: false)
-        XCTAssertEqual(groups.count, 2)
-        XCTAssertEqual(groups[0].machine, SharedMachineHomePartition.MachineKey(machineA))
-        XCTAssertTrue(groups[0].partition.activePeers.isEmpty)
-        XCTAssertEqual(groups[0].partition.signedOutPeers.map(\.guestID), ["a1", "a2"])
-        XCTAssertTrue(groups[0].partition.showsSignedOutNotice)
+        // Pane is open on bound1 while the session ends: bound1 stays mounted so its draft survives,
+        // while bound2 collapses into the single signed-out notice.
+        let whileOpen = SharedMachineHomePartition(
+            peers: [bound1, bound2],
+            accountSignedIn: false,
+            heldPeerIDs: [bound1.id]
+        )
+        XCTAssertEqual(whileOpen.activePeers.map(\.guestID), ["g-acct-1"])
+        XCTAssertEqual(whileOpen.signedOutPeers.map(\.guestID), ["g-acct-2"])
+        XCTAssertTrue(whileOpen.showsSignedOutNotice)
 
-        XCTAssertEqual(groups[1].machine, SharedMachineHomePartition.MachineKey(machineB))
-        XCTAssertEqual(groups[1].partition.activePeers.map(\.guestID), ["b1"])
-        XCTAssertEqual(groups[1].partition.signedOutPeers.map(\.guestID), ["b2"])
-        XCTAssertTrue(groups[1].partition.showsSignedOutNotice)
+        // Once the pane closes and releases its hold, bound1 joins the signed-out notice too.
+        let afterClose = SharedMachineHomePartition(
+            peers: [bound1, bound2],
+            accountSignedIn: false,
+            heldPeerIDs: []
+        )
+        XCTAssertTrue(afterClose.activePeers.isEmpty)
+        XCTAssertEqual(afterClose.signedOutPeers.map(\.guestID), ["g-acct-1", "g-acct-2"])
+        XCTAssertTrue(afterClose.showsSignedOutNotice)
     }
 }

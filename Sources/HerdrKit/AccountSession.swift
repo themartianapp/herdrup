@@ -180,10 +180,10 @@ public actor AccountSession {
     }
 
     /// Removes a device. Removing this session's own device (`current`) ends this session on
-    /// the service, so it signs out here too.
+    /// the service, so it signs out here too as a deliberate user sign-out.
     public func removeDevice(_ device: AccountDevice) async throws {
         try await authorized { [client] in try await client.removeDevice(id: device.id, accessToken: $0) }
-        if device.current { end(.sessionEnded) }
+        if device.current { end(.user) }
     }
 
     // MARK: Tokens
@@ -235,9 +235,10 @@ public actor AccountSession {
     }
 
     /// Keeps a new pair: the refresh token goes to the store first. A store failure keeps the
-    /// previous stored token and never adopts the new pair (the service accepts the old refresh
-    /// token again as long as the new pair was never used), so the caller gets a retryable error
-    /// and the session stays intact.
+    /// previous stored token and never adopts the new pair, so the caller gets a retryable error
+    /// instead of losing the session immediately. Once the service allows reusing the replaced
+    /// refresh token until the new pair is first used (#1523), the next retry recovers cleanly;
+    /// on an older service without #1523, the next retry is refused as reuse and ends the session.
     private func adopt(_ tokens: AccountTokens, issuedAt: Date) throws {
         try store.saveRefreshToken(tokens.refreshToken)
         loaded = true

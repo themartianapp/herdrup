@@ -446,7 +446,8 @@ final class AccountSessionTests: XCTestCase {
             return .noContent
         }
         let store = InMemoryAccountTokenStore(refreshToken: StubTokens.refresh(0))
-        let session = makeStubSession(store: store)
+        let signOuts = SignOuts()
+        let session = makeStubSession(store: store, onSignOut: { reason in signOuts.record(reason) })
         let current = try JSONDecoder().decode(AccountDevice.self, from: Data("""
             {"id":"DeviceAAAAAAAAAAAAAAAA","name":"iPhone","platform":"ios","device_pub":"x","created_ms":1,"current":true}
             """.utf8))
@@ -456,5 +457,6 @@ final class AccountSessionTests: XCTestCase {
         XCTAssertEqual(AccountServiceStub.requests.last?.method, "DELETE")
         XCTAssertEqual(AccountServiceStub.requests.last?.path, "/v1/devices/DeviceAAAAAAAAAAAAAAAA")
         XCTAssertNil(try store.loadRefreshToken())
+        XCTAssertEqual(signOuts.reasons, [.user], "removing this device yourself is a deliberate sign-out")
     }
 }

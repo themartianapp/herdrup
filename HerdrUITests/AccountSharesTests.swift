@@ -199,6 +199,7 @@ final class AccountSharesTests: XCTestCase {
         XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Can\\'t reach'")).count, 0,
                        "signed-out shares must not show Can't reach cards")
         XCTAssertEqual(app.buttons.matching(identifier: "guest-agent-row").count, 0)
+        shot(app, "shares-signed-out-machine")
 
         let signIn = app.buttons["guest-sign-in"]
         XCTAssertTrue(signIn.waitForHittable(timeout: 10), "notice should offer a Sign in button")
@@ -225,6 +226,7 @@ final class AccountSharesTests: XCTestCase {
                       "device-only share should stay visible alongside the signed-out notice")
         XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", "You're signed out")).count, 1)
         XCTAssertEqual(app.buttons.matching(identifier: "guest-sign-in").count, 1)
+        shot(app, "shares-signed-out-mixed")
 
         let signIn = app.buttons["guest-sign-in"]
         XCTAssertTrue(signIn.waitForHittable(timeout: 10))
@@ -248,6 +250,7 @@ final class AccountSharesTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["You're signed out"].exists(within: 10),
                       "single share home should show the signed-out notice")
         XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Can\\'t reach'")).count, 0)
+        shot(app, "shares-signed-out-single")
 
         let signIn = app.buttons["guest-sign-in"]
         XCTAssertTrue(signIn.waitForHittable(timeout: 10))

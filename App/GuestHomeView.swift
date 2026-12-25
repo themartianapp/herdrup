@@ -98,6 +98,7 @@ struct GuestHomeView: View {
         case liveFolder([AgentRow], deleted: Bool)
         case offline
         case signedOut
+        case accountCheckFailed
         case lost(String)
         case failed(String)
     }
@@ -140,15 +141,6 @@ struct GuestHomeView: View {
     /// Latest persisted view of this share (picks up live folder renames / deletions).
     private var liveAccess: GuestAccess {
         SharedMachinesStore.shared.access(id: access.id) ?? access
-    }
-
-    /// True once the account has a signed-in, enrolled session. Waiting for enrolment avoids a
-    /// transient `403 device_required` flash right after sign-in.
-    private var accountSessionReady: Bool {
-        guard account.signedIn else { return false }
-        if case .signingIn = account.busy { return false }
-        if account.enrolment == .enrolling { return false }
-        return true
     }
 
     private var folderTitle: String {
@@ -295,13 +287,13 @@ struct GuestHomeView: View {
                 status = .signedOut
             }
         }
-        .onChange(of: accountSessionReady) { _, ready in
+        .onChange(of: account.sessionReady) { _, ready in
             guard ready else { return }
             if showingSignIn && account.notice == nil {
                 showingSignIn = false
             }
             switch status {
-            case .signedOut, .loading, .failed:
+            case .signedOut, .accountCheckFailed, .loading, .failed:
                 status = .loading
                 Task { await load() }
             default:
@@ -509,6 +501,19 @@ struct GuestHomeView: View {
                 case .signedOut:
                     GuestSignedOutNotice { showingSignIn = true }
                         .transition(AppMotion.opacityTransition)
+                case .accountCheckFailed:
+                    message(icon: "person.crop.circle.badge.exclamationmark",
+                            title: "Couldn't confirm your account",
+                            body: "\(liveAccess.machineLabel) asked for your HerdrUp account for \(targetName). Try again in a moment.") {
+                        Button("Try again") {
+                            status = .loading
+                            Task { await load() }
+                        }
+                        .buttonStyle(.capsule(.secondary))
+                        .padding(.top, 12)
+                        .accessibilityIdentifier("guest-try-again")
+                    }
+                    .transition(AppMotion.opacityTransition)
                 case .lost(let why):
                     message(icon: "person.crop.circle.badge.xmark", title: "\(targetName): access removed", body: why) {
                         removeShareButton.padding(.top, 6)
@@ -630,6 +635,7 @@ struct GuestHomeView: View {
             else { rows.count == 1 ? "1 agent" : "\(rows.count) agents" }
         case .offline: "offline"
         case .signedOut: "signed out"
+        case .accountCheckFailed: "account check failed"
         case .lost: "access removed"
         case .failed: "can't reach"
         }
@@ -718,7 +724,7 @@ struct GuestHomeView: View {
                 status = .signedOut
                 return
             }
-            if !accountSessionReady {
+            if !account.sessionReady {
                 status = .loading
                 return
             }
@@ -787,9 +793,11 @@ struct GuestHomeView: View {
             let current = (SharedMachinesStore.shared.access(id: access.id) ?? access)
                 .effective(with: connection.agentBinding.latest)
             let targetName = current.isFolder ? "folder \(current.displayTitle)" : current.displayTitle
-            switch GuestShareFailureState.classify(error) {
+            switch GuestShareFailureState.classify(error, accountSignedIn: account.signedIn) {
             case .signedOut:
                 status = .signedOut
+            case .accountCheckFailed:
+                status = .accountCheckFailed
             case .lost:
                 folderNav.accessLost()
                 status = .lost("\(current.ownerName) no longer shares \(targetName) with you.")
@@ -813,13 +821,13 @@ struct GuestHomeMessage<Extra: View>: View {
     let icon: String
     let title: String
     let bodyText: String
-    @ViewBuilder let extra: () -> Extra
+    let extra: Extra
 
     init(icon: String, title: String, bodyText: String, @ViewBuilder extra: () -> Extra = { EmptyView() }) {
         self.icon = icon
         self.title = title
         self.bodyText = bodyText
-        self.extra = extra
+        self.extra = extra()
     }
 
     var body: some View {
@@ -834,7 +842,7 @@ struct GuestHomeMessage<Extra: View>: View {
                 .padding(.bottom, 6)
             Text(bodyText)
                 .font(Typography.app(14)).foregroundStyle(Palette.textDim).lineSpacing(3.5)
-            extra()
+            extra
         }
         .multilineTextAlignment(.center)
         .fixedSize(horizontal: false, vertical: true)

@@ -6,8 +6,12 @@ import Foundation
 /// (`.failed`): the machine itself is fine, and the UI offers Sign in instead of a
 /// per-share error card.
 public enum GuestShareFailureState: Equatable, Sendable {
-    /// The share needs a signed-in HerdrUp account.
+    /// The share needs a signed-in HerdrUp account and this device is signed out.
     case signedOut
+    /// The host asked for the HerdrUp account while this device is already signed in
+    /// (for example, a share saved locally without its account flag). Offer Try again
+    /// instead of telling a signed-in user they are signed out.
+    case accountCheckFailed
     /// The host is offline.
     case offline
     /// Access was revoked or this device was removed from the share.
@@ -16,13 +20,15 @@ public enum GuestShareFailureState: Equatable, Sendable {
     case failed
 
     /// Classifies an error thrown while loading a guest share.
-    public static func classify(_ error: Error) -> GuestShareFailureState {
+    public static func classify(_ error: Error, accountSignedIn: Bool = false) -> GuestShareFailureState {
         if case AccountError.signedOut = error { return .signedOut }
         if case AccountStatementFailure.signedOut = error { return .signedOut }
         guard let guest = GuestError.classify(error) else { return .failed }
         switch guest {
-        case .accountStatement(.signedOut), .refused(.accountRequired):
+        case .accountStatement(.signedOut):
             return .signedOut
+        case .refused(.accountRequired):
+            return accountSignedIn ? .accountCheckFailed : .signedOut
         case .hostOffline:
             return .offline
         default:
@@ -35,35 +41,8 @@ public enum GuestShareFailureState: Equatable, Sendable {
 /// visible as normal rows vs. shares that need a signed-in HerdrUp account and collapse
 /// into ONE machine-level "You're signed out" notice.
 public struct SharedMachineHomePartition: Equatable, Sendable {
-    /// Machine identity: host id plus host public key (display labels are not unique).
-    public struct MachineKey: Hashable, Sendable {
-        public let hostID: String
-        public let hostPublicKey: Data
-
-        public init(hostID: String, hostPublicKey: Data) {
-            self.hostID = hostID
-            self.hostPublicKey = hostPublicKey
-        }
-
-        public init(_ endpoint: RelayEndpoint) {
-            self.hostID = endpoint.hostID
-            self.hostPublicKey = endpoint.hostPublicKey
-        }
-    }
-
-    /// One machine's grouped partition.
-    public struct MachineGroup: Equatable, Sendable {
-        public let machine: MachineKey
-        public let partition: SharedMachineHomePartition
-
-        public init(machine: MachineKey, partition: SharedMachineHomePartition) {
-            self.machine = machine
-            self.partition = partition
-        }
-    }
-
-    /// Opened shares on this machine that render normally (device-only shares, or all
-    /// shares when signed in).
+    /// Opened shares on this machine that render normally (device-only shares, peers
+    /// currently holding an open pane, or all shares when signed in).
     public let activePeers: [GuestAccess]
     /// Opened shares on this machine that currently need the user to sign in.
     public let signedOutPeers: [GuestAccess]
@@ -79,11 +58,13 @@ public struct SharedMachineHomePartition: Equatable, Sendable {
     }
 
     public init(peers: [GuestAccess], synced: [AccountShare] = [], accountSignedIn: Bool,
-                signedOutPeerIDs: Set<GuestAccess.ID> = []) {
+                signedOutPeerIDs: Set<GuestAccess.ID> = [],
+                heldPeerIDs: Set<GuestAccess.ID> = []) {
         var active: [GuestAccess] = []
         var signedOut: [GuestAccess] = []
         for peer in peers {
-            if (!accountSignedIn && peer.accountBound) || signedOutPeerIDs.contains(peer.id) {
+            let needsSignIn = !accountSignedIn && (peer.accountBound || signedOutPeerIDs.contains(peer.id))
+            if needsSignIn && !heldPeerIDs.contains(peer.id) {
                 signedOut.append(peer)
             } else {
                 active.append(peer)
@@ -97,46 +78,6 @@ public struct SharedMachineHomePartition: Equatable, Sendable {
         } else {
             self.activeSynced = []
             self.signedOutSynced = synced
-        }
-    }
-
-    /// Groups shares across one or more machines by `(hostID, hostPublicKey)` in first-seen
-    /// order and partitions each machine independently.
-    public static func groupByMachine(
-        peers: [GuestAccess],
-        synced: [AccountShare] = [],
-        accountSignedIn: Bool,
-        signedOutPeerIDs: Set<GuestAccess.ID> = []
-    ) -> [MachineGroup] {
-        var order: [MachineKey] = []
-        var peersByMachine: [MachineKey: [GuestAccess]] = [:]
-        var syncedByMachine: [MachineKey: [AccountShare]] = [:]
-
-        for peer in peers {
-            let key = MachineKey(peer.endpoint)
-            if peersByMachine[key] == nil && syncedByMachine[key] == nil {
-                order.append(key)
-            }
-            peersByMachine[key, default: []].append(peer)
-        }
-        for share in synced {
-            let key = MachineKey(share.endpoint)
-            if peersByMachine[key] == nil && syncedByMachine[key] == nil {
-                order.append(key)
-            }
-            syncedByMachine[key, default: []].append(share)
-        }
-
-        return order.map { key in
-            MachineGroup(
-                machine: key,
-                partition: SharedMachineHomePartition(
-                    peers: peersByMachine[key] ?? [],
-                    synced: syncedByMachine[key] ?? [],
-                    accountSignedIn: accountSignedIn,
-                    signedOutPeerIDs: signedOutPeerIDs
-                )
-            )
         }
     }
 }

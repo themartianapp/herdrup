@@ -61,20 +61,11 @@ struct SharedMachineHomeView: View {
         homeSwitch.singleHome(peers: peers, syncedCount: syncedShares.count)
     }
 
-    /// True once sign-in and device enrolment have settled so the sign-in sheet can dismiss
-    /// cleanly and shares can reconnect.
-    private var accountReady: Bool {
-        guard account.signedIn else { return false }
-        if case .signingIn = account.busy { return false }
-        if account.enrolment == .enrolling { return false }
-        return true
-    }
-
     var body: some View {
         shell
             .onChange(of: store.machines, initial: true) { _, machines in inbox.sync(machines) }
             .onChange(of: peers.map(\.id)) { _, ids in homeSwitch.prune(livePeers: ids) }
-            .onChange(of: accountReady) { _, ready in
+            .onChange(of: account.sessionReady) { _, ready in
                 guard ready else { return }
                 statuses.signedOutIDs.removeAll()
                 if showingSignIn && account.notice == nil {
@@ -123,7 +114,8 @@ struct SharedMachineHomeView: View {
                 peers: peers,
                 synced: synced,
                 accountSignedIn: account.signedIn,
-                signedOutPeerIDs: statuses.signedOutIDs
+                signedOutPeerIDs: statuses.signedOutIDs,
+                heldPeerIDs: homeSwitch.heldPeerIDs
             )
             let signedOutPeerIDs = Set(partition.signedOutPeers.map(\.id))
             TabView(selection: $tab) {

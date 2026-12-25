@@ -75,6 +75,16 @@ final class HerdrUpAccount: ObservableObject {
     func isPresentingNotice(root: Bool = false) -> Bool {
         notice != nil && !(root && screenVisible)
     }
+
+    /// True once the account has a signed-in, enrolled session (not mid-sign-in or
+    /// mid-enrolment), so sign-in sheets can dismiss cleanly and account-bound shares can
+    /// reconnect without a transient `403 device_required` flash.
+    var sessionReady: Bool {
+        guard signedIn else { return false }
+        if case .signingIn = busy { return false }
+        if enrolment == .enrolling { return false }
+        return true
+    }
     /// Sign-ins started since launch: the number `signIn()` checks before touching `busy`.
     private var signInAttempts = 0
     #if DEBUG
