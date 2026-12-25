@@ -390,12 +390,51 @@ describe("sessions", () => {
     expect((await refresh(second.refresh_token)).status).toBe(200);
   });
 
-  it("treats a rotated-away refresh token as stolen and ends the whole session", async () => {
+  it("treats a rotated-away refresh token as stolen once the new pair was used, and ends the whole session", async () => {
     const first = await signIn("google");
     const second = await (await refresh(first.refresh_token)).json<Tokens>();
+    expect((await get("/v1/account", second.access_token)).status).toBe(200);
     expect(await rejection(await refresh(first.refresh_token))).toEqual({ status: 401, error: "session_revoked" });
     expect(await rejection(await refresh(second.refresh_token))).toEqual({ status: 401, error: "invalid_token" });
     expect((await get("/v1/account", second.access_token)).status).toBe(401);
+  });
+
+  it("keeps the session when the answers to a refresh are lost, however often", async () => {
+    const first = await signIn("apple");
+    await refresh(first.refresh_token);
+    await refresh(first.refresh_token);
+    const response = await refresh(first.refresh_token);
+    expect(response.status).toBe(200);
+    const arrived = await response.json<Tokens>();
+    const calls = await Promise.all([get("/v1/account", arrived.access_token), get("/v1/account", arrived.access_token)]);
+    expect(calls.map((call) => call.status)).toEqual([200, 200]);
+    // It arrived and was used: the first token is spent for good now.
+    expect(await rejection(await refresh(first.refresh_token))).toEqual({ status: 401, error: "session_revoked" });
+  });
+
+  it("lets only the last answer to a retried refresh live, and ends the session when an earlier one shows up", async () => {
+    const first = await signIn("apple");
+    const lost = await (await refresh(first.refresh_token)).json<Tokens>();
+    const arrived = await (await refresh(first.refresh_token)).json<Tokens>();
+    expect((await get("/v1/account", lost.access_token)).status).toBe(401);
+    expect((await get("/v1/account", arrived.access_token)).status).toBe(200);
+    expect(await rejection(await refresh(lost.refresh_token))).toEqual({ status: 401, error: "session_revoked" });
+    expect((await get("/v1/account", arrived.access_token)).status).toBe(401);
+  });
+
+  it("ignores a kept predecessor when a build that doesn't know it has rotated since", async () => {
+    const first = await signIn("apple");
+    await refresh(first.refresh_token);
+    await env.DB.prepare("UPDATE sessions SET refresh_hash = 'rotated by the old build' WHERE id = ?").bind(first.refresh_token.split(".")[1]).run();
+    expect(await rejection(await refresh(first.refresh_token))).toEqual({ status: 401, error: "session_revoked" });
+  });
+
+  it("refuses a retried refresh token after its own expiry, leaving the session", async () => {
+    const first = await signIn("apple");
+    const second = await (await refresh(first.refresh_token)).json<Tokens>();
+    await env.DB.prepare("UPDATE spent_refresh_tokens SET exp_ms = 1 WHERE session_id = ?").bind(first.refresh_token.split(".")[1]).run();
+    expect(await rejection(await refresh(first.refresh_token))).toEqual({ status: 401, error: "invalid_token" });
+    expect((await get("/v1/account", second.access_token)).status).toBe(200);
   });
 
   it("revokes the session when any earlier refresh token comes back, not just the last one", async () => {
@@ -428,16 +467,14 @@ describe("sessions", () => {
     expect(row?.last_seen_day).toBe(dayOf(Date.now()));
   });
 
-  it("lets the first of two racing refreshes win and revokes the session for the second", async () => {
+  it("answers two racing refreshes, and one of the two pairs carries the session on", async () => {
     const tokens = await signIn("apple");
     const answers = await Promise.all([refresh(tokens.refresh_token), refresh(tokens.refresh_token)]);
-    const statuses = answers.map((answer) => answer.status).sort();
-    expect(statuses).toEqual([200, 401]);
-    const winner = await answers.find((answer) => answer.status === 200)!.json<Tokens>();
-    const loser = await answers.find((answer) => answer.status === 401)!.json<{ error: string }>();
-    expect(loser.error).toBe("session_revoked");
-    expect((await get("/v1/account", winner.access_token)).status).toBe(401);
-    expect(await rejection(await refresh(winner.refresh_token))).toEqual({ status: 401, error: "invalid_token" });
+    expect(answers.map((answer) => answer.status)).toEqual([200, 200]);
+    const pairs = await Promise.all(answers.map((answer) => answer.json<Tokens>()));
+    const statuses = [];
+    for (const pair of pairs) statuses.push((await get("/v1/account", pair.access_token)).status);
+    expect(statuses.sort()).toEqual([200, 401]);
   });
 
   it("refuses unknown, malformed and expired refresh tokens without touching the session", async () => {
