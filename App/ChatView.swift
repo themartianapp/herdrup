@@ -36,6 +36,15 @@ struct ChatSuggestionProblem: Equatable {
     let message: String
 }
 
+/// Owns an `@Observable` `ChatModel` inside a `@StateObject` so SwiftUI's autoclosure builds
+/// the model once per view identity rather than allocating and discarding a fresh `ChatModel`
+/// on every view init (as `@State(initialValue:)` does).
+@MainActor
+final class ChatModelOwner: ObservableObject {
+    let model: ChatModel
+    init(_ model: ChatModel) { self.model = model }
+}
+
 /// The Chat view's state for SwiftUI: HerdrKit's `TranscriptStore` republished, plus the
 /// in-flight answer. Owned by the page (not the `ChatView`), so switching to the Terminal
 /// and back keeps what was loaded.
@@ -219,11 +228,7 @@ final class ChatModel {
 
     @ObservationIgnored private var openWaitTracker = ChatOpenWaitTracker(recorder: .shared)
 
-    /// A transcript is on screen, from the server or the disk cache; a later failed refresh
-    /// leaves it there.
-    private var hasLoadedTranscript: Bool { store.hasSnapshot || store.isShowingCached }
-
-    func noteVisible() { openWaitTracker.noteVisible(loaded: hasLoadedTranscript) }
+    func noteVisible() { openWaitTracker.noteVisible(loaded: store.hasLoadedTranscript) }
 
     func noteLeft() { openWaitTracker.noteLeft() }
 
@@ -863,7 +868,7 @@ final class ChatModel {
             assign(\.unsupportedRecoverable, false)
             assign(\.failure, nil)
         }
-        openWaitTracker.update(loaded: hasLoadedTranscript, cached: store.isShowingCached,
+        openWaitTracker.update(loaded: store.hasLoadedTranscript, cached: store.isShowingCached,
                                unsupported: unsupported)
         let landed = store.hasSnapshot && !store.isShowingCached && store.lastError == nil
         if turnsChanged || landed != transcriptLanded {
@@ -4067,14 +4072,15 @@ private struct ChatReadOnlySheet: View {
 
     let client: HerdrClient
     let source: Source
-    @State private var model: ChatModel
+    @StateObject private var modelOwner: ChatModelOwner
+    private var model: ChatModel { modelOwner.model }
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
 
     init(client: HerdrClient, target: String, source: Source) {
         self.client = client
         self.source = source
-        _model = State(initialValue: source.model(target: target))
+        _modelOwner = StateObject(wrappedValue: ChatModelOwner(source.model(target: target)))
     }
 
     var body: some View {
@@ -4388,6 +4394,8 @@ private struct ChatRowView: View, Equatable {
             .accessibilityIdentifier("chat-day")
     }
 
+    private var promptBubbleMaxWidth: CGFloat { sizeClass == .regular ? 480 : 296 }
+
     @ViewBuilder
     private func promptBubble(_ prompt: ChatPrompt) -> some View {
         let byline = byline(for: prompt.author)
@@ -4398,8 +4406,8 @@ private struct ChatRowView: View, Equatable {
             }
             if let attachment = prompt.attachment {
                 if !attachment.caption.isEmpty { promptText(attachment.caption) }
-                ChatAttachmentBundle(files: attachment.files, client: client, bundleID: prompt.id)
-                    .frame(maxWidth: sizeClass == .regular ? 480 : 296, alignment: .trailing)
+                ChatAttachmentBundle(files: attachment.files, client: client, maxWidth: promptBubbleMaxWidth, bundleID: prompt.id)
+                    .frame(maxWidth: promptBubbleMaxWidth, alignment: .trailing)
             } else {
                 promptText(prompt.text)
             }
@@ -4431,7 +4439,7 @@ private struct ChatRowView: View, Equatable {
                     .accessibilityHidden(true)
             }
             .stableContextMenu(previewCornerRadius: GramBubble.radius) { messageMenu(text, markdown: false) }
-            .frame(maxWidth: sizeClass == .regular ? 480 : 296, alignment: .trailing)
+            .frame(maxWidth: promptBubbleMaxWidth, alignment: .trailing)
             .accessibilityIdentifier("chat-user-bubble")
     }
 
@@ -4479,8 +4487,8 @@ private struct ChatRowView: View, Equatable {
         return VStack(alignment: .trailing, spacing: 4) {
             if !message.text.isEmpty { promptText(message.text) }
             if !message.files.isEmpty {
-                ChatAttachmentBundle(files: message.files, client: client, bundleID: message.id)
-                    .frame(maxWidth: sizeClass == .regular ? 480 : 296, alignment: .trailing)
+                ChatAttachmentBundle(files: message.files, client: client, maxWidth: promptBubbleMaxWidth, bundleID: message.id)
+                    .frame(maxWidth: promptBubbleMaxWidth, alignment: .trailing)
             }
             Text(receipt).font(Typography.app(11 * textScale)).foregroundStyle(Palette.textFaint)
                 .padding(.trailing, 6)
@@ -5592,7 +5600,9 @@ private struct ChatListenSheetPlayer: View {
     var body: some View {
         if activity.isActive {
             ChatListenPlayerBar(minHeight: ComposerStyle.restingHeight, onOpenVoiceSettings: nil)
-                .padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 8)
+                .padding(.horizontal, DesignTokens.Space.stackLarge)
+                .padding(.top, 4)
+                .padding(.bottom, DesignTokens.Space.stackMedium)
                 .conversationColumn()
         }
     }

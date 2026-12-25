@@ -284,8 +284,9 @@ public struct SyncItem: Equatable, Codable, Sendable {
 /// `upsert` or `delete`, which check it as the service would and refuse anything secret-like.
 public struct SyncChange: Equatable, Codable, Sendable {
     public let key: SyncKey
-    /// The revision the edit started from (0: create only). nil for background pushes: the
-    /// last write to reach the service wins. A mismatch comes back as a conflict.
+    /// The revision the edit started from (0: create only). Pass `nil` for last-write-wins
+    /// pushes; a background push that must not overwrite a newer change or delete passes the
+    /// revision it read. A mismatch comes back as a conflict.
     public let baseRev: Int?
     public let body: SyncBody?
 

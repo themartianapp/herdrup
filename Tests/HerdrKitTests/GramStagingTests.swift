@@ -185,4 +185,26 @@ final class GramStagingTests: XCTestCase {
         GramStaging.sweepAbandoned(root: root, keeping: "whatever")
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
     }
+
+    /// Orphaned flat `.part` files left directly under `gram-downloads-tmp` by a killed
+    /// process are reclaimed alongside abandoned session directories, while the active
+    /// launch's session directory stays untouched.
+    func testSweepRemovesOrphanedFlatPartFilesAlongsideCurrentSession() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gram-download-sweep/\(UUID().uuidString)", isDirectory: true)
+        let current = UUID().uuidString
+        let currentDir = root.appendingPathComponent(current, isDirectory: true)
+        try FileManager.default.createDirectory(at: currentDir, withIntermediateDirectories: true)
+        try Data("active".utf8).write(to: currentDir.appendingPathComponent(".active.part"))
+        try Data("orphan".utf8).write(to: root.appendingPathComponent(".old-id.abc.part"))
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+
+        GramStaging.sweepAbandoned(root: root, keeping: current)
+
+        let remaining = try FileManager.default.contentsOfDirectory(
+            at: root, includingPropertiesForKeys: nil
+        ).map(\.lastPathComponent)
+        XCTAssertEqual(remaining, [current])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: currentDir.appendingPathComponent(".active.part").path))
+    }
 }

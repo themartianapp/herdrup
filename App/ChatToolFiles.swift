@@ -59,7 +59,7 @@ struct ChatToolFiles: View {
             id: message.id,
             expectedBytes: Int(file.size),
             onProgress: onProgress,
-            transfer: transfer(message.id, client: client, expectedSize: file.size, isGuest: isGuest)
+            transfer: GramView.Downloads.transfer(message.id, client: client, expectedSize: file.size, isGuest: isGuest)
         )
         if !fetched.data.isEmpty {
             return fetched.data
@@ -89,44 +89,12 @@ struct ChatToolFiles: View {
             id: message.id,
             expectedBytes: Int(file.size),
             onProgress: onProgress,
-            transfer: transfer(message.id, client: client, expectedSize: file.size, isGuest: isGuest)
+            transfer: GramView.Downloads.transfer(message.id, client: client, expectedSize: file.size, isGuest: isGuest)
         )
         if let url = fetched.cached?.url {
             return url
         }
         return try GramPreviewRouter.preview(data: fetched.data, name: file.name, mime: file.mime, cachedAt: nil).fileURL
-    }
-
-    static func transfer(_ id: String, client: HerdrClient, expectedSize: UInt64? = nil, isGuest: Bool = false) -> GramDownloadStore.Transfer {
-        return { report in
-            let epoch = GramView.Downloads.currentEpoch
-            let tempURL = GramView.Downloads.makeStagingURL()
-            defer { try? FileManager.default.removeItem(at: tempURL) }
-            let (name, mime, size) = try await client.gramDownloadFile(
-                id: id,
-                to: tempURL,
-                expectedSize: expectedSize,
-                isGuest: isGuest,
-                onProgress: { received, _ in report(received) }
-            )
-            try Task.checkCancellation()
-            let cached = await Task.detached(priority: .userInitiated) {
-                GramView.Downloads.store(movingFile: tempURL, id: id, name: name, mime: mime, epoch: epoch)
-            }.value
-            if let cached {
-                return (name, mime, Data(), cached)
-            }
-            guard GramView.Downloads.currentEpoch == epoch else {
-                throw CancellationError()
-            }
-            if size == 0 {
-                return (name, mime, Data(), nil)
-            }
-            let data = try await Task.detached(priority: .userInitiated) {
-                try Data(contentsOf: tempURL, options: .mappedIfSafe)
-            }.value
-            return (name, mime, data, nil)
-        }
     }
 
 }
@@ -661,7 +629,11 @@ private struct ChatToolFileItem: View {
         }
         defer { prefetchSlots.release() }
         if let hit = await ChatGramAttachment.cachedOffMain(message.id) { return hit }
-        guard let fetched = try? await downloads.fetch(id: message.id, transfer: ChatGramAttachment.transfer(message.id, client: client, expectedSize: file.size, isGuest: isGuest)) else {
+        guard let fetched = try? await downloads.fetch(
+            id: message.id,
+            expectedBytes: Int(file.size),
+            transfer: GramView.Downloads.transfer(message.id, client: client, expectedSize: file.size, isGuest: isGuest)
+        ) else {
             return nil
         }
         return fetched.cached
@@ -677,7 +649,11 @@ private struct ChatToolFileItem: View {
         if let hit = await ChatGramAttachment.cachedOffMain(message.id) {
             return await Self.readPrefixOffMain(from: hit.url)
         }
-        guard let fetched = try? await downloads.fetch(id: message.id, transfer: ChatGramAttachment.transfer(message.id, client: client, expectedSize: file.size, isGuest: isGuest)) else {
+        guard let fetched = try? await downloads.fetch(
+            id: message.id,
+            expectedBytes: Int(file.size),
+            transfer: GramView.Downloads.transfer(message.id, client: client, expectedSize: file.size, isGuest: isGuest)
+        ) else {
             return nil
         }
         if !fetched.data.isEmpty { return fetched.data }

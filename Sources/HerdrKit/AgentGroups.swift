@@ -292,14 +292,23 @@ public struct AgentFolderLayout: Equatable, Sendable {
     public let sections: [Section]
     public let emptyFolders: [AgentFolderSummary]
 
+    /// True when `row`'s agent name is in `stars`. Shared by `AgentFolderLayout` and
+    /// `AgentRosterSearch` so both apply the exact same star check.
+    public static func isStarred(_ row: AgentRow, stars: Set<String>) -> Bool {
+        row.info.name.map(stars.contains) ?? false
+    }
+
+    /// Orders one state's rows with starred agents first, preserving relative order within
+    /// starred and unstarred rows.
+    public static func starredFirst(_ rows: [AgentRow], stars: Set<String>) -> [AgentRow] {
+        rows.filter { isStarred($0, stars: stars) } + rows.filter { !isStarred($0, stars: stars) }
+    }
+
     public init(sections: [(group: AgentGroup, rows: [AgentRow])],
                 groups: AgentGroupsDocument?, openFolders: Set<String>) {
         let groups = groups ?? AgentGroupsDocument()
         let stars = Set(groups.stars)
-        func starred(_ row: AgentRow) -> Bool { row.info.name.map(stars.contains) ?? false }
-        func starredFirst(_ rows: [AgentRow]) -> [AgentRow] {
-            rows.filter(starred) + rows.filter { !starred($0) }
-        }
+        func starred(_ row: AgentRow) -> Bool { Self.isStarred(row, stars: stars) }
 
         // Each agent name belongs to the first folder that lists it.
         var folderOf: [String: String] = [:]
@@ -311,7 +320,7 @@ public struct AgentFolderLayout: Equatable, Sendable {
         // Folder members, most urgent first: the sections are already in state order.
         var membersByFolder: [String: [AgentRow]] = [:]
         for section in sections {
-            for row in starredFirst(section.rows) {
+            for row in Self.starredFirst(section.rows, stars: stars) {
                 if let id = folderID(row) { membersByFolder[id, default: []].append(row) }
             }
         }

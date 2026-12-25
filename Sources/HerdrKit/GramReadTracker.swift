@@ -93,17 +93,16 @@ public struct GramReadTracker: Sendable, Equatable {
         }
     }
 
-    /// Whether automatic visibility-based read marking is permitted for the current feed state.
-    /// Enforces #1311's guarantees: the feed must have landed, the Gram tab must be active and
-    /// mounted, Saved must not be showing, and an active search filter must never mark rows read.
+    /// Whether automatic visibility-based read marking is permitted for the current feed state:
+    /// the feed must have landed, the Gram tab must be active and mounted, and Saved must not
+    /// be showing.
     public static func canAutoMarkRead(
         didInitialScroll: Bool,
         isTabActive: Bool,
         mountsChat: Bool,
-        showingSaved: Bool,
-        isSearching: Bool
+        showingSaved: Bool
     ) -> Bool {
-        didInitialScroll && isTabActive && mountsChat && !showingSaved && !isSearching
+        didInitialScroll && isTabActive && mountsChat && !showingSaved
     }
 
     /// Whether a feed tip change represents a newer arrival (including same-millisecond

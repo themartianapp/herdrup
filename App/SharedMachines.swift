@@ -143,11 +143,9 @@ final class SharedMachinesStore: ObservableObject {
 
     /// Opens one unopened account share on this device (a returning hello with the account's
     /// statement, nothing to accept) and saves the resulting grant.
-    @discardableResult
-    func open(_ share: AccountShare) async throws -> GuestAccess {
+    func open(_ share: AccountShare) async throws {
         let access = try await firstOpen(share)
         add(access)
-        return access
     }
 
     /// Opens a machine from SHARED WITH YOU. The account's shares on it that this device
@@ -157,7 +155,7 @@ final class SharedMachinesStore: ObservableObject {
         var opened = Opened()
         for share in group.synced {
             do {
-                _ = try await open(share)
+                try await open(share)
             } catch {
                 opened.failures.append((share, error))
             }

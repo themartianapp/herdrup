@@ -34,11 +34,21 @@ final class SessionTerminalsStore {
     /// daemon or guest); the UI hides only the terminal list.
     var supported: Bool { listState != .unsupported }
 
+    /// Authoritative list state for a pane's side-terminal toolbar, including `.pending`
+    /// while the agent has not loaded yet and `.unsupported` when sharing is unavailable.
+    func listState(for agent: AgentInfo?, paneID: String, client: HerdrClient) -> SideTerminalListState {
+        guard !client.actsAsGuest, supported, !paneID.contains("/") else { return .unsupported }
+        guard let agent else { return .pending }
+        guard agent.paneID == paneID, agent.machineID == nil,
+              agent.guestRunning == nil, agent.archived == nil else {
+            return .unsupported
+        }
+        return listState
+    }
+
     /// Whether this pane can create and list shared plain-shell terminals on its machine.
     func canShare(for agent: AgentInfo?, paneID: String, client: HerdrClient) -> Bool {
-        guard let agent, !client.actsAsGuest, supported else { return false }
-        return agent.paneID == paneID && agent.machineID == nil && agent.guestRunning == nil
-            && agent.archived == nil && !paneID.contains("/")
+        agent != nil && listState(for: agent, paneID: paneID, client: client) != .unsupported
     }
 
     @ObservationIgnored private var hostKey = ""

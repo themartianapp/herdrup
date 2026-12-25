@@ -16,7 +16,7 @@ public struct AgentRosterSearch: Equatable, Sendable {
     }
 
     /// True when `row` matches `query` against display name, raw daemon name (peer alias),
-    /// or stripped terminal title, case- and diacritic-insensitively.
+    /// or stripped terminal title, case-insensitively.
     public static func matches(_ row: AgentRow, query: String) -> Bool {
         guard !query.isEmpty else { return true }
         let info = row.info
@@ -33,7 +33,7 @@ public struct AgentRosterSearch: Equatable, Sendable {
 
     /// Filters already-ordered `AgentList.rows` in one O(N) pass, preserving `AgentList`
     /// priority order (`needsYou` -> `working` -> `stopped` -> `unrecognised` -> `idle`), with
-    /// starred agents first within their state, as in the unfiltered list.
+    /// starred agents first within their state via `AgentFolderLayout.starredFirst(_:stars:)`.
     public static func filter(
         rows: [AgentRow],
         stars: Set<String> = [],
@@ -42,22 +42,24 @@ public struct AgentRosterSearch: Equatable, Sendable {
         guard !query.isEmpty else { return [] }
         var out: [Entry] = []
         out.reserveCapacity(min(rows.count, 32))
-        // The matches of the state being read that carry no star: they follow its starred ones.
-        var unstarred: [Entry] = []
+        var groupMatches: [AgentRow] = []
         var group: AgentGroup?
+        func flushGroup() {
+            guard !groupMatches.isEmpty else { return }
+            for row in AgentFolderLayout.starredFirst(groupMatches, stars: stars) {
+                out.append(Entry(row: row, starred: AgentFolderLayout.isStarred(row, stars: stars)))
+            }
+            groupMatches.removeAll(keepingCapacity: true)
+        }
         for row in rows where matches(row, query: query) {
             if row.group != group {
-                out += unstarred
-                unstarred.removeAll(keepingCapacity: true)
+                flushGroup()
                 group = row.group
             }
-            if let name = row.info.name, stars.contains(name) {
-                out.append(Entry(row: row, starred: true))
-            } else {
-                unstarred.append(Entry(row: row))
-            }
+            groupMatches.append(row)
         }
-        return out + unstarred
+        flushGroup()
+        return out
     }
 }
 

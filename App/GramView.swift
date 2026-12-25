@@ -575,9 +575,6 @@ struct GramView: View {
             // During a search only the reader's own arrival at the top searches older
             // history: a short result list shows the sentinel at once, which asks nothing.
             feedVisibility.pageArmed = new.isEmpty
-            // Clearing a search returns to the unfiltered inbox; sweep visible unread rows
-            // once layout settles so rows already on screen mark read without a scroll event.
-            if new.isEmpty { schedulePostLayoutReadSweep() }
         }
         // Reset the expanded render window, unread-rule capture, and read-retry backoff when
         // going to `.background` or leaving the tab so returning never remounts hundreds of
@@ -2954,7 +2951,12 @@ struct GramView: View {
 
         // The download is the connection's, not this page's (#574): it runs on through a
         // switch to Agents and lands in the cache; the page only waits on it.
-        guard downloads.start(id: id, purpose: .open, expectedBytes: expectedBytes, transfer: transfer(id)) else { return }
+        guard downloads.start(
+            id: id,
+            purpose: .open,
+            expectedBytes: expectedBytes,
+            transfer: Downloads.transfer(id, client: client)
+        ) else { return }
         followHeldDownload()
     }
 
@@ -3060,7 +3062,12 @@ struct GramView: View {
         }
 
         // The connection's download, as an open's (#574); `followHeldDownload` exports it.
-        guard downloads.start(id: id, purpose: .save, expectedBytes: expectedBytes, transfer: transfer(id)) else { return }
+        guard downloads.start(
+            id: id,
+            purpose: .save,
+            expectedBytes: expectedBytes,
+            transfer: Downloads.transfer(id, client: client)
+        ) else { return }
         followHeldDownload()
     }
 
@@ -3097,49 +3104,6 @@ struct GramView: View {
         downloads.cancel(id: id)
     }
 
-    /// The message's file from the daemon, stored in the download cache. Run by the
-    /// connection's `GramDownloadStore` as the ONE transfer for that id: an open, a save and
-    /// the image prefetch of the same file share it, and its progress draws on the card
-    /// while the reader's own open or save of this id runs. Captures the client, never the
-    /// page: it outlives the page.
-    private func transfer(_ id: String) -> GramDownloadStore.Transfer {
-        let client = client
-        return { report in
-            let epoch = Downloads.currentEpoch
-            let tempURL = Downloads.makeStagingURL()
-            defer { try? FileManager.default.removeItem(at: tempURL) }
-            let (name, mime, size) = try await client.gramDownloadFile(
-                id: id,
-                to: tempURL,
-                expectedSize: nil,
-                isGuest: false,
-                onProgress: { received, _ in report(received) }
-            )
-            // Cancelled (the reader's cancel, the session's end, or the last prefetch
-            // scrolled away): stop before moving any file into the cache, so a late
-            // completion can't strand one.
-            try Task.checkCancellation()
-            // Move the streamed temp file into the cache off the main actor. `store` checks
-            // the epoch before and after.
-            let cached = await Task.detached(priority: .userInitiated) {
-                Downloads.store(movingFile: tempURL, id: id, name: name, mime: mime, epoch: epoch)
-            }.value
-            if let cached {
-                return (name, mime, Data(), cached)
-            }
-            guard Downloads.currentEpoch == epoch else {
-                throw CancellationError()
-            }
-            if size == 0 {
-                return (name, mime, Data(), nil)
-            }
-            let data = try await Task.detached(priority: .userInitiated) {
-                try Data(contentsOf: tempURL, options: .mappedIfSafe)
-            }.value
-            return (name, mime, data, nil)
-        }
-    }
-
     /// Fetch an image attachment into the download cache so its card shows the picture
     /// before the owner opens it; the card decodes it from there (`GramRow.loadThumbnail`).
     /// Called by the card while it is on screen, and cancelled with it.
@@ -3161,7 +3125,11 @@ struct GramView: View {
         // An open may have cached it while this waited for a slot.
         guard await Self.cachedOffMain(message.id) == nil else { return }
         // A failure leaves the placeholder; a tap still opens normally.
-        _ = try? await downloads.fetch(id: message.id, transfer: transfer(message.id))
+        _ = try? await downloads.fetch(
+            id: message.id,
+            expectedBytes: Self.expectedFileBytes(for: file.size),
+            transfer: Downloads.transfer(message.id, client: client)
+        )
     }
 
     /// `Downloads.cached` reads the file's metadata from disk: off the main thread on paths
@@ -3196,13 +3164,78 @@ struct GramView: View {
 
         /// Sibling staging directory on the same filesystem as `root` so moving a streamed
         /// download into `GramFileCache` is an instant rename and `GramFileCache.evict`
-        /// never touches in-flight files.
+        /// never touches in-flight files. Each launch writes into its own subdirectory so
+        /// `sweepAbandonedStagingOffMainActor` can reclaim orphaned `.part` files left by a
+        /// force quit or jetsam kill without racing with active downloads.
         static let stagingRoot: URL = {
             root.deletingLastPathComponent().appendingPathComponent("gram-downloads-tmp", isDirectory: true)
         }()
 
+        private static let stagingSession: URL = {
+            stagingRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        }()
+
         static func makeStagingURL() -> URL {
-            stagingRoot.appendingPathComponent(UUID().uuidString, isDirectory: false)
+            stagingSession.appendingPathComponent(UUID().uuidString, isDirectory: false)
+        }
+
+        /// Remove streamed download staging left by previous app sessions (a crash, force
+        /// quit, or jetsam kill runs no `defer` cleanup). Called once at app launch off
+        /// the main actor alongside `ComposerStaging.sweepAbandonedOffMainActor()`.
+        static func sweepAbandonedStagingOffMainActor() async {
+            let root = stagingRoot
+            let current = stagingSession.lastPathComponent
+            await Task.detached(priority: .utility) {
+                GramStaging.sweepAbandoned(root: root, keeping: current)
+            }.value
+        }
+
+        /// Streams a Gram attachment to disk and moves it into `GramFileCache`. Shared by
+        /// GramView, ChatToolFiles, ChatAttachments, and ChatImageViewer so every download
+        /// for an id goes through one implementation and one `GramDownloadStore` transfer.
+        /// Captures only `client` and value parameters so the transfer outlives any view.
+        static func transfer(
+            _ id: String,
+            client: HerdrClient,
+            expectedSize: UInt64? = nil,
+            maxBytes: Int = HerdrClient.gramMaxFileBytes,
+            isGuest: Bool = false
+        ) -> GramDownloadStore.Transfer {
+            return { report in
+                let epoch = Self.currentEpoch
+                let tempURL = Self.makeStagingURL()
+                defer { try? FileManager.default.removeItem(at: tempURL) }
+                let (name, mime, size) = try await client.gramDownloadFile(
+                    id: id,
+                    to: tempURL,
+                    expectedSize: expectedSize,
+                    maxBytes: maxBytes,
+                    isGuest: isGuest,
+                    onProgress: { received, total in report(received, total > 0 ? total : nil) }
+                )
+                // Cancelled (the reader's cancel, the session's end, or the last prefetch
+                // scrolled away): stop before moving any file into the cache, so a late
+                // completion can't strand one.
+                try Task.checkCancellation()
+                // Move the streamed temp file into the cache off the main actor. `store`
+                // checks the epoch before and after.
+                let cached = await Task.detached(priority: .userInitiated) {
+                    Self.store(movingFile: tempURL, id: id, name: name, mime: mime, epoch: epoch)
+                }.value
+                if let cached {
+                    return (name, mime, Data(), cached)
+                }
+                guard Self.currentEpoch == epoch else {
+                    throw CancellationError()
+                }
+                if size == 0 {
+                    return (name, mime, Data(), nil)
+                }
+                let data = try await Task.detached(priority: .userInitiated) {
+                    try Data(contentsOf: tempURL, options: .mappedIfSafe)
+                }.value
+                return (name, mime, data, nil)
+            }
         }
 
         static func cached(id: String) -> CachedGramFile? {
@@ -3216,25 +3249,11 @@ struct GramView: View {
 
         static var currentEpoch: Int { lock.withLock { epoch } }
 
-        /// Store bytes downloaded during `epoch`. Refused when the session has ended
-        /// since, and re-checked AFTER the write, because `disconnect()` can wipe the
-        /// root while this is mid-flight and a late write would otherwise leave an
-        /// attachment on disk after sign-out.
-        @discardableResult
-        static func store(
-            _ data: Data, id: String, name: String, mime: String, epoch storeEpoch: Int
-        ) -> CachedGramFile? {
-            guard currentEpoch == storeEpoch else { return nil }
-            let stored = GramFileCache.store(data, id: id, name: name, mime: mime, in: root)
-            guard currentEpoch == storeEpoch else {
-                GramFileCache.remove(id: id, in: root)
-                return nil
-            }
-            return stored
-        }
-
-        /// Store a streamed file on disk by moving it into the cache without reading its
-        /// bytes into memory. Same session-epoch check as `store(_ data:)`.
+        /// Store a streamed file on disk during `epoch` by moving it into the cache without
+        /// reading its bytes into memory. Refused when the session has ended since, and
+        /// re-checked AFTER the write, because `disconnect()` can wipe the root while this
+        /// is mid-flight and a late write would otherwise leave an attachment on disk after
+        /// sign-out.
         @discardableResult
         static func store(
             movingFile source: URL, id: String, name: String, mime: String, epoch storeEpoch: Int
@@ -3392,14 +3411,13 @@ struct GramView: View {
 
     /// Sweeps currently on-screen unread rows through `readTracker`, retrying any whose
     /// earlier `gram.mark_read` failed transiently once their cooldown has elapsed (or after
-    /// `resetBackoff()`). Only runs once the feed has landed and the unfiltered inbox is active.
+    /// `resetBackoff()`). Only runs once the feed has landed and Saved is not showing.
     private func markVisibleUnreadIfNeeded() {
         guard GramReadTracker.canAutoMarkRead(
             didInitialScroll: didInitialScroll,
             isTabActive: isTabActive,
             mountsChat: scenePhase.mountsChat,
-            showingSaved: showingSaved,
-            isSearching: !search.isEmpty
+            showingSaved: showingSaved
         ) else { return }
         for message in readTracker.dueForMarkRead(visibleIDs: feedVisibility.rows, messages: messages) {
             markReadIfNeeded(message)
@@ -3417,8 +3435,7 @@ struct GramView: View {
             didInitialScroll: didInitialScroll,
             isTabActive: isTabActive,
             mountsChat: scenePhase.mountsChat,
-            showingSaved: showingSaved,
-            isSearching: !search.isEmpty
+            showingSaved: showingSaved
         ) else { return }
         guard let delay = readTracker.nextRetryDelay(visibleIDs: feedVisibility.rows, messages: messages) else {
             return
@@ -3557,8 +3574,7 @@ struct GramView: View {
             didInitialScroll: true,
             isTabActive: isTabActive,
             mountsChat: scenePhase.mountsChat,
-            showingSaved: showingSaved,
-            isSearching: !search.isEmpty
+            showingSaved: showingSaved
         ) else { return }
         if !unreadRuleCaptured { captureUnreadRule() }
         // Skip if already read, currently in flight, or inside its transient-failure cooldown.

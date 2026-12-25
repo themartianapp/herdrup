@@ -1472,10 +1472,17 @@ public actor HerdrClient {
         id: String,
         to destination: URL,
         expectedSize: UInt64? = nil,
+        maxBytes: Int = HerdrClient.gramMaxFileBytes,
         onProgress: (@Sendable (Int, Int) -> Void)? = nil
     ) async throws -> (name: String, mime: String, size: Int) {
-        if let expectedSize, expectedSize > UInt64(Self.gramMaxFileBytes) {
-            throw GramError.invalidFileData
+        let effectiveLimit = min(max(0, maxBytes), Self.gramMaxFileBytes)
+        if let expectedSize {
+            if expectedSize > UInt64(Self.gramMaxFileBytes) {
+                throw GramError.invalidFileData
+            }
+            if expectedSize > UInt64(effectiveLimit) {
+                throw GramError.fileTooLarge
+            }
         }
         try Task.checkCancellation()
         let fm = FileManager.default
@@ -1505,6 +1512,9 @@ public actor HerdrClient {
                   size == nil || chunk.size == size,
                   chunk.offset == UInt64(written),
                   chunk.dataBase64.utf8.count <= maxEncoded else { throw GramError.invalidFileData }
+            if chunk.size > UInt64(effectiveLimit) {
+                throw GramError.fileTooLarge
+            }
             let total = Int(chunk.size)
             guard let bytes = Data(base64Encoded: chunk.dataBase64),
                   !bytes.isEmpty || total == 0,
@@ -1533,38 +1543,46 @@ public actor HerdrClient {
 
     /// Streams a Gram attachment to `destination` without accumulating it in memory.
     /// Uses `gram.get_file_chunk` for both owners and guests; when `isGuest` is false and
-    /// an older daemon rejects `gram.get_file_chunk` as unsupported, falls back to
+    /// an older daemon rejects `gram.get_file_chunk` as unknown/unsupported, falls back to
     /// `gram.get_file` and writes the reply atomically to `destination`.
     public func gramDownloadFile(
         id: String,
         to destination: URL,
         expectedSize: UInt64? = nil,
+        maxBytes: Int = HerdrClient.gramMaxFileBytes,
         isGuest: Bool = false,
         onProgress: (@Sendable (Int, Int) -> Void)? = nil
     ) async throws -> (name: String, mime: String, size: Int) {
         do {
             return try await gramDownloadFileChunked(
-                id: id, to: destination, expectedSize: expectedSize, onProgress: onProgress
+                id: id, to: destination, expectedSize: expectedSize, maxBytes: maxBytes, onProgress: onProgress
             )
-        } catch let api as APIError where !isGuest && Self.chunkedFallbackCodes.contains(api.code) {
+        } catch let api as APIError where !isGuest && (
+            Self.isUnknownMethod(api, "gram.get_file_chunk")
+                || api.code == "method_not_found"
+                || api.code == "unsupported"
+        ) {
             return try await gramDownloadFileFallback(
-                id: id, to: destination, expectedSize: expectedSize, onProgress: onProgress
+                id: id, to: destination, expectedSize: expectedSize, maxBytes: maxBytes, onProgress: onProgress
             )
         }
     }
-
-    private static let chunkedFallbackCodes: Set<String> = [
-        "invalid_request", "method_not_found", "unsupported",
-    ]
 
     private func gramDownloadFileFallback(
         id: String,
         to destination: URL,
         expectedSize: UInt64?,
+        maxBytes: Int,
         onProgress: (@Sendable (Int, Int) -> Void)?
     ) async throws -> (name: String, mime: String, size: Int) {
-        if let expectedSize, expectedSize > UInt64(Self.gramMaxFileBytes) {
-            throw GramError.invalidFileData
+        let effectiveLimit = min(max(0, maxBytes), Self.gramMaxFileBytes)
+        if let expectedSize {
+            if expectedSize > UInt64(Self.gramMaxFileBytes) {
+                throw GramError.invalidFileData
+            }
+            if expectedSize > UInt64(effectiveLimit) {
+                throw GramError.fileTooLarge
+            }
         }
         try Task.checkCancellation()
         let wireCallback: ((Int) -> Void)? = onProgress.map { callback in
@@ -1581,6 +1599,9 @@ public actor HerdrClient {
         guard data.count <= Self.gramMaxFileBytes,
               expectedSize == nil || UInt64(data.count) == expectedSize else {
             throw GramError.invalidFileData
+        }
+        if data.count > effectiveLimit {
+            throw GramError.fileTooLarge
         }
         let fm = FileManager.default
         let dir = destination.deletingLastPathComponent()

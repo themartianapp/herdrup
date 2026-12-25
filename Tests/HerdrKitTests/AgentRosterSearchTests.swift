@@ -117,4 +117,18 @@ final class AgentRosterSearchTests: XCTestCase {
         XCTAssertEqual(memo.filterCount, 3)
         XCTAssertTrue(memo.results.isEmpty)
     }
+
+    func testStarredFirstHelperMatchesBetweenFolderLayoutAndSearch() throws {
+        let rows = AgentList(agents: try [
+            agent(paneID: "w1:p0", name: "alpha", status: "idle"),
+            agent(paneID: "w1:p1", name: "beta", status: "idle"),
+            agent(paneID: "w1:p2", name: "gamma", status: "idle"),
+            agent(paneID: "w1:p3", name: nil, status: "idle", title: "delta-a"),
+        ]).rows
+        let stars: Set<String> = ["gamma"]
+        let ordered = AgentFolderLayout.starredFirst(rows, stars: stars)
+        let searched = AgentRosterSearch.filter(rows: rows, stars: stars, query: "a")
+        XCTAssertEqual(searched.map(\.id), ordered.map(\.id))
+        XCTAssertEqual(searched.map(\.starred), ordered.map { AgentFolderLayout.isStarred($0, stars: stars) })
+    }
 }

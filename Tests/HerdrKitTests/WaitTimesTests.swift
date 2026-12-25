@@ -225,6 +225,47 @@ final class WaitTimesTests: XCTestCase {
         XCTAssertTrue(recorder.report().isEmpty)
     }
 
+    /// A chat drawn from a kept disk page whose first live refresh fails still has that page
+    /// on screen, so returning to it must not count as a new open or as left before loading.
+    @MainActor
+    func testReturningToCachedChatAfterFailedRefreshRecordsNothing() async throws {
+        let (recorder, clock) = makeRecorder()
+        var tracker = ChatOpenWaitTracker(recorder: recorder)
+        let store = TranscriptStore(target: "agent-1")
+
+        tracker.noteVisible(loaded: store.hasLoadedTranscript)
+        clock.advance(ms: 5)
+        let cachedPage = try JSONDecoder().decode(
+            AgentTranscriptPage.self,
+            from: Data(#"{"session_id":"s1","entries":[{"id":"e1","ts_ms":1,"kind":"reply","text":"hi","final":true}],"before":null,"after":"a1"}"#.utf8)
+        )
+        store.showCached(cachedPage)
+        XCTAssertTrue(store.isShowingCached)
+        XCTAssertTrue(store.hasLoadedTranscript)
+        tracker.update(loaded: store.hasLoadedTranscript, cached: store.isShowingCached, unsupported: false)
+
+        // First live refresh fails: isShowingCached clears, but the cached page stays on screen.
+        let client = HerdrClient(transport: RecordingTransport { _, _ in
+            throw TransportError.requestTimedOut(host: "test")
+        })
+        let reloaded = await store.reload(client: client)
+        XCTAssertFalse(reloaded)
+        XCTAssertFalse(store.isShowingCached)
+        XCTAssertFalse(store.hasSnapshot)
+        XCTAssertTrue(store.hasLoadedTranscript)
+
+        tracker.noteLeft()
+        // Returning and leaving again must not start a new open or increment leftBeforeLoad.
+        tracker.noteVisible(loaded: store.hasLoadedTranscript)
+        clock.advance(ms: 200)
+        tracker.noteLeft()
+
+        let report = recorder.report()
+        XCTAssertEqual(report.chatOpenCached?.count, 1)
+        XCTAssertNil(report.chatOpenServer)
+        XCTAssertEqual(report.leftBeforeLoad, 0)
+    }
+
     func testOnlyTheOwnerLeavingCountsAsLeft() {
         let (recorder, clock) = makeRecorder()
         var tracker = ChatOpenWaitTracker(recorder: recorder)

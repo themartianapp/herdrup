@@ -40,16 +40,12 @@ final class LiveEventsTests: XCTestCase {
         XCTAssertTrue(reply.waitForHittable(timeout: 10))
         reply.tap()
         reply.typeText("one two three")
-        func measured() -> Int {
-            app.staticTexts["roster-render-counters"].label.split(separator: " ")
-                .first { $0.hasPrefix("measured=") }.flatMap { Int($0.dropFirst(9)) } ?? -1
-        }
         Thread.sleep(forTimeInterval: 1.5)
-        let before = measured()
+        let before = app.rosterRenderCounts().measured
         XCTAssertGreaterThan(before, 0)
         reply.typeText("0123456789")
         Thread.sleep(forTimeInterval: 1.5)
-        let used = measured() - before
+        let used = app.rosterRenderCounts().measured - before
         XCTAssertGreaterThan(used, 0)
         XCTAssertLessThanOrEqual(used, 30)
     }
@@ -125,7 +121,7 @@ final class LiveEventsTests: XCTestCase {
             // Kept: the pane's open and close renders land before the count is taken.
             Thread.sleep(forTimeInterval: 1.5)
         }
-        let before = renders(app)
+        let before = app.rosterRenderCounts()
         XCTAssertGreaterThan(before.rows, 0, "the probe counts row renders: \(before)")
 
         app.buttons["live-emit-burst"].tap()
@@ -137,7 +133,7 @@ final class LiveEventsTests: XCTestCase {
         XCTAssertEqual(first.value as? String, "needs you", "every event of the burst is applied")
         // Kept: the probe polls every 250 ms; the trailing publication and its renders land.
         Thread.sleep(forTimeInterval: 1)
-        let after = renders(app)
+        let after = app.rosterRenderCounts()
 
         XCTAssertLessThanOrEqual(after.publications - before.publications, 15,
                                  "50 events publish about once per 250 ms, not once each: \(before) → \(after)")
@@ -171,7 +167,7 @@ final class LiveEventsTests: XCTestCase {
         XCTAssertTrue(row(app, "w1:p000").waitForHittable(timeout: 5), "back on the list")
         // Kept: the panes' open and close renders land before the count is taken.
         Thread.sleep(forTimeInterval: 1.5)
-        let before = renders(app)
+        let before = app.rosterRenderCounts()
         XCTAssertGreaterThan(before.panes, 0, "the opened panes were counted: \(before)")
 
         let toggle = app.buttons["agent-search-toggle"].firstMatch
@@ -186,7 +182,7 @@ final class LiveEventsTests: XCTestCase {
         XCTAssertTrue(poll(5, every: 0.25) { !app.keyboards.firstMatch.exists }, "closing the search hides the keyboard")
         // Kept: the keyboard's hide animation and the probe's 250 ms sample land.
         Thread.sleep(forTimeInterval: 1)
-        let after = renders(app)
+        let after = app.rosterRenderCounts()
         XCTAssertLessThanOrEqual(after.panes - before.panes, 2,
                                  "the hidden panes do not redraw for the search keyboard: \(before) → \(after)")
     }
@@ -371,14 +367,14 @@ final class LiveEventsTests: XCTestCase {
         // the 5 s after which a published roster moves the rows' ages on: the hidden rows must
         // not redraw for that either.
         Thread.sleep(forTimeInterval: 5.5)
-        let before = renders(app)
+        let before = app.rosterRenderCounts()
         XCTAssertGreaterThan(before.panes, 0)
         XCTAssertGreaterThan(before.rows, 0)
         app.buttons["live-emit-burst"].tap()
-        XCTAssertTrue(poll(8, every: 0.25) { renders(app).publications > before.publications })
+        XCTAssertTrue(poll(8, every: 0.25) { app.rosterRenderCounts().publications > before.publications })
         // The 50 events span one second, followed by a coalescing window and a sample.
         Thread.sleep(forTimeInterval: 1.5)
-        let after = renders(app)
+        let after = app.rosterRenderCounts()
         XCTAssertLessThanOrEqual(after.rows - before.rows, 2, "covered rows: \(before) → \(after)")
         XCTAssertLessThanOrEqual(after.panes - before.panes, 2, "front pane: \(before) → \(after)")
         back.tap()
@@ -388,22 +384,9 @@ final class LiveEventsTests: XCTestCase {
 
     // MARK: - Helpers
 
-    private func renders(_ app: XCUIApplication)
-        -> (publications: Int, rows: Int, avatars: Int, panes: Int, home: Int, folders: Int, filters: Int) {
-        let label = app.staticTexts["roster-render-counters"].label
-        var values: [String: Int] = [:]
-        for pair in label.split(separator: " ") {
-            let parts = pair.split(separator: "=")
-            if parts.count == 2, let value = Int(parts[1]) { values[String(parts[0])] = value }
-        }
-        return (values["pub"] ?? -1, values["rows"] ?? -1, values["avatars"] ?? -1, values["panes"] ?? -1,
-                values["home"] ?? -1, values["folders"] ?? -1, values["filters"] ?? -1)
-    }
-
     /// The counters once they stop moving: a render the previous keystroke caused can land
     /// after a fixed wait on a loaded simulator and be blamed on the next keystroke.
-    private func settledRenders(_ app: XCUIApplication)
-        -> (publications: Int, rows: Int, avatars: Int, panes: Int, home: Int, folders: Int, filters: Int) {
+    private func settledRenders(_ app: XCUIApplication) -> XCUIApplication.RosterRenderCounts {
         let label = app.staticTexts["roster-render-counters"]
         var last = label.label
         for _ in 0..<12 {
@@ -413,7 +396,7 @@ final class LiveEventsTests: XCTestCase {
             if now == last { break }
             last = now
         }
-        return renders(app)
+        return app.rosterRenderCounts()
     }
 
     private func row(_ app: XCUIApplication, _ pane: String) -> XCUIElement {
