@@ -1170,6 +1170,7 @@ struct TerminalInteractionRoot: View {
         case regular, compact, duo
     }
     @State private var layout = FixtureLayout.regular
+    @State private var gramBottomArrivalReleased = false
     private let layoutTransitions = UITestConfig.environment["HERDR_LAYOUT_TRANSITIONS"] == "1"
     /// ONLY the spacer, never the harness itself: the probe's ten-per-second tick would
     /// otherwise re-render the pane under test (see `KeyboardSpacerBox`).
@@ -1188,6 +1189,14 @@ struct TerminalInteractionRoot: View {
                         .accessibilityIdentifier("fixture-layout-duo")
                     Text(layout.rawValue)
                         .accessibilityIdentifier("fixture-layout-state")
+                    if MockTransport.gramBottomArrivalManual {
+                        Button("Deliver Gram") {
+                            MockTransport.releaseGramBottomArrival()
+                            gramBottomArrivalReleased = true
+                        }
+                        .accessibilityIdentifier("fixture-gram-bottom-arrive")
+                        .accessibilityValue(gramBottomArrivalReleased ? "released" : "held")
+                    }
                 }
                 .buttonStyle(.bordered)
             }
