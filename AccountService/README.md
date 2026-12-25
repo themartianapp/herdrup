@@ -87,9 +87,10 @@ with the same nonce. The Worker checks the token against the provider's publishe
 **Sessions.** `a1.<session>.<secret>` access tokens last 1 hour; `r1.<session>.<secret>` refresh
 tokens 90 days from their last use. A refresh is one D1 batch (a transaction): it records the
 old refresh token as spent, rotates both tokens and marks the account seen, or does none of
-these. When two refreshes race with the same token the first wins and the second finds it
-spent. Presenting any refresh token the session ever rotated away is treated as theft: the
-whole session ends, for every holder. Clients must refresh one at a time. The design behind
+these. The token just rotated away may be presented again until the new pair is first used, so a
+lost answer doesn't sign anyone out; the unused pair is then replaced. Of two racing refreshes
+the second one's pair works. Presenting any other refresh token the session rotated away is
+treated as theft: the whole session ends, for every holder. Clients must refresh one at a time. The design behind
 this Worker and the steps after it is in [DESIGN.md](DESIGN.md).
 
 **Web sign-in** (herdrup-desktop and the web guest; DESIGN.md §2.3, §2.6). The client opens
@@ -396,6 +397,10 @@ For pair-v1 (`pair_v1`): apply the migrations (`0008_pair.sql`, which rebuilds
 request, and an `outcome` that may also be `cancelled`, and adds the `push_capabilities` table),
 then deploy. It adds the var `PUSH_RELAY_URL` (`https://push.herdrup.app`) and needs no secret
 or binding. The migration also works with the previous build, so apply it first.
+
+For refresh retries: apply the migrations (`0009_refresh_retry.sql`, two nullable columns on
+`sessions`), then deploy; the new build's queries need the columns. The migration also works with
+the previous build, and a rollback needs nothing.
 
 ### Rotate the statement key
 
