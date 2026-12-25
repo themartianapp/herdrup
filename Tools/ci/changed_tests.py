@@ -8,7 +8,8 @@ It answers "everything" unless every changed file is understood:
 - an edited HerdrUITests/<Class>.swift picks that class;
 - an app or package Swift file (SOURCE_DIRS) picks each class changed in at least MIN_SHARED of
   that file's past commits on main and in at least MIN_SHARE of them. A file with fewer than
-  MIN_SHARED past commits says nothing yet, so it can affect all;
+  MIN_SHARED past commits says nothing yet, so it can affect all. So can one whose history
+  singles out no class, unless another changed file picks some;
 - a file that cannot affect the UI tests picks nothing;
 - anything else (test support, project settings, vendored code, resources, fonts) picks all.
 
@@ -74,6 +75,7 @@ def pick(files, commits, classes):
             seen[path] += 1
             together[path].update(tests)
     closeness = {}
+    unclear = None
     for path in files:
         if test := TEST_FILE.match(path):
             closeness[test[1]] = 2  # edited itself: before any class picked by history
@@ -84,10 +86,14 @@ def pick(files, commits, classes):
         elif seen[path] < MIN_SHARED:
             return [], f"{path} has too little history"
         else:
-            for name, n in together[path].items():
-                if n >= MIN_SHARED and n >= MIN_SHARE * seen[path]:
-                    closeness[name] = max(closeness.get(name, 0), n / seen[path])
-    return sorted(closeness.keys() & set(classes), key=lambda name: (-closeness[name], name)), None
+            close = {name: n / seen[path] for name, n in together[path].items()
+                     if n >= MIN_SHARED and n >= MIN_SHARE * seen[path]}
+            if not close:
+                unclear = unclear or f"{path} changed with no class often enough"
+            for name, share in close.items():
+                closeness[name] = max(closeness.get(name, 0), share)
+    ranked = sorted(closeness.keys() & set(classes), key=lambda name: (-closeness[name], name))
+    return ranked, None if ranked else unclear
 
 
 def limit(ranked):

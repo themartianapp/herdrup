@@ -158,7 +158,7 @@ final class GramTests: XCTestCase {
         let app = launchGram(environment: ["HERDR_MOCK_GRAM_READ": "1"])
         let newest = app.descendants(matching: .any)["gram-bubble-g1"]
         XCTAssertTrue(newest.exists(within: 10), "the newest message should be laid out")
-        XCTAssertTrue(waitForPredicate(NSPredicate(format: "hittable == true"), object: newest, timeout: 5),
+        XCTAssertTrue(newest.waitForHittable(timeout: 5),
                       "the feed should open showing the newest message")
         XCTAssertFalse(app.descendants(matching: .any)["gram-unread-rule"].exists,
                        "nothing is unread, so there is no unread rule")
@@ -242,8 +242,7 @@ final class GramTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["clientloop"].exists(within: 5),
                       "clearing the search should bring the filtered-out messages back")
         let newest = app.descendants(matching: .any)["gram-bubble-g1"]
-        let onScreen = NSPredicate(format: "hittable == true")
-        XCTAssertTrue(waitForPredicate(onScreen, object: newest, timeout: 5),
+        XCTAssertTrue(newest.waitForHittable(timeout: 5),
                        "clearing the search should return the feed to the newest message, on screen")
 
         // CLOSING must also clear. A hidden field that is still filtering would leave the
@@ -344,7 +343,7 @@ final class GramTests: XCTestCase {
         // Visit 1: warms `GramInboxStore` with 0 unread (`g1`–`g10` all read).
         let newestRead = app.descendants(matching: .any)["gram-bubble-g1"]
         XCTAssertTrue(newestRead.exists(within: 10), "warm visit 1 should load the read inbox")
-        XCTAssertTrue(waitForPredicate(NSPredicate(format: "hittable == true"), object: newestRead, timeout: 5),
+        XCTAssertTrue(newestRead.waitForHittable(timeout: 5),
                       "warm visit 1 should land on the newest read message")
         XCTAssertFalse(app.descendants(matching: .any)["gram-unread-rule"].exists,
                        "warm visit 1 has nothing unread")
@@ -394,7 +393,7 @@ final class GramTests: XCTestCase {
         let app = launchGram(environment: ["HERDR_MOCK_GRAM_BOTTOM_ARRIVAL": "1"])
         let initialBottom = app.descendants(matching: .any)["gram-bubble-g1"]
         XCTAssertTrue(initialBottom.exists(within: 10), "initial all-read inbox should load")
-        XCTAssertTrue(waitForPredicate(NSPredicate(format: "hittable == true"), object: initialBottom, timeout: 5),
+        XCTAssertTrue(initialBottom.waitForHittable(timeout: 5),
                       "feed should open pinned at the newest read message")
         XCTAssertFalse(app.descendants(matching: .any)["gram-unread-rule"].exists,
                        "nothing is unread on initial open")
@@ -403,7 +402,7 @@ final class GramTests: XCTestCase {
         let newestArrival = app.descendants(matching: .any)["gram-bubble-gb4"]
         XCTAssertTrue(newestArrival.exists(within: 12),
                       "next poll should deliver the new caption+file messages while at the bottom")
-        XCTAssertTrue(waitForPredicate(NSPredicate(format: "hittable == true"), object: newestArrival, timeout: 5),
+        XCTAssertTrue(newestArrival.waitForHittable(timeout: 5),
                       "feed pinned at the bottom must settle onto the newest caption+file arrival without scrolling")
         XCTAssertFalse(app.buttons["gram-new-messages"].exists,
                        "staying pinned at the bottom must not show the New messages pill")
@@ -772,8 +771,7 @@ final class GramTests: XCTestCase {
         let feed = app.scrollViews["gram-saved-feed"]
         XCTAssertTrue(feed.exists(within: 5), "the Saved feed should show")
         let newest = app.descendants(matching: .any)["gram-saved-gs30"]
-        let onScreen = NSPredicate(format: "hittable == true")
-        XCTAssertTrue(waitForPredicate(onScreen, object: newest, timeout: 5),
+        XCTAssertTrue(newest.waitForHittable(timeout: 5),
                        "Saved should open at the newest saved message, on screen")
         let drawn = app.otherElements["gram-saved-messages"]
         XCTAssertTrue(drawn.exists(within: 5))
@@ -1601,8 +1599,7 @@ final class GramTests: XCTestCase {
                                            "HERDR_GRAM_RENDER_WINDOW": "200"])
         let newest = app.descendants(matching: .any)["gram-bubble-gn14"]
         XCTAssertTrue(newest.exists(within: 10), "the newer messages should load")
-        let landed = NSPredicate(format: "hittable == true")
-        XCTAssertTrue(waitForPredicate(landed, object: newest, timeout: 5), "the feed opens at the newest message")
+        XCTAssertTrue(newest.waitForHittable(timeout: 5), "the feed opens at the newest message")
         let card = attachmentCard(app, message: "g3")
         XCTAssertTrue(card.exists, "the image row is drawn")
         XCTAssertFalse(card.isHittableOnScreen, "precondition: the image sits above the fold")
@@ -1675,8 +1672,7 @@ final class GramTests: XCTestCase {
         let agents = sections.buttons["Agents"].firstMatch
         XCTAssertTrue(agents.exists(within: 5))
         agents.tap()
-        let covered = NSPredicate(format: "exists == false OR hittable == false")
-        XCTAssertTrue(waitForPredicate(covered, object: file, timeout: 5), "Agents should cover Gram")
+        XCTAssertTrue(file.waitForNotHittable(timeout: 5), "Agents should cover Gram")
         // Kept: long enough for the page's teardown to have run, well inside the 60 s hold;
         // the teardown has no UI to wait on, and time away is what the test is about.
         Thread.sleep(forTimeInterval: 2)

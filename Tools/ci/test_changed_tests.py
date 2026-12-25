@@ -19,9 +19,13 @@ class Pick(unittest.TestCase):
         self.assertEqual(c.pick(["App/Chat.swift"], [CHAT, CHAT, ["App/Chat.swift"]], ALL), (["ChatTests"], None))
 
     def test_one_shared_commit_or_a_small_share_is_not_enough(self):
-        self.assertEqual(c.pick(["App/Chat.swift"], [CHAT, ["App/Chat.swift"]], ALL), ([], None))
+        unclear = "App/Chat.swift changed with no class often enough"
+        self.assertEqual(c.pick(["App/Chat.swift"], [CHAT, ["App/Chat.swift"]], ALL), ([], unclear))
         self.assertEqual(c.pick(["App/Chat.swift"], [CHAT] * 3 + [["App/Chat.swift"]] * 7, ALL)[0], ["ChatTests"])
-        self.assertEqual(c.pick(["App/Chat.swift"], [CHAT] * 2 + [["App/Chat.swift"]] * 5, ALL)[0], [])
+        self.assertEqual(c.pick(["App/Chat.swift"], [CHAT] * 2 + [["App/Chat.swift"]] * 5, ALL), ([], unclear))
+        # Another file that does pick a class still gives a list.
+        self.assertEqual(c.pick(["App/Chat.swift", "HerdrUITests/GramTests.swift"], [["App/Chat.swift"]] * 2, ALL),
+                         (["GramTests"], None))
 
     def test_an_edited_test_class_is_picked_and_a_deleted_one_is_not(self):
         self.assertEqual(c.pick(["HerdrUITests/GramTests.swift", "HerdrUITests/GoneTests.swift"], [], ALL),
