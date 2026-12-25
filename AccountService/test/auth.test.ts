@@ -422,12 +422,19 @@ describe("sessions", () => {
     expect((await get("/v1/account", arrived.access_token)).status).toBe(401);
   });
 
+  it("ignores a kept predecessor when a build that doesn't know it has rotated since", async () => {
+    const first = await signIn("apple");
+    await refresh(first.refresh_token);
+    await env.DB.prepare("UPDATE sessions SET refresh_hash = 'rotated by the old build' WHERE id = ?").bind(first.refresh_token.split(".")[1]).run();
+    expect(await rejection(await refresh(first.refresh_token))).toEqual({ status: 401, error: "session_revoked" });
+  });
+
   it("refuses a retried refresh token after its own expiry, leaving the session", async () => {
     const first = await signIn("apple");
     const second = await (await refresh(first.refresh_token)).json<Tokens>();
     await env.DB.prepare("UPDATE spent_refresh_tokens SET exp_ms = 1 WHERE session_id = ?").bind(first.refresh_token.split(".")[1]).run();
-    expect((await refresh(first.refresh_token)).status).toBe(401);
-    void second;
+    expect(await rejection(await refresh(first.refresh_token))).toEqual({ status: 401, error: "invalid_token" });
+    expect((await get("/v1/account", second.access_token)).status).toBe(200);
   });
 
   it("revokes the session when any earlier refresh token comes back, not just the last one", async () => {

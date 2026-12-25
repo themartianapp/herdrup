@@ -113,7 +113,7 @@ AccountService/
 | `accounts` | `id` (22-char b64url of 16 random bytes), `created_ms`, `last_seen_day`, `sync_rev`, `sync_floor`, `sync_items`, `sync_bytes`, `sync_tombstones` | `last_seen_day` is written at most once a day; the `sync_*` counters are kept by triggers (§5.5, migration 0003) |
 | `identities` | `(provider, subject_hash)`, `account_id`, `created_ms` | `subject_hash = HMAC-SHA256(K_subject, provider‖sub)`; a raw `sub` is never stored |
 | `devices` | `id`, `account_id`, `device_pub` (32 B, UNIQUE), `name` (≤64), `platform` (enum), `created_ms`, `last_statement_day` | A device key belongs to at most one account |
-| `sessions` | `id`, `account_id`, `device_id` (nullable until enrolment), `access_hash`, `access_exp_ms`, `refresh_hash`, `refresh_exp_ms`, `platform`, `created_ms` | Token hashes are SHA-256 of 32 random bytes; one row is one session family (§2.5) |
+| `sessions` | `id`, `account_id`, `device_id` (nullable until enrolment), `access_hash`, `access_exp_ms`, `refresh_hash`, `refresh_exp_ms`, `prev_refresh_hash`, `prev_refresh_for`, `platform`, `created_ms` | Token hashes are SHA-256 of 32 random bytes; one row is one session family (§2.5) |
 | `spent_refresh_tokens` | `(session_id, token_hash)`, `exp_ms` | Every refresh token the session rotated away, until that token's own expiry; reuse revokes the session, except a retry whose new pair was never used (§2.5) |
 | `used_nonces` | `nonce_hash`, `exp_ms` | Single use of sign-in nonces |
 | `enrol_challenges` | `id`, `account_id`, `session_id`, `server_pkcs8`, `salt`, `exp_ms` | 60 s; bound to the session that asked; deleted when used |
@@ -263,15 +263,15 @@ A dump of D1 can't be joined against Google user ids. Apple's server notificatio
 
 - **Rotation and reuse:** a refresh returns a new pair. The rotation is **one D1 batch**, which
   is a transaction, so it happens in the database and never in isolate memory:
-  1. `INSERT INTO spent_refresh_tokens SELECT id, refresh_hash, refresh_exp_ms FROM sessions WHERE id = :sid AND refresh_hash = :old AND refresh_exp_ms > :now`;
-  2. `UPDATE sessions SET refresh_hash = :new, access_hash = …, … WHERE id = :sid AND refresh_hash = :old AND refresh_exp_ms > :now RETURNING account_id`;
+  1. `INSERT INTO spent_refresh_tokens SELECT id, refresh_hash, refresh_exp_ms FROM sessions WHERE <:old may refresh :sid>`: it is the current, unexpired token, or the unexpired one before it while the current pair was never used;
+  2. `UPDATE sessions SET refresh_hash = :new, access_hash = …, prev_refresh_hash = :old, prev_refresh_for = :new, … WHERE <the same condition> RETURNING account_id`;
   3. mark the account seen today, found through the session's new hash.
 
   If any statement fails, none of them happened: the presented token still works and a retry
   succeeds. (Rotating first and touching the account in a second write would leave a spent
   token and no new pair when the second write failed.)
   - **A lost answer costs nothing.** The row also keeps the hash of the token the current pair
-    replaced (`prev_refresh_hash`) until that pair is first used by an authenticated request or
+    replaced (`prev_refresh_hash`, valid only while `prev_refresh_for` is the current hash) until that pair is first used by an authenticated request or
     a refresh. Until then the replaced token may be presented again: the pair nobody used is
     itself rotated away and a new one is returned. A phone that changes networks or an app
     closed between the rotation and its answer therefore stays signed in, however late it
@@ -296,7 +296,8 @@ A dump of D1 can't be joined against Google user ids. Apple's server notificatio
 - **New accounts** are created with `last_seen_day` = today in the creating statement itself,
   so the hourly cleanup can't delete an account between its creation and its first session.
 - **Revocation:**
-  - Sign-out deletes the session row.
+  - Sign-out deletes the session row. On the web any refresh token of the session does, also one
+    already rotated away: the answer that carried the newer cookie may have been lost.
   - "Remove device" (account screen, 4B) deletes the device row and every session bound to it.
   - Deletion deletes everything.
   - The next request fails at once: every authenticated request reads its session row, which is

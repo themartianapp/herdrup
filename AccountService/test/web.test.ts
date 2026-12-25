@@ -577,6 +577,19 @@ describe("the web guest's cookie", () => {
     expect(await rejection(await fromGuest("/v1/auth/refresh", { cookie: `__Host-hu_refresh=${cookie}` }))).toEqual({ status: 401, error: "invalid_token" });
     expect((await fromGuest("/v1/auth/signout")).status).toBe(204);
   });
+
+  it("signs out by a cookie whose refresh answer was lost, and by one a retry replaced", async () => {
+    const lost = await signedInCookie();
+    await fromGuest("/v1/auth/refresh", { cookie: `__Host-hu_refresh=${lost}` });
+    await fromGuest("/v1/auth/signout", { cookie: `__Host-hu_refresh=${lost}` });
+    expect(await rejection(await fromGuest("/v1/auth/refresh", { cookie: `__Host-hu_refresh=${lost}` }))).toEqual({ status: 401, error: "invalid_token" });
+
+    const first = await signedInCookie();
+    const held = refreshFrom(await fromGuest("/v1/auth/refresh", { cookie: `__Host-hu_refresh=${first}` }))!;
+    const other = await (await fromGuest("/v1/auth/refresh", { cookie: `__Host-hu_refresh=${first}` })).json<{ access_token: string }>();
+    await fromGuest("/v1/auth/signout", { cookie: `__Host-hu_refresh=${held}` });
+    expect((await fromGuest("/v1/account", { method: "GET", access: other.access_token })).status).toBe(401);
+  });
 });
 
 describe("CORS", () => {

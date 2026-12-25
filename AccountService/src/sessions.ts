@@ -92,34 +92,36 @@ export async function openSession(db: D1Database, accountId: string, platform: P
 
 export type RefreshResult = { ok: true; tokens: TokenPair } | { ok: false; error: "invalid_token" | "session_revoked" };
 
+/** Which session a refresh token may rotate: ?1 session id, ?2 the presented token's hash, ?3 now.
+ *  The token is the current one, or the one before it while the current pair was never used. */
+const MAY_REFRESH = `id = ?1 AND ((refresh_hash = ?2 AND refresh_exp_ms > ?3)
+  OR (prev_refresh_hash = ?2 AND prev_refresh_for = refresh_hash AND EXISTS (
+    SELECT 1 FROM spent_refresh_tokens WHERE session_id = ?1 AND token_hash = ?2 AND exp_ms > ?3)))`;
+
 export async function refreshSession(db: D1Database, refreshToken: string, nowMs: number): Promise<RefreshResult> {
   const match = REFRESH_TOKEN.exec(refreshToken);
   if (match === null) return { ok: false, error: "invalid_token" };
   const [, sessionId, secret] = match;
   const presented = await sha256Hex(secret);
   const minted = await mint(sessionId);
-  // The first two statements share one condition: the presented token is the session's current,
-  // unexpired one, or the unexpired one before it while the current pair was never used. The
-  // spent row is written first, while the row still holds the old hash and expiry; the account
-  // touch runs last and finds the session by its new hash.
+  // The spent row is written first, while the row still holds the old hash and expiry; the
+  // account touch runs last and finds the session by its new hash.
   const [, rotation] = await db.batch<{ account_id: string }>([
     db
       .prepare(
         `INSERT INTO spent_refresh_tokens (session_id, token_hash, exp_ms)
-         SELECT id, refresh_hash, refresh_exp_ms FROM sessions
-          WHERE id = ?1 AND ((refresh_hash = ?2 AND refresh_exp_ms > ?3) OR (prev_refresh_hash = ?2
-            AND EXISTS (SELECT 1 FROM spent_refresh_tokens WHERE session_id = ?1 AND token_hash = ?2 AND exp_ms > ?3)))`,
+         SELECT id, refresh_hash, refresh_exp_ms FROM sessions WHERE ${MAY_REFRESH}`,
       )
       .bind(sessionId, presented, nowMs),
     db
       .prepare(
         `UPDATE sessions
-            SET access_hash = ?1, access_exp_ms = ?2, refresh_hash = ?3, refresh_exp_ms = ?4, prev_refresh_hash = ?6
-          WHERE id = ?5 AND ((refresh_hash = ?6 AND refresh_exp_ms > ?7) OR (prev_refresh_hash = ?6
-            AND EXISTS (SELECT 1 FROM spent_refresh_tokens WHERE session_id = ?5 AND token_hash = ?6 AND exp_ms > ?7)))
+            SET access_hash = ?4, access_exp_ms = ?5, refresh_hash = ?6, refresh_exp_ms = ?7,
+                prev_refresh_hash = ?2, prev_refresh_for = ?6
+          WHERE ${MAY_REFRESH}
         RETURNING account_id`,
       )
-      .bind(minted.accessHash, nowMs + ACCESS_TTL_MS, minted.refreshHash, nowMs + REFRESH_TTL_MS, sessionId, presented, nowMs),
+      .bind(sessionId, presented, nowMs, minted.accessHash, nowMs + ACCESS_TTL_MS, minted.refreshHash, nowMs + REFRESH_TTL_MS),
     db
       .prepare(
         `UPDATE accounts SET last_seen_day = ?1
@@ -129,23 +131,30 @@ export async function refreshSession(db: D1Database, refreshToken: string, nowMs
   ]);
   const rotated = rotation.results[0];
   if (rotated !== undefined) return { ok: true, tokens: pair(rotated.account_id, minted) };
-  // Not a token that may refresh. If the session ever rotated it away, someone else holds the
-  // family's current token: end the whole session.
+  // Not a token that may refresh. If the session rotated it away and it hasn't expired on its
+  // own, someone else holds the family's current token: end the whole session.
   const revoked = await db
     .prepare(
-      "DELETE FROM sessions WHERE id = ?1 AND EXISTS (SELECT 1 FROM spent_refresh_tokens WHERE session_id = ?1 AND token_hash = ?2)",
+      "DELETE FROM sessions WHERE id = ?1 AND EXISTS (SELECT 1 FROM spent_refresh_tokens WHERE session_id = ?1 AND token_hash = ?2 AND exp_ms > ?3)",
     )
-    .bind(sessionId, presented)
+    .bind(sessionId, presented, nowMs)
     .run();
   return { ok: false, error: revoked.meta.changes > 0 ? "session_revoked" : "invalid_token" };
 }
 
-/** Ends the session whose current refresh token this is (the web guest's sign-out). Any other token ends nothing. */
+/** Ends the session this refresh token belongs to (the web guest's sign-out), also when the
+ *  session has rotated it away: the answer with the newer cookie may have been lost. */
 export async function endSessionByRefreshToken(db: D1Database, refreshToken: string): Promise<void> {
   const match = REFRESH_TOKEN.exec(refreshToken);
   if (match === null) return;
   const [, sessionId, secret] = match;
-  await db.prepare("DELETE FROM sessions WHERE id = ? AND refresh_hash = ?").bind(sessionId, await sha256Hex(secret)).run();
+  await db
+    .prepare(
+      `DELETE FROM sessions WHERE id = ?1 AND (refresh_hash = ?2
+        OR EXISTS (SELECT 1 FROM spent_refresh_tokens WHERE session_id = ?1 AND token_hash = ?2))`,
+    )
+    .bind(sessionId, await sha256Hex(secret))
+    .run();
 }
 
 export interface Principal {
@@ -171,7 +180,7 @@ export async function authenticate(db: D1Database, authorization: string | null,
   if (row.prev_refresh_hash !== null) {
     // The pair's first use: its answer arrived, so the token before it is spent for good.
     const used = await db
-      .prepare("UPDATE sessions SET prev_refresh_hash = NULL WHERE id = ? AND access_hash = ?")
+      .prepare("UPDATE sessions SET prev_refresh_hash = NULL, prev_refresh_for = NULL WHERE id = ? AND access_hash = ?")
       .bind(sessionId, row.access_hash)
       .run();
     if (used.meta.changes === 0) return { ok: false, error: "invalid_token" };
