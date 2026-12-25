@@ -9,7 +9,7 @@ import { SELF, env } from "cloudflare:test";
 import { x25519 } from "@noble/curves/ed25519.js";
 import { expect } from "vitest";
 import { b64url, fromUtf8, sha256b64, utf8 } from "../src/bytes";
-import { CipherState, concat, guestPrologue, PROTOCOL_NAME, SymmetricState } from "../src/noise";
+import { CipherState, concat, guestPrologue, MAX_NOISE_PLAINTEXT, PROTOCOL_NAME, SymmetricState } from "../src/noise";
 
 export class Responder {
   #ss = new SymmetricState(PROTOCOL_NAME);
@@ -150,7 +150,10 @@ export class MockRelay {
             server.close(1011, "gone");
             return;
           }
-          server.send(ciphers.send.encryptWithAd(new Uint8Array(0), utf8(JSON.stringify({ id: request.id, ...answer }) + "\n")));
+          const replyBytes = utf8(JSON.stringify({ id: request.id, ...answer }) + "\n");
+          for (let at = 0; at < replyBytes.length; at += MAX_NOISE_PLAINTEXT) {
+            server.send(ciphers.send.encryptWithAd(new Uint8Array(0), replyBytes.subarray(at, at + MAX_NOISE_PLAINTEXT)));
+          }
         }
       });
     });
