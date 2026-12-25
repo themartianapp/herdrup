@@ -15,16 +15,10 @@ export const RPC_TIMEOUT_MS = 20_000;
 export const GATEWAY_ACCOUNT_HEADER = "X-Herdr-Mcp-Account";
 const HELLO = utf8(JSON.stringify({ v: 1, mode: "mcp" }));
 const REVOKED = "access was revoked in HerdrUp";
+const TIMEOUT = "the machine did not answer in time";
 
 /** A failure the MCP client sees as the tool's error text. */
 export class ToolError extends Error {}
-
-/** The machine did not answer before the call's deadline. */
-export class TimeoutError extends ToolError {
-  constructor() {
-    super("the machine did not answer in time");
-  }
-}
 
 /** herdr's admission refusals (src/guest/mcp.rs) and the relay's refusals as tool errors. */
 function refusal(code: string): ToolError {
@@ -137,7 +131,7 @@ class McpSession implements Session {
       const line = this.#lines.shift();
       if (line !== undefined) return line;
       const frame = await this.inbox.next(deadline);
-      if (frame === "timeout") throw new TimeoutError();
+      if (frame === "timeout") throw new ToolError(TIMEOUT);
       if (frame.kind === "close") throw closeError(frame.code, frame.reason);
       let text: string;
       try {
@@ -246,7 +240,7 @@ export async function openSession(env: Env, machine: TokenMachine, secret: Uint8
     });
     ws.send(await initiator.writeHello(HELLO));
     const frame = await inbox.next(Date.now() + timeoutMs);
-    if (frame === "timeout") throw new ToolError("the machine did not answer in time");
+    if (frame === "timeout") throw new ToolError(TIMEOUT);
     if (frame.kind === "close") throw closeError(frame.code, frame.reason);
     if (frame.bytes.length > MAX_NOISE_MESSAGE) throw new ToolError("the machine sent an unreadable reply");
     let admission: unknown;

@@ -8,7 +8,7 @@ import { accountStub } from "./accounts";
 import { fromB64url, utf8 } from "./bytes";
 import type { Env } from "./env";
 import { isRecord } from "./http";
-import { openSession, RpcError, rpcError, TimeoutError, ToolError, type Session } from "./relay";
+import { openSession, RpcError, rpcError, ToolError, type Session } from "./relay";
 import type { AccessToken, TokenMachine } from "./tokens";
 
 export const POLL_INTERVAL_MS = 2_000;
@@ -16,8 +16,8 @@ export const MAX_WAIT_SECONDS = 25;
 export const READ_BUDGET_MS = 12_000;
 /** Per-page JSON byte budget passed to herdr's agent.transcript so each page fits one 65 KiB Noise frame. */
 export const PAGE_MAX_BYTES = 48 * 1024;
-const INITIAL_PAGE_LIMIT = 2;
-const MAX_PAGE_LIMIT = 4;
+/** One user turn per agent.transcript request so paging never overshoots and discards turns. */
+const PAGE_TURNS = 1;
 const DEFAULT_READ_LIMIT = 20;
 const MAX_READ_LIMIT = 200;
 const DEFAULT_READ_MAX_CHARS = 16_000;
@@ -311,132 +311,135 @@ async function listAgents(ctx: ToolContext): Promise<Record<string, unknown>> {
   return errors.length === 0 ? { agents } : { agents, errors };
 }
 
-async function readAgent(ctx: ToolContext, args: Record<string, unknown>): Promise<Record<string, unknown>> {
-  const target = resolveAgent(ctx, args);
-  const limit = Math.min(Math.max(int(args, "limit") ?? DEFAULT_READ_LIMIT, 1), MAX_READ_LIMIT);
-  const maxChars = Math.min(Math.max(int(args, "max_chars") ?? DEFAULT_READ_MAX_CHARS, 1), MAX_READ_MAX_CHARS);
-  const cursor = str(args, "cursor");
-  return withSession(ctx, target.machine, async (session) => {
-    const deadline = ctx.clock.now() + READ_BUDGET_MS;
-    const seenCursors = new Set<string>();
-    if (cursor !== undefined) seenCursors.add(cursor);
+export async function readTranscript(
+  session: Session,
+  agent: string,
+  terminal: string,
+  options: { entryLimit: number; maxChars: number; cursor?: string; clock: Clock },
+): Promise<Record<string, unknown>> {
+  const { entryLimit, maxChars, cursor, clock } = options;
+  const deadline = clock.now() + READ_BUDGET_MS;
+  const pages: Turn[][] = [];
+  let collectedEntries = 0;
+  let collectedChars = 0;
+  let nextBefore: string | undefined = cursor;
+  let olderCursor: string | undefined = undefined;
+  let truncated = false;
+  let working = false;
+  let pending: Record<string, unknown> | null = null;
+  let gotPage = false;
 
-    const pages: Turn[][] = [];
-    let collectedCount = 0;
-    let collectedChars = 0;
-    let nextBefore: string | undefined = cursor;
-    let olderCursor: string | undefined = undefined;
-    let truncated = false;
-    let working = false;
-    let pending: Record<string, unknown> | null = null;
-    let pageIndex = 0;
-    let pageLimit = INITIAL_PAGE_LIMIT;
+  const fetchPage = async (before: string | undefined, maxBytes: number): Promise<Record<string, unknown> | null> => {
+    const params: Record<string, unknown> = {
+      limit: PAGE_TURNS,
+      max_bytes: maxBytes,
+      ...(before === undefined ? {} : { before }),
+    };
+    if (!gotPage) return transcript(session, terminal, params);
+    const remainingMs = deadline - clock.now();
+    if (remainingMs <= 0) return null;
+    try {
+      return await transcript(session, terminal, params, remainingMs);
+    } catch (error) {
+      if (error instanceof RpcError || error instanceof ToolError) return null;
+      throw error;
+    }
+  };
 
-    for (;;) {
-      const remainingTurns = limit - collectedCount;
-      const reqLimit = Math.max(1, Math.min(pageLimit, remainingTurns));
-      const params: Record<string, unknown> = {
-        limit: reqLimit,
-        max_bytes: PAGE_MAX_BYTES,
-        ...(nextBefore === undefined ? {} : { before: nextBefore }),
-      };
-
-      let page: Record<string, unknown>;
-      try {
-        if (pageIndex === 0) {
-          page = await transcript(session, target.terminal, params);
-        } else {
-          const remainingMs = deadline - ctx.clock.now();
-          if (remainingMs <= 0) {
-            truncated = true;
-            break;
-          }
-          page = await transcript(session, target.terminal, params, remainingMs);
-        }
-      } catch (error) {
-        if (pageIndex === 0 && isUnsupported(error)) {
-          const read = await session.call("agent.read", { target: target.terminal, source: "recent" });
-          let screen = isRecord(read.read) ? text(read.read.text) : "";
-          const screenTruncated = screen.length > maxChars;
-          if (screenTruncated) screen = screen.slice(screen.length - maxChars);
-          return { agent: target.agent, source: "screen", text: screen, truncated: screenTruncated };
-        }
-        if (pageIndex > 0 && error instanceof TimeoutError) {
-          truncated = true;
-          break;
-        }
-        throw error;
+  for (;;) {
+    let page: Record<string, unknown> | null;
+    try {
+      page = await fetchPage(nextBefore, PAGE_MAX_BYTES);
+    } catch (error) {
+      if (!gotPage && isUnsupported(error)) {
+        const read = await session.call("agent.read", { target: terminal, source: "recent" });
+        let screen = isRecord(read.read) ? text(read.read.text) : "";
+        const screenTruncated = screen.length > maxChars;
+        if (screenTruncated) screen = screen.slice(screen.length - maxChars);
+        return { agent, source: "screen", text: screen, truncated: screenTruncated };
       }
-
-      if (pageIndex === 0) {
-        working = page.working === true;
-        pending = pendingQuestion(page);
-      }
-      pageIndex++;
-
-      const pageTurns = extractTurns(page.entries);
-      const pageBefore = typeof page.before === "string" && page.before !== "" ? page.before : undefined;
-
-      if (collectedCount === 0) {
-        if (pageTurns.length > 0) {
-          const limited = pageTurns.length > limit;
-          const sliced = limited ? pageTurns.slice(pageTurns.length - limit) : pageTurns;
-          const bounded = boundTurnsByChars(sliced, maxChars);
-          pages.push(bounded.turns);
-          collectedCount = bounded.turns.length;
-          collectedChars = bounded.turns.reduce((sum, turn) => sum + turn.text.length, 0);
-          olderCursor = pageBefore;
-          if (limited || bounded.truncated) {
-            truncated = true;
-            break;
-          }
-        } else {
-          olderCursor = pageBefore;
-        }
-      } else if (pageTurns.length > 0) {
-        const pageChars = pageTurns.reduce((sum, turn) => sum + turn.text.length, 0);
-        if (collectedCount + pageTurns.length > limit || collectedChars + pageChars > maxChars) {
-          truncated = true;
-          break;
-        }
-        pages.push(pageTurns);
-        collectedCount += pageTurns.length;
-        collectedChars += pageChars;
-        olderCursor = pageBefore;
-      } else {
-        olderCursor = pageBefore;
-      }
-
-      if (pageBefore === undefined || seenCursors.has(pageBefore)) {
-        break;
-      }
-      if (collectedCount >= limit || collectedChars >= maxChars) {
-        truncated = true;
-        break;
-      }
-      if (ctx.clock.now() >= deadline) {
-        truncated = true;
-        break;
-      }
-
-      seenCursors.add(pageBefore);
-      nextBefore = pageBefore;
-      const rawCount = Array.isArray(page.entries) ? page.entries.length : 0;
-      pageLimit = rawCount <= 20 && collectedChars < maxChars / 2 ? MAX_PAGE_LIMIT : 1;
+      throw error;
+    }
+    if (page === null) {
+      truncated = true;
+      break;
+    }
+    if (!gotPage) {
+      gotPage = true;
+      working = page.working === true;
+      pending = pendingQuestion(page);
     }
 
-    const entries = pages.reverse().flat();
-    const before = olderCursor !== undefined ? { older_cursor: olderCursor } : {};
-    return {
-      agent: target.agent,
-      source: "transcript",
-      entries,
-      truncated,
-      ...before,
-      working,
-      pending_question: pending,
-    };
-  });
+    let rawEntries = Array.isArray(page.entries) ? page.entries : [];
+    let pageEntries = extractTurns(rawEntries);
+    let pageChars = pageEntries.reduce((sum, entry) => sum + entry.text.length, 0);
+    let pageBefore = typeof page.before === "string" && page.before !== "" ? page.before : undefined;
+
+    if (collectedEntries === 0 && pageEntries.length > 1 && (pageEntries.length > entryLimit || pageChars > maxChars)) {
+      let maxBytes = PAGE_MAX_BYTES;
+      while (pageEntries.length > 1 && (pageEntries.length > entryLimit || pageChars > maxChars)) {
+        const rawBytes = utf8(JSON.stringify(rawEntries)).length;
+        const nextMaxBytes = Math.max(1, Math.floor(Math.min(maxBytes, rawBytes) / 2));
+        const smaller = await fetchPage(nextBefore, nextMaxBytes);
+        if (smaller === null) break;
+        const smallerRaw = Array.isArray(smaller.entries) ? smaller.entries : [];
+        if (smallerRaw.length >= rawEntries.length) break;
+        maxBytes = nextMaxBytes;
+        rawEntries = smallerRaw;
+        pageEntries = extractTurns(rawEntries);
+        pageChars = pageEntries.reduce((sum, entry) => sum + entry.text.length, 0);
+        pageBefore = typeof smaller.before === "string" && smaller.before !== "" ? smaller.before : undefined;
+      }
+    }
+
+    if (pageEntries.length > 0) {
+      if (collectedEntries === 0 && (pageEntries.length > entryLimit || pageChars > maxChars)) {
+        const sliced = pageEntries.length > entryLimit ? pageEntries.slice(pageEntries.length - entryLimit) : pageEntries;
+        const bounded = boundTurnsByChars(sliced, maxChars);
+        pages.push(bounded.turns);
+        olderCursor = pageBefore;
+        truncated = true;
+        break;
+      }
+      if (collectedEntries + pageEntries.length > entryLimit || collectedChars + pageChars > maxChars) {
+        truncated = true;
+        break;
+      }
+      pages.push(pageEntries);
+      collectedEntries += pageEntries.length;
+      collectedChars += pageChars;
+    }
+    olderCursor = pageBefore;
+
+    if (pageBefore === undefined || pageBefore === nextBefore) break;
+    if (collectedEntries >= entryLimit || collectedChars >= maxChars) {
+      truncated = true;
+      break;
+    }
+    nextBefore = pageBefore;
+  }
+
+  const entries = pages.reverse().flat();
+  const before = olderCursor !== undefined ? { older_cursor: olderCursor } : {};
+  return {
+    agent,
+    source: "transcript",
+    entries,
+    truncated,
+    ...before,
+    working,
+    pending_question: pending,
+  };
+}
+
+async function readAgent(ctx: ToolContext, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const target = resolveAgent(ctx, args);
+  const entryLimit = Math.min(Math.max(int(args, "limit") ?? DEFAULT_READ_LIMIT, 1), MAX_READ_LIMIT);
+  const maxChars = Math.min(Math.max(int(args, "max_chars") ?? DEFAULT_READ_MAX_CHARS, 1), MAX_READ_MAX_CHARS);
+  const cursor = str(args, "cursor");
+  return withSession(ctx, target.machine, (session) =>
+    readTranscript(session, target.agent, target.terminal, { entryLimit, maxChars, cursor, clock: ctx.clock }),
+  );
 }
 
 async function sendMessage(ctx: ToolContext, args: Record<string, unknown>): Promise<Record<string, unknown>> {

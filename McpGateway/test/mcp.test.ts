@@ -1,9 +1,10 @@
 import { SELF, env, listDurableObjectIds, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fromB64url } from "../src/bytes";
+import { fromB64url, utf8 } from "../src/bytes";
 import { Keyring } from "../src/seal";
 import type { AccessToken } from "../src/tokens";
-import { callTool as runTool, MAX_WAIT_SECONDS, POLL_INTERVAL_MS, TOOLS, type Clock } from "../src/tools";
+import { callTool as runTool, MAX_WAIT_SECONDS, POLL_INTERVAL_MS, readTranscript, TOOLS, type Clock } from "../src/tools";
+import type { Session } from "../src/relay";
 import { ORIGIN, callTool, connect, fakeHost, installDoubles, machineFor, mcp, type Answer, type FakeHost, type MockAccounts, type MockRelay } from "./helpers";
 
 let relay: MockRelay;
@@ -374,44 +375,62 @@ interface SimulatedTurn {
   entries: Record<string, unknown>[];
 }
 
-/** Simulates herdr's agent.transcript paging: `limit` counts user turns (default 20), `before` is the
- *  oldest turn index of the previous page, and `max_bytes` caps the entries JSON while keeping at least
- *  one turn's entries. */
+function serveTranscriptRecords(
+  records: Record<string, unknown>[],
+  params: Record<string, unknown>,
+  ignoreMaxBytes = false,
+): Record<string, unknown> {
+  const before = typeof params.before === "string" && params.before.startsWith("rec-") ? Number(params.before.slice(4)) : records.length;
+  const end = Number.isInteger(before) ? Math.max(0, Math.min(records.length, before)) : records.length;
+  const reqTurns = typeof params.limit === "number" ? Math.max(1, Math.min(50, params.limit)) : 20;
+  const maxBytes = !ignoreMaxBytes && typeof params.max_bytes === "number" ? params.max_bytes : undefined;
+  let start = 0;
+  let userTurns = 0;
+  for (let pos = end - 1; pos >= 0; pos--) {
+    if (records[pos]!.kind === "user") {
+      userTurns++;
+      if (userTurns === reqTurns) {
+        start = pos;
+        break;
+      }
+    }
+  }
+  if (maxBytes !== undefined && start < end) {
+    let total = 1;
+    let keptAny = false;
+    let kept = end;
+    for (let pos = end - 1; pos >= start; pos--) {
+      const size = utf8(JSON.stringify(records[pos])).length + 1;
+      if (keptAny && total + size > maxBytes) break;
+      total += size;
+      keptAny = true;
+      kept = pos;
+    }
+    start = kept;
+  }
+  return {
+    type: "agent_transcript",
+    entries: records.slice(start, end),
+    ...(start > 0 ? { before: `rec-${start}` } : {}),
+    after: `after-${records.length}`,
+    pending_ask: null,
+    working: false,
+  };
+}
+
+/** Simulates herdr's agent.transcript paging: `limit` counts user turns (default 20), `before` is a
+ *  record index (`rec-<n>`) so cursors can land mid-turn, and `max_bytes` trims by record like
+ *  `render_within` while keeping at least the newest record. */
 function pagedTranscriptHost(
   turns: SimulatedTurn[],
-  options: { onCall?: (params: Record<string, unknown>) => Answer | undefined } = {},
+  options: { onCall?: (params: Record<string, unknown>) => Answer | undefined; ignoreMaxBytes?: boolean } = {},
 ): FakeHost {
+  const records = turns.flatMap((turn) => turn.entries);
   return scriptedHost({
     "agent.transcript": (params) => {
       const custom = options.onCall?.(params);
       if (custom !== undefined) return custom;
-      const before = typeof params.before === "string" && params.before.startsWith("turn-") ? Number(params.before.slice(5)) : turns.length;
-      const end = Number.isInteger(before) ? Math.max(0, Math.min(turns.length, before)) : turns.length;
-      const reqLimit = typeof params.limit === "number" ? Math.max(1, Math.min(50, params.limit)) : 20;
-      const maxBytes = typeof params.max_bytes === "number" ? params.max_bytes : undefined;
-      let start = Math.max(0, end - reqLimit);
-      if (maxBytes !== undefined && start < end) {
-        let total = 2;
-        let kept = end;
-        for (let i = end - 1; i >= start; i--) {
-          const size = JSON.stringify(turns[i]!.entries).length;
-          if (kept < end && total + size > maxBytes) break;
-          total += size;
-          kept = i;
-        }
-        start = kept;
-      }
-      const entries = turns.slice(start, end).flatMap((turn) => turn.entries);
-      return {
-        result: {
-          type: "agent_transcript",
-          entries,
-          ...(start > 0 ? { before: `turn-${start}` } : {}),
-          after: `after-${turns.length}`,
-          pending_ask: null,
-          working: false,
-        },
-      };
+      return { result: serveTranscriptRecords(records, params, options.ignoreMaxBytes) };
     },
   });
 }
@@ -560,7 +579,7 @@ describe("read_agent paging and framing", () => {
     expect(body.entries[0]!.text).toHaveLength(16_000);
     expect(body.entries[0]!.text.endsWith("TAIL-MARKER")).toBe(true);
     expect(body.truncated).toBe(true);
-    expect(body.older_cursor).toBe("turn-3");
+    expect(body.older_cursor).toBe("rec-6");
   });
 
   it("stops paging when the read time budget is spent and returns what was collected", async () => {
@@ -614,6 +633,232 @@ describe("read_agent paging and framing", () => {
     const result = await callTool(tokens.access_token, "wait_for_reply", { agent: `${host.hostId}/t1` });
     expect(result.isError).toBeUndefined();
     expect(result.structuredContent).toMatchObject({ status: "idle", reply: "reply-19" });
+  });
+
+  async function walkWholeChat(
+    accessToken: string,
+    agent: string,
+    opts: { limit?: number; max_chars?: number } = {},
+  ): Promise<{ entries: { type: string; text: string; ts_ms?: number }[]; cursors: string[] }> {
+    const pages: { type: string; text: string; ts_ms?: number }[][] = [];
+    const cursors: string[] = [];
+    let cursor: string | undefined;
+    const limit = opts.limit ?? 20;
+    const maxChars = opts.max_chars ?? 16_000;
+    for (let step = 0; step < 300; step++) {
+      const read = await callTool(accessToken, "read_agent", {
+        agent,
+        ...(opts.limit === undefined ? {} : { limit: opts.limit }),
+        ...(opts.max_chars === undefined ? {} : { max_chars: opts.max_chars }),
+        ...(cursor === undefined ? {} : { cursor }),
+      });
+      expect(read.isError).toBeUndefined();
+      const body = read.structuredContent as { entries: { type: string; text: string; ts_ms?: number }[]; truncated: boolean; older_cursor?: string };
+      expect(body.entries.length).toBeLessThanOrEqual(limit);
+      expect(body.entries.reduce((sum, e) => sum + e.text.length, 0)).toBeLessThanOrEqual(maxChars);
+      pages.push(body.entries);
+      if (body.older_cursor === undefined) {
+        return { entries: pages.reverse().flat(), cursors };
+      }
+      expect(cursors).not.toContain(body.older_cursor);
+      cursors.push(body.older_cursor);
+      cursor = body.older_cursor;
+    }
+    throw new Error("walkWholeChat exceeded 300 steps");
+  }
+
+  function expectedFrom(turns: SimulatedTurn[]): { type: string; text: string; ts_ms?: number }[] {
+    const out: { type: string; text: string; ts_ms?: number }[] = [];
+    for (const turn of turns) {
+      for (const e of turn.entries) {
+        if (e.kind === "user" || e.kind === "reply" || e.kind === "relay" || e.kind === "summary") {
+          out.push({ type: String(e.kind), text: String(e.text), ...(typeof e.ts_ms === "number" ? { ts_ms: e.ts_ms } : {}) });
+        } else if (e.kind === "note") {
+          const title = typeof e.title === "string" ? e.title : "";
+          const body = typeof e.body === "string" ? e.body : "";
+          out.push({ type: "note", text: title === "" ? body : `${title}: ${body}`, ...(typeof e.ts_ms === "number" ? { ts_ms: e.ts_ms } : {}) });
+        }
+      }
+    }
+    return out;
+  }
+
+  it("walks dense chats (13 entries/turn) by cursor with limit 20, 3 and 1: no gap or repeat", async () => {
+    const denseTurns: SimulatedTurn[] = Array.from({ length: 8 }, (_, t) => ({
+      entries: [
+        { kind: "user", text: `u-${t}`, ts_ms: t * 20 },
+        ...Array.from({ length: 12 }, (_, k) => ({ kind: "reply", text: `r-${t}-${k}`, ts_ms: t * 20 + k + 1 })),
+      ],
+    }));
+    const host = pagedTranscriptHost(denseTurns);
+    const { tokens } = await connect(accounts, [host]);
+    const agent = `${host.hostId}/t1`;
+
+    for (const limit of [20, 3, 1]) {
+      const walked = await walkWholeChat(tokens.access_token, agent, { limit });
+      expect(walked.entries).toEqual(expectedFrom(denseTurns));
+    }
+  }, 60_000);
+
+  it("walks 9000-char replies and mid-turn record cuts by cursor with limit 20, 3 and 1: no gap or repeat", async () => {
+    const longTurns = makeTurns(6, (i) => `L${i}:` + "z".repeat(8997));
+    const longHost = pagedTranscriptHost(longTurns);
+    const midCutTurns: SimulatedTurn[] = Array.from({ length: 4 }, (_, t) => ({
+      entries: [
+        { kind: "user", text: `mu-${t}`, ts_ms: t * 10 },
+        { kind: "reply", text: `ma-${t}:` + "a".repeat(14_000), ts_ms: t * 10 + 1 },
+        { kind: "tool", text: "t".repeat(25_000) },
+        { kind: "reply", text: `mb-${t}:` + "b".repeat(14_000), ts_ms: t * 10 + 2 },
+        { kind: "reply", text: `mc-${t}:` + "c".repeat(14_000), ts_ms: t * 10 + 3 },
+      ],
+    }));
+    const midCutHost = pagedTranscriptHost(midCutTurns);
+    const { tokens } = await connect(accounts, [longHost, midCutHost]);
+
+    for (const limit of [20, 3, 1]) {
+      const walkedLong = await walkWholeChat(tokens.access_token, `${longHost.hostId}/t1`, { limit });
+      expect(walkedLong.entries).toEqual(expectedFrom(longTurns));
+
+      const walkedMid = await walkWholeChat(tokens.access_token, `${midCutHost.hostId}/t1`, { limit });
+      expect(walkedMid.entries).toEqual(expectedFrom(midCutTurns));
+      // Record indices not divisible by 5 (records per turn) prove cursors landed mid-turn.
+      expect(walkedMid.cursors.some((c) => Number(c.slice(4)) % 5 !== 0)).toBe(true);
+    }
+  }, 60_000);
+
+  it("keeps the first page when a later page fails with an RpcError or dropped connection", async () => {
+    const turns = makeTurns(10);
+    let rpcCalls = 0;
+    const rpcErrHost = pagedTranscriptHost(turns, {
+      onCall: () => (++rpcCalls === 2 ? { error: { code: "cursor_expired", message: "cursor expired" } } : undefined),
+    });
+    let dropCalls = 0;
+    const dropHost = pagedTranscriptHost(turns, {
+      onCall: () => (++dropCalls === 2 ? "drop" : undefined),
+    });
+    const firstErrHost = pagedTranscriptHost(turns, {
+      onCall: () => ({ error: { code: "cursor_expired", message: "cursor expired" } }),
+    });
+    const { tokens } = await connect(accounts, [rpcErrHost, dropHost, firstErrHost]);
+
+    for (const host of [rpcErrHost, dropHost]) {
+      const read = await callTool(tokens.access_token, "read_agent", { agent: `${host.hostId}/t1`, limit: 20 });
+      expect(read.isError).toBeUndefined();
+      const body = read.structuredContent as { entries: { text: string }[]; truncated: boolean; older_cursor?: string };
+      expect(body.entries).toEqual([
+        { type: "user", text: "user-9", ts_ms: 19 },
+        { type: "reply", text: "reply-9", ts_ms: 20 },
+      ]);
+      expect(body.truncated).toBe(true);
+      expect(body.older_cursor).toBe("rec-18");
+    }
+
+    const firstFailed = await callTool(tokens.access_token, "read_agent", { agent: `${firstErrHost.hostId}/t1`, limit: 20 });
+    expect(firstFailed.isError).toBe(true);
+    expect(firstFailed.content[0]!.text).toContain("cursor_expired");
+  });
+
+  it("falls back to tail-cutting without looping when a server ignores max_bytes", async () => {
+    const turns: SimulatedTurn[] = [
+      ...makeTurns(2),
+      {
+        entries: [
+          { kind: "user", text: "u-big", ts_ms: 10 },
+          ...Array.from({ length: 8 }, (_, k) => ({ kind: "reply", text: `r-${k}-` + "x".repeat(200), ts_ms: 11 + k })),
+        ],
+      },
+    ];
+    const host = pagedTranscriptHost(turns, { ignoreMaxBytes: true });
+    const { tokens } = await connect(accounts, [host]);
+    const agent = `${host.hostId}/t1`;
+
+    const byLimit = await callTool(tokens.access_token, "read_agent", { agent, limit: 3 });
+    expect(byLimit.isError).toBeUndefined();
+    const limitBody = byLimit.structuredContent as { entries: { text: string }[]; truncated: boolean; older_cursor?: string };
+    expect(limitBody.entries).toHaveLength(3);
+    expect(limitBody.entries[2]!.text.startsWith("r-7-")).toBe(true);
+    expect(limitBody.truncated).toBe(true);
+    expect(limitBody.older_cursor).toBe("rec-4");
+    expect(host.calls.filter((c) => c.method === "agent.transcript").length).toBeLessThanOrEqual(2);
+
+    host.calls.length = 0;
+    const byChars = await callTool(tokens.access_token, "read_agent", { agent, limit: 20, max_chars: 300 });
+    expect(byChars.isError).toBeUndefined();
+    const charsBody = byChars.structuredContent as { entries: { text: string }[]; truncated: boolean; older_cursor?: string };
+    expect(charsBody.entries.reduce((s, e) => s + e.text.length, 0)).toBeLessThanOrEqual(300);
+    expect(charsBody.truncated).toBe(true);
+    expect(host.calls.filter((c) => c.method === "agent.transcript").length).toBeLessThanOrEqual(2);
+  });
+
+  it("seeded random walk (200 cases) over turn counts, entry sizes, limit and max_chars", async () => {
+    let seed = 0x5eed1234;
+    const rand = (): number => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const pick = <T>(items: readonly T[]): T => items[Math.floor(rand() * items.length)]!;
+    const randInt = (min: number, max: number): number => min + Math.floor(rand() * (max - min + 1));
+
+    let currentRecords: Record<string, unknown>[] = [];
+    const session: Session = {
+      async call(_method, params) {
+        return serveTranscriptRecords(currentRecords, params);
+      },
+      close() {},
+    };
+    const clock: Clock = { now: () => 1_000_000, sleep: async () => {} };
+
+    const limits = [1, 2, 3, 5, 10, 20] as const;
+    const maxCharsChoices = [256, 500, 1_500, 5_000, 16_000] as const;
+
+    for (let c = 0; c < 200; c++) {
+      const turnCount = randInt(1, 6);
+      const turns: SimulatedTurn[] = [];
+      let seq = 0;
+      for (let t = 0; t < turnCount; t++) {
+        const extraCount = randInt(0, 7);
+        const entries: Record<string, unknown>[] = [{ kind: "user", text: `c${c}-u${t}-${"u".repeat(randInt(0, 40))}`, ts_ms: ++seq }];
+        for (let k = 0; k < extraCount; k++) {
+          const kind = pick(["reply", "reply", "reply", "tool", "note"] as const);
+          const sizeClass = pick(["tiny", "small", "medium", "large"] as const);
+          const len =
+            sizeClass === "tiny" ? randInt(1, 20) : sizeClass === "small" ? randInt(30, 150) : sizeClass === "medium" ? randInt(300, 1200) : randInt(2000, 6000);
+          if (kind === "note") {
+            entries.push({ kind: "note", title: `n${k}`, body: `c${c}-${seq}-` + "n".repeat(len), ts_ms: ++seq });
+          } else {
+            entries.push({ kind, text: `c${c}-${seq}-` + "x".repeat(len), ts_ms: ++seq });
+          }
+        }
+        turns.push({ entries });
+      }
+      currentRecords = turns.flatMap((turn) => turn.entries);
+      const limit = pick(limits);
+      const maxChars = pick(maxCharsChoices);
+
+      const pages: { type: string; text: string; ts_ms?: number }[][] = [];
+      const seenCursors = new Set<string>();
+      let cursor: string | undefined;
+      for (let step = 0; step < 200; step++) {
+        const body = (await readTranscript(session, "h/t1", "t1", { entryLimit: limit, maxChars, cursor, clock })) as {
+          entries: { type: string; text: string; ts_ms?: number }[];
+          truncated: boolean;
+          older_cursor?: string;
+        };
+        expect(body.entries.length).toBeLessThanOrEqual(limit);
+        expect(body.entries.reduce((s, e) => s + e.text.length, 0)).toBeLessThanOrEqual(maxChars);
+        pages.push(body.entries);
+        if (body.older_cursor === undefined) break;
+        expect(seenCursors.has(body.older_cursor)).toBe(false);
+        seenCursors.add(body.older_cursor);
+        cursor = body.older_cursor;
+      }
+      expect(cursor === undefined || pages.length < 200).toBe(true);
+      const actual = pages.reverse().flat();
+      const expected = expectedFrom(turns).map((e) => (e.text.length > maxChars ? { ...e, text: e.text.slice(e.text.length - maxChars) } : e));
+      expect(actual).toEqual(expected);
+    }
   });
 });
 
