@@ -12941,8 +12941,11 @@ final class PromptLogMockTransport: HerdrTransport, @unchecked Sendable {
             return #"{"id":"mock","result":{"type":"pong","version":"0.9.9","protocol":22,"capabilities":{"prompt_log":true}}}"#
         }
         if requestLine.contains(#""method":"prompt_log.list""#) {
-            let includeGuests = Self.boolParam("include_guests", in: requestLine)
             let (marked, rev) = lock.withLock { (readIDs, revision) }
+            if let machine = Self.stringParam("machine", in: requestLine), !machine.isEmpty {
+                return #"{"id":"mock","result":{"entries":[],"open":0,"unread":0,"revision":\#(rev)}}"#
+            }
+            let includeGuests = Self.boolParam("include_guests", in: requestLine)
             var entries = MockWireFixtures.promptLogOwnerEntries()
             if includeGuests {
                 entries.insert(MockWireFixtures.promptLogGuestEntry(), at: 0)
@@ -12976,6 +12979,10 @@ final class PromptLogMockTransport: HerdrTransport, @unchecked Sendable {
             return String(decoding: data, as: UTF8.self)
         }
         if requestLine.contains(#""method":"prompt_log.mark_read""#) {
+            if let machine = Self.stringParam("machine", in: requestLine), !machine.isEmpty {
+                let rev = lock.withLock { revision }
+                return #"{"id":"mock","result":{"marked":0,"revision":\#(rev)}}"#
+            }
             let markAll = Self.boolParam("all", in: requestLine)
             let ids = Self.stringArrayParam("ids", in: requestLine)
             let (markedCount, rev) = lock.withLock { () -> (Int, UInt64) in
@@ -13019,6 +13026,14 @@ final class PromptLogMockTransport: HerdrTransport, @unchecked Sendable {
               let params = json["params"] as? [String: Any]
         else { return false }
         return params[key] as? Bool ?? false
+    }
+
+    private static func stringParam(_ key: String, in requestLine: String) -> String? {
+        guard let data = requestLine.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let params = json["params"] as? [String: Any]
+        else { return nil }
+        return params[key] as? String
     }
 
     private static func stringArrayParam(_ key: String, in requestLine: String) -> [String] {
@@ -13594,6 +13609,16 @@ struct MockTransport: HerdrTransport {
     /// fitting on screen on both iPhone and iPad) without any user scroll.
     private static let gramBottomArrival = GramBottomArrivalGate()
 
+    /// `HERDR_MOCK_GRAM_BOTTOM_ARRIVAL_MANUAL=1`: hold `gramBottomArrival` until a UI test
+    /// taps its fixture control and calls `releaseGramBottomArrival()`.
+    static var gramBottomArrivalManual: Bool {
+        UITestConfig.environment["HERDR_MOCK_GRAM_BOTTOM_ARRIVAL_MANUAL"] == "1"
+    }
+
+    static func releaseGramBottomArrival() {
+        gramBottomArrival.release()
+    }
+
     /// The refusal `HERDR_MOCK_GRAM_LIST_FAIL` answers a head list with.
     static let gramListRefused =
         #"{"id":"mock","error":{"code":"internal","message":"The gram store is unreachable."}}"#
@@ -13947,23 +13972,37 @@ final class GramWarmArrivalGate: @unchecked Sendable {
 /// `HERDR_MOCK_GRAM_BOTTOM_ARRIVAL=1` gate: serves an all-read head list on the first head
 /// poll (so the feed opens pinned at the bottom), then serves 4 new unread caption+MP3
 /// messages on the second and subsequent head polls without requiring any user scroll.
+/// With `HERDR_MOCK_GRAM_BOTTOM_ARRIVAL_MANUAL=1`, arrivals stay held until `release()` is
+/// called by the fixture control.
 final class GramBottomArrivalGate: @unchecked Sendable {
     private let lock = NSLock()
     let isEnabled: Bool
     private var headLists = 0
+    private var released = false
 
     init(enabled: Bool = UITestConfig.environment["HERDR_MOCK_GRAM_BOTTOM_ARRIVAL"] == "1") {
         self.isEnabled = enabled
     }
 
+    func release() {
+        lock.withLock { released = true }
+    }
+
     func nextPollHasArrivals() -> Bool {
-        lock.withLock {
+        let manual = MockTransport.gramBottomArrivalManual
+        return lock.withLock {
             headLists += 1
+            if manual { return released }
             return headLists >= 2
         }
     }
 
-    func reset() { lock.withLock { headLists = 0 } }
+    func reset() {
+        lock.withLock {
+            headLists = 0
+            released = false
+        }
+    }
 }
 
 /// The mock daemon's read state: the ids `gram.mark_read` marked, which later `gram.list`
