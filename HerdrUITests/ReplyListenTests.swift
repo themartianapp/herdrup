@@ -123,11 +123,13 @@ final class ReplyListenTests: XCTestCase {
 
         // Leaving the topic stops Listen.
         let back = app.buttons["topic-back"].firstMatch
-        if back.exists(within: 3) {
-            back.tap()
-        }
         let inboxRow = app.buttons["topics-inbox-row"].firstMatch
-        XCTAssertTrue(inboxRow.exists(within: 8), app.debugDescription)
+        // A tap in the first moment after the app comes back can be lost: tap again.
+        for _ in 0..<3 where !inboxRow.exists {
+            if back.exists(within: 3) { back.tap() }
+            _ = inboxRow.exists(within: 3)
+        }
+        XCTAssertTrue(inboxRow.exists, app.debugDescription)
         inboxRow.tap()
         XCTAssertTrue(poll(4, every: 0.1) { !player.exists },
                       "Leaving the topic must stop the paused Listen player")
