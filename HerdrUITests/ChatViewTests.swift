@@ -751,17 +751,13 @@ final class ChatViewTests: XCTestCase {
         field.tap()
         field.typeText("a draft kept while the agent works")
         Thread.sleep(forTimeInterval: 4)
-        func pages() -> Int {
-            app.staticTexts["roster-render-counters"].label.split(separator: " ")
-                .first { $0.hasPrefix("panes=") }.flatMap { Int($0.dropFirst(6)) } ?? -1
-        }
-        let before = pages()
+        let before = app.rosterRenderCounts().panes
         XCTAssertGreaterThan(before, 0)
         let shown = turns(chat)
         // Chat polls every 3 s here, so this spans at least three answers with new work.
         Thread.sleep(forTimeInterval: 12)
         XCTAssertGreaterThan(turns(chat), shown, "the chat itself must show the new work")
-        XCTAssertLessThanOrEqual(pages() - before, 2, "the page redrew with the chat")
+        XCTAssertLessThanOrEqual(app.rosterRenderCounts().panes - before, 2, "the page redrew with the chat")
 
         let toggle = app.buttons["agent-search-toggle"].firstMatch
         if !toggle.waitForHittable(timeout: 2) { app.buttons["Back"].firstMatch.tap() }

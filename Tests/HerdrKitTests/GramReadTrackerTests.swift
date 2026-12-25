@@ -257,24 +257,21 @@ final class GramReadTrackerTests: XCTestCase {
         XCTAssertNil(tracker.nextRetryDelay(visibleIDs: visible, messages: messages, now: t0 + 1.5))
     }
 
-    func testCanAutoMarkReadBlocksSearchOffscreenSavedAndUnlanded() {
+    func testCanAutoMarkReadBlocksOffscreenSavedAndUnlanded() {
         XCTAssertTrue(GramReadTracker.canAutoMarkRead(
-            didInitialScroll: true, isTabActive: true, mountsChat: true, showingSaved: false, isSearching: false
+            didInitialScroll: true, isTabActive: true, mountsChat: true, showingSaved: false
         ))
         XCTAssertFalse(GramReadTracker.canAutoMarkRead(
-            didInitialScroll: false, isTabActive: true, mountsChat: true, showingSaved: false, isSearching: false
+            didInitialScroll: false, isTabActive: true, mountsChat: true, showingSaved: false
         ))
         XCTAssertFalse(GramReadTracker.canAutoMarkRead(
-            didInitialScroll: true, isTabActive: false, mountsChat: true, showingSaved: false, isSearching: false
+            didInitialScroll: true, isTabActive: false, mountsChat: true, showingSaved: false
         ))
         XCTAssertFalse(GramReadTracker.canAutoMarkRead(
-            didInitialScroll: true, isTabActive: true, mountsChat: false, showingSaved: false, isSearching: false
+            didInitialScroll: true, isTabActive: true, mountsChat: false, showingSaved: false
         ))
         XCTAssertFalse(GramReadTracker.canAutoMarkRead(
-            didInitialScroll: true, isTabActive: true, mountsChat: true, showingSaved: true, isSearching: false
-        ))
-        XCTAssertFalse(GramReadTracker.canAutoMarkRead(
-            didInitialScroll: true, isTabActive: true, mountsChat: true, showingSaved: false, isSearching: true
+            didInitialScroll: true, isTabActive: true, mountsChat: true, showingSaved: true
         ))
     }
 

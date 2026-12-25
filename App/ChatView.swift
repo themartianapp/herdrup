@@ -36,6 +36,15 @@ struct ChatSuggestionProblem: Equatable {
     let message: String
 }
 
+/// Owns an `@Observable` `ChatModel` inside a `@StateObject` so SwiftUI's autoclosure builds
+/// the model once per view identity rather than allocating and discarding a fresh `ChatModel`
+/// on every view init (as `@State(initialValue:)` does).
+@MainActor
+final class ChatModelOwner: ObservableObject {
+    let model: ChatModel
+    init(_ model: ChatModel) { self.model = model }
+}
+
 /// The Chat view's state for SwiftUI: HerdrKit's `TranscriptStore` republished, plus the
 /// in-flight answer. Owned by the page (not the `ChatView`), so switching to the Terminal
 /// and back keeps what was loaded.
@@ -4067,14 +4076,15 @@ private struct ChatReadOnlySheet: View {
 
     let client: HerdrClient
     let source: Source
-    @State private var model: ChatModel
+    @StateObject private var modelOwner: ChatModelOwner
+    private var model: ChatModel { modelOwner.model }
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
 
     init(client: HerdrClient, target: String, source: Source) {
         self.client = client
         self.source = source
-        _model = State(initialValue: source.model(target: target))
+        _modelOwner = StateObject(wrappedValue: ChatModelOwner(source.model(target: target)))
     }
 
     var body: some View {
@@ -5594,7 +5604,9 @@ private struct ChatListenSheetPlayer: View {
     var body: some View {
         if activity.isActive {
             ChatListenPlayerBar(minHeight: ComposerStyle.restingHeight, onOpenVoiceSettings: nil)
-                .padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 8)
+                .padding(.horizontal, DesignTokens.Space.stackLarge)
+                .padding(.top, 4)
+                .padding(.bottom, DesignTokens.Space.stackMedium)
                 .conversationColumn()
         }
     }

@@ -1566,8 +1566,16 @@ private struct TopicChat: View {
     @State private var headerHeight: CGFloat = 0
     @State private var noteHeight: CGFloat = 0
 
-    /// The composer's padding around its card (top 4 + bottom 8).
-    private static let composerPadding: CGFloat = 12
+    /// The composer's insets around its card, shared by the composer, the Listen player swap,
+    /// and the editor-room calculation.
+    private static let composerInsets = EdgeInsets(
+        top: 4,
+        leading: DesignTokens.Space.stackLarge,
+        bottom: DesignTokens.Space.stackMedium,
+        trailing: DesignTokens.Space.stackLarge
+    )
+    /// The composer's vertical padding around its card.
+    private static var composerPadding: CGFloat { composerInsets.top + composerInsets.bottom }
     /// Kept above the open editor, as Gram's feed cushion.
     private static let roomCushion: CGFloat = 12
     /// How far the composer's pull-to-expand editor may grow over the conversation, as in
@@ -1621,13 +1629,13 @@ private struct TopicChat: View {
                 ChatListenComposerSwap(
                     enabled: isActive,
                     hasDraft: !draft.reply.isEmpty,
-                    cardInsets: EdgeInsets(top: 4, leading: 12, bottom: 8, trailing: 12),
+                    cardInsets: Self.composerInsets,
                     onShow: { focused = false },
                     onOpenVoiceSettings: onOpenVoiceSettings
                 ) {
                     composer
                         .environment(\.composerEditorRoom, composerRoom)
-                        .padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 8)
+                        .padding(Self.composerInsets)
                 }
                 .conversationColumn()
             }

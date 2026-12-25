@@ -7187,7 +7187,8 @@ struct TerminalPaneContent: View {
     /// so a pre-filled task sends as a proper prompt.
     @State private var agent: AgentInfo?
     /// The omp Chat view (#481): its conversation, kept across Chat ↔ Terminal switches.
-    @State private var chatModel: ChatModel
+    @StateObject private var chatModelOwner: ChatModelOwner
+    private var chatModel: ChatModel { chatModelOwner.model }
     /// The agent's Topics (jerryfane/herdr#475): its list, open topic and their chats, kept
     /// across switches like the Chat's.
     @StateObject private var topicsModel: TopicsModel
@@ -7537,7 +7538,7 @@ struct TerminalPaneContent: View {
             : .awake)
         _reply = State(initialValue: initialReply)
         _pendingPrefill = State(initialValue: !initialReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        _chatModel = State(initialValue: ChatModel(target: paneID))
+        _chatModelOwner = StateObject(wrappedValue: ChatModelOwner(ChatModel(target: paneID)))
         _topicsModel = StateObject(wrappedValue: TopicsModel(target: paneID))
         _mode = State(initialValue: ChatPreference.mode(paneID: paneID))
     }

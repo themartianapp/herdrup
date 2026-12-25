@@ -90,12 +90,12 @@ enum UITestConfig {
     static func cached<T>(file: String = #fileID, line: Int = #line, _ make: () -> T) -> T {
         let key = "\(file):\(line)"
         let (known, epoch) = lock.withLock { (derived[key], applied) }
-        if let value = known as? T { return value }
+        if let entry = known, let value = entry as? T { return value }
         // Made outside the lock: `make` may read the configuration or another cached value.
         let value = make()
         return lock.withLock {
             guard applied == epoch else { return value }
-            if let first = derived[key] as? T { return first }
+            if let entry = derived[key], let first = entry as? T { return first }
             derived[key] = value
             return value
         }

@@ -210,4 +210,18 @@ final class AgentHibernationTests: XCTestCase {
         XCTAssertFalse(tracker.apply(wokeB))
         XCTAssertTrue(tracker.changedPaneIDs(from: afterWokeB).isEmpty)
     }
+
+    func testFallbackPhaseMatchesTrackerFallback() throws {
+        let sleeping = try decodeAgent("""
+            {"pane_id":"w1:p4","name":"tpow-gpu","agent":"omp","agent_status":"idle","hibernated":true,"hibernated_since_unix_ms":1766121060000}
+            """)
+        let awake = try decodeAgent("""
+            {"pane_id":"w1:p5","name":"jarvis","agent":"omp","agent_status":"idle"}
+            """)
+        let tracker = AgentWakeTracker()
+        XCTAssertEqual(AgentWakeTracker.fallbackPhase(for: nil), .awake)
+        XCTAssertEqual(AgentWakeTracker.fallbackPhase(for: awake), .awake)
+        XCTAssertEqual(AgentWakeTracker.fallbackPhase(for: sleeping), .sleeping(sinceUnixMs: 1_766_121_060_000))
+        XCTAssertEqual(tracker.phase(for: "w1:p4", fallback: sleeping), AgentWakeTracker.fallbackPhase(for: sleeping))
+    }
 }
