@@ -49,7 +49,7 @@ own deploys, so a bug or rollback here can't drop a guest session.
 | `PUT /v1/browsers/<device_id>/envelope` | bearer, an approver the browser verified; `{scope, expires_ms, seq, sealed}` | `{seq}`; `403 not_approver`, `409 stale_seq` |
 | `GET /v1/browsers/self` | bearer, browser | `{access?: {state, scope?, expires_ms?}, envelopes: [{approver_pub, seq, sealed}]}` |
 | `GET /v1/pairs/self` | bearer, app device | `{request?: {id, state, expires_in, outcome_stored?}, envelopes: [{request_id, ssh_pub, approver_pub, approver_name, seq, sealed}]}`; `403 not_native` |
-| `PUT /v1/devices/self/push` | bearer, iOS or iPadOS device; `{capability: "hpr1.…"}` (PushRelay device capability) | 204; `403 not_ios` |
+| `PUT /v1/devices/self/push` | bearer, iOS, iPadOS, or Android device; `{capability: "hpr1.…"}` (PushRelay device capability) | 204; `403 not_ios` |
 | `DELETE /v1/devices/self/push` | bearer, iOS or iPadOS device | 204 |
 | `GET /v1/withdrawals` | bearer, approver | `{withdrawals: [{device_pub, fingerprint, created_ms}]}` |
 | `GET /.well-known/jwks.json` | | `{keys, revoked_kids}`, `Cache-Control: public, max-age=3600` |

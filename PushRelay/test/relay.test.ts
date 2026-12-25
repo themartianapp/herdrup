@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   base64UrlEncode,
+  buildFcmMessage,
+  FCM_TOKEN_BOUNDS,
   handleRequest,
   importSealKey,
   openCapability,
@@ -495,6 +497,7 @@ describe("logging", () => {
     await send10(device);
     h.env.SEND_LIMIT = limiter([], false);
     await send10(device);
+    h.env.SEND_LIMIT = limiter([], true);
     await call(h, "POST", "/v1/enroll", { kind: "device", token: `${DEVICE_TOKEN}zz`, environment: "production" });
     delete h.env.APNS_KEY_P8;
     await send10(device);
@@ -520,5 +523,229 @@ describe("logging", () => {
     expect(h.logs.map((l) => l.outcome)).toEqual(
       expect.arrayContaining(["ok", "invalid_request", "invalid_capability", "payload_too_large", "gone", "apns_error", "apns_unreachable", "rate_limited", "not_configured"]),
     );
+  });
+});
+
+describe("android FCM v1", () => {
+  const FCM_TOKEN = "eX9abcDEF_0123456789:APA91bFakeAndroidRegistrationToken-Example_9876543210";
+
+  async function rsaServiceAccount(projectId = "herdrup-android-test") {
+    const pair = (await crypto.subtle.generateKey(
+      { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+      true,
+      ["sign", "verify"],
+    )) as CryptoKeyPair;
+    const der = new Uint8Array(await crypto.subtle.exportKey("pkcs8", pair.privateKey));
+    const pem = `-----BEGIN PRIVATE KEY-----\n${b64(der).match(/.{1,64}/g)!.join("\n")}\n-----END PRIVATE KEY-----\n`;
+    return {
+      json: JSON.stringify({
+        type: "service_account",
+        project_id: projectId,
+        client_email: `fcm-sender@${projectId}.iam.gserviceaccount.com`,
+        private_key: pem,
+        token_uri: "https://oauth2.googleapis.com/token",
+      }),
+      publicKey: pair.publicKey,
+    };
+  }
+
+  it("enrolls case-sensitive Android FCM tokens under 512 chars and rejects invalid tokens/kinds", async () => {
+    const res = await call(h, "POST", "/v1/enroll", { kind: "device", platform: "android", token: FCM_TOKEN });
+    expect(res.status).toBe(200);
+    const cap = res.body.capability as string;
+    expect(cap).toMatch(/^hpr1\.[A-Za-z0-9_-]+$/);
+    const claims = await openCapability(await importSealKey(h.sealKeyB64), cap);
+    expect(claims).toEqual({ v: 1, k: "device", p: "fcm", t: FCM_TOKEN, iat: NOW });
+
+    // Max-length FCM token must still seal under MAX_CAPABILITY_LENGTH (512).
+    const maxToken = "aB:9-_".repeat(Math.ceil(FCM_TOKEN_BOUNDS[1] / 6)).slice(0, FCM_TOKEN_BOUNDS[1]);
+    const maxRes = await call(h, "POST", "/v1/enroll", { kind: "device", platform: "android", token: maxToken });
+    expect(maxRes.status).toBe(200);
+    expect((maxRes.body.capability as string).length).toBeLessThanOrEqual(MAX_CAPABILITY_LENGTH);
+
+    // Invalid platform, activity on android, too short, too long, or whitespace.
+    for (const bad of [
+      { kind: "activity", platform: "android", token: FCM_TOKEN },
+      { kind: "device", platform: "windows", token: FCM_TOKEN },
+      { kind: "device", platform: "android", token: "short" },
+      { kind: "device", platform: "android", token: "a".repeat(FCM_TOKEN_BOUNDS[1] + 1) },
+      { kind: "device", platform: "android", token: `${FCM_TOKEN} bad` },
+    ]) {
+      const r = await call(h, "POST", "/v1/enroll", bad);
+      expect(r.status).toBe(400);
+      expect(r.body.error).toBe("invalid_request");
+    }
+  });
+
+  it("exchanges an RS256 service-account JWT for an OAuth2 token, translates Herdr payloads, and sends via FCM v1", async () => {
+    const sa = await rsaServiceAccount("herdrup-prod");
+    h.env.FCM_SERVICE_ACCOUNT_JSON = sa.json;
+    // APNs secrets are not needed to deliver an Android FCM push.
+    delete h.env.APNS_KEY_P8;
+    delete h.env.APNS_KEY_ID;
+    delete h.env.APNS_TEAM_ID;
+
+    const enrollRes = await call(h, "POST", "/v1/enroll", { kind: "device", platform: "android", token: FCM_TOKEN });
+    const capability = enrollRes.body.capability as string;
+
+    const calls: { url: string; init: RequestInit }[] = [];
+    h.deps.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({ url, init: init ?? {} });
+      if (url === "https://oauth2.googleapis.com/token") {
+        return new Response(JSON.stringify({ access_token: "ya29.fake-access", expires_in: 3600 }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ name: "projects/herdrup-prod/messages/0:1234" }), { status: 200 });
+    }) as typeof fetch;
+
+    const payload = {
+      aps: { alert: { title: "builder finished", body: "repo · 1" }, sound: "default", category: "pair_request" },
+      pane_id: "w1:p2",
+      workspace_id: "w1",
+      machine_id: "origin-alpha",
+      gram: true,
+      herdr_guest: { host_id: "h1", guest_id: "g1", kind: "status", target: "%3" },
+    };
+    const res = await send(h, {
+      capability,
+      push_type: "alert",
+      priority: 10,
+      expiration: NOW + 120,
+      collapse_id: "pane-2",
+      payload,
+    });
+    expect(res).toEqual({ status: 200, body: { status: 200, fcm_name: "projects/herdrup-prod/messages/0:1234" } });
+    expect(calls).toHaveLength(2);
+    expect(calls[0].url).toBe("https://oauth2.googleapis.com/token");
+    expect(calls[1].url).toBe("https://fcm.googleapis.com/v1/projects/herdrup-prod/messages:send");
+
+    const fcmHeaders = calls[1].init.headers as Record<string, string>;
+    expect(fcmHeaders.authorization).toBe("Bearer ya29.fake-access");
+    const sent = JSON.parse(calls[1].init.body as string);
+    expect(sent).toEqual({
+      message: {
+        token: FCM_TOKEN,
+        notification: { title: "builder finished", body: "repo · 1" },
+        data: {
+          pane_id: "w1:p2",
+          workspace_id: "w1",
+          machine_id: "origin-alpha",
+          gram: "true",
+          herdr_guest: JSON.stringify({ host_id: "h1", guest_id: "g1", kind: "status", target: "%3" }),
+          category: "pair_request",
+        },
+        android: {
+          priority: "HIGH",
+          collapse_key: "pane-2",
+          ttl: "120s",
+          notification: { sound: "default" },
+        },
+      },
+    });
+
+    // Second send reuses the cached OAuth2 access token (only 1 new fetch to FCM).
+    const res2 = await send(h, { capability, push_type: "alert", priority: 5, payload: alertPayload() });
+    expect(res2.status).toBe(200);
+    expect(calls).toHaveLength(3);
+  });
+
+  it("maps FCM UNREGISTERED (404) and invalid registration token (400) to 410 gone, and returns 500 when unconfigured", async () => {
+    const enrollRes = await call(h, "POST", "/v1/enroll", { kind: "device", platform: "android", token: FCM_TOKEN });
+    const capability = enrollRes.body.capability as string;
+
+    // Missing FCM_SERVICE_ACCOUNT_JSON -> 500 not_configured.
+    expect(await send(h, { capability, push_type: "alert", priority: 10, payload: alertPayload() })).toEqual({
+      status: 500,
+      body: { error: "not_configured" },
+    });
+
+    const sa = await rsaServiceAccount("herdrup-prod");
+    h.env.FCM_SERVICE_ACCOUNT_JSON = sa.json;
+    let nextFcmResponse = () =>
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 404,
+            message: "Requested entity was not found.",
+            status: "NOT_FOUND",
+            details: [{ "@type": "type.googleapis.com/google.firebase.fcm.v1.FcmError", errorCode: "UNREGISTERED" }],
+          },
+        }),
+        { status: 404 },
+      );
+    h.deps.fetch = (async (input: RequestInfo | URL) => {
+      if (String(input) === "https://oauth2.googleapis.com/token") {
+        return new Response(JSON.stringify({ access_token: "ya29.tok", expires_in: 3600 }), { status: 200 });
+      }
+      return nextFcmResponse();
+    }) as typeof fetch;
+
+    expect(await send(h, { capability, push_type: "alert", priority: 10, payload: alertPayload() })).toEqual({
+      status: 410,
+      body: { status: 404, reason: "UNREGISTERED" },
+    });
+
+    nextFcmResponse = () =>
+      new Response(
+        JSON.stringify({
+          error: { code: 400, message: "The registration token is not a valid FCM registration token", status: "INVALID_ARGUMENT" },
+        }),
+        { status: 400 },
+      );
+    expect(await send(h, { capability, push_type: "alert", priority: 10, payload: alertPayload() })).toEqual({
+      status: 410,
+      body: { status: 400, reason: "INVALID_ARGUMENT" },
+    });
+  });
+
+  it("buildFcmMessage handles string aps.alert and clamps negative TTL to 0s", () => {
+    const msg = buildFcmMessage(
+      FCM_TOKEN,
+      { aps: { alert: "Plain body" }, request_id: "req-1" },
+      { priority: 5, expiration: NOW - 10, now: NOW },
+    );
+    expect(msg).toEqual({
+      message: {
+        token: FCM_TOKEN,
+        notification: { body: "Plain body" },
+        data: { request_id: "req-1" },
+        android: { priority: "NORMAL", ttl: "0s" },
+      },
+    });
+  });
+
+  it("pins iOS platform enroll/send behavior unchanged and never logs FCM secrets or payload text", async () => {
+    const iosCap = await enroll(h, "device", DEVICE_TOKEN, "production");
+    const iosExplicit = await call(h, "POST", "/v1/enroll", {
+      kind: "device",
+      platform: "ios",
+      token: DEVICE_TOKEN,
+      environment: "production",
+    });
+    expect(iosExplicit.status).toBe(200);
+    const iosPayload = { aps: { alert: { title: "herdr", body: SECRET_TEXT }, sound: "default" }, pane_id: "w1:p1", workspace_id: "w1" };
+    const iosRes = await send(h, { capability: iosCap, push_type: "alert", priority: 10, payload: iosPayload });
+    expect(iosRes).toEqual({ status: 200, body: { status: 200, apns_id: "11111111-2222-3333-4444-555555555555" } });
+    expect(h.apnsCalls[0].url).toBe(`https://api.push.apple.com/3/device/${DEVICE_TOKEN.toLowerCase()}`);
+    expect(JSON.parse(h.apnsCalls[0].init.body as string)).toEqual(iosPayload);
+
+    // FCM path logs only endpoint/outcome/status/reason, never tokens, OAuth bearer, private key, or payload text.
+    const sa = await rsaServiceAccount("herdrup-privacy");
+    h.env.FCM_SERVICE_ACCOUNT_JSON = sa.json;
+    const fcmEnroll = await call(h, "POST", "/v1/enroll", { kind: "device", platform: "android", token: FCM_TOKEN });
+    const fcmCap = fcmEnroll.body.capability as string;
+    const fakeAccess = "ya29.super-secret-oauth-token";
+    h.deps.fetch = (async (input: RequestInfo | URL) => {
+      if (String(input) === "https://oauth2.googleapis.com/token") {
+        return new Response(JSON.stringify({ access_token: fakeAccess, expires_in: 3600 }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: { code: 500, status: "INTERNAL", message: `leak ${FCM_TOKEN} ${SECRET_TEXT}` } }), { status: 500 });
+    }) as typeof fetch;
+    await send(h, { capability: fcmCap, push_type: "alert", priority: 10, payload: alertPayload(SECRET_TEXT) });
+
+    const logged = JSON.stringify(h.logs);
+    for (const secret of [FCM_TOKEN, fcmCap, fakeAccess, SECRET_TEXT, "BEGIN PRIVATE KEY"]) {
+      expect(logged).not.toContain(secret);
+    }
   });
 });
