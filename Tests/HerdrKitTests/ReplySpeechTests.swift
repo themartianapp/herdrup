@@ -400,4 +400,61 @@ final class ReplySpeechTests: XCTestCase {
             .synthesizeWithOpenRouter(apiKey: "sk-or-v1-test-key")
         )
     }
+
+    func testListenPolicyVisibleTopicTransitions() {
+        // P2 #1: Inbox is open with a stale selectedTopicID from an earlier topic visit; tapping
+        // Topics clears selectedTopicID so the Inbox stays beside/under Topics. Neither state had
+        // a visible topic chat, so an Inbox Listen must not be stopped.
+        let inboxWithStaleSelection = ReplyListenPolicy.visibleTopicID(
+            showingTopics: false, resolvedTopicID: "topic-1"
+        )
+        let topicsWithInbox = ReplyListenPolicy.visibleTopicID(
+            showingTopics: true, resolvedTopicID: nil
+        )
+        XCTAssertNil(inboxWithStaleSelection)
+        XCTAssertNil(topicsWithInbox)
+        XCTAssertFalse(
+            ReplyListenPolicy.shouldStopWhenVisibleTopicChanges(
+                from: inboxWithStaleSelection, to: topicsWithInbox
+            )
+        )
+
+        // P2 #2: Guest (or owner) has a topic chat open and a refreshed list omits that topic
+        // without changing selectedTopicID. The visible topic drops to nil, stopping Listen.
+        let openTopic = ReplyListenPolicy.visibleTopicID(
+            showingTopics: true, resolvedTopicID: "topic-1"
+        )
+        let droppedFromList = ReplyListenPolicy.visibleTopicID(
+            showingTopics: true, resolvedTopicID: nil
+        )
+        XCTAssertEqual(openTopic, "topic-1")
+        XCTAssertNil(droppedFromList)
+        XCTAssertTrue(
+            ReplyListenPolicy.shouldStopWhenVisibleTopicChanges(
+                from: openTopic, to: droppedFromList
+            )
+        )
+
+        // Switching to another topic or leaving Topics stops Listen.
+        let otherTopic = ReplyListenPolicy.visibleTopicID(
+            showingTopics: true, resolvedTopicID: "topic-2"
+        )
+        let leftTopics = ReplyListenPolicy.visibleTopicID(
+            showingTopics: false, resolvedTopicID: "topic-1"
+        )
+        XCTAssertTrue(
+            ReplyListenPolicy.shouldStopWhenVisibleTopicChanges(from: openTopic, to: otherTopic)
+        )
+        XCTAssertTrue(
+            ReplyListenPolicy.shouldStopWhenVisibleTopicChanges(from: openTopic, to: leftTopics)
+        )
+
+        // Opening a topic from nil or staying on the same topic (e.g. backgrounding) does not stop.
+        XCTAssertFalse(
+            ReplyListenPolicy.shouldStopWhenVisibleTopicChanges(from: nil, to: openTopic)
+        )
+        XCTAssertFalse(
+            ReplyListenPolicy.shouldStopWhenVisibleTopicChanges(from: openTopic, to: openTopic)
+        )
+    }
 }

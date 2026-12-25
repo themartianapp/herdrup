@@ -79,13 +79,11 @@ struct GuestHomeView: View {
     let statusBoard: GuestShareStatusBoard?
     /// Told when this share holds or releases the machine home (open pane or pending folder
     /// notification), so the machine home stays as it is under it.
-    let onPaneOpen: ((Bool) -> Void)?
+    let onHoldsHomeChange: ((Bool) -> Void)?
     let pollInterval: Duration
     let embedded: Bool
     /// The guest's Gram inbox, for the Gram tab and the agent page's Gram button.
     @ObservedObject var inbox: GuestGramInbox
-    /// Embedded in a machine's list: the parent's Gram tab opens on this agent.
-    let onOpenGram: ((GuestAccess) -> Void)?
     /// Embedded in a machine's list: opens Settings › Voice for this share after the pane closes.
     let onOpenVoiceSettings: ((GuestAccess) -> Void)?
 
@@ -118,7 +116,9 @@ struct GuestHomeView: View {
     @State private var folderReveal = false
     /// The shared agent's picture as the owner chose it (herdrup#538); read-only here.
     @State private var avatars = AgentAvatarDirectory()
-    @State private var tab: Tab = .agents
+    /// Shared with `SharedMachineHomeView` so a deferred switch between the one-share home and
+    /// the machine list keeps the user on the same tab (#1423).
+    @Binding var tab: Tab
     @State private var showingPane = false
     /// One-shot navigation request into Settings › Voice for the non-embedded tab host.
     @State private var settingsRoute: SettingsRouteRequest?
@@ -149,16 +149,16 @@ struct GuestHomeView: View {
     }
 
     init(access: GuestAccess, connect: @escaping () throws -> GuestConnection,
-         inbox: GuestGramInbox, onOpenGram: ((GuestAccess) -> Void)? = nil,
+         inbox: GuestGramInbox, tab: Binding<Tab>,
          onOpenVoiceSettings: ((GuestAccess) -> Void)? = nil,
          pollInterval: Duration = .seconds(5), embedded: Bool = false,
          onBack: (() -> Void)?, onConnectOwnMachine: (() -> Void)? = nil,
          onLeave: @escaping () -> Void, statusBoard: GuestShareStatusBoard? = nil,
-         onPaneOpen: ((Bool) -> Void)? = nil) {
+         onHoldsHomeChange: ((Bool) -> Void)? = nil) {
         self.access = access
         self.connect = connect
         self.inbox = inbox
-        self.onOpenGram = onOpenGram
+        self._tab = tab
         self.onOpenVoiceSettings = onOpenVoiceSettings
         self.pollInterval = pollInterval
         self.embedded = embedded
@@ -166,7 +166,7 @@ struct GuestHomeView: View {
         self.onConnectOwnMachine = onConnectOwnMachine
         self.onLeave = onLeave
         self.statusBoard = statusBoard
-        self.onPaneOpen = onPaneOpen
+        self.onHoldsHomeChange = onHoldsHomeChange
         _folderOpen = AppStorage(wrappedValue: false, Self.folderOpenKey(access.id))
     }
 
@@ -183,15 +183,10 @@ struct GuestHomeView: View {
     }
 
     /// The agent page's Gram button, and a tapped Gram push: the Gram tab, on this agent.
-    /// Always notifies `onOpenGram` too so if closing the pane lets a deferred switch to the
-    /// machine list happen, the machine home lands on its Gram tab (#1410).
     private func openGram() {
         inbox.selection = .grant(access.id)
         showingPane = false
-        onOpenGram?(access)
-        if !embedded {
-            tab = .gram
-        }
+        tab = .gram
     }
 
     private func openVoiceSettings() {
@@ -310,7 +305,7 @@ struct GuestHomeView: View {
             if !showingPane { folderNav.close() }
         }
         .onChange(of: holdsHome) {
-            onPaneOpen?(holdsHome)
+            onHoldsHomeChange?(holdsHome)
         }
         .onChange(of: hasGram) { _, has in
             guard has, pendingGram else { return }
@@ -764,6 +759,7 @@ struct GuestHomeView: View {
             }
             let targetName = current.isFolder ? "folder \(current.displayTitle)" : current.displayTitle
             if guest.isAccessLost {
+                folderNav.accessLost()
                 status = .lost("\(current.ownerName) no longer shares \(targetName) with you.")
             } else if guest == .hostOffline {
                 status = .offline

@@ -1164,4 +1164,18 @@ public enum ReplyListenPolicy {
             return false
         }
     }
+
+    /// The topic ID whose chat is actually mounted on screen, or `nil` when Topics is not
+    /// showing or the selected topic is absent from the current list (e.g. Inbox is open or
+    /// the open topic dropped off a refreshed list).
+    public static func visibleTopicID(showingTopics: Bool, resolvedTopicID: String?) -> String? {
+        showingTopics ? resolvedTopicID : nil
+    }
+
+    /// Whether a change in the visible topic chat hid an open topic and should stop a hidden
+    /// Listen session (#1404). Returns `true` only when a topic chat was actually on screen
+    /// (`previous != nil`) and is now gone or replaced (`previous != current`).
+    public static func shouldStopWhenVisibleTopicChanges(from previous: String?, to current: String?) -> Bool {
+        previous != nil && previous != current
+    }
 }
