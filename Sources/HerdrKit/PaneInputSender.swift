@@ -56,6 +56,13 @@ public final class PaneInputSender {
         case deliveryUncertain
     }
 
+    public enum DeliveryOutcome: Sendable {
+        case delivered
+        case stopped
+        case cancelled
+        case failed(Error, cancelledLaterKeys: Bool)
+    }
+
     /// Awaitable delivery handle returned synchronously by `enqueueForAck(_:)` and
     /// `enqueueBarrier(_:)`. Safe to await even if the batch resolved before the
     /// caller's task began awaiting.
@@ -63,23 +70,41 @@ public final class PaneInputSender {
     public struct DeliveryReceipt {
         private let slot: AckSlot?
         private let immediate: Result<Void, Error>?
+        private let multi: [DeliveryReceipt]?
 
         public static var succeeded: DeliveryReceipt {
-            DeliveryReceipt(slot: nil, immediate: .success(()))
+            DeliveryReceipt(slot: nil, immediate: .success(()), multi: nil)
         }
 
         public static func failed(_ error: Error) -> DeliveryReceipt {
-            DeliveryReceipt(slot: nil, immediate: .failure(error))
+            DeliveryReceipt(slot: nil, immediate: .failure(error), multi: nil)
+        }
+
+        /// Combines multiple receipts into one that settles once every constituent receipt has.
+        public static func all(_ receipts: [DeliveryReceipt]) -> DeliveryReceipt {
+            let pending = receipts.filter { !$0.isResolved }
+            if pending.isEmpty { return .succeeded }
+            if pending.count == 1 { return pending[0] }
+            return DeliveryReceipt(slot: nil, immediate: nil, multi: pending)
+        }
+
+        public var isResolved: Bool {
+            if immediate != nil { return true }
+            if let slot { return slot.isResolved }
+            if let multi { return multi.allSatisfy(\.isResolved) }
+            return true
         }
 
         fileprivate init(slot: AckSlot) {
             self.slot = slot
             self.immediate = nil
+            self.multi = nil
         }
 
-        private init(slot: AckSlot?, immediate: Result<Void, Error>?) {
+        private init(slot: AckSlot?, immediate: Result<Void, Error>?, multi: [DeliveryReceipt]?) {
             self.slot = slot
             self.immediate = immediate
+            self.multi = multi
         }
 
         public func wait() async throws {
@@ -89,11 +114,55 @@ public final class PaneInputSender {
             if let slot {
                 try await slot.wait()
             }
+            if let multi {
+                for receipt in multi {
+                    try await receipt.wait()
+                }
+            }
+        }
+
+        /// Awaits the delivery outcome, including whether a failure cancelled taps queued behind it.
+        public func waitForOutcome() async -> DeliveryOutcome {
+            let result: Result<Void, Error>
+            let cancelledLaterKeys: Bool
+            if let immediate {
+                result = immediate
+                cancelledLaterKeys = false
+            } else if let slot {
+                do {
+                    try await slot.wait()
+                    result = .success(())
+                } catch {
+                    result = .failure(error)
+                }
+                cancelledLaterKeys = slot.cancelledLaterKeys
+            } else {
+                return .delivered
+            }
+            switch result {
+            case .success:
+                return .delivered
+            case .failure(DeliveryError.stopped):
+                return .stopped
+            case .failure(DeliveryError.cancelled):
+                return .cancelled
+            case .failure(let error):
+                return .failed(error, cancelledLaterKeys: cancelledLaterKeys)
+            }
         }
 
         /// Returns once the batch resolved, however it went, or after `limit` seconds,
         /// whichever comes first.
         public func settle(within limit: TimeInterval) async {
+            if let multi {
+                let end = ProcessInfo.processInfo.systemUptime + max(0, limit)
+                for receipt in multi where !receipt.isResolved {
+                    let remaining = end - ProcessInfo.processInfo.systemUptime
+                    guard remaining > 0 else { return }
+                    await receipt.settle(within: remaining)
+                }
+                return
+            }
             guard let slot, !slot.isResolved else { return }
             let gate = AckSlot()
             slot.followers.append(gate)
@@ -109,20 +178,24 @@ public final class PaneInputSender {
     @MainActor
     fileprivate final class AckSlot {
         let through: UInt64
+        let tapSeq: UInt64
         private var result: Result<Void, Error>?
+        private(set) var cancelledLaterKeys = false
         private var waiters: [CheckedContinuation<Void, Error>] = []
         /// Resolved with this slot (`DeliveryReceipt.settle`).
         var followers: [AckSlot] = []
 
         var isResolved: Bool { result != nil }
 
-        init(through: UInt64 = 0) {
+        init(through: UInt64 = 0, tapSeq: UInt64 = 0) {
             self.through = through
+            self.tapSeq = tapSeq
         }
 
-        func resolve(_ result: Result<Void, Error>) {
+        func resolve(_ result: Result<Void, Error>, cancelledLaterKeys: Bool = false) {
             guard self.result == nil else { return }
             self.result = result
+            self.cancelledLaterKeys = cancelledLaterKeys
             let pending = waiters
             waiters.removeAll()
             for waiter in pending {
@@ -186,7 +259,6 @@ public final class PaneInputSender {
     /// The barrier operation currently running (e.g. `agent.send_keys`). While non-nil,
     /// nothing behind it in `queue` may be dispatched.
     private var activeBarrier: Barrier?
-    private var activeBarrierTask: Task<Void, Never>?
     private var opening: Task<Void, Never>?
     /// Bumped by `closeStream`/`stop`: an open that resolves under an older value is
     /// closed instead of adopted.
@@ -202,8 +274,13 @@ public final class PaneInputSender {
     private var reopenWhenEnded = false
     private var stopped = false
     private var ackSlots: [AckSlot] = []
-    /// The receipt of the last tap enqueued; earlier taps resolve before it.
-    private var lastTap: AckSlot?
+    /// Monotonic tap sequence number for `queuedTaps()` drain tracking.
+    private var tapSeq: UInt64 = 0
+    /// Sequence numbers of taps still in flight or queued (not yet finished, dropped, or cancelled).
+    /// Unlike UI receipts, in-flight taps stay here across `stop()` until their send/barrier finishes.
+    private var liveTaps: Set<UInt64> = []
+    /// Drain gates returned by `queuedTaps()`, resolved once no tap `<= through` remains in `liveTaps`.
+    private var drainWaiters: [(through: UInt64, gate: AckSlot)] = []
     /// Set by `stop` while handed-over taps or work in flight remain, so they still
     /// resolve; cleared once the sender is idle.
     private var keepAlive: PaneInputSender?
@@ -260,9 +337,10 @@ public final class PaneInputSender {
         guard !stopped else { return .failed(DeliveryError.stopped) }
         guard !text.isEmpty else { return .succeeded }
         enqueued += 1
-        let slot = AckSlot(through: enqueued)
+        tapSeq += 1
+        let slot = AckSlot(through: enqueued, tapSeq: tapSeq)
+        liveTaps.insert(tapSeq)
         ackSlots.append(slot)
-        lastTap = slot
         queue.append(.text(text, through: enqueued, tap: slot))
         pump()
         return DeliveryReceipt(slot: slot)
@@ -276,12 +354,16 @@ public final class PaneInputSender {
         try await enqueueForAck(text).wait()
     }
 
-    /// A receipt for every tap enqueued so far: it resolves once the last of them has
-    /// (taps resolve in order). A composer send settles it first so a prompt never
-    /// overtakes an Escape tapped before it.
+    /// A drain receipt for every tap enqueued so far: it resolves only once every tap
+    /// already in flight or handed over has actually finished (or been dropped/cancelled),
+    /// separate from UI receipts that `stop()` fails with `.stopped`. A composer send
+    /// settles it first so a prompt never overtakes an Escape tapped before it.
     public func queuedTaps() -> DeliveryReceipt {
-        guard let lastTap, !lastTap.isResolved else { return .succeeded }
-        return DeliveryReceipt(slot: lastTap)
+        let target = tapSeq
+        guard liveTaps.contains(where: { $0 <= target }) else { return .succeeded }
+        let gate = AckSlot()
+        drainWaiters.append((through: target, gate: gate))
+        return DeliveryReceipt(slot: gate)
     }
 
     /// Synchronously enqueues an out-of-band key RPC (e.g. `agent.send_keys` for Escape
@@ -291,8 +373,9 @@ public final class PaneInputSender {
     ///   succeeds, throws, or times out).
     public func enqueueBarrier(_ operation: @escaping BarrierOperation) -> DeliveryReceipt {
         guard !stopped else { return .failed(DeliveryError.stopped) }
-        let slot = AckSlot()
-        lastTap = slot
+        tapSeq += 1
+        let slot = AckSlot(tapSeq: tapSeq)
+        liveTaps.insert(tapSeq)
         queue.append(.barrier(Barrier(operation: operation, slot: slot)))
         pump()
         return DeliveryReceipt(slot: slot)
@@ -368,37 +451,66 @@ public final class PaneInputSender {
             guard let slot = item.tapSlot else { continue }
             ackSlots.removeAll { $0 === slot }
             slot.resolve(.failure(DeliveryError.stopped))
+            liveTaps.remove(slot.tapSeq)
         }
         queue.removeSubrange(handedOver...)
+        resolveDrainWaiters()
         // In-flight slots stay listed, resolved: a failed tap among them still cancels
-        // the taps handed over behind it.
+        // the taps handed over behind it, and their `tapSeq` stays in `liveTaps` until
+        // the in-flight send/barrier finishes.
         for slot in ackSlots where !queue.contains(where: { $0.tapSlot === slot }) {
             slot.resolve(.failure(DeliveryError.stopped))
         }
         activeBarrier?.slot.resolve(.failure(DeliveryError.stopped))
         closeStream()
         if !isIdle { keepAlive = self }
+        pump()
     }
 
     private var isIdle: Bool {
         queue.isEmpty && textDrain == nil && activeBarrier == nil && unacked.isEmpty
     }
 
+    private func finishTap(_ seq: UInt64) {
+        guard liveTaps.remove(seq) != nil else { return }
+        resolveDrainWaiters()
+    }
+
+    private func resolveDrainWaiters() {
+        guard !drainWaiters.isEmpty else { return }
+        var remaining: [(through: UInt64, gate: AckSlot)] = []
+        remaining.reserveCapacity(drainWaiters.count)
+        for waiter in drainWaiters {
+            if liveTaps.contains(where: { $0 <= waiter.through }) {
+                remaining.append(waiter)
+            } else {
+                waiter.gate.resolve(.success(()))
+            }
+        }
+        drainWaiters = remaining
+    }
+
     /// A tap failed: fails every tap still queued with `.cancelled`, rather than silently
-    /// changing a chord. Typed text stays queued.
-    private func cancelQueuedTaps() {
-        guard queue.contains(where: { $0.tapSlot != nil }) else { return }
+    /// changing a chord. Typed text stays queued. Returns whether any queued tap was cancelled.
+    @discardableResult
+    private func cancelQueuedTaps() -> Bool {
+        guard queue.contains(where: { $0.tapSlot != nil }) else { return false }
         var kept: [QueuedItem] = []
         kept.reserveCapacity(queue.count)
+        var cancelledAny = false
         for item in queue {
             guard let slot = item.tapSlot else {
                 kept.append(item)
                 continue
             }
+            cancelledAny = true
             ackSlots.removeAll { $0 === slot }
             slot.resolve(.failure(DeliveryError.cancelled))
+            liveTaps.remove(slot.tapSeq)
         }
         queue = kept
+        resolveDrainWaiters()
+        return cancelledAny
     }
 
     // MARK: - routing
@@ -430,7 +542,7 @@ public final class PaneInputSender {
 
     private func startBarrier(_ barrier: Barrier) {
         activeBarrier = barrier
-        activeBarrierTask = Task { @MainActor [weak self] in
+        Task { @MainActor [weak self] in
             let result: Result<Void, Error>
             do {
                 try await barrier.operation()
@@ -438,11 +550,19 @@ public final class PaneInputSender {
             } catch {
                 result = .failure(error)
             }
-            barrier.slot.resolve(result)
-            guard let self else { return }
+            guard let self else {
+                barrier.slot.resolve(result)
+                return
+            }
             self.activeBarrier = nil
-            self.activeBarrierTask = nil
-            if case .failure = result { self.cancelQueuedTaps() }
+            let cancelledLater: Bool
+            if case .failure = result {
+                cancelledLater = self.cancelQueuedTaps()
+            } else {
+                cancelledLater = false
+            }
+            barrier.slot.resolve(result, cancelledLaterKeys: cancelledLater)
+            self.finishTap(barrier.slot.tapSeq)
             self.pump()
         }
     }
@@ -584,18 +704,24 @@ public final class PaneInputSender {
     private func notifyAcked(through: UInt64, failed: Bool) {
         onAcked?(through, failed)
         guard !ackSlots.isEmpty else { return }
+        var resolved: [AckSlot] = []
         var remaining: [AckSlot] = []
         remaining.reserveCapacity(ackSlots.count)
-        let result: Result<Void, Error> = failed ? .failure(DeliveryError.deliveryUncertain) : .success(())
         for slot in ackSlots {
             if slot.through <= through {
-                slot.resolve(result)
+                resolved.append(slot)
             } else {
                 remaining.append(slot)
             }
         }
-        let tapFailed = failed && remaining.count < ackSlots.count
         ackSlots = remaining
-        if tapFailed { cancelQueuedTaps() }
+        guard !resolved.isEmpty else { return }
+        let cancelledLater = failed ? cancelQueuedTaps() : false
+        let result: Result<Void, Error> = failed ? .failure(DeliveryError.deliveryUncertain) : .success(())
+        for slot in resolved {
+            slot.resolve(result, cancelledLaterKeys: cancelledLater)
+            liveTaps.remove(slot.tapSeq)
+        }
+        resolveDrainWaiters()
     }
 }

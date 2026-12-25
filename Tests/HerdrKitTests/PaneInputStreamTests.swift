@@ -1062,6 +1062,172 @@ final class PaneInputSenderTests: XCTestCase {
         XCTAssertEqual(sinkA.sent, ["stale"])
         senderB.stop()
     }
+
+    func testQueuedTapsWaitsForInFlightBarrierAfterStop() async throws {
+        let sink = TextSink()
+        let sender = PaneInputSender(
+            sendText: { text in await sink.send(text) },
+            openStream: nil,
+            recorder: TypingLatencyRecorder()
+        )
+        var releaseBarrier: CheckedContinuation<Void, Error>?
+        let uiReceipt = sender.enqueueBarrier {
+            try await withCheckedThrowingContinuation { releaseBarrier = $0 }
+        }
+        await waitUntil("barrier in flight") { releaseBarrier != nil }
+
+        let drainBeforeStop = sender.queuedTaps()
+        sender.stop()
+        let drainAfterStop = sender.queuedTaps()
+
+        // UI receipt fails immediately with .stopped, but the drain receipts stay pending
+        // until the in-flight barrier actually returns.
+        do {
+            try await uiReceipt.wait()
+            XCTFail("expected .stopped on UI receipt")
+        } catch let error as PaneInputSender.DeliveryError {
+            XCTAssertEqual(error, .stopped)
+        }
+        XCTAssertFalse(drainBeforeStop.isResolved)
+        XCTAssertFalse(drainAfterStop.isResolved)
+
+        releaseBarrier?.resume()
+        await drainBeforeStop.settle(within: 5)
+        await drainAfterStop.settle(within: 5)
+        XCTAssertTrue(drainBeforeStop.isResolved)
+        XCTAssertTrue(drainAfterStop.isResolved)
+    }
+
+    func testQueuedTapsWaitsForHandedOverTapWhenLaterTapBehindTypedTextIsDropped() async throws {
+        let sink = TextSink()
+        let bridge = ScriptedBridge(responder: answerOpen)
+        let sender = makeSender(sink: sink, bridge: bridge)
+        sender.enqueue("init")
+        await waitUntil("the stream opens") { sender.isStreaming }
+
+        sender.enqueue("a")
+        await waitUntil("frame a written") { frames(bridge).count == 1 }
+        var releaseEsc: CheckedContinuation<Void, Error>?
+        let esc = sender.enqueueBarrier {
+            try await withCheckedThrowingContinuation { releaseEsc = $0 }
+        }
+        sender.enqueue("typed")
+        let droppedEnter = sender.enqueueForAck("\r")
+
+        let drain = sender.queuedTaps()
+        sender.stop()
+
+        do {
+            try await droppedEnter.wait()
+            XCTFail("expected .stopped for tap behind typed text")
+        } catch let error as PaneInputSender.DeliveryError {
+            XCTAssertEqual(error, .stopped)
+        }
+        XCTAssertFalse(drain.isResolved, "drain must still wait for the handed-over Escape")
+
+        bridge.emit(#"{"seq":1,"ok":true}"#)
+        await waitUntil("handed-over Escape started") { releaseEsc != nil }
+        XCTAssertFalse(drain.isResolved, "drain must wait until Escape finishes")
+
+        releaseEsc?.resume()
+        try await esc.wait()
+        await drain.settle(within: 5)
+        XCTAssertTrue(drain.isResolved)
+    }
+
+    func testStopDoesNotStrandHandedOverTapWhenStreamJustEnded() async throws {
+        let sink = TextSink()
+        let bridge = ScriptedBridge(responder: answerOpen)
+        let opens = Counter()
+        var capturedChannel: PaneInputChannel?
+        let sender = PaneInputSender(
+            sendText: { text in await sink.send(text) },
+            openStream: {
+                guard opens.increment() == 1 else { return nil }
+                let channel = PaneInputChannel(link: bridge, openLine: openLine)
+                do { try await channel.start() } catch { return nil }
+                await MainActor.run { capturedChannel = channel }
+                return channel
+            },
+            recorder: TypingLatencyRecorder()
+        )
+        sender.enqueue("init")
+        await waitUntil("the stream opens") { sender.isStreaming && capturedChannel != nil }
+
+        // Close the underlying channel synchronously so `channel.send()` throws while no
+        // frames are unacked, then enqueue a tap and call `stop()` before `.ended` runs.
+        capturedChannel?.close()
+        let tap = sender.enqueueForAck("\r")
+        sender.stop()
+
+        try await tap.wait()
+        XCTAssertEqual(sink.sent, ["init", "\r"])
+    }
+
+    func testWaitForOutcomeReportsCancelledLaterKeys() async throws {
+        struct Boom: Error {}
+        let sink = TextSink()
+        let sender = PaneInputSender(
+            sendText: { text in await sink.send(text) },
+            openStream: nil,
+            recorder: TypingLatencyRecorder()
+        )
+        var releaseFirst: CheckedContinuation<Void, Error>?
+        let first = sender.enqueueBarrier {
+            try await withCheckedThrowingContinuation { releaseFirst = $0 }
+        }
+        let second = sender.enqueueForAck("\r")
+        await waitUntil("first barrier in flight") { releaseFirst != nil }
+
+        releaseFirst?.resume(throwing: Boom())
+        let firstOutcome = await first.waitForOutcome()
+        let secondOutcome = await second.waitForOutcome()
+        if case .failed(_, let cancelledLater) = firstOutcome {
+            XCTAssertTrue(cancelledLater, "failing tap must report that it cancelled queued taps")
+        } else {
+            XCTFail("expected .failed with cancelledLaterKeys: true, got \(firstOutcome)")
+        }
+        if case .cancelled = secondOutcome {
+            // expected
+        } else {
+            XCTFail("expected .cancelled for queued tap, got \(secondOutcome)")
+        }
+
+        // A failing tap with nothing queued behind it reports cancelledLaterKeys == false.
+        let solo = sender.enqueueBarrier { throw Boom() }
+        let soloOutcome = await solo.waitForOutcome()
+        if case .failed(_, let cancelledLater) = soloOutcome {
+            XCTAssertFalse(cancelledLater)
+        } else {
+            XCTFail("expected .failed with cancelledLaterKeys: false, got \(soloOutcome)")
+        }
+        sender.stop()
+    }
+
+    func testDeliveryReceiptAllWaitsForAllConstituents() async throws {
+        let sink = TextSink()
+        let senderA = PaneInputSender(sendText: { await sink.send($0) }, openStream: nil, recorder: TypingLatencyRecorder())
+        let senderB = PaneInputSender(sendText: { await sink.send($0) }, openStream: nil, recorder: TypingLatencyRecorder())
+
+        var releaseA: CheckedContinuation<Void, Error>?
+        var releaseB: CheckedContinuation<Void, Error>?
+        _ = senderA.enqueueBarrier { try await withCheckedThrowingContinuation { releaseA = $0 } }
+        _ = senderB.enqueueBarrier { try await withCheckedThrowingContinuation { releaseB = $0 } }
+        await waitUntil("both barriers in flight") { releaseA != nil && releaseB != nil }
+
+        let combined = PaneInputSender.DeliveryReceipt.all([senderA.queuedTaps(), senderB.queuedTaps()])
+        XCTAssertFalse(combined.isResolved)
+
+        releaseA?.resume()
+        await waitUntil("senderA drained") { senderA.queuedTaps().isResolved }
+        XCTAssertFalse(combined.isResolved)
+
+        releaseB?.resume()
+        await combined.settle(within: 5)
+        XCTAssertTrue(combined.isResolved)
+        senderA.stop()
+        senderB.stop()
+    }
 }
 
 // MARK: - Recorder: per-batch acks and the input-stream share

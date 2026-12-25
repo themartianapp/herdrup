@@ -221,7 +221,7 @@ final class ChatModel {
 
     /// A transcript is on screen, from the server or the disk cache; a later failed refresh
     /// leaves it there.
-    private var hasLoadedTranscript: Bool { store.hasSnapshot || store.isShowingCached }
+    private var hasLoadedTranscript: Bool { store.hasLoadedTranscript }
 
     func noteVisible() { openWaitTracker.noteVisible(loaded: hasLoadedTranscript) }
 

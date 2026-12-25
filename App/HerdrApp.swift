@@ -9470,16 +9470,13 @@ struct TerminalPaneContent: View {
                     return
                 }
                 Task { @MainActor in
-                    do {
-                        try await receipt.wait()
+                    switch await TerminalInputBox.awaitKey(receipt, isCurrent: { paneID == targetPane }) {
+                    case .delivered:
                         setActionNote(nil)
                         onKeyOutcome?(nil)
-                    } catch PaneInputSender.DeliveryError.stopped where paneID != targetPane {
-                        // Pane was switched before ack; do not show a stale note on the new pane.
-                    } catch PaneInputSender.DeliveryError.cancelled {
-                        // An earlier tap failed and its note already says so; this one never left.
-                    } catch {
-                        let message = TerminalKeyQueue.failureMessage(for: error, cancelledLaterKeys: false)
+                    case .ignored:
+                        break
+                    case .failed(let message):
                         setActionNote(message)
                         onKeyOutcome?(message)
                     }
@@ -9550,15 +9547,9 @@ struct TerminalPaneContent: View {
         promptSendEpoch += 1
         // Key-row taps made before this send, to the same pane, land first, whether or
         // not they succeed (an Escape must not be overtaken by the prompt).
-        let sendPane: String
-        switch plan {
-        case .prompt(let pane, _), .text(let pane, _): sendPane = pane
-        default: sendPane = paneID
-        }
-        let earlierTaps = terminalInput.queuedTaps(for: sendPane)
+        let waitForEarlierKeys = capturePendingKeysWait()
         Task {
-            await keyQueue.waitForPending()
-            await earlierTaps.settle(within: PaneInputSender.queuedTapsWaitLimit)
+            await waitForEarlierKeys()
             defer { sending = false }
             if let outgoingModel, let outgoingID,
                !(await outgoingModel.prepareOutgoing(outgoingID, client: client, requireSnapshot: false)) {
@@ -9659,10 +9650,9 @@ struct TerminalPaneContent: View {
                 text: "Attachment from the terminal composer.", to: target, attachment: attachment
             ).id
         })
-        let earlierTaps = terminalInput.queuedTaps(for: paneID)
+        let waitForEarlierKeys = capturePendingKeysWait()
         Task {
-            await keyQueue.waitForPending()
-            await earlierTaps.settle(within: PaneInputSender.queuedTapsWaitLimit)
+            await waitForEarlierKeys()
             replyFailedAttachmentID = nil
             defer { sending = false; replySendingAttachmentID = nil }
             if let outgoingModel, let outgoingID,
@@ -9764,6 +9754,17 @@ struct TerminalPaneContent: View {
         send(.rawSequence(String(ctrl)))
     }
 
+    /// Captures all key-row taps queued on this pane synchronously before a composer send
+    /// starts, returning a single wait across both `keyQueue` and `terminalInput`.
+    @MainActor
+    private func capturePendingKeysWait() -> (@MainActor () async -> Void) {
+        let earlierTaps = terminalInput.queuedTaps(for: paneID)
+        return {
+            await keyQueue.waitForPending()
+            await earlierTaps.settle(within: PaneInputSender.queuedTapsWaitLimit)
+        }
+    }
+
     /// A successful PTY write is not proof that the agent submitted a turn.
     /// For owner sessions, return as soon as the prompt is written to the terminal
     /// (showing it sent immediately) and verify submission via `agent.get` in the
@@ -9783,6 +9784,7 @@ struct TerminalPaneContent: View {
                 setActionNote(nil)
                 outgoingModel?.updateOutgoing(outgoingID, state: .submitted)
             case .writtenToPty:
+                outgoingModel?.notePromptCallSucceeded(outgoingID)
                 outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
                 setActionNote((hasTrackedBubble || alreadyMatched) ? nil : "Sent to terminal; agent submission not verified",
                               outgoingID: hasTrackedBubble ? outgoingID : nil)

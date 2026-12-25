@@ -100,12 +100,6 @@ public struct TypingLatencyStats: Sendable, Equatable {
         p90 = summary.slow
         max = summary.max
     }
-
-    /// Nearest-rank percentile of an ascending, non-empty array: the smallest value with
-    /// at least `p` of the values at or below it.
-    public static func percentile(_ sorted: [Double], _ p: Double) -> Double {
-        DurationSummary.percentile(sorted, p)
-    }
 }
 
 /// The numbers for one (host, network) pair.

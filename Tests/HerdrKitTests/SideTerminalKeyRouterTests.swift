@@ -60,8 +60,8 @@ struct SideTerminalKeyRouterTests {
         #expect(!router.isInputEnabled(target: exited, agentInputBusy: false))
     }
 
-    @Test("agent pane routes active agent via agent.send_keys and blocked agent via raw bytes")
-    func agentPaneRoutesLikeTerminalTab() throws {
+    @Test("agent pane targets the agent without planning wire bytes in the router")
+    func agentPaneTargetsAgentDirectly() throws {
         let idle = try decodeAgent(#"{"pane_id":"w9:p1","agent":"omp","agent_status":"idle"}"#)
         let idleTarget = router.target(
             selectedShellPaneID: nil,
@@ -71,11 +71,9 @@ struct SideTerminalKeyRouterTests {
             agent: idle,
             actsAsGuest: false
         )
-        #expect(idleTarget == .agent(paneID: "w9:p1", mode: .intent))
-        #expect(router.plan(.named("Enter"), target: idleTarget) == .keys(pane: "w9:p1", ["Enter"]))
-        #expect(router.plan(.named("Escape"), target: idleTarget) == .keys(pane: "w9:p1", ["Escape"]))
+        #expect(idleTarget == .agent(paneID: "w9:p1"))
+        #expect(router.isInputEnabled(target: idleTarget, agentInputBusy: false))
 
-        // Side terminal drives the terminal, not the chat composer: a blocked agent uses rawKeys.
         let blocked = try decodeAgent(#"{"pane_id":"w9:p1","agent":"omp","agent_status":"blocked"}"#)
         let blockedTarget = router.target(
             selectedShellPaneID: nil,
@@ -85,8 +83,8 @@ struct SideTerminalKeyRouterTests {
             agent: blocked,
             actsAsGuest: false
         )
-        #expect(blockedTarget == .agent(paneID: "w9:p1", mode: .rawKeys))
-        #expect(router.plan(.named("Enter"), target: blockedTarget) == .rawText(pane: "w9:p1", "\r"))
+        #expect(blockedTarget == .agent(paneID: "w9:p1"))
+        #expect(router.isInputEnabled(target: blockedTarget, agentInputBusy: false))
     }
 
     @Test("guest, archived, hibernated, or busy agent disables input appropriately")

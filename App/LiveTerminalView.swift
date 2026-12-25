@@ -25,19 +25,24 @@ private final class ResumeGate: @unchecked Sendable {
 /// Shares the mounted pane's `PaneInputSender` with the hosting screen so control-bar
 /// keycaps enqueue synchronously onto the same ordering queue as direct typing: plain/raw
 /// caps ride the byte stream directly, and named-agent `agent.send_keys` caps act as
-/// two-way barriers against typed bytes.
+/// two-way barriers against typed bytes. Falls back to `TerminalKeyQueue` when no sender
+/// is attached for the target pane.
 @MainActor
 final class TerminalInputBox {
+    enum KeyOutcome {
+        case delivered
+        case ignored
+        case failed(String)
+    }
+
     private var ownerToken: UUID?
     private var attachedPaneID: String?
     private var enqueueHandler: (@MainActor (String) -> PaneInputSender.DeliveryReceipt)?
     private var barrierHandler: (@MainActor (@escaping PaneInputSender.BarrierOperation) -> PaneInputSender.DeliveryReceipt)?
     private var queuedTapsHandler: (@MainActor () -> PaneInputSender.DeliveryReceipt)?
-    /// The taps a detached pane still had queued: its stopped sender hands them over, so
-    /// a send right after unmounting still waits for them.
-    private var detachedTaps: (paneID: String, receipt: PaneInputSender.DeliveryReceipt)?
-
-    var isAvailable: Bool { enqueueHandler != nil }
+    /// Draining taps from previously attached senders per pane (including across a remount
+    /// where the new view attaches before the old one detaches).
+    private var drainingByPane: [String: [PaneInputSender.DeliveryReceipt]] = [:]
 
     func isAvailable(for paneID: String) -> Bool {
         enqueueHandler != nil && attachedPaneID == paneID
@@ -50,6 +55,9 @@ final class TerminalInputBox {
         enqueueBarrier: @escaping @MainActor (@escaping PaneInputSender.BarrierOperation) -> PaneInputSender.DeliveryReceipt,
         queuedTaps: @escaping @MainActor () -> PaneInputSender.DeliveryReceipt
     ) {
+        if ownerToken != owner {
+            recordDrainingFromCurrent()
+        }
         ownerToken = owner
         attachedPaneID = paneID
         enqueueHandler = enqueue
@@ -59,9 +67,7 @@ final class TerminalInputBox {
 
     func detach(owner: UUID) {
         guard ownerToken == owner else { return }
-        if let attachedPaneID, let queuedTapsHandler {
-            detachedTaps = (attachedPaneID, queuedTapsHandler())
-        }
+        recordDrainingFromCurrent()
         ownerToken = nil
         attachedPaneID = nil
         enqueueHandler = nil
@@ -69,16 +75,62 @@ final class TerminalInputBox {
         queuedTapsHandler = nil
     }
 
-    /// Every key-row tap made so far to `paneID` (see `PaneInputSender.queuedTaps()`);
+    private func recordDrainingFromCurrent() {
+        guard let attachedPaneID, let queuedTapsHandler else { return }
+        let receipt = queuedTapsHandler()
+        guard !receipt.isResolved else { return }
+        var list = (drainingByPane[attachedPaneID] ?? []).filter { !$0.isResolved }
+        list.append(receipt)
+        drainingByPane[attachedPaneID] = list
+    }
+
+    /// Every key-row tap made so far to `paneID` (see `PaneInputSender.queuedTaps()`),
+    /// including any still draining from a previous sender for the same pane;
     /// `.succeeded` when none can still be pending.
     func queuedTaps(for paneID: String) -> PaneInputSender.DeliveryReceipt {
+        var receipts: [PaneInputSender.DeliveryReceipt] = []
+        if let stored = drainingByPane[paneID] {
+            let pending = stored.filter { !$0.isResolved }
+            if pending.isEmpty {
+                drainingByPane.removeValue(forKey: paneID)
+            } else {
+                drainingByPane[paneID] = pending
+                receipts.append(contentsOf: pending)
+            }
+        }
         if attachedPaneID == paneID, let queuedTapsHandler {
-            return queuedTapsHandler()
+            let current = queuedTapsHandler()
+            if !current.isResolved {
+                receipts.append(current)
+            }
         }
-        if let detachedTaps, detachedTaps.paneID == paneID {
-            return detachedTaps.receipt
+        return PaneInputSender.DeliveryReceipt.all(receipts)
+    }
+
+    /// Awaits a key-row tap receipt and turns it into a UI outcome, ignoring any result
+    /// once the user has switched away from the target pane (`isCurrent()` is false).
+    static func awaitKey(
+        _ receipt: PaneInputSender.DeliveryReceipt,
+        isCurrent: @MainActor () -> Bool
+    ) async -> KeyOutcome {
+        let outcome = await receipt.waitForOutcome()
+        guard isCurrent() else { return .ignored }
+        switch outcome {
+        case .delivered:
+            return .delivered
+        case .cancelled:
+            return .ignored
+        case .stopped:
+            return .failed(TerminalKeyQueue.failureMessage(
+                for: PaneInputSender.DeliveryError.stopped,
+                cancelledLaterKeys: false
+            ))
+        case .failed(let error, let cancelledLaterKeys):
+            return .failed(TerminalKeyQueue.failureMessage(
+                for: error,
+                cancelledLaterKeys: cancelledLaterKeys
+            ))
         }
-        return .succeeded
     }
 
     func enqueue(_ text: String) -> PaneInputSender.DeliveryReceipt {
@@ -473,6 +525,17 @@ struct LiveTerminalView: UIViewRepresentable {
         }
 
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            let hit = super.hitTest(point, with: event)
+            // While live-anchored after the keyboard closes, `terminal` keeps its old
+            // shorter frame until the taller grid lands. Route touches in the exposed
+            // band to `terminal` so its existing `focusTap` recognizer still receives them.
+            if isLiveAnchored, hit === self, terminal.isUserInteractionEnabled, !terminal.isHidden, terminal.alpha > 0.01 {
+                return terminal
+            }
+            return hit
+        }
 
         override func layoutSubviews() {
             super.layoutSubviews()
