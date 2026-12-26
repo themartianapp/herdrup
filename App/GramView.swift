@@ -78,11 +78,8 @@ struct GramView: View {
     private var serverMessages: [GramMessage] { inboxStore.inbox.messages }
     @State private var pendingPosts: [GramMessage] = []
     @State private var phase: LoadPhase = .loading
-    /// The composer's text, in an object of its own that only the composer reads as it draws
-    /// (`GramDraftScope`): a keystroke then redraws the composer, not the page with its feed.
-    /// `GramRow`'s `.equatable()` alone does not hold: SwiftUI sometimes redraws every row
-    /// without asking it (#1496). Read nowhere else while the page draws.
-    @State private var draftText = GramDraftText()
+    /// The composer's text. While the page draws, read only by the composer (`ComposerDraftText`).
+    @State private var draftText = ComposerDraftText()
     private var draft: String {
         get { draftText.text }
         nonmutating set { draftText.text = newValue }
@@ -736,7 +733,7 @@ struct GramView: View {
             // The banner and composer share the feed's column on regular width (full width on compact).
             measuredBanner
                 .conversationColumn()
-            GramDraftScope { composer }
+            ComposerDraftScope { composer }
                 .environment(\.composerEditorRoom, composerRoom)
                 .conversationColumn()
                 // The composer must ALWAYS fit: it holds the only way to send. Without a
@@ -3864,20 +3861,6 @@ private struct GramSavedFeed: View {
         renderLimit += GramView.renderWindow
         if let top { anchorID = top }
     }
-}
-
-/// The Gram composer's text (`GramView.draftText`).
-@Observable @MainActor
-private final class GramDraftText {
-    var text = ""
-}
-
-/// Draws its content in a body of its own, so what the content reads from an `@Observable`
-/// redraws this view and not the page that holds it.
-private struct GramDraftScope<Content: View>: View {
-    @ViewBuilder let content: () -> Content
-
-    var body: some View { content() }
 }
 
 #if DEBUG

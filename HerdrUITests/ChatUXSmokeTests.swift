@@ -1292,6 +1292,11 @@ final class ChatUXSmokeTests: XCTestCase {
         // The keyboard is up and the chat has settled over it.
         let before = settledRowRenders(app)
         XCTAssertGreaterThan(before, 0, "the chat's rows were drawn")
+        // The page around the chat must not re-render either: when it did, on every keystroke,
+        // SwiftUI now and then drew every row with it, past their `.equatable()` (#1532).
+        let probe = app.descendants(matching: .any)["chat-row-renders"].firstMatch
+        let pagesBefore = Int(probe.value as? String ?? "") ?? -1
+        XCTAssertGreaterThan(pagesBefore, 0, "the probe should count the page's renders")
         let typed = "typing thirty chars into chat."
         XCTAssertEqual(typed.count, 30)
         field.typeText(typed)
@@ -1300,6 +1305,8 @@ final class ChatUXSmokeTests: XCTestCase {
         Thread.sleep(forTimeInterval: 1.5)
         let spent = rowRenders(app) - before
         XCTAssertEqual(spent, 0, "typing 30 characters re-rendered \(spent) transcript rows")
+        let pages = (Int(probe.value as? String ?? "") ?? .max) - pagesBefore
+        XCTAssertLessThanOrEqual(pages, 5, "typing 30 characters re-rendered the page \(pages) times")
         XCTAssertEqual(app.state, .runningForeground)
     }
 
