@@ -119,13 +119,19 @@ for pose in cover-wide-terminal cover-tall-terminal cover-wide cover-tall inner-
   t 60 duoctl screenshot "$dir/search.png"
   field=no; t 60 duoctl tap --id agent-search >/dev/null 2>&1 && field=yes
   sleep 2; load2=$(cpu "$pid")
-  turns=$(grep -c '^CLEARANCE' "$dir/app.log")
-  printf '%s: cpu %s%% then %s%%, field answers: %s, header changes: %s\n' "$pose" "$load" "$load2" "$field" "$turns" | tee -a "$OUT/RESULTS.txt"
-  [ "$turns" -le 40 ] || fail "$pose: the header changed its height $turns times"
+  printf '%s: cpu %s%% then %s%%, field answers: %s\n' "$pose" "$load" "$load2" "$field" | tee -a "$OUT/RESULTS.txt"
   if [ "${load2:-0}" -gt 70 ] || [ "$field" = no ]; then
     sample "$pid" 2 -file "$dir/sample.txt" >/dev/null 2>&1
     fail "$pose: the app hangs in agent search"
   fi
+done
+# Counted here, not in the loop: each app keeps running while the device turns for the next pose, and turning
+# with the search open is what set the header going.
+t 60 xcrun simctl terminate "$UDID" "$BUNDLE_ID" 2>/dev/null
+for app in "$OUT"/*/app.log; do
+  pose=$(basename "$(dirname "$app")"); turns=$(grep -c '^CLEARANCE' "$app")
+  echo "$pose: header changes: $turns" | tee -a "$OUT/RESULTS.txt"
+  [ "$turns" -le 40 ] || fail "$pose: the header changed its height $turns times"
 done
 cat "$OUT/FAILURES.txt"
 [ ! -s "$OUT/FAILURES.txt" ]
