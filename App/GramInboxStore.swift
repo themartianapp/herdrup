@@ -22,6 +22,15 @@ final class GramInboxStore: ObservableObject {
 
     @Published var inbox = GramInbox()
 
+    /// Applies a poll's answer. Publishes only when it changed something: most polls find an
+    /// unchanged store, and publishing that redraws the whole page every time (#1496).
+    func apply(_ answer: GramListAnswer, readStamp: Int) -> Bool {
+        var next = inbox
+        let changed = next.apply(answer, readStamp: readStamp)
+        if next != inbox { inbox = next }
+        return changed
+    }
+
     private init() {}
 
     #if DEBUG

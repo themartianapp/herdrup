@@ -2542,7 +2542,7 @@ struct GramView: View {
             // to `false` before `onChange(of: feedTip)` runs.
             let previousTip = feedTip
             let wasPinnedAtBottom = feedVisibility.atBottom || feedVisibility.followingBottom
-            let changed = inboxStore.inbox.apply(answer, readStamp: readStamp)
+            let changed = inboxStore.apply(answer, readStamp: readStamp)
             // A saved copy whose file the store has since expired stops offering it.
             savedGrams.expireFiles(in: answer.messages ?? [])
             let recoveredFromFailure = loadFailures > 0
