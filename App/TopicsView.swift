@@ -1496,7 +1496,13 @@ private struct NewTopicSheet: View {
 /// the topic's chat, pause the uploads rather than abandon the draft (herdrup#854).
 @MainActor
 final class TopicDraft: ObservableObject {
-    @Published var reply = ""
+    /// The text. While the topic's chat draws, read only by the composer, so a letter doesn't
+    /// redraw the conversation (`ComposerDraftText`); the rest publishes to the whole chat.
+    let replyText = ComposerDraftText()
+    var reply: String {
+        get { replyText.text }
+        set { replyText.text = newValue }
+    }
     @Published var attachments: [ComposerAttachment] = []
     let uploader = ComposerUploader()
     /// A pick, paste or drop is being staged: attaching and Send wait for it, also in a chat
@@ -1626,16 +1632,18 @@ private struct TopicChat: View {
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { noteHeight = $0 }
                         .onDisappear { noteHeight = 0 }
                 }
-                ChatListenComposerSwap(
-                    enabled: isActive,
-                    hasDraft: !draft.reply.isEmpty,
-                    cardInsets: Self.composerInsets,
-                    onShow: { focused = false },
-                    onOpenVoiceSettings: onOpenVoiceSettings
-                ) {
-                    composer
-                        .environment(\.composerEditorRoom, composerRoom)
-                        .padding(Self.composerInsets)
+                ComposerDraftScope {
+                    ChatListenComposerSwap(
+                        enabled: isActive,
+                        hasDraft: !draft.reply.isEmpty,
+                        cardInsets: Self.composerInsets,
+                        onShow: { focused = false },
+                        onOpenVoiceSettings: onOpenVoiceSettings
+                    ) {
+                        composer
+                            .environment(\.composerEditorRoom, composerRoom)
+                            .padding(Self.composerInsets)
+                    }
                 }
                 .conversationColumn()
             }
@@ -1824,7 +1832,7 @@ private struct TopicChat: View {
             isRecording: dictating
         ) { editorHeight in
             ComposerTextField(
-                text: $draft.reply,
+                text: Bindable(draft.replyText).text,
                 isEnabled: canCompose && !dictating,
                 isFocused: focused,
                 onFocusChange: { focused = $0 },
@@ -1859,7 +1867,7 @@ private struct TopicChat: View {
                     .disabled(!canAttach)
                     .accessibilityIdentifier("topic-attach-button")
                 MicButton(
-                    text: $draft.reply,
+                    text: Bindable(draft.replyText).text,
                     isActive: isActive,
                     isHardwareCovered: isHardwareCovered || showAttachSheet,
                     recording: $dictating,

@@ -120,7 +120,12 @@ struct GuestPaneView: View {
     @State private var agentBindingRevision: UInt64 = 0
     @State private var availability: Availability = .connecting
     @State private var streamGen = 0
-    @State private var reply = ""
+    /// The composer's text. While the page draws, read only by the composer (`ComposerDraftText`).
+    @State private var replyDraft = ComposerDraftText()
+    private var reply: String {
+        get { replyDraft.text }
+        nonmutating set { replyDraft.text = newValue }
+    }
     @State private var replyFocused = false
     @State private var dictating = false
     @State private var sending = false
@@ -1104,14 +1109,16 @@ struct GuestPaneView: View {
                         }
                     }
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomChromeHeight = $0 }
-                    ChatListenComposerSwap(
-                        enabled: showingChat,
-                        hasDraft: !reply.isEmpty,
-                        cardInsets: EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12),
-                        onShow: { replyFocused = false },
-                        onOpenVoiceSettings: onOpenVoiceSettings
-                    ) {
-                        composer
+                    ComposerDraftScope {
+                        ChatListenComposerSwap(
+                            enabled: showingChat,
+                            hasDraft: !reply.isEmpty,
+                            cardInsets: EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12),
+                            onShow: { replyFocused = false },
+                            onOpenVoiceSettings: onOpenVoiceSettings
+                        ) {
+                            composer
+                        }
                     }
                         .environment(\.composerEditorRoom, terminalHeight)
                         // In Chat on iPad and Mac, the conversation column's width, centred under it.
@@ -1182,7 +1189,7 @@ struct GuestPaneView: View {
             isRecording: dictating
         ) { editorHeight in
             ComposerTextField(
-                text: $reply,
+                text: Bindable(replyDraft).text,
                 isEnabled: canCompose && !dictating,
                 isFocused: replyFocused,
                 onFocusChange: { replyFocused = $0 },
@@ -1228,7 +1235,7 @@ struct GuestPaneView: View {
                     .disabled(!canAttach)
                     .accessibilityIdentifier("guest-attach-button")
                 MicButton(
-                    text: $reply,
+                    text: Bindable(replyDraft).text,
                     isHardwareCovered: isComposerCovered,
                     recording: $dictating,
                     context: VoiceContext(activeAgent: liveAgentName),
