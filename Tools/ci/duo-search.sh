@@ -98,13 +98,19 @@ for pose in cover-wide cover-tall inner-wide inner-tall; do
   pid=$(launch "$dir/app.log" | grep -oE '[0-9]+$' | tail -1)
   [ -n "$pid" ] || { fail "$pose: launch failed"; continue; }
   t 120 duoctl screenshot "$dir/page.png"
-  # One column shows the agent's page alone: back to the list. Two columns show the list.
-  if ! t 120 duoctl tap --id agent-search-toggle 2>/dev/null; then
-    t 120 duoctl tap --label Back || t 120 duoctl tap --label "Show sidebar" || true
-    sleep 2
-    t 120 duoctl tap --id agent-search-toggle || { fail "$pose: no search button"; t 120 duoctl screenshot "$dir/search.png"; continue; }
-  fi
-  sleep 8
+  # The cover shows the agent's page alone: back to the list, which keeps the page mounted
+  # under it. The inner display brings the list in beside or over the page.
+  case $pose in
+    cover-*) t 120 duoctl tap --label Back ;;
+    inner-*) t 120 duoctl tap --label "Show sidebar" ;;
+  esac
+  sleep 3
+  t 120 duoctl screenshot "$dir/list.png"
+  t 120 duoctl tap --id agent-search-toggle || { fail "$pose: no search button"; continue; }
+  sleep 3
+  # The keyboard's first-use hint covers its keys, not its height.
+  t 60 duoctl tap --label Continue >/dev/null 2>&1
+  sleep 5
   load=$(cpu "$pid")
   t 60 duoctl screenshot "$dir/search.png"
   field=no; t 60 duoctl tap --id agent-search >/dev/null 2>&1 && field=yes
