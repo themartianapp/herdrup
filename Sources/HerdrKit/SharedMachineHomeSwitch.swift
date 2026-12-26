@@ -31,6 +31,11 @@ public struct SharedMachineHomeSwitch: Equatable, Sendable {
         }
     }
 
+    /// Share IDs currently holding a home mounted (an open pane or pending folder navigation).
+    public var heldPeerIDs: Set<GuestAccess.ID> {
+        Set(holds.keys)
+    }
+
     /// Drops holds for shares that are no longer in `livePeers`, so a share removed while held
     /// does not re-apply a stale hold if it later returns (#1423).
     public mutating func prune(livePeers: [GuestAccess.ID]) {

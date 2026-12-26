@@ -1119,8 +1119,11 @@ struct ConnectView: View {
     /// The add/edit sheet target; nil = closed.
     @State private var editorTarget: HostEditorTarget?
     @State private var showingOwnerSetup = false
-    /// Settings › HerdrUp account, opened from the account avatar (#698 host-status proposal 1).
+    /// Settings › HerdrUp account, opened from the account avatar (#698 host-status proposal 1)
+    /// or when tapping a machine that holds only unopened account shares while signed out.
     @State private var showingAccount = false
+    /// Machine tapped while signed out whose unopened account shares should open once sign-in settles.
+    @State private var pendingSignInGroup: SharedMachineGroup.Identity?
     /// The shared machine whose account shares are being opened on this device, why some
     /// couldn't be, and the machine to open once that is read (when another share on it did).
     @State private var openingShared: SharedMachineGroup.Identity?
@@ -1203,8 +1206,16 @@ struct ConnectView: View {
                 onConnect(creds)
             }
         }
-        .sheet(isPresented: $showingAccount) {
+        .sheet(isPresented: $showingAccount, onDismiss: { pendingSignInGroup = nil }) {
             HerdrUpAccountSheet { showingAccount = false }
+        }
+        .onChange(of: herdrupAccount.sessionReady) { _, ready in
+            guard ready, herdrupAccount.notice == nil, let groupID = pendingSignInGroup else { return }
+            pendingSignInGroup = nil
+            showingAccount = false
+            if let group = sharedMachines.groups.first(where: { $0.id == groupID }) {
+                openShared(group)
+            }
         }
         // "Pair this device": what was chosen runs once the sheet is gone (the QR scanner is
         // the root's sheet).
@@ -1287,6 +1298,15 @@ struct ConnectView: View {
     /// "Connecting…" meanwhile. A share that couldn't be opened is named, before the machine
     /// opens with the others.
     private func openShared(_ group: SharedMachineGroup) {
+        if !herdrupAccount.signedIn {
+            if let access = group.accesses.first {
+                onOpenShared(access)
+            } else {
+                pendingSignInGroup = group.id
+                showingAccount = true
+            }
+            return
+        }
         guard group.synced.isEmpty, let access = group.accesses.first else {
             openingShared = group.id
             Task {
