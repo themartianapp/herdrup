@@ -116,7 +116,7 @@ struct TopEdgeClearance: ViewModifier {
                 guard abs($0 - extra) > 0.5 else { return }
                 #if DEBUG
                 // Tools/ci/duo-search.sh counts these: a clearance that keeps changing never settles.
-                if ProcessInfo.processInfo.environment["HERDR_CLEARANCE_LOG"] == "1" {
+                if UITestConfig.environment["HERDR_CLEARANCE_LOG"] == "1" {
                     print("CLEARANCE \(extra) -> \($0)"); fflush(stdout)
                 }
                 #endif
