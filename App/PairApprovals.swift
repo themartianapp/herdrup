@@ -80,7 +80,7 @@ final class PairApprovals: ObservableObject {
     @discardableResult
     func refresh() async -> Error? {
         guard available else {
-            requests = []
+            show([])
             return nil
         }
         if let id = pushed {
@@ -94,12 +94,18 @@ final class PairApprovals: ObservableObject {
             return error
         }
         WebAccessApprovals.shared.take(inbox.browsers)
-        requests = inbox.pairs.filter { $0.claimed == "no" }
+        show(inbox.pairs.filter { $0.claimed == "no" })
         if presented == nil, let next = requests.first(where: { !shown.contains($0.id) }) {
             shown.insert(next.id)
             presented = next
         }
         return nil
+    }
+
+    /// Sets the waiting list only when it changed: the app's root view observes this object, so
+    /// publishing an unchanged list redraws the whole app on every poll (#1496).
+    private func show(_ list: [PairRequest]) {
+        if requests != list { requests = list }
     }
 
     /// A `pair_request` push named `id` (tapped, or arrived while in the foreground).

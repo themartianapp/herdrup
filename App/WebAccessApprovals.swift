@@ -66,7 +66,7 @@ final class WebAccessApprovals: ObservableObject {
     /// poll reads both kinds at once (`kind=any`) and hands browsers to `take`.
     func refresh() async {
         guard available else {
-            requests = []
+            show([])
             return
         }
         // The pair poll's `kind=any` read lists browsers too.
@@ -75,14 +75,20 @@ final class WebAccessApprovals: ObservableObject {
         take(list)
     }
 
+    /// Sets the waiting list only when it changed: the app's root view observes this object, so
+    /// publishing an unchanged list redraws the whole app on every poll (#1496).
+    private func show(_ list: [ApprovalRequest]) {
+        if requests != list { requests = list }
+    }
+
     /// The browsers waiting, from either list read.
     func take(_ list: [ApprovalRequest]) {
         guard available else {
-            requests = []
+            show([])
             return
         }
         // One claimed here is answered in its open sheet; one claimed elsewhere isn't ours.
-        requests = list.filter { $0.claimed == "no" }
+        show(list.filter { $0.claimed == "no" })
         if presented == nil,
            let next = requests.first(where: { !shown.contains($0.id) }),
            !machines.isEmpty {
