@@ -2,7 +2,8 @@
 """Keeps raw XCUITest `.isHittable` and "hittable" predicates behind HerdrUITests/Support/Waiting.swift.
 
 Asking raw `isHittable` on an element that exists but is off screen, empty, or
-clipped can record a test failure ("Activation point invalid and no suggested hit points based on element frame") instead of returning false. An
+clipped can record a test failure ("Activation point invalid and no suggested
+hit points based on element frame") instead of returning false. An
 `NSPredicate(format: "hittable == true")` asks the same thing. UI tests must
 use `isHittableOnScreen`, `waitForHittable(timeout:)`, or
 `waitForNotHittable(timeout:)` from HerdrUITests/Support/Waiting.swift, outside
@@ -22,14 +23,17 @@ HELPER_FILE = "HerdrUITests/Support/Waiting.swift"
 ALLOWLIST = REPO / "Tools/ci/uitest-hittable-allowlist.txt"
 
 RAW_HITTABLE = re.compile(r"\.\s*isHittable\b")
-# Read from the raw line, as the name sits in a string; the code line shows it is no comment.
-PREDICATE = re.compile(r"\bNSPredicate\s*\(\s*format:")
-PREDICATE_HITTABLE = re.compile(r'\bNSPredicate\s*\(\s*format:\s*"[^"]*\b(?:isH|h)ittable\b')
+# Up to the format's opening quote, matched in the blanked code; the format is then read from
+# the raw text at the same place.
+PREDICATE = re.compile(r'\bNSPredicate\s*(?:\.\s*init\s*)?\(\s*format:\s*#*"')
+HITTABLE = re.compile(r"\b(?:isH|h)ittable\b")
+HITTABLE_KEY = re.compile(r'"(?:isH|h)ittable"')
+QUOTED_VALUE = re.compile(r"'[^']*'")
 
 
-def strip_comments_and_strings(text: str) -> list[str]:
-    """Return lines with Swift comments (// and nested /* ... */) and string literals blanked."""
-    out: list[str] = []
+def blank_comments_and_strings(text: str) -> str:
+    """The text with Swift comments (// and nested /* ... */) and string contents turned into
+    spaces, so every character that is left keeps its place."""
     buf: list[str] = []
     i = 0
     n = len(text)
@@ -41,8 +45,7 @@ def strip_comments_and_strings(text: str) -> list[str]:
         nxt = text[i + 1] if i + 1 < n else ""
 
         if ch == "\n":
-            out.append("".join(buf))
-            buf.clear()
+            buf.append(ch)
             in_string = False
             i += 1
             continue
@@ -50,16 +53,20 @@ def strip_comments_and_strings(text: str) -> list[str]:
         if block_depth > 0:
             if ch == "/" and nxt == "*":
                 block_depth += 1
+                buf.append("  ")
                 i += 2
             elif ch == "*" and nxt == "/":
                 block_depth -= 1
+                buf.append("  ")
                 i += 2
             else:
+                buf.append(" ")
                 i += 1
             continue
 
         if in_string:
-            if ch == "\\" and i + 1 < n:
+            if ch == "\\" and nxt not in ("", "\n"):
+                buf.append("  ")
                 i += 2
             elif ch == '"':
                 in_string = False
@@ -72,11 +79,13 @@ def strip_comments_and_strings(text: str) -> list[str]:
 
         if ch == "/" and nxt == "/":
             while i < n and text[i] != "\n":
+                buf.append(" ")
                 i += 1
             continue
 
         if ch == "/" and nxt == "*":
             block_depth = 1
+            buf.append("  ")
             i += 2
             continue
 
@@ -89,8 +98,25 @@ def strip_comments_and_strings(text: str) -> list[str]:
         buf.append(ch)
         i += 1
 
-    out.append("".join(buf))
-    return out
+    return "".join(buf)
+
+
+def asks_hittable(text: str, code: str, start: int) -> bool:
+    """Whether the predicate whose format opens just before `start` reads "hittable": in the
+    format, outside 'quoted values', or as the key given for a %K."""
+    end = code.find('"', start)
+    if end < 0:
+        return False
+    text_format = QUOTED_VALUE.sub("", text[start:end])
+    if HITTABLE.search(text_format):
+        return True
+    if "%K" not in text_format:
+        return False
+    depth, close = 1, end
+    while close < len(code) and depth:
+        depth += {"(": 1, ")": -1}.get(code[close], 0)
+        close += 1
+    return any(code[end + m.start()] == '"' for m in HITTABLE_KEY.finditer(text[end:close]))
 
 
 def scan(path: Path, text: str) -> list[tuple[int, str]]:
@@ -99,14 +125,12 @@ def scan(path: Path, text: str) -> list[tuple[int, str]]:
     rel = path.as_posix()
     if rel.endswith(HELPER_FILE):
         return []
-    raw_lines = text.splitlines()
-    code_lines = strip_comments_and_strings(text)
-    hits: list[tuple[int, str]] = []
-    for i, code in enumerate(code_lines):
-        raw = raw_lines[i] if i < len(raw_lines) else ""
-        if RAW_HITTABLE.search(code) or (PREDICATE.search(code) and PREDICATE_HITTABLE.search(raw)):
-            hits.append((i + 1, f"{rel}: {raw.strip()}"))
-    return hits
+    code = blank_comments_and_strings(text)
+    starts = [m.start() for m in RAW_HITTABLE.finditer(code)]
+    starts += [m.start() for m in PREDICATE.finditer(code) if asks_hittable(text, code, m.end())]
+    raw_lines = text.split("\n")
+    lines = sorted({code.count("\n", 0, start) + 1 for start in starts})
+    return [(line, f"{rel}: {raw_lines[line - 1].strip()}") for line in lines]
 
 
 def lint(root: Path = REPO) -> list[tuple[int, str]]:

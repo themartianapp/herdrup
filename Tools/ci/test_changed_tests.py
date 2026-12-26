@@ -27,6 +27,10 @@ class Pick(unittest.TestCase):
         self.assertEqual(c.pick(["App/Chat.swift", "HerdrUITests/GramTests.swift"], [["App/Chat.swift"]] * 2, ALL),
                          (["GramTests"], None))
 
+    def test_a_file_close_only_to_a_class_that_cannot_be_picked_is_unclear(self):
+        self.assertEqual(c.pick(["App/Chat.swift"], [CHAT] * 3, ALL - {"ChatTests"}),
+                         ([], "App/Chat.swift changed with no class often enough"))
+
     def test_an_edited_test_class_is_picked_and_a_deleted_one_is_not(self):
         self.assertEqual(c.pick(["HerdrUITests/GramTests.swift", "HerdrUITests/GoneTests.swift"], [], ALL),
                          (["GramTests"], None))
