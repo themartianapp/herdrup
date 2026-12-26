@@ -892,9 +892,14 @@ func testDictationStartDisarmsEvenIfPermissionIsDenied() throws {
                        "the prompt row must stay on screen for the whole sweep: \(shown)")
         XCTAssertEqual(shown["coverInstalls"] as? Int, open["coverInstalls"] as? Int,
                        "a keyboard sweep must not freeze the terminal behind a snapshot: \(shown)")
-        XCTAssertEqual((shown["requests"] as? Int ?? 0) - (open["requests"] as? Int ?? 0), 1,
-                       "one keyboard transition is one PTY resize: \(shown)")
-        let settled = wait { ($0["rows"] as? Int ?? 0) == ($0["commitRows"] as? Int ?? -1) }
+        // The sweep can close before the resize request is counted, so settle first.
+        let requested = open["requests"] as? Int ?? 0
+        let settled = wait {
+            ($0["requests"] as? Int ?? 0) > requested
+                && ($0["rows"] as? Int ?? 0) == ($0["commitRows"] as? Int ?? -1)
+        }
+        XCTAssertEqual((settled["requests"] as? Int ?? 0) - requested, 1,
+                       "one keyboard transition is one PTY resize: \(settled)")
         XCTAssertLessThan(settled["rows"] as? Int ?? 0, openRows, "the grid follows the keyboard: \(settled)")
         XCTAssertTrue((settled["visible"] as? String ?? "").contains(shown["sweepMark"] as? String ?? "?"),
                       "the live line survives the reflow: \(settled)")
@@ -925,9 +930,14 @@ func testDictationStartDisarmsEvenIfPermissionIsDenied() throws {
                        "the prompt row must stay on screen for the whole sweep: \(hidden)")
         XCTAssertEqual(hidden["coverInstalls"] as? Int, up["coverInstalls"] as? Int,
                        "a keyboard sweep must not freeze the terminal behind a snapshot: \(hidden)")
-        XCTAssertEqual((hidden["requests"] as? Int ?? 0) - (up["requests"] as? Int ?? 0), 1,
-                       "one keyboard transition is one PTY resize: \(hidden)")
-        let settled = wait { ($0["rows"] as? Int ?? 0) == ($0["commitRows"] as? Int ?? -1) }
+        // The sweep can close before the resize request is counted, so settle first.
+        let requested = up["requests"] as? Int ?? 0
+        let settled = wait {
+            ($0["requests"] as? Int ?? 0) > requested
+                && ($0["rows"] as? Int ?? 0) == ($0["commitRows"] as? Int ?? -1)
+        }
+        XCTAssertEqual((settled["requests"] as? Int ?? 0) - requested, 1,
+                       "one keyboard transition is one PTY resize: \(settled)")
         XCTAssertEqual(settled["rows"] as? Int, openRows, "the grid returns to the open fit: \(settled)")
         attach("keyboard-hide-live")
     }
