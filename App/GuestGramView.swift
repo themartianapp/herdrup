@@ -192,7 +192,12 @@ struct GuestGramConversation: View {
     /// The composer's recipient, share and folder member, pinned while a draft is in
     /// progress (`GuestGramComposer`).
     @State private var composerState = GuestGramComposer()
-    @State private var draft = ""
+    /// The composer's text. While the page draws, read only by the composer (`ComposerDraftText`).
+    @State private var draftText = ComposerDraftText()
+    private var draft: String {
+        get { draftText.text }
+        nonmutating set { draftText.text = newValue }
+    }
     @State private var sending = false
     @State private var sendError: String?
     @FocusState private var composerFocused: Bool
@@ -249,7 +254,7 @@ struct GuestGramConversation: View {
             } else {
                 feed(rows, merge: merge)
             }
-            composer(merge)
+            ComposerDraftScope { composer(merge) }
         }
         .background(Palette.ground)
         .gramFileViewer($preview)
@@ -600,7 +605,7 @@ struct GuestGramConversation: View {
                 }
             }
             HStack(alignment: .bottom, spacing: 8) {
-                TextField(recipientDisplay.map { "Message \($0)" } ?? "Message", text: $draft, axis: .vertical)
+                TextField(recipientDisplay.map { "Message \($0)" } ?? "Message", text: Bindable(draftText).text, axis: .vertical)
                     .font(Typography.app(15))
                     .tint(Palette.brand)
                     .lineLimit(1...5)
