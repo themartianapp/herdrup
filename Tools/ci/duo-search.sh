@@ -85,18 +85,20 @@ launch() { # <log file>
 cpu() { ps -o %cpu= -p "$1" | awk '{print int($1)}'; }
 
 launch "$OUT/first.log" >/dev/null || { echo "launch failed"; exit 1; }
-for pose in cover-wide cover-tall inner-wide inner-tall; do
+# A page in Terminal is taller (its key row), which is what kept the cover held wide from settling.
+for pose in cover-wide-terminal cover-tall-terminal cover-wide cover-tall inner-wide inner-tall; do
   dir=$OUT/$pose; mkdir -p "$dir"
   log "=== $pose"
   case $pose in
     cover-*) t 300 duoctl close --duration 1 || { fail "$pose: close failed"; continue; } ;;
     inner-*) t 300 duoctl open --duration 1.5 || { fail "$pose: open failed"; continue; } ;;
   esac
-  ui=landscape; [ "${pose#*-}" = tall ] && ui=portrait
+  ui=landscape; case $pose in *-tall*) ui=portrait ;; esac
   t 300 duoctl rotate "$ui" || { fail "$pose: rotate failed"; continue; }
   t 300 duoctl state > "$dir/state.json"
   pid=$(launch "$dir/app.log" | grep -oE '[0-9]+$' | tail -1)
   [ -n "$pid" ] || { fail "$pose: launch failed"; continue; }
+  case $pose in *-terminal) t 120 duoctl tap --label Terminal; sleep 3 ;; esac
   t 120 duoctl screenshot "$dir/page.png"
   # The cover shows the agent's page alone: back to the list, which keeps the page mounted
   # under it. The inner display brings the list in beside or over the page.
