@@ -42,27 +42,37 @@ class RawHittableTests(unittest.TestCase):
                 let shown = NSPredicate(format: "hittable == true")
                 let gone = NSPredicate(format: "exists == false OR hittable == false")
                 let named = NSPredicate(format: "isHittable == %@", true)
-                let label = NSPredicate(format: "label == %@", "hittable")
+                let bare = "hittable" // may be a key: always counts, the allowlist is for the rest
                 // let old = NSPredicate(format: "hittable == true")
                 let text = "NSPredicate(format: hittable)"
             }
             """)
-        self.assertEqual([line for line, _ in hits], [3, 4, 5])
+        self.assertEqual([line for line, _ in hits], [3, 4, 5, 6])
 
     def test_hittable_predicates_in_other_spellings_fail(self):
-        for source in ('NSPredicate(\n    format: "hittable == true")',
-                       'NSPredicate.init(format: "hittable == true")',
-                       'NSPredicate(format: #"hittable == true"#)',
-                       'NSPredicate(format: "label == \\"a\\" AND hittable == true")',
-                       'NSPredicate(format: "%K == true", "hittable")',
-                       'NSPredicate(\n    format: "%K == %@", key("a"),\n    "isHittable")'):
+        for source, line in (('NSPredicate(\n    format: "hittable == true")', 2),
+                             ('NSPredicate.init(format: "hittable == true")', 1),
+                             ('let p: NSPredicate = .init(format: "hittable == true")', 1),
+                             ('let format = "enabled == 1 AND hittable==1"\nNSPredicate(format: format)', 1),
+                             ('NSPredicate(format: #"hittable == true"#)', 1),
+                             ('NSPredicate(format: #"label == "a" AND isHittable == true"#)', 1),
+                             ('NSPredicate(format: "label == \\"a\\" AND hittable == true")', 1),
+                             ('NSPredicate(format: "label == \'a\' AND " + "hittable " + "== true")', 1),
+                             ('NSPredicate(format: "enabled == 1 AND hittable " + "== true")', 1),
+                             ('NSPredicate(format: """\n    hittable == true\n    """)', 1),
+                             ('NSPredicate(format: "1 == hittable")', 1),
+                             ('NSPredicate(format: "%K == true", "hittable")', 1),
+                             ('NSPredicate(\n    format: "%K == %@", key("a"),\n    "isHittable")', 3)):
             with self.subTest(source):
-                self.assertEqual([line for line, _ in scan(source)], [1])
+                self.assertEqual([hit for hit, _ in scan(source)], [line])
 
-    def test_predicates_that_only_mention_hittable_pass(self):
+    def test_strings_that_only_mention_hittable_pass(self):
         for source in ("NSPredicate(format: \"label CONTAINS 'hittable'\")",
+                       "NSPredicate(format: \"label == 'hittable' AND enabled == 1\")",
                        'NSPredicate(format: "label == %@", a) // was NSPredicate(format: "hittable == true")',
-                       'NSPredicate(format: "%K == %@", "label", a); tap("hittable")'):
+                       '/* "hittable == true" /* nested */ x.isHittable */ tap(row)',
+                       'XCTAssertTrue(ok, "the oldest message is on screen and hittable")',
+                       'XCTAssertTrue(ok, "bottom hittable before: \\(was)")'):
             with self.subTest(source):
                 self.assertEqual(scan(source), [])
 
