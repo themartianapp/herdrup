@@ -771,8 +771,9 @@ final class GramTests: XCTestCase {
 
     private func redrawProbe() {
         continueAfterFailure = true
-        for round in 1...6 {
-            let app = launchGram()
+        for round in 1...10 {
+            let app = XCUIApplication.reused(mock: "list", fresh: true)
+            openGramTab(app)
             XCTAssertTrue(app.staticTexts["clientloop"].exists(within: 10))
             let field = app.textViews["gram-composer-input"]
             XCTAssertTrue(field.exists(within: 5))
