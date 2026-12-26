@@ -7173,7 +7173,12 @@ struct TerminalPaneContent: View {
     private let sessionTerminals: SessionTerminalsStore?
     private let agentGroups: AgentGroupsStore?
     private let toolsMachineScope: String
-    @State private var reply: String
+    /// The reply bar's text. While the page draws, read only by the composer (`ComposerDraftText`).
+    @State private var replyDraft: ComposerDraftText
+    private var reply: String {
+        get { replyDraft.text }
+        nonmutating set { replyDraft.text = newValue }
+    }
     @StateObject private var composerKeyboard = ComposerKeyboard()
     /// Every staged attachment, in paste order. Each sends as its own gram message and
     /// they are all named by ONE prompt, so the agent gets a single turn that points at
@@ -7556,7 +7561,7 @@ struct TerminalPaneContent: View {
         _localWakePhase = State(initialValue: agent?.isHibernated == true
             ? .sleeping(sinceUnixMs: agent?.hibernatedSinceUnixMs)
             : .awake)
-        _reply = State(initialValue: initialReply)
+        _replyDraft = State(initialValue: ComposerDraftText(initialReply))
         _pendingPrefill = State(initialValue: !initialReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         _chatModelOwner = StateObject(wrappedValue: ChatModelOwner(ChatModel(target: paneID)))
         _topicsModel = StateObject(wrappedValue: TopicsModel(target: paneID))
@@ -8017,15 +8022,17 @@ struct TerminalPaneContent: View {
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomChromeHeight = $0 }
                             // The terminal's height no longer depends on the composer, so it
                             // is a stable measure of the room the composer grows over.
-                            ChatListenComposerSwap(
-                                enabled: showingChat,
-                                hasDraft: !reply.isEmpty,
-                                cardInsets: EdgeInsets(top: Self.replyBarTopPadding, leading: 12,
-                                                       bottom: Self.replyBarBottomPadding, trailing: 12),
-                                onShow: { replyFocused = false },
-                                onOpenVoiceSettings: onOpenVoiceSettings
-                            ) {
-                                replyBar
+                            ComposerDraftScope {
+                                ChatListenComposerSwap(
+                                    enabled: showingChat,
+                                    hasDraft: !reply.isEmpty,
+                                    cardInsets: EdgeInsets(top: Self.replyBarTopPadding, leading: 12,
+                                                           bottom: Self.replyBarBottomPadding, trailing: 12),
+                                    onShow: { replyFocused = false },
+                                    onOpenVoiceSettings: onOpenVoiceSettings
+                                ) {
+                                    replyBar
+                                }
                             }
                                 .environment(\.composerEditorRoom, terminalHeight)
                                 // In Chat on iPad and Mac, the composer takes the conversation
@@ -9035,7 +9042,7 @@ struct TerminalPaneContent: View {
             isRecording: replyDictating
         ) { editorHeight in
             ComposerTextField(
-                text: $reply,
+                text: Bindable(replyDraft).text,
                 // Dictation owns the field; an upload must not resign its first responder.
                 isEnabled: !replyDictating,
                 isFocused: replyFocused,
@@ -9077,7 +9084,7 @@ struct TerminalPaneContent: View {
                 ComposerAttachButton(busy: loadingReplyAttachment) { openReplyAttachSheet() }
                     .disabled(sending || autoDelivering || loadingReplyAttachment)
                     .accessibilityIdentifier("terminal-attach-button")
-                MicButton(text: $reply,
+                MicButton(text: Bindable(replyDraft).text,
                           isActive: isForeground && !autoDelivering,
                           isHardwareCovered: paneCoveredBySheet || topicsPanelOverInbox,
                           recording: $replyDictating,
