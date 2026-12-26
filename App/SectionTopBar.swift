@@ -128,7 +128,7 @@ struct TopEdgeClearance: ViewModifier {
                                   windowChrome: Bool) -> CGFloat {
         guard !windowChrome else { return 0 }
         var extra: CGFloat = 0
-        let origin = geometry.frame(in: .global).minY, barTop = max(0, origin)
+        let origin = geometry.frame(in: .global).minY, barTop = origin
         if barTop < 1 {
             extra = max(0, DesignTokens.Space.screenInset - base)
         }
