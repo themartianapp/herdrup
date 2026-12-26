@@ -97,8 +97,10 @@ extension EnvironmentValues {
 /// - A reserved region (iOS 27.1: the cameras, the side status bar) over the bar's top
 ///   band. Each region is taken where it is, left or right, and the row moves below it.
 ///
-/// Measured on the padded view, whose origin does not move with the padding, so the value
-/// cannot feed back into itself.
+/// Measured on the padded view, but never above the window's top: a page too tall for its
+/// window (behind the keyboard, on iPhone Duo's cover held wide) is centred in it, so there the
+/// padding moves the origin up. Following it fed the value back into itself, for ever: a region
+/// left the band, the padding went, the region was back in the band, and the app hung.
 struct TopEdgeClearance: ViewModifier {
     let base: CGFloat
     let rowHeight: CGFloat
@@ -111,7 +113,14 @@ struct TopEdgeClearance: ViewModifier {
             .onGeometryChange(for: CGFloat.self) {
                 Self.extra(in: $0, base: base, rowHeight: rowHeight, windowChrome: chrome)
             } action: {
-                if abs($0 - extra) > 0.5 { extra = $0 }
+                guard abs($0 - extra) > 0.5 else { return }
+                #if DEBUG
+                // Tools/ci/duo-search.sh counts these: a clearance that keeps changing never settles.
+                if UITestConfig.environment["HERDR_CLEARANCE_LOG"] == "1" {
+                    print("CLEARANCE \(extra) -> \($0)"); fflush(stdout)
+                }
+                #endif
+                extra = $0
             }
     }
 
@@ -119,13 +128,14 @@ struct TopEdgeClearance: ViewModifier {
                                   windowChrome: Bool) -> CGFloat {
         guard !windowChrome else { return 0 }
         var extra: CGFloat = 0
-        if geometry.frame(in: .global).minY < 1 {
+        let origin = geometry.frame(in: .global).minY, barTop = max(0, origin)
+        if barTop < 1 {
             extra = max(0, DesignTokens.Space.screenInset - base)
         }
         if #available(iOS 27.1, *) {
             let width = geometry.size.width
             for region in geometry.reservedRegions(kind: .occlusion) {
-                let frame = region.frame
+                let frame = region.frame.offsetBy(dx: 0, dy: origin - barTop)
                 guard frame.maxX > 0, frame.minX < width, frame.maxY > 0,
                       frame.minY < base + extra + rowHeight else { continue }
                 extra = max(extra, frame.maxY + DesignTokens.Space.stackSmall - base)

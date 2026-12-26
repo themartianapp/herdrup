@@ -336,7 +336,7 @@ final class TopicSuggestionsTests: XCTestCase {
         XCTAssertTrue(any(app, "chat-topic-suggestion-count").label.contains("12 earlier messages come along"),
                       "the agent picked the messages; the card says how many")
         XCTAssertFalse(app.buttons["Choose messages"].exists, "no message selection")
-        XCTAssertTrue(any(app, "chat-topic-suggestion-mark-sg-scroll").exists,
+        XCTAssertTrue(any(app, "chat-topic-suggestion-mark-sg-scroll").exists(within: 5),
                       "a line marks where the subject began")
         shot(app, "topic-suggestion-open")
 
@@ -382,7 +382,7 @@ final class TopicSuggestionsTests: XCTestCase {
         openHerdrApp(app)
         let card = suggestionCard("sg-scroll", in: app)
         XCTAssertTrue(any(app, "chat-topic-suggestion-count").label.contains("12 earlier messages come along"))
-        XCTAssertTrue(any(app, "chat-topic-suggestion-mark-sg-scroll").exists, "the marker comes from the list too")
+        XCTAssertTrue(any(app, "chat-topic-suggestion-mark-sg-scroll").exists(within: 5), "the marker comes from the list too")
         card.buttons["chat-topic-suggestion-start"].tap()
         let title = app.staticTexts["topic-chat-title"].firstMatch
         XCTAssertTrue(poll(10, every: 0.3) { title.exists && title.label == "Terminal scrollback" })
