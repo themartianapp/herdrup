@@ -78,7 +78,15 @@ struct GramView: View {
     private var serverMessages: [GramMessage] { inboxStore.inbox.messages }
     @State private var pendingPosts: [GramMessage] = []
     @State private var phase: LoadPhase = .loading
-    @State private var draft: String = ""
+    /// The composer's text, in an object of its own that only the composer reads as it draws
+    /// (`GramDraftScope`): a keystroke then redraws the composer, not the page with its feed.
+    /// `GramRow`'s `.equatable()` alone does not hold: SwiftUI sometimes redraws every row
+    /// without asking it (#1496). Read nowhere else while the page draws.
+    @State private var draftText = GramDraftText()
+    private var draft: String {
+        get { draftText.text }
+        nonmutating set { draftText.text = newValue }
+    }
     /// The agent the reader picked from the @ list or the agents sheet, by its exact sender
     /// ID: it addresses the draft while the draft's addressing mention still names it, so a
     /// name two agents share (a local and a relayed clientloop) goes to the one picked.
@@ -471,6 +479,7 @@ struct GramView: View {
         let _ = uiFontScale
         #if DEBUG
         let _ = debugTouchRedraws
+        let _ = GramRowRenders.recordPage()
         #endif
         return feedBody
         .background(Palette.ground.ignoresSafeArea())
@@ -727,7 +736,7 @@ struct GramView: View {
             // The banner and composer share the feed's column on regular width (full width on compact).
             measuredBanner
                 .conversationColumn()
-            composer
+            GramDraftScope { composer }
                 .environment(\.composerEditorRoom, composerRoom)
                 .conversationColumn()
                 // The composer must ALWAYS fit: it holds the only way to send. Without a
@@ -1632,6 +1641,7 @@ struct GramView: View {
         let address = draftAddress
         let matches = mentionMatches
         let mentionOpen = mentionQueryOpen
+        let draftBinding = Bindable(draftText).text
         VStack(spacing: 0) {
             if matches.isEmpty, let hint = Self.hint(for: address.route) {
                 Text(hint)
@@ -1668,7 +1678,7 @@ struct GramView: View {
                 isRecording: draftDictating
             ) { editorHeight in
                 ComposerTextField(
-                    text: $draft,
+                    text: draftBinding,
                     isEnabled: !draftDictating,
                     isFocused: composerFocused,
                     onFocusChange: { composerFocused = $0 },
@@ -1719,7 +1729,7 @@ struct GramView: View {
                         .disabled(sending || loadingPhoto)
                         .accessibilityIdentifier("gram-attach-button")
                     MicButton(
-                        text: $draft,
+                        text: draftBinding,
                         isActive: isTabActive,
                         isHardwareCovered: isComposerCovered,
                         recording: $draftDictating,
@@ -3856,31 +3866,54 @@ private struct GramSavedFeed: View {
     }
 }
 
+/// The Gram composer's text (`GramView.draftText`).
+@Observable @MainActor
+private final class GramDraftText {
+    var text = ""
+}
+
+/// Draws its content in a body of its own, so what the content reads from an `@Observable`
+/// redraws this view and not the page that holds it.
+private struct GramDraftScope<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View { content() }
+}
+
 #if DEBUG
-/// For the UI tests: how many times a `GramRow` body has run, so a test can hold the feed to
-/// a render budget (`gram-row-renders`).
+/// For the UI tests: how many times a `GramRow` body and the page's own have run, so a test can
+/// hold the feed to a render budget (`gram-row-renders`).
 @MainActor
 enum GramRowRenders {
     private(set) static var count = 0
+    private(set) static var pages = 0
     static func record() { count += 1 }
-    /// A UI test reusing the app (UITestReset): no row drawn yet.
-    static func reset() { count = 0 }
+    static func recordPage() { pages += 1 }
+    /// A UI test reusing the app (UITestReset): nothing drawn yet.
+    static func reset() {
+        count = 0
+        pages = 0
+    }
 }
 
-/// The `gram-row-renders` probe: `GramRowRenders.count` as its label, polled. Its own view and
-/// state, so the poll re-renders this probe alone, never the page whose rows it counts.
+/// The `gram-row-renders` probe: `GramRowRenders.count` as its label and `pages` as its value,
+/// polled. Its own view and state, so the poll re-renders this probe alone, never the page
+/// whose rows it counts.
 private struct GramRowRenderProbe: View {
     @State private var count = 0
+    @State private var pages = 0
 
     var body: some View {
         Color.clear
             .accessibilityElement()
             .accessibilityIdentifier("gram-row-renders")
             .accessibilityLabel("\(count)")
+            .accessibilityValue("\(pages)")
             .task {
                 guard ScreenshotMock.mode != nil else { return }
                 while !Task.isCancelled {
                     if GramRowRenders.count != count { count = GramRowRenders.count }
+                    if GramRowRenders.pages != pages { pages = GramRowRenders.pages }
                     try? await Task.sleep(nanoseconds: 250_000_000)
                 }
             }
