@@ -4,7 +4,8 @@
 Asking raw `isHittable` on an element that exists but is off screen, empty, or
 clipped can record a test failure ("Activation point invalid and no suggested
 hit points based on element frame") instead of returning false. An
-`NSPredicate(format: "hittable == true")` asks the same thing. UI tests must
+`NSPredicate(format: "hittable == true")` asks the same thing, so a string with
+such a condition counts too, whatever it is used for. UI tests must
 use `isHittableOnScreen`, `waitForHittable(timeout:)`, or
 `waitForNotHittable(timeout:)` from HerdrUITests/Support/Waiting.swift, outside
 the explicitly justified sites in Tools/ci/uitest-hittable-allowlist.txt.
@@ -23,113 +24,54 @@ HELPER_FILE = "HerdrUITests/Support/Waiting.swift"
 ALLOWLIST = REPO / "Tools/ci/uitest-hittable-allowlist.txt"
 
 RAW_HITTABLE = re.compile(r"\.\s*isHittable\b")
-# Up to the format's opening quote, matched in the blanked code; the format is then read from
-# the raw text at the same place.
-PREDICATE = re.compile(r'\bNSPredicate\s*(?:\.\s*init\s*)?\(\s*format:\s*#*"')
-HITTABLE = re.compile(r"\b(?:isH|h)ittable\b")
-HITTABLE_KEY = re.compile(r'"(?:isH|h)ittable"')
+COMMENT_OR_STRING = re.compile(
+    r'//[^\n]*|(?P<block>/\*)'
+    r'|(?P<hashes>#*)"""(?P<long>.*?)"""(?P=hashes)'
+    r'|(?P<marks>#+)"(?P<raw>[^\n]*?)"(?P=marks)'
+    r'|"(?P<plain>(?:\\[^\n]|[^"\\\n])*)"', re.S)
+BLOCK_EDGE = re.compile(r"/\*|\*/")
+# "hittable" as a predicate reads it: the whole string (a key for %K, or a piece put together with
+# +), or next to an operator. However the predicate itself is spelled, its text is in a string.
+OPERATOR = r"(?:[=!<>]=?|<>|\b(?:IN|BETWEEN)\b)"
+HITTABLE_CONDITION = re.compile(
+    rf"\A\s*(?:isH|h)ittable\s*\Z|\b(?:isH|h)ittable\s*{OPERATOR}"
+    rf"|(?:{OPERATOR}|&&|\|\||\(|\b(?:AND|OR|NOT)\b)\s*(?:isH|h)ittable\b")
 QUOTED_VALUE = re.compile(r"'[^']*'")
 
 
-def blank_comments_and_strings(text: str) -> str:
-    """The text with Swift comments (// and nested /* ... */) and string contents turned into
-    spaces, so every character that is left keeps its place."""
-    buf: list[str] = []
-    i = 0
-    n = len(text)
-    block_depth = 0
-    in_string = False
-
-    while i < n:
-        ch = text[i]
-        nxt = text[i + 1] if i + 1 < n else ""
-
-        if ch == "\n":
-            buf.append(ch)
-            in_string = False
-            i += 1
-            continue
-
-        if block_depth > 0:
-            if ch == "/" and nxt == "*":
-                block_depth += 1
-                buf.append("  ")
-                i += 2
-            elif ch == "*" and nxt == "/":
-                block_depth -= 1
-                buf.append("  ")
-                i += 2
-            else:
-                buf.append(" ")
-                i += 1
-            continue
-
-        if in_string:
-            if ch == "\\" and nxt not in ("", "\n"):
-                buf.append("  ")
-                i += 2
-            elif ch == '"':
-                in_string = False
-                buf.append('"')
-                i += 1
-            else:
-                buf.append(" ")
-                i += 1
-            continue
-
-        if ch == "/" and nxt == "/":
-            while i < n and text[i] != "\n":
-                buf.append(" ")
-                i += 1
-            continue
-
-        if ch == "/" and nxt == "*":
-            block_depth = 1
-            buf.append("  ")
-            i += 2
-            continue
-
-        if ch == '"':
-            in_string = True
-            buf.append('"')
-            i += 1
-            continue
-
-        buf.append(ch)
-        i += 1
-
-    return "".join(buf)
-
-
-def asks_hittable(text: str, code: str, start: int) -> bool:
-    """Whether the predicate whose format opens just before `start` reads "hittable": in the
-    format, outside 'quoted values', or as the key given for a %K."""
-    end = code.find('"', start)
-    if end < 0:
-        return False
-    text_format = QUOTED_VALUE.sub("", text[start:end])
-    if HITTABLE.search(text_format):
-        return True
-    if "%K" not in text_format:
-        return False
-    depth, close = 1, end
-    while close < len(code) and depth:
-        depth += {"(": 1, ")": -1}.get(code[close], 0)
-        close += 1
-    return any(code[end + m.start()] == '"' for m in HITTABLE_KEY.finditer(text[end:close]))
+def split_strings(text: str) -> tuple[str, list[tuple[int, str]]]:
+    """(the Swift text with comments and strings turned into spaces, so what is left keeps its
+    place; each string's start and contents)."""
+    code: list[str] = []
+    strings: list[tuple[int, str]] = []
+    done = 0
+    while token := COMMENT_OR_STRING.search(text, done):
+        start, end = token.span()
+        if token["block"]:
+            depth = 1
+            while depth and (edge := BLOCK_EDGE.search(text, end)):
+                depth += 1 if edge[0] == "/*" else -1
+                end = edge.end()
+            if depth:
+                end = len(text)
+        elif (contents := next((token[k] for k in ("long", "raw", "plain") if token[k] is not None), None)) is not None:
+            strings.append((start, contents))
+        code += text[done:start], re.sub(r"[^\n]", " ", text[start:end])
+        done = end
+    return "".join(code) + text[done:], strings
 
 
 def scan(path: Path, text: str) -> list[tuple[int, str]]:
-    """Return [(1-based line, 'path: stripped line')] for raw `.isHittable` and "hittable"
-    predicates outside Waiting.swift."""
+    """Return [(1-based line, 'path: stripped line')] for raw `.isHittable` and strings with a
+    "hittable" condition outside Waiting.swift."""
     rel = path.as_posix()
     if rel.endswith(HELPER_FILE):
         return []
-    code = blank_comments_and_strings(text)
+    code, strings = split_strings(text)
     starts = [m.start() for m in RAW_HITTABLE.finditer(code)]
-    starts += [m.start() for m in PREDICATE.finditer(code) if asks_hittable(text, code, m.end())]
+    starts += [start for start, contents in strings if HITTABLE_CONDITION.search(QUOTED_VALUE.sub("''", contents))]
     raw_lines = text.split("\n")
-    lines = sorted({code.count("\n", 0, start) + 1 for start in starts})
+    lines = sorted({text.count("\n", 0, start) + 1 for start in starts})
     return [(line, f"{rel}: {raw_lines[line - 1].strip()}") for line in lines]
 
 

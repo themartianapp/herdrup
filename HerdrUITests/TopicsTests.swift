@@ -347,7 +347,7 @@ final class TopicsTests: TopicsTestCase {
 
         let field = app.textViews["topic-composer-input"]
         field.tap()
-        field.typeText("Use these numbers")
+        field.typeRedrawingOnlyTheComposer("Use these numbers", in: app)
         app.buttons["topic-send-button"].tap()
         let sent = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Use these numbers"))
         XCTAssertTrue(sent.firstMatch.exists(within: 15), "the message reaches the topic")

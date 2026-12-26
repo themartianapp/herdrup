@@ -256,6 +256,7 @@ struct GuestGramConversation: View {
             }
             ComposerDraftScope { composer(merge) }
         }
+        .countsPageRenders()
         .background(Palette.ground)
         .gramFileViewer($preview)
         // Opening (or reopening) the conversation retries a page that failed while it was

@@ -386,6 +386,7 @@ struct GuestPaneView: View {
             .allowsHitTesting(!toolsCoverChat)
             .accessibilityHidden(toolsCoverChat)
         }
+        .countsPageRenders()
         .padding(.trailing, dockedToolsTrailingInset)
         .overlay {
             ZStack(alignment: .trailing) {

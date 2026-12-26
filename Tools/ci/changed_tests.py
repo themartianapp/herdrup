@@ -54,6 +54,7 @@ IPHONE_SHARDS = ("iphone-terminal", "iphone-app")
 SINCE = "2026-08-01"
 TEST_FILE = re.compile(r"^HerdrUITests/(\w+Tests)\.swift$")
 # A class split off another: the other's past commits count for it too, as its own say nothing yet.
+# TopicsWideTests can go once it is in 30% (MIN_SHARE) of App/TopicsView.swift's commits by itself.
 SPLIT_FROM = {"TopicsWideTests": "TopicsTests"}
 SOURCE_DIRS = ("App/", "AskPush/", "HerdrNotificationService/", "HerdrShareExtension/", "HerdrWidgets/",
                "Shared/", "Sources/")

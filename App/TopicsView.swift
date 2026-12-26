@@ -1648,6 +1648,7 @@ private struct TopicChat: View {
                 .conversationColumn()
             }
         }
+        .countsPageRenders()
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { pageHeight = $0 }
         .background(Palette.groundMachine)
         .overlay(alignment: .topLeading) { callsProbe }
