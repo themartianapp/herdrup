@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Opens agent search on the iPhone Duo simulator with an agent's page kept open, in each pose,
-# and fails when the app stops answering. On the Duo this froze the app for good: the page
-# under the keyboard re-measured its header for ever (App/SectionTopBar.swift, TopEdgeClearance).
+# and fails when the app stops answering or the page's header keeps changing its height. That
+# froze the app for good on the Duo: a page under the list re-measured its header for ever
+# (App/SectionTopBar.swift, TopEdgeClearance). The simulator can escape that loop after a few
+# hundred turns, so the changes are counted: about 15 in a pose that settles, 244 in the loop.
 #
 # Run by the macserve host's script template (org-ios-sim-script-v1, `.macserve.json` script
 # shard "duo-search"), which builds the Debug app and sets MACSERVE_APP_DIR and
@@ -77,7 +79,7 @@ t 300 duoctl state || t 300 duoctl state || { echo "duoctl state failed"; exit 1
 launch() { # <log file>
   t 60 xcrun simctl terminate "$UDID" "$BUNDLE_ID" 2>/dev/null || true
   SIMCTL_CHILD_HERDR_SCREENSHOT_MOCK=chatview SIMCTL_CHILD_HERDR_MOCK_PUSH_TAP='{"pane_id":"w9:p1"}' \
-    SIMCTL_CHILD_HERDR_MOCK_STILL=1 SIMCTL_CHILD_HERDR_MOCK_HANG=1 \
+    SIMCTL_CHILD_HERDR_MOCK_STILL=1 SIMCTL_CHILD_HERDR_MOCK_HANG=1 SIMCTL_CHILD_HERDR_CLEARANCE_LOG=1 \
     t 60 xcrun simctl launch --stdout="$1" "$UDID" "$BUNDLE_ID" || return 1
   sleep "$SETTLE"
 }
@@ -117,8 +119,9 @@ for pose in cover-wide-terminal cover-tall-terminal cover-wide cover-tall inner-
   t 60 duoctl screenshot "$dir/search.png"
   field=no; t 60 duoctl tap --id agent-search >/dev/null 2>&1 && field=yes
   sleep 2; load2=$(cpu "$pid")
-  printf '%s: cpu %s%% then %s%%, field answers: %s\n' "$pose" "$load" "$load2" "$field" | tee -a "$OUT/RESULTS.txt"
-  grep -E '^(HANG|CLEARANCE)' "$dir/app.log" | tail -25
+  turns=$(grep -c '^CLEARANCE' "$dir/app.log")
+  printf '%s: cpu %s%% then %s%%, field answers: %s, header changes: %s\n' "$pose" "$load" "$load2" "$field" "$turns" | tee -a "$OUT/RESULTS.txt"
+  [ "$turns" -le 40 ] || fail "$pose: the header changed its height $turns times"
   if [ "${load2:-0}" -gt 70 ] || [ "$field" = no ]; then
     sample "$pid" 2 -file "$dir/sample.txt" >/dev/null 2>&1
     fail "$pose: the app hangs in agent search"
