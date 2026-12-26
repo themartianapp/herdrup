@@ -6,8 +6,6 @@ class TopicsTestCase: XCTestCase {
 
     override func setUp() { continueAfterFailure = false }
 
-    var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
-
     /// `HERDR_MOCK_STILL` and `HERDR_STEADY_CARET`, as `ChatViewTests`: nothing animates
     /// forever, so XCUITest's idle wait finishes.
     func launch(_ mock: String, topics: Bool = true, _ environment: [String: String] = [:]) -> XCUIApplication {
@@ -40,14 +38,6 @@ class TopicsTestCase: XCTestCase {
 
     func row(_ id: String, in app: XCUIApplication) -> XCUIElement {
         app.buttons["topic-row-\(id)"].firstMatch
-    }
-
-    /// Topics drew its column beside the conversation: only on iPad, and only where the pane
-    /// fits both (`topicsSizeClass`: the 320 pt column and 280 pt of conversation). Narrower
-    /// (a smaller iPad, a wide Agents sidebar) it lays out as on iPhone, a panel over the Inbox
-    /// (post-merge review of #1139). Ask with the topics list showing and no topic open.
-    func topicsColumnShown(_ app: XCUIApplication) -> Bool {
-        isPad && !app.descendants(matching: .any)["topics-panel-scrim"].firstMatch.exists
     }
 
     /// Opens a topic and stages the attach sheet's file (`HERDR_MOCK_PICKED_FILE`); its chip.

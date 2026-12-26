@@ -43,8 +43,8 @@ MAX_CLASSES = 6
 MAX_MINUTES = 10
 # Median minutes on the Mac's iPhone simulator, December 2026; the rest take DEFAULT_MINUTES or less.
 MINUTES = {
-    "GramTests": 10.7, "TerminalControlTests": 5.5, "ChatViewTests": 5.1, "TopicsTests": 4.9,
-    "ChatUXSmokeTests": 4.6, "SettingsTests": 3.0, "TopicSuggestionsTests": 2.9,
+    "GramTests": 10.7, "TerminalControlTests": 5.5, "ChatViewTests": 5.1,
+    "ChatUXSmokeTests": 4.6, "TopicsTests": 3.5, "SettingsTests": 3.0, "TopicSuggestionsTests": 2.9,
     "TerminalResizeTests": 2.4, "ScrollTests": 2.4,
 }
 DEFAULT_MINUTES = 2.0
@@ -53,6 +53,8 @@ MIN_SHARED = 2
 IPHONE_SHARDS = ("iphone-terminal", "iphone-app")
 SINCE = "2026-08-01"
 TEST_FILE = re.compile(r"^HerdrUITests/(\w+Tests)\.swift$")
+# A class split off another: the other's past commits count for it too, as its own say nothing yet.
+SPLIT_FROM = {"TopicsWideTests": "TopicsTests"}
 SOURCE_DIRS = ("App/", "AskPush/", "HerdrNotificationService/", "HerdrShareExtension/", "HerdrWidgets/",
                "Shared/", "Sources/")
 # Linux unit tests (but not the mock answers project.yml compiles into the app), the other test
@@ -71,6 +73,7 @@ def pick(files, commits, classes):
     seen, together = Counter(), defaultdict(Counter)
     for paths in commits:
         tests = {m[1] for m in map(TEST_FILE.match, paths) if m}
+        tests |= {new for new, old in SPLIT_FROM.items() if old in tests}
         for path in filter(learnable, paths):
             seen[path] += 1
             together[path].update(tests)
