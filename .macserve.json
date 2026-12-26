@@ -15,6 +15,7 @@
   "settings-stack":{"run":"Tools/ci/macserve-settings-stack.sh","prebuild":false},
   "duo-screenshots":{"run":"Tools/ci/duo-screenshots.sh"},
   "duo-column":{"run":"Tools/ci/duo-column.sh"},
+  "duo-search":{"run":"Tools/ci/duo-search.sh"},
   "crash-reports":{"run":"Tools/ci/crash-reports.sh"},
   "snapshot-stress":{"run":"Tools/ci/snapshot-stress.sh"}
  }}}
