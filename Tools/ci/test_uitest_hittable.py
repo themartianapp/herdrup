@@ -49,6 +49,23 @@ class RawHittableTests(unittest.TestCase):
             """)
         self.assertEqual([line for line, _ in hits], [3, 4, 5])
 
+    def test_hittable_predicates_in_other_spellings_fail(self):
+        for source in ('NSPredicate(\n    format: "hittable == true")',
+                       'NSPredicate.init(format: "hittable == true")',
+                       'NSPredicate(format: #"hittable == true"#)',
+                       'NSPredicate(format: "label == \\"a\\" AND hittable == true")',
+                       'NSPredicate(format: "%K == true", "hittable")',
+                       'NSPredicate(\n    format: "%K == %@", key("a"),\n    "isHittable")'):
+            with self.subTest(source):
+                self.assertEqual([line for line, _ in scan(source)], [1])
+
+    def test_predicates_that_only_mention_hittable_pass(self):
+        for source in ("NSPredicate(format: \"label CONTAINS 'hittable'\")",
+                       'NSPredicate(format: "label == %@", a) // was NSPredicate(format: "hittable == true")',
+                       'NSPredicate(format: "%K == %@", "label", a); tap("hittable")'):
+            with self.subTest(source):
+                self.assertEqual(scan(source), [])
+
     def test_safe_helpers_pass(self):
         hits = scan("""
             func testExample() {

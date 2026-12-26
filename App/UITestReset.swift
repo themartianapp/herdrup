@@ -76,6 +76,10 @@ final class UITestReset: ObservableObject {
         return token.isEmpty ? nil : token
     }()
 
+    /// Whether tests rebuild the tree inside this run, so the app needs the resettable root
+    /// (`UITestReuseApp`): a launch with a reuse token, or the host of `HerdrInAppTests`.
+    nonisolated static var usesResettableRoot: Bool { token != nil || UITestConfig.hostsInAppTests }
+
     // The notifications' names: `UITestNotification` (App/UITestNotifications.swift), compiled
     // into HerdrUITests too.
 
@@ -268,7 +272,7 @@ struct UITestResetHost<Content: View>: View {
     }
 
     var body: some View {
-        if UITestReset.token != nil || UITestConfig.hostsInAppTests {
+        if UITestReset.usesResettableRoot {
             Group {
                 if reset.resetting {
                     Color.black.ignoresSafeArea()

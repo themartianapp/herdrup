@@ -87,7 +87,7 @@ def pick(files, commits, classes):
             return [], f"{path} has too little history"
         else:
             close = {name: n / seen[path] for name, n in together[path].items()
-                     if n >= MIN_SHARED and n >= MIN_SHARE * seen[path]}
+                     if name in classes and n >= MIN_SHARED and n >= MIN_SHARE * seen[path]}
             if not close:
                 unclear = unclear or f"{path} changed with no class often enough"
             for name, share in close.items():
