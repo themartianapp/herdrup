@@ -16,5 +16,6 @@
   "duo-screenshots":{"run":"Tools/ci/duo-screenshots.sh"},
   "duo-column":{"run":"Tools/ci/duo-column.sh"},
   "crash-reports":{"run":"Tools/ci/crash-reports.sh"},
-  "snapshot-stress":{"run":"Tools/ci/snapshot-stress.sh"}
+  "snapshot-stress":{"run":"Tools/ci/snapshot-stress.sh"},
+  "share-film":{"run":"Tools/ci/share-film.sh"}
  }}}
