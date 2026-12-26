@@ -187,7 +187,7 @@ final class GuestPaneTests: XCTestCase {
         let input = app.textViews["guest-composer-input"]
         XCTAssertTrue(input.exists)
         input.tap()
-        input.typeText("rerun it on Q4 too")
+        input.typeRedrawingOnlyTheComposer("rerun it on Q4 too", in: app)
         let send = app.buttons["guest-send-button"]
         XCTAssertTrue(send.exists(within: 3), "typing should offer Send")
         send.tap()

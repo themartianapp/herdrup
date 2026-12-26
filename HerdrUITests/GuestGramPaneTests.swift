@@ -336,7 +336,7 @@ final class GuestGramPaneTests: XCTestCase {
                        "Reply addresses the composer to the message's agent, told apart from the other enyo-ui")
         let composer = element(app, "guest-gram-composer")
         composer.tap()
-        composer.typeText("Ship it")
+        composer.typeRedrawingOnlyTheComposer("Ship it", in: app)
         app.buttons["guest-gram-send"].tap()
         let calls = pollLabel(app, "guest-host-calls", "the reply should post to enyo-ui's grant") {
             $0.contains("gram.post.to:")

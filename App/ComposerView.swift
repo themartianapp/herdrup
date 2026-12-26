@@ -23,6 +23,48 @@ struct ComposerDraftScope<Content: View>: View {
     var body: some View { content() }
 }
 
+extension View {
+    /// For the UI tests: called in the body of a page that holds a composer, counts how often
+    /// that body runs, so a test can tell that typing redraws the composer alone
+    /// (`typeRedrawingOnlyTheComposer`).
+    func countsPageRenders() -> some View {
+        #if DEBUG
+        let mocked = ScreenshotMock.mode != nil
+        if mocked { ComposerPageRenders.count += 1 }
+        return background { if mocked { ComposerPageRenderProbe() } }
+        #else
+        return self
+        #endif
+    }
+}
+
+#if DEBUG
+@MainActor
+private enum ComposerPageRenders {
+    static var count = 0
+}
+
+/// `composer-page-renders`: the count as its label, polled. Its own view and state, so the
+/// polling redraws nothing it counts.
+private struct ComposerPageRenderProbe: View {
+    @State private var count = 0
+
+    var body: some View {
+        Color.clear
+            .frame(width: 1, height: 1)
+            .accessibilityElement()
+            .accessibilityIdentifier("composer-page-renders")
+            .accessibilityLabel("\(count)")
+            .task {
+                while !Task.isCancelled {
+                    if ComposerPageRenders.count != count { count = ComposerPageRenders.count }
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                }
+            }
+    }
+}
+#endif
+
 /// Geometry shared by the Terminal and Gram composers, from the approved HTML.
 enum ComposerStyle {
     static let fontSize: CGFloat = 16
