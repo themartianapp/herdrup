@@ -31,6 +31,13 @@ class Pick(unittest.TestCase):
         self.assertEqual(c.pick(["App/Chat.swift"], [CHAT] * 3, ALL - {"ChatTests"}),
                          ([], "App/Chat.swift changed with no class often enough"))
 
+    def test_a_class_split_off_another_keeps_its_history(self):
+        history = [["App/TopicsView.swift", "HerdrUITests/TopicsTests.swift"]] * 2
+        both = {"TopicsTests", "TopicsWideTests"}
+        self.assertEqual(c.pick(["App/TopicsView.swift"], history, both), (sorted(both), None))
+        # Editing the old class's own tests is no reason to run the new one.
+        self.assertEqual(c.pick(["HerdrUITests/TopicsTests.swift"], history, both), (["TopicsTests"], None))
+
     def test_an_edited_test_class_is_picked_and_a_deleted_one_is_not(self):
         self.assertEqual(c.pick(["HerdrUITests/GramTests.swift", "HerdrUITests/GoneTests.swift"], [], ALL),
                          (["GramTests"], None))

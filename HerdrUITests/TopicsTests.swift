@@ -185,38 +185,6 @@ final class TopicsTests: TopicsTestCase {
         XCTAssertTrue(app.otherElements["topics-view"].firstMatch.gone(within: 6), "and back to the terminal")
     }
 
-    /// P3: a send's note belongs to its topic. A queued receipt for Diokan that lands after the
-    /// reader opened Q4 board pack shows under Diokan, not under Q4 board pack.
-    func testALateSendNoteStaysWithItsTopic() {
-        let app = launch("chatview", ["HERDR_MOCK_TOPICS_SEND_DELAY": "4"])
-        openHerdrApp(app)
-        _ = openTopics(app)
-        let diokan = row("t-diokan", in: app)
-        XCTAssertTrue(diokan.exists(within: 8))
-        let column = topicsColumnShown(app)
-        diokan.tap()
-        XCTAssertTrue(topicChatOpen("Diokan term sheet", in: app))
-        let field = app.textViews["topic-composer-input"]
-        XCTAssertTrue(field.exists(within: 8))
-        field.tap()
-        field.typeText("Late receipt check")
-        app.buttons["topic-send-button"].tap()
-        if !column { app.buttons["topic-back"].tap() }
-        let board = row("t-board", in: app)
-        XCTAssertTrue(board.exists(within: 6))
-        board.tap()
-        XCTAssertTrue(topicChatOpen("Q4 board pack", in: app))
-        // The Diokan receipt (queued, after 4 s) lands while Q4 board pack is open.
-        let note = app.staticTexts["topic-send-note"].firstMatch
-        XCTAssertFalse(note.exists(within: 8), "Diokan's note must not show under Q4 board pack")
-        if !column { app.buttons["topic-back"].tap() }
-        XCTAssertTrue(diokan.exists(within: 6))
-        diokan.tap()
-        XCTAssertTrue(topicChatOpen("Diokan term sheet", in: app))
-        XCTAssertTrue(note.exists(within: 6), "the note waits under Diokan")
-        XCTAssertTrue(note.label.hasPrefix("Queued"), note.label)
-    }
-
     // MARK: Post-merge review of #761
 
     /// #766: a server that lists topics (`agent_topics`) but does not page a topic's
