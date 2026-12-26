@@ -490,7 +490,11 @@ final class GuestShareTests: XCTestCase {
         designShot("shares-o2-person-sidebar-hidden")
         // The hidden state is remembered across launches: bring the sidebar back first.
         show.tap()
-        XCTAssertTrue(hide.waitForHittable(timeout: Self.actionTimeout), "Show sidebar brings the sidebar back")
+        // Not `waitForHittable`: XCTest can call the restored Hide button not hittable, for 30 s
+        // while the app is idle, though it works: AgentListChromeTests
+        // .testTabletSidebarCanHideAndRestoreInEverySection taps it.
+        XCTAssertTrue(poll(Self.actionTimeout, every: 0.1) { app.sidebarToggle("Hide sidebar") != nil },
+                      "Show sidebar brings the sidebar back")
         if floating { app.dismissOverlaySidebar() }
         XCTAssertFalse(showFrame.intersects(backFrame), "Show sidebar \(showFrame) covers Back \(backFrame)")
     }

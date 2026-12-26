@@ -4802,20 +4802,24 @@ enum ChatRowRenders {
     static func record() { count += 1 }
 }
 
-/// The `chat-row-renders` probe: `ChatRowRenders.count` as its label, polled. Its own view and
-/// state, so the poll re-renders this probe alone, never the chat whose rows it counts.
+/// The `chat-row-renders` probe: `ChatRowRenders.count` as its label and the terminal pages'
+/// renders (`RosterRenderCounts.panes`) as its value, polled. Its own view and state, so the
+/// poll re-renders this probe alone, never the chat whose rows it counts.
 private struct ChatRowRenderProbe: View {
     @State private var count = 0
+    @State private var pages = 0
 
     var body: some View {
         Color.clear
             .frame(width: 1, height: 1)
             .accessibilityElement()
             .accessibilityIdentifier("chat-row-renders")
+            .accessibilityValue("\(pages)")
             .accessibilityLabel("\(count)")
             .task {
                 while !Task.isCancelled {
                     if ChatRowRenders.count != count { count = ChatRowRenders.count }
+                    if RosterRenderCounts.panes != pages { pages = RosterRenderCounts.panes }
                     try? await Task.sleep(nanoseconds: 250_000_000)
                 }
             }

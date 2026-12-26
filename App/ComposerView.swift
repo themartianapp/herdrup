@@ -4,6 +4,25 @@ import ImageIO
 import SwiftUI
 import UIKit
 
+/// A composer's text, held outside the state of the page the composer sits on. Read as the page
+/// draws only inside a `ComposerDraftScope`: a keystroke then redraws the composer, not the page
+/// with its list of messages. The rows' `.equatable()` alone does not hold: SwiftUI sometimes
+/// redraws every row without asking it (#1496).
+@Observable @MainActor
+final class ComposerDraftText {
+    var text: String
+
+    init(_ text: String = "") { self.text = text }
+}
+
+/// Draws its content in a body of its own, so what the content reads from an `@Observable`
+/// redraws this view and not the page that holds it.
+struct ComposerDraftScope<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View { content() }
+}
+
 /// Geometry shared by the Terminal and Gram composers, from the approved HTML.
 enum ComposerStyle {
     static let fontSize: CGFloat = 16

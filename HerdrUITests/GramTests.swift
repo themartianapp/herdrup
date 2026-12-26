@@ -739,9 +739,9 @@ final class GramTests: XCTestCase {
         XCTAssertLessThan(spent, 150, "scrolling should re-render only the rows that change; spent \(spent)")
     }
 
-    /// Typing in the composer re-renders the page on every keystroke; the rows, whose inputs
-    /// do not change, must not re-render with it. Before rows were `Equatable`, each of the
-    /// ten keystrokes re-rendered all ten rows (about 100).
+    /// Typing re-renders the composer alone: neither the page nor its rows. With the draft in
+    /// the page's own state each of the ten keystrokes re-rendered the page, and in about one
+    /// fresh start in fifty every row with it, past the rows' `.equatable()` (#1496).
     func testTypingInTheComposerDoesNotReRenderTheRows() {
         let app = launchGram()
         XCTAssertTrue(app.staticTexts["clientloop"].exists(within: 10))
@@ -750,9 +750,14 @@ final class GramTests: XCTestCase {
         field.tap()
         // The keyboard is up and the feed has settled under it: the render count holds still.
         let before = settledRowRenders(app)
+        let probe = app.descendants(matching: .any)["gram-row-renders"].firstMatch
+        let pagesBefore = Int(probe.value as? String ?? "") ?? -1
+        XCTAssertGreaterThan(pagesBefore, 0, "the probe should count the page's renders")
         field.typeText("abcdefghij")
         // Kept: the window in which a re-render from typing would land; none may.
         Thread.sleep(forTimeInterval: 1.5)
+        let pages = (Int(probe.value as? String ?? "") ?? .max) - pagesBefore
+        XCTAssertLessThanOrEqual(pages, 3, "typing should not re-render the Gram page; it did \(pages) times")
         let spent = rowRenders(app) - before
         XCTAssertLessThanOrEqual(spent, 5, "typing should not re-render the feed's rows; spent \(spent)")
     }
