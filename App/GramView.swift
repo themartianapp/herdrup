@@ -209,6 +209,7 @@ struct GramView: View {
     @Environment(\.scenePhase) private var scenePhase
     /// Counts accepted sends so `ChatSendPress` plays on Gram's trailing composer slot.
     @State private var sendPresses = 0
+    @State private var stableRows = GramStableRows()
     /// Tracks in-flight and recently-failed `gram.mark_read` calls so scrolling does not
     /// double-send while transient failures (e.g. waking from background while SSH reconnects)
     /// are retried automatically once their cooldown elapses, on foreground return, or on
@@ -472,7 +473,7 @@ struct GramView: View {
         #if DEBUG
         let _ = GramRowRenders.trace
         let _ = Self._printChanges()
-        let _ = print("PROBE page draft \(draft.count) keyboardUp \(composerFocused)")
+        let _ = print("PROBE page draft \(draft.count) compared before \(GramRowRenders.takeCompared())")
         let _ = debugTouchRedraws
         #endif
         return feedBody
@@ -1514,7 +1515,7 @@ struct GramView: View {
     private func inboxRow(index: Int, entry: GramFeedEntry, fallbackLookup: [String: GramMessage]) -> some View {
         let replyPreview = entry.message.resolvedReplyPreview(in: fallbackLookup)
         return GramFeedRow(index: index, entry: entry) {
-            GramRow(
+            stableRows.adopt(GramRow(
                 message: entry.message,
                 isDownloadingFile: downloadingFileFor == entry.message.id,
                 downloadProgress: downloadingFileFor == entry.message.id ? downloadBytes : nil,
@@ -1541,7 +1542,7 @@ struct GramView: View {
                 startsGroup: entry.startsGroup,
                 endsGroup: entry.endsGroup,
                 localMachine: localMachine
-            )
+            ))
             // A page render (a keystroke, a poll, another file's progress) skips
             // every row whose inputs are unchanged (`GramRow.==`).
             .equatable()
@@ -3869,6 +3870,10 @@ enum GramRowRenders {
     /// A UI test reusing the app (UITestReset): no row drawn yet.
     static func reset() { count = 0 }
 
+    /// PROBE ONLY (#1496): calls of `GramRow.==` since the page last drew. Main thread only.
+    nonisolated(unsafe) static var compared = 0
+    static func takeCompared() -> Int { defer { compared = 0 }; return compared }
+
     /// PROBE ONLY (#1496): stdout goes to a file, so `_printChanges` can be read by the test.
     static let trace: URL = {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("gram-redraw.log")
@@ -3879,6 +3884,34 @@ enum GramRowRenders {
     static var traceTail: String {
         let text = (try? String(contentsOf: trace, encoding: .utf8)) ?? "no trace"
         return String(text.suffix(9000))
+    }
+}
+
+/// PROBE ONLY (#1496), arm B: every row keeps the closures it was first given, so nothing in it
+/// changes between keystrokes. (They go stale; the probe never uses them.)
+@MainActor
+final class GramStableRows {
+    static let on = UITestConfig.environment["HERDR_PROBE_STABLE"] == "1"
+    private var first: [String: GramRow] = [:]
+
+    func adopt(_ row: GramRow) -> GramRow {
+        guard Self.on else { return row }
+        let key = "\(row.message.id) \(row.onReply == nil) \(row.onTapReplyPreview == nil)"
+        guard let kept = first[key] else {
+            first[key] = row
+            return row
+        }
+        var row = row
+        row.onOpenFile = kept.onOpenFile
+        row.onSaveFile = kept.onSaveFile
+        row.onCancelDownload = kept.onCancelDownload
+        row.onPrefetchImage = kept.onPrefetchImage
+        row.onToggleSave = kept.onToggleSave
+        row.onDelete = kept.onDelete
+        row.onSetExpanded = kept.onSetExpanded
+        row.onReply = kept.onReply
+        row.onTapReplyPreview = kept.onTapReplyPreview
+        return row
     }
 }
 
@@ -3899,8 +3932,9 @@ private struct GramRowRenderProbe: View {
                 while !Task.isCancelled {
                     if GramRowRenders.count != count {
                         count = GramRowRenders.count
-                        why = GramRowRenders.traceTail
                     }
+                    let trace = GramRowRenders.traceTail
+                    if trace != why { why = trace }
                     try? await Task.sleep(nanoseconds: 250_000_000)
                 }
             }
@@ -4077,6 +4111,7 @@ struct GramRow: View, Equatable {
     /// is drawn stale, so every new drawing input belongs in this list. The feed's landing,
     /// header edge and appearance matter to an image card only, so a text row ignores them.
     nonisolated static func == (lhs: GramRow, rhs: GramRow) -> Bool {
+        GramRowRenders.compared += 1
         let same = sameInputs(lhs, rhs)
         if !same {
             var diff: [String] = []

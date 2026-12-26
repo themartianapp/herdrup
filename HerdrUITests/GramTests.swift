@@ -757,41 +757,6 @@ final class GramTests: XCTestCase {
         XCTAssertLessThanOrEqual(spent, 5, "typing should not re-render the feed's rows; spent \(spent)")
     }
 
-    // PROBE ONLY (#1496): the test above, 60 times, with the app's own trace on a failure.
-    func testRedrawProbe0() { redrawProbe() }
-    func testRedrawProbe1() { redrawProbe() }
-    func testRedrawProbe2() { redrawProbe() }
-    func testRedrawProbe3() { redrawProbe() }
-    func testRedrawProbe4() { redrawProbe() }
-    func testRedrawProbe5() { redrawProbe() }
-    func testRedrawProbe6() { redrawProbe() }
-    func testRedrawProbe7() { redrawProbe() }
-    func testRedrawProbe8() { redrawProbe() }
-    func testRedrawProbe9() { redrawProbe() }
-
-    private func redrawProbe() {
-        continueAfterFailure = true
-        for round in 1...10 {
-            let app = XCUIApplication.reused(mock: "list", fresh: true)
-            openGramTab(app)
-            XCTAssertTrue(app.staticTexts["clientloop"].exists(within: 10))
-            let field = app.textViews["gram-composer-input"]
-            XCTAssertTrue(field.exists(within: 5))
-            field.tap()
-            let before = settledRowRenders(app)
-            field.typeText("abcdefghij")
-            Thread.sleep(forTimeInterval: 1.5)
-            let spent = rowRenders(app) - before
-            guard spent > 5 else { continue }
-            let probe = app.descendants(matching: .any)["gram-row-renders"].firstMatch
-            let trace = probe.value as? String ?? "no trace"
-            let attachment = XCTAttachment(string: trace)
-            attachment.lifetime = .keepAlways
-            add(attachment)
-            XCTFail("REDRAW round \(round) before \(before) spent \(spent)\n\(trace)")
-        }
-    }
-
     // MARK: - Saved paging
 
     /// Saved reads like the inbox: oldest at the top, opening at the NEWEST saved message,
