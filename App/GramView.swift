@@ -470,6 +470,9 @@ struct GramView: View {
         // Observe the text-size setting so Gram re-renders at the new Typography.scale.
         let _ = uiFontScale
         #if DEBUG
+        let _ = GramRowRenders.trace
+        let _ = Self._printChanges()
+        let _ = print("PROBE page draft \(draft.count) keyboardUp \(composerFocused)")
         let _ = debugTouchRedraws
         #endif
         return feedBody
@@ -3865,22 +3868,39 @@ enum GramRowRenders {
     static func record() { count += 1 }
     /// A UI test reusing the app (UITestReset): no row drawn yet.
     static func reset() { count = 0 }
+
+    /// PROBE ONLY (#1496): stdout goes to a file, so `_printChanges` can be read by the test.
+    static let trace: URL = {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("gram-redraw.log")
+        freopen(url.path, "w", stdout)
+        setvbuf(stdout, nil, _IOLBF, 0)
+        return url
+    }()
+    static var traceTail: String {
+        let text = (try? String(contentsOf: trace, encoding: .utf8)) ?? "no trace"
+        return String(text.suffix(9000))
+    }
 }
 
 /// The `gram-row-renders` probe: `GramRowRenders.count` as its label, polled. Its own view and
 /// state, so the poll re-renders this probe alone, never the page whose rows it counts.
 private struct GramRowRenderProbe: View {
     @State private var count = 0
+    @State private var why = ""
 
     var body: some View {
         Color.clear
             .accessibilityElement()
             .accessibilityIdentifier("gram-row-renders")
+            .accessibilityValue(why)
             .accessibilityLabel("\(count)")
             .task {
                 guard ScreenshotMock.mode != nil else { return }
                 while !Task.isCancelled {
-                    if GramRowRenders.count != count { count = GramRowRenders.count }
+                    if GramRowRenders.count != count {
+                        count = GramRowRenders.count
+                        why = GramRowRenders.traceTail
+                    }
                     try? await Task.sleep(nanoseconds: 250_000_000)
                 }
             }
@@ -4057,6 +4077,28 @@ struct GramRow: View, Equatable {
     /// is drawn stale, so every new drawing input belongs in this list. The feed's landing,
     /// header edge and appearance matter to an image card only, so a text row ignores them.
     nonisolated static func == (lhs: GramRow, rhs: GramRow) -> Bool {
+        let same = sameInputs(lhs, rhs)
+        if !same {
+            var diff: [String] = []
+            if lhs.message != rhs.message { diff.append("message \(lhs.message.id)>\(rhs.message.id)") }
+            if lhs.isDownloadingFile != rhs.isDownloadingFile { diff.append("downloading") }
+            if lhs.isSaved != rhs.isSaved { diff.append("saved") }
+            if lhs.expandedSegments != rhs.expandedSegments { diff.append("expanded") }
+            if lhs.fontScale != rhs.fontScale { diff.append("font \(lhs.fontScale)>\(rhs.fontScale)") }
+            if lhs.startsGroup != rhs.startsGroup || lhs.endsGroup != rhs.endsGroup { diff.append("group") }
+            if lhs.localMachine != rhs.localMachine { diff.append("machine") }
+            if lhs.resolvedReplyPreview != rhs.resolvedReplyPreview { diff.append("reply preview") }
+            if lhs.isReplyHighlighted != rhs.isReplyHighlighted { diff.append("highlight") }
+            if (lhs.onReply == nil) != (rhs.onReply == nil) { diff.append("onReply") }
+            if lhs.feedLanded != rhs.feedLanded { diff.append("landed") }
+            if lhs.visibleTop != rhs.visibleTop { diff.append("top \(lhs.visibleTop)>\(rhs.visibleTop)") }
+            if lhs.appearance != rhs.appearance { diff.append("appearance") }
+            print("PROBE differs \(rhs.message.id): \(diff.joined(separator: ", "))")
+        }
+        return same
+    }
+
+    nonisolated private static func sameInputs(_ lhs: GramRow, _ rhs: GramRow) -> Bool {
         lhs.message == rhs.message
             && lhs.isDownloadingFile == rhs.isDownloadingFile
             && lhs.downloadProgress?.received == rhs.downloadProgress?.received
@@ -4095,6 +4137,8 @@ struct GramRow: View, Equatable {
     var body: some View {
         #if DEBUG
         let _ = GramRowRenders.record()
+        let _ = Self._printChanges()
+        let _ = print("PROBE row \(message.id) size \(String(describing: sizeClass)) scale \(displayScale) motion \(reduceMotion)")
         #endif
         let segments = GramText.segments(message.text)
         let hasTextPart = !segments.isEmpty || hasCard
