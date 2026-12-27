@@ -440,7 +440,7 @@ final class AskFormSelectionsTests: XCTestCase {
 
     /// #947: an optional question left blank still names itself above "You answered 0 of 1".
     func testAnsweredSummaryKeepsTheQuestionWhenItWasLeftBlank() {
-        let form = AskForm(fields: [AskFormField(name: "notes", kind: .text, title: "Anything else?", optional: true)])
+        let form = AskForm(fields: [AskFormField(name: "notes", kind: .text, title: "Anything else?")])
         let blank = form.answeredSummary(answers: [])
         XCTAssertEqual(blank.heading, "Anything else?")
         XCTAssertEqual(blank.rows, [])
