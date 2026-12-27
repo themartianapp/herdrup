@@ -2313,8 +2313,12 @@ struct ChatView: View {
     private func chatRow(_ row: ChatRow, hits: [TranscriptSearchHit], actions: ChatRowActions) -> ChatRowView {
         var keys = Set<String>()
         var rowShowDetails = false
+        var rowWorking: TranscriptWorking?
         if case .item(.work(let work)) = row {
             rowShowDetails = showDetails
+            if live && work.live && !showDetails {
+                rowWorking = model.working
+            }
             if !expanded.isEmpty {
                 for key in ["w:" + work.id, "t:" + work.id, "s:" + work.id] where expanded.contains(key) {
                     keys.insert(key)
@@ -2359,6 +2363,7 @@ struct ChatView: View {
         }
         return ChatRowView(
             row: row, viewer: viewer, client: client, live: live, showDetails: rowShowDetails,
+            working: rowWorking,
             expanded: keys, recorded: recorded,
             answering: askID != nil && model.answeringAskID == askID,
             problem: askID != nil && model.answerProblem?.askID == askID ? model.answerProblem : nil,
@@ -4219,6 +4224,8 @@ private struct ChatRowView: View, Equatable {
     let live: Bool
     /// True on `.work` rows when the user enabled "Show details"; false in simple view and on non-work rows.
     let showDetails: Bool
+    /// The page's working snapshot — populated ONLY on a live `.work` row in simple view.
+    let working: TranscriptWorking?
     /// This row's open thought, step list and step details (`w:`, `t:`, `s:`, `d:` keys).
     let expanded: Set<String>
     /// The prompt is one this device sent ("In transcript").
@@ -4259,6 +4266,7 @@ private struct ChatRowView: View, Equatable {
             && lhs.client === rhs.client
             && lhs.live == rhs.live
             && lhs.showDetails == rhs.showDetails
+            && lhs.working == rhs.working
             && lhs.expanded == rhs.expanded
             && lhs.recorded == rhs.recorded
             && lhs.answering == rhs.answering
@@ -4572,7 +4580,7 @@ private struct ChatRowView: View, Equatable {
         let thoughtKey = "t:" + work.id
         let workLive = live && work.live
         let summary = ActivityWords.summarize(work)
-        let lineText = workLive ? ActivityWords.liveLabel(for: work) : summary.text
+        let lineText = workLive ? ActivityWords.liveLabel(for: work, working: working) : summary.text
         let isOpen = expanded.contains(workKey)
         let hasThoughts = !work.thoughts.isEmpty
         if !lineText.isEmpty {

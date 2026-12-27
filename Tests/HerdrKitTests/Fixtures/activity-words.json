@@ -10,8 +10,8 @@
   "mcpPrefixes": ["mcp__", "mcp_"],
   "shellCommandPrefixes": [
     "awk", "bash", "bun", "cargo", "cat", "cd", "chmod", "chown", "cmake",
-    "cp", "curl", "docker", "env", "find", "git", "go", "grep", "jest",
-    "kubectl", "ls", "make", "mkdir", "mv", "node", "npm", "npx", "pnpm",
+    "cp", "curl", "docker", "env", "git", "grep", "jest",
+    "kubectl", "ls", "mkdir", "mv", "node", "npm", "npx", "pnpm",
     "pytest", "python", "python3", "rg", "rm", "rsync", "rustc", "scp",
     "sed", "sh", "ssh", "sudo", "tar", "unzip", "vitest", "wget", "yarn",
     "zip", "zsh"
@@ -484,6 +484,55 @@
       "liveTool": "mcp__shop__list_orders",
       "liveIntent": "mcp__shop__list_orders",
       "expectLive": "Using a tool"
+    },
+    {
+      "name": "live raw command matching detail falls back to table",
+      "liveTool": "bash",
+      "liveIntent": "systemctl status nginx",
+      "liveDetail": "systemctl status nginx",
+      "expectLive": "Running a command"
+    },
+    {
+      "name": "live intent starting step detail falls back to table",
+      "liveTool": "bash",
+      "liveIntent": "systemctl status",
+      "liveDetail": "systemctl status nginx",
+      "expectLive": "Running a command"
+    },
+    {
+      "name": "live intent extending step detail falls back to table",
+      "liveTool": "bash",
+      "liveIntent": "uptime pretty",
+      "liveDetail": "uptime",
+      "expectLive": "Running a command"
+    },
+    {
+      "name": "live plain sentence starting with find stays allowed",
+      "liveTool": "bash",
+      "liveIntent": "find the slow query",
+      "liveDetail": "rg slow_query src/",
+      "expectLive": "find the slow query"
+    },
+    {
+      "name": "live plain sentence starting with make stays allowed",
+      "liveTool": "edit",
+      "liveIntent": "make the header smaller",
+      "liveDetail": "src/header.css",
+      "expectLive": "make the header smaller"
+    },
+    {
+      "name": "live plain sentence starting with go stays allowed",
+      "liveTool": "read",
+      "liveIntent": "go over the release notes",
+      "liveDetail": "README.md",
+      "expectLive": "go over the release notes"
+    },
+    {
+      "name": "live make command matching detail falls back to table",
+      "liveTool": "bash",
+      "liveIntent": "make test",
+      "liveDetail": "make test",
+      "expectLive": "Running a command"
     }
   ]
 }

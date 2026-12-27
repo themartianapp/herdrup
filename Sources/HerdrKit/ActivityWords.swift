@@ -58,8 +58,8 @@ public enum ActivityWords {
 
     public static let shellCommandPrefixes: Set<String> = [
         "awk", "bash", "bun", "cargo", "cat", "cd", "chmod", "chown", "cmake",
-        "cp", "curl", "docker", "env", "find", "git", "go", "grep", "jest",
-        "kubectl", "ls", "make", "mkdir", "mv", "node", "npm", "npx", "pnpm",
+        "cp", "curl", "docker", "env", "git", "grep", "jest",
+        "kubectl", "ls", "mkdir", "mv", "node", "npm", "npx", "pnpm",
         "pytest", "python", "python3", "rg", "rm", "rsync", "rustc", "scp",
         "sed", "sh", "ssh", "sudo", "tar", "unzip", "vitest", "wget", "yarn",
         "zip", "zsh",
@@ -231,10 +231,11 @@ public enum ActivityWords {
 
     /// Returns the agent's own plain-language intent sentence when it is safe to show,
     /// or `nil` if absent or if it looks like a raw command, file path, URL, or tool name.
-    public static func plainLiveIntent(_ intent: String?, tool rawTool: String? = nil) -> String? {
+    public static func plainLiveIntent(_ intent: String?, tool rawTool: String? = nil, detail: String? = nil) -> String? {
         let text = (intent ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty { return nil }
         if text.contains("\r") || text.contains("\n") { return nil }
+        if matchesStepDetail(text, detail: detail) { return nil }
 
         let lower = text.lowercased()
         let normalizedTool = (rawTool ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -322,8 +323,13 @@ public enum ActivityWords {
 
     /// Plain-word label for an active/running step: prefers the agent's own sentence when safe,
     /// falling back to the shared table. Never exposes raw commands, paths, or tool names.
-    public static func liveStepLabel(tool: String?, hasThoughts: Bool = false, intent: String? = nil) -> String {
-        if let sentence = plainLiveIntent(intent, tool: tool) {
+    public static func liveStepLabel(
+        tool: String?,
+        hasThoughts: Bool = false,
+        intent: String? = nil,
+        detail: String? = nil
+    ) -> String {
+        if let sentence = plainLiveIntent(intent, tool: tool, detail: detail) {
             return sentence
         }
         let normalized = (tool ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -334,14 +340,26 @@ public enum ActivityWords {
     }
 
     /// Plain-word live label for a running `TranscriptWork` group.
-    /// Reports any failed steps that already occurred in the group so failures stay visible.
-    public static func liveLabel(for work: TranscriptWork) -> String {
+    /// Falls back to the page's working snapshot when no step is marked running, and
+    /// reports any failed steps that already occurred in the group so failures stay visible.
+    public static func liveLabel(for work: TranscriptWork, working: TranscriptWorking? = nil) -> String {
         let activeStep = work.steps.last { $0.status == .running }
-        let base = liveStepLabel(
-            tool: activeStep?.tool,
-            hasThoughts: work.steps.isEmpty && !work.thoughts.isEmpty,
-            intent: activeStep?.intent
-        )
+        let hasThoughtsOnly = work.steps.isEmpty && !work.thoughts.isEmpty
+        let base: String
+        if let activeStep {
+            base = liveStepLabel(
+                tool: activeStep.tool,
+                hasThoughts: false,
+                intent: activeStep.intent,
+                detail: activeStep.detail
+            )
+        } else {
+            base = liveStepLabel(
+                tool: working?.tool,
+                hasThoughts: hasThoughtsOnly,
+                intent: working?.intent
+            )
+        }
         let failedCount = work.steps.reduce(0) { $0 + (isStepFailed($1) ? 1 : 0) }
         guard failedCount > 0 else { return base }
         let failedText = failedCount == 1
@@ -371,6 +389,52 @@ public enum ActivityWords {
     }
 
     // MARK: - Plain-intent heuristics
+
+    private static func normalizeForCommandMatch(_ text: String) -> String {
+        text.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
+    }
+
+    private static func isCommandBoundary(_ scalar: UnicodeScalar?) -> Bool {
+        guard let scalar else { return true }
+        if scalar.properties.isWhitespace { return true }
+        switch scalar {
+        case "/", "-", "=", ":", ";":
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Rejects an intent that equals or starts the step's own command/detail (or the reverse).
+    private static func matchesStepDetail(_ intent: String, detail: String?) -> Bool {
+        let normDetail = normalizeForCommandMatch(detail ?? "")
+        if normDetail.isEmpty { return false }
+        let rawIntent = normalizeForCommandMatch(intent)
+        if rawIntent.isEmpty { return false }
+        let hadEllipsis: Bool
+        let normIntent: String
+        if rawIntent.hasSuffix("...") {
+            hadEllipsis = true
+            normIntent = String(rawIntent.dropLast(3)).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if rawIntent.hasSuffix("…") {
+            hadEllipsis = true
+            normIntent = String(rawIntent.dropLast(1)).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            hadEllipsis = false
+            normIntent = rawIntent
+        }
+        if normIntent.isEmpty { return false }
+        if normIntent == normDetail { return true }
+        if normDetail.hasPrefix(normIntent) {
+            let nextScalar = normDetail.dropFirst(normIntent.count).unicodeScalars.first
+            if hadEllipsis || isCommandBoundary(nextScalar) { return true }
+        }
+        if normIntent.hasPrefix(normDetail) {
+            let nextScalar = normIntent.dropFirst(normDetail.count).unicodeScalars.first
+            if isCommandBoundary(nextScalar) { return true }
+        }
+        return false
+    }
 
     private static func containsShellSyntax(_ text: String) -> Bool {
         for scalar in text.unicodeScalars {

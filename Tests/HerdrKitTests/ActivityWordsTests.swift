@@ -40,6 +40,7 @@ final class ActivityWordsTests: XCTestCase {
         let expect: String?
         let liveTool: String?
         let liveIntent: String?
+        let liveDetail: String?
         let expectLive: String?
     }
 
@@ -92,7 +93,8 @@ final class ActivityWordsTests: XCTestCase {
                 let got = ActivityWords.liveStepLabel(
                     tool: item.liveTool,
                     hasThoughts: item.hasThoughts ?? false,
-                    intent: item.liveIntent
+                    intent: item.liveIntent,
+                    detail: item.liveDetail
                 )
                 XCTAssertEqual(got, expectedLive, "live case '\(item.name)'")
             }
@@ -151,5 +153,66 @@ final class ActivityWordsTests: XCTestCase {
             lastWork: liveWork, live: false, showDetails: false, workingIntent: "Run supplier stock check"))
         XCTAssertFalse(ActivityWords.shouldHideWorkingFooter(
             lastWork: nil, live: true, showDetails: false, workingIntent: "Run supplier stock check"))
+    }
+
+    func testThoughtsOnlyTransitionsBetweenThinkingAndThought() {
+        let entries: [TranscriptEntry] = [
+            TranscriptEntry(id: "u1", tsMs: 1_000, kind: .user(text: "Check ledger", author: .owner)),
+            TranscriptEntry(id: "t1", tsMs: 1_100, kind: .thinking(text: "Reviewing entries")),
+        ]
+        let turns = TranscriptGrouping.turns(entries, working: true)
+        guard case .work(let work)? = turns.first?.items.first else {
+            return XCTFail("expected a thoughts-only work item")
+        }
+        XCTAssertTrue(work.steps.isEmpty)
+        XCTAssertEqual(ActivityWords.liveLabel(for: work), "Thinking")
+        XCTAssertEqual(ActivityWords.summarize(work).text, "Thought")
+    }
+
+    func testLiveLabelFallsBackToWorkingSnapshotWhenNoStepIsRunning() {
+        let entries: [TranscriptEntry] = [
+            TranscriptEntry(id: "u1", tsMs: 1_000, kind: .user(text: "Check sales", author: .owner)),
+            TranscriptEntry(id: "s1", tsMs: 1_100, kind: .step(TranscriptStep(
+                tool: "read", intent: "Reading sales", status: .ok))),
+        ]
+        let turns = TranscriptGrouping.turns(entries, working: true)
+        guard case .work(let work)? = turns.first?.items.first else {
+            return XCTFail("expected a work item")
+        }
+        let plainWorking = TranscriptWorking(intent: "Checking December sales", tool: "", sinceMs: 1_200)
+        XCTAssertEqual(ActivityWords.liveLabel(for: work, working: plainWorking), "Checking December sales")
+
+        let rawWorking = TranscriptWorking(intent: "bun test", tool: "bash", sinceMs: 1_200)
+        XCTAssertEqual(ActivityWords.liveLabel(for: work, working: rawWorking), "Running a command")
+    }
+
+    func testLiveLabelRejectsRawCommandMatchingStepDetailAndAllowsPlainSentences() {
+        let rawEntries: [TranscriptEntry] = [
+            TranscriptEntry(id: "u1", tsMs: 1_000, kind: .user(text: "Check service", author: .owner)),
+            TranscriptEntry(id: "s1", tsMs: 1_100, kind: .step(TranscriptStep(
+                tool: "bash", intent: "systemctl status nginx", status: .running, detail: "systemctl status nginx"))),
+        ]
+        let rawTurns = TranscriptGrouping.turns(rawEntries, working: true)
+        guard case .work(let rawWork)? = rawTurns.first?.items.first else {
+            return XCTFail("expected a work item")
+        }
+        XCTAssertEqual(ActivityWords.liveLabel(for: rawWork), "Running a command")
+
+        XCTAssertEqual(
+            ActivityWords.liveStepLabel(tool: "bash", intent: "systemctl status", detail: "systemctl status nginx"),
+            "Running a command"
+        )
+        XCTAssertEqual(
+            ActivityWords.liveStepLabel(tool: "bash", intent: "uptime pretty", detail: "uptime"),
+            "Running a command"
+        )
+        XCTAssertEqual(
+            ActivityWords.liveStepLabel(tool: "bash", intent: "find the slow query", detail: "rg slow_query src/"),
+            "find the slow query"
+        )
+        XCTAssertEqual(
+            ActivityWords.liveStepLabel(tool: "edit", intent: "make the header smaller", detail: "src/header.css"),
+            "make the header smaller"
+        )
     }
 }
