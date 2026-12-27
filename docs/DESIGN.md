@@ -224,21 +224,17 @@ job builds the app for itself, so there are few, long shards:
 
 | Check | macserve template, device | What it runs |
 |---|---|---|
-| `mac-evidence/org-ios-sim-uitest-v1/iphone-terminal` | UI test, iPhone 18 Pro | The terminal classes, `PagingTests`, `GramTests`, the three Topics classes, `ServerUpdateUITests`, `GitHubStarPromptTests` |
+| `mac-evidence/org-ios-sim-uitest-v1/iphone-terminal` | UI test, iPhone 18 Pro | The terminal classes, `PagingTests`, `GramTests`, `CachedHomeTests`, `AccountSharesTests`, `PromptLogTests` |
 | `mac-evidence/org-ios-sim-uitest-v1/iphone-app` | UI test, iPhone 18 Pro | `ChatViewTests` and every other iPhone class |
+| `mac-evidence/org-ios-sim-uitest-v1/iphone-3` | UI test, iPhone 18 Pro | The Topics, guest and pairing classes, `HerdrUpAccountTests`, `WebAccessApprovalUITests`, `ServerUpdateUITests`, `GitHubStarPromptTests`, `ScrollTests` |
 | `mac-evidence/org-ios-sim-uitest-v1/ipad` | UI test, iPad Pro 13-inch | iPad layout/sidebar/split-view rounds: `AgentListChromeTests`, `DuoTransitionTests`, `GramColumnTests`, `SelectAgentFieldTests`, `TopicsDesignShotsTests`, plus iPad-specific cases of resize, chat/tools, topics, Gram sidebar, guest rotation/sidebar, and account |
 | `mac-evidence/org-ios-sim-script-v1/settings-stack` | script, iPhone 18 Pro + its own iPad | `Tools/ci/macserve-settings-stack.sh`: the built-version check, the optimized Settings stack regression (#416) and its crash check, the SwiftTerm UIKit API tests on iPad and iPhone |
 | `mac-evidence/org-ios-sim-script-v1/desktop-refs` | script, iPhone 18 Pro + its own two iPads | `Tools/ci/macserve-desktop-refs.sh`: Herdrup Desktop's references (`DESKTOP_REFERENCE_CLASSES`, 58 tests) on the 13-inch and the 1180x820 pt iPad |
 
-The two iPhone shards are balanced by measured test time (2026-12-02, median per class over the
-last 12 passing macserve runs of each shard): iphone-terminal ~2380 s, iphone-app ~2380 s of
-test time, which the template runs on two simulator clones. Move whole classes between them to
-keep the sums close; the slower one sets how long a pull request waits. `.macserve.json` also
-holds a STAGED third iPhone shard, `iphone-3` (Topics, the guest classes, account, pairing,
-server update, star prompt: ~1550 s), which macserve's policy does not run yet. When the policy
-revision that replaces the fast-tier `smoke` with `mac-evidence/full/iphone-3` is live and has
-posted on a canary head, it joins branch protection and a follow-up removes its classes from
-iphone-app/iphone-terminal, leaving three shards of ~1550-1610 s each.
+The three iPhone shards are balanced by measured test time (one passing full run, 2026-12-26):
+iphone-terminal ~23 min, iphone-app ~24 min, iphone-3 ~24 min of test time, which the template
+runs on two simulator clones each. Move whole classes between them to keep the sums close; the
+slowest one sets how long a pull request waits.
 
 A shard holds one test bundle. When `HerdrFontTests` and `HerdrUITests` share a job, the
 simulator that ran the font tests often refuses to launch the UI test runner, and the job fails

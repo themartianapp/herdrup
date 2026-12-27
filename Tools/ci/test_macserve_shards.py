@@ -5,8 +5,8 @@ Tools/ci/check.sh runs it in CI's Linux job.
 macserve's UI-test template runs exactly the -only-testing selectors a ui_test shard lists, so
 a new test class that no shard names would run nowhere. Every class with test methods in
 HerdrFontTests must therefore appear as a whole class in the `font` shard, and every one in
-HerdrUITests in an iPhone shard (iphone-terminal or iphone-app, exactly one of them), or, for
-an iPad-only class, as a whole class in the ipad shard, or be one of the classes the
+HerdrUITests in an iPhone shard (IPHONE_SHARDS, exactly one of them), or, for an iPad-only
+class, as a whole class in the ipad shard, or be one of the classes the
 `desktop-refs` script shard runs (Herdrup Desktop's references, ui-shard.sh
 DESKTOP_REFERENCE_CLASSES). Every selector must
 name an existing class or method, and every script shard's `run` an executable file. The
@@ -21,11 +21,6 @@ Smoke does not count as a class's home. macserve refuses a shard with more than 
 The `captures` shard is on demand (no PR runs it): it holds the capture-only classes, which
 attach screenshots and assert little. A class there has no iPhone home, so the shard must name
 exactly CAPTURE_CLASSES: moving an ordinary class into it would silently drop it from PRs.
-
-`iphone-3` is STAGED: macserve's policy does not run it yet (phobos, gitmoot 599838). Until the
-policy revision that adds mac-evidence/full/iphone-3 is live and has posted on a canary head, its
-classes keep their homes in iphone-app/iphone-terminal, so it may only repeat whole classes
-those shards run. The cutover then makes iphone-3 a home and removes the overlap.
 
 A shard names classes of one bundle only. When HerdrFontTests (hosted in the app) and
 HerdrUITests share a job, the simulator that ran the font tests often refuses to launch the UI
@@ -45,7 +40,6 @@ from changed_tests import IPHONE_SHARDS
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SMOKE_SHARD = "smoke"
-STAGED_IPHONE_SHARD = "iphone-3"
 FONT_SHARD = "font"
 IN_APP_SHARD = "in-app"
 CAPTURES_SHARD = "captures"
@@ -152,14 +146,6 @@ class MacserveShardTests(unittest.TestCase):
             key = "/".join(selector.split("/")[:2])
             self.assertTrue(key in full or selector in full,
                             "smoke: %s runs in no iPhone shard, so the full tier would skip it" % selector)
-
-    def test_the_staged_iphone_shard_only_repeats_iphone_classes(self):
-        staged = self.ui[STAGED_IPHONE_SHARD]
-        self.assertEqual(len(staged), len(set(staged)), "iphone-3 names a selector twice")
-        full = {selector for shard in IPHONE_SHARDS for selector in self.ui[shard]}
-        for selector in staged:
-            self.assertEqual(selector.count("/"), 1, "iphone-3: %s is not a whole class" % selector)
-            self.assertIn(selector, full, "iphone-3: %s has no home in %s yet" % (selector, IPHONE_SHARDS))
 
     def test_font_tests_never_share_a_shard_with_ui_tests(self):
         self.assertEqual(set(self.ui[FONT_SHARD]), {key for key in self.classes if key.startswith("HerdrFontTests/")},
