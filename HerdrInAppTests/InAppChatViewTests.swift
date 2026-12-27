@@ -166,6 +166,7 @@ final class InAppChatViewTests: InAppTestCase {
 
     /// Find showed a match at the bottom of the chat and was closed there: the next reply still
     /// scrolls into view (#520).
+    /// No UI original: it needs the app's insides.
     func testAChatAtItsBottomKeepsFollowingAfterSearchCloses() async throws {
         try await launchChat(["HERDR_MOCK_CHAT_ANSWERED": "Merge"], still: false)
         try await openAgent("herdr-app")
@@ -192,6 +193,7 @@ final class InAppChatViewTests: InAppTestCase {
 
     /// A run so long that whole older pages hold only its steps: those pages change no row, and
     /// loading goes on by itself to the turns before the run.
+    /// No UI original: it needs the app's insides.
     func testLoadingEarlierMessagesGoesOnPastALongRun() async throws {
         try await launchChat(["HERDR_MOCK_CHAT_LONG_RUN": "1"])
         try await openAgent("herdr-app")
@@ -214,6 +216,7 @@ final class InAppChatViewTests: InAppTestCase {
 
     /// The connection drops while a sent picture's preview loads: once it is back the picture
     /// shows, not the plain file box.
+    /// No UI original: it needs the app's insides.
     func testASentPictureShowsOnceTheConnectionIsBack() async throws {
         GramView.Downloads.invalidate()
         try await launchChat(["HERDR_MOCK_CHAT_ATTACHMENTS": "1", "HERDR_MOCK_CHAT_ATTACHMENTS_DROP": "1"])
@@ -236,6 +239,7 @@ final class InAppChatViewTests: InAppTestCase {
     }
 
     /// Midnight passes with the chat open: today's messages become yesterday's (#537).
+    /// No UI original: it needs the app's insides.
     func testDayLabelsMoveOnAtMidnight() async throws {
         try await launchChat()
         try await openAgent("herdr-app")
