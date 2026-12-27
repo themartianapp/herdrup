@@ -537,6 +537,12 @@ struct ChatChartView: View {
         let total = max(1e-9, values.reduce(0, +))
         let gap: CGFloat = 4
         let barHeight = max(44, 52 * min(textScale, 1.3))
+        let highlightRow = chart.highlightedRowIndex ?? 0
+        func partColor(at idx: Int) -> Color {
+            if idx == highlightRow { return Palette.brand }
+            let quietRank = idx < highlightRow ? idx + 1 : idx
+            return Palette.chartSeriesColor(at: quietRank)
+        }
 
         return VStack(alignment: .leading, spacing: DesignTokens.Space.stackLarge) {
             GeometryReader { geo in
@@ -545,11 +551,11 @@ struct ChatChartView: View {
                     ForEach(Array(values.enumerated()), id: \.offset) { idx, val in
                         let segW = usableW * CGFloat(val / total)
                         let pct = Int((val / total * 100).rounded())
-                        let color = Palette.chartSeriesColor(at: idx)
+                        let color = partColor(at: idx)
                         ZStack(alignment: .leading) {
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .fill(color)
-                            if segW >= 54 * min(textScale, 1.2) {
+                            if idx == highlightRow && segW >= 54 * min(textScale, 1.2) {
                                 Text("\(pct)%")
                                     .font(Typography.app(17 * min(textScale, 1.25), .semibold))
                                     .monospacedDigit()
@@ -576,7 +582,7 @@ struct ChatChartView: View {
                     }
                     HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.stackMedium) {
                         Circle()
-                            .fill(Palette.chartSeriesColor(at: idx))
+                            .fill(partColor(at: idx))
                             .frame(width: 10, height: 10)
                         Text(label)
                             .font(Typography.app(14.5 * textScale))
