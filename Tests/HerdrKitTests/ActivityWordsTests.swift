@@ -13,7 +13,6 @@ final class ActivityWordsTests: XCTestCase {
         let failedOne: String
         let failedMany: String
         let mcpPrefixes: [String]
-        let shellCommandPrefixes: [String]
         let groups: [GroupItem]
         let cases: [CaseItem]
     }
@@ -65,7 +64,6 @@ final class ActivityWordsTests: XCTestCase {
         XCTAssertEqual(ActivityWords.failedOne, table.failedOne)
         XCTAssertEqual(ActivityWords.failedMany, table.failedMany)
         XCTAssertEqual(ActivityWords.mcpPrefixes, table.mcpPrefixes)
-        XCTAssertEqual(ActivityWords.shellCommandPrefixes, Set(table.shellCommandPrefixes))
         XCTAssertEqual(ActivityWords.groups.count, table.groups.count)
 
         for (swiftGroup, jsonGroup) in zip(ActivityWords.groups, table.groups) {
@@ -207,12 +205,12 @@ final class ActivityWordsTests: XCTestCase {
             "Running a command"
         )
         XCTAssertEqual(
-            ActivityWords.liveStepLabel(tool: "bash", intent: "find the slow query", detail: "rg slow_query src/"),
-            "find the slow query"
+            ActivityWords.liveStepLabel(tool: "bash", intent: "Find the slow query", detail: "rg slow_query src/"),
+            "Find the slow query"
         )
         XCTAssertEqual(
-            ActivityWords.liveStepLabel(tool: "edit", intent: "make the header smaller", detail: "src/header.css"),
-            "make the header smaller"
+            ActivityWords.liveStepLabel(tool: "edit", intent: "Make the header smaller", detail: "src/header.css"),
+            "Make the header smaller"
         )
     }
 }

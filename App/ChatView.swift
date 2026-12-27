@@ -955,6 +955,11 @@ private enum ChatRow: Identifiable, Equatable {
     /// Where an open topic suggestion's subject began: a quiet line before its first message.
     case mark(suggestionID: String, title: String)
 
+    var hasRunningStep: Bool {
+        guard case .item(.work(let work)) = self else { return false }
+        return work.live && work.steps.contains { $0.status == .running }
+    }
+
     var id: String {
         switch self {
         case .day(let id, _): return "day:" + id
@@ -2316,7 +2321,8 @@ struct ChatView: View {
         var rowWorking: TranscriptWorking?
         if case .item(.work(let work)) = row {
             rowShowDetails = showDetails
-            if live && work.live && !showDetails {
+            // The snapshot describes a running step that is drawn: then no other row takes its sentence.
+            if live && work.live && !showDetails, !model.rows.contains(where: \.hasRunningStep) {
                 rowWorking = model.working
             }
             if !expanded.isEmpty {

@@ -8,14 +8,6 @@
   "failedOne": "1 failed",
   "failedMany": "{n} failed",
   "mcpPrefixes": ["mcp__", "mcp_"],
-  "shellCommandPrefixes": [
-    "awk", "bash", "bun", "cargo", "cat", "cd", "chmod", "chown", "cmake",
-    "cp", "curl", "docker", "env", "git", "grep", "jest",
-    "kubectl", "ls", "mkdir", "mv", "node", "npm", "npx", "pnpm",
-    "pytest", "python", "python3", "rg", "rm", "rsync", "rustc", "scp",
-    "sed", "sh", "ssh", "sudo", "tar", "unzip", "vitest", "wget", "yarn",
-    "zip", "zsh"
-  ],
   "groups": [
     {
       "id": "read",
@@ -507,25 +499,25 @@
       "expectLive": "Running a command"
     },
     {
-      "name": "live plain sentence starting with find stays allowed",
+      "name": "live sentence starting with Find stays allowed",
       "liveTool": "bash",
-      "liveIntent": "find the slow query",
+      "liveIntent": "Find the slow query",
       "liveDetail": "rg slow_query src/",
-      "expectLive": "find the slow query"
+      "expectLive": "Find the slow query"
     },
     {
-      "name": "live plain sentence starting with make stays allowed",
+      "name": "live sentence starting with Make stays allowed",
       "liveTool": "edit",
-      "liveIntent": "make the header smaller",
+      "liveIntent": "Make the header smaller",
       "liveDetail": "src/header.css",
-      "expectLive": "make the header smaller"
+      "expectLive": "Make the header smaller"
     },
     {
-      "name": "live plain sentence starting with go stays allowed",
+      "name": "live sentence starting with Go stays allowed",
       "liveTool": "read",
-      "liveIntent": "go over the release notes",
+      "liveIntent": "Go over the release notes",
       "liveDetail": "README.md",
-      "expectLive": "go over the release notes"
+      "expectLive": "Go over the release notes"
     },
     {
       "name": "live make command matching detail falls back to table",
@@ -533,6 +525,30 @@
       "liveIntent": "make test",
       "liveDetail": "make test",
       "expectLive": "Running a command"
+    },
+    {
+      "name": "live command without detail falls back to table",
+      "liveTool": "bash",
+      "liveIntent": "make build",
+      "expectLive": "Running a command"
+    },
+    {
+      "name": "live unlisted command without detail falls back to table",
+      "liveTool": "bash",
+      "liveIntent": "systemctl status nginx",
+      "expectLive": "Running a command"
+    },
+    {
+      "name": "live lowercase words fall back to table",
+      "liveTool": "bash",
+      "liveIntent": "go over the logs",
+      "expectLive": "Running a command"
+    },
+    {
+      "name": "live sentence in another script stays allowed",
+      "liveTool": "bash",
+      "liveIntent": "在库存中查找",
+      "expectLive": "在库存中查找"
     }
   ]
 }

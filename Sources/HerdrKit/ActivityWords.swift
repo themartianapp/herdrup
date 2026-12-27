@@ -56,15 +56,6 @@ public enum ActivityWords {
     public static let failedMany = "{n} failed"
     public static let mcpPrefixes: [String] = ["mcp__", "mcp_"]
 
-    public static let shellCommandPrefixes: Set<String> = [
-        "awk", "bash", "bun", "cargo", "cat", "cd", "chmod", "chown", "cmake",
-        "cp", "curl", "docker", "env", "git", "grep", "jest",
-        "kubectl", "ls", "mkdir", "mv", "node", "npm", "npx", "pnpm",
-        "pytest", "python", "python3", "rg", "rm", "rsync", "rustc", "scp",
-        "sed", "sh", "ssh", "sudo", "tar", "unzip", "vitest", "wget", "yarn",
-        "zip", "zsh",
-    ]
-
     public static let groups: [Group] = [
         Group(
             id: "read",
@@ -237,6 +228,8 @@ public enum ActivityWords {
         if text.contains("\r") || text.contains("\n") { return nil }
         if matchesStepDetail(text, detail: detail) { return nil }
 
+        // A sentence starts with a capital (or a letter without case); commands do not.
+        if let first = text.first, String(first) != first.uppercased() { return nil }
         let lower = text.lowercased()
         let normalizedTool = (rawTool ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if !normalizedTool.isEmpty && lower == normalizedTool { return nil }
@@ -254,17 +247,7 @@ public enum ActivityWords {
             if containsSingleTokenDisallowedPunctuation(text) || containsCamelCaseTransition(text) {
                 return nil
             }
-            if let firstChar = text.first, String(firstChar) != String(firstChar).uppercased() {
-                return nil
-            }
             return text
-        }
-
-        if let firstSub = tokens.first {
-            let first = String(firstSub)
-            if first == first.lowercased() && shellCommandPrefixes.contains(first) {
-                return nil
-            }
         }
 
         for rawTok in tokens {
