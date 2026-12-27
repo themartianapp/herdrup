@@ -175,19 +175,19 @@ final class HerdrUpAccount: ObservableObject {
         // No session, or a sign-out that didn't finish: the synced copy belongs to no one, so
         // it is deleted before anything loads it. If that fails, this launch keeps sync state
         // in memory and the delete is tried again.
-        var launchStore = syncStore
+        var syncStore = syncStore
         if profile == nil || defaults.bool(forKey: Self.cleanupKey) {
             do {
                 try syncStore.deleteSyncState()
                 defaults.removeObject(forKey: Self.cleanupKey)
             } catch {
                 defaults.set(true, forKey: Self.cleanupKey)
-                launchStore = InMemorySyncStateStore()
+                syncStore = InMemorySyncStateStore()
             }
         }
         self.syncStore = syncStore
         self.hints = hints
-        sync = Self.engine(session: session, store: launchStore)
+        sync = Self.engine(session: session, store: syncStore)
         self.profile = profile
         signedIn = profile != nil
         onboardingDone = defaults.bool(forKey: Self.onboardingKey)
@@ -530,8 +530,6 @@ final class HerdrUpAccount: ObservableObject {
         await McpConnectRouter.shared.clearAfterSignOut()
         do {
             try await sync.clear()
-            // The engine may be in memory this launch (`engine`): the file goes too.
-            try syncStore.deleteSyncState()
         } catch {
             // The synced copy is still on disk: the sign-out isn't finished. It is deleted at
             // the next launch (before anything loads it) or the next sign-in, whichever is first.
