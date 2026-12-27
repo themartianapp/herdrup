@@ -388,6 +388,12 @@ struct WebAccessApprovalSheet: View {
     private var mockFixture: some View {
         #if DEBUG
         if UITestConfig.environment["HERDR_MOCK_ACCOUNT_APPROVAL"] == "1" {
+            TimelineView(.periodic(from: .now, by: 0.3)) { _ in
+                Color.clear.frame(width: 1, height: 1)
+                    .accessibilityElement()
+                    .accessibilityIdentifier("proof-successes")
+                    .accessibilityLabel("\(AppHaptics.proofSuccesses)")
+            }
             // The code the mock browser shows, for the UI test to type (re-read as the phase moves).
             Color.clear.frame(width: 1, height: 1)
                 .accessibilityElement()

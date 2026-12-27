@@ -227,7 +227,10 @@ enum AppHaptics {
         #endif
     }
 
+    nonisolated(unsafe) static var proofSuccesses = 0
+
     static func notification(_ kind: NotificationKind) {
+        if case .success = kind { proofSuccesses += 1 }
         #if os(iOS)
         guard AppMotion.allowed else { return }
         let uiType: UINotificationFeedbackGenerator.FeedbackType = switch kind {

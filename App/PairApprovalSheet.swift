@@ -440,6 +440,12 @@ struct PairApprovalSheet: View {
     private var mockFixture: some View {
         #if DEBUG
         if UITestConfig.environment["HERDR_MOCK_ACCOUNT_PAIR"] == "approver" {
+            TimelineView(.periodic(from: .now, by: 0.3)) { _ in
+                Color.clear.frame(width: 1, height: 1)
+                    .accessibilityElement()
+                    .accessibilityIdentifier("proof-successes")
+                    .accessibilityLabel("\(AppHaptics.proofSuccesses)")
+            }
             // The code the mock new device shows, and the machines its envelope holds once
             // opened with the new device's key (re-read as the phase moves).
             Group {
