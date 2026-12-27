@@ -208,7 +208,7 @@ final class LiveBrowserWebViewController {
         })()
         """
         do {
-            let result = try await webView.evaluateJavaScript(script, in: nil, in: .defaultClient)
+            let result = try await webView.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient)
             return result as? String
         } catch {
             return nil
@@ -235,7 +235,7 @@ final class LiveBrowserWebViewController {
         })()
         """
         do {
-            guard let coords = try await webView.evaluateJavaScript(script, in: nil, in: .defaultClient) as? [NSNumber],
+            guard let coords = try await webView.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient) as? [NSNumber],
                   coords.count == 4
             else { return nil }
             let x = CGFloat(coords[0].doubleValue)
