@@ -44,6 +44,20 @@ final class LiveBrowserWebViewController {
         }
     }
 
+    func resetForNewSession() {
+        webView?.stopLoading()
+        webView = nil
+        pendingURL = nil
+        pendingHTML = nil
+        canGoBack = false
+        canGoForward = false
+        isLoading = false
+        currentURL = nil
+        pageTitle = ""
+        loadError = nil
+        crashed = false
+    }
+
     func load(url: URL) {
         loadError = nil
         crashed = false
@@ -76,6 +90,11 @@ final class LiveBrowserWebViewController {
 
     func goForward() {
         webView?.goForward()
+    }
+
+    func stopLoading() {
+        webView?.stopLoading()
+        isLoading = false
     }
 
     func reload() {

@@ -382,7 +382,11 @@ final class InteractivePagePolicyTests: XCTestCase {
         let token = "0123456789abcdef0123456789abcdef"
         let cwd = "/home/x/.cache/worktrees/app"
 
-        for badFile in [".env", ".hidden.html", "id_rsa", "credentials.json", "server.key"] {
+        for badFile in [
+            ".env", ".hidden.html", "id_rsa", "credentials", "credentials.json", "credentials.txt",
+            "secrets.txt", "server.key", "auth.json", "cookies.json", "cookies.txt",
+            "token.json", "api_key.json", "service-account.json", "application_default_credentials.json",
+        ] {
             XCTAssertNil(
                 InteractivePagePolicy.splitEntryPath("\(cwd)/\(badFile)", agentWorkingDirectory: cwd),
                 "must refuse \(badFile) inside eligible cwd"

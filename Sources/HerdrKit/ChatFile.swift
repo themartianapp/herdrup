@@ -764,6 +764,7 @@ out.flush()
         "passwd",
         "master.passwd",
         "sudoers",
+        "credentials",
         "credentials.json",
         "credentials.yaml",
         "credentials.yml",

@@ -309,16 +309,18 @@ public enum CommentSanitizer {
 
     /// Sanitizes any untrusted page-derived string:
     /// - Strips ANSI escape sequences (`ESC [ ... letter`).
-    /// - Strips C0/C1 control characters and converts line breaks (`\r`, `\n`, `\t`) to spaces.
-    /// - Strips Unicode bidi override/isolate controls (`U+202A..202E`, `U+2066..2069`, `U+200E`, `U+200F`, `U+061C`).
-    /// - Cleans quotes (`"`, `'`) so embedded values cannot spoof framing (`SPEC-step3-4` §9.8).
+    /// - Strips C0/DEL/C1 control characters and converts line breaks (`\r`, `\n`, `\t`) to spaces.
+    /// - Strips all Unicode control/format characters (bidi overrides/isolates/marks, zero-width
+    ///   characters like `U+200B..U+200D`, `U+2060`, `U+FEFF`, soft hyphen `U+00AD`) and Unicode
+    ///   tag characters (`U+E0000..U+E007F`).
+    /// - Cleans double quotes (`"`) so embedded values cannot spoof framing (`SPEC-step3-4` §9.8).
     /// - Strips any case-insensitive `</untrusted-page-context>` closing tag (even with internal whitespace).
     /// - Clamps to `maxLength` characters.
     public static func sanitizeField(_ raw: String, maxLength: Int) -> String {
         // 1. Strip ANSI CSI / OSC escape sequences.
         var s = stripANSI(raw)
 
-        // 2. Replace line breaks/tabs with single spaces and drop control + bidi scalars.
+        // 2. Replace line breaks/tabs with single spaces and drop control, format, and tag scalars.
         var filtered = String.UnicodeScalarView()
         filtered.reserveCapacity(s.unicodeScalars.count)
         for scalar in s.unicodeScalars {
@@ -327,14 +329,7 @@ public enum CommentSanitizer {
                 filtered.append(UnicodeScalar(0x20)!)
                 continue
             }
-            // Drop C0/DEL/C1 controls.
-            if v < 0x20 || (v >= 0x7F && v <= 0x9F) {
-                continue
-            }
-            // Drop bidi overrides / isolates / marks.
-            if (v >= 0x202A && v <= 0x202E)
-                || (v >= 0x2066 && v <= 0x2069)
-                || v == 0x200E || v == 0x200F || v == 0x061C {
+            if isDisallowedControlOrInvisible(scalar) {
                 continue
             }
             // Clean double quotes (SPEC §9.8: "line breaks and quotes are cleaned").
@@ -358,13 +353,45 @@ public enum CommentSanitizer {
         return stripClosingContextTag(clamped).trimmingCharacters(in: .whitespaces)
     }
 
-    /// Cleans the user's own note so it cannot accidentally inject a fake closing tag.
+    /// Cleans the user's own note so it cannot accidentally inject a fake closing tag or invisible controls.
     public static func sanitizeUserNote(_ raw: String) -> String {
-        let normalized = raw
-            .replacingOccurrences(of: "\r\n", with: " ")
-            .replacingOccurrences(of: "\n", with: " ")
-            .replacingOccurrences(of: "\r", with: " ")
-        return stripClosingContextTag(normalized).trimmingCharacters(in: .whitespacesAndNewlines)
+        var filtered = String.UnicodeScalarView()
+        filtered.reserveCapacity(raw.unicodeScalars.count)
+        for scalar in raw.unicodeScalars {
+            let v = scalar.value
+            if v == 0x0A || v == 0x0D || v == 0x2028 || v == 0x2029 {
+                filtered.append(UnicodeScalar(0x20)!)
+                continue
+            }
+            if isDisallowedControlOrInvisible(scalar) {
+                continue
+            }
+            filtered.append(scalar)
+        }
+        return stripClosingContextTag(String(filtered)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// True for C0/DEL/C1 controls, Unicode control/format scalars (bidi overrides, zero-width
+    /// characters, soft hyphen, BOM), invisible fillers, and Unicode tag characters (`U+E0000..U+E007F`).
+    private static func isDisallowedControlOrInvisible(_ scalar: Unicode.Scalar) -> Bool {
+        let v = scalar.value
+        if v < 0x20 || (v >= 0x7F && v <= 0x9F) {
+            return true
+        }
+        if (v >= 0xE0000 && v <= 0xE007F)
+            || v == 0x00AD || v == 0x034F || v == 0x061C || v == 0x180E
+            || (v >= 0x200B && v <= 0x200F)
+            || (v >= 0x202A && v <= 0x202E)
+            || (v >= 0x2060 && v <= 0x206F)
+            || v == 0xFEFF {
+            return true
+        }
+        switch scalar.properties.generalCategory {
+        case .control, .format:
+            return true
+        default:
+            return false
+        }
     }
 
     /// Ensures attachment filenames are safe single path components without tag injection.

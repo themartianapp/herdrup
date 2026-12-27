@@ -173,6 +173,8 @@ public struct SidePanelState: Equatable, Sendable {
     public var browserRequestedURL: String?
     /// Non-nil when the Browser tab was opened by an agent so the user always sees it (`SPEC-step3-4` §3.3).
     public var browserOpenedByAgent: String?
+    /// Monotonic reopen counter per file ID, bumped ONLY on explicit `openFile` calls (never on tab switch).
+    public private(set) var fileOpenGenerations: [String: Int] = [:]
 
     public init(
         isOpen: Bool = false,
@@ -207,7 +209,13 @@ public struct SidePanelState: Equatable, Sendable {
         return activeTab == nil
     }
 
+    /// Returns the explicit reopen generation for `fileID` (0 before first open).
+    public func openGeneration(for fileID: String) -> Int {
+        fileOpenGenerations[fileID] ?? 0
+    }
+
     /// Opens a file tab (reusing an existing tab with the same `id` or `path`) and activates it.
+    /// Increments `fileOpenGenerations` so an already-open tab reloads fresh bytes when reopened.
     public mutating func openFile(_ file: ChatFile) {
         let newTab = SidePanelTab.file(file)
         if let idx = tabs.firstIndex(where: { existing in
@@ -220,6 +228,7 @@ public struct SidePanelState: Equatable, Sendable {
         } else {
             appendTab(newTab)
         }
+        fileOpenGenerations[file.id, default: 0] += 1
         selection = .tab(newTab.id)
         isOpen = true
     }
@@ -260,7 +269,10 @@ public struct SidePanelState: Equatable, Sendable {
     public mutating func closeTab(_ id: String) {
         guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
         let wasActive = (selection == .tab(id))
-        tabs.remove(at: idx)
+        let removed = tabs.remove(at: idx)
+        if case .file(let file) = removed {
+            fileOpenGenerations.removeValue(forKey: file.id)
+        }
         guard wasActive else { return }
         if tabs.isEmpty {
             selection = .startPage

@@ -214,11 +214,14 @@ public struct ChatFileLoadedBytes: Equatable, Sendable {
 /// today's `fs.read_file` / SSH reader with today's size limits on older hosts.
 public enum ChatFileReader {
     /// Reads the entire file into memory within `limits`, reporting optional progress `[0, 1]`.
+    /// Set `validate: false` when downloading raw bytes for Save/Share so broken or oversized-for-preview
+    /// files can still be exported (`SPEC-step2.md` §5).
     public static func readAll(
         file: ChatFile,
         source: any ChatFileRangeSource,
         limits: ChatFileLimits = .default,
         chunkSize: Int = ChatFileLimits.defaultChunkBytes,
+        validate: Bool = true,
         onProgress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> ChatFileLoadedBytes {
         try Task.checkCancellation()
@@ -229,6 +232,7 @@ public enum ChatFileReader {
                 source: source,
                 limits: limits,
                 chunkSize: chunkSize,
+                validate: validate,
                 onProgress: onProgress
             )
         }
@@ -240,7 +244,9 @@ public enum ChatFileReader {
             guard data.count <= legacyCap else {
                 throw ChatFileLoadError.tooLarge(limitBytes: legacyCap, actualBytes: UInt64(data.count))
             }
-            try validateBytes(data, kind: file.kind, path: file.path, mime: file.mime, limits: limits)
+            if validate {
+                try validateBytes(data, kind: file.kind, path: file.path, mime: file.mime, limits: limits)
+            }
             onProgress?(1.0)
             return ChatFileLoadedBytes(
                 data: data,
@@ -268,6 +274,7 @@ public enum ChatFileReader {
         source: any ChatFileRangeSource,
         limits: ChatFileLimits,
         chunkSize: Int,
+        validate: Bool,
         onProgress: (@Sendable (Double) -> Void)?
     ) async throws -> ChatFileLoadedBytes {
         let stat: FileStatResult
@@ -276,7 +283,8 @@ public enum ChatFileReader {
         } catch let error as ChatFileLoadError {
             throw error
         } catch let error as APIError {
-            throw mapAPIError(error, limitBytes: limits.maxPreviewBytes(for: file.kind, path: file.path, mime: file.mime))
+            let cap = validate ? limits.maxPreviewBytes(for: file.kind, path: file.path, mime: file.mime) : limits.maxDownloadBytes
+            throw mapAPIError(error, limitBytes: cap)
         } catch is CancellationError {
             throw ChatFileLoadError.cancelled
         } catch {
@@ -284,7 +292,9 @@ public enum ChatFileReader {
         }
 
         let effectiveMime = stat.mime.isEmpty ? file.mime : stat.mime
-        let maxBytes = limits.maxPreviewBytes(for: file.kind, path: file.path, mime: effectiveMime)
+        let maxBytes = validate
+            ? limits.maxPreviewBytes(for: file.kind, path: file.path, mime: effectiveMime)
+            : limits.maxDownloadBytes
         guard stat.size <= UInt64(maxBytes) else {
             throw ChatFileLoadError.tooLarge(limitBytes: maxBytes, actualBytes: stat.size)
         }
@@ -346,7 +356,9 @@ public enum ChatFileReader {
             }
         }
 
-        try validateBytes(buffer, kind: file.kind, path: file.path, mime: effectiveMime, limits: limits)
+        if validate {
+            try validateBytes(buffer, kind: file.kind, path: file.path, mime: effectiveMime, limits: limits)
+        }
         onProgress?(1.0)
         return ChatFileLoadedBytes(
             data: buffer,

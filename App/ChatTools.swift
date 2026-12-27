@@ -855,6 +855,7 @@ struct ChatToolsPanel<Terminal: View>: View {
                     controls: $tools.viewerControls,
                     preloadedData: fixtureData,
                     agentWorkingDirectory: agent?.workingDirectory,
+                    reloadTrigger: tools.panel.openGeneration(for: file.id),
                     saveTrigger: saveTrigger,
                     shareTrigger: shareTrigger
                 )
@@ -917,7 +918,11 @@ struct ChatToolsPanel<Terminal: View>: View {
             return
         }
         #endif
-        let canProxySites = await client.siteProxyCapable()
+        let canProxySites = SiteProxyAccess.canUseBrowser(
+            siteProxyCapable: await client.siteProxyCapable(),
+            paneID: paneID,
+            machineID: agent?.machineID
+        )
         siteProxyCapable = canProxySites
         guard !paneID.isEmpty else { return }
         let includeFiles = await client.agentFilesCapable()
@@ -932,7 +937,11 @@ struct ChatToolsPanel<Terminal: View>: View {
                     }
                 case .toolRequested(let request):
                     if request.paneID == nil || request.paneID == paneID {
-                        let browserAllowed = await client.siteProxyCapable()
+                        let browserAllowed = SiteProxyAccess.canUseBrowser(
+                            siteProxyCapable: await client.siteProxyCapable(),
+                            paneID: paneID,
+                            machineID: agent?.machineID
+                        )
                         siteProxyCapable = browserAllowed
                         tools.panel.applyToolRequest(
                             request,

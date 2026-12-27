@@ -119,6 +119,7 @@ struct InteractivePageAssetLoader: Sendable {
         }
     }
 
+    #if DEBUG
     /// Unprotected local loader used ONLY by security tests when proving that a traversal
     /// or symlink attack succeeds with path protection switched off (SPEC-step3-4 §9.6).
     static func unsafeLocalDirectoryForTesting(_ rootURL: URL) -> InteractivePageAssetLoader {
@@ -133,6 +134,7 @@ struct InteractivePageAssetLoader: Sendable {
             return try Data(contentsOf: targetURL)
         }
     }
+    #endif
 
     private static func readRegularFileSafely(
         rootPath: String,
@@ -225,9 +227,11 @@ enum InteractivePageState: Equatable {
 }
 
 /// Configurable sandbox switches. Production ALWAYS uses `.production` (all protections on).
-/// Tests toggle individual switches to prove the sink is reachable with protection off and
-/// that each defence layer blocks independently (SPEC-step3-4 §8.2 & §8.11).
+/// In DEBUG builds, tests toggle individual switches to prove the sink is reachable with protection
+/// off and that each defence layer blocks independently (SPEC-step3-4 §8.2 & §8.11).
+/// In Release builds all security layers are unconditionally enabled.
 struct InteractivePageSandboxConfig: Equatable, Sendable {
+    #if DEBUG
     var enableContentRuleList: Bool = true
     var enableSecurityHeaders: Bool = true
     var enableHardeningScript: Bool = true
@@ -235,11 +239,21 @@ struct InteractivePageSandboxConfig: Equatable, Sendable {
     var enablePopupBlocking: Bool = true
     var enableAssetPathPolicy: Bool = true
     var useNonPersistentDataStore: Bool = true
+    #else
+    let enableContentRuleList: Bool = true
+    let enableSecurityHeaders: Bool = true
+    let enableHardeningScript: Bool = true
+    let enableNavigationVeto: Bool = true
+    let enablePopupBlocking: Bool = true
+    let enableAssetPathPolicy: Bool = true
+    let useNonPersistentDataStore: Bool = true
+    #endif
     var heartbeatInterval: Duration = .seconds(5)
     var heartbeatTimeout: Duration = .seconds(4)
 
     static let production = InteractivePageSandboxConfig()
 
+    #if DEBUG
     static let unprotectedForTesting = InteractivePageSandboxConfig(
         enableContentRuleList: false,
         enableSecurityHeaders: false,
@@ -251,6 +265,7 @@ struct InteractivePageSandboxConfig: Equatable, Sendable {
         heartbeatInterval: .seconds(60),
         heartbeatTimeout: .seconds(60)
     )
+    #endif
 }
 
 /// Serves `herdrup-page://<token>/<relpath>` strictly from the page's pinned root directory.
@@ -310,7 +325,12 @@ final class InteractivePageSchemeHandler: NSObject, WKURLSchemeHandler {
         }
 
         let asset: InteractivePageAssetRequest
-        if enableAssetPathPolicy {
+        #if DEBUG
+        let bypassAssetPolicy = !enableAssetPathPolicy
+        #else
+        let bypassAssetPolicy = false
+        #endif
+        if !bypassAssetPolicy {
             do {
                 asset = try InteractivePagePolicy.resolveAsset(
                     url: url,
@@ -324,7 +344,7 @@ final class InteractivePageSchemeHandler: NSObject, WKURLSchemeHandler {
                 return
             }
         } else {
-            // Test-only bypass to prove traversal/dotfile/symlink attacks succeed without the handler policy.
+            // Test-only bypass (DEBUG builds only) to prove traversal/dotfile/symlink attacks succeed without the handler policy.
             let rawRel = String((url.path.removingPercentEncoding ?? url.path).dropFirst())
             let resolved = rootDirectory.isEmpty ? rawRel : rootDirectory + "/" + rawRel
             let mime = rawRel.hasSuffix(".html") ? "text/html" : "text/plain"
@@ -760,8 +780,11 @@ struct InteractivePageWebView: UIViewRepresentable {
             }
         }
 
+        private var isUnresponsive = false
+
         private func startHeartbeat(on webView: WKWebView) {
             heartbeatTask?.cancel()
+            isUnresponsive = false
             let interval = sandboxConfig.heartbeatInterval
             let timeout = sandboxConfig.heartbeatTimeout
             heartbeatTask = Task { @MainActor [weak self, weak webView] in
@@ -771,32 +794,55 @@ struct InteractivePageWebView: UIViewRepresentable {
                     let alive = await self.probeAlive(webView: webView, timeout: timeout)
                     guard !self.isTornDown, !Task.isCancelled else { return }
                     if !alive {
-                        self.onStateChange?(.unresponsive)
+                        if !self.isUnresponsive {
+                            self.isUnresponsive = true
+                            self.onStateChange?(.unresponsive)
+                        }
+                    } else if self.isUnresponsive {
+                        self.isUnresponsive = false
+                        self.onStateChange?(.ready)
                     }
                 }
             }
         }
 
         private func probeAlive(webView: WKWebView, timeout: Duration) async -> Bool {
-            await withTaskGroup(of: Bool.self) { group in
-                group.addTask { @MainActor in
-                    await withCheckedContinuation { continuation in
-                        webView.evaluateJavaScript("1", in: nil, in: .defaultClient) { result in
-                            if case .success = result {
-                                continuation.resume(returning: true)
-                            } else {
-                                continuation.resume(returning: false)
-                            }
+            // Do not use `withTaskGroup`: it waits for all child tasks to finish even after
+            // `cancelAll()`, so a hung `evaluateJavaScript` callback on an infinite-loop page
+            // would block forever and never report `.unresponsive`.
+            @MainActor
+            final class ProbeGate {
+                var resumed = false
+                var timerTask: Task<Void, Never>?
+                var continuation: CheckedContinuation<Bool, Never>?
+
+                func finish(_ value: Bool) {
+                    guard !resumed else { return }
+                    resumed = true
+                    timerTask?.cancel()
+                    timerTask = nil
+                    let cont = continuation
+                    continuation = nil
+                    cont?.resume(returning: value)
+                }
+            }
+
+            let gate = ProbeGate()
+            return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                gate.continuation = continuation
+                gate.timerTask = Task { @MainActor in
+                    try? await Task.sleep(for: timeout)
+                    gate.finish(false)
+                }
+                webView.evaluateJavaScript("1", in: nil, in: .defaultClient) { result in
+                    Task { @MainActor in
+                        if case .success = result {
+                            gate.finish(true)
+                        } else {
+                            gate.finish(false)
                         }
                     }
                 }
-                group.addTask {
-                    try? await Task.sleep(for: timeout)
-                    return false
-                }
-                let first = await group.next() ?? false
-                group.cancelAll()
-                return first
             }
         }
     }
@@ -812,6 +858,7 @@ struct InteractivePageView: View {
     var assetLoader: InteractivePageAssetLoader? = nil
     var agentWorkingDirectory: String? = nil
     var sandboxConfig: InteractivePageSandboxConfig = .production
+    var reloadTrigger: Int = 0
     var onSave: (() -> Void)? = nil
 
     @State private var reloadNonce = UUID()
@@ -857,6 +904,11 @@ struct InteractivePageView: View {
             }
         }
         .onChange(of: stopped) { _, _ in syncControls() }
+        .onChange(of: reloadTrigger) { oldValue, newValue in
+            if newValue != oldValue && newValue > 0 {
+                reload()
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("interactive-page-viewer")
     }
@@ -1062,6 +1114,7 @@ struct InteractivePageInlineCard: View {
     let onOpenInPanel: () -> Void
     var agentWorkingDirectory: String? = nil
     var sandboxConfig: InteractivePageSandboxConfig = .production
+    var reloadTrigger: Int = 0
     var onSave: (() -> Void)? = nil
 
     @State private var token = InteractivePageToken.generate()

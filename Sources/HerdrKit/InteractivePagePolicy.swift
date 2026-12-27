@@ -600,28 +600,11 @@ public enum InteractivePagePolicy {
     }
 
     private static func hasControlOrBidiChars(_ value: String) -> Bool {
-        for scalar in value.unicodeScalars {
-            let v = scalar.value
-            if v < 0x20 || v == 0x7F { return true }
-            if (v >= 0x202A && v <= 0x202E) || (v >= 0x2066 && v <= 0x2069) { return true }
-        }
-        return false
+        ChatFilePolicy.hasControlOrBidiChars(value)
     }
 
     private static func isSecretFileName(_ name: String) -> Bool {
-        let lower = name.lowercased()
-        let exact: Set<String> = [
-            "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
-            "authorized_keys", "known_hosts",
-            "shadow", "passwd", "master.passwd",
-            "credentials", "credentials.json", "secrets.json", "secrets.yaml", "secrets.yml",
-        ]
-        if exact.contains(lower) { return true }
-        let secretExtensions = [".pem", ".key", ".p12", ".pfx", ".jks", ".kdbx", ".env"]
-        for ext in secretExtensions where lower.hasSuffix(ext) {
-            return true
-        }
-        return false
+        ChatFilePolicy.isSecretFilename(name)
     }
 }
 

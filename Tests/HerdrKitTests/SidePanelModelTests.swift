@@ -292,4 +292,28 @@ final class SidePanelModelTests: XCTestCase {
         let unknownLine = #"{"event":"future.event","data":{}}"#
         XCTAssertEqual(try SidePanelStreamLine.decode(unknownLine), .other)
     }
+
+    func testReopeningFileBumpsGenerationWhileTabSwitchDoesNot() {
+        var state = SidePanelState()
+        let plan = ChatFile.fromPath("plan.md", paneId: "w1:p1", hostId: "h1")
+        let notes = ChatFile.fromPath("notes.md", paneId: "w1:p1", hostId: "h1")
+
+        XCTAssertEqual(state.openGeneration(for: plan.id), 0)
+        state.openFile(plan)
+        XCTAssertEqual(state.openGeneration(for: plan.id), 1)
+
+        // Switching to another tab and back must NOT bump the reopen generation.
+        state.openFile(notes)
+        let planTabID = SidePanelTab.file(plan).id
+        state.selectTab(planTabID)
+        XCTAssertEqual(state.openGeneration(for: plan.id), 1)
+
+        // Explicitly reopening the same file bumps the generation so viewers reload fresh bytes.
+        state.openFile(plan)
+        XCTAssertEqual(state.openGeneration(for: plan.id), 2)
+
+        // Closing the tab resets its tracked generation.
+        state.closeTab(planTabID)
+        XCTAssertEqual(state.openGeneration(for: plan.id), 0)
+    }
 }

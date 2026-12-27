@@ -83,12 +83,13 @@ struct DocumentCommentStage<Content: View>: View {
             CommentBatchPreviewSheet(
                 draft: $draft,
                 onSend: {
+                    guard let onSendComment else { return }
                     let message = draft.formattedMessage()
                     let attachments = draft.attachments
                     showBatchPreview = false
                     draft.clear()
                     commentMode = false
-                    onSendComment?(message, attachments)
+                    onSendComment(message, attachments)
                 },
                 onDismiss: { showBatchPreview = false }
             )
@@ -231,11 +232,12 @@ struct DocumentCommentStage<Content: View>: View {
         guard sendOrReview, !draft.isEmpty else { return }
         if wasEmptyBatch {
             // Single comment with Send goes out directly without opening the batch review sheet.
+            guard let onSendComment else { return }
             let message = draft.formattedMessage()
             let attachments = draft.attachments
             draft.clear()
             commentMode = false
-            onSendComment?(message, attachments)
+            onSendComment(message, attachments)
         } else {
             showBatchPreview = true
         }

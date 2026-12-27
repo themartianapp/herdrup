@@ -26,6 +26,7 @@ private final class ChatFileViewerState {
     var rawBytes: Data?
     var showExporter = false
     var showShareSheet = false
+    var exportError: String? = nil
     var showSource = false
     var wrapLines = false
     var imageZoom: CGFloat = 1
@@ -45,6 +46,7 @@ struct ChatFileViewer: View {
     var pageAssetLoader: InteractivePageAssetLoader? = nil
     var agentWorkingDirectory: String? = nil
     var limits: ChatFileLimits = .default
+    var reloadTrigger: Int = 0
     var saveTrigger: Int = 0
     var shareTrigger: Int = 0
 
@@ -73,7 +75,7 @@ struct ChatFileViewer: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityIdentifier("chat-file-viewer-\(file.kind.rawValue)")
-        .task(id: "\(file.id)-\(state.reloadNonce)") {
+        .task(id: "\(file.id)-\(reloadTrigger)-\(state.reloadNonce)") {
             await loadFile()
         }
         .onChange(of: state.showSource) { _, _ in
@@ -105,7 +107,22 @@ struct ChatFileViewer: View {
             document: ChatFileExportDocument(data: state.rawBytes ?? Data()),
             contentType: exportContentType,
             defaultFilename: file.filename
-        ) { _ in }
+        ) { result in
+            if case .failure(let error) = result {
+                state.exportError = error.localizedDescription
+            }
+        }
+        .alert(
+            "Could not save file",
+            isPresented: Binding(
+                get: { state.exportError != nil },
+                set: { if !$0 { state.exportError = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) { state.exportError = nil }
+        } message: {
+            Text(state.exportError ?? "This file could not be saved.")
+        }
         .sheet(isPresented: $state.showShareSheet) {
             if let url = shareURL() {
                 ChatFileShareSheet(url: url)
@@ -176,6 +193,7 @@ struct ChatFileViewer: View {
                 controls: $controls,
                 assetLoader: effectivePageAssetLoader,
                 agentWorkingDirectory: agentWorkingDirectory,
+                reloadTrigger: reloadTrigger,
                 onSave: (state.rawBytes != nil || effectiveSource != nil) ? { triggerSave() } : nil
             )
 
@@ -211,7 +229,7 @@ struct ChatFileViewer: View {
             fallbackStateView(
                 symbol: "exclamationmark.triangle",
                 message: error.errorDescription ?? "This file could not be opened.",
-                canSave: state.rawBytes != nil,
+                canSave: state.rawBytes != nil || (effectiveSource != nil && error != .notFound && error != .permissionDenied),
                 canReload: error.canReload
             )
         }
@@ -653,14 +671,31 @@ struct ChatFileViewer: View {
 
     @MainActor
     private func downloadForExport(share: Bool) async {
-        guard let src = effectiveSource else { return }
-        if let loaded = try? await ChatFileReader.readAll(file: file, source: src, limits: limits) {
+        guard let src = effectiveSource else {
+            state.exportError = "No host connection is available to download this file."
+            return
+        }
+        do {
+            let loaded = try await ChatFileReader.readAll(
+                file: file,
+                source: src,
+                limits: limits,
+                validate: false
+            )
             state.rawBytes = loaded.data
             if share {
-                if shareURL() != nil { state.showShareSheet = true }
+                if shareURL() != nil {
+                    state.showShareSheet = true
+                } else {
+                    state.exportError = "Could not prepare this file to share."
+                }
             } else {
                 state.showExporter = true
             }
+        } catch let error as ChatFileLoadError {
+            state.exportError = error.errorDescription ?? "This file could not be saved."
+        } catch {
+            state.exportError = error.localizedDescription
         }
     }
 

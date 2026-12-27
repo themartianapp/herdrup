@@ -3407,12 +3407,21 @@ public actor HerdrClient {
 
     /// Lists live loopback sites owned by `target` (or all local panes when `target` is nil).
     public func siteList(target: String? = nil) async throws -> SiteListResult {
-        try await call("site.list", SiteListParams(target: target), as: SiteListResult.self)
+        if let target, !SiteProxyAccess.isLocalPane(paneID: target) {
+            throw APIError(code: "federation_forbidden", message: "Local sites are not available for federated peer agents.")
+        }
+        return try await call("site.list", SiteListParams(target: target), as: SiteListResult.self)
     }
 
     /// Authorizes one loopback port (`127.0.0.1` / `::1`) for `paneID` (owner / terminal scope only).
     public func siteOpenPort(paneID: String, port: Int) async throws -> SiteOpenedResult {
-        try await call("site.open_port", SiteOpenPortParams(paneID: paneID, port: port), as: SiteOpenedResult.self)
+        if transport.actsAsGuest {
+            throw APIError(code: "guest_forbidden", message: "Guests cannot open arbitrary local ports.")
+        }
+        guard SiteProxyAccess.isLocalPane(paneID: paneID) else {
+            throw APIError(code: "federation_forbidden", message: "Local sites are not available for federated peer agents.")
+        }
+        return try await call("site.open_port", SiteOpenPortParams(paneID: paneID, port: port), as: SiteOpenedResult.self)
     }
 
     /// Single-response bounded HTTP/1.1 proxy call (`site.http`). Raw bytes are never decompressed.
@@ -3425,7 +3434,10 @@ public actor HerdrClient {
         bodyBase64: String? = nil,
         maxBodyBytes: Int? = nil
     ) async throws -> SiteHTTPResponse {
-        try await call(
+        guard SiteProxyAccess.isLocalPane(paneID: paneID) else {
+            throw APIError(code: "federation_forbidden", message: "Local sites are not available for federated peer agents.")
+        }
+        return try await call(
             "site.http",
             SiteHTTPParams(
                 paneID: paneID,
@@ -3479,6 +3491,7 @@ public actor HerdrClient {
         headers: [SiteHeader] = [],
         subprotocols: [String] = []
     ) async -> (any SiteWSConnection)? {
+        guard SiteProxyAccess.isLocalPane(paneID: paneID) else { return nil }
         guard let citadel = transport as? CitadelTransport else { return nil }
         guard await siteProxyCapable() else { return nil }
         let env = RequestEnvelope(
@@ -3498,7 +3511,10 @@ public actor HerdrClient {
 
     /// Terminates active HTTP/WS tunnels for `siteID` and removes any `owner_port` entry.
     public func siteClose(paneID: String, siteID: String) async throws -> SiteClosedResult {
-        try await call("site.close", SiteCloseParams(paneID: paneID, siteID: siteID), as: SiteClosedResult.self)
+        guard SiteProxyAccess.isLocalPane(paneID: paneID) else {
+            throw APIError(code: "federation_forbidden", message: "Local sites are not available for federated peer agents.")
+        }
+        return try await call("site.close", SiteCloseParams(paneID: paneID, siteID: siteID), as: SiteClosedResult.self)
     }
 
     /// Subscribes to `site.list_changed` events for `paneID` (or all local panes when nil).

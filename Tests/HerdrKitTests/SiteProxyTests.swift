@@ -359,4 +359,26 @@ final class SiteProxyTests: XCTestCase {
         }
         XCTAssertTrue(state.tabs.isEmpty)
     }
+
+    func testSiteProxyAccessRefusesFederatedPanesAndGuestOpenPort() {
+        // Local owner pane with capability: browser and open_port both allowed.
+        XCTAssertTrue(SiteProxyAccess.isLocalPane(paneID: "w1:p1", machineID: nil))
+        XCTAssertTrue(SiteProxyAccess.canUseBrowser(siteProxyCapable: true, paneID: "w1:p1", machineID: nil))
+        XCTAssertTrue(SiteProxyAccess.canOpenPort(isGuest: false, siteProxyCapable: true, paneID: "w1:p1", machineID: nil))
+
+        // Guest with share_sites (server advertised siteProxyCapable): browser allowed, open_port refused.
+        XCTAssertTrue(SiteProxyAccess.canUseBrowser(siteProxyCapable: true, paneID: "w1:p1", machineID: nil))
+        XCTAssertFalse(SiteProxyAccess.canOpenPort(isGuest: true, siteProxyCapable: true, paneID: "w1:p1", machineID: nil))
+
+        // Guest without share_sites (siteProxyCapable == false): both refused.
+        XCTAssertFalse(SiteProxyAccess.canUseBrowser(siteProxyCapable: false, paneID: "w1:p1", machineID: nil))
+        XCTAssertFalse(SiteProxyAccess.canOpenPort(isGuest: true, siteProxyCapable: false, paneID: "w1:p1", machineID: nil))
+
+        // Federated peer panes (machineID set or paneID containing `/`) are refused even when host advertises site_proxy.
+        XCTAssertFalse(SiteProxyAccess.isLocalPane(paneID: "peer-1/w1:p1", machineID: nil))
+        XCTAssertFalse(SiteProxyAccess.isLocalPane(paneID: "w1:p1", machineID: "peer-1"))
+        XCTAssertFalse(SiteProxyAccess.canUseBrowser(siteProxyCapable: true, paneID: "peer-1/w1:p1", machineID: nil))
+        XCTAssertFalse(SiteProxyAccess.canUseBrowser(siteProxyCapable: true, paneID: "w1:p1", machineID: "peer-1"))
+        XCTAssertFalse(SiteProxyAccess.canOpenPort(isGuest: false, siteProxyCapable: true, paneID: "peer-1/w1:p1", machineID: nil))
+    }
 }

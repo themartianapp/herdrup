@@ -534,6 +534,39 @@ public extension SiteProxyClient {
     }
 }
 
+/// Central client-side authorization guard for the Step 4 live browser (`SPEC-step3-4` §3.2, `SITE-API.md` §1 & §5).
+///
+/// Local sites are never available for federated peer agents (`machineID != nil` or `paneID`
+/// containing `/`), and `site.open_port` is strictly owner-only (never guests, even when the
+/// server grants `share_sites: true`).
+public enum SiteProxyAccess {
+    /// True when `paneID` refers to a local pane on the connected host rather than a federated peer.
+    public static func isLocalPane(paneID: String, machineID: String? = nil) -> Bool {
+        if let machineID, !machineID.isEmpty { return false }
+        return !paneID.contains("/")
+    }
+
+    /// True when the Browser tool may be offered or opened for this pane.
+    /// For guests, `siteProxyCapable` is advertised by the server only when `share_sites: true`.
+    public static func canUseBrowser(
+        siteProxyCapable: Bool,
+        paneID: String,
+        machineID: String? = nil
+    ) -> Bool {
+        siteProxyCapable && isLocalPane(paneID: paneID, machineID: machineID)
+    }
+
+    /// True when the user may call `site.open_port` to authorize an arbitrary loopback port.
+    public static func canOpenPort(
+        isGuest: Bool,
+        siteProxyCapable: Bool,
+        paneID: String,
+        machineID: String? = nil
+    ) -> Bool {
+        !isGuest && canUseBrowser(siteProxyCapable: siteProxyCapable, paneID: paneID, machineID: machineID)
+    }
+}
+
 // MARK: - Address Bar Parser
 
 /// Parsed result of a URL or `localhost:PORT` entered in the Live Browser address bar.
@@ -983,19 +1016,6 @@ public struct SiteLoopbackPolicy: Sendable {
             diff |= aBytes[i] ^ bBytes[i]
         }
         return diff == 0
-    }
-
-    private static func lowercasedHeaderMap(_ headers: [(name: String, value: String)]) -> [String: String] {
-        var map: [String: String] = [:]
-        for (k, v) in headers {
-            let lk = k.lowercased()
-            if lk == "cookie", let existing = map[lk] {
-                map[lk] = existing + "; " + v
-            } else {
-                map[lk] = v
-            }
-        }
-        return map
     }
 
     private static func cookieValue(named target: String, in header: String) -> String? {

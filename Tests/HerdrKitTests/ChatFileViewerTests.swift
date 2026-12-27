@@ -433,4 +433,24 @@ final class ChatFileViewerTests: XCTestCase {
             mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         ))
     }
+
+    func testReadAllSkipValidationAllowsSavingBrokenFile() async throws {
+        let brokenPDF = Data("not-a-pdf-header".utf8)
+        let source = MockRangeSource(supportsRangeRead: true, data: brokenPDF, mime: "application/pdf", version: "v1")
+        let file = ChatFile.fromPath("broken.pdf", paneId: "w1:p1", hostId: "h1")
+
+        // Preview read rejects corrupted PDF.
+        do {
+            _ = try await ChatFileReader.readAll(file: file, source: source)
+            XCTFail("Expected corrupted error for preview read")
+        } catch let error as ChatFileLoadError {
+            guard case .corrupted = error else {
+                return XCTFail("Expected .corrupted, got \(error)")
+            }
+        }
+
+        // Export read (`validate: false`) returns the raw bytes so Save/Share succeeds.
+        let exported = try await ChatFileReader.readAll(file: file, source: source, validate: false)
+        XCTAssertEqual(exported.data, brokenPDF)
+    }
 }

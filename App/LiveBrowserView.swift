@@ -33,6 +33,7 @@ struct LiveBrowserView: View {
     }
 
     @State private var webController = LiveBrowserWebViewController()
+    @State private var webViewSessionID = UUID()
     @State private var sites: [SiteInfo] = []
     @State private var activeSite: SiteInfo?
     @State private var bridge: SiteLoopbackBridge?
@@ -128,13 +129,14 @@ struct LiveBrowserView: View {
             CommentBatchPreviewSheet(
                 draft: $draft,
                 onSend: {
+                    guard let onSendComment else { return }
                     let message = draft.formattedMessage()
                     let attachments = draft.attachments
                     showBatchPreview = false
                     draft.clear()
                     commentMode = false
                     nonceTracker.clear()
-                    onSendComment?(message, attachments)
+                    onSendComment(message, attachments)
                 },
                 onDismiss: { showBatchPreview = false }
             )
@@ -341,6 +343,7 @@ struct LiveBrowserView: View {
                     }
                 }
             )
+            .id(webViewSessionID)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
@@ -362,7 +365,11 @@ struct LiveBrowserView: View {
             .accessibilityIdentifier("live-browser-back")
 
             Button {
-                webController.reload()
+                if webController.isLoading {
+                    webController.stopLoading()
+                } else {
+                    webController.reload()
+                }
             } label: {
                 Image(systemName: webController.isLoading ? "xmark" : "arrow.clockwise")
                     .font(.system(size: Size.icon - 2, weight: .medium))
@@ -370,7 +377,7 @@ struct LiveBrowserView: View {
                     .frame(minWidth: Size.control, minHeight: Size.control)
                     .contentShape(Rectangle())
             }
-            .accessibilityLabel("Reload")
+            .accessibilityLabel(webController.isLoading ? "Stop" : "Reload")
             .accessibilityIdentifier("live-browser-reload")
 
             Button {
@@ -486,11 +493,20 @@ struct LiveBrowserView: View {
         #endif
 
         webController.onNavigationStateChanged = { [weak webController] in
-            if activeSite == nil {
-                shareURL = webController?.currentURL
-                if let url = webController?.currentURL {
-                    addressText = url.absoluteString
+            guard let url = webController?.currentURL else { return }
+            if let site = activeSite {
+                if let port = bridge?.boundPort,
+                   url.host?.lowercased() == "127.0.0.1",
+                   url.port == Int(port) {
+                    let path = url.path.isEmpty ? "/" : url.path
+                    guard !path.hasPrefix("/__herdr_start/") else { return }
+                    let suffix = (path == "/" ? "" : path) + (url.query.map { "?\($0)" } ?? "")
+                    addressText = site.hostLabel + suffix
+                    shareURL = URL(string: "http://\(site.hostLabel)\(path)\(url.query.map { "?\($0)" } ?? "")")
                 }
+            } else {
+                shareURL = url
+                addressText = url.absoluteString
             }
         }
         webController.onViewportChanged = {
@@ -573,14 +589,20 @@ struct LiveBrowserView: View {
                 )
                 return
             }
+            let wasLocalSite = (activeSite != nil)
             teardownBridge()
             activeSite = nil
+            if wasLocalSite {
+                webController.resetForNewSession()
+                webViewSessionID = UUID()
+            }
             shareURL = url
             addressText = url.absoluteString
             webController.load(url: url)
 
         case .localPort(let port, let path):
-            guard await client.siteProxyCapable() else {
+            let canProxy = await client.siteProxyCapable()
+            guard SiteProxyAccess.canUseBrowser(siteProxyCapable: canProxy, paneID: paneID) else {
                 addressError = "Update herdr on the machine to open local sites."
                 return
             }
@@ -589,7 +611,7 @@ struct LiveBrowserView: View {
                 await connectToLocalSite(existing, path: path)
                 return
             }
-            if isGuest {
+            guard SiteProxyAccess.canOpenPort(isGuest: isGuest, siteProxyCapable: canProxy, paneID: paneID) else {
                 addressError = "No local site is running on port \(port)."
                 return
             }
@@ -616,6 +638,10 @@ struct LiveBrowserView: View {
 
     private func connectToLocalSite(_ site: SiteInfo, path: String) async {
         teardownBridge()
+        // Fresh WKWebView + fresh `.nonPersistent()` data store per local site so cookies on
+        // `127.0.0.1` are never shared across two different local sites/ports.
+        webController.resetForNewSession()
+        webViewSessionID = UUID()
         activeSite = site
         addressText = site.hostLabel + (path == "/" ? "" : path)
         shareURL = URL(string: "http://\(site.hostLabel)\(path)")
@@ -786,12 +812,13 @@ struct LiveBrowserView: View {
         guard sendOrReview, !draft.isEmpty else { return }
         if wasEmptyBatch {
             // Single comment with Send goes out directly without opening the batch review sheet.
+            guard let onSendComment else { return }
             let message = draft.formattedMessage()
             let attachments = draft.attachments
             draft.clear()
             commentMode = false
             nonceTracker.clear()
-            onSendComment?(message, attachments)
+            onSendComment(message, attachments)
         } else {
             showBatchPreview = true
         }
