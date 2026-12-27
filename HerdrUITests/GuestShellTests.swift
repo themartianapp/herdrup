@@ -107,7 +107,7 @@ final class GuestShellTests: XCTestCase {
             XCTAssertTrue(app.staticTexts[label].exists, "Settings should show \(label)")
         }
         XCTAssertTrue(app.buttons["guest-settings-connect-own-machine"].exists)
-        XCTAssertTrue(app.buttons["settings-omp-opens-in"].exists || app.staticTexts["omp agents open in"].exists,
+        XCTAssertTrue(app.buttons["settings-omp-opens-in"].exists || app.staticTexts["Agents open in"].exists,
                       "Preferences should keep its rows")
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS 'Report a bug'")).firstMatch.exists,
                       "Help should keep Report a bug")
@@ -214,7 +214,7 @@ final class GuestShellTests: XCTestCase {
                       "the shared pane should show the size set in Settings: \(probe.exists ? probe.label : "no probe")")
     }
 
-    /// #735: Settings' "omp agents open in" is shown to guests and decides where a shared omp
+    /// #735: Settings' "Agents open in" is shown to guests and decides where a shared omp
     /// agent opens: with Terminal chosen, the pane opens on Terminal, Chat still a tab away.
     func testGuestOmpOpensInTerminalWhenSettingsSaySo() {
         let app = openGuestSettings(environment: ["HERDR_MOCK_GUEST_CHAT": "1"])

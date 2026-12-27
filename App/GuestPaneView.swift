@@ -502,7 +502,7 @@ struct GuestPaneView: View {
                 await chatModel.refresh(client: client)
             }
         }
-        // A shared chat-capable agent opens where Settings' "omp agents open in" says (#735), once
+        // A shared chat-capable agent opens where Settings' "Agents open in" says (#735), once
         // per mount, as the owner's page opens from it; afterwards the guest's own pick stands. If
         // a temporary refusal hid Chat before the guest picked a tab, re-resolve the default on
         // recovery so Topics stays selected when it became available during the refusal (#881).
@@ -522,7 +522,7 @@ struct GuestPaneView: View {
                 tab = .terminal
             }
         }
-        // Settings' "omp agents open in" Topics opens the Topics tab once it exists, once per
+        // Settings' "Agents open in" Topics opens the Topics tab once it exists, once per
         // mount, like Chat above, unless the guest already picked a tab; without topics that
         // setting opens Chat.
         .onChange(of: showsTopics) { _, available in

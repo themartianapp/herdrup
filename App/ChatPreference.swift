@@ -22,7 +22,7 @@ enum ChatPreference {
     /// Settings default, as the owner asked ("remembers the last choice for the session").
     @MainActor private static var sessionChoice: [String: Mode] = [:]
 
-    /// Settings' "omp agents open in": Chat when unset or unknown.
+    /// Settings' "Agents open in": Chat when unset or unknown.
     static var settingMode: Mode {
         switch UserDefaults.standard.string(forKey: key) ?? defaultValue {
         case terminal: return .terminal
@@ -31,7 +31,7 @@ enum ChatPreference {
         }
     }
 
-    /// Whether Settings' "omp agents open in" says Chat (or Topics, which opens Chat where the
+    /// Whether Settings' "Agents open in" says Chat (or Topics, which opens Chat where the
     /// agent has no topics): anything but Terminal, unset included.
     static var opensInChat: Bool { settingMode != .terminal }
 

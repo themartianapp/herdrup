@@ -71,7 +71,7 @@ struct GuestMockTransport: HerdrTransport {
     static let deviceToken = "mock-apns-token-guest"
 
     /// Each launch starts from the default text sizes, the guest's and the owner's kept under
-    /// the share (`HERDR_MOCK_OWNER_SESSION`), and from the "omp agents open in" named by
+    /// the share (`HERDR_MOCK_OWNER_SESSION`), and from the "Agents open in" named by
     /// `HERDR_MOCK_CHAT_OPENS_IN` (`chat` unless set), so one test's A+ or Terminal can't
     /// leak into the next. Once per configuration (`UITestConfig.cached`, so again after a
     /// reused app's reset), not per transport: the view that builds this transport re-renders.
