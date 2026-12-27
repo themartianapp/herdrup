@@ -116,7 +116,7 @@ struct UnfinishedDictations: View {
         if !store.clips.isEmpty || !store.recovered.isEmpty {
             VStack(alignment: .leading, spacing: DesignTokens.Space.stackMedium) {
                 Text("Unfinished dictations").foregroundStyle(Palette.text)
-                Text("Kept until quit. Retry transcribes text only.")
+                Text("Kept until you quit. Retry sends the audio to OpenRouter.")
                     .foregroundStyle(Palette.textDim)
                 ForEach(store.recovered) { item in
                     Divider()

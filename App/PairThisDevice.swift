@@ -318,7 +318,6 @@ enum PairReachability {
 
 /// "Pair this device": how to add this device's key to the account's machines.
 struct PairThisDeviceSheet: View {
-    let machineCount: Int
     let approveAvailable: Bool
     let onApprove: () -> Void
     let onQR: () -> Void

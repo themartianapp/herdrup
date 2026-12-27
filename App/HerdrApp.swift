@@ -1227,7 +1227,7 @@ struct ConnectView: View {
             }
             pairChoice = nil
         }) {
-            PairThisDeviceSheet(machineCount: fromAccountHosts.count, approveAvailable: devicePairing.available,
+            PairThisDeviceSheet(approveAvailable: devicePairing.available,
                                 onApprove: { pairChoice = .approve; showingPairSheet = false },
                                 onQR: { pairChoice = .qr; showingPairSheet = false },
                                 onCancel: { showingPairSheet = false })
@@ -1453,15 +1453,8 @@ struct ConnectView: View {
         .padding(.bottom, 6)
     }
 
-    /// The first screen a new user ever sees, and the one that blocked one.
-    ///
-    /// What it said before: "Add a machine to connect over your Tailscale network." That
-    /// assumed the reader already knew herdr runs on a computer, that a daemon has to be
-    /// installed there, and what Tailscale is — the word "herdr" did not appear anywhere
-    /// on this screen, and the page that DOES explain it was unreachable until after a
-    /// successful SSH login, i.e. visible only to people who had already solved it.
-    ///
-    /// So it now says what the app is, and gives the one command that starts everything.
+    /// The first screen a new user sees when no machines are saved yet: prerequisites and the
+    /// commands to install, pair, and start herdr.
     private var emptyState: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 7) {
@@ -4130,7 +4123,7 @@ struct TerminalHomeView: View {
                 Button("Stop agent", role: .destructive) { menuAction = .stop(row) }
                 Button("Cancel", role: .cancel) {}
             } message: { _ in
-                Text("Ends the current turn. Start again to resume.")
+                Text("Closes its pane and ends the turn. Start again to resume.")
             }
             .coversChat(stopCandidate != nil)
             .confirmationDialog(
@@ -12395,9 +12388,9 @@ struct SettingsView: View {
         return "Dinner"
     }
 
-    /// The root's footer: "herdrup mobile <version> (<build>)" with the design's one-line
-    /// stance under it. Version + build come from the bundle (MARKETING_VERSION /
-    /// CFBundleVersion), so they track the shipped build, not a hardcoded string.
+    /// The root's footer: "herdrup mobile <version> (<build>)". Version + build come from the
+    /// bundle (MARKETING_VERSION / CFBundleVersion), so they track the shipped build, not a
+    /// hardcoded string.
     private var versionFooter: some View {
         let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "-"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "-"

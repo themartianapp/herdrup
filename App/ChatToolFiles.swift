@@ -209,9 +209,11 @@ private struct ChatToolFileList: View {
             ScrollView {
                 VStack(spacing: 0) {
                     if matches.isEmpty {
-                        if !trimmedQuery.isEmpty {
-                            emptyState(loadingOlder ? "Searching older files…" : "No matching files.")
-                        }
+                        emptyState(
+                            trimmedQuery.isEmpty
+                                ? "No files yet."
+                                : (loadingOlder ? "Searching older files…" : "No matching files.")
+                        )
                     } else if viewMode == .grid {
                         LazyVGrid(columns: Self.gridColumns, spacing: 10) {
                             ForEach(matches) { message in

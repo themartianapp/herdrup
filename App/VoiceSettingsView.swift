@@ -134,7 +134,7 @@ struct VoiceSettingsView: View {
                 .settingsGroup()
                 .padding(.horizontal, DesignTokens.Space.screenInset)
 
-                Text("Key stays on this device. OpenRouter processes audio under its own rules. HerdrUp saves no audio.")
+                Text("Key syncs through iCloud Keychain, never to HerdrUp. OpenRouter processes the audio under its own rules. HerdrUp saves no audio unless you choose Save audio.")
                     .font(Typography.app(DesignTokens.Text.CardSubtitle.size))
                     .foregroundStyle(Palette.textFaint)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1006,7 +1006,7 @@ struct VoiceSettingsView: View {
                 } else {
                     loadedKeySnapshot = candidate
                     hasUserEditedWithoutSnapshot = false
-                    keyStatus = .savedEarlier("Save & test to verify the new key.")
+                    keyStatus = .savedEarlier("Previous key saved. Save & test the new one.")
                 }
             } catch let err as OpenRouterVoiceError {
                 guard !Task.isCancelled, keyOpGeneration == gen else { return }

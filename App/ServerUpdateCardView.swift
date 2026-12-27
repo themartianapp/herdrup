@@ -97,7 +97,7 @@ struct ServerUpdateCardView: View {
                 .padding(.top, 10)
                 .accessibilityIdentifier("server-update-now")
             faint("You can leave this screen.")
-        case .done(let new, _, let nowOn, let diskStale):
+        case .done(let new, let nowOn, let diskStale):
             header("checkmark.circle.fill", Palette.done, "herdr \(new) is running")
             if let line = Self.doneLine(nowOn: nowOn) {
                 dim(line)
@@ -132,7 +132,7 @@ struct ServerUpdateCardView: View {
             dim("Update failed; kept herdr \(old).")
         case .lostTrack:
             header("exclamationmark.triangle.fill", Palette.text, "Lost track of the update")
-            dim("\(host) stopped answering; check in a minute.")
+            dim("\(host) stopped answering.")
         case .downloadStopped, .noChange, .refused:
             header("exclamationmark.triangle.fill", Palette.text, "Update didn't finish")
             dim(old.isEmpty

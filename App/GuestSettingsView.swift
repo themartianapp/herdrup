@@ -54,7 +54,9 @@ struct SharedWithYouContent: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 16).padding(.vertical, 13)
             }
-            Text("Compare with \(access.ownerName) to verify this device.")
+            Text(access.accountBound
+                 ? "Compare with \(access.ownerName) to verify this device. \(access.ownerName) sees each device you use."
+                 : "Compare with \(access.ownerName) to verify this device.")
                 .font(Typography.app(13)).foregroundStyle(Palette.textFaint)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 30).padding(.top, 8)

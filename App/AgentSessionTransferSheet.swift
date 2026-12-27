@@ -186,7 +186,7 @@ struct AgentSessionTransferSheet: View {
             case .preparing:
                 progressPanel(
                     "Preparing \(target.displayName)",
-                    "Preparing \(target.displayName) transcript…"
+                    "\(source.displayName) is still running."
                 )
             case .ready:
                 readyReview(transfer)

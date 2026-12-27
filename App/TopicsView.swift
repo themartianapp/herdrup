@@ -855,17 +855,11 @@ struct TopicsPane: View {
                 .frame(height: 48).padding(.horizontal, 16)
                 .overlay(alignment: .bottom) { Rectangle().fill(Palette.hairlineQuiet).frame(height: 1) }
             }
-            if model.topics.isEmpty {
-                Color.clear
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .accessibilityIdentifier("topics-placeholder")
-            } else {
-                Text("Choose a topic.")
-                    .font(Typography.app(14)).foregroundStyle(Palette.textDim)
-                    .multilineTextAlignment(.center).padding(24)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .accessibilityIdentifier("topics-placeholder")
-            }
+            Text(model.topics.isEmpty ? "No topics yet." : "Choose a topic.")
+                .font(Typography.app(14)).foregroundStyle(Palette.textDim)
+                .multilineTextAlignment(.center).padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityIdentifier("topics-placeholder")
         }
         .background(Palette.groundMachine)
     }
@@ -1383,7 +1377,7 @@ extension TopicsList {
     }
 }
 
-/// "About topics": what a topic is, the Inbox, starting, parallel work and closing.
+/// "About topics": what a topic is, the Inbox, parallel work and closing.
 private struct AboutTopicsView: View {
     @Environment(\.dismiss) private var dismiss
 
