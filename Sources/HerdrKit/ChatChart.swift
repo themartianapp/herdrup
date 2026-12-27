@@ -193,7 +193,8 @@ public struct ChatChartModel: Equatable, Hashable, Sendable {
                let first = series.first, idx < first.values.count,
                let val = first.values[idx].numberValue {
                 let total = first.values.compactMap(\.numberValue).reduce(0, +)
-                let pct = total > 0 ? Int((val / total * 100).rounded()) : 0
+                let rawPct = (total > 0 && total.isFinite && val.isFinite) ? (val / total * 100).rounded() : 0
+                let pct = rawPct.isFinite ? Int(max(0, min(100, rawPct))) : 0
                 return "Segmented chart with \(count) parts\(unitSuffix); largest is \(labels[idx]) at \(pct)%."
             }
             return "Segmented chart with \(count) parts\(unitSuffix)."
@@ -279,40 +280,91 @@ public struct ChatTreeItem: Equatable, Hashable, Sendable {
 
 /// Pure formatting helpers shared by chart model, layout, and views.
 public enum ChatChartFormatter {
-    public static func number(_ value: Double) -> String {
+    public static let maxDecimals = 10
+
+    /// Formats a finite numeric value without losing small decimals (up to 10 places) and
+    /// without trapping on huge magnitudes (`1e20`, `1e300`, `NaN`, `Infinity`).
+    public static func number(_ value: Double, decimals: Int? = nil) -> String {
+        guard value.isFinite else { return "0" }
         if value == 0 { return "0" }
         let absVal = abs(value)
-        if absVal >= 1000 && value.rounded() == value {
-            return formatGroupedInteger(Int64(value.rounded()))
+        if absVal >= 1e15 {
+            return formatScientific(value)
         }
-        if value.rounded() == value && absVal < 1_000_000 {
-            return String(Int64(value.rounded()))
+        let rounded = value.rounded()
+        if decimals == nil, absVal < 1e15, rounded == value, let intVal = Int64(exactly: rounded) {
+            return absVal >= 1000 ? formatGroupedInteger(intVal) : String(intVal)
         }
-        if absVal >= 100 {
-            return String(format: "%.1f", value).replacingOccurrences(of: ".0", with: "")
+        let places = min(maxDecimals, max(0, decimals ?? decimalPlaces(of: absVal)))
+        if places == 0, let intVal = Int64(exactly: rounded) {
+            return absVal >= 1000 ? formatGroupedInteger(intVal) : String(intVal)
         }
-        if absVal >= 10 {
-            return trimTrailingZeros(String(format: "%.1f", value))
-        }
-        return trimTrailingZeros(String(format: "%.2f", value))
+        let formatted = String(format: "%.\(places)f", value)
+        return decimals == nil ? trimTrailingZeros(formatted) : formatted
     }
 
-    /// Compact axis tick label (`12k`, `1.5M`, `8`, `0.5`).
-    public static func axisTick(_ value: Double) -> String {
+    /// Compact axis tick label (`12k`, `1.5M`, `0.001`, `1e20`), deriving decimal precision
+    /// from `step` when provided so small steps never round distinct ticks to `0`.
+    public static func axisTick(_ value: Double, step: Double? = nil) -> String {
+        guard value.isFinite else { return "0" }
         if value == 0 { return "0" }
         let absVal = abs(value)
+        if absVal >= 1e15 {
+            return formatScientific(value)
+        }
+        if absVal >= 1_000_000_000 {
+            return trimTrailingZeros(String(format: "%.1f", value / 1_000_000_000)) + "B"
+        }
         if absVal >= 1_000_000 {
             return trimTrailingZeros(String(format: "%.1f", value / 1_000_000)) + "M"
         }
         if absVal >= 10_000 {
             return trimTrailingZeros(String(format: "%.1f", value / 1_000)) + "k"
         }
-        return number(value)
+        let stepPlaces = step.map(tickDecimals(forStep:)) ?? 0
+        let valPlaces = decimalPlaces(of: absVal)
+        let places = min(maxDecimals, max(stepPlaces, valPlaces))
+        if places == 0 {
+            return number(value)
+        }
+        return trimTrailingZeros(String(format: "%.\(places)f", value))
+    }
+
+    public static func tickDecimals(forStep step: Double) -> Int {
+        guard step.isFinite, step > 0, step < 1 else { return 0 }
+        return decimalPlaces(of: step)
+    }
+
+    public static func decimalPlaces(of absVal: Double) -> Int {
+        guard absVal.isFinite, absVal > 0, absVal.rounded() != absVal else { return 0 }
+        let s = String(format: "%.10g", absVal)
+        if let eIdx = s.firstIndex(where: { $0 == "e" || $0 == "E" }) {
+            let mantissa = s[..<eIdx]
+            let expStr = s[s.index(after: eIdx)...]
+            guard let exp = Int(expStr), exp < 0 else { return 0 }
+            let fracLen: Int
+            if let dot = mantissa.firstIndex(of: ".") {
+                fracLen = mantissa.distance(from: mantissa.index(after: dot), to: mantissa.endIndex)
+            } else {
+                fracLen = 0
+            }
+            return min(maxDecimals, -exp + fracLen)
+        }
+        guard let dot = s.firstIndex(of: ".") else { return 0 }
+        return min(maxDecimals, s.distance(from: s.index(after: dot), to: s.endIndex))
+    }
+
+    private static func formatScientific(_ value: Double) -> String {
+        let s = String(format: "%.3g", value)
+        return s.replacingOccurrences(of: "e+0", with: "e")
+            .replacingOccurrences(of: "e+", with: "e")
+            .replacingOccurrences(of: "-", with: "−")
     }
 
     private static func formatGroupedInteger(_ value: Int64) -> String {
         let neg = value < 0
-        let digits = String(value == Int64.min ? 0 : abs(value))
+        let mag = value == Int64.min ? UInt64(Int64.max) + 1 : UInt64(abs(value))
+        let digits = String(mag)
         var out = ""
         for (i, ch) in digits.reversed().enumerated() {
             if i > 0 && i % 3 == 0 { out.append(",") }
@@ -326,7 +378,7 @@ public enum ChatChartFormatter {
         var out = s
         while out.last == "0" { out.removeLast() }
         if out.last == "." { out.removeLast() }
-        return out
+        return out == "-0" || out == "−0" ? "0" : out
     }
 }
 
@@ -486,7 +538,7 @@ public enum ChatChartParser {
                 guard let parsed = parseNumericCell(raw) else { return nil }
                 if case .number(let n) = parsed {
                     anyNonGap = true
-                    if (chartType == .parts || chartType == .heatmap) && n < 0 {
+                    if (chartType == .parts || chartType == .heatmap || chartType == .stacked) && n < 0 {
                         return nil
                     }
                 }

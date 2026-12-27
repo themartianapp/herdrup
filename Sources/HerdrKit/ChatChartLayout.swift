@@ -95,17 +95,19 @@ public enum ChatChartLayoutMath {
         return ChartCurveRun(start: first, segments: segments, points: points)
     }
 
-    /// Computes clean axis domain `(min, max, ticks)`.
+    /// Computes clean axis domain `(min, max, ticks, step)`.
     /// - `mustIncludeZero`: true for bars/stacked/ranking; false for line (which still starts
     ///   at 0 unless `min >= 0` and `(max - min) < 0.25 * max`, per SPEC-charts.md).
+    /// - Uses `niceMin + Double(i) * step` with deduplication so huge values never repeat ticks.
     public static func axisScale(
         values: [Double],
         mustIncludeZero: Bool,
         allowAboveZeroWhenNarrow: Bool = false,
         targetTicks: Int = 4
-    ) -> (min: Double, max: Double, ticks: [Double]) {
-        guard let rawMin = values.min(), let rawMax = values.max() else {
-            return (0, 1, [0, 1])
+    ) -> (min: Double, max: Double, ticks: [Double], step: Double) {
+        let finite = values.filter(\.isFinite)
+        guard let rawMin = finite.min(), let rawMax = finite.max() else {
+            return (0, 1, [0, 1], 1)
         }
         var lo = rawMin
         var hi = rawMax
@@ -132,36 +134,60 @@ public enum ChatChartLayoutMath {
                 hi = 1
             } else if lo > 0 {
                 lo = 0
-                hi = hi * 1.2
+                let grown = hi * 1.2
+                hi = grown.isFinite ? grown : hi
             } else {
                 hi = 0
-                lo = lo * 1.2
+                let grown = lo * 1.2
+                lo = grown.isFinite ? grown : lo
             }
         }
 
         let span = hi - lo
+        guard span.isFinite, span > 0 else {
+            return (lo, hi, lo == hi ? [lo] : [lo, hi], 1)
+        }
         let rawStep = span / Double(max(2, targetTicks - 1))
         let step = niceNumber(rawStep, round: true)
+        guard step.isFinite, step > 0 else {
+            return (lo, hi, [lo, hi], 1)
+        }
         let niceMin = floor(lo / step) * step
         let niceMax = ceil(hi / step) * step
-
-        var ticks: [Double] = []
-        var v = niceMin
-        let limit = niceMax + step * 0.5
-        var safety = 0
-        while v <= limit && safety < 20 {
-            let snapped = abs(v) < step * 1e-6 ? 0.0 : v
-            ticks.append(snapped)
-            v += step
-            safety += 1
+        guard niceMin.isFinite, niceMax.isFinite else {
+            return (lo, hi, [lo, hi], step)
         }
-        return (niceMin, niceMax, ticks)
+
+        let rawCount = (niceMax - niceMin) / step
+        let maxSteps: Int
+        if rawCount.isFinite {
+            maxSteps = Int(max(1.0, min(20.0, rawCount.rounded())))
+        } else {
+            maxSteps = 2
+        }
+        var ticks: [Double] = []
+        ticks.reserveCapacity(maxSteps + 1)
+        for i in 0...maxSteps {
+            let v = niceMin + Double(i) * step
+            guard v.isFinite else { break }
+            let snapped = abs(v) < step * 1e-9 ? 0.0 : v
+            if ticks.last != snapped {
+                ticks.append(snapped)
+            }
+            if snapped >= niceMax - step * 1e-9 { break }
+        }
+        if ticks.isEmpty {
+            ticks = [niceMin, niceMax]
+        }
+        return (niceMin, niceMax, ticks, step)
     }
 
     private static func niceNumber(_ range: Double, round: Bool) -> Double {
-        guard range > 0 else { return 1 }
+        guard range.isFinite, range > 0 else { return 1 }
         let exp = floor(log10(range))
-        let frac = range / pow(10, exp)
+        let p = pow(10, exp)
+        guard p.isFinite, p > 0 else { return range }
+        let frac = range / p
         let niceFrac: Double
         if round {
             if frac < 1.5 { niceFrac = 1 }
@@ -174,7 +200,8 @@ public enum ChatChartLayoutMath {
             else if frac <= 5 { niceFrac = 5 }
             else { niceFrac = 10 }
         }
-        return niceFrac * pow(10, exp)
+        let result = niceFrac * p
+        return result.isFinite && result > 0 ? result : range
     }
 
     /// Selects a non-overlapping subset of indices from `0..<count` that fits `availableWidth`
@@ -186,7 +213,8 @@ public enum ChatChartLayoutMath {
         pinnedIndex: Int? = nil
     ) -> Set<Int> {
         guard count > 0 else { return [] }
-        let maxLabels = max(2, Int(floor(availableWidth / max(24, minLabelSpacing))))
+        let rawRatio = availableWidth.isFinite && minLabelSpacing.isFinite ? availableWidth / max(24, minLabelSpacing) : 2.0
+        let maxLabels = Int(max(2.0, min(Double(count), floor(rawRatio))))
         if count <= maxLabels {
             return Set(0..<count)
         }
@@ -321,7 +349,7 @@ public struct LineChartLayout: Equatable, Sendable {
         let allValues = model.series.flatMap { $0.values.compactMap(\.numberValue) }
         let isAllZero = model.isAllZero
         let scale = isAllZero
-            ? (min: 0.0, max: 1.0, ticks: [0.0])
+            ? (min: 0.0, max: 1.0, ticks: [0.0], step: 1.0)
             : ChatChartLayoutMath.axisScale(
                 values: allValues,
                 mustIncludeZero: false,
@@ -344,7 +372,7 @@ public struct LineChartLayout: Equatable, Sendable {
             GridLine(
                 value: tick,
                 y: yFor(tick),
-                label: ChatChartFormatter.axisTick(tick),
+                label: ChatChartFormatter.axisTick(tick, step: scale.step),
                 isZero: tick == 0
             )
         }
@@ -569,7 +597,7 @@ public struct BarsChartLayout: Equatable, Sendable {
 
         let allZero = model.isAllZero
         let scale = allZero
-            ? (min: 0.0, max: 1.0, ticks: [0.0])
+            ? (min: 0.0, max: 1.0, ticks: [0.0], step: 1.0)
             : ChatChartLayoutMath.axisScale(values: valuesForScale, mustIncludeZero: true, targetTicks: 4)
         let span = max(1e-9, scale.max - scale.min)
         func yFor(_ v: Double) -> Double {
@@ -843,8 +871,8 @@ public struct ScatterChartLayout: Equatable, Sendable {
         func px(_ v: Double) -> Double { plotRect.minX + plotRect.width * (v - xScale.min) / xSpan }
         func py(_ v: Double) -> Double { plotRect.minY + plotRect.height * (1.0 - (v - yScale.min) / ySpan) }
 
-        let xTicks = xScale.ticks.map { (px($0), ChatChartFormatter.axisTick($0), $0 == 0) }
-        let yTicks = yScale.ticks.map { (py($0), ChatChartFormatter.axisTick($0), $0 == 0) }
+        let xTicks = xScale.ticks.map { (px($0), ChatChartFormatter.axisTick($0, step: xScale.step), $0 == 0) }
+        let yTicks = yScale.ticks.map { (py($0), ChatChartFormatter.axisTick($0, step: yScale.step), $0 == 0) }
 
         let highlightRow = model.highlightedRowIndex
         var dots: [DotItem] = []

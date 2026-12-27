@@ -549,8 +549,9 @@ struct ChatChartView: View {
                 let usableW = max(20, geo.size.width - gap * CGFloat(max(0, values.count - 1)))
                 HStack(spacing: gap) {
                     ForEach(Array(values.enumerated()), id: \.offset) { idx, val in
-                        let segW = usableW * CGFloat(val / total)
-                        let pct = Int((val / total * 100).rounded())
+                        let segRatio = total.isFinite && total > 0 ? max(0, min(1, val / total)) : 0
+                        let segW = usableW * CGFloat(segRatio)
+                        let pct = Int((segRatio * 100).rounded())
                         let color = partColor(at: idx)
                         ZStack(alignment: .leading) {
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -573,7 +574,8 @@ struct ChatChartView: View {
             VStack(spacing: 0) {
                 ForEach(Array(chart.labels.enumerated()), id: \.offset) { idx, label in
                     let val = idx < values.count ? values[idx] : 0
-                    let pct = Int((val / total * 100).rounded())
+                    let segRatio = total.isFinite && total > 0 ? max(0, min(1, val / total)) : 0
+                    let pct = Int((segRatio * 100).rounded())
                     let raw = (series?.rawValues.indices.contains(idx) == true && !(series?.rawValues[idx].isEmpty ?? true))
                         ? (series?.rawValues[idx] ?? "")
                         : ChatChartFormatter.number(val)

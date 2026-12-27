@@ -284,4 +284,42 @@ final class ChatChartTests: XCTestCase {
         XCTAssertTrue(zeroChart.isAllZero)
         XCTAssertFalse(shortChart.isAllZero)
     }
+
+    func testSmallDecimalsAndHugeValuesNeverTruncateOrTrap() {
+        XCTAssertEqual(ChatChartFormatter.number(0.001), "0.001")
+        XCTAssertEqual(ChatChartFormatter.number(0.002), "0.002")
+        XCTAssertEqual(ChatChartFormatter.number(0.000125), "0.000125")
+        XCTAssertEqual(ChatChartFormatter.axisTick(0.001, step: 0.001), "0.001")
+        XCTAssertEqual(ChatChartFormatter.axisTick(0.002, step: 0.001), "0.002")
+        XCTAssertFalse(ChatChartFormatter.number(1e20).isEmpty)
+        XCTAssertFalse(ChatChartFormatter.axisTick(1e20).isEmpty)
+        XCTAssertEqual(ChatChartFormatter.number(.nan), "0")
+        XCTAssertEqual(ChatChartFormatter.number(.infinity), "0")
+        XCTAssertEqual(ChatChartFormatter.axisTick(-.infinity), "0")
+    }
+
+    func testAxisScaleHugeNumbersProduceDistinctBoundedTicks() {
+        let scale = ChatChartLayoutMath.axisScale(values: [0, 1e20], mustIncludeZero: true)
+        XCTAssertGreaterThanOrEqual(scale.ticks.count, 2)
+        XCTAssertLessThanOrEqual(scale.ticks.count, 21)
+        XCTAssertEqual(Set(scale.ticks).count, scale.ticks.count, "ticks must be distinct")
+
+        let tiny = ChatChartLayoutMath.axisScale(values: [0.001, 0.002, 0.003], mustIncludeZero: true)
+        let labels = tiny.ticks.map { ChatChartFormatter.axisTick($0, step: tiny.step) }
+        XCTAssertTrue(labels.contains("0.001") || labels.contains("0.002"), "small tick labels preserved: \(labels)")
+    }
+
+    func testStackedChartWithNegativeFallsBackToTable() {
+        let md = """
+        :::chart Stacked negative
+        type: stacked
+        | Q | A | B |
+        |---|---:|---:|
+        | Q1 | 10 | -2 |
+        | Q2 | 12 | 4 |
+        :::
+        """
+        let blocks = ChatMarkdown.blocks(md)
+        XCTAssertNil(firstChart(in: blocks), "stacked chart with negative value must fall back to table")
+    }
 }

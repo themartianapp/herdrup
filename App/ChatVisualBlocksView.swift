@@ -95,8 +95,7 @@ struct ChatStatsView: View {
                     .foregroundStyle(tone.ink)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text(item.label)
-                .font(Typography.app(14 * textScale))
+            ChatInlineText(markdown: item.label, size: 14 * textScale, dim: tone.dim)
                 .foregroundStyle(Palette.textDim)
                 .fixedSize(horizontal: false, vertical: true)
         }
