@@ -75,6 +75,35 @@ final class AgentListChromeTests: XCTestCase {
         }
     }
 
+    /// On iPad the voice card floats below the status bar, so the clock stays while it is open.
+    func testVoiceCardLeavesTheClockOnIPad() throws {
+        guard UIDevice.current.userInterfaceIdiom == .pad else {
+            throw XCTSkip("the card covers the status bar's row on iPhone")
+        }
+        continueAfterFailure = false
+        /// The screen once `element` is there, with the clock at its top left.
+        func screen(_ element: (XCUIApplication) -> XCUIElement,
+                    _ environment: [String: String] = [:]) throws -> ScreenPixels {
+            let app = XCUIApplication.launched(mock: "list", environment: environment)
+            XCTAssertTrue(element(app).exists(within: 15), app.debugDescription)
+            element(app).waitForSettledFrame()
+            let shot = XCUIScreen.main.screenshot()
+            attach(shot, environment.isEmpty ? "ipad-list" : "ipad-voice-card")
+            return try XCTUnwrap(ScreenPixels(shot))
+        }
+        func list() throws -> ScreenPixels { try screen { $0.buttons["New agent"].firstMatch } }
+        let clock = CGRect(x: 8, y: 3, width: 72, height: 22)
+
+        let before = try list()
+        let card = try screen({ $0.buttons["voice-command-cancel"].firstMatch },
+                              ["HERDR_MOCK_VOICE_TRANSCRIPT": "message the herdr agent hello",
+                               "HERDR_MOCK_VOICE_HOLD": "1"])
+        // A minute can pass between the two launches: the list after it then has the card's time.
+        XCTAssertTrue(try before.shareDrawn(in: clock, alsoIn: card) > 0.8
+                        || list().shareDrawn(in: clock, alsoIn: card) > 0.8,
+                      "the clock must stay readable while the voice card is open")
+    }
+
     /// Pixels, not element frames: a control's frame includes its 44 pt tap band, so it is
     /// the same either way. Just inside the capsule's left edge (no glyph there), the
     /// capsule colour must show at the controls' centre line and NOT 4 pt below the
