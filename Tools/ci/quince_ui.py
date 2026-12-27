@@ -205,7 +205,7 @@ class Runner:
         summary = Path(item["work"]) / "out" / "summary.tsv"
         text = summary.read_text() if summary.exists() else ""
         rows = [tuple(r) for r in item["rows"]]
-        self.post(item["head"], *(verdict(rows, text) if text else ("error", f"no result, exit {job.get('exit')}")))
+        self.post(item["head"], *(verdict(rows, text) if text else ("error", f"no result, {job['state']}, exit {job.get('exit')}")))
         item["job"] = None
 
     def pass_once(self):
@@ -219,8 +219,10 @@ class Runner:
                     run("fleet-job", "cancel", item["job"])
                     self.post(item["head"], "error", "cancelled: a newer push, or the pull request closed")
                 del self.prs[number]
-            elif item["job"] and jobs.get(item["job"], {}).get("state") == "exited":
-                self.finish(item, jobs[item["job"]])
+            elif item["job"]:
+                job = jobs.get(item["job"], {"state": "lost"})
+                if job["state"] != "running":               # a lost job must not hold up the runs after it
+                    self.finish(item, job)
             self.save()
         new = [(not branch.startswith(TRAIN), n, head, branch) for n, (head, branch) in heads.items() if n not in self.prs]
         artifacts = published() if new else {}

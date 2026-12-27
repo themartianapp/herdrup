@@ -137,6 +137,19 @@ class Pass(unittest.TestCase):
         self.runner().pass_once()
         self.assertEqual(self.statuses()[-1], ("a", "error"))
 
+    def test_a_lost_run_is_an_error_and_lets_the_next_one_start(self):
+        for jobs in ([{"id": "job-a", "state": "lost"}], []):
+            with self.subTest(jobs=jobs):
+                (self.dir / "state.json").unlink(missing_ok=True)
+                self.calls.clear()
+                self.jobs = []
+                self.opened = [self.pull(1, HEAD)]
+                self.runner().pass_once()
+                self.opened.append(self.pull(2, "b" * 40, "train/x"))
+                self.jobs = jobs
+                self.runner().pass_once()
+                self.assertEqual(self.statuses(), [("a", "pending"), ("a", "error"), ("b", "pending")])
+
     def test_a_newer_push_cancels_the_older_run(self):
         self.opened = [self.pull(1, HEAD)]
         self.runner().pass_once()
