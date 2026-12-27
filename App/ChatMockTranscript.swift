@@ -291,8 +291,18 @@ final class ChatMockConversation: @unchecked Sendable {
         UITestConfig.environment["HERDR_MOCK_CHAT_GROWTH"].flatMap(Int.init) ?? 0
     }
     static var grows: Bool { growthPerRefresh > 0 }
-    /// Turns of work `growthPerRefresh` appended so far.
+    /// Turns of work `growthPerRefresh` or `grow()` appended so far.
     private var grown = 0
+    /// One more turn of work, which the next refresh finds (the in-app tests).
+    func grow() {
+        lock.withLock {
+            appended.append(.work(grown))
+            grown += 1
+        }
+    }
+    /// `HERDR_MOCK_CHAT_LONG_RUN=1` (owner): one prompt before the mockup's turns that ran 900
+    /// steps, so whole older pages hold nothing but its steps.
+    private static var longRun: Bool { UITestConfig.environment["HERDR_MOCK_CHAT_LONG_RUN"] == "1" }
 
     private init(audience: Audience) {
         self.audience = audience
@@ -767,6 +777,7 @@ final class ChatMockConversation: @unchecked Sendable {
                 Self.entry("f\(n)e", at + 61_000, ["kind": "turn_end", "status": "done"]),
             ]
         }
+        if audience == .owner, Self.longRun { turns += Self.longRunPieces() }
         turns += audience == .owner ? ownerTurns() : guestTurns()
         // `HERDR_MOCK_TOPICS_SUGGEST`: the agent's topic suggestions close its newest turn, in
         // their newest state (an `after` page re-sends that turn).
@@ -795,6 +806,24 @@ final class ChatMockConversation: @unchecked Sendable {
             turns = turns.map { turn in turn.map { Self.marked($0, origins: origins) } }
         }
         return (turns, sent)
+    }
+
+    /// The long run in 45 pieces of 20 steps, the first with its prompt: a page counts each as a
+    /// turn, as herdr cuts a run that is too big for one page.
+    private static func longRunPieces() -> [[[String: Any]]] {
+        let at = fillerAt(fillerCount) + 600_000
+        return (0..<45).map { piece in
+            var entries = (0..<20).map { step in
+                let n = piece * 20 + step + 1
+                return entry("lr\(n)", at + UInt64(n) * 5_000, [
+                    "kind": "step", "tool": "bash", "status": "ok", "intent": "Sweeping seed \(n)",
+                ])
+            }
+            if piece == 0 {
+                entries.insert(entry("lru", at, ["kind": "user", "text": "Sweep every seed.", "author": "owner"]), at: 0)
+            }
+            return entries
+        }
     }
 
     /// Turn `n` of the work `growthPerRefresh` adds: a prompt, a thought, four steps and a
@@ -1355,8 +1384,10 @@ struct ChatMockTransport: HerdrTransport {
         case "gitmoot.message.show":
             return ChatMockGitmootMessages.handle(id: id, params: params)
         case "gram.get_file" where ChatMockAttachments.handles(params["id"] as? String):
+            if ChatMockAttachments.connectionIsDown { throw TransportError.closedBeforeResponse }
             return ChatMockAttachments.getFile(id: id, params: params)
         case "gram.get_file_chunk" where ChatMockAttachments.handles(params["id"] as? String):
+            if ChatMockAttachments.connectionIsDown { throw TransportError.closedBeforeResponse }
             return ChatMockAttachments.getFileChunk(id: id, params: params)
         case "agent.answer":
             return ChatMockConversation.owner.answer(id: id, params: params)
@@ -1519,6 +1550,15 @@ enum ChatMockAttachments {
     static func handles(_ messageID: String?) -> Bool {
         guard let messageID else { return false }
         return files[messageID] != nil
+    }
+
+    /// `HERDR_MOCK_CHAT_ATTACHMENTS_DROP=<seconds>`: file requests die with the connection for
+    /// that long from the first one.
+    static var connectionIsDown: Bool {
+        guard let seconds = UITestConfig.environment["HERDR_MOCK_CHAT_ATTACHMENTS_DROP"].flatMap(Double.init)
+        else { return false }
+        let backAt: Date = UITestConfig.cached { Date().addingTimeInterval(seconds) }
+        return Date() < backAt
     }
 
     static func getFile(id: String, params: [String: Any]) -> String {

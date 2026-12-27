@@ -16,6 +16,17 @@ public enum GramImagePreview {
     public static func shouldPrefetch(_ file: GramFile) -> Bool {
         file.isImage && file.size <= maxPrefetchBytes
     }
+
+    /// How long to wait before fetching a picture again when the fetch and `retries` more
+    /// failed, the last one with `error`. nil when another try gives the same answer: the host
+    /// refused the file, its data is no picture, or this device could not store it. Anything
+    /// else is the connection, and the picture is still wanted once that is back.
+    public static func prefetchRetryDelay(after error: Error, retries: Int) -> Duration? {
+        switch error {
+        case is APIError, is GramError, is DecodingError, is CocoaError: return nil
+        default: return .seconds([2, 4, 8, 15, 30][min(retries, 4)])
+        }
+    }
 }
 
 /// At most `limit` holders at a time; later `acquire` calls wait in order.
