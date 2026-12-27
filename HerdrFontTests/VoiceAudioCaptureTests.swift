@@ -89,6 +89,34 @@ final class VoiceAudioCaptureTests: XCTestCase {
         XCTAssertGreaterThan(last.rate, rest.rate)
     }
 
+    /// Proof only: the system's own voice goes on after a new speed, also after a pause.
+    @MainActor
+    func testProofTheSystemVoiceGoesOnAtANewSpeed() async throws {
+        let suite = "VoiceAudioCaptureTests.system"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let listener = ReplyListener(defaults: defaults)
+        listener.listen(id: "reply", text: "One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen")
+        listener.useDeviceVoice()
+        defer { listener.stop() }
+        for _ in 0..<8 where listener.progress == 0 { try await settle { listener.progress > 0 } }
+        XCTAssertGreaterThan(listener.progress, 0, "the voice never spoke")
+        listener.cycleSpeed()
+        let first = listener.progress
+        try await settle { listener.progress > first }
+        XCTAssertGreaterThan(listener.progress, first, "silent after a new speed")
+        listener.pause()
+        listener.cycleSpeed()
+        try await Task.sleep(nanoseconds: 500_000_000)
+        let second = listener.progress
+        XCTAssertEqual(listener.state, .paused)
+        listener.resume()
+        try await settle { listener.progress > second }
+        XCTAssertGreaterThan(listener.progress, second, "silent after Play at a new speed")
+        for _ in 0..<10 where listener.state != .idle { try await settle { listener.state == .idle } }
+        XCTAssertEqual(listener.state, .idle, "the reply must end")
+    }
+
     /// The listener hears of the voice's progress a main-actor turn later.
     @MainActor
     private func settle(_ condition: () -> Bool) async throws {
