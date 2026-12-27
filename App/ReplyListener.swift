@@ -132,10 +132,12 @@ final class ReplyListener: ObservableObject {
 
     init(
         client: ReplySpeechClient = ReplySpeechClient(),
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        speechSynthesizer: AVSpeechSynthesizer? = nil
     ) {
         self.client = client
         self.defaults = defaults
+        self.speechSynthesizer = speechSynthesizer
         let storedSpeed = defaults.object(forKey: ReplySpeechSettingsKeys.speed) as? Double
         self.speed = ReplySpeechSpeed.resolved(storedSpeed ?? ReplySpeechSpeed.defaultRate)
         self.voiceID = ReplySpeechVoice.resolvedVoiceID(defaults.string(forKey: ReplySpeechSettingsKeys.voice))
@@ -422,6 +424,7 @@ final class ReplyListener: ObservableObject {
             s.delegate = delegateBridge
             return s
         }()
+        synthesizer.delegate = delegateBridge
         speechSynthesizer = synthesizer
         speechUtteranceLength = max(1, (spoken as NSString).length)
 

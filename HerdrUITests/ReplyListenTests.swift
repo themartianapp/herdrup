@@ -166,6 +166,31 @@ final class ReplyListenTests: XCTestCase {
         add(image)
     }
 
+    /// Listen would take the microphone's audio session and put its player over the button that
+    /// stops the dictation.
+    func testListenIsOffWhileDictating() {
+        let app = launch(fixture: "1", ["HERDR_DICTATION_TIMEOUT": "1"])
+        guard let mic = reachable(app, "composer-dictation") else {
+            return XCTFail("no dictation button: \(app.debugDescription)")
+        }
+        mic.tap()
+        let stop = app.buttons["Stop dictation"].firstMatch
+        XCTAssertTrue(stop.exists(within: 5), app.debugDescription)
+
+        let player = app.descendants(matching: .any)["listen-player"].firstMatch
+        visibleListenButton(app).tap()
+        XCTAssertFalse(player.exists(within: 3), "Listen must not start over a dictation")
+        record(app, "Listen - off while dictating")
+        stop.tap()
+        // This dictation's upload fails, so its end shows as the alert.
+        let later = app.alerts["Dictation"].buttons["Later"]
+        XCTAssertTrue(later.exists(within: 5), app.debugDescription)
+        later.tap()
+
+        visibleListenButton(app).tap()
+        XCTAssertTrue(player.exists(within: 5), "Listen works again once the dictation is over")
+    }
+
     func testListenPlaysPausesStopsAndKeepsComposerDraft() {
         let app = launch(fixture: "1")
 

@@ -46,4 +46,87 @@ final class VoiceAudioCaptureTests: XCTestCase {
         defer { node.removeTap(onBus: 0) }
         XCTAssertFalse(VoiceAudioCaptureSession.installTap(on: node, tap: { _ in }))
     }
+
+    /// The device voice reads each utterance at the rate it was queued with, so the speed button
+    /// has to queue the rest of the reply again, from the word being spoken.
+    @MainActor
+    func testSpeedButtonChangesTheDeviceVoiceWhileItReads() async throws {
+        let suite = "VoiceAudioCaptureTests.speed"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let voice = SilentVoice()
+        let listener = ReplyListener(defaults: defaults, speechSynthesizer: voice)
+        listener.listen(id: "reply", text: "One two three four")
+        listener.useDeviceVoice()
+        defer { listener.stop() }
+        let whole = try XCTUnwrap(voice.queued.first)
+
+        voice.say("three")
+        try await settle { listener.progress > 0 }
+        let progress = listener.progress
+        listener.cycleSpeed()
+        XCTAssertEqual(voice.queued.count, 2, "a new speed must reach the voice that is reading")
+        let rest = try XCTUnwrap(voice.queued.last)
+        XCTAssertTrue(rest.speechString.hasPrefix("three four"), rest.speechString)
+        XCTAssertGreaterThan(rest.rate, whole.rate)
+
+        // The stopped utterance may still report its end; the reply goes on.
+        voice.delegate?.speechSynthesizer?(voice, didFinish: whole)
+        voice.say("four")
+        try await settle { listener.progress > progress }
+        XCTAssertEqual(listener.state, .playing)
+        XCTAssertGreaterThan(listener.progress, progress)
+
+        // A speed picked while paused holds from Play on.
+        listener.pause()
+        listener.cycleSpeed()
+        XCTAssertEqual(voice.queued.count, 2, "a paused reply stays silent")
+        listener.resume()
+        XCTAssertEqual(voice.queued.count, 3)
+        let last = try XCTUnwrap(voice.queued.last)
+        XCTAssertTrue(last.speechString.hasPrefix("four"), last.speechString)
+        XCTAssertGreaterThan(last.rate, rest.rate)
+    }
+
+    /// The listener hears of the voice's progress a main-actor turn later.
+    @MainActor
+    private func settle(_ condition: () -> Bool) async throws {
+        for _ in 0..<200 where !condition() {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
+}
+
+/// A synthesizer that says only what the test tells it to.
+private final class SilentVoice: AVSpeechSynthesizer {
+    private(set) var queued: [AVSpeechUtterance] = []
+    private var paused = false
+
+    override var isSpeaking: Bool { !queued.isEmpty }
+    override var isPaused: Bool { paused }
+
+    override func speak(_ utterance: AVSpeechUtterance) {
+        queued.append(utterance)
+        paused = false
+    }
+
+    override func stopSpeaking(at boundary: AVSpeechBoundary) -> Bool { true }
+
+    override func pauseSpeaking(at boundary: AVSpeechBoundary) -> Bool {
+        paused = true
+        return true
+    }
+
+    override func continueSpeaking() -> Bool {
+        paused = false
+        return true
+    }
+
+    /// Reaches `word` in the newest utterance.
+    func say(_ word: String) {
+        guard let utterance = queued.last else { return }
+        delegate?.speechSynthesizer?(self, willSpeakRangeOfSpeechString:
+            (utterance.speechString as NSString).range(of: word), utterance: utterance)
+    }
 }
