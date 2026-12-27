@@ -31,7 +31,8 @@ struct AccountLoginSheet: View {
         case linkReady      // B  — the URL is up; paste a code back
         case submitting     // B2 — a code is in flight
         case rejected       // C1 — recoverable, retry in place
-        case unconfirmed    // C2 — neither success nor failure; resolve it
+        case unconfirmed    // C2 — a code went in, neither success nor failure; resolve it
+        case failed         // C4 — never started, or timed out before a code; `status` says which
         case unsupported    // C3 — dead end, hand over the command instead
         case signedIn       // D  — which identity landed
     }
@@ -145,6 +146,7 @@ struct AccountLoginSheet: View {
         case .starting: centred { startingBoard }
         case .linkReady, .submitting, .rejected: stepsBoard
         case .unconfirmed: centred { unconfirmedBoard }
+        case .failed: centred { failedBoard }
         case .unsupported: centred { unsupportedBoard }
         case .signedIn: centred { signedInBoard }
         }
@@ -378,7 +380,8 @@ struct AccountLoginSheet: View {
                 .foregroundStyle(Palette.textDim)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 290)
-            Text("no identity after 45s · pane closed")
+            // The pane stays open and polled after the 45s; only the 10 minute limit closes it.
+            Text(paneID == nil ? "no identity after 10 min · pane closed" : "no identity after 45s · still checking")
                 .font(Typography.machine(11))
                 .foregroundStyle(Palette.textFaint)
             VStack(spacing: 8) {
@@ -386,6 +389,27 @@ struct AccountLoginSheet: View {
                 outlineControl("Try again") { Task { await start() } }
             }
             .padding(.top, 2)
+        }
+    }
+
+    // MARK: - C4 · couldn't start, or timed out before a code
+
+    /// No code was sent, so nothing can have worked: say why and offer the retry.
+    private var failedBoard: some View {
+        VStack(spacing: 14) {
+            statusMark("exclamationmark", tone: Palette.waiting)
+            Text("Couldn't sign in")
+                .font(Typography.app(17, .semibold))
+                .foregroundStyle(Palette.text)
+                .multilineTextAlignment(.center)
+            Text(status)
+                .font(Typography.app(13))
+                .lineSpacing(3)
+                .foregroundStyle(Palette.textDim)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 290)
+            inkControl("Try again") { Task { await start() } }
+                .padding(.top, 2)
         }
     }
 
@@ -550,7 +574,7 @@ struct AccountLoginSheet: View {
     @ViewBuilder
     private var methodFooter: some View {
         // C2 deliberately has none: the flow already ran, and that screen resolves it.
-        if phase != .signedIn && phase != .unsupported && phase != .unconfirmed {
+        if phase != .signedIn && phase != .unsupported && phase != .unconfirmed && phase != .failed {
             Button {
                 method = (method == .oauth) ? .setupToken : .oauth
                 Task { await start() }
@@ -622,7 +646,7 @@ struct AccountLoginSheet: View {
         } catch {
             closeActivePane()
             status = "Couldn't start sign-in — check the connection to your box and try again."
-            phase = .unconfirmed
+            phase = .failed
         }
     }
 
@@ -682,9 +706,14 @@ struct AccountLoginSheet: View {
             submitTimeoutTask?.cancel()
             submitTimeoutTask = nil
             closeActivePane(matching: pane)
-            submitting = false
-            status = "Sign-in timed out — try again."
-            phase = .unconfirmed
+            if submitting {
+                // A code is still unanswered, so it may have worked.
+                submitting = false
+                phase = .unconfirmed
+            } else {
+                status = "Sign-in timed out — try again."
+                phase = .failed
+            }
         }
     }
 
@@ -759,14 +788,15 @@ struct AccountLoginSheet: View {
     /// the spinner would simply be the last thing that ever happened. On expiry the typed
     /// code is restored rather than discarded, so a long token does not have to be pasted
     /// again.
+    ///
+    /// Only the screen changes. The pane, the scrape loop and `submitting` stay, so a slow
+    /// success or rejection still arrives, until the loop's own limit or the sheet closes.
     private func armSubmitTimeout(for submitted: String) {
         submitTimeoutTask?.cancel()
         submitTimeoutTask = Task {
             try? await Task.sleep(nanoseconds: 45_000_000_000)
             guard !Task.isCancelled, submitting, !signedIn else { return }
-            submitting = false
             if code.isEmpty { code = submitted }
-            cleanupPane()
             status = "Couldn't confirm the sign-in. Check Accounts — it may have worked."
             phase = .unconfirmed
         }
@@ -789,7 +819,7 @@ struct AccountLoginSheet: View {
     }
 
     /// Cancel background tasks and close the background pane. Idempotent: it clears `paneID`
-    /// first, so being called twice (finish/timeout → dismiss → onDisappear) closes once.
+    /// first, so being called twice (finish → dismiss → onDisappear) closes once.
     private func cleanupPane() {
         scrapeTask?.cancel()
         scrapeTask = nil
