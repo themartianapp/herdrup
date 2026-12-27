@@ -10,6 +10,7 @@ struct ChatFileQuickLookView: View {
     let url: URL
     let file: ChatFile
     var onControlsChange: ([ViewerControl]) -> Void
+    var onUnsupported: ((String) -> Void)? = nil
 
     @State private var canPreview = true
 
@@ -35,8 +36,12 @@ struct ChatFileQuickLookView: View {
         }
         .background(Palette.ground)
         .onAppear {
-            canPreview = QLPreviewController.canPreview(url as NSURL)
+            let supported = QLPreviewController.canPreview(url as NSURL)
+            canPreview = supported
             onControlsChange([])
+            if !supported {
+                onUnsupported?("This \(file.kind.displayLabel.lowercased()) cannot be previewed inline on this device.")
+            }
         }
     }
 }

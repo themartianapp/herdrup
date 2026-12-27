@@ -362,9 +362,19 @@ struct ChatFilePDFView: View {
             }.value
             guard !Task.isCancelled else { return }
             loadTask = nil
-            guard let parsed = parsedBox.value, parsed.pageCount > 0 else {
+            guard let parsed = parsedBox.value else {
                 failed = true
                 onError(.corrupted("This PDF file is damaged and could not be opened."))
+                return
+            }
+            if parsed.isLocked {
+                failed = true
+                onError(.corrupted("This PDF is password-protected and cannot be previewed here."))
+                return
+            }
+            guard parsed.pageCount > 0 else {
+                failed = true
+                onError(.corrupted("This PDF file has no readable pages."))
                 return
             }
             if parsed.pageCount > maxPages {

@@ -158,7 +158,11 @@ struct ChatFileViewer: View {
             ChatFileQuickLookView(
                 url: url,
                 file: file,
-                onControlsChange: { controls = $0 }
+                onControlsChange: { controls = $0 },
+                onUnsupported: { message in
+                    controls = []
+                    state.loadState = .unsupported(message: message)
+                }
             )
 
         case .media(let controller):
@@ -375,7 +379,7 @@ struct ChatFileViewer: View {
                     let controller = ChatFileMediaController(localURL: url, isVideo: file.kind == .video)
                     state.loadState = .media(controller)
                 } catch {
-                    state.loadState = .failed(.readFailed("Could not prepare media for playback."))
+                    state.loadState = .failed(.readFailed("Could not prepare media for playback: \(error.localizedDescription)"))
                 }
                 return
             }
@@ -422,7 +426,7 @@ struct ChatFileViewer: View {
                 return
             } catch {
                 state.rawBytes = preloadedData
-                state.loadState = .failed(.corrupted("This file is damaged and could not be opened."))
+                state.loadState = .failed(.corrupted("This file could not be opened: \(error.localizedDescription)"))
                 return
             }
             data = preloadedData
@@ -481,7 +485,7 @@ struct ChatFileViewer: View {
                 } catch let error as ChatFileLoadError {
                     state.loadState = .failed(error)
                 } catch {
-                    state.loadState = .failed(.corrupted("This table file could not be parsed."))
+                    state.loadState = .failed(.corrupted("This table file could not be parsed: \(error.localizedDescription)"))
                 }
             } else {
                 stageForQuickLook(data)
@@ -537,7 +541,7 @@ struct ChatFileViewer: View {
             state.stagedURL = url
             state.loadState = .quickLook(url)
         } catch {
-            state.loadState = .failed(.readFailed("Could not prepare file for preview."))
+            state.loadState = .failed(.readFailed("Could not prepare file for preview: \(error.localizedDescription)"))
         }
     }
 

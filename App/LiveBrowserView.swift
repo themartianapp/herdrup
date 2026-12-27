@@ -549,7 +549,7 @@ struct LiveBrowserView: View {
                     if let current = activeSite,
                        let replacement = updated.sites.first(where: { $0.port == current.port && $0.id != current.id }) {
                         activeSite = replacement
-                        bridge?.updateSiteID(replacement.id)
+                        bridge?.updateSiteID(replacement.id, upstreamPort: replacement.port)
                     }
                 }
             }
@@ -573,7 +573,7 @@ struct LiveBrowserView: View {
 
         let displayAgent = (openedByAgent?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "The agent"
 
-        switch SiteAddressParser.parse(input) {
+        switch SiteAddressParser.parse(input, activeLocalPort: activeSite?.port) {
         case .rejected(let reason):
             if userInitiated {
                 addressError = reason
@@ -637,16 +637,30 @@ struct LiveBrowserView: View {
     }
 
     private func connectToLocalSite(_ site: SiteInfo, path: String) async {
+        // When navigating within the already-connected local site (e.g. typing `/about` or
+        // `localhost:3000/about`), load the new path directly on the existing loopback bridge so
+        // cookies, storage, and Back history stay intact.
+        let safePath = path.hasPrefix("/") ? path : "/" + path
+        if activeSite?.id == site.id,
+           let port = bridge?.boundPort,
+           webController.webView != nil,
+           let directURL = URL(string: "http://127.0.0.1:\(port)\(safePath)") {
+            addressText = site.hostLabel + (safePath == "/" ? "" : safePath)
+            shareURL = URL(string: "http://\(site.hostLabel)\(safePath)")
+            webController.load(url: directURL)
+            return
+        }
+
         teardownBridge()
         // Fresh WKWebView + fresh `.nonPersistent()` data store per local site so cookies on
         // `127.0.0.1` are never shared across two different local sites/ports.
         webController.resetForNewSession()
         webViewSessionID = UUID()
         activeSite = site
-        addressText = site.hostLabel + (path == "/" ? "" : path)
-        shareURL = URL(string: "http://\(site.hostLabel)\(path)")
+        addressText = site.hostLabel + (safePath == "/" ? "" : safePath)
+        shareURL = URL(string: "http://\(site.hostLabel)\(safePath)")
 
-        let newBridge = SiteLoopbackBridge(client: client, paneID: paneID, siteID: site.id)
+        let newBridge = SiteLoopbackBridge(client: client, paneID: paneID, siteID: site.id, upstreamPort: site.port)
         newBridge.onExternalRedirect = { url in
             guard let safeURL = SiteLoopbackPolicy.validatedExternalRedirectURL(url.absoluteString) else { return }
             Task { @MainActor in
@@ -682,7 +696,7 @@ struct LiveBrowserView: View {
                 sites = updated.sites
                 if let match = updated.sites.first(where: { $0.port == current.port }) {
                     activeSite = match
-                    bridge?.updateSiteID(match.id)
+                    bridge?.updateSiteID(match.id, upstreamPort: match.port)
                 }
             }
         }

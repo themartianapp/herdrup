@@ -29,6 +29,7 @@ final class SiteLoopbackBridge: @unchecked Sendable {
     private let client: any SiteProxyClient
     private let paneID: String
     private var siteID: String
+    private var upstreamPort: Int?
     private let maxConcurrentConnections: Int
     private let maxTotalInFlightRequestBytes: Int
     private let headerReadTimeout: DispatchTimeInterval
@@ -53,6 +54,7 @@ final class SiteLoopbackBridge: @unchecked Sendable {
         client: any SiteProxyClient,
         paneID: String,
         siteID: String,
+        upstreamPort: Int? = nil,
         maxConcurrentConnections: Int = SiteLoopbackBridge.defaultMaxConcurrentConnections,
         maxTotalInFlightRequestBytes: Int = SiteLoopbackBridge.defaultMaxTotalInFlightRequestBytes,
         headerReadTimeout: DispatchTimeInterval = SiteLoopbackBridge.defaultHeaderReadTimeout,
@@ -61,6 +63,7 @@ final class SiteLoopbackBridge: @unchecked Sendable {
         self.client = client
         self.paneID = paneID
         self.siteID = siteID
+        self.upstreamPort = upstreamPort
         self.maxConcurrentConnections = max(1, maxConcurrentConnections)
         self.maxTotalInFlightRequestBytes = max(1, maxTotalInFlightRequestBytes)
         self.headerReadTimeout = headerReadTimeout
@@ -135,8 +138,13 @@ final class SiteLoopbackBridge: @unchecked Sendable {
     }
 
     /// Updates the upstream `siteID` (e.g. after a dev server restarted on the agent's machine).
-    func updateSiteID(_ newSiteID: String) {
-        lock.withLock { self.siteID = newSiteID }
+    func updateSiteID(_ newSiteID: String, upstreamPort: Int? = nil) {
+        lock.withLock {
+            self.siteID = newSiteID
+            if let upstreamPort {
+                self.upstreamPort = upstreamPort
+            }
+        }
     }
 
     /// Stops the loopback listener, cancels every active stream/connection, and closes the
@@ -417,8 +425,12 @@ final class SiteLoopbackBridge: @unchecked Sendable {
         }
 
         // Forward to herdr `site.http.stream` (raw bytes, never decompressed).
-        let (pane, site) = lock.withLock { (paneID, siteID) }
-        let forwardedHeaders = SiteLoopbackPolicy.filteredUpstreamHeaders(head.headers)
+        let (pane, site, bridgePort, upPort) = lock.withLock { (paneID, siteID, policy?.boundPort, upstreamPort) }
+        let forwardedHeaders = SiteLoopbackPolicy.filteredUpstreamHeaders(
+            head.headers,
+            bridgePort: bridgePort,
+            upstreamPort: upPort
+        )
         let bodyBase64 = body.isEmpty ? nil : body.base64EncodedString()
         let client = self.client
         let externalRedirectHandler = self.onExternalRedirect
@@ -436,6 +448,7 @@ final class SiteLoopbackBridge: @unchecked Sendable {
                 download: false
             )
             var sentHeaders = false
+            var responseAllowsBody = true
             do {
                 for try await event in stream {
                     if Task.isCancelled { break }
@@ -463,17 +476,22 @@ final class SiteLoopbackBridge: @unchecked Sendable {
                             }
                             return
                         }
-                        let headerBlock = SiteLoopbackPolicy.buildChunkedResponseHead(status: status, headers: headers)
+                        responseAllowsBody = SiteLoopbackPolicy.responseHasBody(status: status, method: head.method)
+                        let headerBlock = SiteLoopbackPolicy.buildChunkedResponseHead(
+                            status: status,
+                            headers: headers,
+                            method: head.method
+                        )
                         sentHeaders = true
                         try await Self.sendAsync(connection, data: headerBlock)
 
                     case .chunk(let data):
-                        guard sentHeaders, !data.isEmpty else { continue }
+                        guard sentHeaders, responseAllowsBody, !data.isEmpty else { continue }
                         let frame = Self.chunkFrame(data)
                         try await Self.sendAsync(connection, data: frame)
 
                     case .end:
-                        if sentHeaders {
+                        if sentHeaders && responseAllowsBody {
                             try await Self.sendAsync(connection, data: Data("0\r\n\r\n".utf8))
                         }
                         connection.cancel()
@@ -492,7 +510,9 @@ final class SiteLoopbackBridge: @unchecked Sendable {
                     }
                 }
                 if sentHeaders {
-                    try? await Self.sendAsync(connection, data: Data("0\r\n\r\n".utf8))
+                    if responseAllowsBody {
+                        try? await Self.sendAsync(connection, data: Data("0\r\n\r\n".utf8))
+                    }
                 } else {
                     self?.sendSimpleResponse(connection, status: 502, reason: "Bad Gateway", body: "Site closed before responding.")
                 }
@@ -535,8 +555,12 @@ final class SiteLoopbackBridge: @unchecked Sendable {
             return
         }
 
-        let (pane, site) = lock.withLock { (paneID, siteID) }
-        let forwardedHeaders = SiteLoopbackPolicy.filteredUpstreamHeaders(head.headers)
+        let (pane, site, bridgePort, upPort) = lock.withLock { (paneID, siteID, policy?.boundPort, upstreamPort) }
+        let forwardedHeaders = SiteLoopbackPolicy.filteredUpstreamHeaders(
+            head.headers,
+            bridgePort: bridgePort,
+            upstreamPort: upPort
+        )
         let client = self.client
 
         let task = Task { [weak self] in

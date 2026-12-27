@@ -348,6 +348,112 @@ final class SiteProxyTests: XCTestCase {
         XCTAssertEqual(forwarded, [SiteHeader(name: "Accept", value: "text/html")])
     }
 
+    func testSameOriginFormPostWithNullOriginAndUpstreamOriginRefererRewrite() {
+        var policy = SiteLoopbackPolicy(
+            boundPort: 49152,
+            cookieSuffix: "tab1",
+            cookieValue: "secret-cookie-value-1",
+            startToken: "one-time-token-1"
+        )
+        let host = ("Host", "127.0.0.1:49152")
+        let cookie = ("Cookie", "__herdr_site_tab1=secret-cookie-value-1; csrftoken=abc123")
+
+        // Same-origin HTML form POST under `Referrer-Policy: no-referrer` sends `Origin: null`
+        // plus `Sec-Fetch-Site: same-origin` and the per-tab cookie -> MUST be allowed.
+        XCTAssertEqual(
+            policy.evaluate(
+                path: "/admin/login/",
+                headers: [host, ("Origin", "null"), ("Sec-Fetch-Site", "same-origin"), cookie]
+            ),
+            .allow
+        )
+
+        // `Origin: null` with `Sec-Fetch-Site: cross-site`, `same-site`, `none`, or absent -> MUST be denied.
+        for sfs in ["cross-site", "same-site", "none"] {
+            guard case .deny(403, _) = policy.evaluate(
+                path: "/admin/login/",
+                headers: [host, ("Origin", "null"), ("Sec-Fetch-Site", sfs), cookie]
+            ) else {
+                return XCTFail("Expected 403 for Origin: null with Sec-Fetch-Site: \(sfs)")
+            }
+        }
+        guard case .deny(403, _) = policy.evaluate(
+            path: "/__herdr_start/one-time-token-1",
+            headers: [host, ("Origin", "null"), ("Sec-Fetch-Site", "same-origin")]
+        ) else {
+            return XCTFail("Expected 403 for Origin: null on start URL")
+        }
+
+        // Upstream Origin/Referer rewriting maps `Origin: null`, `http://127.0.0.1:49152`, and
+        // `Referer: http://127.0.0.1:49152/admin/login/` to `http://localhost:8000` so Django CSRF passes.
+        let rewrittenNull = policy.filteredUpstreamHeaders([
+            ("Origin", "null"),
+            ("Referer", "http://127.0.0.1:49152/admin/login/?next=/admin/"),
+            cookie,
+        ], upstreamPort: 8000)
+        XCTAssertEqual(rewrittenNull, [
+            SiteHeader(name: "Origin", value: "http://localhost:8000"),
+            SiteHeader(name: "Referer", value: "http://localhost:8000/admin/login/?next=/admin/"),
+            SiteHeader(name: "Cookie", value: "csrftoken=abc123"),
+        ])
+
+        let rewrittenSameOrigin = policy.filteredUpstreamHeaders([
+            ("Origin", "http://127.0.0.1:49152"),
+            ("Referer", "https://evil.example/phish"),
+        ], upstreamPort: 8000)
+        XCTAssertEqual(rewrittenSameOrigin, [
+            SiteHeader(name: "Origin", value: "http://localhost:8000"),
+        ])
+    }
+
+    func testTypedRelativePathAndBodylessResponsesAndSetCookieSanitization() {
+        // Typed relative path resolves against activeLocalPort, and rejects protocol-relative `//`.
+        XCTAssertEqual(
+            SiteAddressParser.parse("/about?tab=1", activeLocalPort: 3000),
+            .localPort(port: 3000, path: "/about?tab=1")
+        )
+        if case .rejected = SiteAddressParser.parse("/about", activeLocalPort: nil) {
+        } else {
+            XCTFail("Expected rejection for /about without an active local site")
+        }
+        if case .rejected = SiteAddressParser.parse("//evil.example/x", activeLocalPort: 3000) {
+        } else {
+            XCTFail("Expected rejection for protocol-relative //evil.example/x")
+        }
+
+        // 204, 304, and HEAD responses must not emit Transfer-Encoding: chunked.
+        XCTAssertFalse(SiteLoopbackPolicy.responseHasBody(status: 204, method: "GET"))
+        XCTAssertFalse(SiteLoopbackPolicy.responseHasBody(status: 304, method: "GET"))
+        XCTAssertFalse(SiteLoopbackPolicy.responseHasBody(status: 200, method: "HEAD"))
+        XCTAssertTrue(SiteLoopbackPolicy.responseHasBody(status: 200, method: "GET"))
+
+        let head304 = String(
+            decoding: SiteLoopbackPolicy.buildChunkedResponseHead(status: 304, headers: [
+                SiteHeader(name: "ETag", value: "\"v1\""),
+            ]),
+            as: UTF8.self
+        )
+        XCTAssertFalse(head304.lowercased().contains("transfer-encoding: chunked"))
+        XCTAssertTrue(head304.contains("ETag: \"v1\"\r\n"))
+
+        // Upstream gzip/br Content-Encoding and non-HttpOnly Set-Cookie survive; Domain=localhost is stripped;
+        // upstream cannot clobber `__herdr_site_*`.
+        let head200 = String(
+            decoding: SiteLoopbackPolicy.buildChunkedResponseHead(status: 200, headers: [
+                SiteHeader(name: "Content-Encoding", value: "gzip"),
+                SiteHeader(name: "Set-Cookie", value: "csrftoken=xyz; Domain=localhost; Path=/; SameSite=Lax"),
+                SiteHeader(name: "Set-Cookie", value: "sessionid=sec; HttpOnly; Path=/"),
+                SiteHeader(name: "Set-Cookie", value: "__herdr_site_tab1=forged; Path=/"),
+            ]),
+            as: UTF8.self
+        )
+        XCTAssertTrue(head200.contains("Content-Encoding: gzip\r\n"))
+        XCTAssertTrue(head200.contains("Set-Cookie: csrftoken=xyz; Path=/; SameSite=Lax\r\n"))
+        XCTAssertTrue(head200.contains("Set-Cookie: sessionid=sec; HttpOnly; Path=/\r\n"))
+        XCTAssertFalse(head200.lowercased().contains("domain=localhost"))
+        XCTAssertFalse(head200.contains("__herdr_site_tab1=forged"))
+    }
+
     func testApplyToolRequestRefusesBlockedAndSecretPaths() {
         var state = SidePanelState()
         for bad in ["/etc/passwd", "/Users/owner/.ssh/id_rsa", "/work/.env", "file:///etc/hosts"] {

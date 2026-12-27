@@ -303,6 +303,7 @@ struct LiveBrowserWebView: UIViewRepresentable {
         webView.allowsBackForwardNavigationGestures = true
         webView.allowsLinkPreview = false
         webView.isOpaque = true
+        context.coordinator.observeWebView(webView)
         context.coordinator.observeScrollView(webView.scrollView)
         #if DEBUG
         SnapshotStress.track(webView)
@@ -322,6 +323,11 @@ struct LiveBrowserWebView: UIViewRepresentable {
         var onExternalNavigationAttempt: ((URL) -> Void)?
         private var scrollOffsetObs: NSKeyValueObservation?
         private var zoomScaleObs: NSKeyValueObservation?
+        private var urlObs: NSKeyValueObservation?
+        private var canGoBackObs: NSKeyValueObservation?
+        private var canGoForwardObs: NSKeyValueObservation?
+        private var isLoadingObs: NSKeyValueObservation?
+        private var titleObs: NSKeyValueObservation?
 
         init(
             controller: LiveBrowserWebViewController,
@@ -331,6 +337,20 @@ struct LiveBrowserWebView: UIViewRepresentable {
             self.controller = controller
             self.pinnedLoopbackPort = pinnedLoopbackPort
             self.onExternalNavigationAttempt = onExternalNavigationAttempt
+        }
+
+        func observeWebView(_ webView: WKWebView) {
+            let sync: (WKWebView) -> Void = { [weak self] wv in
+                guard let controller = self?.controller else { return }
+                Task { @MainActor in
+                    controller.syncState(from: wv)
+                }
+            }
+            urlObs = webView.observe(\.url, options: [.new]) { wv, _ in sync(wv) }
+            canGoBackObs = webView.observe(\.canGoBack, options: [.new]) { wv, _ in sync(wv) }
+            canGoForwardObs = webView.observe(\.canGoForward, options: [.new]) { wv, _ in sync(wv) }
+            isLoadingObs = webView.observe(\.isLoading, options: [.new]) { wv, _ in sync(wv) }
+            titleObs = webView.observe(\.title, options: [.new]) { wv, _ in sync(wv) }
         }
 
         func observeScrollView(_ scrollView: UIScrollView) {

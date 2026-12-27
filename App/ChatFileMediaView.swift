@@ -366,6 +366,9 @@ struct ChatFileMediaView: View {
                 onControlsChange(controller.makeControls())
             }
             onControlsChange(controller.makeControls())
+            if let message = controller.failureMessage {
+                onError(.corrupted(message))
+            }
         }
         .onChange(of: controller.failureMessage) { _, message in
             if let message {

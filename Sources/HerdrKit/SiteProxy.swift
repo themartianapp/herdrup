@@ -584,7 +584,7 @@ public enum SiteAddressParser {
     /// `blob:` and other non-web schemes are always refused.
     private static let allowedSchemes: Set<String> = ["http", "https"]
 
-    public static func parse(_ rawInput: String) -> SiteAddressTarget {
+    public static func parse(_ rawInput: String, activeLocalPort: Int? = nil) -> SiteAddressTarget {
         let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             return .rejected(reason: "Enter a web address or localhost:port.")
@@ -592,6 +592,17 @@ public enum SiteAddressParser {
         // Reject embedded control characters or whitespace.
         if trimmed.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F || CharacterSet.whitespacesAndNewlines.contains($0) }) {
             return .rejected(reason: "Invalid address.")
+        }
+
+        // Typed relative path (e.g. `/about` or `/items/5?q=1`) navigates on the active local site.
+        if trimmed.hasPrefix("/") {
+            guard !trimmed.hasPrefix("//"), !trimmed.hasPrefix("/\\"), !trimmed.contains("\\") else {
+                return .rejected(reason: "Enter a valid web address.")
+            }
+            if let port = activeLocalPort, port >= 1 && port <= 65535 {
+                return .localPort(port: port, path: trimmed)
+            }
+            return .rejected(reason: "Enter a valid web address.")
         }
 
         // Check explicit scheme if present before any `/` or `?` or `#`, distinguishing `localhost:5173`.
@@ -864,11 +875,22 @@ public struct SiteLoopbackPolicy: Sendable {
     }
 
     /// Filters incoming client headers before forwarding to the upstream dev server.
-    public static func filteredUpstreamHeaders(_ headers: [(name: String, value: String)]) -> [SiteHeader] {
+    ///
+    /// When `upstreamPort` is provided, rewrites same-origin `Origin` (`http://127.0.0.1:<bridgePort>`
+    /// or `null` from a `Referrer-Policy: no-referrer` form POST) and `Referer` to
+    /// `http://localhost:<upstreamPort>` so upstream CSRF checks (e.g. Django) match `Host`.
+    public static func filteredUpstreamHeaders(
+        _ headers: [(name: String, value: String)],
+        bridgePort: UInt16? = nil,
+        upstreamPort: Int? = nil
+    ) -> [SiteHeader] {
         let strip: Set<String> = [
             "host", "connection", "proxy-connection", "keep-alive", "transfer-encoding", "content-length", "upgrade",
             "sec-websocket-key", "sec-websocket-version", "sec-websocket-extensions", "sec-websocket-protocol",
         ]
+        let upstreamOrigin = upstreamPort.map { "http://localhost:\($0)" }
+        let bridgeOrigin = bridgePort.map { "http://127.0.0.1:\($0)" }
+
         return headers.compactMap { pair in
             guard isValidHeaderName(pair.name), isValidHeaderValue(pair.value) else { return nil }
             let lower = pair.name.lowercased()
@@ -882,14 +904,85 @@ public struct SiteLoopbackPolicy: Sendable {
                     .joined(separator: "; ")
                 return filtered.isEmpty ? nil : SiteHeader(name: pair.name, value: filtered)
             }
+            if lower == "origin", let upstreamOrigin {
+                let val = pair.value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if val == "null" || (bridgeOrigin != nil && val == bridgeOrigin) {
+                    return SiteHeader(name: pair.name, value: upstreamOrigin)
+                }
+                return nil
+            }
+            if lower == "referer", let upstreamOrigin, let bridgeOrigin {
+                let trimmed = pair.value.trimmingCharacters(in: .whitespacesAndNewlines)
+                let lowered = trimmed.lowercased()
+                if lowered == bridgeOrigin {
+                    return SiteHeader(name: pair.name, value: upstreamOrigin + "/")
+                }
+                if lowered.hasPrefix(bridgeOrigin + "/") {
+                    let suffix = trimmed.dropFirst(bridgeOrigin.count)
+                    return SiteHeader(name: pair.name, value: upstreamOrigin + suffix)
+                }
+                return nil
+            }
             return SiteHeader(name: pair.name, value: pair.value)
         }
     }
 
-    /// Serializes a chunked HTTP/1.1 response head for the loopback bridge, dropping invalid headers,
+    /// Convenience instance overload using this policy's `boundPort`.
+    public func filteredUpstreamHeaders(
+        _ headers: [(name: String, value: String)],
+        upstreamPort: Int?
+    ) -> [SiteHeader] {
+        Self.filteredUpstreamHeaders(headers, bridgePort: boundPort, upstreamPort: upstreamPort)
+    }
+
+    /// Whether an HTTP/1.1 response for `(status, method)` may carry a message body
+    /// (RFC 7230 §3.3.3: `1xx`, `204`, `304`, and responses to `HEAD` must not send a body
+    /// or `Transfer-Encoding: chunked`).
+    public static func responseHasBody(status: Int, method: String = "GET") -> Bool {
+        if method.uppercased() == "HEAD" { return false }
+        if (100...199).contains(status) || status == 204 || status == 304 { return false }
+        return true
+    }
+
+    /// Sanitizes an upstream `Set-Cookie` header for `127.0.0.1:<port>`:
+    /// - Drops any cookie attempting to clobber our internal `__herdr_site_*` auth cookie.
+    /// - Strips `Domain=localhost` / `Domain=.localhost` / `Domain=127.0.0.1` so `WKWebView`
+    ///   accepts the site's cookies (keeping non-`HttpOnly` cookies readable via `document.cookie`
+    ///   and `HttpOnly` cookies hidden).
+    public static func sanitizeUpstreamSetCookie(_ value: String) -> String? {
+        let parts = value.split(separator: ";", omittingEmptySubsequences: false)
+        guard let first = parts.first else { return nil }
+        let pair = first.trimmingCharacters(in: .whitespaces)
+        guard let eq = pair.firstIndex(of: "=") else { return nil }
+        let name = pair[..<eq].trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty, !name.lowercased().hasPrefix("__herdr_site_") else {
+            return nil
+        }
+        var kept: [String] = [pair]
+        for rawAttr in parts.dropFirst() {
+            let attr = rawAttr.trimmingCharacters(in: .whitespaces)
+            guard !attr.isEmpty else { continue }
+            if let attrEq = attr.firstIndex(of: "=") {
+                let attrName = attr[..<attrEq].trimmingCharacters(in: .whitespaces).lowercased()
+                let attrVal = attr[attr.index(after: attrEq)...].trimmingCharacters(in: .whitespaces).lowercased()
+                if attrName == "domain" && (attrVal == "localhost" || attrVal == ".localhost" || attrVal == "127.0.0.1") {
+                    continue
+                }
+            }
+            kept.append(attr)
+        }
+        return kept.joined(separator: "; ")
+    }
+
+    /// Serializes an HTTP/1.1 response head for the loopback bridge, dropping invalid headers,
     /// stripping hop-by-hop/overridden headers after token validation, preserving non-frame-ancestors
-    /// site CSP directives, and always enforcing `securityResponseHeaders` (`frame-ancestors 'none'`).
-    public static func buildChunkedResponseHead(status: Int, headers: [SiteHeader]) -> Data {
+    /// site CSP directives, sanitizing upstream `Set-Cookie`, and always enforcing
+    /// `securityResponseHeaders` (`frame-ancestors 'none'`).
+    public static func buildChunkedResponseHead(
+        status: Int,
+        headers: [SiteHeader],
+        method: String = "GET"
+    ) -> Data {
         let strip: Set<String> = [
             "transfer-encoding", "content-length", "connection", "keep-alive",
             "referrer-policy", "x-content-type-options",
@@ -906,12 +999,20 @@ public struct SiteLoopbackPolicy: Sendable {
                 }
                 continue
             }
+            if lk == "set-cookie" {
+                if let cleaned = sanitizeUpstreamSetCookie(h.value) {
+                    out += "Set-Cookie: \(cleaned)\r\n"
+                }
+                continue
+            }
             out += "\(h.name): \(h.value)\r\n"
         }
         for (k, v) in securityResponseHeaders {
             out += "\(k): \(v)\r\n"
         }
-        out += "Transfer-Encoding: chunked\r\n"
+        if responseHasBody(status: safeStatus, method: method) {
+            out += "Transfer-Encoding: chunked\r\n"
+        }
         out += "Connection: close\r\n\r\n"
         return Data(out.utf8)
     }
@@ -958,22 +1059,32 @@ public struct SiteLoopbackPolicy: Sendable {
         }
 
         // 2. Refuse `Sec-Fetch-Site: cross-site`.
-        if let sfs = secFetchSiteValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-           sfs == "cross-site" {
+        let normalizedSFS = secFetchSiteValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normalizedSFS == "cross-site" {
             return .deny(status: 403, reason: "cross-site request refused")
         }
 
-        // 3. Refuse foreign or `null` `Origin` (allow absent or exact `http://127.0.0.1:<boundPort>`).
+        // 3. Refuse foreign `Origin` (allow absent, exact `http://127.0.0.1:<boundPort>`, or
+        //    `Origin: null` ONLY when `Sec-Fetch-Site: same-origin` so ordinary HTML form POSTs
+        //    under `Referrer-Policy: no-referrer` succeed while cross-site / sandboxed `Origin: null`
+        //    requests remain blocked).
         let expectedOrigin = "http://127.0.0.1:\(boundPort)"
-        if let origin = originValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+        let normalizedOrigin = originValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let origin = normalizedOrigin,
            !origin.isEmpty,
            origin != expectedOrigin {
-            return .deny(status: 403, reason: "foreign origin refused")
+            let allowedNullFormPost = (origin == "null" && normalizedSFS == "same-origin")
+            if !allowedNullFormPost {
+                return .deny(status: 403, reason: "foreign origin refused")
+            }
         }
 
         // 4. One-time start URL handshake.
         let pathOnly = path.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? path
         if pathOnly.hasPrefix("/__herdr_start/") {
+            if normalizedOrigin == "null" {
+                return .deny(status: 403, reason: "foreign origin refused")
+            }
             let supplied = String(pathOnly.dropFirst("/__herdr_start/".count))
             guard !startTokenConsumed, Self.constantTimeEquals(supplied, startToken) else {
                 return .deny(status: 403, reason: "invalid or replayed start token")

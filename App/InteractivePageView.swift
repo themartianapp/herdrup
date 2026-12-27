@@ -570,11 +570,15 @@ struct InteractivePageWebView: UIViewRepresentable {
             store.compileContentRuleList(
                 forIdentifier: identifier,
                 encodedContentRuleList: ruleJSON
-            ) { [weak web, weak coordinator] list, _ in
+            ) { [weak web, weak coordinator] list, error in
                 Task { @MainActor in
                     guard let web, let coordinator, !coordinator.isTornDown else { return }
                     guard let list else {
-                        coordinator.failClosed("This page couldn't be displayed safely, so it wasn't shown.")
+                        let detail = error?.localizedDescription ?? ""
+                        let msg = detail.isEmpty
+                            ? "This page couldn't be displayed safely, so it wasn't shown."
+                            : "This page couldn't be displayed safely (\(detail)), so it wasn't shown."
+                        coordinator.failClosed(msg)
                         return
                     }
                     web.configuration.userContentController.add(list)
@@ -761,7 +765,9 @@ struct InteractivePageWebView: UIViewRepresentable {
             let nsError = error as NSError
             if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled { return }
             if nsError.domain == "WebKitErrorDomain" && nsError.code == 102 { return }
-            onStateChange?(.loadError("This page couldn't be loaded."))
+            let detail = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            let msg = detail.isEmpty ? "This page couldn't be loaded." : "This page couldn't be loaded: \(detail)"
+            onStateChange?(.loadError(msg))
         }
 
         private func measureHeight(in webView: WKWebView) {
