@@ -438,6 +438,15 @@ final class AskFormSelectionsTests: XCTestCase {
         ])
     }
 
+    /// #947: an optional question left blank still names itself above "You answered 0 of 1".
+    func testAnsweredSummaryKeepsTheQuestionWhenItWasLeftBlank() {
+        let form = AskForm(fields: [AskFormField(name: "notes", kind: .text, title: "Anything else?", optional: true)])
+        let blank = form.answeredSummary(answers: [])
+        XCTAssertEqual(blank.heading, "Anything else?")
+        XCTAssertEqual(blank.rows, [])
+        XCTAssertEqual(form.answeredSummary(answers: [AskFormAnswer(name: "notes", question: "Anything else?", answer: "")]), blank)
+    }
+
     func testAnsweredSummaryMultiQuestionWithAndWithoutIntro() {
         let fields = [
             AskFormField(name: "where", kind: .choice, title: "Where to build",
@@ -554,8 +563,11 @@ final class AskFormStoreTests: XCTestCase {
 
     /// `sent_unconfirmed`: the card shows what was sent, not as omp's answer, until the
     /// transcript's `form_answer` arrives and replaces it.
+    /// The card confirms it with one success buzz, not a second when omp records it (#1016).
     func testUnconfirmedFormAnswerShowsSentUntilTheTranscriptAnswers() async throws {
         var answered = false
+        var phases: [AskFormCardPhase] = []
+        func confirmations() -> Int { zip(phases, phases.dropFirst()).filter { $1 != $0 && $1.confirmsAnswer(after: $0) }.count }
         let recorded = #"{"id":"a1","ts_ms":1,"kind":"ask","questions":[],"form":\#(AskFormDecodingTests.formJSON),"form_answer":[{"name":"where","question":"Where to build","answer":"Hide lenscale.ai now"}],"form_status":"answered","answer":["Where to build: Hide lenscale.ai now"]}"#
         let transport = RecordingTransport { _, _ in
             answered ? Self.page(recorded, pendingAsk: "null") : Self.page(Self.askEntry, pendingAsk: Self.pending)
@@ -563,12 +575,17 @@ final class AskFormStoreTests: XCTestCase {
         let client = HerdrClient(transport: transport)
         let store = TranscriptStore(target: "w1:p1")
         await store.refresh(client: client)
+        guard case .ask(_, let open, let live)? = store.turns.last?.items.last else { return XCTFail("no ask") }
+        phases.append(AskFormCardPhase(ask: open, canFill: live != nil))
+        XCTAssertEqual(phases, [.open])
         let sent = [AskFormAnswer(name: "where", question: "Where to build", answer: "Hide lenscale.ai now")]
         store.noteFormAnswered(askID: "a1", answers: sent, confirmed: false)
         guard case .ask(_, let waiting, let pending)? = store.turns.last?.items.last else { return XCTFail("no ask") }
         XCTAssertNil(pending, "no stepper once sent")
         XCTAssertEqual(waiting.sentFormAnswer, sent)
         XCTAssertNil(waiting.formAnswer, "not shown as omp's answer before omp records it")
+        phases.append(AskFormCardPhase(ask: waiting, canFill: pending != nil))
+        XCTAssertEqual(confirmations(), 1, "accepted: one buzz")
 
         // A refresh still reporting the form open keeps "Sent".
         await store.refresh(client: client)
@@ -581,6 +598,10 @@ final class AskFormStoreTests: XCTestCase {
         XCTAssertNil(done.sentFormAnswer)
         XCTAssertEqual(done.formAnswer, sent)
         XCTAssertEqual(done.formStatus, .answered)
+        phases.append(AskFormCardPhase(ask: done, canFill: false))
+        XCTAssertEqual(phases, [.open, .sent, .answered])
+        XCTAssertEqual(confirmations(), 1, "omp recording a sent answer does not buzz again")
+        XCTAssertTrue(AskFormCardPhase.answered.confirmsAnswer(after: .open), "answered in one step still buzzes")
     }
 
     /// A stale `pending_ask` for a form that already timed out adds no live stepper.
