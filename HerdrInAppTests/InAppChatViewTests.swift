@@ -226,8 +226,14 @@ final class InAppChatViewTests: InAppTestCase {
         let name = "single-hud-capture.png"
         for _ in 0..<12 where node(label: name)?.isVisible != true {
             try await hammer.fingerSwipe(at: chat.frame, direction: .down, distance: 200, duration: 0.3)
+            // At rest before the next look: swipes on a moving chat add up and fly past the picture.
+            for _ in 0..<30 {
+                let before = allNodes().map(\.frame)
+                try await Task.sleep(for: .milliseconds(100))
+                if allNodes().map(\.frame) == before { break }
+            }
         }
-        XCTAssertEqual(node(label: name)?.isVisible, true, "the message with one picture should be on screen")
+        assertFound(node { $0.label == name && $0.isVisible }, "the message with one picture should be on screen")
 
         assertHolds(await waitUntilTrue(timeout: 10) {
             ChatAttachmentThumbnailCache.image(for: "gram-att-single") != nil
