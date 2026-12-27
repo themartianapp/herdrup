@@ -1083,9 +1083,19 @@ describe("usage ping", () => {
   });
 
   it("accepts every client in the contract and a 32-character version and build", async () => {
-    const apps = ["ios", "ipados", "macos-catalyst", "desktop-macos", "desktop-linux", "desktop-windows", "web"];
+    const apps = ["ios", "ipados", "macos-catalyst", "android", "desktop-macos", "desktop-linux", "desktop-windows", "web"];
     for (const app of apps) expect((await ping(validPing({ app, version: "v".repeat(32), build: "9".repeat(32) }))).status).toBe(204);
     expect(writes.mock.calls.map(([point]) => point?.blobs?.[0])).toEqual(apps);
+  });
+
+  it("accepts a ping from the Android app and still refuses unknown apps", async () => {
+    const body = validPing({ app: "android", version: "0.1.2-preview.33", build: "0.1.2-preview.33" });
+    const response = await ping(body);
+    expect(response.status).toBe(204);
+    expect(writes.mock.calls).toEqual([[{ indexes: [body.install], blobs: ["android", "0.1.2-preview.33", "0.1.2-preview.33"], doubles: [1] }]]);
+    writes.mockClear();
+    for (const app of ["Android", "android-arm64", "android "]) expect((await ping(validPing({ app }))).status).toBe(400);
+    expect(writes).not.toHaveBeenCalled();
   });
 
   it("accepts a ping from the guest web and still refuses unknown apps", async () => {
@@ -1110,7 +1120,7 @@ describe("usage ping", () => {
       validPing({ install: `${newInstall().slice(2)}==` }),
       validPing({ install: `${newInstall().slice(1)}+` }),
       validPing({ install: 42 }),
-      validPing({ app: "android" }),
+      validPing({ app: "freebsd" }),
       validPing({ app: "iOS" }),
       noApp,
       validPing({ version: "" }),
