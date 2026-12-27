@@ -242,14 +242,14 @@ struct WebAccessApprovalSheet: View {
         }
         .background(Palette.ground.opacity(0.5), in: RoundedRectangle(cornerRadius: 14))
         .clipped()
-        .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: open)
-        .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: model.scope)
+        .animation(AppMotion.smoothMove(reduceMotion: reduceMotion), value: open)
+        .animation(AppMotion.smoothMove(reduceMotion: reduceMotion), value: model.scope)
         .disabled(model.phase == .working || model.unsure)
     }
 
     private func rowHeader(_ row: Row, _ title: String, value: String) -> some View {
         Button {
-            withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) { open = open == row ? nil : row }
+            withAnimation(AppMotion.smoothMove(reduceMotion: reduceMotion)) { open = open == row ? nil : row }
         } label: {
             HStack(spacing: 12) {
                 Text(title).font(Typography.app(15)).foregroundStyle(Palette.textDim)
@@ -260,7 +260,7 @@ struct WebAccessApprovalSheet: View {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 13, weight: .semibold)).foregroundStyle(Palette.textFaint)
                     .rotationEffect(.degrees(open == row ? 180 : 0))
-                    .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: open == row)
+                    .animation(AppMotion.snappyMove(reduceMotion: reduceMotion), value: open == row)
             }
             .padding(.horizontal, 14).padding(.vertical, 14)
             .contentShape(Rectangle())
