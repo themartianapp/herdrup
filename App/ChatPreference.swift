@@ -13,6 +13,15 @@ enum ChatPreference {
     static let terminal = "terminal"
     static let defaultValue = chat
 
+    /// Whether chat shows every step with raw tool names, commands and paths.
+    /// Default is false (simple view: one quiet plain-word summary line per work group).
+    static let showDetailsKey = "chat.showDetails"
+    static let defaultShowDetails = false
+
+    static var showDetails: Bool {
+        UserDefaults.standard.bool(forKey: showDetailsKey)
+    }
+
     /// The page's switch position.
     enum Mode: Equatable {
         case topics, chat, terminal

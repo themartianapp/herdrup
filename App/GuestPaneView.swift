@@ -83,6 +83,8 @@ struct GuestPaneView: View {
     @State private var chatDefaulted = false
     /// The host serves omp agents' topics (its pong's `agent_topics`).
     @State private var topicsCapable = false
+    /// Device-wide preference: show every step, command and path in chat (default: simple view).
+    @AppStorage(ChatPreference.showDetailsKey) private var showDetails = ChatPreference.defaultShowDetails
     /// The host advertises `guest_tools`: Chat tools panel (Preview, Terminal, Prompts, Files)
     /// and full transcript details (file links, subagent/review sheets, CI check detail/links,
     /// prompt history) for this granted agent.
@@ -873,6 +875,15 @@ struct GuestPaneView: View {
                         if showingChat { chatFontSize = ChatTextSize.defaultPoints }
                         else { terminalFontSize = GuestTerminalSize.defaultPoints }
                     })
+            }
+            if showingChat {
+                Button {
+                    showDetails.toggle()
+                } label: {
+                    Label(showDetails ? "Hide details" : "Show details",
+                          systemImage: showDetails ? "text.line.first.and.arrowtriangle.forward" : "list.bullet")
+                }
+                .accessibilityIdentifier("chat-toggle-details")
             }
             if let action = guestPush.status(for: access).action {
                 Button { runPushAction(action) } label: {

@@ -7219,6 +7219,8 @@ struct TerminalPaneContent: View {
     @StateObject private var topicsModel: TopicsModel
     /// The switch position: Settings' default, or this agent's last choice this session.
     @State private var mode: ChatPreference.Mode
+    /// Device-wide preference: show every step, command and path in chat (default: simple view).
+    @AppStorage(ChatPreference.showDetailsKey) private var showDetails = ChatPreference.defaultShowDetails
     /// The machine answers `agent.transcript` (ping `agent_transcript`), from the client's
     /// capabilities (learned once per connection by the home screen).
     @State private var transcriptCapable = false
@@ -8672,6 +8674,15 @@ struct TerminalPaneContent: View {
                     if coversTerminal { chatFontSize = ChatTextSize.defaultPoints }
                     else { terminalFontSize = 12.5 }
                 })
+            if coversTerminal {
+                Button {
+                    showDetails.toggle()
+                } label: {
+                    Label(showDetails ? "Hide details" : "Show details",
+                          systemImage: showDetails ? "text.line.first.and.arrowtriangle.forward" : "list.bullet")
+                }
+                .accessibilityIdentifier("chat-toggle-details")
+            }
             if promptHistoryAvailability.offersMenuFallback(
                 rightToolbarReachable: shownMode == .chat,
                 showingTopicChat: showingTopicChat
@@ -11115,6 +11126,8 @@ struct SettingsView: View {
                                              (label: "Terminal", value: ChatPreference.terminal)])
             }
             glyphDivider
+            showDetailsRow
+            glyphDivider
             previewsRow
             glyphDivider
             includeGuestPromptsRow
@@ -12113,6 +12126,7 @@ struct SettingsView: View {
     /// same key, so a change applies to the next key typed.
     @AppStorage(PredictiveEchoSetting.key) private var predictiveEcho = PredictiveEchoSetting.defaultValue
     @AppStorage(ChatPreference.key) private var ompOpensIn = ChatPreference.defaultValue
+    @AppStorage(ChatPreference.showDetailsKey) private var showDetails = ChatPreference.defaultShowDetails
 
     /// The terminal font size (points), the same app-wide pref the per-agent ⋯ menu
     /// and ⌘± drive. Writing it here live-updates any open terminal (LiveTerminalView
@@ -12129,6 +12143,19 @@ struct SettingsView: View {
     /// `previewsRow` and `HtmlWebView`.
     @AppStorage(WebViewPolicy.javaScriptDefaultsKey) private var previewJavaScript = false
     @AppStorage(PromptLogPreference.includeGuestsKey) private var includeGuestPrompts = false
+
+    private var showDetailsRow: some View {
+        Button { showDetails.toggle() } label: {
+            glyphRow("Show details",
+                     systemImage: "list.bullet",
+                     subtitle: "Show every step, command and path in chat.") {
+                SwitchTrack(isOn: showDetails)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(Text(showDetails ? "on" : "off"))
+        .accessibilityIdentifier("settings-show-details")
+    }
 
     private var includeGuestPromptsRow: some View {
         Button { includeGuestPrompts.toggle() } label: {

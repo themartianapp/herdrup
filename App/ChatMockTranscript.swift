@@ -232,6 +232,10 @@ final class ChatMockConversation: @unchecked Sendable {
     /// exercising `:::chart` (line, bars, ranking, parts, change, timeline, heatmap, scatter,
     /// stacked), `:::stats`, `:::steps`, and `:::tree`.
     static var visuals: Bool { UITestConfig.environment["HERDR_MOCK_CHAT_VISUALS"] == "1" }
+    /// `HERDR_MOCK_CHAT_SIMPLE=1`: an invented 3-turn shop conversation for comparing Simple
+    /// View and Show Details (finished multi-tool work, failed step + question + failed run,
+    /// and a live running step with an agent sentence).
+    static var simpleView: Bool { UITestConfig.environment["HERDR_MOCK_CHAT_SIMPLE"] == "1" }
     /// `HERDR_MOCK_CHAT_IMAGES=1` (or `unsupported`): adds a finished reply turn with inline
     /// Markdown + HTML local images (PNG thumbnail, GIF `thumbnail_unavailable` fallback,
     /// `not_found` fallback chip, and a fenced code block that must not render as an image).
@@ -402,7 +406,24 @@ final class ChatMockConversation: @unchecked Sendable {
         } else if Self.compactingSeconds != nil {
             result["compacting"] = NSNull()
         }
-        if Self.compactingSeconds != nil {
+        if Self.simpleView {
+            result["working"] = [
+                "intent": "Run supplier stock check",
+                "tool": "bash",
+                "since_ms": Self.today(16, 10),
+            ]
+            result["pending_ask"] = [
+                "id": "sv2ask",
+                "questions": [[
+                    "id": "reorder",
+                    "question": "Order 200 large gift boxes from the supplier?",
+                    "options": ["Yes, order 200", "Wait until Monday"],
+                    "multi": false,
+                ]],
+                "answerable": true,
+                "dismissable": false,
+            ]
+        } else if Self.compactingSeconds != nil {
             // Compaction mock keeps `working` null so UI tests verify `chat-compacting`
             // renders even while the agent reports idle.
         } else if lock.withLock({ settled }) {
@@ -959,6 +980,9 @@ final class ChatMockConversation: @unchecked Sendable {
                 "kind": "step", "tool": "bash", "intent": "Merging #305", "status": "running",
             ]))
         }
+        if Self.simpleView {
+            return Self.simpleViewTurns()
+        }
         var result: [[[String: Any]]] = [first]
         if Self.math { result.append(math) }
         if Self.callouts { result.append(Self.calloutsTurn(at: Self.today(15, 30))) }
@@ -968,6 +992,74 @@ final class ChatMockConversation: @unchecked Sendable {
         if Self.gitmoot { result.append(Self.gitmootTurn(at: Self.today(16, 0))) }
         result.append(second)
         return result
+    }
+
+    /// Invented 3-turn shop conversation for Simple View vs Show Details comparison shots.
+    private static func simpleViewTurns() -> [[[String: Any]]] {
+        let t1 = Self.today(15, 58)
+        let turn1: [[String: Any]] = [
+            Self.entry("sv1u", t1, [
+                "kind": "user", "author": "owner",
+                "text": "How did the shop do this month? Make me a short report.",
+            ]),
+            Self.entry("sv1t", t1 + 1_000, [
+                "kind": "thinking",
+                "text": "I will check December sales, compare with last year, and draft a short summary.",
+            ]),
+            Self.entry("sv1s1", t1 + 2_000, ["kind": "step", "tool": "edit", "intent": "Update report draft", "status": "ok", "detail": "reports/december.md"]),
+            Self.entry("sv1s2", t1 + 4_000, ["kind": "step", "tool": "read", "intent": "Read December orders", "status": "ok", "detail": "data/orders-dec.csv"]),
+            Self.entry("sv1s3", t1 + 6_000, ["kind": "step", "tool": "fetch", "intent": "Check seasonal benchmarks", "status": "ok", "detail": "https://example.test/retail"]),
+            Self.entry("sv1s4", t1 + 8_000, ["kind": "step", "tool": "read", "intent": "Read November orders", "status": "ok", "detail": "data/orders-nov.csv"]),
+            Self.entry("sv1s5", t1 + 10_000, ["kind": "step", "tool": "edit", "intent": "Add gift box totals", "status": "ok", "detail": "reports/december.md"]),
+            Self.entry("sv1s6", t1 + 12_000, ["kind": "step", "tool": "fetch", "intent": "Check shipping rates", "status": "ok", "detail": "https://example.test/shipping"]),
+            Self.entry("sv1s7", t1 + 14_000, ["kind": "step", "tool": "read", "intent": "Read stock sheet", "status": "ok", "detail": "data/stock.csv"]),
+            Self.entry("sv1s8", t1 + 16_000, ["kind": "step", "tool": "edit", "intent": "Polish summary section", "status": "ok", "detail": "reports/december.md"]),
+            Self.entry("sv1s9", t1 + 18_000, ["kind": "step", "tool": "read", "intent": "Read returns log", "status": "ok", "detail": "data/returns.csv"]),
+            Self.entry("sv1r", t1 + 20_000, [
+                "kind": "reply", "final": true,
+                "text": "## December was your best month\n\nYou sold **39% more** than last December (€12,480 across 312 orders). Gift boxes brought in almost half of sales and sold out twice.",
+            ]),
+            Self.entry("sv1e", t1 + 21_000, ["kind": "turn_end", "status": "done"]),
+        ]
+
+        let t2 = Self.today(16, 4)
+        let turn2: [[String: Any]] = [
+            Self.entry("sv2u", t2, [
+                "kind": "user", "author": "owner",
+                "text": "Check stock levels and ask me before placing a box reorder.",
+            ]),
+            Self.entry("sv2s1", t2 + 2_000, ["kind": "step", "tool": "read", "intent": "Read warehouse counts", "status": "ok", "detail": "data/warehouse.csv"]),
+            Self.entry("sv2s2", t2 + 8_000, ["kind": "step", "tool": "bash", "intent": "Check local stock cache", "status": "ok", "detail": "python3 scripts/check_stock.py"]),
+            Self.entry("sv2s3", t2 + 16_000, ["kind": "step", "tool": "bash", "intent": "Sync supplier catalog", "status": "error", "detail": "exit 1: supplier timeout"]),
+            Self.entry("sv2ask", t2 + 20_000, [
+                "kind": "ask",
+                "questions": [[
+                    "id": "reorder",
+                    "question": "Order 200 large gift boxes from the supplier?",
+                    "options": ["Yes, order 200", "Wait until Monday"],
+                    "multi": false,
+                ]],
+            ]),
+            Self.entry("sv2e", t2 + 21_000, [
+                "kind": "turn_end", "status": "error",
+                "error": "Supplier sync failed before checkout",
+            ]),
+        ]
+
+        let t3 = Self.today(16, 10)
+        let turn3: [[String: Any]] = [
+            Self.entry("sv3u", t3, [
+                "kind": "user", "author": "owner",
+                "text": "Try the supplier check again now.",
+            ]),
+            Self.entry("sv3s1", t3 + 2_000, [
+                "kind": "step", "tool": "bash",
+                "intent": "Run supplier stock check",
+                "status": "running",
+                "detail": "python3 scripts/sync_stock.py",
+            ]),
+        ]
+        return [turn1, turn2, turn3]
     }
 
     private static func attachmentsTurns(at ts: UInt64) -> [[[String: Any]]] {

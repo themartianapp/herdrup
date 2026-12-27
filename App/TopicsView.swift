@@ -1552,6 +1552,7 @@ private struct TopicChat: View {
     let onOpenVoiceSettings: (() -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(ChatPreference.showDetailsKey) private var showDetails = ChatPreference.defaultShowDetails
     @StateObject private var keyboard = ComposerKeyboard()
     /// The topic's draft, kept by the page's model (`TopicsModel.draft(for:)`).
     @ObservedObject var draft: TopicDraft
@@ -1799,9 +1800,16 @@ private struct TopicChat: View {
         .overlay(alignment: .bottom) { Rectangle().fill(Palette.hairlineQuiet).frame(height: 1) }
     }
 
-    /// ⋯: Close or Reopen.
+    /// ⋯: Show/Hide details and Close or Reopen.
     private var actionsMenu: some View {
         Menu {
+            Button {
+                showDetails.toggle()
+            } label: {
+                Label(showDetails ? "Hide details" : "Show details",
+                      systemImage: showDetails ? "text.line.first.and.arrowtriangle.forward" : "list.bullet")
+            }
+            .accessibilityIdentifier("chat-toggle-details")
             if closed {
                 Button {
                     Task { actionNote = await model.reopen(client: client, topicID: topic.id) }

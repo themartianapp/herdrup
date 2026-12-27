@@ -1567,6 +1567,7 @@ struct ChatView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(ChatTextSize.storageKey) private var chatFontSize = ChatTextSize.defaultPoints
+    @AppStorage(ChatPreference.showDetailsKey) private var showDetails = ChatPreference.defaultShowDetails
     private var textScale: CGFloat { CGFloat(chatFontSize / ChatTextSize.defaultPoints) }
     @State private var expanded: Set<String> = []
     @State private var atBottom = true
@@ -1688,6 +1689,7 @@ struct ChatView: View {
                 widened = true
             }
             if case .item(.work(let work)) = model.rows[position] {
+                expanded.insert("w:" + work.id)
                 expanded.insert("t:" + work.id)
                 expanded.insert("s:" + work.id)
                 for item in work.steps { expanded.insert("d:" + item.id) }
@@ -2105,8 +2107,8 @@ struct ChatView: View {
                     let label = elapsed.map { "Compacting context… · \($0)" } ?? "Compacting context…"
                     ChatWorkingDots(intent: label, accessibilityID: "chat-compacting", accessibilityPrefix: nil)
                 }
-            } else if agentStatus == "working" || model.working != nil {
-                ChatWorkingDots(intent: model.working?.intent)
+            } else if (agentStatus == "working" || model.working != nil), !hidesWorkingFooter {
+                ChatWorkingDots(intent: workingFooterIntent)
             }
         }
         recapDivider
@@ -2130,6 +2132,32 @@ struct ChatView: View {
 
     private var showsSleepingFallback: Bool {
         !wakePhase.isAwake && model.rows.isEmpty && model.unsupported
+    }
+
+    /// Suppresses the tail working dots when the final row is already a live work row
+    /// showing the active step, so a running step shows once, not twice.
+    private var hidesWorkingFooter: Bool {
+        let lastWork: TranscriptWork?
+        if case .item(.work(let work)) = model.rows.last {
+            lastWork = work
+        } else {
+            lastWork = nil
+        }
+        return ActivityWords.shouldHideWorkingFooter(
+            lastWork: lastWork,
+            live: live,
+            showDetails: showDetails,
+            workingIntent: model.working?.intent,
+            hasTrailingRows: false
+        )
+    }
+
+    private var workingFooterIntent: String? {
+        if showDetails {
+            return model.working?.intent
+        }
+        guard let working = model.working else { return nil }
+        return ActivityWords.liveStepLabel(tool: working.tool, hasThoughts: false, intent: working.intent)
     }
 
     /// Inline sleeping / waking / wake-failed note below the chat history (neutral card,
@@ -2284,12 +2312,18 @@ struct ChatView: View {
     /// answer state of its own question), so a change elsewhere leaves it equal and undrawn.
     private func chatRow(_ row: ChatRow, hits: [TranscriptSearchHit], actions: ChatRowActions) -> ChatRowView {
         var keys = Set<String>()
-        if !expanded.isEmpty, case .item(.work(let work)) = row {
-            for key in ["t:" + work.id, "s:" + work.id] where expanded.contains(key) { keys.insert(key) }
-            let summaryOpen = keys.contains("s:" + work.id)
-            for step in work.steps where expanded.contains("d:" + step.id) {
-                if summaryOpen || ChatRowView.showsCollapsedRunningStep(step, in: work, paneLive: live) {
-                    keys.insert("d:" + step.id)
+        var rowShowDetails = false
+        if case .item(.work(let work)) = row {
+            rowShowDetails = showDetails
+            if !expanded.isEmpty {
+                for key in ["w:" + work.id, "t:" + work.id, "s:" + work.id] where expanded.contains(key) {
+                    keys.insert(key)
+                }
+                let summaryOpen = keys.contains("s:" + work.id) || keys.contains("w:" + work.id)
+                for step in work.steps where expanded.contains("d:" + step.id) {
+                    if summaryOpen || ChatRowView.showsCollapsedRunningStep(step, in: work, paneLive: live) {
+                        keys.insert("d:" + step.id)
+                    }
                 }
             }
         }
@@ -2324,7 +2358,8 @@ struct ChatView: View {
             }
         }
         return ChatRowView(
-            row: row, viewer: viewer, client: client, live: live, expanded: keys, recorded: recorded,
+            row: row, viewer: viewer, client: client, live: live, showDetails: rowShowDetails,
+            expanded: keys, recorded: recorded,
             answering: askID != nil && model.answeringAskID == askID,
             problem: askID != nil && model.answerProblem?.askID == askID ? model.answerProblem : nil,
             answersRefused: model.answersRefused,
@@ -4182,7 +4217,9 @@ private struct ChatRowView: View, Equatable {
     let client: HerdrClient
     /// The pane is live (not a paused share), so active work steps may animate.
     let live: Bool
-    /// This row's open thought, step list and step details (`t:`, `s:`, `d:` keys).
+    /// True on `.work` rows when the user enabled "Show details"; false in simple view and on non-work rows.
+    let showDetails: Bool
+    /// This row's open thought, step list and step details (`w:`, `t:`, `s:`, `d:` keys).
     let expanded: Set<String>
     /// The prompt is one this device sent ("In transcript").
     let recorded: Bool
@@ -4221,6 +4258,7 @@ private struct ChatRowView: View, Equatable {
             && lhs.viewer == rhs.viewer
             && lhs.client === rhs.client
             && lhs.live == rhs.live
+            && lhs.showDetails == rhs.showDetails
             && lhs.expanded == rhs.expanded
             && lhs.recorded == rhs.recorded
             && lhs.answering == rhs.answering
@@ -4521,6 +4559,103 @@ private struct ChatRowView: View, Equatable {
 
     @ViewBuilder
     private func workView(_ work: TranscriptWork) -> some View {
+        if !showDetails {
+            simpleWorkView(work)
+        } else {
+            detailedWorkView(work)
+        }
+    }
+
+    @ViewBuilder
+    private func simpleWorkView(_ work: TranscriptWork) -> some View {
+        let workKey = "w:" + work.id
+        let thoughtKey = "t:" + work.id
+        let workLive = live && work.live
+        let summary = ActivityWords.summarize(work)
+        let lineText = workLive ? ActivityWords.liveLabel(for: work) : summary.text
+        let isOpen = expanded.contains(workKey)
+        let hasThoughts = !work.thoughts.isEmpty
+        if !lineText.isEmpty {
+            VStack(alignment: .leading, spacing: DesignTokens.Space.stackMedium) {
+                Button { toggle(workKey) } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.stackSmall) {
+                        if workLive {
+                            ChatWorkingWave(dotSize: 4, spacing: 3)
+                                .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 2 }
+                        }
+                        Text(lineText)
+                            .font(Typography.app(13.5 * textScale))
+                            .foregroundStyle(Palette.textDim)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Self.chevron(open: isOpen, color: Palette.textFaint)
+                            .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 1 }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(workLive && lineText != ActivityWords.workingLiveLabel
+                                    ? "Working: \(lineText)" : lineText)
+                .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
+                .accessibilityHint(isOpen ? "Collapses the steps" : "Opens the steps")
+                .accessibilityIdentifier("chat-work-simple")
+
+                if isOpen {
+                    if !work.steps.isEmpty {
+                        stepList(work.steps, workLive: workLive, compact: false)
+                            .transition(AppMotion.opacityTransition)
+                    }
+                    if hasThoughts {
+                        if !work.steps.isEmpty {
+                            VStack(alignment: .leading, spacing: DesignTokens.Space.stackSmall) {
+                                Button { toggle(thoughtKey) } label: {
+                                    HStack(spacing: DesignTokens.Space.stackSmall) {
+                                        Self.chevron(open: expanded.contains(thoughtKey), color: Palette.textFaint)
+                                        Text("Thought")
+                                            .font(Typography.app(13.5 * textScale, .semibold))
+                                            .foregroundStyle(Palette.textDim)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Thought")
+                                .accessibilityHint(expanded.contains(thoughtKey) ? "Collapses the thought" : "Shows the whole thought")
+                                .accessibilityIdentifier("chat-thought")
+                                if expanded.contains(thoughtKey) {
+                                    ChatMarkdownView(markdown: work.thoughts.joined(separator: "\n\n"), tone: .thought)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .stableContextMenu { messageMenu(work.thoughts.joined(separator: "\n\n"), markdown: true) }
+                                        .padding(.vertical, DesignTokens.Space.stackTight)
+                                        .padding(.leading, DesignTokens.Space.stackLarge)
+                                        .overlay(alignment: .leading) { Rectangle().fill(Palette.hairlineQuiet).frame(width: 2) }
+                                        .padding(.leading, 5)
+                                        .transition(AppMotion.opacityTransition)
+                                        .accessibilityIdentifier("chat-thought-open")
+                                }
+                            }
+                            .padding(.leading, DesignTokens.Space.stackLarge)
+                            .transition(AppMotion.opacityTransition)
+                        } else {
+                            ChatMarkdownView(markdown: work.thoughts.joined(separator: "\n\n"), tone: .thought)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .stableContextMenu { messageMenu(work.thoughts.joined(separator: "\n\n"), markdown: true) }
+                                .padding(.vertical, DesignTokens.Space.stackTight)
+                                .padding(.leading, DesignTokens.Space.stackLarge)
+                                .overlay(alignment: .leading) { Rectangle().fill(Palette.hairlineQuiet).frame(width: 2) }
+                                .padding(.leading, 5)
+                                .transition(AppMotion.opacityTransition)
+                                .accessibilityIdentifier("chat-thought-open")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func detailedWorkView(_ work: TranscriptWork) -> some View {
         let thoughtKey = "t:" + work.id
         let stepsKey = "s:" + work.id
         VStack(alignment: .leading, spacing: 10) {

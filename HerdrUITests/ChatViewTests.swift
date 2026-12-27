@@ -751,9 +751,9 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(viewer.gone(within: 5), "Close dismisses the 1C image viewer")
     }
 
-    /// The thought line and the steps line expand.
+    /// The thought line and the steps line expand in detailed view.
     func testThoughtAndStepsExpand() {
-        let app = launch("chatview")
+        let app = launch("chatview", ["HERDR_MOCK_CHAT_SHOW_DETAILS": "1"])
         openAgent("herdr-app", in: app)
         let chat = app.otherElements["chat-view"].firstMatch
         XCTAssertTrue(chat.exists(within: 10))
@@ -773,6 +773,72 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["chat-steplist"].exists(within: 4),
                       "tapping the steps line should list them")
         attach(app, "chat-expanded")
+    }
+
+    /// Simple view is the default: finished work collapses to one plain-word line, failed
+    /// steps, questions and failed runs stay visible, a running step shows the agent's
+    /// sentence once (not duplicated by the working footer), and "Show details" in the chat's
+    /// menu toggles the same conversation to detailed view and back.
+    func testSimpleViewAndShowDetailsToggle() {
+        let app = launch("chatview", ["HERDR_MOCK_CHAT_SIMPLE": "1"])
+        openAgent("herdr-app", in: app)
+        let chat = app.otherElements["chat-view"].firstMatch
+        XCTAssertTrue(chat.exists(within: 10))
+
+        // Running step shows the agent's own sentence once, without a duplicate working footer.
+        let runningLine = app.buttons.matching(NSPredicate(
+            format: "identifier == 'chat-work-simple' AND label CONTAINS %@", "Run supplier stock check"
+        )).firstMatch
+        XCTAssertTrue(runningLine.exists(within: 8), "simple view should show the live running step sentence")
+        XCTAssertFalse(app.descendants(matching: .any)["chat-working"].exists,
+                       "working footer must not duplicate the live running step")
+
+        // Question and failed turn stay visible in simple view.
+        XCTAssertTrue(app.descendants(matching: .any)["chat-ask"].exists(within: 5),
+                      "open question stays visible in simple view")
+        XCTAssertTrue(app.descendants(matching: .any)["chat-turn-failed"].exists(within: 5),
+                      "failed turn stays visible in simple view")
+
+        // Finished work with a failed step reports the failure count in plain words.
+        let failedSummary = app.buttons.matching(NSPredicate(
+            format: "identifier == 'chat-work-simple' AND label CONTAINS %@", "Read a file, ran 2 commands · 1 failed"
+        )).firstMatch
+        XCTAssertTrue(failedSummary.exists(within: 5), "failed step count stays visible in simple view")
+
+        attach(app, "chat-simple-view")
+
+        // Scroll up to the first finished work group and verify tap opens the steps.
+        let finishedSummary = app.buttons.matching(NSPredicate(
+            format: "identifier == 'chat-work-simple' AND label CONTAINS %@", "Read 4 files, checked 2 web pages, changed 3 files"
+        )).firstMatch
+        for _ in 0..<6 where !finishedSummary.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
+        XCTAssertTrue(finishedSummary.waitForHittable(timeout: 4), "finished work summary should be reachable")
+        finishedSummary.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["chat-steplist"].exists(within: 4),
+                      "tapping the plain-word summary line should open the steps")
+        finishedSummary.tap()
+
+        // Toggle "Show details" from the chat's ⋯ menu and capture the same conversation.
+        let menu = app.buttons["terminal-actions"].firstMatch
+        XCTAssertTrue(menu.exists(within: 5))
+        menu.tap()
+        let showDetails = app.buttons["chat-toggle-details"].firstMatch
+        XCTAssertTrue(showDetails.exists(within: 5), "chat menu should offer Show details")
+        showDetails.tap()
+
+        XCTAssertTrue(app.buttons["chat-steps"].firstMatch.exists(within: 5),
+                      "detailed view should show the step-count header")
+        XCTAssertTrue(app.buttons["chat-thought"].firstMatch.exists(within: 5),
+                      "detailed view should show the thought disclosure")
+        attach(app, "chat-details-view")
+
+        // Toggle back to simple view via "Hide details".
+        menu.tap()
+        let hideDetails = app.buttons["chat-toggle-details"].firstMatch
+        XCTAssertTrue(hideDetails.exists(within: 5))
+        hideDetails.tap()
+        XCTAssertTrue(app.buttons["chat-work-simple"].firstMatch.exists(within: 5),
+                      "Hide details should return to simple view")
     }
 
     /// Tapping an option answers the question; the card then shows the choice.
