@@ -512,7 +512,8 @@ extension ServerUpdateCard {
                             check: ServerUpdateCheckState, flow: ServerUpdateFlow,
                             pendingRestart: ServerUpdateAttempt?,
                             missingBefore: [ServerFeature],
-                            requirement: ServerRequirement = .current) -> ServerUpdateCard {
+                            requirement: ServerRequirement = .current,
+                            ordinaryHerdr: Bool = false) -> ServerUpdateCard {
         if check == .forbidden { return .hidden }
         let runningVersion: String? = {
             if case .loaded(let loaded) = check { return loaded.running.version }
@@ -544,6 +545,7 @@ extension ServerUpdateCard {
         }
 
         guard capabilitiesKnown else { return .hidden }
+        if ordinaryHerdr { return .hidden }
         guard ServerFeature.serverUpdate.isAdvertised(by: capabilities) else { return .tooOld }
         guard case .loaded(let loaded) = check else { return .hidden }
 

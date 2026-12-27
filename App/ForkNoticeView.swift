@@ -114,13 +114,15 @@ struct ForkNoticeView: View {
 /// `TerminalHomeView.errorView`, so the two "daemon not ready" states point at the
 /// same place with the same affordance.
 struct InstallInstructionsLink: View {
+    static let url = URL(string: "https://github.com/jerryfane/herdr")!
+
     /// Button label. The two call sites word it slightly differently: the fork notice
     /// says "Install instructions"; the no-herdr screen, where a copy-paste command
     /// already sits above, says "Full install instructions".
     var label: String = "Install instructions"
 
     var body: some View {
-        Link(destination: URL(string: "https://github.com/jerryfane/herdr")!) {
+        Link(destination: Self.url) {
             HStack(spacing: 6) {
                 Text(label)
                 Image(systemName: "arrow.up.right").font(.system(size: 12, weight: .semibold))

@@ -1210,6 +1210,14 @@ struct LiveTerminalView: UIViewRepresentable {
         /// path that could restart the stream (the backoff task, the heartbeat
         /// watchdog) honours this exactly like `sawExited`.
         private var paneGone = false
+        /// Ordinary `herdrdev/herdr` has no `pane.stream`: once `pane.stream` is
+        /// definitively rejected as an unknown method, poll `pane.read` calmly while
+        /// this terminal is visible.
+        private var pollingMode = false
+        private var pollTask: Task<Void, Never>?
+        private var pollSleepTask: Task<Void, Never>?
+        private var pollSchedule = PanePollSchedule()
+        private var lastPolledText: String?
         /// Set in `stop()` so a LATE async `sizeChanged` callback (SwiftTerm
         /// dispatches them asynchronously) cannot start a NEW `lock:true` resize
         /// AFTER we've released geometry ownership — which would re-pin the pane and
@@ -2819,6 +2827,8 @@ struct LiveTerminalView: UIViewRepresentable {
             reconnectTask = nil
             backfillTask?.cancel()
             backfillTask = nil
+            stopPolling()
+            backfillTask = nil
             releaseGeometryOwnership()
         }
 
@@ -2946,10 +2956,13 @@ struct LiveTerminalView: UIViewRepresentable {
                 parkTask = nil
                 if parked {
                     unpark()
+                } else if pollingMode, !sceneBackgrounded {
+                    startPolling()
                 } else if !sceneBackgrounded {
                     syncInputStreamForTransportGeneration(onlyOnNewGeneration: false)
                 }
             } else {
+                stopPolling()
                 finishPresentation()
                 prediction.reset()
                 cancelArmedControl()
@@ -2992,6 +3005,7 @@ struct LiveTerminalView: UIViewRepresentable {
             guard !stopped, backgrounded != sceneBackgrounded else { return }
             sceneBackgrounded = backgrounded
             if backgrounded {
+                stopPolling()
                 hiddenReleaseTask?.cancel()
                 hiddenReleaseTask = nil
                 relockPending = false
@@ -3005,7 +3019,11 @@ struct LiveTerminalView: UIViewRepresentable {
                 }
             } else if foreground {
                 reclaimGeometry()
-                syncInputStreamForTransportGeneration(onlyOnNewGeneration: false)
+                if pollingMode, !parked {
+                    startPolling()
+                } else {
+                    syncInputStreamForTransportGeneration(onlyOnNewGeneration: false)
+                }
             }
         }
 
@@ -3053,6 +3071,7 @@ struct LiveTerminalView: UIViewRepresentable {
             heartbeatTask = nil
             backfillTask?.cancel()
             backfillTask = nil
+            stopPolling()
             adoptHistoryCursor(nil)         // the re-seed brings the cursor for its own history
             // ALL of it, not a smaller ring: the re-seed rebuilds the history whole, and on a
             // server whose keyframes carry none the backfill read lands above the seed, which
@@ -3173,6 +3192,10 @@ struct LiveTerminalView: UIViewRepresentable {
         private func start() {
             // A parked pane opens no stream until it is shown: `unpark` clears `parked` first.
             guard !parked else { return }
+            if pollingMode {
+                startPolling()
+                return
+            }
             discardPresentationReadiness()
             streamTask?.cancel()
             sawExited = false
@@ -3497,6 +3520,22 @@ struct LiveTerminalView: UIViewRepresentable {
             if sawExited { return }
             guard !stopped, view != nil else { return }
             onStreamEnded?(error)
+            // Ordinary `herdrdev/herdr` has no `pane.stream`: switch seamlessly to calm
+            // visibility-gated `pane.read` polling without showing an error or reconnect banner.
+            if let error, isPaneStreamUnsupported(error) {
+                pollingMode = true
+                lastPolledText = nil
+                backfillTask?.cancel()
+                backfillTask = nil
+                watchdogTask?.cancel()
+                watchdogTask = nil
+                heartbeatTask?.cancel()
+                heartbeatTask = nil
+                reconnectTask?.cancel()
+                reconnectTask = nil
+                startPolling()
+                return
+            }
             // A PERMANENT server refusal is not a dropped connection. Reconnecting cannot
             // change the answer, so retrying only spins "reconnecting…" forever over a pane
             // that will never be served. Say so once and stop.
@@ -3512,6 +3551,93 @@ struct LiveTerminalView: UIViewRepresentable {
             // Otherwise the feed died while the process may still be live — auto-restart with backoff
             // rather than stranding a dead terminal behind a manual refresh.
             scheduleReconnect(error == nil ? "connection closed" : "connection lost")
+        }
+
+        private func stopPolling() {
+            pollTask?.cancel()
+            pollTask = nil
+            pollSleepTask?.cancel()
+            pollSleepTask = nil
+        }
+
+        private func nudgePollForInput() {
+            guard pollingMode, !stopped, foreground, !sceneBackgrounded, !parked,
+                  !paneGone, !sawExited else { return }
+            pollSchedule.reset()
+            pollSleepTask?.cancel()
+        }
+
+        private func startPolling() {
+            stopPolling()
+            guard pollingMode, !stopped, foreground, !sceneBackgrounded, !parked,
+                  !paneGone, !sawExited else { return }
+            pollSchedule.reset()
+            pollTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                var didSeed = false
+                while !Task.isCancelled {
+                    guard !self.stopped, self.foreground, !self.sceneBackgrounded,
+                          !self.parked, !self.paneGone, !self.sawExited,
+                          let view = self.view else { return }
+                    let delay: Duration
+                    do {
+                        let read = try await self.client.paneRead(
+                            pane: self.paneID, source: .recent, format: .ansi, lines: Self.backfillLines)
+                        guard !Task.isCancelled, !self.stopped, self.foreground,
+                              !self.sceneBackgrounded, !self.parked else { return }
+                        let changed = !didSeed || read.text != self.lastPolledText
+                        self.lastPolledText = read.text
+                        self.noteStreamData()
+                        if changed {
+                            didSeed = true
+                            self.applyPolledRead(read.text, into: view)
+                            self.screenKeeper.seedFed()
+                            self.surface?.removeKeptScreen()
+                            if self.foreground {
+                                self.prediction.outputArrived()
+                                TypingLatencyRecorder.shared.outputArrived()
+                            }
+                            self.publishTopRowProbe()
+                        }
+                        delay = self.pollSchedule.nextAfterRead(changed: changed)
+                    } catch {
+                        if Task.isCancelled { return }
+                        if let notice = Self.permanentRefusalNotice(error) {
+                            self.paneGone = true
+                            self.surface?.removeKeptScreen()
+                            if let view = self.view {
+                                let line = "\r\n\u{1b}[2m\(notice)\u{1b}[0m\r\n"
+                                view.feed(byteArray: [UInt8](line.utf8)[...])
+                            }
+                            return
+                        }
+                        delay = self.pollSchedule.nextAfterError()
+                    }
+
+                    let sleeper = Task {
+                        try? await Task.sleep(for: delay)
+                    }
+                    self.pollSleepTask = sleeper
+                    await sleeper.value
+                    self.pollSleepTask = nil
+                    if Task.isCancelled { return }
+                    if sleeper.isCancelled {
+                        // Woken early by user input: wait briefly for remote echo, then read.
+                        try? await Task.sleep(for: self.pollSchedule.inputGrace)
+                        if Task.isCancelled { return }
+                    }
+                }
+            }
+        }
+
+        private func applyPolledRead(_ text: String, into view: ReadOnlyTerminalView) {
+            let normalized = normalizePaneReadForTerminal(text)
+            view.feed(byteArray: Self.clearSequence[...])
+            if !normalized.isEmpty {
+                let clean = graphicsFilter.filter(normalized[...])
+                if !clean.isEmpty { view.feed(byteArray: clean[...]) }
+            }
+            view.feed(byteArray: [UInt8]("\u{1b}[0m".utf8)[...])
         }
 
         // MARK: geometry
@@ -4259,6 +4385,7 @@ struct LiveTerminalView: UIViewRepresentable {
             guard let sender = ensureInputSender() else {
                 return .failed(PaneInputSender.DeliveryError.stopped)
             }
+            if pollingMode { nudgePollForInput() }
             return sender.enqueueForAck(s)
         }
 
@@ -4271,6 +4398,7 @@ struct LiveTerminalView: UIViewRepresentable {
             guard let sender = ensureInputSender() else {
                 return .failed(PaneInputSender.DeliveryError.stopped)
             }
+            if pollingMode { nudgePollForInput() }
             return sender.enqueueBarrier(operation)
         }
 
@@ -4279,7 +4407,8 @@ struct LiveTerminalView: UIViewRepresentable {
         private func enqueueInput(_ s: String) -> UInt64 {
             guard !viewOnly, !stopped, !s.isEmpty else { return 0 }
             return MainActor.assumeIsolated {
-                ensureInputSender()?.enqueue(s) ?? 0
+                if pollingMode { nudgePollForInput() }
+                return ensureInputSender()?.enqueue(s) ?? 0
             }
         }
 
