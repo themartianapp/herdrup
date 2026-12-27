@@ -76,6 +76,19 @@ final class TerminalFileDropTests: XCTestCase {
         XCTAssertEqual(outcome.note, "Skipped: 2 over the \(ComposerStaging.maxAttachments)-file limit.")
     }
 
+    /// A drag session can end once its drop handler returns, and an item not asked for by then
+    /// can no longer be read (herdrup#722): every file there is room for is asked for before
+    /// `stageAll` returns, while the first one is still loading.
+    @MainActor func testEveryDroppedFileIsAskedForBeforeTheFirstHasLoaded() {
+        let providers = ["slow.pdf", "next.pdf", "over.pdf"].map(HeldProvider.init(named:))
+
+        let staging = Task { @MainActor in await PastedFile.stageAll(providers, room: 2) }
+
+        XCTAssertEqual(providers.map { $0.load != nil }, [true, true, false],
+                       "the files there is room for, and no others")
+        staging.cancel()
+    }
+
     /// A folder is refused before any copy, with the paste path's own note.
     func testADroppedFolderIsRefusedWithItsNote() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("dropped-folder-\(UUID().uuidString)")
@@ -86,6 +99,32 @@ final class TerminalFileDropTests: XCTestCase {
 
         XCTAssertTrue(outcome.files.isEmpty)
         XCTAssertEqual(outcome.note, "Folders can't be attached — pick the files inside.")
+    }
+
+    /// A dragged file that is asked for at once but hands its bytes over only when told to.
+    private final class HeldProvider: NSItemProvider, @unchecked Sendable {
+        /// Set once the file has been asked for.
+        private(set) var load: (() -> Void)?
+
+        convenience init(named name: String) {
+            self.init()
+            registerDataRepresentation(forTypeIdentifier: UTType.pdf.identifier, visibility: .all) { done in
+                done(Data("%PDF-1.4".utf8), nil)
+                return nil
+            }
+            suggestedName = name
+        }
+
+        override func loadFileRepresentation(
+            forTypeIdentifier typeIdentifier: String,
+            completionHandler: @escaping @Sendable (URL?, Error?) -> Void
+        ) -> Progress {
+            load = { [unowned self] in
+                _ = super.loadFileRepresentation(forTypeIdentifier: typeIdentifier,
+                                                 completionHandler: completionHandler)
+            }
+            return Progress()
+        }
     }
 
     private func pdfProvider(named name: String) -> NSItemProvider {
