@@ -27,6 +27,11 @@ final class LiveBrowserWebViewController {
     @ObservationIgnored private var pendingURL: URL?
     @ObservationIgnored private var pendingHTML: (html: String, baseURL: URL?)?
     @ObservationIgnored var onNavigationStateChanged: (() -> Void)?
+    @ObservationIgnored var onViewportChanged: (() -> Void)?
+
+    func notifyViewportChanged() {
+        onViewportChanged?()
+    }
 
     func attach(_ webView: WKWebView) {
         self.webView = webView
@@ -109,8 +114,9 @@ final class LiveBrowserWebViewController {
 
     // MARK: - Comment Mode Locator & Native Snapshot (`SPEC-step3-4` §4 & §9.8)
 
-    /// Queries element locator metadata at OUR overlay tap coordinates `(point.x, point.y)` using
-    /// a one-time `nonce`. Never trusts page-supplied coordinates for cropping.
+    /// Queries element locator metadata and its viewport bounding rect at OUR overlay tap
+    /// coordinates `(point.x, point.y)` using a one-time `nonce`. Never trusts page-supplied
+    /// coordinates without validating them against OUR tap point.
     func lookupLocator(at point: CGPoint, nonce: String) async -> String? {
         guard let webView else { return nil }
         let x = Double(point.x)
@@ -122,13 +128,40 @@ final class LiveBrowserWebViewController {
           if (!el) {
             return JSON.stringify({ nonce: "\(escapedNonce)", url_path: String(location.pathname || "/") });
           }
-          function buildSelector(node) {
-            if (node.id) return "#" + String(node.id).slice(0, 60);
-            var tag = (node.tagName || "div").toLowerCase();
-            var cls = (typeof node.className === "string")
-              ? node.className.trim().split(/\\s+/).filter(Boolean).slice(0, 2).map(function(c){ return "." + c; }).join("")
-              : "";
-            return (tag + cls).slice(0, 200);
+          function cssEscapeIdent(s) {
+            return String(s).replace(/([^a-zA-Z0-9_-])/g, "\\\\$1");
+          }
+          function buildUniqueSelector(node) {
+            if (node.id) {
+              var byId = "#" + cssEscapeIdent(String(node.id).slice(0, 60));
+              try {
+                if (document.querySelectorAll(byId).length === 1) return byId;
+              } catch (_) {}
+            }
+            var parts = [];
+            var cur = node;
+            while (cur && cur.nodeType === 1 && cur !== document.documentElement) {
+              var tag = (cur.tagName || "div").toLowerCase();
+              if (cur.id) {
+                var idSel = "#" + cssEscapeIdent(String(cur.id).slice(0, 60));
+                try {
+                  if (document.querySelectorAll(idSel).length === 1) {
+                    parts.unshift(idSel);
+                    break;
+                  }
+                } catch (_) {}
+              }
+              var idx = 1;
+              var sib = cur.previousElementSibling;
+              while (sib) {
+                if ((sib.tagName || "").toLowerCase() === tag) idx++;
+                sib = sib.previousElementSibling;
+              }
+              parts.unshift(tag + ":nth-of-type(" + idx + ")");
+              cur = cur.parentElement;
+              if (parts.length >= 8) break;
+            }
+            return parts.join(" > ").slice(0, 200);
           }
           var role = el.getAttribute && el.getAttribute("role");
           if (!role) {
@@ -142,19 +175,56 @@ final class LiveBrowserWebViewController {
           var label = (el.getAttribute && (el.getAttribute("aria-label") || el.getAttribute("alt")))
             || (el.innerText || el.textContent || "").trim();
           var excerpt = (el.innerText || el.textContent || "").trim();
+          var r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+          var rect = r ? [r.left, r.top, r.width, r.height] : null;
           return JSON.stringify({
             nonce: "\(escapedNonce)",
-            selector: buildSelector(el),
+            selector: buildUniqueSelector(el),
             role: String(role || "").slice(0, 40),
             label: String(label || "").slice(0, 80),
             text_excerpt: String(excerpt || "").slice(0, 120),
-            url_path: String(location.pathname || "/").slice(0, 256)
+            url_path: String(location.pathname || "/").slice(0, 256),
+            rect: rect
           });
         })()
         """
         do {
             let result = try await webView.evaluateJavaScript(script)
             return result as? String
+        } catch {
+            return nil
+        }
+    }
+
+    /// Re-measures an already-picked element's bounding rect in `WKWebView` coordinates so the
+    /// highlight stays pinned to the exact element after scrolling, reload, and rotation.
+    func measureElementRect(selector: String) async -> CGRect? {
+        guard let webView, !selector.isEmpty else { return nil }
+        guard let selectorJSON = try? JSONEncoder().encode(selector),
+              let selectorLiteral = String(data: selectorJSON, encoding: .utf8)
+        else { return nil }
+        let script = """
+        (function() {
+          try {
+            var el = document.querySelector(\(selectorLiteral));
+            if (!el || !el.getBoundingClientRect) return null;
+            var r = el.getBoundingClientRect();
+            return [r.left, r.top, r.width, r.height];
+          } catch (_) {
+            return null;
+          }
+        })()
+        """
+        do {
+            guard let coords = try await webView.evaluateJavaScript(script) as? [NSNumber],
+                  coords.count == 4
+            else { return nil }
+            let x = CGFloat(coords[0].doubleValue)
+            let y = CGFloat(coords[1].doubleValue)
+            let w = CGFloat(coords[2].doubleValue)
+            let h = CGFloat(coords[3].doubleValue)
+            guard x.isFinite, y.isFinite, w.isFinite, h.isFinite, w >= 4, h >= 4 else { return nil }
+            return CGRect(x: x, y: y, width: w, height: h)
         } catch {
             return nil
         }
@@ -214,6 +284,7 @@ struct LiveBrowserWebView: UIViewRepresentable {
         webView.allowsBackForwardNavigationGestures = true
         webView.allowsLinkPreview = false
         webView.isOpaque = true
+        context.coordinator.observeScrollView(webView.scrollView)
         #if DEBUG
         SnapshotStress.track(webView)
         #endif
@@ -230,6 +301,8 @@ struct LiveBrowserWebView: UIViewRepresentable {
         let controller: LiveBrowserWebViewController
         var pinnedLoopbackPort: UInt16?
         var onExternalNavigationAttempt: ((URL) -> Void)?
+        private var scrollOffsetObs: NSKeyValueObservation?
+        private var zoomScaleObs: NSKeyValueObservation?
 
         init(
             controller: LiveBrowserWebViewController,
@@ -239,6 +312,21 @@ struct LiveBrowserWebView: UIViewRepresentable {
             self.controller = controller
             self.pinnedLoopbackPort = pinnedLoopbackPort
             self.onExternalNavigationAttempt = onExternalNavigationAttempt
+        }
+
+        func observeScrollView(_ scrollView: UIScrollView) {
+            scrollOffsetObs = scrollView.observe(\.contentOffset, options: [.new]) { [weak self] _, _ in
+                guard let controller = self?.controller else { return }
+                Task { @MainActor in
+                    controller.notifyViewportChanged()
+                }
+            }
+            zoomScaleObs = scrollView.observe(\.zoomScale, options: [.new]) { [weak self] _, _ in
+                guard let controller = self?.controller else { return }
+                Task { @MainActor in
+                    controller.notifyViewportChanged()
+                }
+            }
         }
 
         // MARK: - Permissions (denied by default)
@@ -326,6 +414,7 @@ struct LiveBrowserWebView: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             Task { @MainActor in
                 controller.syncState(from: webView)
+                controller.notifyViewportChanged()
             }
         }
 

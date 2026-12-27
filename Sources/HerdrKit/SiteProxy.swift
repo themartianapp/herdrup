@@ -453,6 +453,20 @@ struct SiteHTTPStreamParams: Encodable {
     }
 }
 
+struct SiteWSOpenParams: Encodable {
+    let paneID: String
+    let siteID: String
+    let path: String
+    let headers: [SiteHeader]
+    let subprotocols: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case paneID = "pane_id"
+        case siteID = "site_id"
+        case path, headers, subprotocols
+    }
+}
+
 struct SiteCloseParams: Encodable {
     let paneID: String
     let siteID: String
@@ -462,7 +476,15 @@ struct SiteCloseParams: Encodable {
     }
 }
 
-// MARK: - T5 Seam (`SiteProxyClient`)
+// MARK: - T5 Seam (`SiteProxyClient` & `SiteWSConnection`)
+
+/// Duplex WebSocket tunnel seam returned by `SiteProxyClient.siteWSOpen`.
+public protocol SiteWSConnection: Sendable {
+    func start() async throws -> SiteWSOpened
+    var incoming: AsyncStream<SiteWSFrame> { get }
+    func send(_ frame: SiteWSFrame) async throws
+    func close() async
+}
 
 /// Client seam for Step 4 Live Browser (`SPEC-step3-4` §6 T5).
 public protocol SiteProxyClient: Sendable {
@@ -488,9 +510,28 @@ public protocol SiteProxyClient: Sendable {
         maxBodyBytes: Int?,
         download: Bool
     ) -> AsyncThrowingStream<SiteHTTPStreamEvent, Error>
+    func siteWSOpen(
+        paneID: String,
+        siteID: String,
+        path: String,
+        headers: [SiteHeader],
+        subprotocols: [String]
+    ) async -> (any SiteWSConnection)?
     func siteClose(paneID: String, siteID: String) async throws -> SiteClosedResult
     func subscribeSiteListChanged(paneID: String?) -> AsyncThrowingStream<SiteListStreamLine, Error>
     func dropReusedSessionForNetworkSwitch() async
+}
+
+public extension SiteProxyClient {
+    func siteWSOpen(
+        paneID: String,
+        siteID: String,
+        path: String,
+        headers: [SiteHeader],
+        subprotocols: [String]
+    ) async -> (any SiteWSConnection)? {
+        nil
+    }
 }
 
 // MARK: - Address Bar Parser

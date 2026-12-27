@@ -38,8 +38,8 @@ struct DocumentCommentStage<Content: View>: View {
                 content()
                     .background(HostViewIntrospector(ref: hostViewRef))
 
-                if commentMode, let kind = commentKind {
-                    CommentTouchCaptureView { rect, _, _ in
+                if commentMode && pendingTarget == nil, let kind = commentKind {
+                    CommentTouchCaptureView { rect, _, _, _ in
                         captureDocumentSelection(kind: kind, rect: rect, containerSize: geo.size)
                     }
                     .accessibilityIdentifier("document-comment-overlay")
@@ -51,8 +51,8 @@ struct DocumentCommentStage<Content: View>: View {
                         containerSize: geo.size,
                         noteText: $pendingNote,
                         stagedCount: draft.items.count,
-                        onAddToBatch: { commitPendingComment(openPreview: false) },
-                        onSendNow: { commitPendingComment(openPreview: true) },
+                        onAddToBatch: { commitPendingComment(sendOrReview: false) },
+                        onSendNow: { commitPendingComment(sendOrReview: true) },
                         onCancel: {
                             pendingTarget = nil
                             pendingNote = ""
@@ -63,6 +63,19 @@ struct DocumentCommentStage<Content: View>: View {
                 floatingControlsBar
                     .padding(.bottom, Space.screenInset)
                     .animation(reduceMotion ? nil : AppMotion.fade(reduceMotion: false), value: viewerControls.count)
+            }
+            .onChange(of: geo.size) { _, nextSize in
+                guard var target = pendingTarget,
+                      let norm = target.normalizedRect, norm.count == 4,
+                      nextSize.width > 0, nextSize.height > 0
+                else { return }
+                target.highlightRect = CGRect(
+                    x: CGFloat(norm[0]) * nextSize.width,
+                    y: CGFloat(norm[1]) * nextSize.height,
+                    width: CGFloat(norm[2]) * nextSize.width,
+                    height: CGFloat(norm[3]) * nextSize.height
+                )
+                pendingTarget = target
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -188,8 +201,9 @@ struct DocumentCommentStage<Content: View>: View {
         return 1
     }
 
-    private func commitPendingComment(openPreview: Bool) {
+    private func commitPendingComment(sendOrReview: Bool) {
         guard let target = pendingTarget else { return }
+        let wasEmptyBatch = draft.isEmpty
         let trimmed = pendingNote.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
             let nextID = (draft.items.map(\.id).max() ?? 0) + 1
@@ -214,7 +228,15 @@ struct DocumentCommentStage<Content: View>: View {
         }
         pendingTarget = nil
         pendingNote = ""
-        if openPreview && !draft.isEmpty {
+        guard sendOrReview, !draft.isEmpty else { return }
+        if wasEmptyBatch {
+            // Single comment with Send goes out directly without opening the batch review sheet.
+            let message = draft.formattedMessage()
+            let attachments = draft.attachments
+            draft.clear()
+            commentMode = false
+            onSendComment?(message, attachments)
+        } else {
             showBatchPreview = true
         }
     }

@@ -177,6 +177,9 @@ public struct CommentPickPayload: Equatable, Sendable {
     public let label: String?
     public let textExcerpt: String?
     public let urlPath: String?
+    /// Optional `[x, y, width, height]` reported by `getBoundingClientRect()` for the tapped element.
+    /// Must be validated with `validatedHighlightRect` against OUR overlay tap point before use.
+    public let elementRect: [Double]?
 
     public init(
         nonce: String,
@@ -184,7 +187,8 @@ public struct CommentPickPayload: Equatable, Sendable {
         role: String?,
         label: String?,
         textExcerpt: String?,
-        urlPath: String?
+        urlPath: String?,
+        elementRect: [Double]? = nil
     ) {
         self.nonce = nonce
         self.selector = selector
@@ -192,6 +196,41 @@ public struct CommentPickPayload: Equatable, Sendable {
         self.label = label
         self.textExcerpt = textExcerpt
         self.urlPath = urlPath
+        self.elementRect = elementRect
+    }
+
+    /// Validates a page-reported element bounding box against OUR overlay tap point and viewport bounds.
+    /// Rejects off-target, non-finite, or degenerate rectangles so an untrusted page cannot redirect
+    /// the highlight or native screenshot crop away from the tapped point (`SPEC-step3-4` §9.8).
+    public static func validatedHighlightRect(
+        elementRect: [Double]?,
+        tapPoint: CommentPickNonce.Point,
+        viewportWidth: Double,
+        viewportHeight: Double
+    ) -> (x: Double, y: Double, width: Double, height: Double)? {
+        guard let r = elementRect, r.count == 4,
+              r.allSatisfy({ $0.isFinite }),
+              viewportWidth > 0, viewportHeight > 0
+        else { return nil }
+
+        let minX = max(0, min(viewportWidth, r[0]))
+        let minY = max(0, min(viewportHeight, r[1]))
+        let maxX = max(0, min(viewportWidth, r[0] + r[2]))
+        let maxY = max(0, min(viewportHeight, r[1] + r[3]))
+        let width = maxX - minX
+        let height = maxY - minY
+        guard width >= 8, height >= 8 else { return nil }
+
+        // Must contain OUR overlay tap point (with a tiny 8pt tolerance for subpixel/border rounding).
+        let tolerance = 8.0
+        guard tapPoint.x >= minX - tolerance,
+              tapPoint.x <= maxX + tolerance,
+              tapPoint.y >= minY - tolerance,
+              tapPoint.y <= maxY + tolerance
+        else {
+            return nil
+        }
+        return (minX, minY, width, height)
     }
 
     /// Validates size, schema, comment-mode state, and one-time nonce before accepting a pick.
@@ -213,7 +252,8 @@ public struct CommentPickPayload: Equatable, Sendable {
             role: raw.role.map { CommentSanitizer.sanitizeField($0, maxLength: CommentSanitizer.maxRoleLength) },
             label: raw.label.map { CommentSanitizer.sanitizeField($0, maxLength: CommentSanitizer.maxLabelLength) },
             textExcerpt: raw.textExcerpt.map { CommentSanitizer.sanitizeField($0, maxLength: CommentSanitizer.maxTextExcerptLength) },
-            urlPath: raw.urlPath.map { CommentSanitizer.sanitizeField($0, maxLength: CommentSanitizer.maxURLPathLength) }
+            urlPath: raw.urlPath.map { CommentSanitizer.sanitizeField($0, maxLength: CommentSanitizer.maxURLPathLength) },
+            elementRect: raw.rect
         )
         return (sanitized, point)
     }
@@ -225,9 +265,10 @@ public struct CommentPickPayload: Equatable, Sendable {
         let label: String?
         let textExcerpt: String?
         let urlPath: String?
+        let rect: [Double]?
 
         enum CodingKeys: String, CodingKey {
-            case nonce, selector, role, label
+            case nonce, selector, role, label, rect
             case textExcerpt = "text_excerpt"
             case urlPath = "url_path"
         }

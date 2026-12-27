@@ -2,16 +2,18 @@ import Foundation
 import HerdrKit
 import Network
 
-/// In-process `127.0.0.1` loopback HTTP/1.1 bridge for one Live Browser tab (`SPEC-step3-4` §3.3, §8.8, §9.11).
+/// In-process `127.0.0.1` loopback HTTP/1.1 + WebSocket (RFC 6455) bridge for one Live Browser tab (`SPEC-step3-4` §3.3, §8.8, §9.11).
 ///
 /// Security invariants:
 /// - Binds strictly to `127.0.0.1` on an ephemeral port (`0`), so two tabs on `127.0.0.1`
 ///   always get distinct ports and distinct `HttpOnly; SameSite=Strict` cookie names.
-/// - Enforces `SiteLoopbackPolicy` on every connection (exact `Host: 127.0.0.1:<port>`,
-///   no `*.localhost`, rejects `Sec-Fetch-Site: cross-site`, rejects foreign `Origin`,
-///   one-time start URL minting the cookie once).
+/// - Enforces `SiteLoopbackPolicy` on every HTTP request and WebSocket upgrade (exact
+///   `Host: 127.0.0.1:<port>`, no `*.localhost`, rejects `Sec-Fetch-Site: cross-site`,
+///   rejects foreign `Origin`, one-time start URL minting the cookie once).
 /// - Proxies HTTP requests via `SiteProxyClient.siteHTTPStream` (raw bytes, never decompressed,
 ///   streaming responses >1 MiB and SSE).
+/// - Proxies WebSocket upgrades via `SiteProxyClient.siteWSOpen` (`site.ws.open`) over a duplex
+///   channel with RFC 6455 framing, client masking enforcement, fragment reassembly, and 4 MiB limit.
 /// - Surfaces `external_redirect` through `onExternalRedirect` instead of proxying it.
 /// - Monitors `NWPathMonitor` for network switches (`herdrup#1554`): drops stale upstream
 ///   sessions and restarts the loopback listener if iOS suspended it.
@@ -229,6 +231,16 @@ final class SiteLoopbackBridge: @unchecked Sendable {
                     self.sendSimpleResponse(connection, status: 400, reason: "Bad Request", body: "Bad request")
                     return
                 }
+                if WebSocketHandshake.isUpgradeRequest(method: parsed.method, headers: parsed.headers) {
+                    self.handleParsedRequest(
+                        connection: connection,
+                        id: id,
+                        head: parsed,
+                        body: Data(),
+                        trailingBytes: bodyRemainder
+                    )
+                    return
+                }
                 let contentLength = parsed.contentLength
                 if contentLength > Self.maxRequestBodyBytes {
                     self.sendSimpleResponse(connection, status: 413, reason: "Payload Too Large", body: "Request body too large")
@@ -236,9 +248,9 @@ final class SiteLoopbackBridge: @unchecked Sendable {
                 }
                 if bodyRemainder.count >= contentLength {
                     let body = bodyRemainder.prefix(contentLength)
-                    self.handleParsedRequest(connection: connection, id: id, head: parsed, body: Data(body))
+                    self.handleParsedRequest(connection: connection, id: id, head: parsed, body: Data(body), trailingBytes: Data())
                 } else if isComplete {
-                    self.handleParsedRequest(connection: connection, id: id, head: parsed, body: bodyRemainder)
+                    self.handleParsedRequest(connection: connection, id: id, head: parsed, body: bodyRemainder, trailingBytes: Data())
                 } else {
                     self.readBody(from: connection, id: id, head: parsed, body: bodyRemainder, expected: contentLength)
                 }
@@ -269,7 +281,7 @@ final class SiteLoopbackBridge: @unchecked Sendable {
             var next = body
             if let chunk { next.append(chunk) }
             if next.count >= expected || isComplete {
-                self.handleParsedRequest(connection: connection, id: id, head: head, body: Data(next.prefix(expected)))
+                self.handleParsedRequest(connection: connection, id: id, head: head, body: Data(next.prefix(expected)), trailingBytes: Data())
             } else {
                 self.readBody(from: connection, id: id, head: head, body: next, expected: expected)
             }
@@ -280,7 +292,8 @@ final class SiteLoopbackBridge: @unchecked Sendable {
         connection: NWConnection,
         id: ObjectIdentifier,
         head: ParsedHTTPHead,
-        body: Data
+        body: Data,
+        trailingBytes: Data
     ) {
         let decision: SiteLoopbackPolicy.Decision = lock.withLock {
             guard var currentPolicy = policy else {
@@ -311,6 +324,12 @@ final class SiteLoopbackBridge: @unchecked Sendable {
 
         case .allow:
             break
+        }
+
+        // WebSocket upgrade (`site.ws.open`) uses the exact same Host/Origin/Sec-Fetch-Site/cookie gate above.
+        if WebSocketHandshake.isUpgradeRequest(method: head.method, headers: head.headers) {
+            handleWebSocketUpgrade(connection: connection, id: id, head: head, trailingBytes: trailingBytes)
+            return
         }
 
         // Forward to herdr `site.http.stream` (raw bytes, never decompressed).
@@ -394,6 +413,186 @@ final class SiteLoopbackBridge: @unchecked Sendable {
         lock.withLock { activeTasks[id] = task }
     }
 
+    // MARK: - WebSocket Upgrade Handling (RFC 6455 <-> `site.ws.open`)
+
+    private func handleWebSocketUpgrade(
+        connection: NWConnection,
+        id: ObjectIdentifier,
+        head: ParsedHTTPHead,
+        trailingBytes: Data
+    ) {
+        let clientReq: WebSocketHandshake.ClientRequest
+        switch WebSocketHandshake.parseClientRequest(method: head.method, headers: head.headers) {
+        case .success(let req):
+            clientReq = req
+        case .failure(.unsupportedVersion):
+            var resp = "HTTP/1.1 426 Upgrade Required\r\n"
+            resp += "Sec-WebSocket-Version: 13\r\n"
+            resp += "Content-Length: 0\r\n"
+            for (k, v) in SiteLoopbackPolicy.securityResponseHeaders {
+                resp += "\(k): \(v)\r\n"
+            }
+            resp += "Connection: close\r\n\r\n"
+            sendAndClose(connection, data: Data(resp.utf8))
+            return
+        case .failure:
+            sendSimpleResponse(connection, status: 400, reason: "Bad Request", body: "Invalid WebSocket handshake")
+            return
+        }
+
+        let (pane, site) = lock.withLock { (paneID, siteID) }
+        let forwardedHeaders = Self.filteredUpstreamHeaders(head.headers)
+        let client = self.client
+
+        let task = Task { [weak self] in
+            defer { self?.cleanupConnection(id) }
+            guard let wsConn = await client.siteWSOpen(
+                paneID: pane,
+                siteID: site,
+                path: head.path,
+                headers: forwardedHeaders,
+                subprotocols: clientReq.subprotocols
+            ) else {
+                self?.sendSimpleResponse(
+                    connection,
+                    status: 502,
+                    reason: "Bad Gateway",
+                    body: "WebSocket live reload is not available on this connection."
+                )
+                return
+            }
+
+            let opened: SiteWSOpened
+            do {
+                opened = try await wsConn.start()
+            } catch {
+                await wsConn.close()
+                self?.sendSimpleResponse(
+                    connection,
+                    status: 502,
+                    reason: "Bad Gateway",
+                    body: error.localizedDescription
+                )
+                return
+            }
+
+            let acceptKey = WebSocketHandshake.acceptKey(for: clientReq.key)
+            let responseHead = WebSocketHandshake.buildServerResponse(
+                acceptKey: acceptKey,
+                protocolName: opened.protocolName,
+                extraHeaders: opened.headers.map { ($0.name, $0.value) }
+            )
+            do {
+                try await Self.sendAsync(connection, data: responseHead)
+            } catch {
+                await wsConn.close()
+                connection.cancel()
+                return
+            }
+
+            await withTaskGroup(of: Void.self) { group in
+                // Upstream (`site.ws.open`) -> Loopback client (unmasked RFC 6455 frames).
+                group.addTask {
+                    for await frame in wsConn.incoming {
+                        if Task.isCancelled { break }
+                        let encoded: Data
+                        var shouldClose = false
+                        switch frame {
+                        case .text(let s):
+                            encoded = WebSocketFrameEncoder.encode(.text(s), masked: false)
+                        case .binary(let d):
+                            encoded = WebSocketFrameEncoder.encode(.binary(d), masked: false)
+                        case .ping(let d):
+                            encoded = WebSocketFrameEncoder.encode(.ping(d ?? Data()), masked: false)
+                        case .pong(let d):
+                            encoded = WebSocketFrameEncoder.encode(.pong(d ?? Data()), masked: false)
+                        case .close(let code, let reason):
+                            let wireCode: UInt16?
+                            if let code, code >= 0, code <= Int(UInt16.max), WebSocketCloseCode.isValidWireCode(UInt16(code)) {
+                                wireCode = UInt16(code)
+                            } else {
+                                wireCode = code == nil ? nil : WebSocketCloseCode.normal
+                            }
+                            encoded = WebSocketFrameEncoder.encode(.close(code: wireCode, reason: reason ?? ""), masked: false)
+                            shouldClose = true
+                        case .error:
+                            encoded = WebSocketFrameEncoder.encode(
+                                .close(code: WebSocketCloseCode.internalError, reason: "site closed"),
+                                masked: false
+                            )
+                            shouldClose = true
+                        }
+                        do {
+                            try await Self.sendAsync(connection, data: encoded)
+                        } catch {
+                            break
+                        }
+                        if shouldClose { break }
+                    }
+                }
+
+                // Loopback client (masked RFC 6455 frames) -> Upstream (`site.ws.open`).
+                group.addTask {
+                    var decoder = WebSocketFrameDecoder(
+                        requireMasked: true,
+                        maxFrameBytes: WebSocketCodec.maxFrameBytes
+                    )
+                    if !trailingBytes.isEmpty {
+                        decoder.append(trailingBytes)
+                    }
+
+                    func drainDecoded() async throws -> Bool {
+                        while let msg = try decoder.nextMessage() {
+                            switch msg {
+                            case .text(let s):
+                                try await wsConn.send(.text(s))
+                            case .binary(let d):
+                                try await wsConn.send(.binary(d))
+                            case .ping(let d):
+                                try await wsConn.send(.ping(d.isEmpty ? nil : d))
+                            case .pong(let d):
+                                try await wsConn.send(.pong(d.isEmpty ? nil : d))
+                            case .close(let code, let reason):
+                                try? await wsConn.send(.close(code: code.map(Int.init), reason: reason.isEmpty ? nil : reason))
+                                let reply = WebSocketFrameEncoder.encode(.close(code: code ?? WebSocketCloseCode.normal, reason: ""), masked: false)
+                                try? await Self.sendAsync(connection, data: reply)
+                                return true
+                            }
+                        }
+                        return false
+                    }
+
+                    do {
+                        if try await drainDecoded() { return }
+                        while !Task.isCancelled {
+                            guard let chunk = try await Self.receiveAsync(connection) else {
+                                break
+                            }
+                            if !chunk.isEmpty {
+                                decoder.append(chunk)
+                                if try await drainDecoded() { return }
+                            }
+                        }
+                    } catch let codecError as WebSocketCodecError {
+                        let code = codecError.closeCode
+                        let closeFrame = WebSocketFrameEncoder.encode(.close(code: code, reason: ""), masked: false)
+                        try? await Self.sendAsync(connection, data: closeFrame)
+                        try? await wsConn.send(.close(code: Int(code), reason: nil))
+                    } catch {
+                        // Connection closed or upstream failed.
+                    }
+                }
+
+                await group.next()
+                group.cancelAll()
+            }
+
+            await wsConn.close()
+            connection.cancel()
+        }
+        lock.withLock { activeTasks[id] = task }
+    }
+
     // MARK: - HTTP Serialization Helpers
 
     private struct ParsedHTTPHead {
@@ -426,7 +625,10 @@ final class SiteLoopbackBridge: @unchecked Sendable {
     }
 
     private static func filteredUpstreamHeaders(_ headers: [(name: String, value: String)]) -> [SiteHeader] {
-        let strip: Set<String> = ["host", "connection", "proxy-connection", "keep-alive", "transfer-encoding", "upgrade"]
+        let strip: Set<String> = [
+            "host", "connection", "proxy-connection", "keep-alive", "transfer-encoding", "upgrade",
+            "sec-websocket-key", "sec-websocket-version", "sec-websocket-extensions", "sec-websocket-protocol",
+        ]
         return headers.compactMap { pair in
             let lower = pair.name.lowercased()
             if strip.contains(lower) { return nil }
@@ -480,6 +682,22 @@ final class SiteLoopbackBridge: @unchecked Sendable {
                     cont.resume()
                 }
             })
+        }
+    }
+
+    private static func receiveAsync(_ connection: NWConnection) async throws -> Data? {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data?, Error>) in
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { chunk, _, isComplete, error in
+                if let error {
+                    cont.resume(throwing: error)
+                } else if let chunk, !chunk.isEmpty {
+                    cont.resume(returning: chunk)
+                } else if isComplete {
+                    cont.resume(returning: nil)
+                } else {
+                    cont.resume(returning: Data())
+                }
+            }
         }
     }
 

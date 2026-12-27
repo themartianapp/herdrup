@@ -3390,6 +3390,32 @@ public actor HerdrClient {
         }
     }
 
+    /// Opens a duplex WebSocket tunnel (`site.ws.open`) for live reload, or returns `nil`
+    /// when the current transport or daemon does not support duplex site WebSockets.
+    public func siteWSOpen(
+        paneID: String,
+        siteID: String,
+        path: String,
+        headers: [SiteHeader] = [],
+        subprotocols: [String] = []
+    ) async -> (any SiteWSConnection)? {
+        guard let citadel = transport as? CitadelTransport else { return nil }
+        guard await siteProxyCapable() else { return nil }
+        let env = RequestEnvelope(
+            id: "herdrkit:site.ws.open:\(UUID().uuidString)",
+            method: "site.ws.open",
+            params: SiteWSOpenParams(
+                paneID: paneID,
+                siteID: siteID,
+                path: path,
+                headers: headers,
+                subprotocols: subprotocols
+            )
+        )
+        guard let data = try? Self.encoder.encode(env) else { return nil }
+        return citadel.openSiteWSChannel(String(decoding: data, as: UTF8.self))
+    }
+
     /// Terminates active HTTP/WS tunnels for `siteID` and removes any `owner_port` entry.
     public func siteClose(paneID: String, siteID: String) async throws -> SiteClosedResult {
         try await call("site.close", SiteCloseParams(paneID: paneID, siteID: siteID), as: SiteClosedResult.self)

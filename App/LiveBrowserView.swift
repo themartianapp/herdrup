@@ -76,9 +76,9 @@ struct LiveBrowserView: View {
                 ZStack(alignment: .bottom) {
                     webStage(containerSize: geo.size)
 
-                    if commentMode {
-                        CommentTouchCaptureView { rect, tapPoint, _ in
-                            handleOverlaySelection(rect: rect, tapPoint: tapPoint, in: geo.size)
+                    if commentMode && pendingTarget == nil {
+                        CommentTouchCaptureView { rect, tapPoint, isDrag, _ in
+                            handleOverlaySelection(rect: rect, tapPoint: tapPoint, isDrag: isDrag, in: geo.size)
                         }
                         .accessibilityIdentifier("live-browser-comment-overlay")
                     }
@@ -89,8 +89,8 @@ struct LiveBrowserView: View {
                             containerSize: geo.size,
                             noteText: $pendingNote,
                             stagedCount: draft.items.count,
-                            onAddToBatch: { commitPendingComment(openPreview: false) },
-                            onSendNow: { commitPendingComment(openPreview: true) },
+                            onAddToBatch: { commitPendingComment(sendOrReview: false) },
+                            onSendNow: { commitPendingComment(sendOrReview: true) },
                             onCancel: {
                                 pendingTarget = nil
                                 pendingNote = ""
@@ -100,6 +100,9 @@ struct LiveBrowserView: View {
 
                     floatingBar
                         .padding(.bottom, Space.screenInset)
+                }
+                .onChange(of: geo.size) { _, _ in
+                    refreshPendingHighlightRect()
                 }
             }
         }
@@ -433,6 +436,9 @@ struct LiveBrowserView: View {
                 }
             }
         }
+        webController.onViewportChanged = {
+            refreshPendingHighlightRect()
+        }
 
         if let initial = requestedURL, !initial.isEmpty {
             addressText = initial
@@ -571,15 +577,11 @@ struct LiveBrowserView: View {
 
     // MARK: - Comment Mode Handling (`SPEC-step3-4` §9.8)
 
-    private func handleOverlaySelection(rect: CGRect, tapPoint: CGPoint, in containerSize: CGSize) {
+    private func handleOverlaySelection(rect: CGRect, tapPoint: CGPoint, isDrag: Bool, in containerSize: CGSize) {
         let nonce = nonceTracker.issue(at: CommentPickNonce.Point(x: Double(tapPoint.x), y: Double(tapPoint.y)))
         let viewport = webController.viewportSize
         Task {
-            async let rawJSON = webController.lookupLocator(at: tapPoint, nonce: nonce)
-            async let cropData = webController.captureNativeCrop(rect: rect)
-
-            let json = await rawJSON
-            let png = await cropData
+            let json = await webController.lookupLocator(at: tapPoint, nonce: nonce)
 
             var payload: CommentPickPayload?
             if let json {
@@ -592,10 +594,29 @@ struct LiveBrowserView: View {
                 nonceTracker.clear()
             }
 
+            // Snap highlight to the exact tapped element when not dragging and validated against OUR tap point.
+            let resolvedRect: CGRect
+            if !isDrag,
+               let valid = CommentPickPayload.validatedHighlightRect(
+                   elementRect: payload?.elementRect,
+                   tapPoint: CommentPickNonce.Point(x: Double(tapPoint.x), y: Double(tapPoint.y)),
+                   viewportWidth: Double(containerSize.width),
+                   viewportHeight: Double(containerSize.height)
+               ) {
+                resolvedRect = CGRect(x: valid.x, y: valid.y, width: valid.width, height: valid.height)
+            } else {
+                resolvedRect = rect
+            }
+
+            // Capture native screenshot around the validated element/drag rect with a small margin.
+            let cropRect = resolvedRect.insetBy(dx: -12, dy: -12)
+            let png = await webController.captureNativeCrop(rect: cropRect)
+
             pendingNote = ""
             pendingTarget = PendingCommentTarget(
                 kind: .page,
-                highlightRect: rect,
+                highlightRect: resolvedRect,
+                isExplicitDrag: isDrag,
                 urlPath: payload?.urlPath ?? webController.currentURL?.path ?? "/",
                 viewport: viewport,
                 selector: payload?.selector,
@@ -609,8 +630,22 @@ struct LiveBrowserView: View {
         }
     }
 
-    private func commitPendingComment(openPreview: Bool) {
+    private func refreshPendingHighlightRect() {
+        guard let target = pendingTarget, !target.isExplicitDrag, let selector = target.selector, !selector.isEmpty else {
+            return
+        }
+        Task {
+            guard let updated = await webController.measureElementRect(selector: selector) else { return }
+            if var current = pendingTarget, current.selector == selector {
+                current.highlightRect = updated
+                pendingTarget = current
+            }
+        }
+    }
+
+    private func commitPendingComment(sendOrReview: Bool) {
         guard let target = pendingTarget else { return }
+        let wasEmptyBatch = draft.isEmpty
         let trimmed = pendingNote.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
             let nextID = (draft.items.map(\.id).max() ?? 0) + 1
@@ -641,7 +676,16 @@ struct LiveBrowserView: View {
         }
         pendingTarget = nil
         pendingNote = ""
-        if openPreview && !draft.isEmpty {
+        guard sendOrReview, !draft.isEmpty else { return }
+        if wasEmptyBatch {
+            // Single comment with Send goes out directly without opening the batch review sheet.
+            let message = draft.formattedMessage()
+            let attachments = draft.attachments
+            draft.clear()
+            commentMode = false
+            nonceTracker.clear()
+            onSendComment?(message, attachments)
+        } else {
             showBatchPreview = true
         }
     }

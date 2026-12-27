@@ -767,8 +767,35 @@ struct GuestPaneView: View {
                        isGuest: true,
                        onToggleFullSize: togglePanelFullSize,
                        onSaveMemory: saveSidePanelMemory,
-                       onSendComment: { text, _ in
+                       onSendComment: { text, commentAttachments in
             if toolsCoverChat { dismissCoveringTools() }
+            var omittedPictures = false
+            if !commentAttachments.isEmpty {
+                if canAttach {
+                    var stagedFiles: [ComposerAttachment] = []
+                    for att in commentAttachments {
+                        if let staged = GramStaging.stageData(att.pngData, named: att.name, in: ComposerStaging.session, maxBytes: ComposerStaging.maxFileBytes) {
+                            stagedFiles.append(ComposerAttachment(name: att.name, mime: "image/png", isImage: true, staged: staged))
+                        }
+                    }
+                    let remaining = max(0, ComposerStaging.maxAttachments - attachments.count)
+                    let accepted = Array(stagedFiles.prefix(remaining))
+                    if !accepted.isEmpty {
+                        attachments.append(contentsOf: accepted)
+                        uploader.start(accepted, client: client, into: $attachments)
+                    }
+                    if accepted.count < commentAttachments.count {
+                        omittedPictures = true
+                    }
+                } else {
+                    omittedPictures = true
+                }
+            }
+            if omittedPictures {
+                note = commentAttachments.count == 1
+                    ? "The comment picture is not included; only the text was added."
+                    : "Some comment pictures are not included; the comment text was added."
+            }
             reply = reply.isEmpty ? text : reply + "\n\n" + text
             replyFocused = true
         },

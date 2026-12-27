@@ -145,4 +145,41 @@ final class CommentFormatTests: XCTestCase {
         XCTAssertEqual(draft.attachments.count, 1)
         XCTAssertEqual(draft.attachments.first?.name, "comment-2.png")
     }
+
+    func testValidatedHighlightRectAcceptsOnTargetAndRejectsOffTarget() {
+        let tap = CommentPickNonce.Point(x: 100, y: 200)
+        // Valid element rect containing our tap point
+        let valid = CommentPickPayload.validatedHighlightRect(
+            elementRect: [60, 180, 120, 44],
+            tapPoint: tap,
+            viewportWidth: 390,
+            viewportHeight: 844
+        )
+        XCTAssertEqual(valid?.x, 60)
+        XCTAssertEqual(valid?.y, 180)
+        XCTAssertEqual(valid?.width, 120)
+        XCTAssertEqual(valid?.height, 44)
+
+        // Spoofed off-target rect (far away from tap point) is rejected
+        XCTAssertNil(CommentPickPayload.validatedHighlightRect(
+            elementRect: [0, 0, 50, 50],
+            tapPoint: tap,
+            viewportWidth: 390,
+            viewportHeight: 844
+        ))
+
+        // Non-finite or degenerate rect is rejected
+        XCTAssertNil(CommentPickPayload.validatedHighlightRect(
+            elementRect: [Double.nan, 180, 120, 44],
+            tapPoint: tap,
+            viewportWidth: 390,
+            viewportHeight: 844
+        ))
+        XCTAssertNil(CommentPickPayload.validatedHighlightRect(
+            elementRect: [99, 199, 2, 2],
+            tapPoint: tap,
+            viewportWidth: 390,
+            viewportHeight: 844
+        ))
+    }
 }

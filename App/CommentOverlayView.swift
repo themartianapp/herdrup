@@ -14,7 +14,7 @@ private typealias TypeStyle = DesignTokens.Text
 /// - Finger drag and Apple Pencil drag (selects an explicit rectangle on pages, PDFs, or images).
 /// - All coordinates originate strictly from OUR native overlay (never from untrusted page data).
 struct CommentTouchCaptureView: UIViewRepresentable {
-    let onRegionSelected: (_ rect: CGRect, _ tapPoint: CGPoint, _ isPencil: Bool) -> Void
+    let onRegionSelected: (_ rect: CGRect, _ tapPoint: CGPoint, _ isDrag: Bool, _ isPencil: Bool) -> Void
 
     func makeUIView(context: Context) -> CaptureUIView {
         let view = CaptureUIView()
@@ -28,7 +28,7 @@ struct CommentTouchCaptureView: UIViewRepresentable {
     }
 
     final class CaptureUIView: UIView {
-        var onRegionSelected: ((_ rect: CGRect, _ tapPoint: CGPoint, _ isPencil: Bool) -> Void)?
+        var onRegionSelected: ((_ rect: CGRect, _ tapPoint: CGPoint, _ isDrag: Bool, _ isPencil: Bool) -> Void)?
         private var startPoint: CGPoint?
         private var currentRect: CGRect?
         private var usedPencil = false
@@ -85,7 +85,8 @@ struct CommentTouchCaptureView: UIViewRepresentable {
             let dy = abs(end.y - start.y)
             let finalRect: CGRect
             let tapPoint: CGPoint
-            if dx > 12 || dy > 12 {
+            let isDrag = dx > 12 || dy > 12
+            if isDrag {
                 finalRect = CGRect(
                     x: min(start.x, end.x),
                     y: min(start.y, end.y),
@@ -94,7 +95,7 @@ struct CommentTouchCaptureView: UIViewRepresentable {
                 ).intersection(bounds)
                 tapPoint = CGPoint(x: finalRect.midX, y: finalRect.midY)
             } else {
-                // Single tap (finger or Apple Pencil): crop a generous context box around our tap.
+                // Single tap (finger or Apple Pencil): fallback box around our tap if element rect is unavailable.
                 let halfW: CGFloat = 96
                 let halfH: CGFloat = 48
                 finalRect = CGRect(
@@ -109,7 +110,7 @@ struct CommentTouchCaptureView: UIViewRepresentable {
             currentRect = nil
             updateSelectionPath(nil)
             if !finalRect.isNull, finalRect.width >= 8, finalRect.height >= 8 {
-                onRegionSelected?(finalRect, tapPoint, usedPencil)
+                onRegionSelected?(finalRect, tapPoint, isDrag, usedPencil)
             }
         }
 
@@ -132,7 +133,8 @@ struct CommentTouchCaptureView: UIViewRepresentable {
 /// Pending comment selection shown in the floating popover (`v2-W.png`).
 struct PendingCommentTarget: Equatable {
     let kind: CommentTargetKind
-    let highlightRect: CGRect
+    var highlightRect: CGRect
+    var isExplicitDrag: Bool = false
     let urlPath: String?
     let viewport: [Int]?
     let selector: String?
@@ -171,13 +173,15 @@ struct CommentPopoverOverlay: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            // Single violet selection ring around OUR overlay target coordinates (v2-W.png).
-            RoundedRectangle(cornerRadius: Radius.tile, style: .continuous)
-                .strokeBorder(Palette.brand, lineWidth: Size.focusRing)
-                .frame(width: max(36, target.highlightRect.width), height: max(28, target.highlightRect.height))
-                .offset(x: target.highlightRect.minX, y: target.highlightRect.minY)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+            // Single violet selection ring pinned exactly to the tapped element (v2-W.png).
+            if target.highlightRect.width >= 4 && target.highlightRect.height >= 4 {
+                RoundedRectangle(cornerRadius: Radius.tile, style: .continuous)
+                    .strokeBorder(Palette.brand, lineWidth: Size.focusRing)
+                    .frame(width: target.highlightRect.width, height: target.highlightRect.height)
+                    .offset(x: target.highlightRect.minX, y: target.highlightRect.minY)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
 
             popoverCard
                 .frame(width: min(300, max(220, containerSize.width - Space.screenInset * 2)))
@@ -236,14 +240,12 @@ struct CommentPopoverOverlay: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("comment-popover-cancel")
 
-                if stagedCount > 0 {
-                    Button("Add", action: onAddToBatch)
-                        .font(Typography.app(TypeStyle.PillDetail.size, .semibold))
-                        .foregroundStyle(Palette.brand)
-                        .buttonStyle(.plain)
-                        .disabled(noteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        .accessibilityIdentifier("comment-popover-add")
-                }
+                Button("Add", action: onAddToBatch)
+                    .font(Typography.app(TypeStyle.PillDetail.size, .semibold))
+                    .foregroundStyle(Palette.brand)
+                    .buttonStyle(.plain)
+                    .disabled(noteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("comment-popover-add")
 
                 Button(action: onSendNow) {
                     Text(stagedCount > 0 ? "Review" : "Send")
@@ -269,57 +271,53 @@ struct CommentPopoverOverlay: View {
     }
 }
 
-/// Exact message preview sheet shown before sending a comment batch (`SPEC-step3-4` §4 & §5 #10).
+/// Review sheet shown before sending a comment batch (`SPEC-step3-4` §4 & §5 #10).
+///
+/// Ordinary people see their comments, each small cropped picture, Remove, Send, and Cancel.
+/// The exact wire text the agent receives stays behind a closed "What the agent gets" fold.
 struct CommentBatchPreviewSheet: View {
     @Binding var draft: CommentDraft
     let onSend: () -> Void
     let onDismiss: () -> Void
 
+    @State private var showAgentPayload = false
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.stackLarge) {
-                    if !draft.attachments.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: Space.stackMedium) {
-                                ForEach(draft.attachments) { att in
-                                    VStack(alignment: .leading, spacing: Space.stackTight) {
-                                        if let img = UIImage(data: att.pngData) {
-                                            Image(uiImage: img)
-                                                .resizable()
-                                                .scaledToFill()
-                                                .frame(width: 120, height: 76)
-                                                .clipShape(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
-                                        }
-                                        Text(att.name)
-                                            .font(Typography.machine(TypeStyle.CardSubtitle.size))
-                                            .foregroundStyle(Palette.textDim)
-                                            .lineLimit(1)
-                                    }
-                                }
+                    if draft.isEmpty {
+                        Text("No comments left.")
+                            .font(Typography.app(TypeStyle.Empty.size))
+                            .foregroundStyle(Palette.textDim)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.vertical, Space.screenInset)
+                    } else {
+                        VStack(spacing: Space.stackMedium) {
+                            ForEach(draft.items) { item in
+                                commentRow(item)
                             }
                         }
-                    }
 
-                    VStack(alignment: .leading, spacing: Space.stackSmall) {
-                        Text("Message to send")
-                            .font(Typography.microLabel)
-                            .tracking(TypeStyle.MicroLabel.tracking)
-                            .textCase(.uppercase)
-                            .foregroundStyle(Palette.textFaint)
-
-                        Text(draft.formattedMessage())
-                            .font(Typography.machine(TypeStyle.CardSubtitle.size))
-                            .foregroundStyle(Palette.text)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(Space.stackLarge)
-                            .background(Palette.surface, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
-                                    .strokeBorder(Palette.hairline, lineWidth: Size.hairline)
-                            )
-                            .accessibilityIdentifier("comment-preview-payload")
+                        DisclosureGroup("What the agent gets", isExpanded: $showAgentPayload) {
+                            Text(draft.formattedMessage())
+                                .font(Typography.machine(TypeStyle.CardSubtitle.size))
+                                .foregroundStyle(Palette.textDim)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(Space.stackLarge)
+                                .background(Palette.surface, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+                                        .strokeBorder(Palette.hairline, lineWidth: Size.hairline)
+                                )
+                                .padding(.top, Space.stackSmall)
+                                .accessibilityIdentifier("comment-preview-payload")
+                        }
+                        .font(Typography.app(TypeStyle.PillDetail.size, .medium))
+                        .foregroundStyle(Palette.textDim)
+                        .tint(Palette.textDim)
+                        .accessibilityIdentifier("comment-preview-agent-fold")
                     }
                 }
                 .padding(Space.screenInset)
@@ -330,6 +328,7 @@ struct CommentBatchPreviewSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", action: onDismiss)
+                        .accessibilityIdentifier("comment-preview-cancel")
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Send") {
@@ -341,6 +340,49 @@ struct CommentBatchPreviewSheet: View {
                 }
             }
         }
+    }
+
+    private func commentRow(_ item: CommentItem) -> some View {
+        let attachment = draft.attachments.first(where: { $0.name == item.attachmentName })
+        return HStack(alignment: .top, spacing: Space.stackLarge) {
+            if let data = attachment?.pngData, let img = UIImage(data: data) {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 72, height: 52)
+                    .clipShape(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Radius.tile, style: .continuous)
+                            .strokeBorder(Palette.hairline, lineWidth: Size.hairline)
+                    )
+            }
+
+            VStack(alignment: .leading, spacing: Space.stackSmall) {
+                Text(item.note)
+                    .font(Typography.app(TypeStyle.PillDetail.size))
+                    .foregroundStyle(Palette.text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                HStack {
+                    Spacer(minLength: 0)
+                    Button("Remove") {
+                        draft.remove(id: item.id)
+                    }
+                    .font(Typography.app(TypeStyle.CardSubtitle.size, .medium))
+                    .foregroundStyle(Palette.textDim)
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("comment-preview-remove-\(item.id)")
+                }
+            }
+        }
+        .padding(Space.stackLarge)
+        .background(Palette.surfaceRaised, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+                .strokeBorder(Palette.hairline, lineWidth: Size.hairline)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("comment-preview-row-\(item.id)")
     }
 }
 
