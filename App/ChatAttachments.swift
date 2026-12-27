@@ -386,26 +386,6 @@ private struct ChatAttachmentImageTile: View {
 
     private func loadThumbnail() async {
         guard let messageID = file.messageID else { return }
-        var retries = 0
-        while !Task.isCancelled {
-            do {
-                return try await fetchThumbnail(messageID)
-            } catch GramError.fileTooLarge {
-                skippedPrefetch = true
-                return
-            } catch {
-                guard !Task.isCancelled else { return }
-                guard let delay = GramImagePreview.prefetchRetryDelay(after: error, retries: retries) else {
-                    failed = true
-                    return
-                }
-                retries += 1
-                try? await Task.sleep(for: delay)
-            }
-        }
-    }
-
-    private func fetchThumbnail(_ messageID: String) async throws {
         if let cached = ChatAttachmentThumbnailCache.image(for: messageID) {
             thumbnail = cached
             return
@@ -414,12 +394,16 @@ private struct ChatAttachmentImageTile: View {
         let maxPx = Int(size * 3)
         if let hit = await ChatGramAttachment.cachedOffMain(messageID),
            let decoded = await Self.decodeThumbnail(url: hit.url, maxPixelSize: maxPx) {
-            try Task.checkCancellation()
+            guard !Task.isCancelled else { return }
             ChatAttachmentThumbnailCache.store(decoded, for: messageID, epoch: epoch)
             thumbnail = decoded
             return
         }
-        try await ChatAttachmentPrefetch.slots.acquire()
+        do {
+            try await ChatAttachmentPrefetch.slots.acquire()
+        } catch {
+            return
+        }
         defer { ChatAttachmentPrefetch.slots.release() }
 
         if let cached = ChatAttachmentThumbnailCache.image(for: messageID) {
@@ -428,31 +412,41 @@ private struct ChatAttachmentImageTile: View {
         }
         if let hit = await ChatGramAttachment.cachedOffMain(messageID),
            let decoded = await Self.decodeThumbnail(url: hit.url, maxPixelSize: maxPx) {
-            try Task.checkCancellation()
+            guard !Task.isCancelled else { return }
             ChatAttachmentThumbnailCache.store(decoded, for: messageID, epoch: epoch)
             thumbnail = decoded
             return
         }
-        let maxPrefetchBytes = Int(GramImagePreview.maxPrefetchBytes)
-        let fetched = try await downloads.fetch(
-            id: messageID,
-            maxBytes: maxPrefetchBytes,
-            transfer: GramView.Downloads.transfer(
-                messageID,
-                client: client,
-                maxBytes: maxPrefetchBytes
+        do {
+            let maxPrefetchBytes = Int(GramImagePreview.maxPrefetchBytes)
+            let fetched = try await downloads.fetch(
+                id: messageID,
+                maxBytes: maxPrefetchBytes,
+                transfer: GramView.Downloads.transfer(
+                    messageID,
+                    client: client,
+                    maxBytes: maxPrefetchBytes
+                )
             )
-        )
-        try Task.checkCancellation()
-        let decoded: UIImage?
-        if let cached = fetched.cached {
-            decoded = await Self.decodeThumbnail(url: cached.url, maxPixelSize: maxPx)
-        } else {
-            decoded = await Self.decodeThumbnail(data: fetched.data, maxPixelSize: maxPx)
+            try Task.checkCancellation()
+            let decoded: UIImage?
+            if let cached = fetched.cached {
+                decoded = await Self.decodeThumbnail(url: cached.url, maxPixelSize: maxPx)
+            } else {
+                decoded = await Self.decodeThumbnail(data: fetched.data, maxPixelSize: maxPx)
+            }
+            if let decoded {
+                ChatAttachmentThumbnailCache.store(decoded, for: messageID, epoch: epoch)
+                thumbnail = decoded
+            } else {
+                failed = true
+            }
+        } catch is CancellationError {
+        } catch GramError.fileTooLarge {
+            skippedPrefetch = true
+        } catch {
+            failed = true
         }
-        guard let decoded else { throw GramError.invalidFileData }
-        ChatAttachmentThumbnailCache.store(decoded, for: messageID, epoch: epoch)
-        thumbnail = decoded
     }
 
     private static func decodeThumbnail(url: URL, maxPixelSize: Int) async -> UIImage? {

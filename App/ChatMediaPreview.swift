@@ -63,8 +63,6 @@ final class ChatMediaPlayerController {
     let url: URL
     let kind: ChatMediaKind
 
-    /// The device has no decoder for this file, or its data is broken: it will never play.
-    private(set) var isUnplayable = false
     private(set) var isPlaying = false
     private(set) var currentTime: Double = 0
     private(set) var duration: Double = 0
@@ -85,7 +83,6 @@ final class ChatMediaPlayerController {
     @ObservationIgnored private var endObserver: NSObjectProtocol?
     @ObservationIgnored private var interruptObserver: NSObjectProtocol?
     @ObservationIgnored private var rateObservation: NSKeyValueObservation?
-    @ObservationIgnored private var statusObservation: NSKeyValueObservation?
     @ObservationIgnored private var durationTask: Task<Void, Never>?
     @ObservationIgnored private var waveformTask: Task<Void, Never>?
     @ObservationIgnored private var sessionActive = false
@@ -116,14 +113,6 @@ final class ChatMediaPlayerController {
             let playing = player.timeControlStatus == .playing
             Task { @MainActor [weak self] in
                 self?.isPlaying = playing
-            }
-        }
-
-        self.statusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
-            guard item.status == .failed else { return }
-            Task { @MainActor [weak self] in
-                self?.isUnplayable = true
-                self?.pause()
             }
         }
 
@@ -190,7 +179,6 @@ final class ChatMediaPlayerController {
     }
 
     func play() {
-        guard !isUnplayable else { return }
         if duration > 0, currentTime >= duration - 0.1 {
             seek(to: 0)
         }
@@ -250,8 +238,6 @@ final class ChatMediaPlayerController {
         }
         rateObservation?.invalidate()
         rateObservation = nil
-        statusObservation?.invalidate()
-        statusObservation = nil
         player.pause()
         isPlaying = false
         deactivateSession()
@@ -339,7 +325,6 @@ final class ChatMediaPlayerController {
             NotificationCenter.default.removeObserver(interruptObserver)
         }
         rateObservation?.invalidate()
-        statusObservation?.invalidate()
     }
 }
 
@@ -356,15 +341,11 @@ struct ChatMediaPreview: View {
         ScrollView {
             VStack(alignment: .leading, spacing: MediaSpace.stackLarge) {
                 headerRow
-                if controller.isUnplayable {
-                    unplayableCard
-                } else {
-                    switch media.kind {
-                    case .audio:
-                        audioCard
-                    case .video:
-                        videoCard
-                    }
+                switch media.kind {
+                case .audio:
+                    audioCard
+                case .video:
+                    videoCard
                 }
             }
             .padding(MediaSpace.screenInset)
@@ -381,9 +362,6 @@ struct ChatMediaPreview: View {
             } else {
                 controller.pause()
             }
-        }
-        .onChange(of: controller.isUnplayable) { _, unplayable in
-            if unplayable { showingFullScreen = false }
         }
         // Paused, not torn down: `ChatTools` keeps the player, and coming back shows it where
         // it was, still paused.
@@ -427,37 +405,20 @@ struct ChatMediaPreview: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            if !controller.isUnplayable {
-                Button {
-                    showingFullScreen = true
-                } label: {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: MediaSize.icon, weight: .medium))
-                        .foregroundStyle(Palette.text)
-                        .frame(width: MediaSize.control, height: MediaSize.control)
-                        .gramGlass(Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Full screen")
-                .accessibilityIdentifier("preview-media-fullscreen")
-                .help("Full screen")
+            Button {
+                showingFullScreen = true
+            } label: {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: MediaSize.icon, weight: .medium))
+                    .foregroundStyle(Palette.text)
+                    .frame(width: MediaSize.control, height: MediaSize.control)
+                    .gramGlass(Circle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Full screen")
+            .accessibilityIdentifier("preview-media-fullscreen")
+            .help("Full screen")
         }
-    }
-
-    private var unplayableCard: some View {
-        let shape = RoundedRectangle(cornerRadius: MediaRadius.card, style: .continuous)
-        return HStack(spacing: MediaSpace.stackLarge) {
-            Text("This file can't be played here.")
-                .font(Typography.app(MediaText.CardSubtitle.size))
-                .foregroundStyle(Palette.textDim)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityIdentifier("preview-media-unplayable")
-            ChatMediaShareLink(url: media.url)
-        }
-        .padding(MediaSpace.screenInset)
-        .background(Palette.surface, in: shape)
-        .overlay(shape.strokeBorder(Palette.hairlineQuiet, lineWidth: MediaSize.hairline).allowsHitTesting(false))
     }
 
     private var audioCard: some View {
@@ -636,27 +597,19 @@ private struct ChatMediaTransportControls: View {
 
             Spacer(minLength: 0)
 
-            ChatMediaShareLink(url: shareURL)
+            ShareLink(item: shareURL) {
+                Text("Share")
+                    .font(Typography.app(MediaText.CardSubtitle.size, .semibold))
+                    .foregroundStyle(Palette.textDim)
+                    .padding(.horizontal, MediaSpace.stackMedium)
+                    .padding(.vertical, MediaSpace.stackTight)
+                    .overlay(Capsule().strokeBorder(Palette.hairline, lineWidth: MediaSize.hairline))
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Share file")
+            .accessibilityIdentifier("preview-media-share")
         }
-    }
-}
-
-private struct ChatMediaShareLink: View {
-    let url: URL
-
-    var body: some View {
-        ShareLink(item: url) {
-            Text("Share")
-                .font(Typography.app(MediaText.CardSubtitle.size, .semibold))
-                .foregroundStyle(Palette.textDim)
-                .padding(.horizontal, MediaSpace.stackMedium)
-                .padding(.vertical, MediaSpace.stackTight)
-                .overlay(Capsule().strokeBorder(Palette.hairline, lineWidth: MediaSize.hairline))
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Share file")
-        .accessibilityIdentifier("preview-media-share")
     }
 }
 
