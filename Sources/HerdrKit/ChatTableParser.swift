@@ -59,7 +59,8 @@ public enum ChatTableParser {
         delimiter: Character = ",",
         limits: ChatFileLimits = .default
     ) -> ChatTableDocument {
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        let scalars = text.unicodeScalars
+        guard scalars.contains(where: { !$0.properties.isWhitespace }) else {
             return ChatTableDocument(
                 sheets: [ChatTableSheet(id: "sheet-0", name: sheetName, headers: [], rows: [])],
                 truncated: false,
@@ -67,17 +68,33 @@ public enum ChatTableParser {
             )
         }
 
+        let delimiterScalar = delimiter.unicodeScalars.first ?? UnicodeScalar(",")
+        let quoteScalar = UnicodeScalar("\"")
+        let crScalar = UnicodeScalar("\r")
+        let lfScalar = UnicodeScalar("\n")
+        let maxCellChars = max(1, limits.maxTableCellChars)
+
         var allRows: [[String]] = []
         var currentRow: [String] = []
         var field = ""
+        var fieldScalarCount = 0
         var inQuotes = false
         var truncated = false
         var truncationReason: String?
         var totalCells = 0
 
-        let chars = Array(text)
-        var i = 0
-        let n = chars.count
+        var idx = scalars.startIndex
+        let end = scalars.endIndex
+
+        func appendToField(_ scalar: UnicodeScalar) {
+            if fieldScalarCount < maxCellChars {
+                field.unicodeScalars.append(scalar)
+                fieldScalarCount += 1
+            } else if !truncated {
+                truncated = true
+                truncationReason = "Long cells were shortened to \(maxCellChars) characters."
+            }
+        }
 
         func finishField() {
             if currentRow.count < limits.maxTableColumns {
@@ -88,11 +105,12 @@ public enum ChatTableParser {
                 truncationReason = "Showing the first \(limits.maxTableColumns) columns."
             }
             field.removeAll(keepingCapacity: true)
+            fieldScalarCount = 0
         }
 
         func finishRow() -> Bool {
             // Skip trailing empty line at EOF
-            if currentRow.count == 1 && currentRow[0].isEmpty && i >= n {
+            if currentRow.count == 1 && currentRow[0].isEmpty && idx >= end {
                 currentRow.removeAll(keepingCapacity: true)
                 return true
             }
@@ -111,41 +129,50 @@ public enum ChatTableParser {
             return true
         }
 
-        while i < n {
-            let c = chars[i]
+        var stoppedEarly = false
+        while idx < end {
+            let s = scalars[idx]
             if inQuotes {
-                if c == "\"" {
-                    if i + 1 < n && chars[i + 1] == "\"" {
-                        field.append("\"")
-                        i += 2
+                if s == quoteScalar {
+                    let next = scalars.index(after: idx)
+                    if next < end && scalars[next] == quoteScalar {
+                        appendToField(quoteScalar)
+                        idx = scalars.index(after: next)
                     } else {
                         inQuotes = false
-                        i += 1
+                        idx = next
                     }
                 } else {
-                    field.append(c)
-                    i += 1
+                    appendToField(s)
+                    idx = scalars.index(after: idx)
                 }
             } else {
-                if c == "\"" && field.isEmpty {
+                if s == quoteScalar && fieldScalarCount == 0 {
                     inQuotes = true
-                    i += 1
-                } else if c == delimiter {
+                    idx = scalars.index(after: idx)
+                } else if s == delimiterScalar {
                     finishField()
-                    i += 1
-                } else if c == "\r\n" || c == "\r" || c == "\n" {
+                    idx = scalars.index(after: idx)
+                } else if s == crScalar || s == lfScalar {
                     finishField()
-                    i += 1
-                    if c == "\r" && i < n && chars[i] == "\n" { i += 1 }
-                    if !finishRow() { break }
+                    let next = scalars.index(after: idx)
+                    if s == crScalar && next < end && scalars[next] == lfScalar {
+                        idx = scalars.index(after: next)
+                    } else {
+                        idx = next
+                    }
+                    if !finishRow() {
+                        stoppedEarly = true
+                        break
+                    }
                 } else {
-                    field.append(c)
-                    i += 1
+                    appendToField(s)
+                    idx = scalars.index(after: idx)
                 }
             }
         }
 
-        if !truncated && (!field.isEmpty || !currentRow.isEmpty) {
+        if !stoppedEarly && (fieldScalarCount > 0 || !currentRow.isEmpty) {
             finishField()
             _ = finishRow()
         }
@@ -162,9 +189,28 @@ public enum ChatTableParser {
         return ChatTableDocument(sheets: [sheet], truncated: truncated, truncationNote: truncationReason)
     }
 
-    /// Auto-detects comma, tab, or semicolon delimiter from the first few non-empty lines.
+    /// Auto-detects comma, tab, or semicolon delimiter from at most the first 8 KiB / 5 non-empty lines.
     static func detectDelimiter(in text: String) -> Character {
-        let sampleLines = text.split(whereSeparator: \.isNewline).prefix(5)
+        let maxSampleScalars = 8_192
+        var sampleLines: [String] = []
+        var currentLine = ""
+        var scanned = 0
+        for s in text.unicodeScalars {
+            if scanned >= maxSampleScalars { break }
+            scanned += 1
+            if s == "\r" || s == "\n" {
+                if !currentLine.isEmpty {
+                    sampleLines.append(currentLine)
+                    currentLine.removeAll(keepingCapacity: true)
+                    if sampleLines.count >= 5 { break }
+                }
+            } else {
+                currentLine.unicodeScalars.append(s)
+            }
+        }
+        if sampleLines.count < 5 && !currentLine.isEmpty {
+            sampleLines.append(currentLine)
+        }
         guard !sampleLines.isEmpty else { return "," }
         let candidates: [Character] = [",", "\t", ";"]
         var best: Character = ","

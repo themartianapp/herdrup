@@ -349,4 +349,88 @@ final class ChatFileViewerTests: XCTestCase {
         let binary = Data([0x50, 0x4B, 0x03, 0x04, 0x00, 0x14])
         XCTAssertThrowsError(try ChatTableParser.parseDelimited(data: binary, filename: "corrupt.csv"))
     }
+
+    func testTableParserCapsGiantSingleCell() {
+        let huge = String(repeating: "A", count: 50_000)
+        let doc = ChatTableParser.parse(text: "col\n\(huge)\n")
+        XCTAssertTrue(doc.truncated)
+        XCTAssertEqual(doc.sheets.first?.rows.first?.first?.count, ChatFileLimits.default.maxTableCellChars)
+    }
+
+    func testValidateBytesRejectsZipBombsCountLiesAndTraversalBeforeQuickLook() throws {
+        func makeZip(entries: [(name: String, uncompressed: UInt32)], declaredOverride: UInt16? = nil) -> Data {
+            var d = Data()
+            var offsets: [UInt32] = []
+            for e in entries {
+                offsets.append(UInt32(d.count))
+                let nameBytes = Data(e.name.utf8)
+                d.append(contentsOf: [0x50, 0x4B, 0x03, 0x04])
+                d.append(contentsOf: [20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+                d.append(contentsOf: [0, 0, 0, 0])
+                withUnsafeBytes(of: e.uncompressed.littleEndian) { d.append(contentsOf: $0) }
+                withUnsafeBytes(of: UInt16(nameBytes.count).littleEndian) { d.append(contentsOf: $0) }
+                d.append(contentsOf: [0, 0])
+                d.append(nameBytes)
+            }
+            let cdOffset = UInt32(d.count)
+            for (idx, e) in entries.enumerated() {
+                let nameBytes = Data(e.name.utf8)
+                d.append(contentsOf: [0x50, 0x4B, 0x01, 0x02])
+                d.append(contentsOf: [20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+                d.append(contentsOf: [0, 0, 0, 0])
+                withUnsafeBytes(of: e.uncompressed.littleEndian) { d.append(contentsOf: $0) }
+                withUnsafeBytes(of: UInt16(nameBytes.count).littleEndian) { d.append(contentsOf: $0) }
+                d.append(contentsOf: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+                withUnsafeBytes(of: offsets[idx].littleEndian) { d.append(contentsOf: $0) }
+                d.append(nameBytes)
+            }
+            let cdSize = UInt32(d.count) - cdOffset
+            let declared = declaredOverride ?? UInt16(entries.count)
+            d.append(contentsOf: [0x50, 0x4B, 0x05, 0x06, 0, 0, 0, 0])
+            withUnsafeBytes(of: declared.littleEndian) { d.append(contentsOf: $0) }
+            withUnsafeBytes(of: declared.littleEndian) { d.append(contentsOf: $0) }
+            withUnsafeBytes(of: cdSize.littleEndian) { d.append(contentsOf: $0) }
+            withUnsafeBytes(of: cdOffset.littleEndian) { d.append(contentsOf: $0) }
+            d.append(contentsOf: [0, 0])
+            return d
+        }
+
+        // Unpacked size bomb
+        let bomb = makeZip(entries: [("word/document.xml", UInt32(200 * 1024 * 1024))])
+        XCTAssertThrowsError(try ChatFileReader.validateBytes(
+            bomb,
+            kind: .document,
+            path: "bomb.docx",
+            mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        ))
+
+        // EOCD entry-count lie (declares 1, actually contains 4 when cap is 3)
+        let tight = ChatFileLimits(maxZipEntries: 3, maxZipUnpackedBytes: 1024)
+        let lie = makeZip(entries: [("a.xml", 10), ("b.xml", 10), ("c.xml", 10), ("d.xml", 10)], declaredOverride: 1)
+        XCTAssertThrowsError(try ChatFileReader.validateBytes(
+            lie,
+            kind: .sheet,
+            path: "lie.xlsx",
+            mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            limits: tight
+        ))
+
+        // Path traversal inside archive
+        let trav = makeZip(entries: [("../evil.txt", 10)])
+        XCTAssertThrowsError(try ChatFileReader.validateBytes(
+            trav,
+            kind: .slides,
+            path: "bad.pptx",
+            mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        ))
+
+        // Valid OOXML passes
+        let ok = makeZip(entries: [("word/document.xml", 256), ("[Content_Types].xml", 128)])
+        XCTAssertNoThrow(try ChatFileReader.validateBytes(
+            ok,
+            kind: .document,
+            path: "ok.docx",
+            mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        ))
+    }
 }

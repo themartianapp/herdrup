@@ -668,34 +668,272 @@ public struct SiteLoopbackPolicy: Sendable {
     public static let securityResponseHeaders: [(String, String)] = [
         ("Referrer-Policy", "no-referrer"),
         ("X-Content-Type-Options", "nosniff"),
+        ("Content-Security-Policy", "frame-ancestors 'none'"),
     ]
+
+    /// Validates an HTTP header name against RFC 7230 §3.2.6 `token` (`1*tchar`).
+    public static func isValidHeaderName(_ name: String) -> Bool {
+        guard !name.isEmpty else { return false }
+        for b in name.utf8 {
+            switch b {
+            case UInt8(ascii: "0")...UInt8(ascii: "9"),
+                 UInt8(ascii: "A")...UInt8(ascii: "Z"),
+                 UInt8(ascii: "a")...UInt8(ascii: "z"),
+                 UInt8(ascii: "!"), UInt8(ascii: "#"), UInt8(ascii: "$"), UInt8(ascii: "%"),
+                 UInt8(ascii: "&"), UInt8(ascii: "'"), UInt8(ascii: "*"), UInt8(ascii: "+"),
+                 UInt8(ascii: "-"), UInt8(ascii: "."), UInt8(ascii: "^"), UInt8(ascii: "_"),
+                 UInt8(ascii: "`"), UInt8(ascii: "|"), UInt8(ascii: "~"):
+                continue
+            default:
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Validates an HTTP header value: rejects CR, LF, and NUL bytes.
+    public static func isValidHeaderValue(_ value: String) -> Bool {
+        !value.utf8.contains { $0 == 0x00 || $0 == 0x0A || $0 == 0x0D }
+    }
+
+    /// Removes `frame-ancestors` directives from an upstream `Content-Security-Policy` value
+    /// while preserving all other directives of the site's own CSP.
+    public static func stripFrameAncestors(fromCSP value: String) -> String? {
+        let policies = value.split(separator: ",", omittingEmptySubsequences: false)
+        var cleanedPolicies: [String] = []
+        for policy in policies {
+            let directives = policy.split(separator: ";", omittingEmptySubsequences: false)
+            var kept: [String] = []
+            for rawDir in directives {
+                let trimmed = rawDir.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { continue }
+                let directiveName = trimmed.split(whereSeparator: { $0 == " " || $0 == "\t" }).first?.lowercased() ?? ""
+                if directiveName == "frame-ancestors" { continue }
+                kept.append(trimmed)
+            }
+            if !kept.isEmpty {
+                cleanedPolicies.append(kept.joined(separator: "; "))
+            }
+        }
+        let joined = cleanedPolicies.joined(separator: ", ")
+        return joined.isEmpty ? nil : joined
+    }
+
+    /// Validates an external redirect URL: only `http` and `https` with a non-empty host are allowed.
+    public static func validatedExternalRedirectURL(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }),
+              let comps = URLComponents(string: trimmed),
+              let scheme = comps.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = comps.host, !host.isEmpty,
+              let url = comps.url
+        else { return nil }
+        return url
+    }
+
+    /// Formats an external redirect notice label showing scheme and host (plus non-default port).
+    public static func externalRedirectDisplayLabel(_ url: URL) -> String {
+        let scheme = url.scheme?.lowercased() ?? "https"
+        let host = url.host ?? url.absoluteString
+        if let port = url.port {
+            let isDefault = (scheme == "http" && port == 80) || (scheme == "https" && port == 443)
+            return isDefault ? "\(scheme)://\(host)" : "\(scheme)://\(host):\(port)"
+        }
+        return "\(scheme)://\(host)"
+    }
+
+    /// Parsed incoming loopback HTTP/1.1 request head.
+    public struct ParsedHTTPHead: Equatable, Sendable {
+        public let method: String
+        public let path: String
+        public let headers: [(name: String, value: String)]
+        public let contentLength: Int
+
+        public init(
+            method: String,
+            path: String,
+            headers: [(name: String, value: String)],
+            contentLength: Int
+        ) {
+            self.method = method
+            self.path = path
+            self.headers = headers
+            self.contentLength = contentLength
+        }
+
+        public static func == (lhs: ParsedHTTPHead, rhs: ParsedHTTPHead) -> Bool {
+            lhs.method == rhs.method &&
+            lhs.path == rhs.path &&
+            lhs.contentLength == rhs.contentLength &&
+            lhs.headers.count == rhs.headers.count &&
+            zip(lhs.headers, rhs.headers).allSatisfy { $0.name == $1.name && $0.value == $1.value }
+        }
+    }
+
+    public enum HTTPHeadParseResult: Equatable, Sendable {
+        case ok(ParsedHTTPHead)
+        case badRequest(String)
+        case notImplemented(String)
+    }
+
+    /// Parses an incoming loopback HTTP/1.1 request head, rejecting `Transfer-Encoding`,
+    /// duplicate or malformed `Content-Length`, and invalid header names/values.
+    public static func parseHTTPHead(_ data: Data) -> HTTPHeadParseResult {
+        guard let text = String(data: data, encoding: .utf8) else {
+            return .badRequest("Invalid UTF-8 in request headers")
+        }
+        let lines = text.components(separatedBy: "\r\n")
+        guard let requestLine = lines.first else {
+            return .badRequest("Missing request line")
+        }
+        let parts = requestLine.split(separator: " ", maxSplits: 2)
+        guard parts.count >= 2 else {
+            return .badRequest("Malformed request line")
+        }
+        let method = String(parts[0])
+        let path = String(parts[1])
+        guard isValidHeaderName(method), !path.isEmpty, isValidHeaderValue(path) else {
+            return .badRequest("Invalid method or request target")
+        }
+        var headers: [(String, String)] = []
+        var contentLength: Int?
+        for line in lines.dropFirst() {
+            if line.isEmpty { continue }
+            guard let colon = line.firstIndex(of: ":") else {
+                return .badRequest("Malformed header line")
+            }
+            let name = String(line[..<colon])
+            let value = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+            guard isValidHeaderName(name), isValidHeaderValue(value) else {
+                return .badRequest("Invalid header name or value")
+            }
+            let lower = name.lowercased()
+            if lower == "transfer-encoding" {
+                return .notImplemented("Transfer-Encoding is not supported on loopback requests")
+            }
+            if lower == "content-length" {
+                if contentLength != nil {
+                    return .badRequest("Duplicate Content-Length header")
+                }
+                guard !value.isEmpty,
+                      value.utf8.allSatisfy({ $0 >= UInt8(ascii: "0") && $0 <= UInt8(ascii: "9") }),
+                      let parsed = Int(value), parsed >= 0
+                else {
+                    return .badRequest("Invalid Content-Length header")
+                }
+                contentLength = parsed
+            }
+            headers.append((name, value))
+        }
+        return .ok(ParsedHTTPHead(method: method, path: path, headers: headers, contentLength: contentLength ?? 0))
+    }
+
+    /// Filters incoming client headers before forwarding to the upstream dev server.
+    public static func filteredUpstreamHeaders(_ headers: [(name: String, value: String)]) -> [SiteHeader] {
+        let strip: Set<String> = [
+            "host", "connection", "proxy-connection", "keep-alive", "transfer-encoding", "content-length", "upgrade",
+            "sec-websocket-key", "sec-websocket-version", "sec-websocket-extensions", "sec-websocket-protocol",
+        ]
+        return headers.compactMap { pair in
+            guard isValidHeaderName(pair.name), isValidHeaderValue(pair.value) else { return nil }
+            let lower = pair.name.lowercased()
+            if strip.contains(lower) { return nil }
+            // Strip our internal loopback auth cookie before forwarding to the agent's dev server.
+            if lower == "cookie" {
+                let filtered = pair.value
+                    .split(separator: ";")
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.hasPrefix("__herdr_site_") }
+                    .joined(separator: "; ")
+                return filtered.isEmpty ? nil : SiteHeader(name: pair.name, value: filtered)
+            }
+            return SiteHeader(name: pair.name, value: pair.value)
+        }
+    }
+
+    /// Serializes a chunked HTTP/1.1 response head for the loopback bridge, dropping invalid headers,
+    /// stripping hop-by-hop/overridden headers after token validation, preserving non-frame-ancestors
+    /// site CSP directives, and always enforcing `securityResponseHeaders` (`frame-ancestors 'none'`).
+    public static func buildChunkedResponseHead(status: Int, headers: [SiteHeader]) -> Data {
+        let strip: Set<String> = [
+            "transfer-encoding", "content-length", "connection", "keep-alive",
+            "referrer-policy", "x-content-type-options",
+        ]
+        let safeStatus = (100...599).contains(status) ? status : 502
+        var out = "HTTP/1.1 \(safeStatus) OK\r\n"
+        for h in headers {
+            guard isValidHeaderName(h.name), isValidHeaderValue(h.value) else { continue }
+            let lk = h.name.lowercased()
+            if strip.contains(lk) { continue }
+            if lk == "content-security-policy" {
+                if let preserved = stripFrameAncestors(fromCSP: h.value) {
+                    out += "Content-Security-Policy: \(preserved)\r\n"
+                }
+                continue
+            }
+            out += "\(h.name): \(h.value)\r\n"
+        }
+        for (k, v) in securityResponseHeaders {
+            out += "\(k): \(v)\r\n"
+        }
+        out += "Transfer-Encoding: chunked\r\n"
+        out += "Connection: close\r\n\r\n"
+        return Data(out.utf8)
+    }
 
     /// Evaluates an incoming loopback HTTP (or WebSocket upgrade) request.
     public mutating func evaluate(
         path: String,
         headers: [(name: String, value: String)]
     ) -> Decision {
-        let headerMap = Self.lowercasedHeaderMap(headers)
+        // Reject duplicate security-critical headers instead of last-header-wins.
+        var hostValue: String?
+        var secFetchSiteValue: String?
+        var originValue: String?
+        var cookieParts: [String] = []
+
+        for (rawName, rawValue) in headers {
+            guard Self.isValidHeaderName(rawName), Self.isValidHeaderValue(rawValue) else {
+                return .deny(status: 400, reason: "invalid header")
+            }
+            let lk = rawName.lowercased()
+            switch lk {
+            case "host":
+                if hostValue != nil { return .deny(status: 403, reason: "duplicate host header") }
+                hostValue = rawValue
+            case "sec-fetch-site":
+                if secFetchSiteValue != nil { return .deny(status: 403, reason: "duplicate sec-fetch-site header") }
+                secFetchSiteValue = rawValue
+            case "origin":
+                if originValue != nil { return .deny(status: 403, reason: "duplicate origin header") }
+                originValue = rawValue
+            case "cookie":
+                cookieParts.append(rawValue)
+            default:
+                break
+            }
+        }
 
         // 1. Strict Host check: MUST be `127.0.0.1:<boundPort>` (never `*.localhost`, never another host/port).
         let expectedHost = "127.0.0.1:\(boundPort)"
-        guard let host = headerMap["host"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+        guard let host = hostValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
               host == expectedHost
         else {
             return .deny(status: 403, reason: "forbidden host")
         }
 
         // 2. Refuse `Sec-Fetch-Site: cross-site`.
-        if let sfs = headerMap["sec-fetch-site"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+        if let sfs = secFetchSiteValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
            sfs == "cross-site" {
             return .deny(status: 403, reason: "cross-site request refused")
         }
 
-        // 3. Refuse foreign `Origin` (allow absent, `null`, or exact `http://127.0.0.1:<boundPort>`).
+        // 3. Refuse foreign or `null` `Origin` (allow absent or exact `http://127.0.0.1:<boundPort>`).
         let expectedOrigin = "http://127.0.0.1:\(boundPort)"
-        if let origin = headerMap["origin"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+        if let origin = originValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
            !origin.isEmpty,
-           origin != "null",
            origin != expectedOrigin {
             return .deny(status: 403, reason: "foreign origin refused")
         }
@@ -714,7 +952,8 @@ public struct SiteLoopbackPolicy: Sendable {
         }
 
         // 5. All other requests require the exact per-tab `HttpOnly; SameSite=Strict` cookie.
-        guard let cookieHeader = headerMap["cookie"],
+        let cookieHeader = cookieParts.joined(separator: "; ")
+        guard !cookieHeader.isEmpty,
               let value = Self.cookieValue(named: cookieName, in: cookieHeader),
               Self.constantTimeEquals(value, cookieValue)
         else {

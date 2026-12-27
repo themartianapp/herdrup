@@ -266,4 +266,27 @@ struct WebSocketCodecTests {
         }
         #expect(WebSocketCodecError.invalidUTF8.closeCode == WebSocketCloseCode.invalidPayload)
     }
+
+    @Test("Server upgrade response drops invalid/CRLF headers and emits frame-ancestors none")
+    func serverResponseRejectsHeaderBypassAndEnforcesFrameAncestors() {
+        let raw = WebSocketHandshake.buildServerResponse(
+            acceptKey: "dGhlIHNhbXBsZSBub25jZQ==",
+            extraHeaders: [
+                ("Sec-WebSocket-Accept\r", "evil"),
+                ("Transfer-Encoding\n", "chunked"),
+                ("X-Inject", "ok\r\nX-Evil: 1"),
+                ("X-Nul", "a\0b"),
+                ("Content-Security-Policy", "default-src 'self', frame-ancestors *"),
+                ("X-Safe", "yes"),
+            ]
+        )
+        let text = String(decoding: raw, as: UTF8.self)
+        #expect(!text.contains("evil"))
+        #expect(!text.lowercased().contains("transfer-encoding"))
+        #expect(!text.contains("X-Evil"))
+        #expect(!text.contains("X-Nul"))
+        #expect(text.contains("X-Safe: yes\r\n"))
+        #expect(text.contains("Content-Security-Policy: default-src 'self'\r\n"))
+        #expect(text.contains("Content-Security-Policy: frame-ancestors 'none'\r\n"))
+    }
 }

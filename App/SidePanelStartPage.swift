@@ -14,12 +14,10 @@ struct SidePanelStartPage: View {
     let isLoading: Bool
     let onOpenFile: (ChatFile) -> Void
     let onOpenTool: (ChatTool) -> Void
+    var showsBrowser: Bool = false
     var onOpenBrowser: () -> Void = {}
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    /// Browser tab enabled in Step 4 (`herdrup#1554`).
-    private static let showsBrowser = true
 
     private var columns: [GridItem] {
         if dynamicTypeSize.isAccessibilitySize {
@@ -74,7 +72,7 @@ struct SidePanelStartPage: View {
                         .accessibilityAddTraits(.isHeader)
 
                     VStack(spacing: 0) {
-                        if Self.showsBrowser {
+                        if showsBrowser {
                             toolRow(title: "Browser", icon: "globe", id: "side-panel-open-browser") {
                                 onOpenBrowser()
                             }

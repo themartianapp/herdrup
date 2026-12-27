@@ -233,6 +233,29 @@ public struct CommentPickPayload: Equatable, Sendable {
         return (minX, minY, width, height)
     }
 
+    /// Clamps a re-measured element bounding rect to the visible viewport bounds (`0...viewport`),
+    /// returning `nil` if non-finite, off-screen, or smaller than 4×4 pt.
+    public static func clampedViewportRect(
+        elementRect: [Double]?,
+        viewportWidth: Double,
+        viewportHeight: Double
+    ) -> (x: Double, y: Double, width: Double, height: Double)? {
+        guard let r = elementRect, r.count == 4,
+              viewportWidth.isFinite, viewportHeight.isFinite,
+              viewportWidth > 0, viewportHeight > 0
+        else { return nil }
+        let x = r[0], y = r[1], w = r[2], h = r[3]
+        guard x.isFinite, y.isFinite, w.isFinite, h.isFinite, w >= 4, h >= 4 else { return nil }
+        let minX = max(0, min(x, viewportWidth))
+        let minY = max(0, min(y, viewportHeight))
+        let maxX = max(0, min(x + w, viewportWidth))
+        let maxY = max(0, min(y + h, viewportHeight))
+        let clampedW = maxX - minX
+        let clampedH = maxY - minY
+        guard clampedW >= 4, clampedH >= 4 else { return nil }
+        return (minX, minY, clampedW, clampedH)
+    }
+
     /// Validates size, schema, comment-mode state, and one-time nonce before accepting a pick.
     /// Returns the sanitized payload plus OUR overlay coordinates, or `nil` if dropped.
     public static func accept(
@@ -322,30 +345,26 @@ public enum CommentSanitizer {
         }
         s = String(filtered)
 
-        // 3. Strip closing tag attempts (`</untrusted-page-context>`) case-insensitively.
-        s = stripClosingContextTag(s)
-
-        // 4. Collapse runs of whitespace and trim.
+        // 3. Collapse runs of whitespace and trim.
         let collapsed = s
             .split(whereSeparator: { $0 == " " })
             .joined(separator: " ")
             .trimmingCharacters(in: .whitespaces)
 
-        // 5. Clamp length.
-        if collapsed.count > maxLength {
-            return String(collapsed.prefix(maxLength))
-        }
-        return collapsed
+        // 4. Clamp length.
+        let clamped = collapsed.count > maxLength ? String(collapsed.prefix(maxLength)) : collapsed
+
+        // 5. Strip closing tag attempts (`</untrusted-page-context>`) to a fixed point as the LAST step.
+        return stripClosingContextTag(clamped).trimmingCharacters(in: .whitespaces)
     }
 
     /// Cleans the user's own note so it cannot accidentally inject a fake closing tag.
     public static func sanitizeUserNote(_ raw: String) -> String {
-        let cleaned = stripClosingContextTag(raw)
+        let normalized = raw
             .replacingOccurrences(of: "\r\n", with: " ")
             .replacingOccurrences(of: "\n", with: " ")
             .replacingOccurrences(of: "\r", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return cleaned
+        return stripClosingContextTag(normalized).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Ensures attachment filenames are safe single path components without tag injection.

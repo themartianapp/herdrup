@@ -592,7 +592,7 @@ public struct ChatFile: Identifiable, Equatable, Hashable, Sendable {
         options: [.caseInsensitive]
     )
 
-    private static func normalizeCandidatePath(_ raw: String, cwd: String) -> String? {
+    static func normalizeCandidatePath(_ raw: String, cwd: String) -> String? {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if s.hasPrefix("<"), s.hasSuffix(">"), s.count >= 2 {
             s = String(s.dropFirst().dropLast())

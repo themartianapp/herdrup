@@ -180,18 +180,28 @@ public enum WebSocketHandshake {
         out += "Upgrade: websocket\r\n"
         out += "Connection: Upgrade\r\n"
         out += "Sec-WebSocket-Accept: \(sanitizeHeaderValue(acceptKey))\r\n"
-        if let proto = protocolName?.trimmingCharacters(in: .whitespacesAndNewlines), !proto.isEmpty {
-            out += "Sec-WebSocket-Protocol: \(sanitizeHeaderValue(proto))\r\n"
+        if let proto = protocolName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !proto.isEmpty,
+           SiteLoopbackPolicy.isValidHeaderValue(proto) {
+            out += "Sec-WebSocket-Protocol: \(proto)\r\n"
         }
         for (k, v) in extraHeaders {
+            guard SiteLoopbackPolicy.isValidHeaderName(k),
+                  SiteLoopbackPolicy.isValidHeaderValue(v)
+            else { continue }
             let lk = k.lowercased()
             if strip.contains(lk) { continue }
-            let cleanName = sanitizeHeaderValue(k)
-            if cleanName.isEmpty { continue }
-            out += "\(cleanName): \(sanitizeHeaderValue(v))\r\n"
+            if lk == "content-security-policy" {
+                if let preserved = SiteLoopbackPolicy.stripFrameAncestors(fromCSP: v) {
+                    out += "Content-Security-Policy: \(preserved)\r\n"
+                }
+                continue
+            }
+            out += "\(k): \(v)\r\n"
         }
-        out += "Referrer-Policy: no-referrer\r\n"
-        out += "X-Content-Type-Options: nosniff\r\n"
+        for (k, v) in SiteLoopbackPolicy.securityResponseHeaders {
+            out += "\(k): \(v)\r\n"
+        }
         out += "\r\n"
         return Data(out.utf8)
     }

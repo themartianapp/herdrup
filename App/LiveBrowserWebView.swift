@@ -189,7 +189,7 @@ final class LiveBrowserWebViewController {
         })()
         """
         do {
-            let result = try await webView.evaluateJavaScript(script)
+            let result = try await webView.evaluateJavaScript(script, in: nil, in: .defaultClient)
             return result as? String
         } catch {
             return nil
@@ -216,7 +216,7 @@ final class LiveBrowserWebViewController {
         })()
         """
         do {
-            guard let coords = try await webView.evaluateJavaScript(script) as? [NSNumber],
+            guard let coords = try await webView.evaluateJavaScript(script, in: nil, in: .defaultClient) as? [NSNumber],
                   coords.count == 4
             else { return nil }
             let x = CGFloat(coords[0].doubleValue)
@@ -393,7 +393,7 @@ struct LiveBrowserWebView: UIViewRepresentable {
                navigationAction.targetFrame?.isMainFrame == true {
                 let host = url.host?.lowercased() ?? ""
                 let port = url.port ?? (scheme == "https" ? 443 : 80)
-                if host != "127.0.0.1" || UInt16(port) != pinnedPort {
+                if host != "127.0.0.1" || UInt16(exactly: port) != pinnedPort {
                     decisionHandler(.cancel)
                     let handler = onExternalNavigationAttempt
                     Task { @MainActor in

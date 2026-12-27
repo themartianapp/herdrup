@@ -147,11 +147,16 @@ public enum InteractivePagePolicy {
         if fullPath.hasPrefix("/") {
             let dirParts = parts.dropLast().filter { !$0.isEmpty }
             guard !dirParts.isEmpty else { return nil } // Never serve from `/`
+            guard !dirParts.contains(where: { $0.hasPrefix(".") }) else { return nil }
             let root = "/" + dirParts.joined(separator: "/")
             guard !isBlockedRootDirectory(root) else { return nil }
             return (root, last)
         } else {
-            let dirParts = parts.dropLast().filter { !$0.isEmpty && $0 != "." }
+            let rawDirParts = parts.dropLast().filter { !$0.isEmpty }
+            if rawDirParts.contains(where: { $0.hasPrefix(".") && $0 != "." }) {
+                return nil
+            }
+            let dirParts = rawDirParts.filter { $0 != "." }
             let root = dirParts.joined(separator: "/")
             return (root, last)
         }
@@ -362,7 +367,7 @@ public enum InteractivePagePolicy {
             throw InteractivePageError.invalidRootDirectory
         }
         let segments = root.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
-        if segments.contains("..") || segments.contains(".") {
+        if segments.contains(where: { $0 == ".." || $0 == "." || $0.hasPrefix(".") }) {
             throw InteractivePageError.invalidRootDirectory
         }
         let cleaned = root.hasPrefix("/") ? "/" + segments.joined(separator: "/") : segments.joined(separator: "/")
@@ -375,11 +380,19 @@ public enum InteractivePagePolicy {
     }
 
     private static func isBlockedRootDirectory(_ path: String) -> Bool {
+        let folded = path.lowercased()
         let blocked = [
             "/", "/etc", "/private/etc", "/proc", "/sys", "/dev",
-            "/var", "/private/var", "/System", "/Library", "/usr", "/bin", "/sbin",
+            "/var", "/private/var", "/system", "/library", "/usr", "/bin", "/sbin",
         ]
-        return blocked.contains(path)
+        for b in blocked {
+            if b == "/" {
+                if folded == "/" { return true }
+            } else if folded == b || folded.hasPrefix(b + "/") {
+                return true
+            }
+        }
+        return false
     }
 
     private static func extractRawPath(from url: URL) -> String {

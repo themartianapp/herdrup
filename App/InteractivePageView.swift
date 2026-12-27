@@ -262,8 +262,12 @@ final class InteractivePageSchemeHandler: NSObject, WKURLSchemeHandler {
     let enableSecurityHeaders: Bool
     let enableAssetPathPolicy: Bool
 
+    static let maxConcurrentTasks = 8
+
     private var activeTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var totalBytesLoaded: Int = 0
+    private var reservedBytes: Int = 0
+    private var taskReservedBytes: [ObjectIdentifier: Int] = [:]
     private(set) var servedPaths: [String] = []
     private(set) var refusedPaths: [String] = []
 
@@ -286,6 +290,14 @@ final class InteractivePageSchemeHandler: NSObject, WKURLSchemeHandler {
             task.cancel()
         }
         activeTasks.removeAll()
+        taskReservedBytes.removeAll()
+        reservedBytes = 0
+    }
+
+    private func releaseReservation(for taskID: ObjectIdentifier) {
+        if let amount = taskReservedBytes.removeValue(forKey: taskID) {
+            reservedBytes = max(0, reservedBytes - amount)
+        }
     }
 
     func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
@@ -321,18 +333,39 @@ final class InteractivePageSchemeHandler: NSObject, WKURLSchemeHandler {
             )
         }
 
+        guard activeTasks.count < Self.maxConcurrentTasks else {
+            refusedPaths.append(asset.relativePath)
+            finishWithErrorStatus(urlSchemeTask, url: url, statusCode: 429)
+            return
+        }
+
+        let remainingBudget = InteractivePagePolicy.maxTotalPageBytes - totalBytesLoaded - reservedBytes
+        guard remainingBudget > 0 else {
+            refusedPaths.append(asset.relativePath)
+            finishWithErrorStatus(urlSchemeTask, url: url, statusCode: 413)
+            return
+        }
+
         let taskID = ObjectIdentifier(urlSchemeTask)
+        let reservation = min(asset.maxBytes, remainingBudget)
+        reservedBytes += reservation
+        taskReservedBytes[taskID] = reservation
+
         let loader = self.loader
         let token = self.token
         let enableSecurityHeaders = self.enableSecurityHeaders
 
         let task = Task { @MainActor [weak self] in
-            defer { self?.activeTasks.removeValue(forKey: taskID) }
+            defer {
+                self?.activeTasks.removeValue(forKey: taskID)
+                self?.releaseReservation(for: taskID)
+            }
             do {
-                let data = try await loader.readAsset(asset.resolvedPath, asset.maxBytes)
+                let data = try await loader.readAsset(asset.resolvedPath, reservation)
                 guard let self, self.activeTasks[taskID] != nil, !Task.isCancelled else { return }
 
-                guard data.count <= asset.maxBytes else {
+                self.releaseReservation(for: taskID)
+                guard data.count <= reservation else {
                     self.refusedPaths.append(asset.relativePath)
                     self.finishWithErrorStatus(urlSchemeTask, url: url, statusCode: 413)
                     return
@@ -386,6 +419,7 @@ final class InteractivePageSchemeHandler: NSObject, WKURLSchemeHandler {
     func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {
         let taskID = ObjectIdentifier(urlSchemeTask)
         activeTasks.removeValue(forKey: taskID)?.cancel()
+        releaseReservation(for: taskID)
     }
 
     private func finishWithErrorStatus(_ task: WKURLSchemeTask, url: URL, statusCode: Int) {
@@ -777,8 +811,16 @@ struct InteractivePageView: View {
     @State private var sourceText: String? = nil
     @State private var stopped = false
 
-    private var splitEntry: (rootDirectory: String, entryName: String)? {
-        InteractivePagePolicy.splitEntryPath(file.path)
+    private var resolvedEntry: (rootDirectory: String, entryName: String, entryURL: URL, asset: InteractivePageAssetRequest)? {
+        guard let split = InteractivePagePolicy.splitEntryPath(file.path),
+              let url = InteractivePagePolicy.pageURL(token: token, relativePath: split.entryName),
+              let asset = try? InteractivePagePolicy.resolveAsset(
+                  url: url,
+                  expectedToken: token,
+                  rootDirectory: split.rootDirectory
+              )
+        else { return nil }
+        return (split.rootDirectory, split.entryName, url, asset)
     }
 
     var body: some View {
@@ -833,14 +875,13 @@ struct InteractivePageView: View {
                 actionTitle: "Reload",
                 action: reload
             )
-        } else if let split = splitEntry,
-                  let entryURL = InteractivePagePolicy.pageURL(token: token, relativePath: split.entryName),
+        } else if let entry = resolvedEntry,
                   let assetLoader
         {
             InteractivePageWebView(
                 token: token,
-                rootDirectory: split.rootDirectory,
-                entryURL: entryURL,
+                rootDirectory: entry.rootDirectory,
+                entryURL: entry.entryURL,
                 loader: assetLoader,
                 sandboxConfig: sandboxConfig,
                 onStateChange: { newState in
@@ -939,10 +980,15 @@ struct InteractivePageView: View {
             sourceText = "Source unavailable."
             return
         }
-        let path = file.path
+        guard let entry = resolvedEntry else {
+            sourceText = "This page couldn't be displayed safely, so it wasn't shown."
+            return
+        }
+        let path = entry.asset.resolvedPath
+        let maxBytes = min(entry.asset.maxBytes, InteractivePagePolicy.maxTextBytes)
         Task {
             do {
-                let data = try await assetLoader.readAsset(path, InteractivePagePolicy.maxTextBytes)
+                let data = try await assetLoader.readAsset(path, maxBytes)
                 sourceText = String(decoding: data, as: UTF8.self)
             } catch {
                 sourceText = "Could not load source."
@@ -958,13 +1004,17 @@ struct InteractivePageView: View {
                 icon: "arrow.clockwise",
                 run: { reload() }
             ),
-            ViewerControl(
-                id: "page.source",
-                label: showSource ? "Page" : "Source",
-                icon: "chevron.left.forwardslash.chevron.right",
-                run: { showSource.toggle() }
-            ),
         ]
+        if resolvedEntry != nil {
+            items.append(
+                ViewerControl(
+                    id: "page.source",
+                    label: showSource ? "Page" : "Source",
+                    icon: "chevron.left.forwardslash.chevron.right",
+                    run: { showSource.toggle() }
+                )
+            )
+        }
         if state == .unresponsive && !stopped {
             items.insert(
                 ViewerControl(
@@ -998,8 +1048,16 @@ struct InteractivePageInlineCard: View {
     private static let minInlineHeight: CGFloat = 180
     private static let maxInlineHeight: CGFloat = 420
 
-    private var splitEntry: (rootDirectory: String, entryName: String)? {
-        InteractivePagePolicy.splitEntryPath(file.path)
+    private var resolvedEntry: (rootDirectory: String, entryName: String, entryURL: URL, asset: InteractivePageAssetRequest)? {
+        guard let split = InteractivePagePolicy.splitEntryPath(file.path),
+              let url = InteractivePagePolicy.pageURL(token: token, relativePath: split.entryName),
+              let asset = try? InteractivePagePolicy.resolveAsset(
+                  url: url,
+                  expectedToken: token,
+                  rootDirectory: split.rootDirectory
+              )
+        else { return nil }
+        return (split.rootDirectory, split.entryName, url, asset)
     }
 
     var body: some View {
@@ -1030,7 +1088,8 @@ struct InteractivePageInlineCard: View {
             } else if case .loadError(let message) = state {
                 inlineNotice(message: message, canReload: true)
             } else if let split = splitEntry,
-                      let entryURL = InteractivePagePolicy.pageURL(token: token, relativePath: split.entryName)
+                      let entryURL = InteractivePagePolicy.pageURL(token: token, relativePath: split.entryName),
+                      (try? InteractivePagePolicy.resolveAsset(url: entryURL, expectedToken: token, rootDirectory: split.rootDirectory)) != nil
             {
                 InteractivePageWebView(
                     token: token,

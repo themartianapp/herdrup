@@ -18,6 +18,7 @@ public struct ChatFileLimits: Equatable, Sendable {
     public let maxTableRows: Int
     public let maxTableColumns: Int
     public let maxTableCells: Int
+    public let maxTableCellChars: Int
     public let maxZipEntries: Int
     public let maxZipUnpackedBytes: Int
 
@@ -33,6 +34,7 @@ public struct ChatFileLimits: Equatable, Sendable {
         maxTableRows: Int = 50_000,
         maxTableColumns: Int = 256,
         maxTableCells: Int = 250_000,
+        maxTableCellChars: Int = 4_096,
         maxZipEntries: Int = 2_000,
         maxZipUnpackedBytes: Int = 64 * 1024 * 1024
     ) {
@@ -47,6 +49,7 @@ public struct ChatFileLimits: Equatable, Sendable {
         self.maxTableRows = maxTableRows
         self.maxTableColumns = maxTableColumns
         self.maxTableCells = maxTableCells
+        self.maxTableCellChars = maxTableCellChars
         self.maxZipEntries = maxZipEntries
         self.maxZipUnpackedBytes = maxZipUnpackedBytes
     }
@@ -426,11 +429,225 @@ public enum ChatFileReader {
                 throw ChatFileLoadError.corrupted("This file contains binary data and cannot be shown as text.")
             }
         case .sheet:
-            if ChatFileKind.isDelimitedTable(path: path, mime: mime), data.contains(0) {
-                throw ChatFileLoadError.corrupted("This table file contains binary data and could not be opened.")
+            if ChatFileKind.isDelimitedTable(path: path, mime: mime) {
+                if data.contains(0) {
+                    throw ChatFileLoadError.corrupted("This table file contains binary data and could not be opened.")
+                }
+            } else {
+                try validateZipIfApplicable(data, path: path, limits: limits)
             }
-        case .document, .slides, .audio, .video, .archive, .other:
+        case .document, .slides:
+            try validateZipIfApplicable(data, path: path, limits: limits)
+        case .audio, .video, .archive, .other:
             break
+        }
+    }
+
+    private static let zipBasedOfficeExtensions: Set<String> = [
+        "xlsx", "xlsm", "xltx",
+        "docx", "docm", "dotx",
+        "pptx", "pptm", "potx",
+        "ods", "odt", "odp",
+    ]
+
+    private static func validateZipIfApplicable(_ data: Data, path: String, limits: ChatFileLimits) throws {
+        let ext = ChatFileKind.fileExtension(for: path)
+        let hasZipSignature = data.count >= 4 &&
+            data[data.startIndex] == 0x50 &&
+            data[data.startIndex + 1] == 0x4B &&
+            (
+                (data[data.startIndex + 2] == 0x03 && data[data.startIndex + 3] == 0x04) ||
+                (data[data.startIndex + 2] == 0x05 && data[data.startIndex + 3] == 0x06) ||
+                (data[data.startIndex + 2] == 0x07 && data[data.startIndex + 3] == 0x08)
+            )
+        if zipBasedOfficeExtensions.contains(ext) || hasZipSignature {
+            try validateZipArchive(data, limits: limits)
+        }
+    }
+
+    /// Validates a ZIP/OOXML archive's End-of-Central-Directory, Central Directory, and Local File
+    /// Headers without inflating any compressed payload. Rejects zip bombs (entry count or unpacked
+    /// byte caps, including EOCD count lies and ZIP64 records) and `..` / absolute entry paths.
+    public static func validateZipArchive(_ data: Data, limits: ChatFileLimits = .default) throws {
+        let bytes = [UInt8](data)
+        let n = bytes.count
+        guard n >= 22 else {
+            throw ChatFileLoadError.corrupted("This document archive is damaged and could not be opened.")
+        }
+
+        func readU16(_ offset: Int) -> UInt16 {
+            UInt16(bytes[offset]) | (UInt16(bytes[offset + 1]) << 8)
+        }
+        func readU32(_ offset: Int) -> UInt32 {
+            UInt32(bytes[offset])
+                | (UInt32(bytes[offset + 1]) << 8)
+                | (UInt32(bytes[offset + 2]) << 16)
+                | (UInt32(bytes[offset + 3]) << 24)
+        }
+        func readU64(_ offset: Int) -> UInt64 {
+            UInt64(readU32(offset)) | (UInt64(readU32(offset + 4)) << 32)
+        }
+
+        // 1. Locate End of Central Directory (0x06054b50), searching backwards within max comment window.
+        let minEOCD = max(0, n - 22 - 65_535)
+        var eocdOffset: Int?
+        var pos = n - 22
+        while pos >= minEOCD {
+            if bytes[pos] == 0x50 && bytes[pos + 1] == 0x4B && bytes[pos + 2] == 0x05 && bytes[pos + 3] == 0x06 {
+                let commentLen = Int(readU16(pos + 20))
+                if pos + 22 + commentLen == n {
+                    eocdOffset = pos
+                    break
+                }
+            }
+            if pos == 0 { break }
+            pos -= 1
+        }
+        guard let eocd = eocdOffset else {
+            throw ChatFileLoadError.corrupted("This document archive is damaged and could not be opened.")
+        }
+
+        var declaredEntries = UInt64(readU16(eocd + 10))
+        var cdSize = UInt64(readU32(eocd + 12))
+        var cdOffset = UInt64(readU32(eocd + 16))
+
+        // Handle ZIP64 EOCD if sentinel values are used or a ZIP64 locator precedes EOCD.
+        let needsZip64 = (declaredEntries == 0xFFFF || cdSize == 0xFFFF_FFFF || cdOffset == 0xFFFF_FFFF)
+        if eocd >= 20, readU32(eocd - 20) == 0x0706_4B50 {
+            let z64Offset64 = readU64(eocd - 12)
+            guard z64Offset64 <= UInt64(eocd - 20),
+                  let z64Offset = Int(exactly: z64Offset64),
+                  z64Offset + 56 <= eocd - 20,
+                  readU32(z64Offset) == 0x0606_4B50
+            else {
+                throw ChatFileLoadError.corrupted("This document archive has an invalid ZIP64 directory.")
+            }
+            declaredEntries = readU64(z64Offset + 32)
+            cdSize = readU64(z64Offset + 40)
+            cdOffset = readU64(z64Offset + 48)
+        } else if needsZip64 {
+            throw ChatFileLoadError.corrupted("This document archive is missing its ZIP64 directory.")
+        }
+
+        if declaredEntries > UInt64(limits.maxZipEntries) {
+            throw ChatFileLoadError.corrupted("This document archive has too many entries to preview safely.")
+        }
+        guard cdOffset <= UInt64(eocd),
+              cdSize <= UInt64(eocd) - cdOffset,
+              let cdStart = Int(exactly: cdOffset),
+              let cdLength = Int(exactly: cdSize)
+        else {
+            throw ChatFileLoadError.corrupted("This document archive directory is out of bounds.")
+        }
+
+        let cdEnd = cdStart + cdLength
+        var cursor = cdStart
+        var actualEntries = 0
+        var totalUnpacked: UInt64 = 0
+
+        // 2. Walk every Central Directory entry (never trusting declaredEntries alone).
+        while cursor < cdEnd {
+            guard cursor + 46 <= cdEnd, readU32(cursor) == 0x0201_4B50 else {
+                throw ChatFileLoadError.corrupted("This document archive directory is damaged.")
+            }
+            actualEntries += 1
+            if actualEntries > limits.maxZipEntries {
+                throw ChatFileLoadError.corrupted("This document archive has too many entries to preview safely.")
+            }
+
+            let compressedSize32 = readU32(cursor + 20)
+            let uncompressedSize32 = readU32(cursor + 24)
+            let nameLen = Int(readU16(cursor + 28))
+            let extraLen = Int(readU16(cursor + 30))
+            let commentLen = Int(readU16(cursor + 32))
+            let localOffset32 = readU32(cursor + 42)
+
+            let nameStart = cursor + 46
+            let extraStart = nameStart + nameLen
+            let nextCursor = extraStart + extraLen + commentLen
+            guard nextCursor <= cdEnd else {
+                throw ChatFileLoadError.corrupted("This document archive entry is truncated.")
+            }
+
+            // Validate entry name against path traversal and control characters.
+            let nameSlice = bytes[nameStart..<(nameStart + nameLen)]
+            if nameSlice.contains(0) {
+                throw ChatFileLoadError.corrupted("This document archive contains an invalid entry name.")
+            }
+            let entryName = String(decoding: nameSlice, as: UTF8.self)
+            if entryName.hasPrefix("/") || entryName.hasPrefix("\\") || entryName.contains("\\")
+                || ChatFilePolicy.hasControlOrBidiChars(entryName)
+                || ChatFilePolicy.isWindowsDrivePath(entryName)
+                || entryName.split(separator: "/", omittingEmptySubsequences: false).contains("..")
+            {
+                throw ChatFileLoadError.corrupted("This document archive contains an unsafe entry path.")
+            }
+
+            var uncompressedSize = UInt64(uncompressedSize32)
+            var localOffset = UInt64(localOffset32)
+            if uncompressedSize32 == 0xFFFF_FFFF || compressedSize32 == 0xFFFF_FFFF || localOffset32 == 0xFFFF_FFFF {
+                // Parse ZIP64 Extended Information Extra Field (0x0001).
+                var extraPos = extraStart
+                let extraEnd = extraStart + extraLen
+                var foundZip64Extra = false
+                while extraPos + 4 <= extraEnd {
+                    let headerID = readU16(extraPos)
+                    let dataSize = Int(readU16(extraPos + 2))
+                    let fieldStart = extraPos + 4
+                    let fieldEnd = fieldStart + dataSize
+                    guard fieldEnd <= extraEnd else { break }
+                    if headerID == 0x0001 {
+                        var off = fieldStart
+                        if uncompressedSize32 == 0xFFFF_FFFF {
+                            guard off + 8 <= fieldEnd else {
+                                throw ChatFileLoadError.corrupted("This document archive has a truncated ZIP64 entry.")
+                            }
+                            uncompressedSize = readU64(off)
+                            off += 8
+                        }
+                        if compressedSize32 == 0xFFFF_FFFF {
+                            guard off + 8 <= fieldEnd else {
+                                throw ChatFileLoadError.corrupted("This document archive has a truncated ZIP64 entry.")
+                            }
+                            off += 8
+                        }
+                        if localOffset32 == 0xFFFF_FFFF {
+                            guard off + 8 <= fieldEnd else {
+                                throw ChatFileLoadError.corrupted("This document archive has a truncated ZIP64 entry.")
+                            }
+                            localOffset = readU64(off)
+                        }
+                        foundZip64Extra = true
+                        break
+                    }
+                    extraPos = fieldEnd
+                }
+                if !foundZip64Extra {
+                    throw ChatFileLoadError.corrupted("This document archive is missing ZIP64 size metadata.")
+                }
+            }
+
+            // Cross-check Local File Header declared uncompressed size if present in bounds.
+            if let lfhOffset = Int(exactly: localOffset),
+               lfhOffset >= 0,
+               lfhOffset + 30 <= cdStart,
+               readU32(lfhOffset) == 0x0403_4B50
+            {
+                let lfhUncompressed32 = readU32(lfhOffset + 22)
+                if lfhUncompressed32 != 0xFFFF_FFFF {
+                    uncompressedSize = max(uncompressedSize, UInt64(lfhUncompressed32))
+                }
+            }
+
+            let (nextTotal, overflow) = totalUnpacked.addingReportingOverflow(uncompressedSize)
+            if overflow || nextTotal > UInt64(limits.maxZipUnpackedBytes) {
+                throw ChatFileLoadError.tooLarge(
+                    limitBytes: limits.maxZipUnpackedBytes,
+                    actualBytes: overflow ? nil : nextTotal
+                )
+            }
+            totalUnpacked = nextTotal
+            cursor = nextCursor
         }
     }
 

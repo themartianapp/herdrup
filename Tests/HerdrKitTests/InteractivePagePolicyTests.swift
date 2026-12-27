@@ -181,14 +181,18 @@ final class InteractivePagePolicyTests: XCTestCase {
             }
         }
 
-        // Blocked root directories must always be refused.
+        // Blocked root directories (and everything below them) plus dot-folders must always be refused.
         let indexURL = try XCTUnwrap(InteractivePagePolicy.pageURL(token: token, relativePath: "index.html"))
-        for badRoot in ["/", "/etc", "/var", "/work/../etc"] {
+        for badRoot in ["/", "/etc", "/etc/nginx", "/var", "/var/log", "/private/var/tmp", "/work/../etc", "/Users/owner/.ssh", "proj/.git"] {
             XCTAssertThrowsError(
-                try InteractivePagePolicy.resolveAsset(url: indexURL, expectedToken: token, rootDirectory: badRoot)
+                try InteractivePagePolicy.resolveAsset(url: indexURL, expectedToken: token, rootDirectory: badRoot),
+                "must refuse root \(badRoot)"
             ) { error in
                 XCTAssertEqual(error as? InteractivePageError, .invalidRootDirectory)
             }
+        }
+        for badEntry in ["/etc/nginx/page.html", "/var/log/page.html", "/Users/owner/.ssh/page.html", "proj/.git/page.html"] {
+            XCTAssertNil(InteractivePagePolicy.splitEntryPath(badEntry), "splitEntryPath must refuse \(badEntry)")
         }
     }
 

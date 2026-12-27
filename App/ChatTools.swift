@@ -476,6 +476,7 @@ struct ChatToolsPanel<Terminal: View>: View {
     @State private var legacyExportFilename = "file"
     @State private var legacyShareURL: URL?
     @State private var showLegacyShareSheet = false
+    @State private var siteProxyCapable = false
 
     private var sourceProvider: @Sendable (ChatFile) -> (any ChatFileRangeSource)? {
         let client = self.client
@@ -761,6 +762,7 @@ struct ChatToolsPanel<Terminal: View>: View {
                     tools.panel.openTool(tool)
                     onSaveMemory?()
                 },
+                showsBrowser: siteProxyCapable,
                 onOpenBrowser: {
                     tools.panel.openBrowser()
                     onSaveMemory?()
@@ -780,6 +782,7 @@ struct ChatToolsPanel<Terminal: View>: View {
                     shareURL: $tools.browserShareURL,
                     onSendComment: onSendComment
                 )
+                .id(paneID)
             case .terminal:
                 terminal().background(Palette.groundMachine)
             case .prompts:
@@ -908,8 +911,13 @@ struct ChatToolsPanel<Terminal: View>: View {
 
     private func listenForSidePanelEvents() async {
         #if DEBUG
-        if SidePanelFixture.current != nil { return }
+        if SidePanelFixture.current != nil {
+            siteProxyCapable = true
+            return
+        }
         #endif
+        let canProxySites = await client.siteProxyCapable()
+        siteProxyCapable = canProxySites
         guard !paneID.isEmpty else { return }
         let includeFiles = await client.agentFilesCapable()
         let stream = client.subscribeSidePanelEvents(paneID: paneID, includeAgentFiles: includeFiles)
@@ -923,7 +931,15 @@ struct ChatToolsPanel<Terminal: View>: View {
                     }
                 case .toolRequested(let request):
                     if request.paneID == nil || request.paneID == paneID {
-                        tools.panel.applyToolRequest(request, paneId: paneID, hostId: hostID, agentName: agent?.name)
+                        let browserAllowed = await client.siteProxyCapable()
+                        siteProxyCapable = browserAllowed
+                        tools.panel.applyToolRequest(
+                            request,
+                            paneId: paneID,
+                            hostId: hostID,
+                            agentName: agent?.name,
+                            allowBrowser: browserAllowed
+                        )
                         onSaveMemory?()
                     }
                 case .started, .other:
@@ -978,6 +994,11 @@ struct ChatToolsPanel<Terminal: View>: View {
                 },
                 onOpenTool: { tool in
                     tools.panel.openTool(tool)
+                    onSaveMemory?()
+                },
+                showsBrowser: siteProxyCapable,
+                onOpenBrowser: {
+                    tools.panel.openBrowser()
                     onSaveMemory?()
                 }
             )

@@ -26,6 +26,12 @@ struct LiveBrowserView: View {
     @Binding var shareURL: URL?
     let onSendComment: ((_ text: String, _ attachments: [CommentAttachment]) -> Void)?
 
+    private struct AgentURLPrompt: Equatable {
+        let agentName: String
+        let rawInput: String
+        let displayTarget: String
+    }
+
     @State private var webController = LiveBrowserWebViewController()
     @State private var sites: [SiteInfo] = []
     @State private var activeSite: SiteInfo?
@@ -33,6 +39,8 @@ struct LiveBrowserView: View {
     @State private var addressText = ""
     @State private var addressError: String?
     @State private var externalRedirectURL: URL?
+    @State private var pendingAgentURLPrompt: AgentURLPrompt?
+    @State private var handledAgentURLs: Set<String> = []
     @State private var reconnectingNotice = false
 
     // Comment mode state (`herdrup#1555`).
@@ -55,15 +63,21 @@ struct LiveBrowserView: View {
 
             addressBar
 
-            if let err = addressError {
+            if let prompt = pendingAgentURLPrompt {
+                agentURLPromptRow(prompt)
+            } else if let err = addressError {
                 noticeRow(text: err, actionTitle: nil, action: nil)
             } else if reconnectingNotice {
                 noticeRow(text: "Network switched — reconnecting to site…", actionTitle: "Reload") {
                     reloadAfterNetworkSwitch()
                 }
-            } else if let ext = externalRedirectURL {
-                noticeRow(text: "Redirected to \(ext.host ?? ext.absoluteString)", actionTitle: "Open in Safari") {
-                    openURL(ext)
+            } else if let ext = externalRedirectURL,
+                      let safeExt = SiteLoopbackPolicy.validatedExternalRedirectURL(ext.absoluteString) {
+                noticeRow(
+                    text: "Redirected to \(SiteLoopbackPolicy.externalRedirectDisplayLabel(safeExt))",
+                    actionTitle: "Open in Safari"
+                ) {
+                    openURL(safeExt)
                     externalRedirectURL = nil
                 }
             }
@@ -234,6 +248,37 @@ struct LiveBrowserView: View {
         .padding(.vertical, Space.stackSmall)
     }
 
+    private func agentURLPromptRow(_ prompt: AgentURLPrompt) -> some View {
+        HStack(spacing: Space.stackMedium) {
+            Text("\(prompt.agentName) wants to open \(prompt.displayTarget)")
+                .font(Typography.app(TypeStyle.CardSubtitle.size))
+                .foregroundStyle(Palette.text)
+                .lineLimit(2)
+            Spacer(minLength: 0)
+            Button("Not now") {
+                pendingAgentURLPrompt = nil
+            }
+            .font(Typography.app(TypeStyle.CardSubtitle.size, .medium))
+            .foregroundStyle(Palette.textDim)
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("live-browser-agent-prompt-dismiss")
+
+            Button("Open") {
+                let raw = prompt.rawInput
+                pendingAgentURLPrompt = nil
+                Task { await navigateToAddress(raw, userInitiated: true) }
+            }
+            .font(Typography.app(TypeStyle.CardSubtitle.size, .semibold))
+            .foregroundStyle(Palette.brand)
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("live-browser-agent-prompt-open")
+        }
+        .padding(.horizontal, Space.screenInset)
+        .padding(.vertical, Space.stackSmall)
+        .background(Palette.surface)
+        .accessibilityIdentifier("live-browser-agent-url-prompt")
+    }
+
     private func noticeRow(text: String, actionTitle: String?, action: (() -> Void)?) -> some View {
         HStack(spacing: Space.stackMedium) {
             Text(text)
@@ -291,7 +336,9 @@ struct LiveBrowserView: View {
                 controller: webController,
                 pinnedLoopbackPort: activeSite != nil ? bridge?.boundPort : nil,
                 onExternalNavigationAttempt: { url in
-                    externalRedirectURL = url
+                    if let safeURL = SiteLoopbackPolicy.validatedExternalRedirectURL(url.absoluteString) {
+                        externalRedirectURL = safeURL
+                    }
                 }
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -389,7 +436,8 @@ struct LiveBrowserView: View {
 
     private var externalSafariURL: URL? {
         if activeSite != nil { return nil }
-        return webController.currentURL
+        guard let url = webController.currentURL else { return nil }
+        return SiteLoopbackPolicy.validatedExternalRedirectURL(url.absoluteString)
     }
 
     private var isFixtureMode: Bool {
@@ -403,6 +451,15 @@ struct LiveBrowserView: View {
     // MARK: - Lifecycle & Navigation
 
     private func initializeBrowser() async {
+        // Switching pane/machine/guest session tears down any previous loopback listener and tunnel.
+        teardownBridge()
+        activeSite = nil
+        sites = []
+        externalRedirectURL = nil
+        pendingAgentURLPrompt = nil
+        handledAgentURLs.removeAll()
+        shareURL = nil
+
         #if DEBUG
         if let fixture = SidePanelFixture.current, (fixture == .browser || fixture == .browserComment) {
             addressText = "localhost:5173"
@@ -441,8 +498,12 @@ struct LiveBrowserView: View {
         }
 
         if let initial = requestedURL, !initial.isEmpty {
-            addressText = initial
             requestedURL = nil
+            // Fetch current site list first so already-discovered sites open immediately,
+            // while unlisted ports and public URLs require explicit user confirmation.
+            if await client.siteProxyCapable(), let result = try? await client.siteList(target: paneID) {
+                sites = result.sites
+            }
             await navigateToAddress(initial, userInitiated: false)
         } else {
             await refreshSitesAndAutoConnect()
@@ -484,12 +545,34 @@ struct LiveBrowserView: View {
     private func navigateToAddress(_ input: String, userInitiated: Bool) async {
         addressError = nil
         externalRedirectURL = nil
+        if userInitiated {
+            pendingAgentURLPrompt = nil
+        }
+
+        let normalizedKey = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !userInitiated {
+            guard !normalizedKey.isEmpty, !handledAgentURLs.contains(normalizedKey) else { return }
+            handledAgentURLs.insert(normalizedKey)
+        }
+
+        let displayAgent = (openedByAgent?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "The agent"
 
         switch SiteAddressParser.parse(input) {
         case .rejected(let reason):
-            addressError = reason
+            if userInitiated {
+                addressError = reason
+            }
 
         case .publicURL(let url):
+            if !userInitiated {
+                // Never auto-open a public URL from an agent request; show a quiet confirmation card once.
+                pendingAgentURLPrompt = AgentURLPrompt(
+                    agentName: displayAgent,
+                    rawInput: normalizedKey,
+                    displayTarget: SiteLoopbackPolicy.externalRedirectDisplayLabel(url)
+                )
+                return
+            }
             teardownBridge()
             activeSite = nil
             shareURL = url
@@ -506,8 +589,17 @@ struct LiveBrowserView: View {
                 await connectToLocalSite(existing, path: path)
                 return
             }
-            if isGuest || !userInitiated {
+            if isGuest {
                 addressError = "No local site is running on port \(port)."
+                return
+            }
+            if !userInitiated {
+                // Never auto-call `site.open_port` from an agent request; ask the owner once.
+                pendingAgentURLPrompt = AgentURLPrompt(
+                    agentName: displayAgent,
+                    rawInput: normalizedKey,
+                    displayTarget: "localhost:\(port)"
+                )
                 return
             }
             do {
@@ -530,8 +622,9 @@ struct LiveBrowserView: View {
 
         let newBridge = SiteLoopbackBridge(client: client, paneID: paneID, siteID: site.id)
         newBridge.onExternalRedirect = { url in
+            guard let safeURL = SiteLoopbackPolicy.validatedExternalRedirectURL(url.absoluteString) else { return }
             Task { @MainActor in
-                externalRedirectURL = url
+                externalRedirectURL = safeURL
             }
         }
         newBridge.onNetworkSwitched = {
@@ -634,10 +727,24 @@ struct LiveBrowserView: View {
         guard let target = pendingTarget, !target.isExplicitDrag, let selector = target.selector, !selector.isEmpty else {
             return
         }
+        let viewport = webController.viewportSize
+        let vw = Double(viewport.first ?? 0)
+        let vh = Double(viewport.count > 1 ? viewport[1] : 0)
         Task {
-            guard let updated = await webController.measureElementRect(selector: selector) else { return }
+            guard let updated = await webController.measureElementRect(selector: selector),
+                  let clamped = CommentPickPayload.clampedViewportRect(
+                      elementRect: [Double(updated.minX), Double(updated.minY), Double(updated.width), Double(updated.height)],
+                      viewportWidth: vw,
+                      viewportHeight: vh
+                  )
+            else { return }
             if var current = pendingTarget, current.selector == selector {
-                current.highlightRect = updated
+                current.highlightRect = CGRect(
+                    x: clamped.x,
+                    y: clamped.y,
+                    width: clamped.width,
+                    height: clamped.height
+                )
                 pendingTarget = current
             }
         }

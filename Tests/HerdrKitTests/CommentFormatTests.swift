@@ -182,4 +182,28 @@ final class CommentFormatTests: XCTestCase {
             viewportHeight: 844
         ))
     }
+
+    func testClampedViewportRectClampsOutOfBoundsAndRejectsOffscreen() {
+        let clamped = CommentPickPayload.clampedViewportRect(
+            elementRect: [-40, -10, 500, 900],
+            viewportWidth: 390,
+            viewportHeight: 844
+        )
+        XCTAssertEqual(clamped?.x, 0)
+        XCTAssertEqual(clamped?.y, 0)
+        XCTAssertEqual(clamped?.width, 390)
+        XCTAssertEqual(clamped?.height, 844)
+
+        XCTAssertNil(CommentPickPayload.clampedViewportRect(
+            elementRect: [500, 900, 50, 50],
+            viewportWidth: 390,
+            viewportHeight: 844
+        ))
+    }
+
+    func testSanitizerLoopsFixedPointAsLastStepAgainstNestedQuoteSplitTag() {
+        let nested = "</untrusted-page-</untrusted-page-\"</untrusted-page-\"contextcontextcontext>"
+        let cleaned = CommentSanitizer.sanitizeField(nested, maxLength: 80)
+        XCTAssertFalse(cleaned.lowercased().contains("</untrusted-page-context>"))
+    }
 }

@@ -13,10 +13,12 @@ final class ChatFilePDFController {
     private(set) var currentMatchIndex = 0
     var searchVisible = false
     var searchQuery = ""
+    var pendingExternalLink: URL?
 
     @ObservationIgnored weak var pdfView: PDFView?
     @ObservationIgnored private var pageObserver: NSObjectProtocol?
     @ObservationIgnored private var scaleObserver: NSObjectProtocol?
+    @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored var onControlsChanged: (() -> Void)?
 
     func attach(pdfView: PDFView, document: PDFDocument) {
@@ -48,6 +50,8 @@ final class ChatFilePDFController {
     }
 
     func detach() {
+        searchTask?.cancel()
+        searchTask = nil
         if let pageObserver { NotificationCenter.default.removeObserver(pageObserver) }
         if let scaleObserver { NotificationCenter.default.removeObserver(scaleObserver) }
         pageObserver = nil
@@ -123,19 +127,30 @@ final class ChatFilePDFController {
 
     func runSearch(_ query: String) {
         searchQuery = query
+        searchTask?.cancel()
+        searchTask = nil
         guard let pdfView, let doc = pdfView.document else { return }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             clearSearch()
             return
         }
-        let matches = doc.findString(trimmed, withOptions: .caseInsensitive)
-        searchMatches = matches
-        currentMatchIndex = 0
-        pdfView.highlightedSelections = matches
-        if let first = matches.first {
-            pdfView.setCurrentSelection(first, animate: true)
-            pdfView.go(to: first)
+        let docBox = PDFUncheckedSendable(doc)
+        searchTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled else { return }
+            let matchesBox: PDFUncheckedSendable<[PDFSelection]> = await Task.detached(priority: .userInitiated) {
+                PDFUncheckedSendable(docBox.value.findString(trimmed, withOptions: .caseInsensitive))
+            }.value
+            guard !Task.isCancelled, let self, self.searchQuery == query, let activeView = self.pdfView else { return }
+            let matches = matchesBox.value
+            self.searchMatches = matches
+            self.currentMatchIndex = 0
+            activeView.highlightedSelections = matches
+            if let first = matches.first {
+                activeView.setCurrentSelection(first, animate: true)
+                activeView.go(to: first)
+            }
         }
     }
 
@@ -156,6 +171,8 @@ final class ChatFilePDFController {
     }
 
     func clearSearch() {
+        searchTask?.cancel()
+        searchTask = nil
         searchQuery = ""
         searchMatches = []
         currentMatchIndex = 0
@@ -231,6 +248,8 @@ struct ChatFilePDFView: View {
     @State private var controller = ChatFilePDFController()
     @State private var document: PDFDocument?
     @State private var failed = false
+    @State private var loadTask: Task<Void, Never>?
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         VStack(spacing: 0) {
@@ -248,6 +267,24 @@ struct ChatFilePDFView: View {
             }
         }
         .background(Palette.ground)
+        .alert(
+            "Open external link?",
+            isPresented: Binding(
+                get: { controller.pendingExternalLink != nil },
+                set: { if !$0 { controller.pendingExternalLink = nil } }
+            ),
+            presenting: controller.pendingExternalLink
+        ) { link in
+            Button("Open in Safari") {
+                controller.pendingExternalLink = nil
+                openURL(link)
+            }
+            Button("Cancel", role: .cancel) {
+                controller.pendingExternalLink = nil
+            }
+        } message: { link in
+            Text(SiteLoopbackPolicy.externalRedirectDisplayLabel(link))
+        }
         .onAppear {
             controller.onControlsChanged = { [weak controller] in
                 guard let controller else { return }
@@ -256,6 +293,8 @@ struct ChatFilePDFView: View {
             loadDocument()
         }
         .onDisappear {
+            loadTask?.cancel()
+            loadTask = nil
             controller.detach()
         }
     }
@@ -314,24 +353,42 @@ struct ChatFilePDFView: View {
     }
 
     private func loadDocument() {
-        guard document == nil else { return }
-        guard let parsed = PDFDocument(data: data), parsed.pageCount > 0 else {
-            failed = true
-            onError(.corrupted("This PDF file is damaged and could not be opened."))
-            return
+        guard document == nil, loadTask == nil else { return }
+        let rawData = data
+        let maxPages = limits.maxPDFPages
+        loadTask = Task {
+            let parsedBox: PDFUncheckedSendable<PDFDocument?> = await Task.detached(priority: .userInitiated) {
+                PDFUncheckedSendable(PDFDocument(data: rawData))
+            }.value
+            guard !Task.isCancelled else { return }
+            loadTask = nil
+            guard let parsed = parsedBox.value, parsed.pageCount > 0 else {
+                failed = true
+                onError(.corrupted("This PDF file is damaged and could not be opened."))
+                return
+            }
+            if parsed.pageCount > maxPages {
+                failed = true
+                onError(.corrupted("This PDF has more than \(maxPages) pages and cannot be previewed here."))
+                return
+            }
+            document = parsed
         }
-        if parsed.pageCount > limits.maxPDFPages {
-            failed = true
-            onError(.corrupted("This PDF has more than \(limits.maxPDFPages) pages and cannot be previewed here."))
-            return
-        }
-        document = parsed
     }
+}
+
+private struct PDFUncheckedSendable<T>: @unchecked Sendable {
+    let value: T
+    init(_ value: T) { self.value = value }
 }
 
 private struct PDFKitRepresentable: UIViewRepresentable {
     let document: PDFDocument
     let controller: ChatFilePDFController
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(controller: controller)
+    }
 
     func makeUIView(context: Context) -> PDFView {
         let view = PDFView()
@@ -339,15 +396,36 @@ private struct PDFKitRepresentable: UIViewRepresentable {
         view.displayMode = .singlePageContinuous
         view.displayDirection = .vertical
         view.backgroundColor = UIColor(Palette.ground)
+        view.delegate = context.coordinator
         view.document = document
         controller.attach(pdfView: view, document: document)
         return view
     }
 
     func updateUIView(_ uiView: PDFView, context: Context) {
+        uiView.delegate = context.coordinator
         if uiView.document !== document {
             uiView.document = document
             controller.attach(pdfView: uiView, document: document)
+        }
+    }
+
+    final class Coordinator: NSObject, PDFViewDelegate {
+        let controller: ChatFilePDFController
+
+        init(controller: ChatFilePDFController) {
+            self.controller = controller
+        }
+
+        func pdfViewWillClick(onLink sender: PDFView, with url: URL) {
+            // Only allow http/https links, and always require explicit confirmation before opening.
+            guard let safeURL = SiteLoopbackPolicy.validatedExternalRedirectURL(url.absoluteString) else {
+                return
+            }
+            let ctrl = controller
+            Task { @MainActor in
+                ctrl.pendingExternalLink = safeURL
+            }
         }
     }
 }

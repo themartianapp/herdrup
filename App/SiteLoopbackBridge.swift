@@ -18,18 +18,30 @@ import Network
 /// - Monitors `NWPathMonitor` for network switches (`herdrup#1554`): drops stale upstream
 ///   sessions and restarts the loopback listener if iOS suspended it.
 final class SiteLoopbackBridge: @unchecked Sendable {
+    static let defaultMaxConcurrentConnections = 32
+    static let defaultMaxTotalInFlightRequestBytes = 32 * 1024 * 1024
+    static let defaultHeaderReadTimeout: DispatchTimeInterval = .seconds(5)
+    static let defaultBodyReadIdleTimeout: DispatchTimeInterval = .seconds(15)
+
     private let queue = DispatchQueue(label: "herdr.site.loopback.bridge")
     private let lock = NSLock()
 
     private let client: any SiteProxyClient
     private let paneID: String
     private var siteID: String
+    private let maxConcurrentConnections: Int
+    private let maxTotalInFlightRequestBytes: Int
+    private let headerReadTimeout: DispatchTimeInterval
+    private let bodyReadIdleTimeout: DispatchTimeInterval
     private var listener: NWListener?
     private var pathMonitor: NWPathMonitor?
     private var lastInterfaceSignature: String?
     private var policy: SiteLoopbackPolicy?
     private var activeConnections: [ObjectIdentifier: NWConnection] = [:]
     private var activeTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
+    private var connectionTimers: [ObjectIdentifier: DispatchWorkItem] = [:]
+    private var connectionReservedBytes: [ObjectIdentifier: Int] = [:]
+    private var totalInFlightRequestBytes: Int = 0
     private var stopped = false
 
     /// Called on an arbitrary queue when the upstream site returns a cross-origin redirect.
@@ -37,10 +49,22 @@ final class SiteLoopbackBridge: @unchecked Sendable {
     /// Called when the device switches networks so the browser tab can refresh its site list / reload.
     var onNetworkSwitched: (@Sendable () -> Void)?
 
-    init(client: any SiteProxyClient, paneID: String, siteID: String) {
+    init(
+        client: any SiteProxyClient,
+        paneID: String,
+        siteID: String,
+        maxConcurrentConnections: Int = SiteLoopbackBridge.defaultMaxConcurrentConnections,
+        maxTotalInFlightRequestBytes: Int = SiteLoopbackBridge.defaultMaxTotalInFlightRequestBytes,
+        headerReadTimeout: DispatchTimeInterval = SiteLoopbackBridge.defaultHeaderReadTimeout,
+        bodyReadIdleTimeout: DispatchTimeInterval = SiteLoopbackBridge.defaultBodyReadIdleTimeout
+    ) {
         self.client = client
         self.paneID = paneID
         self.siteID = siteID
+        self.maxConcurrentConnections = max(1, maxConcurrentConnections)
+        self.maxTotalInFlightRequestBytes = max(1, maxTotalInFlightRequestBytes)
+        self.headerReadTimeout = headerReadTimeout
+        self.bodyReadIdleTimeout = bodyReadIdleTimeout
     }
 
     var boundPort: UInt16? {
@@ -118,7 +142,7 @@ final class SiteLoopbackBridge: @unchecked Sendable {
     /// Stops the loopback listener, cancels every active stream/connection, and closes the
     /// upstream tunnels on the herdr server.
     func stop(closeUpstream: Bool = true) {
-        let (oldListener, oldMonitor, conns, tasks, pane, site) = lock.withLock { () -> (NWListener?, NWPathMonitor?, [NWConnection], [Task<Void, Never>], String, String) in
+        let (oldListener, oldMonitor, conns, tasks, timers, pane, site) = lock.withLock { () -> (NWListener?, NWPathMonitor?, [NWConnection], [Task<Void, Never>], [DispatchWorkItem], String, String) in
             stopped = true
             let l = listener
             listener = nil
@@ -128,10 +152,15 @@ final class SiteLoopbackBridge: @unchecked Sendable {
             activeConnections.removeAll()
             let t = Array(activeTasks.values)
             activeTasks.removeAll()
-            return (l, m, c, t, paneID, siteID)
+            let tm = Array(connectionTimers.values)
+            connectionTimers.removeAll()
+            connectionReservedBytes.removeAll()
+            totalInFlightRequestBytes = 0
+            return (l, m, c, t, tm, paneID, siteID)
         }
         oldMonitor?.cancel()
         oldListener?.cancel()
+        for tm in timers { tm.cancel() }
         for t in tasks { t.cancel() }
         for c in conns { c.cancel() }
         if closeUpstream {
@@ -182,7 +211,7 @@ final class SiteLoopbackBridge: @unchecked Sendable {
     private func accept(_ connection: NWConnection) {
         let id = ObjectIdentifier(connection)
         let shouldHandle = lock.withLock { () -> Bool in
-            guard !stopped else { return false }
+            guard !stopped, activeConnections.count < maxConcurrentConnections else { return false }
             activeConnections[id] = connection
             return true
         }
@@ -199,14 +228,50 @@ final class SiteLoopbackBridge: @unchecked Sendable {
             }
         }
         connection.start(queue: queue)
+        armTimeout(for: id, connection: connection, after: headerReadTimeout)
         readRequest(from: connection, id: id, buffer: Data())
     }
 
-    private func cleanupConnection(_ id: ObjectIdentifier) {
-        let task = lock.withLock { () -> Task<Void, Never>? in
-            activeConnections.removeValue(forKey: id)
-            return activeTasks.removeValue(forKey: id)
+    private func armTimeout(for id: ObjectIdentifier, connection: NWConnection, after interval: DispatchTimeInterval) {
+        let item = DispatchWorkItem { [weak self, weak connection] in
+            guard let self, let connection else { return }
+            self.sendSimpleResponse(connection, status: 408, reason: "Request Timeout", body: "Request timed out")
         }
+        let previous = lock.withLock { () -> DispatchWorkItem? in
+            let prev = connectionTimers[id]
+            guard activeConnections[id] != nil else { return prev }
+            connectionTimers[id] = item
+            return prev
+        }
+        previous?.cancel()
+        queue.asyncAfter(deadline: .now() + interval, execute: item)
+    }
+
+    private func cancelTimeout(for id: ObjectIdentifier) {
+        let previous = lock.withLock { connectionTimers.removeValue(forKey: id) }
+        previous?.cancel()
+    }
+
+    private func tryReserveInFlightBytes(_ bytes: Int, for id: ObjectIdentifier) -> Bool {
+        guard bytes > 0 else { return true }
+        return lock.withLock {
+            guard activeConnections[id] != nil else { return false }
+            guard totalInFlightRequestBytes + bytes <= maxTotalInFlightRequestBytes else { return false }
+            totalInFlightRequestBytes += bytes
+            connectionReservedBytes[id, default: 0] += bytes
+            return true
+        }
+    }
+
+    private func cleanupConnection(_ id: ObjectIdentifier) {
+        let (task, timer) = lock.withLock { () -> (Task<Void, Never>?, DispatchWorkItem?) in
+            activeConnections.removeValue(forKey: id)
+            if let reserved = connectionReservedBytes.removeValue(forKey: id) {
+                totalInFlightRequestBytes = max(0, totalInFlightRequestBytes - reserved)
+            }
+            return (activeTasks.removeValue(forKey: id), connectionTimers.removeValue(forKey: id))
+        }
+        timer?.cancel()
         task?.cancel()
     }
 
@@ -225,10 +290,18 @@ final class SiteLoopbackBridge: @unchecked Sendable {
 
             let headerDelimiter = Data([0x0D, 0x0A, 0x0D, 0x0A])
             if let headerRange = nextBuffer.range(of: headerDelimiter) {
+                self.cancelTimeout(for: id)
                 let headerData = nextBuffer[..<headerRange.lowerBound]
                 let bodyRemainder = Data(nextBuffer[headerRange.upperBound...])
-                guard let parsed = Self.parseHTTPHead(headerData) else {
-                    self.sendSimpleResponse(connection, status: 400, reason: "Bad Request", body: "Bad request")
+                let parsed: SiteLoopbackPolicy.ParsedHTTPHead
+                switch SiteLoopbackPolicy.parseHTTPHead(headerData) {
+                case .ok(let head):
+                    parsed = head
+                case .notImplemented(let msg):
+                    self.sendSimpleResponse(connection, status: 501, reason: "Not Implemented", body: msg)
+                    return
+                case .badRequest(let msg):
+                    self.sendSimpleResponse(connection, status: 400, reason: "Bad Request", body: msg)
                     return
                 }
                 if WebSocketHandshake.isUpgradeRequest(method: parsed.method, headers: parsed.headers) {
@@ -246,18 +319,24 @@ final class SiteLoopbackBridge: @unchecked Sendable {
                     self.sendSimpleResponse(connection, status: 413, reason: "Payload Too Large", body: "Request body too large")
                     return
                 }
+                guard self.tryReserveInFlightBytes(contentLength, for: id) else {
+                    self.sendSimpleResponse(connection, status: 503, reason: "Service Unavailable", body: "Too many in-flight request bytes")
+                    return
+                }
                 if bodyRemainder.count >= contentLength {
                     let body = bodyRemainder.prefix(contentLength)
                     self.handleParsedRequest(connection: connection, id: id, head: parsed, body: Data(body), trailingBytes: Data())
                 } else if isComplete {
                     self.handleParsedRequest(connection: connection, id: id, head: parsed, body: bodyRemainder, trailingBytes: Data())
                 } else {
+                    self.armTimeout(for: id, connection: connection, after: self.bodyReadIdleTimeout)
                     self.readBody(from: connection, id: id, head: parsed, body: bodyRemainder, expected: contentLength)
                 }
                 return
             }
 
             if nextBuffer.count > Self.maxHeaderBytes || isComplete {
+                self.cancelTimeout(for: id)
                 self.sendSimpleResponse(connection, status: 400, reason: "Bad Request", body: "Malformed headers")
                 return
             }
@@ -268,19 +347,24 @@ final class SiteLoopbackBridge: @unchecked Sendable {
     private func readBody(
         from connection: NWConnection,
         id: ObjectIdentifier,
-        head: ParsedHTTPHead,
+        head: SiteLoopbackPolicy.ParsedHTTPHead,
         body: Data,
         expected: Int
     ) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] chunk, _, isComplete, error in
             guard let self else { return }
             if error != nil {
+                self.cancelTimeout(for: id)
                 connection.cancel()
                 return
             }
             var next = body
-            if let chunk { next.append(chunk) }
+            if let chunk, !chunk.isEmpty {
+                next.append(chunk)
+                self.armTimeout(for: id, connection: connection, after: self.bodyReadIdleTimeout)
+            }
             if next.count >= expected || isComplete {
+                self.cancelTimeout(for: id)
                 self.handleParsedRequest(connection: connection, id: id, head: head, body: Data(next.prefix(expected)), trailingBytes: Data())
             } else {
                 self.readBody(from: connection, id: id, head: head, body: next, expected: expected)
@@ -291,7 +375,7 @@ final class SiteLoopbackBridge: @unchecked Sendable {
     private func handleParsedRequest(
         connection: NWConnection,
         id: ObjectIdentifier,
-        head: ParsedHTTPHead,
+        head: SiteLoopbackPolicy.ParsedHTTPHead,
         body: Data,
         trailingBytes: Data
     ) {
@@ -334,7 +418,7 @@ final class SiteLoopbackBridge: @unchecked Sendable {
 
         // Forward to herdr `site.http.stream` (raw bytes, never decompressed).
         let (pane, site) = lock.withLock { (paneID, siteID) }
-        let forwardedHeaders = Self.filteredUpstreamHeaders(head.headers)
+        let forwardedHeaders = SiteLoopbackPolicy.filteredUpstreamHeaders(head.headers)
         let bodyBase64 = body.isEmpty ? nil : body.base64EncodedString()
         let client = self.client
         let externalRedirectHandler = self.onExternalRedirect
@@ -357,18 +441,29 @@ final class SiteLoopbackBridge: @unchecked Sendable {
                     if Task.isCancelled { break }
                     switch event {
                     case .opened(let status, let headers, let externalRedirect):
-                        if let externalRedirect, let url = URL(string: externalRedirect) {
-                            externalRedirectHandler?(url)
-                            self?.sendSimpleResponse(
-                                connection,
-                                status: 200,
-                                reason: "OK",
-                                contentType: "text/html; charset=utf-8",
-                                body: Self.externalRedirectNoticeHTML(target: externalRedirect)
-                            )
+                        if let externalRedirect {
+                            if let safeURL = SiteLoopbackPolicy.validatedExternalRedirectURL(externalRedirect) {
+                                externalRedirectHandler?(safeURL)
+                                self?.sendSimpleResponse(
+                                    connection,
+                                    status: 200,
+                                    reason: "OK",
+                                    contentType: "text/html; charset=utf-8",
+                                    body: Self.externalRedirectNoticeHTML(
+                                        target: SiteLoopbackPolicy.externalRedirectDisplayLabel(safeURL)
+                                    )
+                                )
+                            } else {
+                                self?.sendSimpleResponse(
+                                    connection,
+                                    status: 400,
+                                    reason: "Bad Request",
+                                    body: "Blocked redirect to unsupported address scheme."
+                                )
+                            }
                             return
                         }
-                        let headerBlock = Self.buildChunkedResponseHead(status: status, headers: headers)
+                        let headerBlock = SiteLoopbackPolicy.buildChunkedResponseHead(status: status, headers: headers)
                         sentHeaders = true
                         try await Self.sendAsync(connection, data: headerBlock)
 
@@ -418,7 +513,7 @@ final class SiteLoopbackBridge: @unchecked Sendable {
     private func handleWebSocketUpgrade(
         connection: NWConnection,
         id: ObjectIdentifier,
-        head: ParsedHTTPHead,
+        head: SiteLoopbackPolicy.ParsedHTTPHead,
         trailingBytes: Data
     ) {
         let clientReq: WebSocketHandshake.ClientRequest
@@ -441,7 +536,7 @@ final class SiteLoopbackBridge: @unchecked Sendable {
         }
 
         let (pane, site) = lock.withLock { (paneID, siteID) }
-        let forwardedHeaders = Self.filteredUpstreamHeaders(head.headers)
+        let forwardedHeaders = SiteLoopbackPolicy.filteredUpstreamHeaders(head.headers)
         let client = self.client
 
         let task = Task { [weak self] in
@@ -594,77 +689,6 @@ final class SiteLoopbackBridge: @unchecked Sendable {
     }
 
     // MARK: - HTTP Serialization Helpers
-
-    private struct ParsedHTTPHead {
-        let method: String
-        let path: String
-        let headers: [(name: String, value: String)]
-        let contentLength: Int
-    }
-
-    private static func parseHTTPHead(_ data: Data) -> ParsedHTTPHead? {
-        guard let text = String(data: data, encoding: .utf8) else { return nil }
-        let lines = text.components(separatedBy: "\r\n")
-        guard let requestLine = lines.first else { return nil }
-        let parts = requestLine.split(separator: " ", maxSplits: 2)
-        guard parts.count >= 2 else { return nil }
-        let method = String(parts[0])
-        let path = String(parts[1])
-        var headers: [(String, String)] = []
-        var contentLength = 0
-        for line in lines.dropFirst() {
-            guard let colon = line.firstIndex(of: ":") else { continue }
-            let name = String(line[..<colon]).trimmingCharacters(in: .whitespaces)
-            let value = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
-            headers.append((name, value))
-            if name.lowercased() == "content-length", let n = Int(value), n >= 0 {
-                contentLength = n
-            }
-        }
-        return ParsedHTTPHead(method: method, path: path, headers: headers, contentLength: contentLength)
-    }
-
-    private static func filteredUpstreamHeaders(_ headers: [(name: String, value: String)]) -> [SiteHeader] {
-        let strip: Set<String> = [
-            "host", "connection", "proxy-connection", "keep-alive", "transfer-encoding", "upgrade",
-            "sec-websocket-key", "sec-websocket-version", "sec-websocket-extensions", "sec-websocket-protocol",
-        ]
-        return headers.compactMap { pair in
-            let lower = pair.name.lowercased()
-            if strip.contains(lower) { return nil }
-            // Strip our internal loopback auth cookie before forwarding to the agent's dev server.
-            if lower == "cookie" {
-                let filtered = pair.value
-                    .split(separator: ";")
-                    .map { $0.trimmingCharacters(in: .whitespaces) }
-                    .filter { !$0.hasPrefix("__herdr_site_") }
-                    .joined(separator: "; ")
-                return filtered.isEmpty ? nil : SiteHeader(name: pair.name, value: filtered)
-            }
-            return SiteHeader(name: pair.name, value: pair.value)
-        }
-    }
-
-    private static func buildChunkedResponseHead(status: Int, headers: [SiteHeader]) -> Data {
-        let strip: Set<String> = [
-            "transfer-encoding", "content-length", "connection", "keep-alive",
-            "referrer-policy", "x-content-type-options",
-        ]
-        var out = "HTTP/1.1 \(status) OK\r\n"
-        for h in headers {
-            let lk = h.name.lowercased()
-            if strip.contains(lk) { continue }
-            let cleanName = h.name.replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "")
-            let cleanVal = h.value.replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "")
-            out += "\(cleanName): \(cleanVal)\r\n"
-        }
-        for (k, v) in SiteLoopbackPolicy.securityResponseHeaders {
-            out += "\(k): \(v)\r\n"
-        }
-        out += "Transfer-Encoding: chunked\r\n"
-        out += "Connection: close\r\n\r\n"
-        return Data(out.utf8)
-    }
 
     private static func chunkFrame(_ data: Data) -> Data {
         var out = Data(String(format: "%x\r\n", data.count).utf8)

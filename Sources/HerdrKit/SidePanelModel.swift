@@ -332,9 +332,11 @@ public struct SidePanelState: Equatable, Sendable {
         paneId: String,
         hostId: String,
         agentName: String? = nil,
+        allowBrowser: Bool = false,
         nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
     ) {
         if event.tool?.lowercased() == "browser" {
+            guard allowBrowser else { return }
             let requestedURL = event.url?.trimmingCharacters(in: .whitespacesAndNewlines)
             let displayAgent = agentName?.trimmingCharacters(in: .whitespacesAndNewlines)
             openBrowser(
@@ -344,13 +346,16 @@ public struct SidePanelState: Equatable, Sendable {
             return
         }
         if let rawPath = event.path?.trimmingCharacters(in: .whitespacesAndNewlines), !rawPath.isEmpty {
-            let kind = ChatFileKind.classify(path: rawPath, mime: event.mime)
-            let mime = event.mime ?? ChatFileKind.defaultMime(for: rawPath)
+            guard let safePath = ChatFile.normalizeCandidatePath(rawPath, cwd: "") else {
+                return
+            }
+            let kind = ChatFileKind.classify(path: safePath, mime: event.mime)
+            let mime = event.mime ?? ChatFileKind.defaultMime(for: safePath)
             let title = event.title?.trimmingCharacters(in: .whitespacesAndNewlines)
             let file = ChatFile(
-                id: ChatFile.stableID(paneId: paneId, path: rawPath),
-                title: (title?.isEmpty == false ? title! : SidePanelTab.fallbackTitle(for: rawPath)),
-                path: rawPath,
+                id: ChatFile.stableID(paneId: paneId, path: safePath),
+                title: (title?.isEmpty == false ? title! : SidePanelTab.fallbackTitle(for: safePath)),
+                path: safePath,
                 kind: kind,
                 mime: mime,
                 size: nil,

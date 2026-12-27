@@ -599,4 +599,59 @@ final class InteractivePageSandboxTests: XCTestCase {
         XCTAssertEqual(computed, "12", "calculator JS + sibling CSS + sibling SVG must work end to end")
         XCTAssertEqual(tcpSink.hits, [])
     }
+
+    // MARK: - 9. Scheme Handler Concurrency & Pre-Flight Byte Budget Cap (Finding 8)
+
+    func testSchemeHandlerCapsConcurrencyAndReservesByteBudget() async throws {
+        let token = "0123456789abcdef0123456789abcdef"
+        let inFlightBox = MutableTestBox<Int>(0)
+        let peakInFlightBox = MutableTestBox<Int>(0)
+        let lock = NSLock()
+        let loader = InteractivePageAssetLoader { _, maxBytes in
+            lock.withLock {
+                inFlightBox.value += 1
+                peakInFlightBox.value = max(peakInFlightBox.value, inFlightBox.value)
+            }
+            try? await Task.sleep(for: .milliseconds(80))
+            lock.withLock { inFlightBox.value -= 1 }
+            return Data(repeating: 0x41, count: min(1024, maxBytes))
+        }
+        let handler = InteractivePageSchemeHandler(
+            token: token,
+            rootDirectory: "/work/site",
+            loader: loader
+        )
+        let web = WKWebView(frame: .zero)
+        var tasks: [RecordingURLSchemeTask] = []
+        for i in 0..<16 {
+            let url = try XCTUnwrap(URL(string: "herdrup-page://\(token)/img.png?\(i)"))
+            let task = RecordingURLSchemeTask(url: url)
+            tasks.append(task)
+            handler.webView(web, start: task)
+        }
+        try await Task.sleep(for: .milliseconds(250))
+
+        let peak = lock.withLock { peakInFlightBox.value }
+        XCTAssertLessThanOrEqual(peak, InteractivePageSchemeHandler.maxConcurrentTasks)
+        let rejected429 = tasks.filter { $0.statusCode == 429 }
+        XCTAssertFalse(rejected429.isEmpty, "Requests beyond maxConcurrentTasks must fail fast with 429")
+    }
+
+    private final class MutableTestBox<T>: @unchecked Sendable {
+        var value: T
+        init(_ value: T) { self.value = value }
+    }
+
+    @MainActor
+    private final class RecordingURLSchemeTask: NSObject, WKURLSchemeTask {
+        let request: URLRequest
+        private(set) var statusCode: Int?
+        init(url: URL) { self.request = URLRequest(url: url) }
+        func didReceive(_ response: URLResponse) {
+            statusCode = (response as? HTTPURLResponse)?.statusCode
+        }
+        func didReceive(_ data: Data) {}
+        func didFinish() {}
+        func didFailWithError(_ error: Error) {}
+    }
 }

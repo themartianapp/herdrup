@@ -219,7 +219,12 @@ final class SiteProxyTests: XCTestCase {
             tool: "browser",
             url: "http://localhost:5173/preview"
         )
-        state.applyToolRequest(event, paneId: "w1:p1", hostId: "host-a", agentName: "Shop helper")
+        // Denied when host lacks `site_proxy` capability (Finding 12).
+        state.applyToolRequest(event, paneId: "w1:p1", hostId: "host-a", agentName: "Shop helper", allowBrowser: false)
+        XCTAssertTrue(state.tabs.isEmpty)
+
+        // Allowed when host advertises `site_proxy`.
+        state.applyToolRequest(event, paneId: "w1:p1", hostId: "host-a", agentName: "Shop helper", allowBrowser: true)
 
         XCTAssertTrue(state.isOpen)
         XCTAssertEqual(state.activeTab, .browser)
@@ -228,5 +233,130 @@ final class SiteProxyTests: XCTestCase {
 
         state.clearBrowserAgentBanner()
         XCTAssertNil(state.browserOpenedByAgent)
+    }
+
+    // MARK: - Security Audit Regression Tests (Findings 1, 2, 3, 4, 7)
+
+    func testLoopbackResponseHeadersEnforceFrameAncestorsNoneAndPreserveSiteCSP() {
+        XCTAssertTrue(
+            SiteLoopbackPolicy.securityResponseHeaders.contains {
+                $0.0.lowercased() == "content-security-policy" && $0.1 == "frame-ancestors 'none'"
+            }
+        )
+
+        let raw = SiteLoopbackPolicy.buildChunkedResponseHead(status: 200, headers: [
+            SiteHeader(name: "Content-Type", value: "text/html"),
+            SiteHeader(name: "Content-Security-Policy", value: "default-src 'self', frame-ancestors https://evil.example; script-src 'unsafe-inline'"),
+            SiteHeader(name: "Transfer-Encoding\r", value: "evil"),
+            SiteHeader(name: "Content-Length\n", value: "0"),
+            SiteHeader(name: "Bad Header", value: "x"),
+            SiteHeader(name: "X-CR-Val", value: "a\rb"),
+            SiteHeader(name: "X-NUL-Val", value: "a\0b"),
+            SiteHeader(name: "X-Custom", value: "ok"),
+        ])
+        let head = String(decoding: raw, as: UTF8.self)
+        XCTAssertTrue(head.contains("Content-Security-Policy: default-src 'self', script-src 'unsafe-inline'\r\n"))
+        XCTAssertTrue(head.contains("Content-Security-Policy: frame-ancestors 'none'\r\n"))
+        XCTAssertFalse(head.contains("evil.example"))
+        XCTAssertFalse(head.contains("evil"))
+        XCTAssertFalse(head.contains("Content-Length"))
+        XCTAssertFalse(head.contains("Bad Header"))
+        XCTAssertFalse(head.contains("X-CR-Val"))
+        XCTAssertFalse(head.contains("X-NUL-Val"))
+        XCTAssertTrue(head.contains("X-Custom: ok\r\n"))
+    }
+
+    func testExternalRedirectAllowsOnlyHttpAndHttpsAndFormatsSchemeHost() {
+        for blocked in [
+            "herdr://mcp-connect?x=1",
+            "tel:+15551234567",
+            "shortcuts://run-shortcut?name=x",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "https://example.com\r\nEvil: 1",
+        ] {
+            XCTAssertNil(SiteLoopbackPolicy.validatedExternalRedirectURL(blocked), "Must reject \(blocked)")
+        }
+
+        let httpsURL = SiteLoopbackPolicy.validatedExternalRedirectURL("https://docs.example.com/guide?a=1")
+        XCTAssertNotNil(httpsURL)
+        if let httpsURL {
+            XCTAssertEqual(SiteLoopbackPolicy.externalRedirectDisplayLabel(httpsURL), "https://docs.example.com")
+        }
+        let portURL = SiteLoopbackPolicy.validatedExternalRedirectURL("http://other.example:8080/path")
+        XCTAssertNotNil(portURL)
+        if let portURL {
+            XCTAssertEqual(SiteLoopbackPolicy.externalRedirectDisplayLabel(portURL), "http://other.example:8080")
+        }
+    }
+
+    func testLoopbackPolicyRejectsNullOriginDuplicateHeadersAndTransferEncoding() {
+        var policy = SiteLoopbackPolicy(
+            boundPort: 49152,
+            cookieSuffix: "tab1",
+            cookieValue: "secret-cookie-value-1",
+            startToken: "one-time-token-1"
+        )
+        let host = ("Host", "127.0.0.1:49152")
+        let cookie = ("Cookie", "__herdr_site_tab1=secret-cookie-value-1")
+
+        // Origin: null must be rejected.
+        if case .deny(403, _) = policy.evaluate(path: "/", headers: [host, ("Origin", "null"), cookie]) {
+        } else {
+            XCTFail("Expected 403 for Origin: null")
+        }
+
+        // Duplicate Sec-Fetch-Site / Host / Origin must be rejected (no last-header-wins).
+        if case .deny(403, _) = policy.evaluate(
+            path: "/",
+            headers: [host, ("Sec-Fetch-Site", "cross-site"), ("Sec-Fetch-Site", "same-origin"), cookie]
+        ) {
+        } else {
+            XCTFail("Expected 403 for duplicate Sec-Fetch-Site")
+        }
+        if case .deny(403, _) = policy.evaluate(path: "/", headers: [host, host, cookie]) {
+        } else {
+            XCTFail("Expected 403 for duplicate Host")
+        }
+        if case .deny(403, _) = policy.evaluate(
+            path: "/",
+            headers: [host, ("Origin", "https://evil.example"), ("Origin", "http://127.0.0.1:49152"), cookie]
+        ) {
+        } else {
+            XCTFail("Expected 403 for duplicate Origin")
+        }
+
+        // Incoming Transfer-Encoding -> 501, duplicate Content-Length -> 400.
+        if case .notImplemented = SiteLoopbackPolicy.parseHTTPHead(
+            Data("POST / HTTP/1.1\r\nHost: 127.0.0.1:49152\r\nTransfer-Encoding: chunked".utf8)
+        ) {
+        } else {
+            XCTFail("Expected 501 for Transfer-Encoding")
+        }
+        if case .badRequest = SiteLoopbackPolicy.parseHTTPHead(
+            Data("POST / HTTP/1.1\r\nHost: 127.0.0.1:49152\r\nContent-Length: 5\r\nContent-Length: 10".utf8)
+        ) {
+        } else {
+            XCTFail("Expected 400 for duplicate Content-Length")
+        }
+
+        // Upstream header filtering must strip Content-Length.
+        let forwarded = SiteLoopbackPolicy.filteredUpstreamHeaders([
+            ("Content-Length", "42"),
+            ("Accept", "text/html"),
+        ])
+        XCTAssertEqual(forwarded, [SiteHeader(name: "Accept", value: "text/html")])
+    }
+
+    func testApplyToolRequestRefusesBlockedAndSecretPaths() {
+        var state = SidePanelState()
+        for bad in ["/etc/passwd", "/Users/owner/.ssh/id_rsa", "/work/.env", "file:///etc/hosts"] {
+            state.applyToolRequest(
+                PaneToolRequestEvent(paneID: "w1:p1", tool: nil, path: bad, mime: "text/html"),
+                paneId: "w1:p1",
+                hostId: "host-a"
+            )
+        }
+        XCTAssertTrue(state.tabs.isEmpty)
     }
 }

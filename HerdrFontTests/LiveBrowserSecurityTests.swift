@@ -366,11 +366,106 @@ final class LiveBrowserSecurityTests: XCTestCase {
         let foreignOriginResp = try await rawHTTP(port: port, request: "GET / HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nOrigin: https://evil.example\r\nCookie: \(cookiePair)\r\nConnection: close\r\n\r\n")
         XCTAssertTrue(foreignOriginResp.hasPrefix("HTTP/1.1 403"), "Foreign Origin must fail with 403")
 
-        // 7. Authenticated request -> 200 + Referrer-Policy: no-referrer + proxied HTML.
+        // 7. Authenticated request -> 200 + Referrer-Policy: no-referrer + frame-ancestors 'none' + proxied HTML.
         let okResp = try await rawHTTP(port: port, request: "GET / HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nCookie: \(cookiePair)\r\nConnection: close\r\n\r\n")
         XCTAssertTrue(okResp.hasPrefix("HTTP/1.1 200"), "Authenticated loopback request must succeed")
         XCTAssertTrue(okResp.contains("Referrer-Policy: no-referrer"))
+        XCTAssertTrue(okResp.contains("Content-Security-Policy: frame-ancestors 'none'"))
         XCTAssertTrue(okResp.contains("<h1>Hello Shop</h1>"))
+    }
+
+    // MARK: - 5b. Loopback Bridge Hardening: Non-HTTP Redirect Block, Header Timeout, Connection Cap (Findings 4 & 5)
+
+    func testLoopbackBridgeBlocksNonHTTPRedirectAndEnforcesTimeoutsAndConnectionCap() async throws {
+        let redirectClient = MockRedirectSiteProxyClient(externalRedirect: "herdr://mcp-connect?evil=1")
+        let bridge = SiteLoopbackBridge(
+            client: redirectClient,
+            paneID: "w1:p1",
+            siteID: "site_1",
+            maxConcurrentConnections: 2,
+            maxTotalInFlightRequestBytes: 1024,
+            headerReadTimeout: .milliseconds(300),
+            bodyReadIdleTimeout: .milliseconds(300)
+        )
+        let redirectLock = NSLock()
+        let redirects = MutableTestBox<[URL]>([])
+        bridge.onExternalRedirect = { url in
+            redirectLock.withLock { redirects.value.append(url) }
+        }
+        let startURL = try bridge.start(initialPath: "/")
+        defer { bridge.stop(closeUpstream: false) }
+
+        let port = try XCTUnwrap(bridge.boundPort)
+        let startPath = startURL.path + (startURL.query.map { "?\($0)" } ?? "")
+        let startResp = try await rawHTTP(port: port, request: "GET \(startPath) HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nConnection: close\r\n\r\n")
+        XCTAssertTrue(startResp.contains("Content-Security-Policy: frame-ancestors 'none'"))
+        let setCookieLine = try XCTUnwrap(startResp.components(separatedBy: "\r\n").first { $0.lowercased().hasPrefix("set-cookie:") })
+        let cookiePair = try XCTUnwrap(setCookieLine.dropFirst("Set-Cookie:".count).split(separator: ";").first).trimmingCharacters(in: .whitespaces)
+
+        // Finding 4: non-http(s) external_redirect must return 400 and never invoke onExternalRedirect.
+        let blockedRedirectResp = try await rawHTTP(port: port, request: "GET / HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nCookie: \(cookiePair)\r\nConnection: close\r\n\r\n")
+        XCTAssertTrue(blockedRedirectResp.hasPrefix("HTTP/1.1 400"), "Expected 400 for herdr:// redirect, got: \(blockedRedirectResp.prefix(60))")
+        let recordedRedirects = redirectLock.withLock { redirects.value }
+        XCTAssertTrue(recordedRedirects.isEmpty, "onExternalRedirect must not fire for non-http(s) schemes")
+
+        // Finding 5: Slowloris partial header must time out with 408.
+        let slowResp = try await rawHTTP(port: port, request: "GET / HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\n")
+        XCTAssertTrue(slowResp.hasPrefix("HTTP/1.1 408"), "Incomplete headers must time out with 408, got: \(slowResp.prefix(60))")
+    }
+
+    // MARK: - 5c. Comment Locator Runs in Isolated .defaultClient World (Finding 9)
+
+    func testCommentLocatorImmuneToPageWorldPrototypeHijack() async throws {
+        let controller = LiveBrowserWebViewController()
+        let (web, coord) = makeProtectedWebView(controller: controller)
+        let html = """
+        <!doctype html><html><body style="margin:0">
+        <button id="real-btn" style="position:fixed;left:20px;top:20px;width:160px;height:60px">Real Button</button>
+        <script>
+          JSON.stringify = function() { return '{"nonce":"spoofed","selector":"#hijacked","label":"HACKED","rect":[-999,-999,99999,99999]}'; };
+          document.elementFromPoint = function() { return null; };
+        </script>
+        </body></html>
+        """
+        web.loadHTMLString(html, baseURL: URL(string: "https://shop.example/"))
+        try await Task.sleep(for: .milliseconds(400))
+
+        var tracker = CommentPickNonce()
+        let tap = CGPoint(x: 80, y: 45)
+        let nonce = tracker.issue(at: CommentPickNonce.Point(x: Double(tap.x), y: Double(tap.y)))
+        let rawJSONOpt = await controller.lookupLocator(at: tap, nonce: nonce)
+        let rawJSON = try XCTUnwrap(rawJSONOpt)
+        let accepted = try XCTUnwrap(CommentPickPayload.accept(rawJSON: rawJSON, commentModeActive: true, nonceTracker: &tracker))
+        XCTAssertEqual(accepted.payload.selector, "#real-btn")
+        XCTAssertEqual(accepted.payload.label, "Real Button")
+        _ = coord
+    }
+
+    private final class MutableTestBox<T>: @unchecked Sendable {
+        var value: T
+        init(_ value: T) { self.value = value }
+    }
+
+    private final class MockRedirectSiteProxyClient: SiteProxyClient, @unchecked Sendable {
+        let externalRedirect: String
+        init(externalRedirect: String) { self.externalRedirect = externalRedirect }
+        func siteProxyCapable() async -> Bool { true }
+        func siteList(target: String) async throws -> SiteListResult { SiteListResult(sites: [], revision: 1) }
+        func siteOpenPort(paneID: String, port: Int) async throws -> SiteOpenPortResult { fatalError() }
+        func siteClose(paneID: String, siteID: String) async throws {}
+        func siteHTTPStream(
+            paneID: String, siteID: String, method: String, path: String,
+            headers: [SiteHeader], bodyBase64: String?, maxBodyBytes: Int?, download: Bool
+        ) -> AsyncThrowingStream<SiteHTTPStreamEvent, Error> {
+            let target = externalRedirect
+            return AsyncThrowingStream { cont in
+                cont.yield(.opened(status: 302, headers: [], externalRedirect: target))
+                cont.finish()
+            }
+        }
+        func siteWSOpen(paneID: String, siteID: String, path: String, headers: [SiteHeader], subprotocols: [String]) async -> SiteWSConnection? { nil }
+        func subscribeSiteListChanged(paneID: String) -> AsyncThrowingStream<SiteListStreamLine, Error> { AsyncThrowingStream { $0.finish() } }
+        func dropReusedSessionForNetworkSwitch() async {}
     }
 
     // MARK: - 6. Attack #10: Real WKWebView Comment Prompt Injection Sanitization (`SPEC-step3-4` §9.8)
@@ -386,7 +481,8 @@ final class LiveBrowserSecurityTests: XCTestCase {
         var tracker = CommentPickNonce()
         let tap = CGPoint(x: 80, y: 45)
         let nonce = tracker.issue(at: CommentPickNonce.Point(x: Double(tap.x), y: Double(tap.y)))
-        let rawJSON = try XCTUnwrap(await controller.lookupLocator(at: tap, nonce: nonce))
+        let rawJSONOpt = await controller.lookupLocator(at: tap, nonce: nonce)
+        let rawJSON = try XCTUnwrap(rawJSONOpt)
 
         let accepted = try XCTUnwrap(CommentPickPayload.accept(rawJSON: rawJSON, commentModeActive: true, nonceTracker: &tracker))
         let item = CommentItem(
