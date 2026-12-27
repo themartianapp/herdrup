@@ -88,7 +88,7 @@ final class AgentListChromeTests: XCTestCase {
             XCTAssertTrue(element(app).exists(within: 15), app.debugDescription)
             element(app).waitForSettledFrame()
             let shot = XCUIScreen.main.screenshot()
-            attach(shot, environment.isEmpty ? "ipad-list" : "ipad-voice-card")
+            attach(shot, (environment.isEmpty ? "ipad-list" : "ipad-voice-card") + " bar-y=\(app.buttons["New agent"].firstMatch.frame.minY)")
             return try XCTUnwrap(ScreenPixels(shot))
         }
         func list() throws -> ScreenPixels { try screen { $0.buttons["New agent"].firstMatch } }
