@@ -66,8 +66,7 @@ struct PairApprovalSheet: View {
         }
         .onChange(of: model.phase) { old, phase in
             if phase == .enterCode { codeFocused = true }
-            // A failed approval or denial comes back to `.matched` from `.working`: no success.
-            if old == .enterCode && phase == .matched { AppHaptics.notification(.success) }
+            if old != .matched && phase == .matched { AppHaptics.notification(.success) }
         }
         .onChange(of: model.codeError) { _, newError in
             guard newError != nil else { return }
@@ -440,6 +439,12 @@ struct PairApprovalSheet: View {
     private var mockFixture: some View {
         #if DEBUG
         if UITestConfig.environment["HERDR_MOCK_ACCOUNT_PAIR"] == "approver" {
+            TimelineView(.periodic(from: .now, by: 0.3)) { _ in
+                Color.clear.frame(width: 1, height: 1)
+                    .accessibilityElement()
+                    .accessibilityIdentifier("proof-successes")
+                    .accessibilityLabel("\(AppHaptics.proofSuccesses)")
+            }
             // The code the mock new device shows, and the machines its envelope holds once
             // opened with the new device's key (re-read as the phase moves).
             Group {

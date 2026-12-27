@@ -5084,7 +5084,7 @@ struct TerminalHomeView: View {
     private var terminalsSection: AnyView {
         AnyView(VStack(alignment: .leading, spacing: 6) {
             Button {
-                withAnimation(AppMotion.smoothMove(reduceMotion: reduceMotion)) {
+                withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
                     terminalsCollapsed.toggle()
                 }
             } label: {
@@ -5150,7 +5150,7 @@ struct TerminalHomeView: View {
         AnyView(VStack(alignment: .leading, spacing: 0) {
             // #352: a plain list row ("Archived  1 ›") at the end of the roster, not a header.
             disclosureRow("Archived", count: fullList.archived.count, open: !archivedCollapsed) {
-                withAnimation(AppMotion.smoothMove(reduceMotion: reduceMotion)) {
+                withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
                     archivedCollapsed.toggle()
                 }
             }
@@ -5310,7 +5310,7 @@ struct TerminalHomeView: View {
                               backgroundWorkAgents: backgroundWorkSupported ? section.backgroundWorkAgentCount : 0,
                               open: !isCollapsed,
                               separator: aboveOpen != Self.disclosureKey(group)) {
-                    withAnimation(AppMotion.smoothMove(reduceMotion: reduceMotion)) {
+                    withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
                         if isCollapsed { collapsed.remove(group) } else { collapsed.insert(group) }
                     }
                 }
@@ -7939,7 +7939,6 @@ struct TerminalPaneContent: View {
                         // read once seen). Through the environment: the chat itself does not redraw.
                         .environment(\.chatComposerCover, composerCover)
                         .padding(.leading, topicsColumnInset)
-                        .movesAtOnce(value: topicsColumnInset, reduceMotion: reduceMotion)
                         // An open suggestion shows in the Inbox as soon as the list (or its
                         // `agent.topics.changed`) has it, before the transcript entry lands.
                         // Every list answer reaches the chat, so the server's state for a
@@ -8059,7 +8058,6 @@ struct TerminalPaneContent: View {
                         // gaps between the keycaps and around the card.
                         .background(Palette.groundMachine)
                         .padding(.leading, topicsColumnInset)
-                        .movesAtOnce(value: topicsColumnInset, reduceMotion: reduceMotion)
                         }
                     }
             }

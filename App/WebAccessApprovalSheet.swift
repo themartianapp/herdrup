@@ -53,8 +53,7 @@ struct WebAccessApprovalSheet: View {
             codeFocused = true
         }
         .onChange(of: model.phase) { old, new in
-            // A failed approval or denial comes back to `.matched` from `.working`: no success.
-            if old == .enterCode && new == .matched { AppHaptics.notification(.success) }
+            if old != .matched && new == .matched { AppHaptics.notification(.success) }
         }
         .onChange(of: model.codeError) { _, newError in
             guard newError != nil else { return }
@@ -242,14 +241,14 @@ struct WebAccessApprovalSheet: View {
         }
         .background(Palette.ground.opacity(0.5), in: RoundedRectangle(cornerRadius: 14))
         .clipped()
-        .animation(AppMotion.smoothMove(reduceMotion: reduceMotion), value: open)
-        .animation(AppMotion.smoothMove(reduceMotion: reduceMotion), value: model.scope)
+        .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: open)
+        .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: model.scope)
         .disabled(model.phase == .working || model.unsure)
     }
 
     private func rowHeader(_ row: Row, _ title: String, value: String) -> some View {
         Button {
-            withAnimation(AppMotion.smoothMove(reduceMotion: reduceMotion)) { open = open == row ? nil : row }
+            withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) { open = open == row ? nil : row }
         } label: {
             HStack(spacing: 12) {
                 Text(title).font(Typography.app(15)).foregroundStyle(Palette.textDim)
@@ -260,7 +259,7 @@ struct WebAccessApprovalSheet: View {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 13, weight: .semibold)).foregroundStyle(Palette.textFaint)
                     .rotationEffect(.degrees(open == row ? 180 : 0))
-                    .animation(AppMotion.snappyMove(reduceMotion: reduceMotion), value: open == row)
+                    .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: open == row)
             }
             .padding(.horizontal, 14).padding(.vertical, 14)
             .contentShape(Rectangle())
@@ -388,6 +387,12 @@ struct WebAccessApprovalSheet: View {
     private var mockFixture: some View {
         #if DEBUG
         if UITestConfig.environment["HERDR_MOCK_ACCOUNT_APPROVAL"] == "1" {
+            TimelineView(.periodic(from: .now, by: 0.3)) { _ in
+                Color.clear.frame(width: 1, height: 1)
+                    .accessibilityElement()
+                    .accessibilityIdentifier("proof-successes")
+                    .accessibilityLabel("\(AppHaptics.proofSuccesses)")
+            }
             // The code the mock browser shows, for the UI test to type (re-read as the phase moves).
             Color.clear.frame(width: 1, height: 1)
                 .accessibilityElement()

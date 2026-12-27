@@ -791,7 +791,6 @@ struct TopicsPane: View {
             }
             conversation(regular: regular)
         }
-        .movesAtOnce(value: model.columnHidden, reduceMotion: reduceMotion)
         .frame(maxHeight: .infinity, alignment: .top)
         .background { columnShortcut }
         .accessibilityElement(children: .contain)

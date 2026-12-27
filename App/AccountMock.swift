@@ -274,6 +274,7 @@ final class MockAccountServer: @unchecked Sendable {
         case ("POST", base + "/finish"):
             guard role == "approver" else { return refusal(403, "forbidden") }
             if json["outcome"] as? String == "denied" {
+                if ProcessInfo.processInfo.arguments.contains("-proof-deny-fails") { return refusal(503, "unavailable") }
                 guard pairState == "waiting" || live else { return refusal(409, "already_finished") }
                 pairState = "denied"
                 return (200, ["state": "denied"])

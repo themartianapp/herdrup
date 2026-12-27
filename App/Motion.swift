@@ -30,17 +30,6 @@ enum AppMotion {
         return reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.32, dampingFraction: 0.86)
     }
 
-    /// `snappy` for a change that moves or turns something; under Reduce Motion it happens at once.
-    static func snappyMove(reduceMotion: Bool) -> Animation? {
-        reduceMotion ? nil : snappy(reduceMotion: false)
-    }
-
-    /// `smooth` for a change that moves other views, as a disclosure does; under Reduce Motion it
-    /// happens at once.
-    static func smoothMove(reduceMotion: Bool) -> Animation? {
-        reduceMotion ? nil : smooth(reduceMotion: false)
-    }
-
     /// Critically damped smooth curve for floating sidebar collapse/expand (matches desktop `smooth(0.3)`).
     static func sidebar(reduceMotion: Bool) -> Animation? {
         guard allowed else { return nil }
@@ -178,12 +167,6 @@ struct OTPCaret: View {
 }
 
 extension View {
-    /// Under Reduce Motion this view moves or resizes at once when `value` changes, whatever
-    /// animation the change came with. Fades outside this view keep theirs.
-    func movesAtOnce<V: Equatable>(value: V, reduceMotion: Bool) -> some View {
-        transaction(value: value) { if reduceMotion { $0.animation = nil } }
-    }
-
     /// Applies `.symbolEffect(.bounce, value:)` only when motion is allowed and Reduce Motion is off.
     @ViewBuilder
     func guardedSymbolBounce<V: Equatable>(value: V, reduceMotion: Bool) -> some View {
@@ -227,7 +210,10 @@ enum AppHaptics {
         #endif
     }
 
+    nonisolated(unsafe) static var proofSuccesses = 0
+
     static func notification(_ kind: NotificationKind) {
+        if case .success = kind { proofSuccesses += 1 }
         #if os(iOS)
         guard AppMotion.allowed else { return }
         let uiType: UINotificationFeedbackGenerator.FeedbackType = switch kind {
