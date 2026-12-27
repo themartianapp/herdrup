@@ -3614,8 +3614,8 @@ struct LiveTerminalView: UIViewRepresentable {
                         delay = self.pollSchedule.nextAfterError()
                     }
 
-                    let sleeper = Task {
-                        try? await Task.sleep(for: delay)
+                    let sleeper = Task<Void, Never> {
+                        _ = try? await Task.sleep(for: delay)
                     }
                     self.pollSleepTask = sleeper
                     await sleeper.value
