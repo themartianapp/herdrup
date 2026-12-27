@@ -598,17 +598,25 @@ final class ChatViewTests: XCTestCase {
 
         let lineChart = app.descendants(matching: .any)["chat-chart-line"].firstMatch
         XCTAssertTrue(lineChart.exists(within: 8), app.debugDescription)
-        for _ in 0..<12 where !lineChart.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
+        for _ in 0..<24 where !lineChart.isHittableOnScreen { chat.swipeDown(velocity: .default) }
         XCTAssertTrue(lineChart.isHittableOnScreen, "line chart should come into view")
         XCTAssertLessThanOrEqual(lineChart.frame.maxX, chat.frame.maxX + 1.0,
                                  "line chart fits the column: \(lineChart.frame) in \(chat.frame)")
+
+        // Tapping the chart shows the readout in the header's place without shifting the chart.
+        let frameBeforeTap = lineChart.frame
+        lineChart.tap()
+        lineChart.waitForSettledFrame()
+        XCTAssertEqual(lineChart.frame.minY, frameBeforeTap.minY, accuracy: 1.5,
+                       "inspecting a chart must not shift it vertically")
+        lineChart.tap()
 
         let markers = app.staticTexts.matching(NSPredicate(format: "label CONTAINS ':::'"))
         XCTAssertEqual(markers.count, 0, "no directive marker is shown as text")
 
         let stats = app.descendants(matching: .any)["chat-markdown-stats"].firstMatch
         XCTAssertTrue(stats.exists, "stats block is drawn")
-        attach(app, "chat-visuals-line-and-stats")
+        attach(app, "chat-visuals-01-line-stats")
 
         let menu = app.buttons["chat-chart-menu-line"].firstMatch
         if menu.exists && menu.isHittableOnScreen {
@@ -624,12 +632,26 @@ final class ChatViewTests: XCTestCase {
             }
         }
 
-        let steps = app.descendants(matching: .any)["chat-markdown-steps"].firstMatch
-        for _ in 0..<16 where !steps.isHittableOnScreen { chat.swipeUp(velocity: .slow) }
-        XCTAssertTrue(steps.exists, "steps block is drawn")
+        // Scroll through every chart type, hostile case, steps, and tree, attaching screenshots.
+        let checkpoints: [(String, String)] = [
+            ("chat-chart-bars", "chat-visuals-02-bars-stacked"),
+            ("chat-chart-ranking", "chat-visuals-03-ranking-parts"),
+            ("chat-chart-change", "chat-visuals-04-change-timeline"),
+            ("chat-chart-heatmap", "chat-visuals-05-heatmap-scatter"),
+            ("Hostile long labels", "chat-visuals-06-hostile-long-single"),
+            ("Hostile 60 rows", "chat-visuals-07-hostile-60-neg-gaps"),
+            ("chat-markdown-steps", "chat-visuals-08-steps-tree"),
+        ]
+        for (target, shotName) in checkpoints {
+            let el = target.hasPrefix("chat-")
+                ? app.descendants(matching: .any)[target].firstMatch
+                : app.staticTexts[target].firstMatch
+            for _ in 0..<18 where !el.isHittableOnScreen { chat.swipeUp(velocity: .slow) }
+            XCTAssertTrue(el.exists, "expected \(target) to exist")
+            attach(app, shotName)
+        }
         XCTAssertTrue(app.descendants(matching: .any)["chat-markdown-tree"].firstMatch.exists,
                       "tree block is drawn")
-        attach(app, "chat-visuals-steps-and-tree")
     }
 
     /// At the largest Chat text size (24 pt), charts and stats stay within the column width

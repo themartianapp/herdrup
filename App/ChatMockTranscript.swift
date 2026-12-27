@@ -1102,7 +1102,12 @@ final class ChatMockConversation: @unchecked Sendable {
     }
 
     private static func visualsTurn(at ts: UInt64) -> [[String: Any]] {
-        [
+        let sixtyRows = (1...60).map { day in
+            let v = 18.0 + sin(Double(day) * 0.25) * 6.0 + Double(day) * 0.18
+            return "| D\(day) | \(String(format: "%.1f", v)) |"
+        }.joined(separator: "\n")
+
+        return [
             Self.entry("ov1u", ts, ["kind": "user", "author": "owner",
                                     "text": "How did the studio shop do this month?"]),
             Self.entry("ov1r", ts + 30_000, [
@@ -1147,6 +1152,16 @@ final class ChatMockConversation: @unchecked Sendable {
                 | Sun | 88 |
                 :::
 
+                :::chart Quarterly revenue mix
+                type: stacked; unit: thousand euros
+                | Quarter | Boxes | Candles | Mugs |
+                |---|---:|---:|---:|
+                | Q1 | 8.2 | 3.1 | 1.9 |
+                | Q2 | 9.4 | 3.6 | 2.1 |
+                | Q3 | 10.1 | 4.0 | 2.4 |
+                | Q4 | 14.8 | 5.2 | 3.1 |
+                :::
+
                 :::chart Gift boxes sell best
                 type: ranking; unit: euros
                 | Product | Sales |
@@ -1184,16 +1199,79 @@ final class ChatMockConversation: @unchecked Sendable {
                 | Design the box | 4 Jan 2027 | 16 Jan 2027 |
                 | Order material | 12 Jan 2027 | 24 Jan 2027 |
                 | Make 200 boxes | 24 Jan 2027 | 7 Feb 2027 |
+                | Photos and page | 1 Feb 2027 | 10 Feb 2027 |
                 | On sale | 11 Feb 2027 | |
                 :::
 
                 :::chart Orders by day and time
                 type: heatmap; unit: darker is quiet, brighter is busy
-                | Day | 10:00 | 14:00 | 18:00 | 20:00 |
-                |---|---:|---:|---:|---:|
-                | Fri | 4 | 6 | 10 | 11 |
-                | Sat | 5 | 8 | 14 | 16 |
-                | Sun | 6 | 10 | 24 | 28 |
+                | Day | 8:00 | 10:00 | 12:00 | 14:00 | 16:00 | 18:00 | 20:00 | 22:00 |
+                |---|---:|---:|---:|---:|---:|---:|---:|---:|
+                | Mon | 1 | 2 | 3 | 2 | 2 | 5 | 6 | 2 |
+                | Tue | 1 | 2 | 3 | 2 | 2 | 4 | 5 | 2 |
+                | Wed | 1 | 2 | 3 | 3 | 3 | 6 | 6 | 2 |
+                | Thu | 1 | 2 | 4 | 3 | 3 | 6 | 7 | 2 |
+                | Fri | 2 | 2 | 4 | 3 | 3 | 7 | 8 | 2 |
+                | Sat | 2 | 3 | 5 | 4 | 4 | 9 | 10 | 3 |
+                | Sun | 3 | 5 | 8 | 6 | 6 | 14 | 16 | 5 |
+                :::
+
+                :::chart Price vs units sold
+                type: scatter; highlight: Gift box
+                | Item | Price | Sold |
+                |---|---:|---:|
+                | Ceramic mug | 18 | 58 |
+                | Candle set | 25 | 64 |
+                | Gift box | 45 | 96 |
+                | Linen wrap | 12 | 41 |
+                | Vase | 38 | 29 |
+                | Tray | 32 | 47 |
+                :::
+
+                :::chart Hostile long labels
+                type: ranking; unit: euros
+                | Item | Revenue |
+                |---|---:|
+                | Handcrafted stoneware ceramic gift box with seasonal lavender candle | €4,320 |
+                | Small studio ceramic espresso cup set with handmade linen coasters | €1,775 |
+                | Winter solstice beeswax taper bundle | €980 |
+                :::
+
+                :::chart Hostile single row
+                type: bars; unit: orders
+                | Day | Orders |
+                |---|---:|
+                | Today | 42 |
+                :::
+
+                :::chart Hostile 60 rows
+                type: line; unit: orders
+                | Day | Orders |
+                |---|---:|
+                \(sixtyRows)
+                :::
+
+                :::chart Hostile negatives
+                type: bars; unit: %
+                | Month | Change |
+                |---|---:|
+                | Aug | -6.4% |
+                | Sep | -2.1% |
+                | Oct | 3.5% |
+                | Nov | 7.8% |
+                | Dec | 14.2% |
+                :::
+
+                :::chart Hostile gaps
+                type: line; unit: visits
+                | Month | Visits |
+                |---|---:|
+                | Jul | 120 |
+                | Aug | 145 |
+                | Sep | - |
+                | Oct | n/a |
+                | Nov | 168 |
+                | Dec | 210 |
                 :::
 
                 :::steps Launch checklist

@@ -12,29 +12,22 @@ struct ChatChartView: View {
     @Environment(\.chatTextScale) private var chatTextScale
     @Environment(\.chatLinksFiles) private var chatLinksFiles
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var showTable = false
     @State private var inspectedRow: Int?
     @State private var inspectedCol: Int?
     @State private var availableWidth: CGFloat = 0
 
-    private var textScale: CGFloat {
-        chatTextScale * tone.scale * dynamicTypeMultiplier
+    /// Same text scale as `ChatMarkdownBlocksView` (`Typography` already applies `Typography.scale`).
+    private var textScale: CGFloat { chatTextScale * tone.scale }
+
+    private var hasHeaderText: Bool {
+        (chart.title?.isEmpty == false) || (chart.unit?.isEmpty == false)
     }
 
-    private var dynamicTypeMultiplier: CGFloat {
-        switch dynamicTypeSize {
-        case .xSmall, .small, .medium, .large: return 1.0
-        case .xLarge: return 1.08
-        case .xxLarge: return 1.16
-        case .xxxLarge: return 1.24
-        case .accessibility1: return 1.34
-        case .accessibility2: return 1.44
-        case .accessibility3: return 1.54
-        case .accessibility4, .accessibility5: return 1.64
-        @unknown default: return 1.0
-        }
+    private var isInspecting: Bool {
+        guard !showTable, let row = inspectedRow else { return false }
+        return row >= 0 && row < chart.labels.count
     }
 
     private var effectiveWidth: CGFloat {
@@ -43,9 +36,15 @@ struct ChatChartView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.stackSmall) {
-            headerRow
-            if let inspectedRow, inspectedRow < chart.labels.count, !showTable {
-                readoutRow(row: inspectedRow, col: inspectedCol)
+            if hasHeaderText || showTable {
+                headerRow
+                    .opacity(isInspecting ? 0 : 1)
+                    .allowsHitTesting(!isInspecting)
+                    .overlay(alignment: .leading) {
+                        if isInspecting, let row = inspectedRow, row < chart.labels.count {
+                            readoutOverlay(row: row, col: inspectedCol)
+                        }
+                    }
             }
             if showTable {
                 ChatMarkdownTable(
@@ -55,6 +54,20 @@ struct ChatChartView: View {
                 )
             } else {
                 chartSurface
+                    .overlay(alignment: .topLeading) {
+                        if !hasHeaderText, isInspecting, let row = inspectedRow, row < chart.labels.count {
+                            readoutOverlay(row: row, col: inspectedCol)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Palette.ground.opacity(0.88), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .padding(.top, 2)
+                        }
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        if !hasHeaderText && !isInspecting {
+                            chartMenuButton
+                        }
+                    }
                     .accessibilityElement(children: .ignore)
                     .accessibilityAddTraits(.isImage)
                     .accessibilityLabel(chart.accessibilityTitle)
@@ -135,39 +148,49 @@ struct ChatChartView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Menu {
-                Button { toggleTable() } label: {
-                    Label(showTable ? "Show as chart" : "Show as table",
-                          systemImage: showTable ? "chart.bar" : "tablecells")
-                }
-                Button { copyTable() } label: {
-                    Label("Copy table", systemImage: "doc.on.doc")
-                }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 13 * min(textScale, 1.4), weight: .semibold))
-                    .foregroundStyle(Palette.textFaint)
-                    .frame(minWidth: 28, minHeight: 28)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Chart options")
-            .accessibilityIdentifier("chat-chart-menu-\(chart.type.rawValue)")
+            chartMenuButton
         }
     }
 
-    private func readoutRow(row: Int, col: Int?) -> some View {
+    private var chartMenuButton: some View {
+        Menu {
+            Button { toggleTable() } label: {
+                Label(showTable ? "Show as chart" : "Show as table",
+                      systemImage: showTable ? "chart.bar" : "tablecells")
+            }
+            Button { copyTable() } label: {
+                Label("Copy table", systemImage: "doc.on.doc")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 13 * min(textScale, 1.4), weight: .semibold))
+                .foregroundStyle(Palette.textFaint)
+                .frame(minWidth: 28, minHeight: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Chart options")
+        .accessibilityIdentifier("chat-chart-menu-\(chart.type.rawValue)")
+    }
+
+    /// Single-line readout rendered in place of the header (or inside the plot when there is
+    /// no header), so inspecting, scrubbing, or clearing never changes the chart's height.
+    private func readoutOverlay(row: Int, col: Int?) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.stackLarge) {
             Text(chart.labels[row])
-                .font(Typography.app(13 * textScale, .semibold))
+                .font(Typography.app(13.5 * textScale, .semibold))
                 .foregroundStyle(Palette.text)
+                .lineLimit(1)
+                .truncationMode(.tail)
             if chart.type == .heatmap, let col, col < chart.series.count {
                 let s = chart.series[col]
                 let val = s.rawValues.indices.contains(row) ? s.rawValues[row] : "—"
                 Text("\(s.name): \(val)")
-                    .font(Typography.app(13 * textScale))
+                    .font(Typography.app(13.5 * textScale))
                     .monospacedDigit()
                     .foregroundStyle(Palette.textDim)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             } else {
                 ForEach(Array(chart.series.prefix(4).enumerated()), id: \.offset) { sIdx, s in
                     let val = s.rawValues.indices.contains(row) && !s.rawValues[row].isEmpty
@@ -180,27 +203,23 @@ struct ChatChartView: View {
                             Text(s.name)
                                 .font(Typography.app(12.5 * textScale))
                                 .foregroundStyle(Palette.textDim)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
                         }
                         Text(val)
-                            .font(Typography.app(13 * textScale, .semibold))
+                            .font(Typography.app(13.5 * textScale, .semibold))
                             .monospacedDigit()
                             .foregroundStyle(Palette.text)
+                            .lineLimit(1)
                     }
                 }
             }
             Spacer(minLength: 0)
-            Button { clearInspection() } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10 * min(textScale, 1.3), weight: .semibold))
-                    .foregroundStyle(Palette.textFaint)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss readout")
         }
-        .padding(.bottom, DesignTokens.Space.stackTight)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(Palette.hairlineQuiet).frame(height: 1)
-        }
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .contentShape(Rectangle())
+        .onTapGesture { clearInspection() }
     }
 
     // MARK: - Chart Surface Dispatch
