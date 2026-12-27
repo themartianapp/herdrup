@@ -119,7 +119,7 @@ final class TerminalFileDropTests: XCTestCase {
             forTypeIdentifier typeIdentifier: String,
             completionHandler: @escaping @Sendable (URL?, Error?) -> Void
         ) -> Progress {
-            load = { [unowned self] in
+            load = {
                 _ = super.loadFileRepresentation(forTypeIdentifier: typeIdentifier,
                                                  completionHandler: completionHandler)
             }
