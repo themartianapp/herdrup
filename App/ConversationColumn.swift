@@ -165,9 +165,12 @@ private final class ColumnEdgeTouches: NSObject, UIGestureRecognizerDelegate {
         let edge: ConversationColumnWidth.Edge
         /// How far the finger is, sideways, from where it went down.
         let translation: CGFloat
+        /// The finger lifted. Kept with the last movement: both can come within one update of
+        /// the view, which then still has to follow that movement.
+        var isOver: Bool
     }
 
-    /// The resize drag under way.
+    /// The resize drag under way, or the last one.
     private(set) var drag: Drag?
     /// Double taps in a band so far.
     private(set) var doubleTaps = 0
@@ -205,11 +208,12 @@ private final class ColumnEdgeTouches: NSObject, UIGestureRecognizerDelegate {
 
     @objc private func panned(_ pan: UIPanGestureRecognizer) {
         switch pan.state {
-        case .began, .changed:
+        case .began, .changed, .ended:
             guard let start else { return }
-            drag = Drag(edge: start.edge, translation: pan.location(in: nil).x - start.point.x)
+            drag = Drag(edge: start.edge, translation: pan.location(in: nil).x - start.point.x,
+                        isOver: pan.state == .ended)
         default:
-            drag = nil
+            drag?.isOver = true
         }
     }
 
@@ -219,7 +223,7 @@ private final class ColumnEdgeTouches: NSObject, UIGestureRecognizerDelegate {
         let point = touch.location(in: nil)
         let band = bands.allObjects.first { $0.window != nil && $0.convert($0.bounds, to: nil).contains(point) }
         guard let edge = band?.edge else { return false }
-        if recognizer is UIPanGestureRecognizer, drag == nil { start = (edge, point) }
+        if recognizer is UIPanGestureRecognizer, drag?.isOver != false { start = (edge, point) }
         return true
     }
 
@@ -342,7 +346,8 @@ private struct ConversationColumnResizer: View {
             if !alive { endDrag() }
         }
         .onChange(of: touches?.drag) { _, drag in
-            if let drag { dragged(drag.edge, by: drag.translation) } else { endDrag() }
+            if let drag { dragged(drag.edge, by: drag.translation) }
+            if drag?.isOver != false { endDrag() }
         }
         .onChange(of: touches?.doubleTaps) { _, _ in reset() }
         // Each showing inserts a NEW readout (`id`). Re-showing the one that is fading out
