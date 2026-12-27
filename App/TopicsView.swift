@@ -212,12 +212,10 @@ final class TopicsModel: ObservableObject {
     /// Why the newest list call failed, for discovery; nil after one succeeds.
     private var lastListError: Error?
 
-    /// Every list answer's open suggestions, with whether it is stale and when it was asked for
-    /// (the page's Inbox chat). Called for each answer, changed or not, so a suggestion that went
-    /// back to open after a Start is seen even when the list looks the same as before.
-    var onListed: (@MainActor ([AgentTopicSuggestion], _ stale: Bool, _ requestedAt: Date) -> Void)?
-    /// The proposals created or set aside in the topics list.
-    private var settled = SettledTopicSuggestions()
+    /// Every list answer's open suggestions, with when it was asked for (the page's Inbox
+    /// chat). Called for each answer, changed or not, so a suggestion that went back to open
+    /// after a Start is seen even when the list looks the same as before.
+    var onListed: (@MainActor ([AgentTopicSuggestion], Date) -> Void)?
     /// A topic a Start opened ended before its first turn while the reader was on it
     /// (`start_failed`, or gone from a list): the page goes back to the Inbox, where the
     /// suggestion shows open again.
@@ -247,17 +245,15 @@ final class TopicsModel: ObservableObject {
                 leaveFailedStart(ended)
             }
             if !list.agent.isEmpty, list.agent != agentName { agentName = list.agent }
-            let listed = list.suggestions ?? []
-            _ = settled.reopen(listedOpen: listed.map(\.id), stale: list.stale, requestedAt: requestedAt)
-            let open = listed.filter { !settled.contains($0.id) }
-            if outcome == .applied || !listed.isEmpty {
+            let open = list.suggestions ?? []
+            if outcome == .applied || !open.isEmpty {
                 // New proposals arrived: Organise has answered.
                 if organiseWait.end(open: open.map(\.id), now: Date()) { finishOrganise() }
                 if open != suggestions {
                     suggestions = open
                     unticked.formIntersection(open.map(\.id))
                 }
-                onListed?(open, list.stale, requestedAt)
+                onListed?(open, requestedAt)
                 let served = list.suggestions != nil ? await client.advertisesTopicSuggestions() : false
                 if suggestionsServed != served { suggestionsServed = served }
             }
@@ -567,16 +563,13 @@ final class TopicsModel: ObservableObject {
                     try await client.agentTopicsDismissSuggestion(target: target, suggestionID: suggestion.id)
                 }
             } catch AgentTopicsError.alreadyAccepted, AgentTopicsError.suggestionNotFound {
-                // someone else got there first
+                continue   // someone else got there first
             } catch is CancellationError {
                 return nil
             } catch {
                 failure = failure ?? Self.describe(error)
-                continue
             }
-            settled.settle(suggestion.id, at: Date())
         }
-        suggestions.removeAll { settled.contains($0.id) }
         unticked = []
         await refresh(client: client)
         return failure

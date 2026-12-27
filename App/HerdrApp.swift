@@ -7945,10 +7945,10 @@ struct TerminalPaneContent: View {
                         // suggestion always wins over a local Start / Not now line.
                         .onAppear {
                             let chat = chatModel
-                            topicsModel.onListed = { open, stale, requestedAt in
-                                chat.setListedSuggestions(open, stale: stale, requestedAt: requestedAt)
+                            topicsModel.onListed = { open, requestedAt in
+                                chat.setListedSuggestions(open, requestedAt: requestedAt)
                             }
-                            chat.setListedSuggestions(topicsModel.suggestions, stale: true, requestedAt: .distantPast)
+                            chat.setListedSuggestions(topicsModel.suggestions, requestedAt: .distantPast)
                             // A started topic that ended before its first turn (`start_failed`,
                             // or gone from a list, which Topics' own follow keeps refreshing):
                             // back to the Inbox, where its suggestion shows open again.
@@ -7956,9 +7956,8 @@ struct TerminalPaneContent: View {
                                 if mode == .topics { setMode(.chat) }
                             }
                         }
-                        // Topics beside or over the Inbox follows the same model itself.
-                        .task(id: topicsModel.suggestionsServed && !showingTopics) {
-                            guard topicsModel.suggestionsServed, !showingTopics else { return }
+                        .task(id: topicsModel.suggestionsServed) {
+                            guard topicsModel.suggestionsServed else { return }
                             await topicsModel.follow(client: client, eventsPaneID: paneID)
                         }
                     }
