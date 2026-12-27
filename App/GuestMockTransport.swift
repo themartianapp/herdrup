@@ -218,6 +218,12 @@ struct GuestMockTransport: HerdrTransport {
     private static var recorder: CallRecorder { UITestConfig.cached { CallRecorder() } }
     private static var hostRecorder: CallRecorder { UITestConfig.cached { CallRecorder() } }
     private static var streamRecorder: CallRecorder { UITestConfig.cached { CallRecorder() } }
+    private static var topicReads: CallRecorder { UITestConfig.cached { CallRecorder() } }
+    /// `HERDR_MOCK_GUEST_STOPS_IN_TOPIC=1`: the shared agent stops running once the guest has
+    /// opened a topic (its transcript was read).
+    private static var stoppedInTopic: Bool {
+        UITestConfig.environment["HERDR_MOCK_GUEST_STOPS_IN_TOPIC"] != nil && !topicReads.calls.isEmpty
+    }
     /// How many `pane.stream`s the guest opened (a reconnect opens another). Read by UI tests
     /// via GuestPaneView's `guest-stream-opens` probe.
     static var streamOpens: Int { streamRecorder.calls.count }
@@ -356,6 +362,7 @@ struct GuestMockTransport: HerdrTransport {
             ])
         case "agent.transcript":
             if let topic = params["topic"] as? String {
+                Self.topicReads.append(topic)
                 return TopicsMock.guest.transcript(id: id, topic: topic,
                                                    relayEntries: params["relay_entries"] as? Bool == true)
             }
@@ -555,7 +562,7 @@ struct GuestMockTransport: HerdrTransport {
         case .paused: "idle"
         case .blocked: awaitingMenu ? "blocked" : Self.still ? "idle" : "working"
         }
-        let running = scenario != .paused
+        let running = scenario != .paused && !Self.stoppedInTopic
         return #"{"terminal_id":"w1-3","avatar":{"style":"mascot","mascot":"pip","sha256":null,"updated_unix_ms":1723041000000},"pane_id":"w1-3","name":"llm-opt","agent":"omp","display_agent":"omp","agent_status":"\#(status)","guest_running":\#(running)}"#
     }
 

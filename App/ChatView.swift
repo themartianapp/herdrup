@@ -723,18 +723,16 @@ final class ChatModel {
     /// the Inbox's turn ends and then replaces it (same id).
     @ObservationIgnored private var listedSuggestions: [AgentTopicSuggestion] = []
 
-    /// One `agent.topics.list` answer, asked for at `requestedAt`. A list asked for after this
-    /// reader's Start or Not now went through is the server's word: a suggestion it lists open
-    /// is open again (an accepted topic that failed to start goes back to open), and the local
-    /// line yields to the card.
-    func setListedSuggestions(_ suggestions: [AgentTopicSuggestion], requestedAt: Date) {
+    /// One `agent.topics.list` answer, asked for at `requestedAt`. A fresh list asked for after
+    /// this reader's Start or Not now went through is the server's word: a suggestion it lists
+    /// open is open again (an accepted topic that failed to start goes back to open), and the
+    /// local line yields to the card.
+    func setListedSuggestions(_ suggestions: [AgentTopicSuggestion], stale: Bool, requestedAt: Date) {
         guard answersQuestions else { return }
         var changed = suggestions != listedSuggestions
         listedSuggestions = suggestions
-        for suggestion in suggestions {
-            guard let at = settledAt[suggestion.id], at < requestedAt else { continue }
-            settledSuggestions[suggestion.id] = nil
-            settledAt[suggestion.id] = nil
+        for id in settled.reopen(listedOpen: suggestions.map(\.id), stale: stale, requestedAt: requestedAt) {
+            settledSuggestions[id] = nil
             changed = true
         }
         if changed { rebuildRows() }
@@ -757,8 +755,8 @@ final class ChatModel {
     /// transcript's entry (same id) replaces each when it arrives. Not tracked: a change
     /// rebuilds `rows`, which the chat draws (herdrup#790).
     @ObservationIgnored private var settledSuggestions: [String: TranscriptTopicSuggestion] = [:]
-    /// When each local line was recorded: after its call returned.
-    @ObservationIgnored private var settledAt: [String: Date] = [:]
+    /// Which of them the list has not put back to open.
+    @ObservationIgnored private var settled = SettledTopicSuggestions()
 
     private func settleLocally(_ id: String, state: TopicSuggestionState, topicID: String?) {
         let known = listedSuggestions.first { $0.id == id }.map {
@@ -771,7 +769,7 @@ final class ChatModel {
         settledSuggestions[id] = TranscriptTopicSuggestion(title: known.title, reason: known.reason,
                                                            messageIDs: known.messageIDs, state: state,
                                                            topicID: topicID, by: "owner")
-        settledAt[id] = Date()
+        settled.settle(id, at: Date())
         rebuildRows()
     }
 
