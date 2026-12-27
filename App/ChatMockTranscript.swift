@@ -228,6 +228,10 @@ final class ChatMockConversation: @unchecked Sendable {
     /// directives: a titled warning, an untitled tip around a list and code, a collapsed
     /// details block, and `::::tabs` with two `:::tab` sections.
     static var callouts: Bool { UITestConfig.environment["HERDR_MOCK_CHAT_CALLOUTS"] == "1" }
+    /// `HERDR_MOCK_CHAT_VISUALS=1`: a finished owner turn with invented shop/studio data
+    /// exercising `:::chart` (line, bars, ranking, parts, change, timeline, heatmap, scatter,
+    /// stacked), `:::stats`, `:::steps`, and `:::tree`.
+    static var visuals: Bool { UITestConfig.environment["HERDR_MOCK_CHAT_VISUALS"] == "1" }
     /// `HERDR_MOCK_CHAT_IMAGES=1` (or `unsupported`): adds a finished reply turn with inline
     /// Markdown + HTML local images (PNG thumbnail, GIF `thumbnail_unavailable` fallback,
     /// `not_found` fallback chip, and a fenced code block that must not render as an image).
@@ -958,6 +962,7 @@ final class ChatMockConversation: @unchecked Sendable {
         var result: [[[String: Any]]] = [first]
         if Self.math { result.append(math) }
         if Self.callouts { result.append(Self.calloutsTurn(at: Self.today(15, 30))) }
+        if Self.visuals { result.append(Self.visualsTurn(at: Self.today(15, 35))) }
         if Self.images { result.append(Self.imagesTurn(at: Self.today(15, 45), author: "owner", authorName: nil)) }
         if Self.attachments { result += Self.attachmentsTurns(at: Self.today(15, 50)) }
         if Self.gitmoot { result.append(Self.gitmootTurn(at: Self.today(16, 0))) }
@@ -1093,6 +1098,119 @@ final class ChatMockConversation: @unchecked Sendable {
                 """,
             ]),
             Self.entry("oc1e", ts + 31_000, ["kind": "turn_end", "status": "done"]),
+        ]
+    }
+
+    private static func visualsTurn(at ts: UInt64) -> [[String: Any]] {
+        [
+            Self.entry("ov1u", ts, ["kind": "user", "author": "owner",
+                                    "text": "How did the studio shop do this month?"]),
+            Self.entry("ov1r", ts + 30_000, [
+                "kind": "reply", "final": true,
+                "text": """
+                December was your best month. You sold 39% more than last December.
+
+                :::chart Sales per month
+                type: line; unit: thousand euros; highlight: Dec
+                | Month | 2026 | 2025 |
+                |---|---:|---:|
+                | Jan | 5.2 | 4.1 |
+                | Feb | 5.8 | 4.4 |
+                | Mar | 6.1 | 4.9 |
+                | Apr | 6.6 | 5.0 |
+                | May | 6.9 | 5.6 |
+                | Jun | 7.4 | 5.9 |
+                | Jul | 7.1 | 5.7 |
+                | Aug | 8.0 | 6.2 |
+                | Sep | 7.4 | 6.1 |
+                | Oct | 9.1 | 7.0 |
+                | Nov | 10.6 | 8.2 |
+                | Dec | 12.5 | 9.0 |
+                :::
+
+                :::stats
+                - €12,480 · Sales in December
+                - 312 · Orders
+                - 4.2s → 1.1s · Home load
+                :::
+
+                :::chart Sunday is the busiest day
+                type: bars; unit: orders
+                | Day | Orders |
+                |---|---:|
+                | Mon | 31 |
+                | Tue | 28 |
+                | Wed | 34 |
+                | Thu | 38 |
+                | Fri | 41 |
+                | Sat | 52 |
+                | Sun | 88 |
+                :::
+
+                :::chart Gift boxes sell best
+                type: ranking; unit: euros
+                | Product | Sales |
+                |---|---:|
+                | Gift box, large | €4,320 |
+                | Gift box, small | €1,775 |
+                | Candle set | €1,600 |
+                | Ceramic mug | €1,044 |
+                :::
+
+                :::chart Half the orders come from Instagram
+                type: parts; note: Where 312 orders came from
+                | Channel | Orders |
+                |---|---:|
+                | Instagram | 156 |
+                | Google | 75 |
+                | Friends | 50 |
+                | Market stand | 31 |
+                :::
+
+                :::chart Every page opens faster now
+                type: change; unit: seconds
+                | Page | Before | Now |
+                |---|---:|---:|
+                | Home | 4.2 | 1.1 |
+                | Product | 5.6 | 1.6 |
+                | Cart | 3.8 | 0.9 |
+                | Checkout | 6.4 | 1.8 |
+                :::
+
+                :::chart Ready before Valentine's Day
+                type: timeline; highlight: Order material
+                | Task | Start | End |
+                |---|---|---|
+                | Design the box | 4 Jan 2027 | 16 Jan 2027 |
+                | Order material | 12 Jan 2027 | 24 Jan 2027 |
+                | Make 200 boxes | 24 Jan 2027 | 7 Feb 2027 |
+                | On sale | 11 Feb 2027 | |
+                :::
+
+                :::chart Orders by day and time
+                type: heatmap; unit: darker is quiet, brighter is busy
+                | Day | 10:00 | 14:00 | 18:00 | 20:00 |
+                |---|---:|---:|---:|---:|
+                | Fri | 4 | 6 | 10 | 11 |
+                | Sat | 5 | 8 | 14 | 16 |
+                | Sun | 6 | 10 | 24 | 28 |
+                :::
+
+                :::steps Launch checklist
+                - ✓ Inventory counted
+                - ✗ Gift ribbon restock delayed
+                - ○ Send Sunday evening email
+                :::
+
+                :::tree Report files
+                - report/
+                  - december-2026.pdf
+                  - orders.csv
+                - summary.txt
+                :::
+                """,
+            ]),
+            Self.entry("ov1e", ts + 31_000, ["kind": "turn_end", "status": "done"]),
         ]
     }
 

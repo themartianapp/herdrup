@@ -594,6 +594,28 @@ public enum ReplySpeechPlainText {
                 continue
             }
 
+            // Strip `:::name Title` openers (keeping any title) and `:::` closers, plus
+            // chart options lines (`type: ...; unit: ...`), so read-aloud never speaks syntax.
+            if trimmed.hasPrefix(":::") {
+                let afterColons = trimmed.drop(while: { $0 == ":" })
+                if afterColons.isEmpty {
+                    continue
+                }
+                let name = afterColons.prefix(while: { ("a"..."z").contains($0) })
+                let rest = afterColons.dropFirst(name.count)
+                if !name.isEmpty && (rest.isEmpty || rest.first == " " || rest.first == "\t") {
+                    let title = rest.trimmingCharacters(in: .whitespaces)
+                    if !title.isEmpty {
+                        outputLines.append(cleanInlineMarkdown(title))
+                    }
+                    continue
+                }
+            }
+
+            if ChatChartParser.parseOptionsLine(trimmed) != nil {
+                continue
+            }
+
             if isTableSeparatorRow(trimmed) {
                 continue
             }

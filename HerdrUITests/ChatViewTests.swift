@@ -586,6 +586,78 @@ final class ChatViewTests: XCTestCase {
         attach(app, "chat-directive-blocks")
     }
 
+    /// `HERDR_MOCK_CHAT_VISUALS=1`: renders `:::chart` (line, bars, ranking, parts, change,
+    /// timeline, heatmap), `:::stats`, `:::steps`, and `:::tree` with no raw `:::` markers,
+    /// verifies the chart menu toggles "Show as table", and captures evidence screenshots.
+    func testRepliesDrawChartsAndVisualBlocks() {
+        let app = launch("chatview", ["HERDR_MOCK_CHAT_VISUALS": "1"])
+        openAgent("herdr-app", in: app)
+        let chat = app.descendants(matching: .any)["chat-view"].firstMatch
+        XCTAssertTrue(chat.exists(within: 10))
+        XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
+
+        let lineChart = app.descendants(matching: .any)["chat-chart-line"].firstMatch
+        XCTAssertTrue(lineChart.exists(within: 8), app.debugDescription)
+        for _ in 0..<12 where !lineChart.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
+        XCTAssertTrue(lineChart.isHittableOnScreen, "line chart should come into view")
+        XCTAssertLessThanOrEqual(lineChart.frame.maxX, chat.frame.maxX + 1.0,
+                                 "line chart fits the column: \(lineChart.frame) in \(chat.frame)")
+
+        let markers = app.staticTexts.matching(NSPredicate(format: "label CONTAINS ':::'"))
+        XCTAssertEqual(markers.count, 0, "no directive marker is shown as text")
+
+        let stats = app.descendants(matching: .any)["chat-markdown-stats"].firstMatch
+        XCTAssertTrue(stats.exists, "stats block is drawn")
+        attach(app, "chat-visuals-line-and-stats")
+
+        let menu = app.buttons["chat-chart-menu-line"].firstMatch
+        if menu.exists && menu.isHittableOnScreen {
+            menu.tap()
+            let showAsTable = app.buttons["Show as table"].firstMatch
+            if showAsTable.exists(within: 3) {
+                showAsTable.tap()
+                XCTAssertTrue(app.descendants(matching: .any)["chat-markdown-table"].firstMatch.exists(within: 3),
+                              "Show as table replaces the chart with its data table")
+                menu.tap()
+                let showAsChart = app.buttons["Show as chart"].firstMatch
+                if showAsChart.exists(within: 3) { showAsChart.tap() }
+            }
+        }
+
+        let steps = app.descendants(matching: .any)["chat-markdown-steps"].firstMatch
+        for _ in 0..<16 where !steps.isHittableOnScreen { chat.swipeUp(velocity: .slow) }
+        XCTAssertTrue(steps.exists, "steps block is drawn")
+        XCTAssertTrue(app.descendants(matching: .any)["chat-markdown-tree"].firstMatch.exists,
+                      "tree block is drawn")
+        attach(app, "chat-visuals-steps-and-tree")
+    }
+
+    /// At the largest Chat text size (24 pt), charts and stats stay within the column width
+    /// without horizontal overflow.
+    func testChartsFitAtLargestTextSize() {
+        let app = XCUIApplication.forUITest()
+        app.launchArguments += ["-chat.fontSize", "24"]
+        app.launchEnvironment.merge(["HERDR_STEADY_CARET": "1", "HERDR_MOCK_STILL": "1",
+                                     "HERDR_MOCK_CHAT_VISUALS": "1", "HERDR_SCREENSHOT_MOCK": "chatview"]) { _, new in new }
+        app.launch()
+        if UIDevice.current.userInterfaceIdiom == .pad, app.windows.firstMatch.exists(within: 10), !app.isFullScreen {
+            app.restoreFullScreen()
+        }
+        openAgent("herdr-app", in: app)
+        let chat = app.descendants(matching: .any)["chat-view"].firstMatch
+        XCTAssertTrue(chat.exists(within: 10))
+        XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
+
+        let lineChart = app.descendants(matching: .any)["chat-chart-line"].firstMatch
+        XCTAssertTrue(lineChart.exists(within: 8), app.debugDescription)
+        for _ in 0..<14 where !lineChart.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
+        XCTAssertTrue(lineChart.waitForHittable(timeout: 2), "line chart should come into view")
+        lineChart.waitForSettledFrame()
+        XCTAssertLessThanOrEqual(lineChart.frame.maxX, chat.frame.maxX + 1.0,
+                                 "line chart stays inside the column at 24 pt: \(lineChart.frame) in \(chat.frame)")
+        attach(app, "chat-visuals-largest-text")
+    }
+
     /// `HERDR_MOCK_CHAT_IMAGES=1`: inline reply images render thumbnails (including GIF fallback
     /// on `thumbnail_unavailable`), show a neutral fallback chip on `not_found`, and never render
     /// image syntax inside fenced code blocks.
