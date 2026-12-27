@@ -350,7 +350,6 @@ struct ChatToolsPanel<Terminal: View>: View {
     @ViewBuilder let terminal: () -> Terminal
 
     var body: some View {
-        let panelShape = RoundedRectangle(cornerRadius: DesignTokens.Radius.group, style: .continuous)
         VStack(spacing: 0) {
             HStack(spacing: Space.stackLarge) {
                 HStack(spacing: 0) {
@@ -431,7 +430,7 @@ struct ChatToolsPanel<Terminal: View>: View {
         }
         .foregroundStyle(Palette.text)
         .background(Palette.ground)
-        .modifier(ChatToolsPanelChrome(isDocked: isDocked, shape: panelShape))
+        .modifier(ChatToolsPanelChrome(isDocked: isDocked))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-tools-panel")
         .gramFileViewer($tools.nativePreview)
@@ -683,22 +682,21 @@ private struct ChatToolHistory: View {
     }
 }
 
+/// The docked panel's rounded edge; covering the chat, the panel is square. One view for both:
+/// an `if` here would rebuild the open tool when a rotation or a resize turns one into the other.
 private struct ChatToolsPanelChrome: ViewModifier {
     let isDocked: Bool
-    let shape: RoundedRectangle
 
     func body(content: Content) -> some View {
-        if isDocked {
-            content
-                .clipShape(shape)
-                .overlay {
-                    shape
-                        .strokeBorder(Palette.hairline, lineWidth: Size.hairline)
-                        .allowsHitTesting(false)
-                }
-        } else {
-            content.clipped()
-        }
+        let shape = RoundedRectangle(cornerRadius: isDocked ? DesignTokens.Radius.group : 0, style: .continuous)
+        content
+            .clipShape(shape)
+            .overlay {
+                shape
+                    .strokeBorder(Palette.hairline, lineWidth: Size.hairline)
+                    .opacity(isDocked ? 1 : 0)
+                    .allowsHitTesting(false)
+            }
     }
 }
 

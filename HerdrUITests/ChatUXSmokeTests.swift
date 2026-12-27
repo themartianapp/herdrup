@@ -529,6 +529,36 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertEqual(draft.value as? String, "Keep this draft")
     }
 
+    /// Turning the phone docks the panel beside the chat, and turning it back covers the chat
+    /// again. Both keep the open tool as it is, so its search field keeps the keyboard; a tool
+    /// built again starts without it (herdrup#1315).
+    func testChatToolsKeepTheOpenToolWhenTurningThePhoneDocksThePanel() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone,
+                          "turning the phone moves the panel between covering and docked")
+        XCUIDevice.shared.orientation = .portrait
+        let app = launch(environment: ["HERDR_CHAT_UX_TOOLS": "1", "HERDR_CHAT_UX_STATIC": "1"])
+        XCTAssertTrue(app.staticTexts["chat-model"].exists(within: 12), app.debugDescription)
+        app.buttons["chat-tools-toggle"].tap()
+        app.buttons["chat-tool-files"].tap()
+        let search = app.textFields["chat-tools-files-field"]
+        XCTAssertTrue(search.exists(within: 5), app.debugDescription)
+        search.tap()
+        search.typeText("notes")
+        let focused = { search.value(forKey: "hasKeyboardFocus") as? Bool == true }
+        XCTAssertTrue(focused(), app.debugDescription)
+        let divider = element(app, "chat-tools-resize")
+        XCTAssertFalse(divider.exists, "the portrait phone's panel covers the chat")
+
+        rotated = true
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(divider.exists(within: 10), "landscape docks the panel: \(app.debugDescription)")
+        XCTAssertTrue(focused(), "docking must not build the open tool again")
+
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(divider.gone(within: 10), "portrait covers the chat again: \(app.debugDescription)")
+        XCTAssertTrue(focused(), "covering the chat must not build the open tool again")
+    }
+
     func testChatToolsSearchFindsAnOlderPromptWithoutManualPaging() {
         let app = launch()
         XCTAssertTrue(app.staticTexts["chat-model"].exists(within: 12))
