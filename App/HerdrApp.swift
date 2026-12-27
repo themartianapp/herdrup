@@ -12992,6 +12992,9 @@ final class PromptLogMockTransport: HerdrTransport, @unchecked Sendable {
             return #"{"id":"mock","result":{"type":"pong","version":"0.9.9","protocol":22,"capabilities":{"prompt_log":true}}}"#
         }
         if requestLine.contains(#""method":"prompt_log.list""#) {
+            if UITestConfig.environment["HERDR_MOCK_PROMPT_LOG_FAIL"] == "1" {
+                return #"{"id":"mock","error":{"code":"internal","message":"mock prompt log read failed"}}"#
+            }
             let (marked, rev) = lock.withLock { (readIDs, revision) }
             if let machine = Self.stringParam("machine", in: requestLine), !machine.isEmpty {
                 return #"{"id":"mock","result":{"entries":[],"open":0,"unread":0,"revision":\#(rev)}}"#
