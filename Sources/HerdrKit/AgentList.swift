@@ -394,10 +394,10 @@ public struct AgentList: Equatable, Sendable {
         return String(trimmed.prefix(maxCharacters - 1)) + "…"
     }
 
-    /// Short secondary context for a Lock Screen row: `cwd` last path component and/or
+    /// Short secondary context for a Lock Screen row: working folder's last path component and/or
     /// peer `machineLabel` (without duplicating a `machineLabel/` prefix already in the name).
     private static func activityContext(for info: AgentInfo) -> String? {
-        let folder: String? = info.cwd.flatMap { raw in
+        let folder: String? = info.workingDirectory.flatMap { raw in
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return nil }
             let last = trimmed.split(separator: "/").last.map(String.init)

@@ -6579,11 +6579,11 @@ private struct AgentRosterCard: View, Equatable {
             }
     }
 
-    /// "folder · activity": folder is the last path component of `cwd`, activity
+    /// "folder · activity": folder is the last path component of the working folder, activity
     /// is the stripped terminal title. Either may be missing; the pane id is the
     /// last resort so a row is never subtitle-less.
     static func subtitle(_ info: AgentInfo) -> String {
-        let folder = info.cwd
+        let folder = info.workingDirectory
             .map { URL(fileURLWithPath: $0).lastPathComponent }
             .flatMap { $0.isEmpty || $0 == "/" ? nil : $0 }
         switch (folder, info.activityText) {

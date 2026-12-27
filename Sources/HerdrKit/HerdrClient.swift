@@ -2725,6 +2725,9 @@ public actor HerdrClient {
             switch error.code {
             case "agent_not_found": throw AgentTranscriptError.agentNotFound
             case "transcript_unsupported": throw AgentTranscriptError.unsupported
+            // One code for both, so that older apps keep working: the text tells them apart.
+            case "transcript_unavailable" where error.message.contains("could not be found"):
+                throw AgentTranscriptError.conversationMissing
             case "transcript_unavailable": throw AgentTranscriptError.unavailable
             case "cursor_expired": throw AgentTranscriptError.cursorExpired
             case "subagent_not_found": throw AgentTranscriptError.subagentNotFound

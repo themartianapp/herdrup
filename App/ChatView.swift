@@ -386,6 +386,7 @@ final class ChatModel {
             switch transcriptError {
             case .agentNotFound: return "This agent is gone."
             case .unavailable: return "This agent's session file can't be read right now."
+            case .conversationMissing: return "This conversation could not be found on the machine."
             default: break
             }
         }
@@ -829,6 +830,10 @@ final class ChatModel {
                 assign(\.unsupported, false)
                 assign(\.unsupportedRecoverable, false)
                 assign(\.failure, "This agent's session file can't be read right now.")
+            case .conversationMissing:
+                assign(\.unsupported, false)
+                assign(\.unsupportedRecoverable, false)
+                assign(\.failure, "This conversation could not be found on the machine.")
             case .cursorExpired:
                 assign(\.unsupported, false)
                 assign(\.unsupportedRecoverable, false)
