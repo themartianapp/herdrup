@@ -60,6 +60,7 @@ final class AccountSignInTests: XCTestCase {
         try await press("Sign in")
         let overdue = await waitFor("Couldn't confirm the sign-in", timeout: 60)
         XCTAssertTrue(overdue, "on screen: \(labels())")
+        try await shoot("unconfirmed")
 
         box.update { $0.holdCloses = true }
         try await press("Try again")
@@ -67,9 +68,11 @@ final class AccountSignInTests: XCTestCase {
         XCTAssertTrue(closing, "the retry closes the pane it replaces")
         // The box hasn't answered that close yet: tap again, if the button is still there.
         _ = enabledButton("Try again")?.accessibilityActivate()
+        try await shoot("retry-while-the-close-is-unanswered")
         box.update { $0.holdCloses = false }
         let retried = await waitFor("Paste the code you get back") { self.field() != nil }
         XCTAssertTrue(retried, "on screen: \(labels())")
+        try await shoot("retried")
 
         try await press("Close")
         let clean = await waitForBox { $0.panes.isEmpty }
@@ -154,6 +157,27 @@ final class AccountSignInTests: XCTestCase {
         self.window = window
         // SwiftUI makes its accessibility elements only while the engine is on.
         _ = UIApplication.shared.accessibilityActivate()
+    }
+
+    private func shoot(_ name: String) async throws {
+        let window = try XCTUnwrap(window)
+        let phone = window.frame
+        for (width, frame) in [("phone", phone), ("wide", CGRect(x: 0, y: 0, width: 1024, height: 900))] {
+            for (look, style) in [("light", UIUserInterfaceStyle.light), ("dark", .dark)] {
+                window.frame = frame
+                window.overrideUserInterfaceStyle = style
+                try await Task.sleep(for: .milliseconds(700))
+                let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+                }
+                let shot = XCTAttachment(data: try XCTUnwrap(image.pngData()), uniformTypeIdentifier: "public.png")
+                shot.name = "\(name)-\(width)-\(look)"
+                shot.lifetime = .keepAlways
+                add(shot)
+            }
+        }
+        window.frame = phone
+        window.overrideUserInterfaceStyle = .unspecified
     }
 
     private func waitFor(_ label: String, timeout: TimeInterval = 15, also: () -> Bool = { true }) async -> Bool {
