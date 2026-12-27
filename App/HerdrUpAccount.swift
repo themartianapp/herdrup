@@ -26,12 +26,6 @@ struct AccountNotice: Identifiable, Equatable {
     var action: Action?
 }
 
-/// The account a session reports its end to: the session is made before its account exists.
-@MainActor
-private final class SessionOwner {
-    weak var account: HerdrUpAccount?
-}
-
 /// The HerdrUp account on this device (DESIGN #698 §2, §3.2, §5, §6.1): sign-in with Apple or
 /// Google, this install's guest key enrolled as a device, machine and prompt sync, sign-out and
 /// deletion. Built on HerdrKit's `AccountSession`, `DeviceEnroller`, `StatementCache` and
@@ -163,9 +157,8 @@ final class HerdrUpAccount: ObservableObject {
          syncStore: SyncStateStore, providers: AccountProviderSignIn, defaults: UserDefaults) {
         self.providers = providers
         self.defaults = defaults
-        let owner = SessionOwner()
         session = AccountSession(client: client, store: tokens) { reason in
-            Task { @MainActor in owner.account?.sessionEnded(reason) }
+            Task { @MainActor in HerdrUpAccount.shared.sessionEnded(reason) }
         }
         statements = StatementCache(session: session)
         var profile = defaults.data(forKey: Self.profileKey).flatMap { try? JSONDecoder().decode(AccountProfile.self, from: $0) }
@@ -199,7 +192,6 @@ final class HerdrUpAccount: ObservableObject {
         signedIn = profile != nil
         onboardingDone = defaults.bool(forKey: Self.onboardingKey)
         syncLoop = AccountSyncLoop { [weak self] in await self?.runSync() }
-        owner.account = self
         // The email shown for the session: restored only with a stored token and only when no
         // earlier delete or replace of it failed; otherwise it is deleted (and retried).
         if tokenStored == true, profile != nil, !defaults.bool(forKey: Self.hintCleanupKey) {

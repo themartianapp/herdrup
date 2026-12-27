@@ -47,9 +47,7 @@ struct AccountLoginSheet: View {
     @State private var signedIn = false
     @State private var scrapeTask: Task<Void, Never>?
     @State private var submitTimeoutTask: Task<Void, Never>?
-    /// Bumped by every start and every close of the sheet. A start whose number is no longer
-    /// this one has been replaced: the pane it was still waiting for is closed on arrival.
-    @State private var attempt = 0
+    @State private var disappeared = false
     /// A code has been submitted and we are waiting on the harness. While true the input is
     /// replaced by a spinner — so it MUST be cleared on failure too, or a mistyped code
     /// leaves the user on a spinner with no way to retry.
@@ -91,7 +89,8 @@ struct AccountLoginSheet: View {
                 board
             }
         }
-        .onAppear { start() }
+        .task { await start() }
+        .onAppear { disappeared = false }
         // THE ONLY PATH EVERY DISMISSAL TAKES. `finish()` covers the ✕ and a confirmed
         // success, but a SWIPE-DOWN calls neither — and that left a live
         // `claude auth login` pane running on the box, which the user could later
@@ -99,7 +98,10 @@ struct AccountLoginSheet: View {
         // Note: we deliberately do NOT close the pane when the app backgrounds during
         // an active sign-in, because step 1 (`openURL`) switches to Safari so the user
         // can approve OAuth and return to paste the code.
-        .onDisappear { cleanupPane() }
+        .onDisappear {
+            disappeared = true
+            cleanupPane()
+        }
         .onReceive(tick) { _ in
             // Only the two waiting boards show an elapsed count.
             if phase == .starting || phase == .submitting { waitedSeconds += 1 }
@@ -384,7 +386,7 @@ struct AccountLoginSheet: View {
                 .foregroundStyle(Palette.textFaint)
             VStack(spacing: 8) {
                 inkControl("Check Accounts") { finish() }
-                outlineControl("Try again") { retry() }
+                outlineControl("Try again") { Task { await start() } }
             }
             .padding(.top, 2)
         }
@@ -406,7 +408,7 @@ struct AccountLoginSheet: View {
                 .foregroundStyle(Palette.textDim)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 290)
-            inkControl("Try again") { retry() }
+            inkControl("Try again") { Task { await start() } }
                 .padding(.top, 2)
         }
     }
@@ -575,7 +577,7 @@ struct AccountLoginSheet: View {
         if phase != .signedIn && phase != .unsupported && phase != .unconfirmed && phase != .failed {
             Button {
                 method = (method == .oauth) ? .setupToken : .oauth
-                start()
+                Task { await start() }
             } label: {
                 VStack(spacing: 3) {
                     Text(method == .oauth ? "Use a setup token instead" : "Use browser sign-in instead")
@@ -595,13 +597,7 @@ struct AccountLoginSheet: View {
 
     // MARK: - flow (unchanged)
 
-    /// "Try again". A second tap before the screen has changed is the same retry.
-    private func retry() {
-        guard phase != .starting else { return }
-        start()
-    }
-
-    private func start() {
+    private func start() async {
         guard let configDir = account.configDir,
               let cmd = claudeLoginCommand(kind: account.kind, configDir: configDir, method: method)
         else {
@@ -609,8 +605,14 @@ struct AccountLoginSheet: View {
             phase = .unsupported
             return
         }
-        cleanupPane()
-        let current = attempt
+        scrapeTask?.cancel()
+        scrapeTask = nil
+        submitTimeoutTask?.cancel()
+        submitTimeoutTask = nil
+        if let old = paneID {
+            paneID = nil
+            try? await client.closePane(paneID: old)
+        }
         signInURL = nil
         signedIn = false
         submitting = false
@@ -623,30 +625,28 @@ struct AccountLoginSheet: View {
         code = ""
         status = "Starting sign-in…"
         phase = .starting
-        // Never cancelled: a cancelled request loses the answer, and with it the id of a pane
-        // the box may already have opened.
-        Task {
-            do {
-                // Background: the user never sees this pane, so it must not take focus.
-                // Because herdr `pane.list` lists plain shells, this pane may show briefly
-                // while sign-in is actively running; every exit path closes it immediately.
-                let pane = try await client.splitPane(cwd: nil, focus: false)
-                guard attempt == current else {
-                    try? await client.closePane(paneID: pane)
-                    return
-                }
-                paneID = pane
-                try await client.sendText(pane: pane, text: cmd)
-                try await client.sendPaneKeys(pane: pane, keys: ["Enter"])
-                guard attempt == current else { return }
-                status = "Getting your sign-in link…"
-                scrapeTask = Task { await scrapeLoop(pane: pane) }
-            } catch {
-                guard attempt == current else { return }
-                closeActivePane()
-                status = "Couldn't start sign-in — check the connection to your box and try again."
-                phase = .failed
+        do {
+            // Background: the user never sees this pane, so it must not take focus.
+            // Because herdr `pane.list` lists plain shells, this pane may show briefly
+            // while sign-in is actively running; every exit path closes it immediately.
+            let pane = try await client.splitPane(cwd: nil, focus: false)
+            if disappeared || Task.isCancelled {
+                Task { try? await client.closePane(paneID: pane) }
+                return
             }
+            paneID = pane
+            try await client.sendText(pane: pane, text: cmd)
+            try await client.sendPaneKeys(pane: pane, keys: ["Enter"])
+            if disappeared || Task.isCancelled {
+                cleanupPane()
+                return
+            }
+            status = "Getting your sign-in link…"
+            scrapeTask = Task { await scrapeLoop(pane: pane) }
+        } catch {
+            closeActivePane()
+            status = "Couldn't start sign-in — check the connection to your box and try again."
+            phase = .failed
         }
     }
 
@@ -654,9 +654,7 @@ struct AccountLoginSheet: View {
         let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
         for _ in 0..<150 {  // ~10 min at 4s
             if Task.isCancelled { return }
-            // Cancelled while it waited: this text belongs to a sign-in that was replaced.
-            if let read = try? await client.read(pane: pane, source: .recentUnwrapped, format: .text),
-               !Task.isCancelled {
+            if let read = try? await client.read(pane: pane, source: .recentUnwrapped, format: .text) {
                 let text = read.text
                 if signInURL == nil, let detector {
                     let range = NSRange(text.startIndex..., in: text)
@@ -727,7 +725,7 @@ struct AccountLoginSheet: View {
     /// with the same value — so that case falls through to the timeout rather than
     /// claiming a success it did not observe.
     private func pollSignedIn() async -> Bool {
-        guard let accounts = try? await client.accountsList(), !Task.isCancelled,
+        guard let accounts = try? await client.accountsList(),
               let mine = accounts.first(where: { $0.id == account.id })
         else { return false }
         if baselineEmail == nil { baselineEmail = .some(mine.email) }
@@ -751,27 +749,21 @@ struct AccountLoginSheet: View {
     }
 
     private func sendCode() async {
-        // `phase` says a tap is being answered already, so a second one can't send the code again.
-        guard let pane = paneID, phase != .submitting else { return }
+        guard let pane = paneID else { return }
         let value = code.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return }
-        phase = .submitting
         // Freeze what the pane already said, so the previous attempt's rejection cannot
         // fail this one before it is even answered.
-        let before = (try? await client.read(pane: pane, source: .recentUnwrapped, format: .text))?.text ?? ""
-        // Started over meanwhile: the code belonged to a pane that is gone.
-        guard paneID == pane else { return }
-        submitBaseline = before
+        submitBaseline = (try? await client.read(pane: pane, source: .recentUnwrapped, format: .text))?.text ?? ""
         submitting = true
         waitedSeconds = 0
         status = "Signing you in…"
+        phase = .submitting
         do {
             try await client.sendText(pane: pane, text: value)
             try await client.sendPaneKeys(pane: pane, keys: ["Enter"])
-            guard paneID == pane else { return }
             armSubmitTimeout(for: value)
         } catch {
-            guard paneID == pane else { return }
             // Never leave the spinner up on a send that did not happen.
             submitting = false
             status = "Couldn't send the code — check the connection to your box and try again."
@@ -826,11 +818,9 @@ struct AccountLoginSheet: View {
         Task { try? await client.closePane(paneID: pane) }
     }
 
-    /// Cancel background tasks and close the background pane, or have it closed as soon as the
-    /// box answers with it (`attempt`). Idempotent: it clears `paneID` first, so being called
-    /// twice (finish → dismiss → onDisappear) closes once.
+    /// Cancel background tasks and close the background pane. Idempotent: it clears `paneID`
+    /// first, so being called twice (finish → dismiss → onDisappear) closes once.
     private func cleanupPane() {
-        attempt += 1
         scrapeTask?.cancel()
         scrapeTask = nil
         submitTimeoutTask?.cancel()
