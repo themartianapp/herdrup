@@ -13258,6 +13258,7 @@ struct MockTransport: HerdrTransport {
             else if Self.gramImageCount > 0 { list = Self.gramListWithImages }
             else if Self.gramExpiresSaved { list = await Self.gramListExpiringSaved() }
             else if Self.gramHtml { list = Self.gramListWithHtml }
+            else if Self.gramQuote { list = Self.gramListWithQuote }
             else if Self.gramWarmArrival.isEnabled, Self.isGramHeadPoll(requestLine), !Self.isForkProbe(requestLine) {
                 let stage = Self.gramWarmArrival.nextStage()
                 if stage == .delayedArrival {
@@ -13790,6 +13791,16 @@ struct MockTransport: HerdrTransport {
 
     static var gramListWithHtml: String {
         MockWireFixtures.gramList.replacingOccurrences(of: #""messages":["#, with: #""messages":["# + MockWireFixtures.gramHtmlRow + ",")
+    }
+
+    /// `HERDR_MOCK_GRAM_QUOTE=1`: `gram.list` answers `gramList` with `gramQuoteRow` above its
+    /// newest message: a reply whose quoted original was deleted.
+    static var gramQuote: Bool {
+        UITestConfig.environment["HERDR_MOCK_GRAM_QUOTE"] == "1"
+    }
+
+    static var gramListWithQuote: String {
+        MockWireFixtures.gramList.replacingOccurrences(of: #""messages":["#, with: #""messages":["# + MockWireFixtures.gramQuoteRow + ",")
     }
 
     /// `HERDR_MOCK_GRAM_IMAGES=N`: `gram.list` answers `gramList` with N image messages (each
