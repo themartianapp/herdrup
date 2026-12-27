@@ -1299,9 +1299,10 @@ struct GuestPaneView: View {
         let files = TerminalFileDrop.files(in: providers)
         guard canAttach, !files.isEmpty else { return false }
         let room = ComposerStaging.maxAttachments - attachments.count
+        let staging = PastedFile.stageAll(files, room: room)
         loadingAttachment = true
         Task { @MainActor in
-            let outcome = await PastedFile.stageAll(files, room: room)
+            let outcome = await staging()
             loadingAttachment = false
             addPicked(outcome)
         }
