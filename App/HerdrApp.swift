@@ -3713,7 +3713,8 @@ struct TerminalHomeView: View {
         let _ = HangWatch.trace("home", id: "", [
             "overlays": sidebarOverlays, "pinned": sidebarPinned, "overlayOpen": sidebarOverlayOpen,
             "minimized": sidebarMinimized, "width": sidebarWidth, "front": frontID,
-            "covered": panesCovered, "slots": slots.count])
+            "covered": panesCovered, "slots": slots.count,
+            "header": agentsHeaderHeight])
         #if DEBUG
         let _ = RosterRenderCounts.recordHome()
         #endif
@@ -11104,11 +11105,11 @@ struct SettingsView: View {
                                              (label: "Off", value: PredictionEngine.Mode.off.rawValue)])
             }
             glyphDivider
-            // "omp agents open in": Chat (default), Topics or Terminal (#481). The page's switch
+            // "Agents open in": Chat (default), Topics or Terminal (#481). The page's switch
             // overrides it per agent for the session; an agent without topics opens Topics as Chat.
-            glyphRow("omp agents open in", systemImage: "bubble.left.and.bubble.right",
-                     subtitle: "Claude Code and Codex agents always open in the terminal.") {
-                SettingsMenuPicker("omp agents open in", identifier: "settings-omp-opens-in",
+            glyphRow("Agents open in", systemImage: "bubble.left.and.bubble.right",
+                     subtitle: "For omp and Antigravity. Other agents always open in the terminal.") {
+                SettingsMenuPicker("Agents open in", identifier: "settings-omp-opens-in",
                                    selection: $ompOpensIn, fallback: ChatPreference.defaultValue,
                                    choices: [(label: "Topics", value: ChatPreference.topics),
                                              (label: "Chat", value: ChatPreference.chat),
@@ -12992,6 +12993,9 @@ final class PromptLogMockTransport: HerdrTransport, @unchecked Sendable {
             return #"{"id":"mock","result":{"type":"pong","version":"0.9.9","protocol":22,"capabilities":{"prompt_log":true}}}"#
         }
         if requestLine.contains(#""method":"prompt_log.list""#) {
+            if UITestConfig.environment["HERDR_MOCK_PROMPT_LOG_FAIL"] == "1" {
+                return #"{"id":"mock","error":{"code":"internal","message":"mock prompt log read failed"}}"#
+            }
             let (marked, rev) = lock.withLock { (readIDs, revision) }
             if let machine = Self.stringParam("machine", in: requestLine), !machine.isEmpty {
                 return #"{"id":"mock","result":{"entries":[],"open":0,"unread":0,"revision":\#(rev)}}"#

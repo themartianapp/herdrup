@@ -385,7 +385,7 @@ final class ChatModel {
         if let transcriptError = error as? AgentTranscriptError {
             switch transcriptError {
             case .agentNotFound: return "This agent is gone."
-            case .unavailable: return "omp's session file can't be read right now."
+            case .unavailable: return "The agent's conversation can't be read right now."
             default: break
             }
         }
@@ -412,7 +412,7 @@ final class ChatModel {
                 answersRefused = true
             case "selection_mismatch":
                 answerProblem = ChatAnswerProblem(
-                    askID: askID, message: "omp's options changed. Check the question in the Terminal.",
+                    askID: askID, message: "The options changed. Check the question in the Terminal.",
                     offersTerminal: true)
             default:
                 answerProblem = ChatAnswerProblem(
@@ -828,7 +828,7 @@ final class ChatModel {
             case .unavailable:
                 assign(\.unsupported, false)
                 assign(\.unsupportedRecoverable, false)
-                assign(\.failure, "omp's session file can't be read right now.")
+                assign(\.failure, "The agent's conversation can't be read right now.")
             case .cursorExpired:
                 assign(\.unsupported, false)
                 assign(\.unsupportedRecoverable, false)
