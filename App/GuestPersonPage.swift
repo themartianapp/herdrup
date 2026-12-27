@@ -204,7 +204,7 @@ struct GuestPersonPage: View {
                 .disabled(working)
                 .padding(.horizontal, 16).padding(.top, 24)
                 .accessibilityIdentifier("guest-person-remove")
-            Text(removalLine(person))
+            Text("Removes all of \(person.name)'s access on \(item.machine.label).")
                 .font(Typography.app(13)).foregroundStyle(Palette.textFaint)
                 .multilineTextAlignment(.center).frame(maxWidth: .infinity)
                 .padding(.horizontal, 24).padding(.top, 10)
@@ -437,15 +437,6 @@ struct GuestPersonPage: View {
             .font(Typography.app(12.5)).foregroundStyle(Palette.textFaint)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 18).padding(.top, 8)
-    }
-
-    /// What "Remove <name>" takes away, under the button.
-    private func removalLine(_ person: GuestPerson) -> String {
-        if person.accountBound, person.devices.count > 1 {
-            return "Removes access on all \(person.devices.count) devices."
-        }
-        let device = person.devices.first.map(GuestPeopleText.deviceName) ?? "device"
-        return "Removes access on \(person.name)'s \(device)."
     }
 
     private func title(_ confirm: Confirmation, item: GuestAccessModel.Person) -> String {

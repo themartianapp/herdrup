@@ -318,6 +318,7 @@ enum PairReachability {
 
 /// "Pair this device": how to add this device's key to the account's machines.
 struct PairThisDeviceSheet: View {
+    let hasPasswordMachine: Bool
     let approveAvailable: Bool
     let onApprove: () -> Void
     let onQR: () -> Void
@@ -350,6 +351,9 @@ struct PairThisDeviceSheet: View {
                 .buttonStyle(.capsule(approveAvailable ? .secondary : .filled, .large, fullWidth: true))
                 .accessibilityIdentifier("pair-device-qr-option")
                 caption("Run herdr pair on each machine and scan.")
+            }
+            if hasPasswordMachine {
+                caption("Password machines switch to a key.")
             }
             Spacer(minLength: 0)
         }

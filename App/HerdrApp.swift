@@ -1227,7 +1227,8 @@ struct ConnectView: View {
             }
             pairChoice = nil
         }) {
-            PairThisDeviceSheet(approveAvailable: devicePairing.available,
+            PairThisDeviceSheet(hasPasswordMachine: fromAccountHosts.contains { $0.auth == .password },
+                                approveAvailable: devicePairing.available,
                                 onApprove: { pairChoice = .approve; showingPairSheet = false },
                                 onQR: { pairChoice = .qr; showingPairSheet = false },
                                 onCancel: { showingPairSheet = false })
@@ -11868,7 +11869,7 @@ struct SettingsView: View {
                                    choices: FinishNotifications.allCases.map { (label: $0.label, value: $0) })
             }
             if finishNotifications.wrappedValue == .mine, turnOriginSupported == false {
-                Text("Update Herdr to filter to your requests.")
+                Text("Alerts for every agent until you update Herdr.")
                     .font(Typography.app(12)).foregroundStyle(Palette.textFaint)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("settings-notify-finishes-fallback")
