@@ -28,7 +28,9 @@ final class ChatFileRangeResourceLoader: NSObject, AVAssetResourceLoaderDelegate
 
     /// Creates a custom-scheme URL carrying the file's extension so AVFoundation knows its container type.
     static func assetURL(for file: ChatFile) -> URL {
-        let ext = file.fileExtension.isEmpty ? "bin" : file.fileExtension
+        // A name like "voice.m4a [1]" must not trap: only letters and digits make an extension.
+        let ext = file.fileExtension.isEmpty || !file.fileExtension.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) })
+            ? "bin" : file.fileExtension
         let safeID = file.id.replacingOccurrences(of: "/", with: "_")
             .addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? "media"
         return URL(string: "\(customScheme)://file/\(safeID).\(ext)")!

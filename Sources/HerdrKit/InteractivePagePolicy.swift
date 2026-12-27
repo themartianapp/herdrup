@@ -101,6 +101,14 @@ public struct InteractivePageAssetRequest: Equatable, Sendable {
     public let maxBytes: Int
     /// Whether this asset is text/script/style/SVG rather than binary media/font.
     public let isTextLike: Bool
+
+    public init(relativePath: String, resolvedPath: String, mimeType: String, maxBytes: Int, isTextLike: Bool) {
+        self.relativePath = relativePath
+        self.resolvedPath = resolvedPath
+        self.mimeType = mimeType
+        self.maxBytes = maxBytes
+        self.isTextLike = isTextLike
+    }
 }
 
 /// Pure, Foundation-only security policy for interactive agent pages (Step 3, herdrup#1552).

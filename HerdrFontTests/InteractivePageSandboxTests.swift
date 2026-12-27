@@ -184,6 +184,7 @@ final class InteractivePageSandboxTests: XCTestCase {
         }
     }
 
+    @MainActor
     private final class HostedPage {
         var window: UIWindow?
         var host: UIHostingController<InteractivePageWebView>?
