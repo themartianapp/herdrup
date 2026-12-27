@@ -586,6 +586,19 @@ final class ChatViewTests: XCTestCase {
         attach(app, "chat-directive-blocks")
     }
 
+    /// Older charts load above while the chat still glides and then come first in the query, so
+    /// the chart counts only once the scrolling has settled.
+    private func bringLineChartIntoView(_ chart: XCUIElement, in chat: XCUIElement) {
+        for _ in 0..<24 {
+            if chart.isHittableOnScreen {
+                chart.waitForSettledFrame()
+                if chart.isHittableOnScreen { return }
+            }
+            chat.swipeDown(velocity: .default)
+        }
+        XCTFail("line chart should come into view")
+    }
+
     /// `HERDR_MOCK_CHAT_VISUALS=1`: renders `:::chart` (line, bars, ranking, parts, change,
     /// timeline, heatmap), `:::stats`, `:::steps`, and `:::tree` with no raw `:::` markers,
     /// verifies the chart menu toggles "Show as table", and captures evidence screenshots.
@@ -598,8 +611,7 @@ final class ChatViewTests: XCTestCase {
 
         let lineChart = app.descendants(matching: .any)["chat-chart-line"].firstMatch
         XCTAssertTrue(lineChart.exists(within: 8), app.debugDescription)
-        for _ in 0..<24 where !lineChart.isHittableOnScreen { chat.swipeDown(velocity: .default) }
-        XCTAssertTrue(lineChart.isHittableOnScreen, "line chart should come into view")
+        bringLineChartIntoView(lineChart, in: chat)
         XCTAssertLessThanOrEqual(lineChart.frame.maxX, chat.frame.maxX + 1.0,
                                  "line chart fits the column: \(lineChart.frame) in \(chat.frame)")
 
@@ -610,6 +622,15 @@ final class ChatViewTests: XCTestCase {
         XCTAssertEqual(lineChart.frame.minY, frameBeforeTap.minY, accuracy: 1.5,
                        "inspecting a chart must not shift it vertically")
         lineChart.tap()
+
+        // Holding a chart and dragging reads its values; the chat must not scroll meanwhile.
+        let held = lineChart.frame
+        lineChart.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.4))
+            .press(forDuration: 0.6, thenDragTo:
+                    lineChart.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.8)))
+        lineChart.waitForSettledFrame()
+        XCTAssertEqual(lineChart.frame.minY, held.minY, accuracy: 1.5,
+                       "scrubbing a chart must not scroll the chat")
 
         let markers = app.staticTexts.matching(NSPredicate(format: "label CONTAINS ':::'"))
         XCTAssertEqual(markers.count, 0, "no directive marker is shown as text")
@@ -672,9 +693,8 @@ final class ChatViewTests: XCTestCase {
 
         let lineChart = app.descendants(matching: .any)["chat-chart-line"].firstMatch
         XCTAssertTrue(lineChart.exists(within: 8), app.debugDescription)
-        for _ in 0..<14 where !lineChart.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
-        XCTAssertTrue(lineChart.waitForHittable(timeout: 2), "line chart should come into view")
-        lineChart.waitForSettledFrame()
+        // Every one of these swipes starts on a chart once the first chart is on screen.
+        bringLineChartIntoView(lineChart, in: chat)
         XCTAssertLessThanOrEqual(lineChart.frame.maxX, chat.frame.maxX + 1.0,
                                  "line chart stays inside the column at 24 pt: \(lineChart.frame) in \(chat.frame)")
         attach(app, "chat-visuals-largest-text")

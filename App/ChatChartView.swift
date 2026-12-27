@@ -1071,22 +1071,28 @@ struct ChatChartView: View {
     }
 }
 
-/// Tap-to-inspect plus hold-and-drag scrubbing attached as a simultaneous gesture so normal
-/// vertical swipes pass through to the parent chat `ScrollView` without contention.
+/// Tap to inspect plus hold-and-drag scrubbing. The hold is UIKit's own long press from iOS 18
+/// on: there, a SwiftUI long press followed by a drag keeps the chat's `ScrollView` from
+/// panning whenever a swipe starts on a chart, even as a simultaneous gesture.
 private struct ChartScrubModifier: ViewModifier {
+    static let holdDuration: TimeInterval = 0.22
+
     let onTap: (CGPoint) -> Void
     let onScrub: (CGPoint) -> Void
 
     func body(content: Content) -> some View {
-        content
+        let tappable = content
             .contentShape(Rectangle())
             .gesture(
                 SpatialTapGesture().onEnded { value in
                     onTap(value.location)
                 }
             )
-            .simultaneousGesture(
-                LongPressGesture(minimumDuration: 0.22)
+        if #available(iOS 18.0, *) {
+            tappable.gesture(ChartHoldGesture(onScrub: onScrub))
+        } else {
+            tappable.simultaneousGesture(
+                LongPressGesture(minimumDuration: Self.holdDuration)
                     .sequenced(before: DragGesture(minimumDistance: 0))
                     .onChanged { value in
                         if case .second(true, let drag?) = value {
@@ -1094,5 +1100,25 @@ private struct ChartScrubModifier: ViewModifier {
                         }
                     }
             )
+        }
+    }
+}
+
+/// A swipe moves the finger before the hold time is up, so the long press fails and the chat
+/// scrolls. Once the hold is recognized it wins over the scroll view's pan, so scrubbing does
+/// not move the chat.
+@available(iOS 18.0, *)
+private struct ChartHoldGesture: UIGestureRecognizerRepresentable {
+    let onScrub: (CGPoint) -> Void
+
+    func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
+        let recognizer = UILongPressGestureRecognizer()
+        recognizer.minimumPressDuration = ChartScrubModifier.holdDuration
+        return recognizer
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UILongPressGestureRecognizer, context: Context) {
+        guard recognizer.state == .began || recognizer.state == .changed else { return }
+        onScrub(context.converter.localLocation)
     }
 }
