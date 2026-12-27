@@ -196,6 +196,241 @@ final class InteractivePagePolicyTests: XCTestCase {
         }
     }
 
+    func testWorkingFolderAllowsAncestorDotFoldersAndSystemRoots() throws {
+        let token = "0123456789abcdef0123456789abcdef"
+        let indexURL = try XCTUnwrap(InteractivePagePolicy.pageURL(token: token, relativePath: "index.html"))
+
+        // Dot folder in an ancestor of the agent's working folder (e.g. .cache/worktrees).
+        let worktreeCwd = "/home/x/.cache/worktrees/app"
+        let worktreeEntry = try XCTUnwrap(
+            InteractivePagePolicy.splitEntryPath("/home/x/.cache/worktrees/app/index.html", agentWorkingDirectory: worktreeCwd)
+        )
+        XCTAssertEqual(worktreeEntry.rootDirectory, "/home/x/.cache/worktrees/app")
+        XCTAssertEqual(worktreeEntry.entryName, "index.html")
+        let worktreeAsset = try InteractivePagePolicy.resolveAsset(
+            url: indexURL,
+            expectedToken: token,
+            rootDirectory: worktreeEntry.rootDirectory,
+            agentWorkingDirectory: worktreeCwd
+        )
+        XCTAssertEqual(worktreeAsset.resolvedPath, "/home/x/.cache/worktrees/app/index.html")
+
+        // Subfolder inside the working folder, with uncleaned slashes on cwd.
+        let nestedEntry = try XCTUnwrap(
+            InteractivePagePolicy.splitEntryPath(
+                "/home/x/.cache/worktrees/app/dist/index.html",
+                agentWorkingDirectory: "//home/x/.cache/worktrees/app/"
+            )
+        )
+        XCTAssertEqual(nestedEntry.rootDirectory, "/home/x/.cache/worktrees/app/dist")
+        _ = try InteractivePagePolicy.resolveAsset(
+            url: indexURL,
+            expectedToken: token,
+            rootDirectory: nestedEntry.rootDirectory,
+            agentWorkingDirectory: worktreeCwd
+        )
+
+        // System folder list does not apply inside the agent's working folder (/var/www/shop).
+        let shopCwd = "/var/www/shop"
+        let shopEntry = try XCTUnwrap(
+            InteractivePagePolicy.splitEntryPath("/var/www/shop/preview/index.html", agentWorkingDirectory: shopCwd)
+        )
+        XCTAssertEqual(shopEntry.rootDirectory, "/var/www/shop/preview")
+        _ = try InteractivePagePolicy.resolveAsset(
+            url: indexURL,
+            expectedToken: token,
+            rootDirectory: shopEntry.rootDirectory,
+            agentWorkingDirectory: shopCwd
+        )
+
+        // Dot folders BELOW the working folder are still refused.
+        for belowDot in [
+            "/home/x/.cache/worktrees/app/.hidden/index.html",
+            "/home/x/.cache/worktrees/app/.git/index.html",
+            "/home/x/.cache/worktrees/app/dist/.cache/index.html",
+        ] {
+            XCTAssertNil(
+                InteractivePagePolicy.splitEntryPath(belowDot, agentWorkingDirectory: worktreeCwd),
+                "dot folder below cwd must be refused: \(belowDot)"
+            )
+        }
+        XCTAssertThrowsError(
+            try InteractivePagePolicy.resolveAsset(
+                url: indexURL,
+                expectedToken: token,
+                rootDirectory: "/home/x/.cache/worktrees/app/.hidden",
+                agentWorkingDirectory: worktreeCwd
+            )
+        ) { error in
+            XCTAssertEqual(error as? InteractivePageError, .invalidRootDirectory)
+        }
+
+        // Whole path segment comparison: sibling with matching string prefix gets no exception.
+        XCTAssertNil(
+            InteractivePagePolicy.splitEntryPath(
+                "/home/x/.cache/worktrees/app-other/index.html",
+                agentWorkingDirectory: worktreeCwd
+            )
+        )
+        XCTAssertNil(
+            InteractivePagePolicy.splitEntryPath(
+                "/var/www/shop2/index.html",
+                agentWorkingDirectory: shopCwd
+            )
+        )
+
+        // Outside the working folder (or without cwd), dot folders and system folders stay refused.
+        XCTAssertNil(InteractivePagePolicy.splitEntryPath("/home/x/.cache/worktrees/app/index.html", agentWorkingDirectory: nil))
+        XCTAssertNil(InteractivePagePolicy.splitEntryPath("/var/www/shop/index.html", agentWorkingDirectory: nil))
+        XCTAssertNil(InteractivePagePolicy.splitEntryPath("/var/log/page.html", agentWorkingDirectory: shopCwd))
+    }
+
+    func testTempFoldersAllowedOutsideWorkingFolderButDotFoldersStillRefused() throws {
+        let token = "0123456789abcdef0123456789abcdef"
+        let indexURL = try XCTUnwrap(InteractivePagePolicy.pageURL(token: token, relativePath: "index.html"))
+
+        let allowedTemps: [(entry: String, expectedRoot: String)] = [
+            ("/tmp/index.html", "/tmp"),
+            ("/tmp/demo/index.html", "/tmp/demo"),
+            ("/private/tmp/demo/index.html", "/private/tmp/demo"),
+            ("/var/folders/ab/cd/T/demo/index.html", "/var/folders/ab/cd/T/demo"),
+            ("/private/var/folders/ab/cd/T/demo/index.html", "/private/var/folders/ab/cd/T/demo"),
+            ("C:/Users/alice/AppData/Local/Temp/demo/index.html", "C:/Users/alice/AppData/Local/Temp/demo"),
+            ("C:\\Users\\alice\\AppData\\Local\\Temp\\demo\\index.html", "C:/Users/alice/AppData/Local/Temp/demo"),
+            ("C:/Windows/Temp/demo/index.html", "C:/Windows/Temp/demo"),
+        ]
+        for (entry, expectedRoot) in allowedTemps {
+            let split = try XCTUnwrap(
+                InteractivePagePolicy.splitEntryPath(entry, agentWorkingDirectory: "/home/x/other"),
+                "temp folder must be allowed: \(entry)"
+            )
+            XCTAssertEqual(split.rootDirectory, expectedRoot)
+            XCTAssertEqual(split.entryName, "index.html")
+            let req = try InteractivePagePolicy.resolveAsset(
+                url: indexURL,
+                expectedToken: token,
+                rootDirectory: split.rootDirectory,
+                agentWorkingDirectory: nil
+            )
+            XCTAssertEqual(req.resolvedPath, "\(expectedRoot)/index.html")
+        }
+
+        // Dot folders inside temp folders and non-temp system folders stay refused.
+        for refused in [
+            "/tmp/.hidden/index.html",
+            "/var/folders/ab/cd/T/.git/index.html",
+            "C:/Users/alice/AppData/Local/Temp/.secret/index.html",
+            "C:/Windows/System32/index.html",
+            "C:/index.html",
+        ] {
+            XCTAssertNil(
+                InteractivePagePolicy.splitEntryPath(refused, agentWorkingDirectory: nil),
+                "must refuse \(refused)"
+            )
+        }
+    }
+
+    func testRootHomeAndSecretWorkingFoldersGiveNoException() throws {
+        let token = "0123456789abcdef0123456789abcdef"
+        let indexURL = try XCTUnwrap(InteractivePagePolicy.pageURL(token: token, relativePath: "index.html"))
+
+        // '/' and Windows drive root give no exception.
+        XCTAssertNil(InteractivePagePolicy.splitEntryPath("/var/www/shop/index.html", agentWorkingDirectory: "/"))
+        XCTAssertNil(InteractivePagePolicy.splitEntryPath("C:/Windows/System32/index.html", agentWorkingDirectory: "C:/"))
+
+        // Home folder roots give no exception.
+        let homeRoots: [(cwd: String, page: String)] = [
+            ("/root", "/root/.cache/app/index.html"),
+            ("/home/x", "/home/x/.cache/worktrees/app/index.html"),
+            ("/Users/alice", "/Users/alice/.cache/app/index.html"),
+            ("/var/root", "/var/root/page/index.html"),
+            ("C:/Users/alice", "C:/Users/alice/.cache/app/index.html"),
+        ]
+        for (cwd, page) in homeRoots {
+            XCTAssertNil(
+                InteractivePagePolicy.splitEntryPath(page, agentWorkingDirectory: cwd),
+                "home root \(cwd) must not grant exception for \(page)"
+            )
+        }
+
+        // Every secret folder gives no exception (exact or nested).
+        for secret in [".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".config"] {
+            let exactCwd = "/home/x/\(secret)"
+            let nestedCwd = "/home/x/\(secret)/sub"
+            XCTAssertNil(
+                InteractivePagePolicy.splitEntryPath("\(exactCwd)/index.html", agentWorkingDirectory: exactCwd),
+                "secret cwd \(exactCwd) must not grant exception"
+            )
+            XCTAssertNil(
+                InteractivePagePolicy.splitEntryPath("\(nestedCwd)/index.html", agentWorkingDirectory: nestedCwd),
+                "nested secret cwd \(nestedCwd) must not grant exception"
+            )
+            XCTAssertThrowsError(
+                try InteractivePagePolicy.resolveAsset(
+                    url: indexURL,
+                    expectedToken: token,
+                    rootDirectory: exactCwd,
+                    agentWorkingDirectory: exactCwd
+                )
+            ) { error in
+                XCTAssertEqual(error as? InteractivePageError, .invalidRootDirectory)
+            }
+        }
+    }
+
+    func testSecretFilesAndDotFilesRefusedEverywhere() throws {
+        let token = "0123456789abcdef0123456789abcdef"
+        let cwd = "/home/x/.cache/worktrees/app"
+
+        for badFile in [".env", ".hidden.html", "id_rsa", "credentials.json", "server.key"] {
+            XCTAssertNil(
+                InteractivePagePolicy.splitEntryPath("\(cwd)/\(badFile)", agentWorkingDirectory: cwd),
+                "must refuse \(badFile) inside eligible cwd"
+            )
+            XCTAssertNil(
+                InteractivePagePolicy.splitEntryPath("/tmp/demo/\(badFile)", agentWorkingDirectory: nil),
+                "must refuse \(badFile) inside temp folder"
+            )
+            let rawURL = try XCTUnwrap(URL(string: "herdrup-page://\(token)/\(badFile)"))
+            XCTAssertThrowsError(
+                try InteractivePagePolicy.resolveAsset(
+                    url: rawURL,
+                    expectedToken: token,
+                    rootDirectory: cwd,
+                    agentWorkingDirectory: cwd
+                ),
+                "resolveAsset must refuse \(badFile) inside eligible cwd"
+            )
+        }
+    }
+
+    func testAgentInfoWorkingDirectoryPrefersForegroundCwd() throws {
+        let decoder = JSONDecoder()
+
+        let withBoth = try decoder.decode(
+            AgentInfo.self,
+            from: Data(#"{"pane_id":"w1:p1","cwd":"/home/x/repo","foreground_cwd":"/home/x/.cache/worktrees/app"}"#.utf8)
+        )
+        XCTAssertEqual(withBoth.cwd, "/home/x/repo")
+        XCTAssertEqual(withBoth.foregroundCwd, "/home/x/.cache/worktrees/app")
+        XCTAssertEqual(withBoth.workingDirectory, "/home/x/.cache/worktrees/app")
+
+        let withCwdOnly = try decoder.decode(
+            AgentInfo.self,
+            from: Data(#"{"pane_id":"w1:p2","cwd":"/var/www/shop"}"#.utf8)
+        )
+        XCTAssertNil(withCwdOnly.foregroundCwd)
+        XCTAssertEqual(withCwdOnly.workingDirectory, "/var/www/shop")
+
+        let guestWithoutCwd = try decoder.decode(
+            AgentInfo.self,
+            from: Data(#"{"pane_id":"w1:p3","name":"shared"}"#.utf8)
+        )
+        XCTAssertNil(guestWithoutCwd.cwd)
+        XCTAssertNil(guestWithoutCwd.foregroundCwd)
+        XCTAssertNil(guestWithoutCwd.workingDirectory)
+    }
+
     func testNavigationPolicyFreezesMainFrameAndRefusesSubframes() throws {
         let token = "0123456789abcdef0123456789abcdef"
         let other = "fedcba9876543210fedcba9876543210"

@@ -418,6 +418,7 @@ public struct AgentInfo: Decodable, Equatable, Sendable, Identifiable {
     public let terminalID: String?
     public let terminalTitleStripped: String?
     public let cwd: String?
+    public let foregroundCwd: String?
     public let focused: Bool?
     public let interactiveReady: Bool?
     public let composer: ComposerState?
@@ -500,6 +501,18 @@ public struct AgentInfo: Decodable, Equatable, Sendable, Identifiable {
     public internal(set) var hibernated: Bool?
     /// Wall-clock ms when the pane was hibernated. Absent when awake.
     public internal(set) var hibernatedSinceUnixMs: UInt64?
+
+    /// The agent's live working directory (`foreground_cwd` preferred over `cwd`, trimmed,
+    /// `nil` when neither is reported or both are blank).
+    public var workingDirectory: String? {
+        if let fg = foregroundCwd?.trimmingCharacters(in: .whitespacesAndNewlines), !fg.isEmpty {
+            return fg
+        }
+        if let dir = cwd?.trimmingCharacters(in: .whitespacesAndNewlines), !dir.isEmpty {
+            return dir
+        }
+        return nil
+    }
 
     /// Whether this agent's pane is currently hibernated ("sleeping").
     public var isHibernated: Bool { hibernated == true }
@@ -592,6 +605,7 @@ public struct AgentInfo: Decodable, Equatable, Sendable, Identifiable {
         case workspaceID = "workspace_id"
         case terminalID = "terminal_id"
         case terminalTitleStripped = "terminal_title_stripped"
+        case foregroundCwd = "foreground_cwd"
         case interactiveReady = "interactive_ready"
         case stateChangeSeq = "state_change_seq"
         case statusSinceUnixMs = "status_since_unix_ms"

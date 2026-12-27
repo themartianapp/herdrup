@@ -130,27 +130,63 @@ public enum InteractivePagePolicy {
 
     /// Splits a page's entry file path (e.g. `"/work/calc/index.html"` or `"calc/index.html"`)
     /// into its root directory and entry file name.
-    public static func splitEntryPath(_ fullPath: String) -> (rootDirectory: String, entryName: String)? {
+    ///
+    /// When `agentWorkingDirectory` is provided and eligible (not `/`, a home folder root, or
+    /// a secret folder), a page root lying inside `agentWorkingDirectory` (compared by whole
+    /// path segments after cleaning) only checks segments below the working folder for dot
+    /// folders and bypasses the system folder blocklist.
+    public static func splitEntryPath(
+        _ fullPath: String,
+        agentWorkingDirectory: String? = nil
+    ) -> (rootDirectory: String, entryName: String)? {
         guard !fullPath.isEmpty,
               fullPath.utf8.count <= maxPathBytes,
-              !hasControlOrBidiChars(fullPath),
-              !fullPath.contains("\\"),
-              !fullPath.hasSuffix("/")
+              !hasControlOrBidiChars(fullPath)
         else { return nil }
 
-        let parts = fullPath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        guard let last = parts.last, !last.isEmpty, last != ".", last != "..", !last.hasPrefix(".") else {
+        let isWindowsAbs = isWindowsDriveAbsolute(fullPath)
+        let normalizedPath: String
+        if isWindowsAbs {
+            normalizedPath = fullPath.replacingOccurrences(of: "\\", with: "/")
+        } else {
+            guard !fullPath.contains("\\") else { return nil }
+            normalizedPath = fullPath
+        }
+        guard !normalizedPath.hasSuffix("/") else { return nil }
+
+        let parts = normalizedPath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard let last = parts.last,
+              !last.isEmpty,
+              last != ".",
+              last != "..",
+              !last.hasPrefix("."),
+              !isSecretFileName(last)
+        else {
             return nil
         }
         guard !parts.contains("..") else { return nil }
 
-        if fullPath.hasPrefix("/") {
-            let dirParts = parts.dropLast().filter { !$0.isEmpty }
-            guard !dirParts.isEmpty else { return nil } // Never serve from `/`
-            guard !dirParts.contains(where: { $0.hasPrefix(".") }) else { return nil }
-            let root = "/" + dirParts.joined(separator: "/")
-            guard !isBlockedRootDirectory(root) else { return nil }
-            return (root, last)
+        if normalizedPath.hasPrefix("/") || isWindowsAbs {
+            let dirRaw: String
+            if let lastSlash = normalizedPath.lastIndex(of: "/") {
+                let prefix = normalizedPath[..<lastSlash]
+                if isWindowsAbs && prefix.count == 2 && prefix.hasSuffix(":") {
+                    dirRaw = String(prefix) + "/"
+                } else if prefix.isEmpty {
+                    dirRaw = "/"
+                } else {
+                    dirRaw = String(prefix)
+                }
+            } else {
+                return nil
+            }
+            guard let cleanRoot = try? validateRootDirectory(
+                dirRaw,
+                agentWorkingDirectory: agentWorkingDirectory
+            ), !cleanRoot.isEmpty else {
+                return nil
+            }
+            return (cleanRoot, last)
         } else {
             let rawDirParts = parts.dropLast().filter { !$0.isEmpty }
             if rawDirParts.contains(where: { $0.hasPrefix(".") && $0 != "." }) {
@@ -195,7 +231,8 @@ public enum InteractivePagePolicy {
     public static func resolveAsset(
         url: URL,
         expectedToken: String,
-        rootDirectory: String
+        rootDirectory: String,
+        agentWorkingDirectory: String? = nil
     ) throws -> InteractivePageAssetRequest {
         guard InteractivePageToken.isValid(expectedToken) else {
             throw InteractivePageError.invalidToken
@@ -210,7 +247,10 @@ public enum InteractivePagePolicy {
             throw InteractivePageError.invalidPath
         }
 
-        let cleanRoot = try validateRootDirectory(rootDirectory)
+        let cleanRoot = try validateRootDirectory(
+            rootDirectory,
+            agentWorkingDirectory: agentWorkingDirectory
+        )
 
         // Inspect raw percent-encoded path before decoding to defeat `%2e%2e`, `%2f`, `%5c`, `%00`.
         let rawPath = extractRawPath(from: url)
@@ -358,41 +398,189 @@ public enum InteractivePagePolicy {
 
     // MARK: - Helpers
 
-    private static func validateRootDirectory(_ root: String) throws -> String {
+    private struct CleanedAbsolutePath {
+        /// `nil` for POSIX paths starting with `/`; lowercase ASCII drive letter for Windows paths.
+        let windowsDrive: String?
+        let segments: [String]
+        let canonical: String
+
+        var isPOSIX: Bool { windowsDrive == nil }
+    }
+
+    private static let secretFolderNames: Set<String> = [
+        ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".config",
+    ]
+
+    private static func isWindowsDriveAbsolute(_ path: String) -> Bool {
+        let utf8 = Array(path.utf8)
+        guard utf8.count >= 3 else { return false }
+        let first = utf8[0]
+        let isLetter = (first >= 0x41 && first <= 0x5A) || (first >= 0x61 && first <= 0x7A)
+        guard isLetter, utf8[1] == 0x3A else { return false } // ':'
+        return utf8[2] == 0x2F || utf8[2] == 0x5C // '/' or '\'
+    }
+
+    private static func parseAbsoluteDirectory(_ raw: String) -> CleanedAbsolutePath? {
+        guard !raw.isEmpty,
+              raw.utf8.count <= maxPathBytes,
+              !hasControlOrBidiChars(raw)
+        else { return nil }
+
+        if raw.hasPrefix("/") {
+            guard !raw.contains("\\") else { return nil }
+            let segments = raw.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+            if segments.contains(where: { $0 == "." || $0 == ".." }) { return nil }
+            let canonical = segments.isEmpty ? "/" : "/" + segments.joined(separator: "/")
+            return CleanedAbsolutePath(windowsDrive: nil, segments: segments, canonical: canonical)
+        }
+
+        if isWindowsDriveAbsolute(raw) {
+            let driveChar = raw[raw.startIndex]
+            let lowerDrive = String(driveChar).lowercased()
+            let upperDrive = String(driveChar).uppercased()
+            let restStart = raw.index(raw.startIndex, offsetBy: 2)
+            let normalizedRest = raw[restStart...].replacingOccurrences(of: "\\", with: "/")
+            let segments = normalizedRest.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+            if segments.contains(where: { $0 == "." || $0 == ".." }) { return nil }
+            let canonical = segments.isEmpty
+                ? "\(upperDrive):/"
+                : "\(upperDrive):/" + segments.joined(separator: "/")
+            return CleanedAbsolutePath(windowsDrive: lowerDrive, segments: segments, canonical: canonical)
+        }
+
+        return nil
+    }
+
+    private static func isHomeFolderRoot(_ path: CleanedAbsolutePath) -> Bool {
+        let lower = path.segments.map { $0.lowercased() }
+        if path.isPOSIX {
+            if lower == ["root"] || lower == ["var", "root"] { return true }
+            if lower == ["home"] || lower == ["users"] { return true }
+            if lower.count == 2 && (lower[0] == "home" || lower[0] == "users") { return true }
+            return false
+        } else {
+            if lower == ["users"] { return true }
+            if lower.count == 2 && lower[0] == "users" { return true }
+            return false
+        }
+    }
+
+    private static func eligibleWorkingDirectory(_ raw: String?) -> CleanedAbsolutePath? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let cleaned = parseAbsoluteDirectory(trimmed) else { return nil }
+        guard !cleaned.segments.isEmpty else { return nil }
+        if isHomeFolderRoot(cleaned) { return nil }
+        if cleaned.segments.contains(where: { secretFolderNames.contains($0.lowercased()) }) {
+            return nil
+        }
+        return cleaned
+    }
+
+    private static func segmentsBelow(
+        _ path: CleanedAbsolutePath,
+        workingDirectory cwd: CleanedAbsolutePath
+    ) -> [String]? {
+        guard path.windowsDrive == cwd.windowsDrive else { return nil }
+        guard path.segments.count >= cwd.segments.count else { return nil }
+        for (pSeg, cSeg) in zip(path.segments, cwd.segments) {
+            if path.isPOSIX {
+                if pSeg != cSeg { return nil }
+            } else {
+                if pSeg.lowercased() != cSeg.lowercased() { return nil }
+            }
+        }
+        return Array(path.segments.dropFirst(cwd.segments.count))
+    }
+
+    private static func isTempRootDirectory(_ path: CleanedAbsolutePath) -> Bool {
+        let lower = path.segments.map { $0.lowercased() }
+        if path.isPOSIX {
+            if lower.first == "tmp" { return true }
+            if lower.count >= 2 && lower[0] == "private" && lower[1] == "tmp" { return true }
+            if lower.count >= 2 && lower[0] == "var" && lower[1] == "folders" { return true }
+            if lower.count >= 3 && lower[0] == "private" && lower[1] == "var" && lower[2] == "folders" {
+                return true
+            }
+            return false
+        } else {
+            if lower.count >= 5
+                && lower[0] == "users"
+                && !lower[1].isEmpty
+                && lower[2] == "appdata"
+                && lower[3] == "local"
+                && lower[4] == "temp"
+            {
+                return true
+            }
+            if lower.count >= 2 && lower[0] == "windows" && lower[1] == "temp" {
+                return true
+            }
+            return false
+        }
+    }
+
+    private static func validateRootDirectory(
+        _ root: String,
+        agentWorkingDirectory: String? = nil
+    ) throws -> String {
         if root.isEmpty { return "" }
         guard root.utf8.count <= maxPathBytes,
-              !hasControlOrBidiChars(root),
-              !root.contains("\\")
+              !hasControlOrBidiChars(root)
         else {
+            throw InteractivePageError.invalidRootDirectory
+        }
+
+        if root.hasPrefix("/") || isWindowsDriveAbsolute(root) {
+            guard let cleaned = parseAbsoluteDirectory(root), !cleaned.segments.isEmpty else {
+                throw InteractivePageError.invalidRootDirectory
+            }
+            if let cwd = eligibleWorkingDirectory(agentWorkingDirectory),
+               let relativeBelowCwd = segmentsBelow(cleaned, workingDirectory: cwd)
+            {
+                if relativeBelowCwd.contains(where: { $0.hasPrefix(".") }) {
+                    throw InteractivePageError.invalidRootDirectory
+                }
+                return cleaned.canonical
+            }
+            if cleaned.segments.contains(where: { $0.hasPrefix(".") }) {
+                throw InteractivePageError.invalidRootDirectory
+            }
+            if !isTempRootDirectory(cleaned) && isBlockedRootDirectory(cleaned) {
+                throw InteractivePageError.invalidRootDirectory
+            }
+            return cleaned.canonical
+        }
+
+        guard !root.contains("\\") else {
             throw InteractivePageError.invalidRootDirectory
         }
         let segments = root.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
         if segments.contains(where: { $0 == ".." || $0 == "." || $0.hasPrefix(".") }) {
             throw InteractivePageError.invalidRootDirectory
         }
-        let cleaned = root.hasPrefix("/") ? "/" + segments.joined(separator: "/") : segments.joined(separator: "/")
-        if root.hasPrefix("/") {
-            guard !segments.isEmpty, !isBlockedRootDirectory(cleaned) else {
-                throw InteractivePageError.invalidRootDirectory
-            }
-        }
-        return cleaned
+        return segments.joined(separator: "/")
     }
 
-    private static func isBlockedRootDirectory(_ path: String) -> Bool {
-        let folded = path.lowercased()
-        let blocked = [
-            "/", "/etc", "/private/etc", "/proc", "/sys", "/dev",
-            "/var", "/private/var", "/system", "/library", "/usr", "/bin", "/sbin",
-        ]
-        for b in blocked {
-            if b == "/" {
-                if folded == "/" { return true }
-            } else if folded == b || folded.hasPrefix(b + "/") {
+    private static func isBlockedRootDirectory(_ path: CleanedAbsolutePath) -> Bool {
+        guard !path.segments.isEmpty else { return true }
+        let lower = path.segments.map { $0.lowercased() }
+        if path.isPOSIX {
+            let singleBlocked: Set<String> = [
+                "etc", "proc", "sys", "dev", "var", "system", "library", "usr", "bin", "sbin",
+            ]
+            if singleBlocked.contains(lower[0]) { return true }
+            if lower.count >= 2 && lower[0] == "private" && (lower[1] == "etc" || lower[1] == "var") {
                 return true
             }
+            return false
+        } else {
+            let windowsBlocked: Set<String> = [
+                "windows", "program files", "program files (x86)", "programdata",
+                "system volume information", "$recycle.bin",
+            ]
+            return windowsBlocked.contains(lower[0])
         }
-        return false
     }
 
     private static func extractRawPath(from url: URL) -> String {

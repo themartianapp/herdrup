@@ -258,6 +258,7 @@ struct InteractivePageSandboxConfig: Equatable, Sendable {
 final class InteractivePageSchemeHandler: NSObject, WKURLSchemeHandler {
     let token: String
     let rootDirectory: String
+    let agentWorkingDirectory: String?
     let loader: InteractivePageAssetLoader
     let enableSecurityHeaders: Bool
     let enableAssetPathPolicy: Bool
@@ -275,11 +276,13 @@ final class InteractivePageSchemeHandler: NSObject, WKURLSchemeHandler {
         token: String,
         rootDirectory: String,
         loader: InteractivePageAssetLoader,
+        agentWorkingDirectory: String? = nil,
         enableSecurityHeaders: Bool = true,
         enableAssetPathPolicy: Bool = true
     ) {
         self.token = token
         self.rootDirectory = rootDirectory
+        self.agentWorkingDirectory = agentWorkingDirectory
         self.loader = loader
         self.enableSecurityHeaders = enableSecurityHeaders
         self.enableAssetPathPolicy = enableAssetPathPolicy
@@ -312,7 +315,8 @@ final class InteractivePageSchemeHandler: NSObject, WKURLSchemeHandler {
                 asset = try InteractivePagePolicy.resolveAsset(
                     url: url,
                     expectedToken: token,
-                    rootDirectory: rootDirectory
+                    rootDirectory: rootDirectory,
+                    agentWorkingDirectory: agentWorkingDirectory
                 )
             } catch {
                 refusedPaths.append(url.absoluteString)
@@ -488,6 +492,7 @@ struct InteractivePageWebView: UIViewRepresentable {
     let rootDirectory: String
     let entryURL: URL
     let loader: InteractivePageAssetLoader
+    var agentWorkingDirectory: String? = nil
     var sandboxConfig: InteractivePageSandboxConfig = .production
     var onStateChange: ((InteractivePageState) -> Void)? = nil
     var onContentHeightChange: ((CGFloat) -> Void)? = nil
@@ -499,6 +504,7 @@ struct InteractivePageWebView: UIViewRepresentable {
             rootDirectory: rootDirectory,
             entryURL: entryURL,
             loader: loader,
+            agentWorkingDirectory: agentWorkingDirectory,
             sandboxConfig: sandboxConfig,
             onStateChange: onStateChange,
             onContentHeightChange: onContentHeightChange
@@ -590,6 +596,7 @@ struct InteractivePageWebView: UIViewRepresentable {
             rootDirectory: String,
             entryURL: URL,
             loader: InteractivePageAssetLoader,
+            agentWorkingDirectory: String? = nil,
             sandboxConfig: InteractivePageSandboxConfig,
             onStateChange: ((InteractivePageState) -> Void)?,
             onContentHeightChange: ((CGFloat) -> Void)?
@@ -601,6 +608,7 @@ struct InteractivePageWebView: UIViewRepresentable {
                 token: token,
                 rootDirectory: rootDirectory,
                 loader: loader,
+                agentWorkingDirectory: agentWorkingDirectory,
                 enableSecurityHeaders: sandboxConfig.enableSecurityHeaders,
                 enableAssetPathPolicy: sandboxConfig.enableAssetPathPolicy
             )
@@ -802,7 +810,9 @@ struct InteractivePageView: View {
     let file: ChatFile
     @Binding var controls: [ViewerControl]
     var assetLoader: InteractivePageAssetLoader? = nil
+    var agentWorkingDirectory: String? = nil
     var sandboxConfig: InteractivePageSandboxConfig = .production
+    var onSave: (() -> Void)? = nil
 
     @State private var reloadNonce = UUID()
     @State private var token = InteractivePageToken.generate()
@@ -812,12 +822,16 @@ struct InteractivePageView: View {
     @State private var stopped = false
 
     private var resolvedEntry: (rootDirectory: String, entryName: String, entryURL: URL, asset: InteractivePageAssetRequest)? {
-        guard let split = InteractivePagePolicy.splitEntryPath(file.path),
+        guard let split = InteractivePagePolicy.splitEntryPath(
+            file.path,
+            agentWorkingDirectory: agentWorkingDirectory
+        ),
               let url = InteractivePagePolicy.pageURL(token: token, relativePath: split.entryName),
               let asset = try? InteractivePagePolicy.resolveAsset(
                   url: url,
                   expectedToken: token,
-                  rootDirectory: split.rootDirectory
+                  rootDirectory: split.rootDirectory,
+                  agentWorkingDirectory: agentWorkingDirectory
               )
         else { return nil }
         return (split.rootDirectory, split.entryName, url, asset)
@@ -866,8 +880,8 @@ struct InteractivePageView: View {
         } else if case .failedClosed(let message) = state {
             statusCard(
                 message: message,
-                actionTitle: nil,
-                action: nil
+                actionTitle: onSave != nil ? "Save" : nil,
+                action: onSave
             )
         } else if case .loadError(let message) = state {
             statusCard(
@@ -883,6 +897,7 @@ struct InteractivePageView: View {
                 rootDirectory: entry.rootDirectory,
                 entryURL: entry.entryURL,
                 loader: assetLoader,
+                agentWorkingDirectory: agentWorkingDirectory,
                 sandboxConfig: sandboxConfig,
                 onStateChange: { newState in
                     state = newState
@@ -892,9 +907,11 @@ struct InteractivePageView: View {
             .accessibilityIdentifier("interactive-page-webview")
         } else {
             statusCard(
-                message: "This page couldn't be displayed safely, so it wasn't shown.",
-                actionTitle: nil,
-                action: nil
+                message: assetLoader == nil
+                    ? "This page couldn't be displayed safely, so it wasn't shown."
+                    : "This page is in a folder that can't be opened here.",
+                actionTitle: onSave != nil ? "Save" : nil,
+                action: onSave
             )
         }
     }
@@ -946,6 +963,7 @@ struct InteractivePageView: View {
                         .frame(height: DesignTokens.Size.control)
                         .background(Palette.brand, in: Capsule())
                 }
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("interactive-page-status-action")
             }
         }
@@ -997,6 +1015,14 @@ struct InteractivePageView: View {
     }
 
     private func syncControls() {
+        guard resolvedEntry != nil, assetLoader != nil else {
+            controls = []
+            return
+        }
+        if case .failedClosed = state {
+            controls = []
+            return
+        }
         var items: [ViewerControl] = [
             ViewerControl(
                 id: "page.reload",
@@ -1004,17 +1030,13 @@ struct InteractivePageView: View {
                 icon: "arrow.clockwise",
                 run: { reload() }
             ),
+            ViewerControl(
+                id: "page.source",
+                label: showSource ? "Page" : "Source",
+                icon: "chevron.left.forwardslash.chevron.right",
+                run: { showSource.toggle() }
+            ),
         ]
-        if resolvedEntry != nil {
-            items.append(
-                ViewerControl(
-                    id: "page.source",
-                    label: showSource ? "Page" : "Source",
-                    icon: "chevron.left.forwardslash.chevron.right",
-                    run: { showSource.toggle() }
-                )
-            )
-        }
         if state == .unresponsive && !stopped {
             items.insert(
                 ViewerControl(
@@ -1038,7 +1060,9 @@ struct InteractivePageInlineCard: View {
     let file: ChatFile
     let assetLoader: InteractivePageAssetLoader
     let onOpenInPanel: () -> Void
+    var agentWorkingDirectory: String? = nil
     var sandboxConfig: InteractivePageSandboxConfig = .production
+    var onSave: (() -> Void)? = nil
 
     @State private var token = InteractivePageToken.generate()
     @State private var state: InteractivePageState = .loading
@@ -1049,12 +1073,16 @@ struct InteractivePageInlineCard: View {
     private static let maxInlineHeight: CGFloat = 420
 
     private var resolvedEntry: (rootDirectory: String, entryName: String, entryURL: URL, asset: InteractivePageAssetRequest)? {
-        guard let split = InteractivePagePolicy.splitEntryPath(file.path),
+        guard let split = InteractivePagePolicy.splitEntryPath(
+            file.path,
+            agentWorkingDirectory: agentWorkingDirectory
+        ),
               let url = InteractivePagePolicy.pageURL(token: token, relativePath: split.entryName),
               let asset = try? InteractivePagePolicy.resolveAsset(
                   url: url,
                   expectedToken: token,
-                  rootDirectory: split.rootDirectory
+                  rootDirectory: split.rootDirectory,
+                  agentWorkingDirectory: agentWorkingDirectory
               )
         else { return nil }
         return (split.rootDirectory, split.entryName, url, asset)
@@ -1087,15 +1115,13 @@ struct InteractivePageInlineCard: View {
                 inlineNotice(message: message, canReload: false)
             } else if case .loadError(let message) = state {
                 inlineNotice(message: message, canReload: true)
-            } else if let split = splitEntry,
-                      let entryURL = InteractivePagePolicy.pageURL(token: token, relativePath: split.entryName),
-                      (try? InteractivePagePolicy.resolveAsset(url: entryURL, expectedToken: token, rootDirectory: split.rootDirectory)) != nil
-            {
+            } else if let entry = resolvedEntry {
                 InteractivePageWebView(
                     token: token,
-                    rootDirectory: split.rootDirectory,
-                    entryURL: entryURL,
+                    rootDirectory: entry.rootDirectory,
+                    entryURL: entry.entryURL,
                     loader: assetLoader,
+                    agentWorkingDirectory: agentWorkingDirectory,
                     sandboxConfig: sandboxConfig,
                     onStateChange: { state = $0 },
                     onContentHeightChange: { measured in
@@ -1106,7 +1132,7 @@ struct InteractivePageInlineCard: View {
                 .frame(height: contentHeight)
             } else {
                 inlineNotice(
-                    message: "This page couldn't be displayed safely, so it wasn't shown.",
+                    message: "This page is in a folder that can't be opened here.",
                     canReload: false
                 )
             }
@@ -1134,6 +1160,11 @@ struct InteractivePageInlineCard: View {
                 }
                 .font(Typography.app(DesignTokens.Text.PillDetail.size, .semibold))
                 .foregroundStyle(Palette.brand)
+            } else if let onSave {
+                Button("Save", action: onSave)
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size, .semibold))
+                    .foregroundStyle(Palette.brand)
+                    .accessibilityIdentifier("interactive-page-inline-save")
             }
         }
         .padding(DesignTokens.Space.screenInset)

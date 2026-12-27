@@ -43,6 +43,7 @@ struct ChatFileViewer: View {
     var source: (any ChatFileRangeSource)? = nil
     var preloadedData: Data? = nil
     var pageAssetLoader: InteractivePageAssetLoader? = nil
+    var agentWorkingDirectory: String? = nil
     var limits: ChatFileLimits = .default
     var saveTrigger: Int = 0
     var shareTrigger: Int = 0
@@ -173,7 +174,9 @@ struct ChatFileViewer: View {
             InteractivePageView(
                 file: file,
                 controls: $controls,
-                assetLoader: effectivePageAssetLoader
+                assetLoader: effectivePageAssetLoader,
+                agentWorkingDirectory: agentWorkingDirectory,
+                onSave: (state.rawBytes != nil || effectiveSource != nil) ? { triggerSave() } : nil
             )
 
         case .markdown(let text):

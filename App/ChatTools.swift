@@ -854,6 +854,7 @@ struct ChatToolsPanel<Terminal: View>: View {
                     file: file,
                     controls: $tools.viewerControls,
                     preloadedData: fixtureData,
+                    agentWorkingDirectory: agent?.workingDirectory,
                     saveTrigger: saveTrigger,
                     shareTrigger: shareTrigger
                 )
