@@ -1460,10 +1460,18 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(toggle.exists(within: 6), "Chat should offer the right tools toggle")
         toggle.tap()
         let panel = app.descendants(matching: .any)["chat-tools-panel"].firstMatch
-        XCTAssertTrue(panel.exists(within: 6), "the right tools panel should open")
-        let promptsTab = app.buttons["chat-tool-prompts"].firstMatch
-        XCTAssertTrue(promptsTab.exists(within: 6), "the right tools panel should offer Prompts")
-        promptsTab.tap()
+        XCTAssertTrue(panel.exists(within: 6), "the side panel should open")
+        let promptsTab = app.buttons["side-panel-tab-tool:prompts"].firstMatch
+        if promptsTab.exists {
+            promptsTab.tap()
+        } else {
+            let promptsRow = app.buttons["side-panel-open-prompts"].firstMatch
+            if !promptsRow.exists(within: 3) {
+                app.buttons["side-panel-plus"].firstMatch.tap()
+            }
+            XCTAssertTrue(promptsRow.exists(within: 6), "the side panel start page should offer Your messages")
+            promptsRow.tap()
+        }
         return (app, panel)
     }
 

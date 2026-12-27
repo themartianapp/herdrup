@@ -690,6 +690,8 @@ struct RootView: View {
                 // glass, which the gallery's material only approximates. Its last launch passes
                 // HERDR_WIDGET_ACTIVITY=end to clear it, so no later test runs under the banner.
                 .overlay(alignment: .bottom) { WidgetActivityProbe() }
+        case .fileViewers:
+            ChatFileViewerGallery()
         case .scroll:
             // A REAL SwiftTerm pane (not a stub) fed 200 lines of scrollback, so the
             // HerdrUITests swipe exercises the actual library scroll path — the only
@@ -7603,6 +7605,21 @@ struct TerminalPaneContent: View {
         showTool(.preview)
         tools.open(path, agent: agent, client: client)
     }
+
+    private func openChatFileItem(_ file: ChatFile) {
+        if showingTopics { setMode(.chat) }
+        tools.openChatFile(file)
+        saveSidePanelMemory()
+    }
+
+    private var chatFileSourceProvider: @Sendable (ChatFile) -> (any ChatFileRangeSource)? {
+        let client = self.client
+        let agent = self.agent
+        return { _ in
+            guard let agent else { return nil }
+            return HerdrClientChatFileSource(client: client, agent: agent)
+        }
+    }
     /// Whether the per-agent prompt history sheet is currently presented from the More menu
     /// fallback (when the right toolbar is not reachable); held here so it stays mounted across
     /// transient `transcript_unsupported` refusals.
@@ -8035,6 +8052,8 @@ struct TerminalPaneContent: View {
                         // The rows the composer grew over are not on screen (prompt history's
                         // read once seen). Through the environment: the chat itself does not redraw.
                         .environment(\.chatComposerCover, composerCover)
+                        .environment(\.openChatFile, openChatFileItem)
+                        .environment(\.chatFileSourceProvider, chatFileSourceProvider)
                         .padding(.leading, topicsColumnInset)
                         // An open suggestion shows in the Inbox as soon as the list (or its
                         // `agent.topics.changed`) has it, before the transcript entry lands.
@@ -12990,7 +13009,7 @@ struct HtmlPreviewHarness: View {
 /// env `HERDR_SCREENSHOT_MOCK=<mode>` (one of the names `mode` parses; anything else is
 /// `list`), or the `-herdrScreenshotMock` launch argument, which also gives `list`.
 enum ScreenshotMock {
-    case onboarding, pairingGuidance, forkNotice, list, rosterStress, pane, settings, scroll, ccscroll, busyScroll, paging, backfill, keyframeHistory, keyframeHistoryRead, historyPaging, gram, resize, control, htmlPreview, widgets
+    case onboarding, pairingGuidance, forkNotice, list, rosterStress, pane, settings, scroll, ccscroll, busyScroll, paging, backfill, keyframeHistory, keyframeHistoryRead, historyPaging, gram, resize, control, htmlPreview, widgets, fileViewers
     case guestAccept, guest, guestPane, guestPaused, guestBlocked, guestOldHost
     // A guest's machine with several shared agents, one of them unavailable.
     case guestMachine
@@ -13062,6 +13081,7 @@ enum ScreenshotMock {
         // widget extension compiles — over a bright and a dark backdrop, so the layout
         // and its contrast can be LOOKED at. XCUITest cannot see a real Live Activity.
         case "widgets": return .widgets
+        case "fileviewers": return .fileViewers
         // `scroll` drives the omp scroll receipt: a real SwiftTerm pane seeded with 200
         // distinct lines of scrollback so a swipe visibly moves the content.
         case "scroll": return .scroll

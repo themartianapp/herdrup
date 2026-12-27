@@ -1,63 +1,6 @@
 import Foundation
 
-// MARK: - Wire models (`agent.files`, `agent.files_changed`, `pane.tool_requested`)
-
-/// Raw server item from `agent.files` (`SPEC-step2.md` §2).
-public struct AgentFileWireItem: Decodable, Equatable, Sendable {
-    public let id: String
-    public let title: String
-    public let path: String
-    public let kind: ChatFileKind
-    public let mime: String
-    public let size: Int?
-    public let namedUnixMs: UInt64
-    public let exists: Bool
-
-    enum CodingKeys: String, CodingKey {
-        case id, title, path, kind, mime, size, exists
-        case namedUnixMs = "named_unix_ms"
-    }
-
-    public func chatFile(paneId: String, hostId: String) -> ChatFile {
-        ChatFile(
-            id: id,
-            title: title.isEmpty ? SidePanelTab.fallbackTitle(for: path) : title,
-            path: path,
-            kind: kind,
-            mime: mime,
-            size: size,
-            namedAt: namedUnixMs,
-            exists: exists,
-            paneId: paneId,
-            hostId: hostId
-        )
-    }
-}
-
-/// One page returned by `agent.files`.
-public struct AgentFilesPage: Equatable, Sendable {
-    public let files: [ChatFile]
-    public let revision: UInt64
-    public let before: String?
-
-    public init(files: [ChatFile], revision: UInt64, before: String? = nil) {
-        self.files = files
-        self.revision = revision
-        self.before = before
-    }
-}
-
-struct AgentFilesParams: Encodable {
-    let target: String
-    let before: String?
-    let limit: Int?
-}
-
-struct AgentFilesWireResult: Decodable {
-    let files: [AgentFileWireItem]
-    let revision: UInt64
-    let before: String?
-}
+// MARK: - Wire events (`agent.files_changed`, `pane.tool_requested`)
 
 /// Notification pushed on `agent.files_changed`.
 public struct AgentFilesChangedEvent: Decodable, Equatable, Sendable {
@@ -180,7 +123,7 @@ public enum SidePanelTab: Identifiable, Equatable, Hashable, Sendable {
 
     public var systemImage: String {
         switch self {
-        case .file(let file): return file.kind.systemImage
+        case .file(let file): return file.kind.symbolName
         case .browser: return "globe"
         case .files: return "folder"
         case .prompts: return "clock.arrow.circlepath"
@@ -384,7 +327,13 @@ public struct SidePanelState: Equatable, Sendable {
     }
 
     /// Applies an agent-initiated `pane.tool_requested` event.
-    public mutating func applyToolRequest(_ event: PaneToolRequestEvent, paneId: String, hostId: String, agentName: String? = nil, nowMs: UInt64 = UInt64(Date().timeIntervalSince1970 * 1000)) {
+    public mutating func applyToolRequest(
+        _ event: PaneToolRequestEvent,
+        paneId: String,
+        hostId: String,
+        agentName: String? = nil,
+        nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) {
         if event.tool?.lowercased() == "browser" {
             let requestedURL = event.url?.trimmingCharacters(in: .whitespacesAndNewlines)
             let displayAgent = agentName?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -395,11 +344,11 @@ public struct SidePanelState: Equatable, Sendable {
             return
         }
         if let rawPath = event.path?.trimmingCharacters(in: .whitespacesAndNewlines), !rawPath.isEmpty {
-            let kind = ChatFileKind.infer(path: rawPath, mime: event.mime)
-            let mime = event.mime ?? ChatFileKind.inferMime(path: rawPath)
+            let kind = ChatFileKind.classify(path: rawPath, mime: event.mime)
+            let mime = event.mime ?? ChatFileKind.defaultMime(for: rawPath)
             let title = event.title?.trimmingCharacters(in: .whitespacesAndNewlines)
             let file = ChatFile(
-                id: ChatFileFallbackExtractor.stableID(paneId: paneId, path: rawPath),
+                id: ChatFile.stableID(paneId: paneId, path: rawPath),
                 title: (title?.isEmpty == false ? title! : SidePanelTab.fallbackTitle(for: rawPath)),
                 path: rawPath,
                 kind: kind,
@@ -534,243 +483,5 @@ public struct SidePanelMemoryStore: Equatable, Sendable {
             order.remove(at: idx)
         }
         order.append(key)
-    }
-}
-
-// MARK: - Fallback "Made in this chat" list extraction
-
-/// Extracts the "Made in this chat" file list from loaded transcript turns when the server
-/// does not advertise `agent_files` (`SPEC-step2.md` §2–3).
-///
-/// Rules:
-/// - Only inspects agent `.reply` items — never user prompts, never `.work` thoughts or tool steps.
-/// - One item per normalized path; the newest mention wins.
-/// - Returned newest first, with stable IDs for the same path in the same conversation.
-public enum ChatFileFallbackExtractor {
-    private static let richExtensions: Set<String> = [
-        "pdf", "png", "jpg", "jpeg", "gif", "webp", "heic", "svg",
-        "csv", "tsv", "xlsx", "xls", "ods",
-        "doc", "docx", "odt", "rtf",
-        "ppt", "pptx", "odp",
-        "mp3", "m4a", "wav", "ogg", "opus", "flac", "aac",
-        "mp4", "mov", "m4v", "webm", "mkv",
-        "html", "htm", "zip", "tar", "gz", "tgz", "7z",
-        "md", "mdx", "markdown", "txt", "json", "yaml", "yml", "toml", "xml",
-        "swift", "rs", "ts", "tsx", "js", "jsx", "py", "go", "rb", "sh", "css", "sql",
-    ]
-
-    public static func stableID(paneId: String, path: String) -> String {
-        // Deterministic FNV-1a 64-bit hash so IDs are stable across runs and processes.
-        var hash: UInt64 = 14695981039346656037
-        for byte in "\(paneId)\0\(path)".utf8 {
-            hash ^= UInt64(byte)
-            hash &*= 1099511628211
-        }
-        return String(format: "f-%016llx", hash)
-    }
-
-    public static func extract(
-        from turns: [TranscriptTurn],
-        paneId: String,
-        hostId: String,
-        limit: Int = 50
-    ) -> [ChatFile] {
-        guard limit > 0 else { return [] }
-        // Collect mentions in chronological order; later mentions overwrite earlier ones so newest wins.
-        var byPath: [String: (file: ChatFile, order: Int)] = [:]
-        var seq = 0
-
-        for turn in turns {
-            let turnTime = turn.startMs
-            for item in turn.items {
-                guard case .reply(_, let text, _) = item else { continue }
-                let mentions = extractMentions(from: text)
-                for mention in mentions {
-                    seq += 1
-                    let kind = ChatFileKind.infer(path: mention.path)
-                    let mime = ChatFileKind.inferMime(path: mention.path)
-                    let title = displayTitle(label: mention.label, path: mention.path)
-                    let file = ChatFile(
-                        id: stableID(paneId: paneId, path: mention.path),
-                        title: title,
-                        path: mention.path,
-                        kind: kind,
-                        mime: mime,
-                        size: nil,
-                        namedAt: turnTime,
-                        exists: true,
-                        paneId: paneId,
-                        hostId: hostId
-                    )
-                    byPath[mention.path] = (file: file, order: seq)
-                }
-            }
-        }
-
-        let sorted = byPath.values
-            .sorted { lhs, rhs in
-                if lhs.file.namedAt != rhs.file.namedAt {
-                    return lhs.file.namedAt > rhs.file.namedAt
-                }
-                return lhs.order > rhs.order
-            }
-            .prefix(limit)
-            .map(\.file)
-        return Array(sorted)
-    }
-
-    private struct Mention {
-        let path: String
-        let label: String?
-    }
-
-    private static func extractMentions(from text: String) -> [Mention] {
-        var results: [Mention] = []
-        var seenInReply: Set<String> = []
-
-        func record(_ rawPath: String, label: String? = nil) {
-            guard let normalized = normalizeLocalPath(rawPath) else { return }
-            if seenInReply.insert(normalized).inserted {
-                results.append(Mention(path: normalized, label: label))
-            }
-        }
-
-        // 1. Markdown images and links: ![alt](target) and [label](target)
-        let nsText = text as NSString
-        if let regex = markdownLinkRegex {
-            let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
-            for match in matches {
-                let labelRange = match.range(at: 1)
-                let targetRange = match.range(at: 2)
-                guard targetRange.location != NSNotFound else { continue }
-                let rawTarget = nsText.substring(with: targetRange)
-                let label = labelRange.location != NSNotFound ? nsText.substring(with: labelRange) : nil
-                record(rawTarget, label: label)
-            }
-        }
-
-        // 2. Existing ChatFileLinks spans (code/text/image paths).
-        for span in ChatFileLinks.scanSpans(in: text) {
-            record(span.path)
-        }
-
-        // 3. Extended media/document/archive tokens (e.g. `report.pdf`, `/tmp/orders.xlsx`, `video.mp4`).
-        if let regex = richTokenRegex {
-            let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
-            for match in matches {
-                let token = nsText.substring(with: match.range)
-                record(token)
-            }
-        }
-
-        return results
-    }
-
-    private static let markdownLinkRegex = try? NSRegularExpression(
-        pattern: #"!?\[([^\]]*)\]\(([^)\s]+(?:\s+[^)"]+)?)(?:\s+"[^"]*")?\)"#
-    )
-
-    private static let richTokenRegex = try? NSRegularExpression(
-        pattern: #"(?:^|(?<=[\s(\[`"']))(\.?/?[A-Za-z0-9_.\-/]+\.[A-Za-z0-9]{2,6})(?=$|[\s)\]`,;:'"!?])"#
-    )
-
-    private static func normalizeLocalPath(_ raw: String) -> String? {
-        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if s.hasPrefix("<"), s.hasSuffix(">"), s.count >= 2 {
-            s = String(s.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        guard !s.isEmpty, s.utf8.count <= 4096, !ChatFilePolicy.hasControlOrBidiChars(s) else { return nil }
-        let lower = s.lowercased()
-        if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("data:")
-            || lower.hasPrefix("mailto:") || lower.hasPrefix("javascript:") || lower.hasPrefix("blob:")
-            || s.hasPrefix("//") || s.hasPrefix("#") || s.hasPrefix("~") || s.contains("\\") {
-            return nil
-        }
-        if lower.hasPrefix("file://") {
-            let rest = s.dropFirst(7)
-            guard let slash = rest.firstIndex(of: "/") else { return nil }
-            let host = rest[..<slash]
-            if !host.isEmpty && host.lowercased() != "localhost" { return nil }
-            s = String(rest[slash...])
-        }
-        if let hash = s.firstIndex(of: "#") { s = String(s[..<hash]) }
-        if let query = s.firstIndex(of: "?") { s = String(s[..<query]) }
-        if ChatFilePolicy.isWindowsDrivePath(s) { return nil }
-
-        let isAbsolute = s.hasPrefix("/")
-        var body = isAbsolute ? String(s.dropFirst()) : s
-        while body.hasPrefix("./") { body = String(body.dropFirst(2)) }
-        let segments = body.split(separator: "/").map(String.init)
-        guard !segments.isEmpty else { return nil }
-        for seg in segments {
-            if seg == "." || seg == ".." || seg.hasPrefix(".") { return nil }
-        }
-        guard let base = segments.last,
-              let dot = base.lastIndex(of: "."),
-              dot != base.startIndex else { return nil }
-        let ext = base[base.index(after: dot)...].lowercased()
-        guard richExtensions.contains(ext) else { return nil }
-        let normalized = (isAbsolute ? "/" : "") + segments.joined(separator: "/")
-        if isAbsolute, ChatFilePolicy.isBlockedSystemPath(normalized) { return nil }
-        if ChatFilePolicy.isSecretFilename(base) { return nil }
-        return normalized
-    }
-
-    private static func displayTitle(label: String?, path: String) -> String {
-        if let label = label?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !label.isEmpty,
-           !label.contains("/"),
-           label.count <= 60 {
-            return label
-        }
-        let name = path.split(separator: "/").last.map(String.init) ?? path
-        if let dot = name.lastIndex(of: "."), dot != name.startIndex {
-            let stem = String(name[..<dot])
-                .replacingOccurrences(of: "-", with: " ")
-                .replacingOccurrences(of: "_", with: " ")
-                .trimmingCharacters(in: .whitespaces)
-            if !stem.isEmpty { return stem }
-        }
-        return name
-    }
-}
-
-// MARK: - Subtitle formatting ("PDF, today", "Table, yesterday", "Video, Thursday")
-
-public enum ChatFileSubtitleFormatting {
-    public static func subtitle(
-        for file: ChatFile,
-        now: Date = Date(),
-        calendar: Calendar = .current
-    ) -> String {
-        let kindLabel = file.kind.displayLabel
-        guard file.namedAt > 0 else { return kindLabel }
-        let date = Date(timeIntervalSince1970: Double(file.namedAt) / 1000.0)
-        return "\(kindLabel), \(relativeDay(for: date, now: now, calendar: calendar))"
-    }
-
-    public static func relativeDay(
-        for date: Date,
-        now: Date = Date(),
-        calendar: Calendar = .current
-    ) -> String {
-        if calendar.isDate(date, inSameDayAs: now) {
-            return "today"
-        }
-        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
-           calendar.isDate(date, inSameDayAs: yesterday) {
-            return "yesterday"
-        }
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        if let weekAgo = calendar.date(byAdding: .day, value: -6, to: now),
-           date >= weekAgo, date <= now {
-            formatter.dateFormat = "EEEE"
-            return formatter.string(from: date)
-        }
-        let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: now)
-        formatter.dateFormat = sameYear ? "MMM d" : "MMM d, yyyy"
-        return formatter.string(from: date)
     }
 }

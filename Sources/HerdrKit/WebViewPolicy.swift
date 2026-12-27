@@ -95,4 +95,169 @@ public enum WebViewPolicy {
     public static func javaScriptEnabled(in defaults: UserDefaults) -> Bool {
         defaults.bool(forKey: javaScriptDefaultsKey)
     }
+
+    // MARK: - Interactive Agent Pages (Step 3, herdrup#1552)
+
+    /// Per-token WebKit content-rule-list JSON for an interactive agent page loaded at
+    /// `herdrup-page://<token>/...`.
+    ///
+    /// Fail-closed: returns `nil` if `token` is not a valid 128-bit lowercase hex token.
+    /// Blocks every network scheme (`http`, `https`, `ws`, `wss`, `ftp`, `ftps`, `file`)
+    /// AND blocks every `herdrup-page://` origin EXCEPT the page's own `<token>`, so one
+    /// page cannot read sibling assets from another open page. `data:` and `blob:` stay
+    /// untouched for inline assets and worker-free script/media blobs permitted by CSP.
+    public static func interactivePageRuleListJSON(token: String) -> String? {
+        guard InteractivePageToken.isValid(token) else { return nil }
+        return """
+        [
+          {"trigger":{"url-filter":"^https?://"},"action":{"type":"block"}},
+          {"trigger":{"url-filter":"^wss?://"},"action":{"type":"block"}},
+          {"trigger":{"url-filter":"^ftps?://"},"action":{"type":"block"}},
+          {"trigger":{"url-filter":"^file:"},"action":{"type":"block"}},
+          {"trigger":{"url-filter":"^herdrup-page://"},"action":{"type":"block"}},
+          {"trigger":{"url-filter":"^herdrup-page://\(token)/"},"action":{"type":"ignore-previous-rules"}}
+        ]
+        """
+    }
+
+    /// Strict Content-Security-Policy for an interactive agent page served on its
+    /// per-token `herdrup-page://<token>` origin (SPEC-step3-4 §2 & §8.1).
+    ///
+    /// Returns `nil` if `token` is invalid.
+    public static func interactivePageCSP(token: String) -> String? {
+        guard let origin = InteractivePagePolicy.origin(token: token) else { return nil }
+        return [
+            "default-src 'none'",
+            "script-src \(origin) 'unsafe-inline' blob:",
+            "style-src \(origin) 'unsafe-inline'",
+            "img-src \(origin) data: blob:",
+            "font-src \(origin) data:",
+            "media-src \(origin) data: blob:",
+            "connect-src 'none'",
+            "frame-src 'none'",
+            "worker-src 'none'",
+            "object-src 'none'",
+            "base-uri 'none'",
+            "form-action 'none'",
+            "webrtc 'block'",
+        ].joined(separator: "; ")
+    }
+
+    /// Security response headers attached to every `herdrup-page://<token>/...` response
+    /// (SPEC-step3-4 §2 & §8.1).
+    public static func interactivePageHeaders(
+        token: String,
+        mimeType: String,
+        contentLength: Int
+    ) -> [String: String]? {
+        guard let csp = interactivePageCSP(token: token), contentLength >= 0 else { return nil }
+        let contentType: String
+        if mimeType.hasPrefix("text/")
+            || mimeType == "application/javascript"
+            || mimeType == "application/json"
+            || mimeType == "image/svg+xml"
+        {
+            contentType = "\(mimeType); charset=utf-8"
+        } else {
+            contentType = mimeType
+        }
+        return [
+            "Content-Type": contentType,
+            "Content-Length": String(contentLength),
+            "Content-Security-Policy": csp,
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+            "X-DNS-Prefetch-Control": "off",
+            "Permissions-Policy": "camera=(), microphone=(), geolocation=(), display-capture=(), usb=(), serial=(), bluetooth=(), payment=()",
+            "Cross-Origin-Resource-Policy": "same-origin",
+            "Cache-Control": "no-store",
+        ]
+    }
+
+    /// Pre-load script injected at document start in all frames of an interactive page
+    /// (SPEC-step3-4 §8.1 & §9.1).
+    ///
+    /// Removes `RTCPeerConnection` / `webkitRTCPeerConnection` / `mozRTCPeerConnection` /
+    /// `RTCDataChannel` / `RTCSessionDescription` / `RTCIceCandidate`, guards child-frame
+    /// accessors (`contentWindow`, `contentDocument`, `window.frames`) so a script cannot
+    /// grab a fresh constructor from a synchronously inserted `about:blank` iframe, and
+    /// neuters `navigator.sendBeacon` and `window.open` as defence in depth.
+    ///
+    /// Known engine limitation (SPEC-step3-4 §9.1): iOS `WKWebView` exposes no public
+    /// engine-level WebRTC kill switch (unlike WebKitGTK's `enable-webrtc = false` or
+    /// WebView2's command-line flag), and `webrtc 'block'` in CSP is ignored by WebKit.
+    /// A determined script may still reach a fresh child realm via indexed `window[0]` on
+    /// an `innerHTML`-created `about:blank` iframe before child document-start scripts run.
+    /// Because of this residual DNS/UDP signalling channel, the page handler strictly limits
+    /// readable files to web-typed assets inside the page's own directory (no dotfiles, no
+    /// secret names, no symlinks).
+    public static let interactivePageHardeningScript = """
+    (function(){
+      'use strict';
+      var blocked = [
+        'RTCPeerConnection',
+        'webkitRTCPeerConnection',
+        'mozRTCPeerConnection',
+        'RTCDataChannel',
+        'RTCSessionDescription',
+        'RTCIceCandidate'
+      ];
+      function stripWebRTC(win) {
+        if (!win) return;
+        for (var i = 0; i < blocked.length; i++) {
+          try {
+            Object.defineProperty(win, blocked[i], {
+              value: undefined,
+              writable: false,
+              configurable: false
+            });
+          } catch (_) {}
+        }
+      }
+      stripWebRTC(window);
+      var frameProtos = [
+        typeof HTMLIFrameElement !== 'undefined' ? HTMLIFrameElement.prototype : null,
+        typeof HTMLFrameElement !== 'undefined' ? HTMLFrameElement.prototype : null,
+        typeof HTMLObjectElement !== 'undefined' ? HTMLObjectElement.prototype : null
+      ];
+      for (var p = 0; p < frameProtos.length; p++) {
+        var proto = frameProtos[p];
+        if (!proto) continue;
+        try {
+          Object.defineProperty(proto, 'contentWindow', {
+            get: function() { return null; },
+            configurable: false
+          });
+        } catch (_) {}
+        try {
+          Object.defineProperty(proto, 'contentDocument', {
+            get: function() { return null; },
+            configurable: false
+          });
+        } catch (_) {}
+      }
+      try {
+        Object.defineProperty(window, 'frames', {
+          get: function() { return Object.freeze([]); },
+          configurable: false
+        });
+      } catch (_) {}
+      try {
+        Object.defineProperty(window, 'open', {
+          value: function() { return null; },
+          writable: false,
+          configurable: false
+        });
+      } catch (_) {}
+      try {
+        if (window.navigator) {
+          Object.defineProperty(window.navigator, 'sendBeacon', {
+            value: function() { return false; },
+            writable: false,
+            configurable: false
+          });
+        }
+      } catch (_) {}
+    })();
+    """
 }

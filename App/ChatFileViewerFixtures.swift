@@ -1,0 +1,496 @@
+#if DEBUG
+import Foundation
+import HerdrKit
+import SwiftUI
+import UIKit
+
+/// Invented, self-contained UI fixtures for photographing `ChatFileCard`, `ChatFileThumbnail`,
+/// and every `ChatFileViewer` kind/state on iPhone and iPad (`ScreenshotMock.fileViewers`).
+///
+/// Launch with `HERDR_SCREENSHOT_MOCK=fileviewers` and optional
+/// `HERDR_FILE_VIEWER_FIXTURE=<name>` to show a single fixture directly.
+enum ChatFileViewerFixtureName: String, CaseIterable, Identifiable {
+    case cardsAndThumbnails = "cards-and-thumbnails"
+    case pdfReport = "pdf-report"
+    case sheetCSV = "sheet-csv"
+    case svgDiagram = "svg-diagram"
+    case imageSample = "image-sample"
+    case textMarkdown = "text-markdown"
+    case textSource = "text-source"
+    case audioSample = "audio-sample"
+    case brokenFile = "broken-file"
+    case unsupportedArchive = "unsupported-archive"
+
+    var id: String { rawValue }
+}
+
+struct ChatFileViewerGallery: View {
+    @State private var selectedFixture: ChatFileViewerFixtureName = {
+        if let raw = UITestConfig.environment["HERDR_FILE_VIEWER_FIXTURE"],
+           let parsed = ChatFileViewerFixtureName(rawValue: raw)
+        {
+            return parsed
+        }
+        return .cardsAndThumbnails
+    }()
+    @State private var controls: [ViewerControl] = []
+
+    var body: some View {
+        VStack(spacing: 0) {
+            fixtureStage
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(alignment: .bottom) {
+                    if !controls.isEmpty {
+                        floatingControlsBar
+                            .padding(.bottom, DesignTokens.Space.screenInset)
+                    }
+                }
+        }
+        .background(Palette.ground.ignoresSafeArea())
+        .accessibilityIdentifier("chat-file-viewer-gallery-\(selectedFixture.rawValue)")
+    }
+
+    @ViewBuilder
+    private var fixtureStage: some View {
+        switch selectedFixture {
+        case .cardsAndThumbnails:
+            cardsAndThumbnailsFixture
+        case .pdfReport:
+            ChatFileViewer(
+                file: Self.pdfFile,
+                controls: $controls,
+                preloadedData: Self.makeSamplePDF()
+            )
+        case .sheetCSV:
+            ChatFileViewer(
+                file: Self.csvFile,
+                controls: $controls,
+                preloadedData: Data(Self.sampleCSV.utf8)
+            )
+        case .svgDiagram:
+            ChatFileViewer(
+                file: Self.svgFile,
+                controls: $controls,
+                preloadedData: Data(Self.sampleSVGWithScript.utf8)
+            )
+        case .imageSample:
+            ChatFileViewer(
+                file: Self.pngFile,
+                controls: $controls,
+                preloadedData: Self.makeSamplePNG()
+            )
+        case .textMarkdown:
+            ChatFileViewer(
+                file: Self.markdownFile,
+                controls: $controls,
+                preloadedData: Data(Self.sampleMarkdown.utf8)
+            )
+        case .textSource:
+            ChatFileViewer(
+                file: Self.sourceFile,
+                controls: $controls,
+                preloadedData: Data(Self.sampleSwift.utf8)
+            )
+        case .audioSample:
+            ChatFileViewer(
+                file: Self.audioFile,
+                controls: $controls,
+                preloadedData: Self.makeSampleWAV()
+            )
+        case .brokenFile:
+            ChatFileViewer(
+                file: Self.brokenPDFFile,
+                controls: $controls,
+                preloadedData: Data("corrupted-not-a-pdf-header".utf8)
+            )
+        case .unsupportedArchive:
+            ChatFileViewer(
+                file: Self.archiveFile,
+                controls: $controls,
+                preloadedData: Data([0x50, 0x4B, 0x03, 0x04, 0x14, 0x00])
+            )
+        }
+    }
+
+    private var cardsAndThumbnailsFixture: some View {
+        let pdfBytes = Self.makeSamplePDF()
+        let csvBytes = Data(Self.sampleCSV.utf8)
+        let pngBytes = Self.makeSamplePNG()
+        let now = Date(timeIntervalSince1970: 1_766_850_000)
+
+        return ScrollView {
+            VStack(alignment: .leading, spacing: DesignTokens.Space.screenInset) {
+                Text("REPLY CARDS")
+                    .font(Typography.microLabel)
+                    .foregroundStyle(Palette.textFaint)
+
+                VStack(alignment: .leading, spacing: DesignTokens.Space.stackMedium) {
+                    ChatFileCard(file: Self.pdfFile, pageCount: 2, previewData: pdfBytes)
+                    ChatFileCard(file: Self.csvFile, previewData: csvBytes)
+                    ChatFileCard(file: Self.docxFile)
+                    ChatFileCard(file: Self.slidesFile)
+                    ChatFileCard(file: Self.audioFile, durationSeconds: 18)
+                    ChatFileCard(file: Self.videoFile, durationSeconds: 42)
+                    ChatFileCard(file: Self.archiveFile)
+                }
+
+                Rectangle().fill(Palette.hairlineQuiet).frame(height: DesignTokens.Size.hairline)
+
+                Text("MADE IN THIS CHAT")
+                    .font(Typography.microLabel)
+                    .foregroundStyle(Palette.textFaint)
+
+                LazyVGrid(
+                    columns: [
+                        GridItem(.flexible(), spacing: DesignTokens.Space.stackLarge),
+                        GridItem(.flexible(), spacing: DesignTokens.Space.stackLarge),
+                    ],
+                    spacing: DesignTokens.Space.screenInset
+                ) {
+                    tileCell(file: Self.pdfFile, data: pdfBytes, subtitle: Self.pdfFile.startPageSubtitle(now: now))
+                    tileCell(file: Self.csvFile, data: csvBytes, subtitle: Self.csvFile.startPageSubtitle(now: now))
+                    tileCell(file: Self.pngFile, data: pngBytes, subtitle: Self.pngFile.startPageSubtitle(now: now))
+                    tileCell(file: Self.videoFile, data: nil, subtitle: Self.videoFile.startPageSubtitle(durationSeconds: 42, now: now))
+                }
+            }
+            .padding(DesignTokens.Space.screenInset)
+        }
+    }
+
+    private func tileCell(file: ChatFile, data: Data?, subtitle: String) -> some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.stackSmall) {
+            ChatFileThumbnail(file: file, style: .tile, data: data)
+            Text(file.title)
+                .font(Typography.app(DesignTokens.Text.PillName.size, .semibold))
+                .foregroundStyle(Palette.text)
+                .lineLimit(1)
+            Text(subtitle)
+                .font(Typography.app(DesignTokens.Text.CardSubtitle.size))
+                .foregroundStyle(Palette.textDim)
+                .lineLimit(1)
+        }
+    }
+
+    /// Minimal floating capsule bar showing the `ViewerControl`s reported by `ChatFileViewer`.
+    private var floatingControlsBar: some View {
+        HStack(spacing: DesignTokens.Space.stackMedium) {
+            ForEach(controls) { control in
+                Button {
+                    control.run()
+                } label: {
+                    HStack(spacing: DesignTokens.Space.stackTight) {
+                        if !control.icon.isEmpty {
+                            Image(systemName: control.icon)
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        if let value = control.value {
+                            Text(value)
+                                .font(Typography.app(DesignTokens.Text.PillDetail.size, .medium))
+                                .monospacedDigit()
+                        }
+                    }
+                    .foregroundStyle(control.disabled ? Palette.textFaint : Palette.text)
+                    .padding(.horizontal, DesignTokens.Space.stackMedium)
+                    .frame(height: DesignTokens.Size.control)
+                }
+                .buttonStyle(.plain)
+                .disabled(control.disabled)
+                .accessibilityLabel(control.label)
+            }
+        }
+        .padding(.horizontal, DesignTokens.Space.stackMedium)
+        .background(Palette.surfaceRaised, in: Capsule())
+        .overlay(Capsule().strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
+        .accessibilityIdentifier("chat-file-viewer-controls")
+    }
+
+    // MARK: - Invented Fixture Metadata & Generators
+
+    private static let nowMs: Int64 = 1_766_850_000_000
+
+    private static let pdfFile = ChatFile(
+        id: "fix-pdf",
+        title: "Shop report December",
+        path: "reports/shop-report-december.pdf",
+        kind: .pdf,
+        mime: "application/pdf",
+        size: 48_200,
+        namedAt: nowMs,
+        exists: true,
+        paneId: "%1",
+        hostId: "fixture"
+    )
+
+    private static let csvFile = ChatFile(
+        id: "fix-csv",
+        title: "Orders December",
+        path: "data/orders-december.csv",
+        kind: .sheet,
+        mime: "text/csv",
+        size: 12_480,
+        namedAt: nowMs - 86_400_000,
+        exists: true,
+        paneId: "%1",
+        hostId: "fixture"
+    )
+
+    private static let docxFile = ChatFile(
+        id: "fix-docx",
+        title: "Seasonal catalog brief",
+        path: "docs/seasonal-catalog-brief.docx",
+        kind: .document,
+        mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        size: 84_100,
+        namedAt: nowMs,
+        exists: true,
+        paneId: "%1",
+        hostId: "fixture"
+    )
+
+    private static let slidesFile = ChatFile(
+        id: "fix-slides",
+        title: "Quarterly review deck",
+        path: "decks/quarterly-review.pptx",
+        kind: .slides,
+        mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        size: 1_240_000,
+        namedAt: nowMs,
+        exists: true,
+        paneId: "%1",
+        hostId: "fixture"
+    )
+
+    private static let svgFile = ChatFile(
+        id: "fix-svg",
+        title: "Sales sparkline",
+        path: "charts/sales-sparkline.svg",
+        kind: .image,
+        mime: "image/svg+xml",
+        size: 1_200,
+        namedAt: nowMs,
+        exists: true,
+        paneId: "%1",
+        hostId: "fixture"
+    )
+
+    private static let pngFile = ChatFile(
+        id: "fix-png",
+        title: "Shelf layout",
+        path: "images/shelf-layout.png",
+        kind: .image,
+        mime: "image/png",
+        size: 24_000,
+        namedAt: nowMs,
+        exists: true,
+        paneId: "%1",
+        hostId: "fixture"
+    )
+
+    private static let markdownFile = ChatFile(
+        id: "fix-md",
+        title: "Release notes.md",
+        path: "docs/release-notes.md",
+        kind: .text,
+        mime: "text/markdown",
+        size: 1_820,
+        namedAt: nowMs,
+        exists: true,
+        paneId: "%1",
+        hostId: "fixture"
+    )
+
+    private static let sourceFile = ChatFile(
+        id: "fix-swift",
+        title: "OrderSummary.swift",
+        path: "Sources/OrderSummary.swift",
+        kind: .text,
+        mime: "text/plain",
+        size: 940,
+        namedAt: nowMs,
+        exists: true,
+        paneId: "%1",
+        hostId: "fixture"
+    )
+
+    private static let audioFile = ChatFile(
+        id: "fix-audio",
+        title: "Store chime sample",
+        path: "audio/store-chime.wav",
+        kind: .audio,
+        mime: "audio/wav",
+        size: 64_044,
+        namedAt: nowMs,
+        exists: true,
+        paneId: "%1",
+        hostId: "fixture"
+    )
+
+    private static let videoFile = ChatFile(
+        id: "fix-video",
+        title: "Studio video",
+        path: "clips/studio-video.mp4",
+        kind: .video,
+        mime: "video/mp4",
+        size: 6_400_000,
+        namedAt: nowMs - 3 * 86_400_000,
+        exists: true,
+        paneId: "%1",
+        hostId: "fixture"
+    )
+
+    private static let brokenPDFFile = ChatFile(
+        id: "fix-broken",
+        title: "Damaged export",
+        path: "reports/damaged-export.pdf",
+        kind: .pdf,
+        mime: "application/pdf",
+        size: 26,
+        namedAt: nowMs,
+        exists: true,
+        paneId: "%1",
+        hostId: "fixture"
+    )
+
+    private static let archiveFile = ChatFile(
+        id: "fix-zip",
+        title: "export-bundle.zip",
+        path: "dist/export-bundle.zip",
+        kind: .archive,
+        mime: "application/zip",
+        size: 2_450_000,
+        namedAt: nowMs,
+        exists: true,
+        paneId: "%1",
+        hostId: "fixture"
+    )
+
+    static let sampleCSV: String = {
+        var lines = ["Date,Product,Category,Quantity,Paid"]
+        let products = [
+            ("Gift box, large", "Bundles", "€45"),
+            ("Gift box, small", "Bundles", "€25"),
+            ("Ceramic mug", "Home", "€18"),
+            ("Candle set", "Home", "€25"),
+            ("Linen apron", "Kitchen", "€32"),
+        ]
+        for day in 1...30 {
+            let item = products[(day - 1) % products.count]
+            lines.append("\(day) Dec,\"\(item.0)\",\(item.1),\((day % 4) + 1),\(item.2)")
+        }
+        return lines.joined(separator: "\n")
+    }()
+
+    private static let sampleSVGWithScript = """
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 140">
+      <script>window.alert('blocked')</script>
+      <rect x="0" y="0" width="320" height="140" rx="12" fill="#1D2038"/>
+      <rect x="28" y="80" width="36" height="40" rx="6" fill="#454B75"/>
+      <rect x="84" y="64" width="36" height="56" rx="6" fill="#454B75"/>
+      <rect x="140" y="50" width="36" height="70" rx="6" fill="#5A6194"/>
+      <rect x="196" y="38" width="36" height="82" rx="6" fill="#A79FF5"/>
+      <rect x="252" y="20" width="36" height="100" rx="6" fill="#7A6FF0"/>
+    </svg>
+    """
+
+    private static let sampleMarkdown = """
+    # December summary
+
+    December was the strongest month of the year. Gift boxes made up almost half of all sales.
+
+    - **Total sales:** €12,480
+    - **Orders:** 312
+    - **Average order:** €40
+
+    ## Next steps
+
+    Order gift boxes earlier next quarter so stock stays ahead of weekend demand.
+    """
+
+    private static let sampleSwift = """
+    struct OrderSummary: Equatable {
+        let month: String
+        let orderCount: Int
+        let totalCents: Int
+
+        var averageCents: Int {
+            guard orderCount > 0 else { return 0 }
+            return totalCents / orderCount
+        }
+    }
+    """
+
+    /// Generates a real 2-page PDF in memory so `PDFKit` renders pages and text search works.
+    static func makeSamplePDF() -> Data {
+        let bounds = CGRect(x: 0, y: 0, width: 612, height: 792)
+        let renderer = UIGraphicsPDFRenderer(bounds: bounds)
+        return renderer.pdfData { ctx in
+            let titleAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 28, weight: .bold),
+                .foregroundColor: UIColor.label,
+            ]
+            let subtitleAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 14, weight: .regular),
+                .foregroundColor: UIColor.secondaryLabel,
+            ]
+            let bodyAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 15, weight: .regular),
+                .foregroundColor: UIColor.label,
+            ]
+
+            ctx.beginPage()
+            "Shop report".draw(at: CGPoint(x: 56, y: 56), withAttributes: titleAttrs)
+            "December 2026".draw(at: CGPoint(x: 56, y: 94), withAttributes: subtitleAttrs)
+            "December was the strongest month of the year. Gift boxes made up almost half of all sales."
+                .draw(in: CGRect(x: 56, y: 140, width: 500, height: 80), withAttributes: bodyAttrs)
+
+            ctx.beginPage()
+            "Best sellers".draw(at: CGPoint(x: 56, y: 56), withAttributes: titleAttrs)
+            "Gift box, large — 96 sold\nGift box, small — 71 sold\nCandle set — 64 sold\nCeramic mug — 58 sold"
+                .draw(in: CGRect(x: 56, y: 112, width: 500, height: 160), withAttributes: bodyAttrs)
+        }
+    }
+
+    private static func makeSamplePNG() -> Data {
+        let size = CGSize(width: 480, height: 300)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let image = renderer.image { ctx in
+            UIColor(red: 0.11, green: 0.13, blue: 0.22, alpha: 1).setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            UIColor(red: 0.48, green: 0.44, blue: 0.94, alpha: 1).setFill()
+            UIBezierPath(roundedRect: CGRect(x: 40, y: 60, width: 400, height: 180), cornerRadius: 16).fill()
+        }
+        return image.pngData() ?? Data()
+    }
+
+    /// Generates a valid 1-second 16-bit PCM mono WAV sine tone (440 Hz) in memory.
+    private static func makeSampleWAV() -> Data {
+        let sampleRate: UInt32 = 16_000
+        let sampleCount = Int(sampleRate)
+        let dataSize = UInt32(sampleCount * 2)
+        var data = Data()
+        func appendLE<T: FixedWidthInteger>(_ v: T) {
+            var le = v.littleEndian
+            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+        }
+        data.append(contentsOf: "RIFF".utf8)
+        appendLE(UInt32(36 + dataSize))
+        data.append(contentsOf: "WAVE".utf8)
+        data.append(contentsOf: "fmt ".utf8)
+        appendLE(UInt32(16))
+        appendLE(UInt16(1)) // PCM
+        appendLE(UInt16(1)) // mono
+        appendLE(sampleRate)
+        appendLE(sampleRate * 2)
+        appendLE(UInt16(2))
+        appendLE(UInt16(16))
+        data.append(contentsOf: "data".utf8)
+        appendLE(dataSize)
+        for i in 0..<sampleCount {
+            let t = Double(i) / Double(sampleRate)
+            let sample = Int16(sin(2.0 * .pi * 440.0 * t) * 8000.0)
+            appendLE(sample)
+        }
+        return data
+    }
+}
+#endif

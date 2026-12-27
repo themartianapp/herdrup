@@ -102,12 +102,17 @@ struct SidePanelStartPage: View {
     }
 
     private func fileCard(_ file: ChatFile, now: Date) -> some View {
-        let subtitle = ChatFileSubtitleFormatting.subtitle(for: file, now: now)
+        let subtitle = file.startPageSubtitle(now: now)
+        #if DEBUG
+        let previewData = SidePanelFixture.current?.preloadedData(for: file)
+        #else
+        let previewData: Data? = nil
+        #endif
         return Button {
             onOpenFile(file)
         } label: {
             VStack(alignment: .leading, spacing: Space.stackSmall) {
-                ChatFileThumbnail(file: file)
+                ChatFileThumbnail(file: file, style: .tile, data: previewData)
                 VStack(alignment: .leading, spacing: Space.stackTight) {
                     Text(file.title)
                         .font(Typography.app(TypeStyle.PillName.size, .semibold))

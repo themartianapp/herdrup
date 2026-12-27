@@ -193,7 +193,7 @@ struct DocumentCommentStage<Content: View>: View {
     }
 
     private var inferredCurrentPage: Int {
-        if let indicator = viewerControls.first(where: { $0.id == "page-indicator" }),
+        if let indicator = viewerControls.first(where: { $0.id == "pdf-page" || $0.id == "page-indicator" }),
            let raw = indicator.value?.split(separator: " ").first,
            let parsed = Int(raw), parsed >= 1 {
             return parsed

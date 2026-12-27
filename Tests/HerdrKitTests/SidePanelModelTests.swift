@@ -11,14 +11,14 @@ final class SidePanelModelTests: XCTestCase {
         title: String,
         path: String,
         kind: ChatFileKind = .pdf,
-        namedAt: UInt64 = 1_766_850_000_000
+        namedAt: Int64 = 1_766_850_000_000
     ) -> ChatFile {
         ChatFile(
             id: id,
             title: title,
             path: path,
             kind: kind,
-            mime: ChatFileKind.inferMime(path: path),
+            mime: ChatFileKind.defaultMime(for: path),
             size: 12_340,
             namedAt: namedAt,
             exists: true,
@@ -230,7 +230,7 @@ final class SidePanelModelTests: XCTestCase {
         let entries = try JSONDecoder().decode([TranscriptEntry].self, from: Data(json.utf8))
         let turns = TranscriptGrouping.turns(entries)
 
-        let files = ChatFileFallbackExtractor.extract(from: turns, paneId: "w1:p1", hostId: "host-a")
+        let files = ChatFile.extractFromTurns(turns, paneId: "w1:p1", hostId: "host-a")
         let paths = files.map(\.path)
 
         // Never includes user prompt, thinking, tool step, external URL, or traversal.
@@ -249,7 +249,7 @@ final class SidePanelModelTests: XCTestCase {
         XCTAssertEqual(paths.last, "reports/orders.xlsx")
 
         // Stable IDs for the same conversation and path.
-        let filesAgain = ChatFileFallbackExtractor.extract(from: turns, paneId: "w1:p1", hostId: "host-a")
+        let filesAgain = ChatFile.extractFromTurns(turns, paneId: "w1:p1", hostId: "host-a")
         XCTAssertEqual(files.map(\.id), filesAgain.map(\.id))
 
         // Inferred kinds.
@@ -263,14 +263,14 @@ final class SidePanelModelTests: XCTestCase {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
         let now = Date(timeIntervalSince1970: 1_766_850_000) // 2025-12-27 UTC
-        let todayMs = UInt64(now.timeIntervalSince1970 * 1000)
-        let yesterdayMs = UInt64(now.addingTimeInterval(-86_400).timeIntervalSince1970 * 1000)
+        let todayMs = Int64(now.timeIntervalSince1970 * 1000)
+        let yesterdayMs = Int64(now.addingTimeInterval(-86_400).timeIntervalSince1970 * 1000)
 
         let pdfToday = sampleFile(id: "1", title: "Shop report", path: "shop.pdf", kind: .pdf, namedAt: todayMs)
         let sheetYesterday = sampleFile(id: "2", title: "Orders", path: "orders.xlsx", kind: .sheet, namedAt: yesterdayMs)
 
-        XCTAssertEqual(ChatFileSubtitleFormatting.subtitle(for: pdfToday, now: now, calendar: calendar), "PDF, today")
-        XCTAssertEqual(ChatFileSubtitleFormatting.subtitle(for: sheetYesterday, now: now, calendar: calendar), "Table, yesterday")
+        XCTAssertEqual(pdfToday.startPageSubtitle(now: now, calendar: calendar), "PDF, today")
+        XCTAssertEqual(sheetYesterday.startPageSubtitle(now: now, calendar: calendar), "Table, yesterday")
     }
 
     func testStreamLineDecoding() throws {

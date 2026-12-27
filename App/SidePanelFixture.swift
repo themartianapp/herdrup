@@ -24,9 +24,9 @@ enum SidePanelFixture {
 
     var files: [ChatFile] {
         let now = Date()
-        let todayMs = UInt64(now.timeIntervalSince1970 * 1000)
-        let yesterdayMs = UInt64(now.addingTimeInterval(-86_400).timeIntervalSince1970 * 1000)
-        let threeDaysAgoMs = UInt64(now.addingTimeInterval(-3 * 86_400).timeIntervalSince1970 * 1000)
+        let todayMs = Int64(now.timeIntervalSince1970 * 1000)
+        let yesterdayMs = Int64(now.addingTimeInterval(-86_400).timeIntervalSince1970 * 1000)
+        let threeDaysAgoMs = Int64(now.addingTimeInterval(-3 * 86_400).timeIntervalSince1970 * 1000)
         return [
             ChatFile(
                 id: "fixture-shop-report",
@@ -55,9 +55,9 @@ enum SidePanelFixture {
             ChatFile(
                 id: "fixture-orders-december",
                 title: "Orders December",
-                path: "data/orders-december.xlsx",
+                path: "data/orders-december.csv",
                 kind: .sheet,
-                mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                mime: "text/csv",
                 size: 94_120,
                 namedAt: yesterdayMs,
                 exists: true,
@@ -77,6 +77,25 @@ enum SidePanelFixture {
                 hostId: "fixture"
             ),
         ]
+    }
+
+    func preloadedData(for file: ChatFile) -> Data? {
+        switch file.id {
+        case "fixture-shop-report":
+            return ChatFileViewerGallery.makeSamplePDF()
+        case "fixture-orders-december":
+            return Data(ChatFileViewerGallery.sampleCSV.utf8)
+        case "fixture-shop-website":
+            return Data("""
+            <!doctype html>
+            <html><head><meta charset="utf-8"><title>Shop</title></head>
+            <body style="font-family:-apple-system,sans-serif;padding:24px;background:#13162A;color:#F5F5FA;">
+            <h1>December shop</h1><p>Gift boxes and winter collection.</p>
+            </body></html>
+            """.utf8)
+        default:
+            return nil
+        }
     }
 
     func apply(to tools: ChatTools) {

@@ -1474,12 +1474,13 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
     public let gitmootMessageShow: Bool
     /// `mcp.grant.{create,update,list,revoke}`: scoped multi-agent grants for AI apps.
     public let mcpGrants: Bool
-    /// `agent.files` and `agent.files_changed`: files made or named in a chat conversation.
-    public let agentFiles: Bool
-    /// `fs.stat_file` and `fs.read_range`: chunked ranged file reads.
+    /// `fs.stat_file` and `fs.read_range`: bounded range reads with version checks for
+    /// large documents, spreadsheets, PDFs, audio, and video.
     public let fsReadRange: Bool
     /// `site.*` live loopback site proxy and `site.list_changed` events (`herdr#1056`).
     public let siteProxy: Bool
+    /// `agent.files` and `agent.files_changed`: list of files named or sent by an agent.
+    public let agentFiles: Bool
 
     enum CodingKeys: String, CodingKey {
         case liveHandoff = "live_handoff"
@@ -1522,9 +1523,9 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         case paneHibernation = "pane_hibernation"
         case gitmootMessageShow = "gitmoot_message_show"
         case mcpGrants = "mcp_grants"
-        case agentFiles = "agent_files"
         case fsReadRange = "fs_read_range"
         case siteProxy = "site_proxy"
+        case agentFiles = "agent_files"
     }
 
     public init(from decoder: Decoder) throws {
@@ -1572,9 +1573,9 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         paneHibernation = try c.decodeIfPresent(Bool.self, forKey: .paneHibernation) ?? false
         gitmootMessageShow = try c.decodeIfPresent(Bool.self, forKey: .gitmootMessageShow) ?? false
         mcpGrants = try c.decodeIfPresent(Bool.self, forKey: .mcpGrants) ?? false
-        agentFiles = try c.decodeIfPresent(Bool.self, forKey: .agentFiles) ?? false
         fsReadRange = try c.decodeIfPresent(Bool.self, forKey: .fsReadRange) ?? false
         siteProxy = try c.decodeIfPresent(Bool.self, forKey: .siteProxy) ?? false
+        agentFiles = try c.decodeIfPresent(Bool.self, forKey: .agentFiles) ?? false
     }
 }
 
@@ -1757,6 +1758,119 @@ public struct FileReadResult: Decodable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case path, name, size
         case dataBase64 = "data_base64"
+    }
+}
+
+/// Result of `fs.stat_file` (`type: "file_stat"`): metadata and opaque version token for
+/// range-based file reads.
+public struct FileStatResult: Decodable, Sendable, Equatable {
+    public let path: String
+    public let name: String
+    public let mime: String
+    public let size: UInt64
+    public let modifiedUnixMs: Int64
+    public let version: String
+
+    public init(
+        path: String,
+        name: String,
+        mime: String,
+        size: UInt64,
+        modifiedUnixMs: Int64,
+        version: String
+    ) {
+        self.path = path
+        self.name = name
+        self.mime = mime
+        self.size = size
+        self.modifiedUnixMs = modifiedUnixMs
+        self.version = version
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case path, name, mime, size, version
+        case modifiedUnixMs = "modified_unix_ms"
+    }
+}
+
+/// Result of `fs.read_range` (`type: "file_range"`): one bounded slice of a regular file.
+public struct FileRangeResult: Decodable, Sendable, Equatable {
+    public let offset: UInt64
+    public let bytesBase64: String
+    public let eof: Bool
+    public let size: UInt64
+    public let version: String
+
+    /// Decoded slice bytes, or `nil` if `bytesBase64` is malformed.
+    public var data: Data? { Data(base64Encoded: bytesBase64) }
+
+    public init(
+        offset: UInt64,
+        bytesBase64: String,
+        eof: Bool,
+        size: UInt64,
+        version: String
+    ) {
+        self.offset = offset
+        self.bytesBase64 = bytesBase64
+        self.eof = eof
+        self.size = size
+        self.version = version
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case offset, eof, size, version
+        case bytesBase64 = "bytes_base64"
+    }
+}
+
+/// One file item returned by `agent.files`.
+public struct AgentFileItem: Decodable, Sendable, Equatable {
+    public let id: String
+    public let title: String
+    public let path: String
+    public let kind: String
+    public let mime: String
+    public let size: UInt64?
+    public let namedUnixMs: Int64
+    public let exists: Bool
+
+    public init(
+        id: String,
+        title: String,
+        path: String,
+        kind: String,
+        mime: String,
+        size: UInt64?,
+        namedUnixMs: Int64,
+        exists: Bool
+    ) {
+        self.id = id
+        self.title = title
+        self.path = path
+        self.kind = kind
+        self.mime = mime
+        self.size = size
+        self.namedUnixMs = namedUnixMs
+        self.exists = exists
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, path, kind, mime, size, exists
+        case namedUnixMs = "named_unix_ms"
+    }
+}
+
+/// Result of `agent.files`: files named or sent by an agent, newest first.
+public struct AgentFilesResult: Decodable, Sendable, Equatable {
+    public let files: [AgentFileItem]
+    public let revision: UInt64
+    public let before: String?
+
+    public init(files: [AgentFileItem], revision: UInt64, before: String? = nil) {
+        self.files = files
+        self.revision = revision
+        self.before = before
     }
 }
 

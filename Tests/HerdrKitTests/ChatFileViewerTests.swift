@@ -1,0 +1,352 @@
+import Foundation
+import XCTest
+@testable import HerdrKit
+
+final class ChatFileViewerTests: XCTestCase {
+
+    // MARK: - Helpers
+
+    private final class MockRangeSource: ChatFileRangeSource, @unchecked Sendable {
+        let supportsRange: Bool
+        let statResult: Result<FileStatResult, Error>
+        let rangeHandler: @Sendable (_ path: String, _ offset: UInt64, _ length: Int, _ version: String?) async throws -> FileRangeResult
+        let legacyResult: Result<Data, Error>
+        private let lock = NSLock()
+        private var recordedRanges: [(offset: UInt64, length: Int, version: String?)] = []
+        private var legacyCalls = 0
+
+        init(
+            supportsRange: Bool = true,
+            statResult: Result<FileStatResult, Error> = .failure(ChatFileLoadError.notFound),
+            rangeHandler: @escaping @Sendable (String, UInt64, Int, String?) async throws -> FileRangeResult = { _, _, _, _ in
+                throw ChatFileLoadError.notFound
+            },
+            legacyResult: Result<Data, Error> = .failure(ChatFileError.unsupportedFileType)
+        ) {
+            self.supportsRange = supportsRange
+            self.statResult = statResult
+            self.rangeHandler = rangeHandler
+            self.legacyResult = legacyResult
+        }
+
+        var supportsRangeRead: Bool { supportsRange }
+        var ranges: [(offset: UInt64, length: Int, version: String?)] { lock.withLock { recordedRanges } }
+        var legacyCallCount: Int { lock.withLock { legacyCalls } }
+
+        func stat(path: String) async throws -> FileStatResult {
+            try statResult.get()
+        }
+
+        func readRange(path: String, offset: UInt64, length: Int, version: String?) async throws -> FileRangeResult {
+            lock.withLock { recordedRanges.append((offset, length, version)) }
+            return try await rangeHandler(path, offset, length, version)
+        }
+
+        func readLegacy(path: String) async throws -> Data {
+            lock.withLock { legacyCalls += 1 }
+            return try legacyResult.get()
+        }
+    }
+
+    private func makeRangeSource(
+        bytes: Data,
+        mime: String = "application/pdf",
+        version: String = "v1",
+        mutatingVersionAfterChunk: Int? = nil
+    ) -> MockRangeSource {
+        let stat = FileStatResult(
+            path: "/work/report.pdf",
+            name: "report.pdf",
+            mime: mime,
+            size: UInt64(bytes.count),
+            modifiedUnixMs: 1_766_850_000_000,
+            version: version
+        )
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var n = 0
+            func next() -> Int { lock.withLock { n += 1; return n } }
+        }
+        let counter = Counter()
+        return MockRangeSource(
+            supportsRange: true,
+            statResult: .success(stat),
+            rangeHandler: { _, offset, length, reqVersion in
+                let callIndex = counter.next()
+                if let mutateAfter = mutatingVersionAfterChunk, callIndex > mutateAfter {
+                    return FileRangeResult(
+                        offset: offset,
+                        bytesBase64: "",
+                        eof: false,
+                        size: UInt64(bytes.count),
+                        version: "v2-changed"
+                    )
+                }
+                if let reqVersion, reqVersion != version {
+                    throw ChatFileLoadError.fileChanged
+                }
+                let start = Int(min(offset, UInt64(bytes.count)))
+                let end = min(bytes.count, start + max(0, length))
+                let slice = bytes.subdata(in: start..<end)
+                return FileRangeResult(
+                    offset: offset,
+                    bytesBase64: slice.base64EncodedString(),
+                    eof: end >= bytes.count,
+                    size: UInt64(bytes.count),
+                    version: version
+                )
+            }
+        )
+    }
+
+    // MARK: - Kinds & Classification
+
+    func testChatFileKindClassifiesAllSupportedExtensionsAndMimes() {
+        XCTAssertEqual(ChatFileKind.classify(path: "reports/shop-report.pdf"), .pdf)
+        XCTAssertEqual(ChatFileKind.classify(path: "charts/sales.svg"), .image)
+        XCTAssertEqual(ChatFileKind.classify(path: "photos/hero.png"), .image)
+        XCTAssertEqual(ChatFileKind.classify(path: "photos/pic.heic"), .image)
+        XCTAssertEqual(ChatFileKind.classify(path: "data/orders.csv"), .sheet)
+        XCTAssertEqual(ChatFileKind.classify(path: "data/orders.tsv"), .sheet)
+        XCTAssertEqual(ChatFileKind.classify(path: "data/budget.xlsx"), .sheet)
+        XCTAssertEqual(ChatFileKind.classify(path: "docs/proposal.docx"), .document)
+        XCTAssertEqual(ChatFileKind.classify(path: "docs/memo.rtf"), .document)
+        XCTAssertEqual(ChatFileKind.classify(path: "decks/review.pptx"), .slides)
+        XCTAssertEqual(ChatFileKind.classify(path: "decks/demo.key"), .slides)
+        XCTAssertEqual(ChatFileKind.classify(path: "audio/clip.mp3"), .audio)
+        XCTAssertEqual(ChatFileKind.classify(path: "audio/voice.m4a"), .audio)
+        XCTAssertEqual(ChatFileKind.classify(path: "audio/tone.wav"), .audio)
+        XCTAssertEqual(ChatFileKind.classify(path: "video/studio.mp4"), .video)
+        XCTAssertEqual(ChatFileKind.classify(path: "video/walkthrough.mov"), .video)
+        XCTAssertEqual(ChatFileKind.classify(path: "site/index.html"), .page)
+        XCTAssertEqual(ChatFileKind.classify(path: "Sources/App.swift"), .text)
+        XCTAssertEqual(ChatFileKind.classify(path: "Makefile"), .text)
+        XCTAssertEqual(ChatFileKind.classify(path: "dist/release.zip"), .archive)
+        XCTAssertEqual(ChatFileKind.classify(path: "bin/firmware.bin"), .other)
+
+        // MIME fallback when extension is absent
+        XCTAssertEqual(ChatFileKind.classify(path: "download", mime: "application/pdf"), .pdf)
+        XCTAssertEqual(ChatFileKind.classify(path: "download", mime: "audio/mpeg"), .audio)
+        XCTAssertEqual(ChatFileKind.classify(path: "download", mime: "video/mp4"), .video)
+        XCTAssertEqual(ChatFileKind.classify(path: "download", mime: "text/csv; charset=utf-8"), .sheet)
+        XCTAssertEqual(ChatFileKind.classify(path: "download", mime: "application/octet-stream"), .other)
+    }
+
+    func testChatFileSubtitlesAndFormatting() {
+        let now = Date(timeIntervalSince1970: 1_766_850_000)
+        let pdf = ChatFile.fromPath(
+            "reports/shop_report_december.pdf",
+            size: 184_320,
+            namedAt: Int64(now.timeIntervalSince1970 * 1000),
+            paneId: "%1",
+            hostId: "host-1"
+        )
+        XCTAssertEqual(pdf.title, "Shop report december")
+        XCTAssertEqual(pdf.cardSubtitle(pageCount: 2), "PDF, 2 pages")
+        XCTAssertEqual(pdf.cardSubtitle(pageCount: 1), "PDF, 1 page")
+        XCTAssertEqual(pdf.cardSubtitle(), "PDF, 180 KB")
+        XCTAssertEqual(pdf.startPageSubtitle(now: now), "PDF, today")
+
+        let video = ChatFile.fromPath(
+            "clips/studio-video.mp4",
+            namedAt: Int64((now.timeIntervalSince1970 - 86_400) * 1000),
+            paneId: "%1",
+            hostId: "host-1"
+        )
+        XCTAssertEqual(video.cardSubtitle(durationSeconds: 42), "Video, 0:42")
+        XCTAssertEqual(video.startPageSubtitle(durationSeconds: 42, now: now), "Video, 0:42, yesterday")
+        XCTAssertEqual(ChatFile.formattedDuration(3661), "1:01:01")
+    }
+
+    func testExtractFromReplyFindsSafeFilesAndRejectsUnsafePaths() {
+        let reply = """
+        I prepared [Shop report December](reports/shop-report.pdf) and `data/orders.csv`.
+        Ignore https://example.com/report.pdf, ../secret.pdf, .env, credentials.json, and /etc/passwd.
+        Updated reports/shop-report.pdf again at the end.
+        """
+        let files = ChatFile.extractFromReply(
+            text: reply,
+            paneId: "%2",
+            hostId: "host-1",
+            namedAt: 1_766_850_000_000
+        )
+        XCTAssertEqual(files.map(\.path), ["reports/shop-report.pdf", "data/orders.csv"])
+        XCTAssertEqual(files.first?.title, "Shop report December")
+        XCTAssertEqual(files.first?.kind, .pdf)
+        XCTAssertEqual(files.last?.kind, .sheet)
+    }
+
+    // MARK: - Wire Decoding
+
+    func testServerCapabilitiesDecodesNewFlagsAndDefaultsToFalse() throws {
+        let presentJSON = Data(#"{"fs_read_range":true,"agent_files":true}"#.utf8)
+        let present = try JSONDecoder().decode(ServerCapabilities.self, from: presentJSON)
+        XCTAssertTrue(present.fsReadRange)
+        XCTAssertTrue(present.agentFiles)
+
+        let absentJSON = Data(#"{}"#.utf8)
+        let absent = try JSONDecoder().decode(ServerCapabilities.self, from: absentJSON)
+        XCTAssertFalse(absent.fsReadRange)
+        XCTAssertFalse(absent.agentFiles)
+    }
+
+    func testWireResultsDecodeStatRangeAndAgentFiles() throws {
+        let statJSON = Data(#"{"path":"/work/a.pdf","name":"a.pdf","mime":"application/pdf","size":2048,"modified_unix_ms":1766850000000,"version":"ino1:2048:1766850000000"}"#.utf8)
+        let stat = try JSONDecoder().decode(FileStatResult.self, from: statJSON)
+        XCTAssertEqual(stat.size, 2048)
+        XCTAssertEqual(stat.version, "ino1:2048:1766850000000")
+
+        let rangeJSON = Data(#"{"offset":0,"bytes_base64":"JVBERi0xLjQ=","eof":true,"size":8,"version":"ino1:8:1"}"#.utf8)
+        let range = try JSONDecoder().decode(FileRangeResult.self, from: rangeJSON)
+        XCTAssertEqual(range.data, Data("%PDF-1.4".utf8))
+        XCTAssertTrue(range.eof)
+
+        let filesJSON = Data(#"{"files":[{"id":"f1","title":"Shop report","path":"/work/report.pdf","kind":"pdf","mime":"application/pdf","size":12345,"named_unix_ms":1766850000000,"exists":true}],"revision":7,"before":"cursor-1"}"#.utf8)
+        let list = try JSONDecoder().decode(AgentFilesResult.self, from: filesJSON)
+        XCTAssertEqual(list.revision, 7)
+        XCTAssertEqual(list.before, "cursor-1")
+        XCTAssertEqual(list.files.count, 1)
+        let chatFile = ChatFile(item: list.files[0], paneId: "%1", hostId: "h1")
+        XCTAssertEqual(chatFile.kind, .pdf)
+        XCTAssertEqual(chatFile.size, 12345)
+    }
+
+    // MARK: - Reading, Ranges, Limits, Fallback & Broken Files
+
+    func testReadAllAssemblesMultiChunkRangeRead() async throws {
+        let payload = Data("%PDF-1.4\n".utf8) + Data(repeating: 0x41, count: 2500)
+        let source = makeRangeSource(bytes: payload, mime: "application/pdf", version: "v1")
+        let file = ChatFile.fromPath("/work/report.pdf", paneId: "%1", hostId: "h1")
+
+        let loaded = try await ChatFileReader.readAll(file: file, source: source, chunkSize: 1000)
+        XCTAssertEqual(loaded.data, payload)
+        XCTAssertTrue(loaded.usedRangeAPI)
+        XCTAssertEqual(loaded.version, "v1")
+        XCTAssertEqual(source.ranges.count, 3)
+        XCTAssertEqual(source.ranges.map(\.offset), [0, 1000, 2000])
+        XCTAssertEqual(source.ranges.map(\.version), ["v1", "v1", "v1"])
+    }
+
+    func testReadAllDetectsFileChangedMidStream() async {
+        let payload = Data("%PDF-1.4\n".utf8) + Data(repeating: 0x42, count: 2500)
+        let source = makeRangeSource(bytes: payload, mime: "application/pdf", version: "v1", mutatingVersionAfterChunk: 1)
+        let file = ChatFile.fromPath("/work/report.pdf", paneId: "%1", hostId: "h1")
+
+        do {
+            _ = try await ChatFileReader.readAll(file: file, source: source, chunkSize: 1000)
+            XCTFail("Expected fileChanged error")
+        } catch let error as ChatFileLoadError {
+            XCTAssertEqual(error, .fileChanged)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+    }
+
+    func testReadAllRefusesOversizedFileBeforeReadingRanges() async {
+        let stat = FileStatResult(
+            path: "/work/huge.pdf",
+            name: "huge.pdf",
+            mime: "application/pdf",
+            size: 100 * 1024 * 1024,
+            modifiedUnixMs: 1,
+            version: "v1"
+        )
+        let source = MockRangeSource(supportsRange: true, statResult: .success(stat))
+        let file = ChatFile.fromPath("/work/huge.pdf", paneId: "%1", hostId: "h1")
+
+        do {
+            _ = try await ChatFileReader.readAll(file: file, source: source)
+            XCTFail("Expected tooLarge error")
+        } catch let error as ChatFileLoadError {
+            guard case .tooLarge(let limit, let actual) = error else {
+                return XCTFail("Expected tooLarge, got \(error)")
+            }
+            XCTAssertEqual(limit, ChatFileLimits.default.maxPDFBytes)
+            XCTAssertEqual(actual, 100 * 1024 * 1024)
+            XCTAssertTrue(source.ranges.isEmpty, "Must not issue range reads when stat already exceeds limit")
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+    }
+
+    func testReadAllFallsBackToLegacyReaderWithLegacyLimits() async throws {
+        let csvData = Data("Date,Product,Paid\n1 Dec,Gift box,45\n".utf8)
+        let source = MockRangeSource(supportsRange: false, legacyResult: .success(csvData))
+        let file = ChatFile.fromPath("data/orders.csv", paneId: "%1", hostId: "h1")
+
+        let loaded = try await ChatFileReader.readAll(file: file, source: source)
+        XCTAssertEqual(loaded.data, csvData)
+        XCTAssertFalse(loaded.usedRangeAPI)
+        XCTAssertEqual(source.legacyCallCount, 1)
+
+        // Legacy host refusing PDF maps to clear upgrade message
+        let pdfSource = MockRangeSource(supportsRange: false, legacyResult: .failure(ChatFileError.unsupportedFileType))
+        let pdfFile = ChatFile.fromPath("reports/shop.pdf", paneId: "%1", hostId: "h1")
+        do {
+            _ = try await ChatFileReader.readAll(file: pdfFile, source: pdfSource)
+            XCTFail("Expected unsupportedOnLegacyHost")
+        } catch let error as ChatFileLoadError {
+            XCTAssertEqual(error, .unsupportedOnLegacyHost(.pdf))
+        }
+    }
+
+    func testValidateBytesRejectsBrokenPDFImageSVGAndBinaryText() {
+        // Broken PDF
+        XCTAssertThrowsError(
+            try ChatFileReader.validateBytes(Data("NOT A PDF".utf8), kind: .pdf, path: "a.pdf", mime: "application/pdf")
+        )
+        // Broken PNG
+        XCTAssertThrowsError(
+            try ChatFileReader.validateBytes(Data("not png bytes".utf8), kind: .image, path: "a.png", mime: "image/png")
+        )
+        // Binary NUL in CSV
+        XCTAssertThrowsError(
+            try ChatFileReader.validateBytes(Data([0x41, 0x00, 0x42]), kind: .sheet, path: "a.csv", mime: "text/csv")
+        )
+        // Malformed SVG
+        XCTAssertThrowsError(
+            try ChatFileReader.validateBytes(Data("<not-svg>".utf8), kind: .image, path: "a.svg", mime: "image/svg+xml")
+        )
+        // Valid SVG with script is still parseable and sanitized by SVGDiagram (script stripped)
+        let svgWithScript = #"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><script>alert(1)</script><rect width="100" height="50"/></svg>"#
+        XCTAssertNoThrow(
+            try ChatFileReader.validateBytes(Data(svgWithScript.utf8), kind: .image, path: "a.svg", mime: "image/svg+xml")
+        )
+        let sanitized = SVGDiagram.sanitize(svgWithScript)
+        XCTAssertNotNil(sanitized)
+        XCTAssertFalse(sanitized?.svg.contains("<script") ?? true)
+    }
+
+    // MARK: - Table Parser (CSV / TSV)
+
+    func testTableParserHandlesQuotedCommasNewlinesEscapesAndBOM() throws {
+        let csv = "\u{FEFF}Date,Product,Notes,Paid\r\n1 Dec,\"Gift box, large\",\"Line 1\nLine 2\",45\r\n2 Dec,\"Candle \"\"Gold\"\"\",Clean,25\r\n"
+        let doc = try ChatTableParser.parseDelimited(data: Data(csv.utf8), filename: "orders.csv")
+        XCTAssertFalse(doc.truncated)
+        XCTAssertEqual(doc.sheets.count, 1)
+        let sheet = doc.sheets[0]
+        XCTAssertEqual(sheet.headers, ["Date", "Product", "Notes", "Paid"])
+        XCTAssertEqual(sheet.rows.count, 2)
+        XCTAssertEqual(sheet.rows[0], ["1 Dec", "Gift box, large", "Line 1\nLine 2", "45"])
+        XCTAssertEqual(sheet.rows[1], ["2 Dec", "Candle \"Gold\"", "Clean", "25"])
+    }
+
+    func testTableParserDetectsTSVAndEnforcesLimits() throws {
+        let tsv = "Name\tSold\nLarge\t96\nSmall\t71\n"
+        let doc = try ChatTableParser.parseDelimited(data: Data(tsv.utf8), filename: "sales.tsv")
+        XCTAssertEqual(doc.sheets[0].headers, ["Name", "Sold"])
+        XCTAssertEqual(doc.sheets[0].rows, [["Large", "96"], ["Small", "71"]])
+
+        let tightLimits = ChatFileLimits(maxTableRows: 2, maxTableColumns: 2, maxTableCells: 100)
+        let manyRows = "A,B,C\n1,2,3\n4,5,6\n7,8,9\n"
+        let limited = ChatTableParser.parse(text: manyRows, limits: tightLimits)
+        XCTAssertTrue(limited.truncated)
+        XCTAssertEqual(limited.sheets[0].headers, ["A", "B"])
+        XCTAssertLessThanOrEqual(limited.sheets[0].rows.count, 2)
+    }
+
+    func testTableParserRejectsBinaryData() {
+        let binary = Data([0x50, 0x4B, 0x03, 0x04, 0x00, 0x14])
+        XCTAssertThrowsError(try ChatTableParser.parseDelimited(data: binary, filename: "corrupt.csv"))
+    }
+}

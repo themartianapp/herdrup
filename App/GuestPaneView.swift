@@ -363,6 +363,8 @@ struct GuestPaneView: View {
                                  guestTools: guestToolsCapable)
                         // Typing redraws this page; the chat skips it (`ChatView ==`).
                         .equatable()
+                        .environment(\.openChatFile, guestToolsCapable ? openChatFileItem : nil)
+                        .environment(\.chatFileSourceProvider, guestToolsCapable ? chatFileSourceProvider : nil)
                         // Open suggestions show in the chat from the list, before the transcript has them.
                         // Every list answer reaches the chat: the server's state wins over a local line.
                         .onAppear {
@@ -757,6 +759,22 @@ struct GuestPaneView: View {
         if showingTopics { tab = .chat }
         showTool(.preview)
         tools.open(path, agent: matchedAgent, client: client, isGuest: true)
+    }
+
+    private func openChatFileItem(_ file: ChatFile) {
+        guard guestToolsCapable else { return }
+        if showingTopics { tab = .chat }
+        tools.openChatFile(file)
+        saveSidePanelMemory()
+    }
+
+    private var chatFileSourceProvider: @Sendable (ChatFile) -> (any ChatFileRangeSource)? {
+        let client = self.client
+        let agent = self.matchedAgent
+        return { _ in
+            guard let agent else { return nil }
+            return HerdrClientChatFileSource(client: client, agent: agent)
+        }
     }
 
     private var chatToolsPanel: some View {

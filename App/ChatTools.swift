@@ -1,5 +1,6 @@
 import SwiftUI
 import HerdrKit
+import UniformTypeIdentifiers
 
 extension ChatTool {
     var icon: String {
@@ -87,8 +88,8 @@ final class ChatTools {
            cached.hostID == hostID {
             return cached.files
         }
-        let extracted = ChatFileFallbackExtractor.extract(
-            from: model.turns,
+        let extracted = ChatFile.extractFromTurns(
+            model.turns,
             paneId: paneID,
             hostId: hostID
         )
@@ -110,8 +111,8 @@ final class ChatTools {
         }
         loadingFiles = true
         defer { loadingFiles = false }
-        if let page = try? await client.agentFiles(target: paneID, hostId: hostID) {
-            serverFiles = page.files
+        if let page = try? await client.agentFiles(target: paneID) {
+            serverFiles = page.files.map { ChatFile(item: $0, paneId: paneID, hostId: hostID) }
             filesRevision = page.revision
         }
     }
@@ -279,13 +280,13 @@ final class ChatTools {
         }
         registerDocument(id: targetID, path: path)
         let chatFile = ChatFile(
-            id: ChatFileFallbackExtractor.stableID(paneId: agent?.paneID ?? "", path: path),
+            id: ChatFile.stableID(paneId: agent?.paneID ?? "", path: path),
             title: SidePanelTab.fallbackTitle(for: path),
             path: path,
-            kind: ChatFileKind.infer(path: path, mime: attachment?.message.file?.mime),
-            mime: attachment?.message.file?.mime ?? ChatFileKind.inferMime(path: path),
+            kind: ChatFileKind.classify(path: path, mime: attachment?.message.file?.mime),
+            mime: attachment?.message.file?.mime ?? ChatFileKind.defaultMime(for: path),
             size: attachment?.message.file.map { Int($0.size) },
-            namedAt: UInt64(Date().timeIntervalSince1970 * 1000),
+            namedAt: Int64(Date().timeIntervalSince1970 * 1000),
             exists: true,
             paneId: agent?.paneID ?? "",
             hostId: ""
@@ -387,13 +388,13 @@ final class ChatTools {
         path = file.name
         directory = agent?.cwd
         let mediaFile = ChatFile(
-            id: ChatFileFallbackExtractor.stableID(paneId: agent?.paneID ?? "", path: file.name),
+            id: ChatFile.stableID(paneId: agent?.paneID ?? "", path: file.name),
             title: SidePanelTab.fallbackTitle(for: file.name),
             path: file.name,
-            kind: ChatFileKind.infer(path: file.name, mime: file.mime),
+            kind: ChatFileKind.classify(path: file.name, mime: file.mime),
             mime: file.mime,
             size: Int(file.size),
-            namedAt: UInt64(Date().timeIntervalSince1970 * 1000),
+            namedAt: Int64(Date().timeIntervalSince1970 * 1000),
             exists: true,
             paneId: agent?.paneID ?? "",
             hostId: ""
@@ -468,6 +469,23 @@ struct ChatToolsPanel<Terminal: View>: View {
     let reuse: (String) -> Void
     @ViewBuilder let terminal: () -> Terminal
 
+    @State private var saveTrigger = 0
+    @State private var shareTrigger = 0
+    @State private var showLegacyExporter = false
+    @State private var legacyExportData = Data()
+    @State private var legacyExportFilename = "file"
+    @State private var legacyShareURL: URL?
+    @State private var showLegacyShareSheet = false
+
+    private var sourceProvider: @Sendable (ChatFile) -> (any ChatFileRangeSource)? {
+        let client = self.client
+        let agent = self.agent
+        return { _ in
+            guard let agent else { return nil }
+            return HerdrClientChatFileSource(client: client, agent: agent)
+        }
+    }
+
     private var resolvedFiles: [ChatFile] {
         if let serverFiles = tools.serverFiles {
             return serverFiles
@@ -490,7 +508,28 @@ struct ChatToolsPanel<Terminal: View>: View {
         .modifier(ChatToolsPanelChrome(isDocked: isDocked, shape: panelShape))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-tools-panel")
+        .environment(\.openChatFile) { file in
+            tools.openChatFile(file)
+            onSaveMemory?()
+        }
+        .environment(\.chatFileSourceProvider, sourceProvider)
         .gramFileViewer($tools.nativePreview)
+        .fileExporter(
+            isPresented: $showLegacyExporter,
+            document: ChatFileExportDocument(data: legacyExportData),
+            contentType: UTType(filenameExtension: (legacyExportFilename as NSString).pathExtension) ?? .data,
+            defaultFilename: legacyExportFilename
+        ) { _ in }
+        .sheet(isPresented: $showLegacyShareSheet, onDismiss: {
+            if let url = legacyShareURL, tools.inlineMedia?.url != url {
+                ChatFileTempStore.discard(url)
+            }
+            legacyShareURL = nil
+        }) {
+            if let url = legacyShareURL {
+                ChatFileShareSheet(url: url)
+            }
+        }
         .background { keyboardShortcuts }
         .task(id: paneID) {
             await tools.refreshAgentFiles(client: client, paneID: paneID, hostID: hostID)
@@ -539,7 +578,49 @@ struct ChatToolsPanel<Terminal: View>: View {
 
             HStack(spacing: Space.stackSmall) {
                 if let activeFile = tools.panel.activeTab?.file {
-                    ShareLink(item: activeFile.path, subject: Text(activeFile.title)) {
+                    if tools.hasLegacyPreview(for: activeFile),
+                       tools.versions.count > 1 || (tools.failure != nil && !tools.versions.isEmpty) {
+                        Menu {
+                            ForEach(tools.versions) { version in
+                                Button {
+                                    tools.versionID = version.id
+                                } label: {
+                                    let title = version.date.formatted(date: .abbreviated, time: .standard)
+                                    if tools.versionID == version.id {
+                                        Label(title, systemImage: "checkmark")
+                                    } else {
+                                        Text(title)
+                                    }
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "clock.arrow.circlepath")
+                                .font(.system(size: Size.icon - 2, weight: .medium))
+                                .foregroundStyle(Palette.textDim)
+                                .frame(width: Size.control, height: Size.control)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("Saved versions")
+                        .accessibilityIdentifier("side-panel-versions")
+                        .help("Saved versions")
+                    }
+
+                    Button {
+                        triggerActiveFileExport(activeFile, share: false)
+                    } label: {
+                        Image(systemName: "square.and.arrow.down")
+                            .font(.system(size: Size.icon - 2, weight: .medium))
+                            .foregroundStyle(Palette.textDim)
+                            .frame(width: Size.control, height: Size.control)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Save \(activeFile.title)")
+                    .accessibilityIdentifier("side-panel-save")
+                    .help("Save")
+
+                    Button {
+                        triggerActiveFileExport(activeFile, share: true)
+                    } label: {
                         Image(systemName: "square.and.arrow.up")
                             .font(.system(size: Size.icon - 2, weight: .medium))
                             .foregroundStyle(Palette.textDim)
@@ -717,18 +798,63 @@ struct ChatToolsPanel<Terminal: View>: View {
         }
     }
 
+    private func triggerActiveFileExport(_ file: ChatFile, share: Bool) {
+        if tools.hasLegacyPreview(for: file) {
+            if let mediaURL = tools.inlineMedia?.url {
+                if share {
+                    legacyShareURL = mediaURL
+                    showLegacyShareSheet = true
+                } else if let data = try? Data(contentsOf: mediaURL) {
+                    legacyExportData = data
+                    legacyExportFilename = file.filename
+                    showLegacyExporter = true
+                }
+                return
+            }
+            if let version = tools.versions.first(where: { $0.id == tools.versionID }) ?? tools.versions.first {
+                if share {
+                    if let url = try? ChatFileTempStore.writeTemp(data: version.data, filename: file.filename) {
+                        legacyShareURL = url
+                        showLegacyShareSheet = true
+                    }
+                } else {
+                    legacyExportData = version.data
+                    legacyExportFilename = file.filename
+                    showLegacyExporter = true
+                }
+            }
+            return
+        }
+        if share {
+            shareTrigger += 1
+        } else {
+            saveTrigger += 1
+        }
+    }
+
     @ViewBuilder
     private func fileStage(_ file: ChatFile) -> some View {
         if tools.hasLegacyPreview(for: file) {
             preview
         } else {
+            #if DEBUG
+            let fixtureData = SidePanelFixture.current?.preloadedData(for: file)
+            #else
+            let fixtureData: Data? = nil
+            #endif
             DocumentCommentStage(
                 file: file,
                 viewerControls: tools.viewerControls,
                 onSendComment: onSendComment
             ) {
-                ChatFileViewer(file: file, controls: $tools.viewerControls)
-                    .id(file.id)
+                ChatFileViewer(
+                    file: file,
+                    controls: $tools.viewerControls,
+                    preloadedData: fixtureData,
+                    saveTrigger: saveTrigger,
+                    shareTrigger: shareTrigger
+                )
+                .id(file.id)
             }
         }
     }

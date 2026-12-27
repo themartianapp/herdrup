@@ -27,6 +27,7 @@ public enum ChatFileError: Error, LocalizedError, Equatable, CustomStringConvert
     case pythonUnavailable
     case timedOut
     case cancelled
+    case fileChanged
     case remoteReadFailed(String)
 
     public var description: String {
@@ -75,6 +76,8 @@ public enum ChatFileError: Error, LocalizedError, Equatable, CustomStringConvert
             return "Timed out reading the file from the remote host."
         case .cancelled:
             return "File preview was cancelled."
+        case .fileChanged:
+            return "The file changed while it was being read."
         case .remoteReadFailed(let detail):
             return detail.isEmpty ? "Could not read file from the remote host." : "Could not read file: \(detail)"
         }
