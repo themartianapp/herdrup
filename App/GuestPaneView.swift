@@ -275,6 +275,7 @@ struct GuestPaneView: View {
     }
     /// iPhone, a topic open: the topic is its own screen, with its own "‹ Topics" and
     /// "Terminal" header, so the guest page's header, status row and tab strip step aside.
+    /// The status row comes back while the agent can't be reached: it says why the composer is off.
     private var topicFullScreen: Bool {
         sizeClass == .compact && showingTopics && topicsModel.topic(topicsModel.selectedTopicID) != nil
     }
@@ -293,6 +294,8 @@ struct GuestPaneView: View {
                     if showsGram || showsChat || showsTopics { tabStrip }
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { topChromeHeight = $0 }
+            } else if centerMessage != nil {
+                statusRow.padding(.top, 6).padding(.bottom, 8)
             }
             VStack(spacing: 0) {
                 ZStack(alignment: .bottom) {
@@ -331,10 +334,10 @@ struct GuestPaneView: View {
                         // Every list answer reaches the chat: the server's state wins over a local line.
                         .onAppear {
                             let chat = chatModel
-                            topicsModel.onListed = { open, requestedAt in
-                                chat.setListedSuggestions(open, requestedAt: requestedAt)
+                            topicsModel.onListed = { open, stale, requestedAt in
+                                chat.setListedSuggestions(open, stale: stale, requestedAt: requestedAt)
                             }
-                            chat.setListedSuggestions(topicsModel.suggestions, requestedAt: .distantPast)
+                            chat.setListedSuggestions(topicsModel.suggestions, stale: true, requestedAt: .distantPast)
                             // A started topic that ended before its first turn (gone from the
                             // list: a guest has no events): back to the Inbox and its suggestion.
                             topicsModel.onStartFailed = { _ in
