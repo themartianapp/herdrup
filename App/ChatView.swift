@@ -4350,7 +4350,7 @@ private struct ChatRowView: View, Equatable {
                 if openChatFile != nil {
                     let replyFiles = ChatFile.extractFromReply(
                         text: text,
-                        paneId: replyImageContext?.paneID ?? "",
+                        paneId: replyImageContext?.target ?? "",
                         hostId: ""
                     )
                     if !replyFiles.isEmpty {
