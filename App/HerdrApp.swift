@@ -97,6 +97,9 @@ struct RootView: View {
     @State private var transport: CitadelTransport?
     @State private var client: HerdrClient?
     @State private var credentials: SSHCredentials?
+    /// Self-contained offline demo session (`DemoTransport`). Never touches saved hosts,
+    /// Keychain, push, Live Activities, caches, or the network.
+    @State private var demoClient: HerdrClient?
     #if DEBUG
     @State private var mockDisconnected = false
     #endif
@@ -375,6 +378,16 @@ struct RootView: View {
                 onConnectOwnMachine: { connectOwnMachine() },
                 onLeave: { self.openGuest = nil })
             .id(openGuest.id)
+        } else if let demoClient {
+            TerminalHomeView(
+                client: demoClient,
+                onDisconnect: { leaveDemo() },
+                host: DemoTransport.hostLabel,
+                onTrustHostKey: { _ in false },
+                isDemo: true
+            )
+            .id("demo")
+            .transition(reduceMotion ? .opacity : .push(from: .trailing))
         } else if let client, let credentials, homeShown {
             TerminalHomeView(
                 client: client,
@@ -412,8 +425,9 @@ struct RootView: View {
         } else {
             // First launch on a device with nothing set up: sign in (1B) first, or set up
             // without an account, which is this list exactly as before.
-            AccountOnboardingGate {
+            AccountOnboardingGate(onTryDemo: { startDemo() }) {
                 ConnectView(onConnect: { connect($0) }, onOpenShared: { openGuest = $0 },
+                            onTryDemo: { startDemo() },
                             connecting: client == nil ? nil : credentials,
                             ownerSetupRequested: $ownerSetupRequested)
             }
@@ -575,7 +589,18 @@ struct RootView: View {
         case .account:
             AccountMockRoot()
         case .onboarding:
-            ConnectView { _ in }
+            if let demoClient {
+                TerminalHomeView(
+                    client: demoClient,
+                    onDisconnect: { leaveDemo() },
+                    host: DemoTransport.hostLabel,
+                    onTrustHostKey: { _ in false },
+                    isDemo: true
+                )
+                .id("demo")
+            } else {
+                ConnectView(onConnect: { _ in }, onTryDemo: { startDemo() })
+            }
         case .pairingGuidance:
             ZStack {
                 Palette.ground.ignoresSafeArea()
@@ -849,6 +874,19 @@ struct RootView: View {
         return saved?.label ?? creds.host
     }
 
+    private func startDemo() {
+        let newClient = HerdrClient(transport: DemoTransport())
+        withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .smooth(duration: 0.35)) {
+            demoClient = newClient
+        }
+    }
+
+    private func leaveDemo() {
+        withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .smooth(duration: 0.35)) {
+            demoClient = nil
+        }
+    }
+
     private func connect(_ picked: SSHCredentials) {
         // Reopen the herdr session last picked on this machine (#347). If it has stopped
         // since, the home view's session check switches back to the default one.
@@ -1103,6 +1141,8 @@ struct ConnectView: View {
     var onConnect: (SSHCredentials) -> Void
     /// Opens the home of a machine someone shared with this phone.
     var onOpenShared: (GuestAccess) -> Void = { _ in }
+    /// Opens the self-contained offline demo without touching saved hosts or the network.
+    var onTryDemo: (() -> Void)? = nil
     /// #377: the machine being connected to while the list is still on screen. Its row reads
     /// "Connecting…" with a spinner, and the other machine rows stop taking taps.
     var connecting: SSHCredentials? = nil
@@ -1135,9 +1175,20 @@ struct ConnectView: View {
     @ObservedObject private var devicePairing = DevicePairing.shared
     @State private var showingPairSheet = false
     @State private var pairChoice: PairChoice?
+    @State private var showingConnectSheet = false
+    @State private var connectChoice: ConnectChoice?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private enum PairChoice { case approve, qr }
+    private enum ConnectChoice { case scan, addHost, scanInvite }
+
+    private var isFirstRunEmpty: Bool {
+        savedHosts.hosts.isEmpty
+            && sharedMachines.isEmpty
+            && pairedEntries.isEmpty
+            && fromAccountHosts.isEmpty
+            && devicePairing.phase == .idle
+    }
 
     var body: some View {
         ZStack {
@@ -1145,45 +1196,55 @@ struct ConnectView: View {
             ScrollView {
                 VStack(spacing: 18) {
                     header
-                    if devicePairing.phase != .idle {
-                        pairCardSection
-                            .transition(AppMotion.opacityTransition)
-                    }
-                    if !pairedEntries.isEmpty {
-                        pairedSection
-                            .transition(AppMotion.opacityTransition)
-                    }
-                    if !fromAccountHosts.isEmpty {
-                        fromAccountSection
-                            .transition(AppMotion.opacityTransition)
-                    }
-                    if !savedList.isEmpty {
-                        savedHostsSection
-                            .transition(AppMotion.opacityTransition)
-                    }
-                    if sharedMachines.isEmpty {
-                        if savedHosts.hosts.isEmpty {
-                            emptyState
+                    if isFirstRunEmpty {
+                        VStack(spacing: 12) {
+                            connectComputerButton
+                            if let onTryDemo {
+                                tryDemoButton(action: onTryDemo)
+                            }
+                        }
+                        .padding(.top, 12)
+                    } else {
+                        if devicePairing.phase != .idle {
+                            pairCardSection
                                 .transition(AppMotion.opacityTransition)
                         }
-                        scanButton
-                        addHostButton
-                    } else {
-                        sharedSection
-                            .transition(AppMotion.opacityTransition)
-                        DisclosureGroup("Connect your own machine", isExpanded: $showingOwnerSetup) {
-                            VStack(spacing: 18) {
-                                emptyState
-                                scanButton
-                                addHostButton
-                            }
-                            .padding(.top, 12)
+                        if !pairedEntries.isEmpty {
+                            pairedSection
+                                .transition(AppMotion.opacityTransition)
                         }
-                        .foregroundStyle(Palette.text)
-                        .accessibilityIdentifier("owner-setup-disclosure")
+                        if !fromAccountHosts.isEmpty {
+                            fromAccountSection
+                                .transition(AppMotion.opacityTransition)
+                        }
+                        if !savedList.isEmpty {
+                            savedHostsSection
+                                .transition(AppMotion.opacityTransition)
+                        }
+                        if sharedMachines.isEmpty {
+                            if savedHosts.hosts.isEmpty {
+                                emptyState
+                                    .transition(AppMotion.opacityTransition)
+                            }
+                            scanButton
+                            addHostButton
+                        } else {
+                            sharedSection
+                                .transition(AppMotion.opacityTransition)
+                            DisclosureGroup("Connect your own machine", isExpanded: $showingOwnerSetup) {
+                                VStack(spacing: 18) {
+                                    emptyState
+                                    scanButton
+                                    addHostButton
+                                }
+                                .padding(.top, 12)
+                            }
+                            .foregroundStyle(Palette.text)
+                            .accessibilityIdentifier("owner-setup-disclosure")
+                        }
+                        // Someone shared an agent: their invite, as a QR code or a link.
+                        inviteButtons
                     }
-                    // Someone shared an agent: their invite, as a QR code or a link.
-                    inviteButtons
                 }
                 .animation(AppMotion.fade(reduceMotion: reduceMotion), value: savedHosts.hosts.map(\.id))
                 .animation(AppMotion.fade(reduceMotion: reduceMotion), value: sharedMachines.groups.map(\.id))
@@ -1216,6 +1277,70 @@ struct ConnectView: View {
             if let group = sharedMachines.groups.first(where: { $0.id == groupID }) {
                 openShared(group)
             }
+        }
+        .sheet(isPresented: $showingConnectSheet, onDismiss: {
+            switch connectChoice {
+            case .scan?: PairingRouter.shared.scan()
+            case .addHost?: editorTarget = .add
+            case .scanInvite?: showingInviteScan = true
+            case nil: break
+            }
+            connectChoice = nil
+        }) {
+            NavigationStack {
+                ZStack {
+                    Palette.ground.ignoresSafeArea()
+                    ScrollView {
+                        VStack(spacing: 18) {
+                            emptyState
+                            Button {
+                                connectChoice = .scan
+                                showingConnectSheet = false
+                            } label: {
+                                scanButtonLabel
+                            }
+                            .buttonStyle(.plain)
+                            Button {
+                                connectChoice = .addHost
+                                showingConnectSheet = false
+                            } label: {
+                                addHostButtonLabel
+                            }
+                            .buttonStyle(.plain)
+                            VStack(spacing: 10) {
+                                Button {
+                                    connectChoice = .scanInvite
+                                    showingConnectSheet = false
+                                } label: {
+                                    scanInviteButtonLabel
+                                }
+                                .buttonStyle(.plain)
+                                PasteButton(payloadType: String.self) { items in
+                                    Task { @MainActor in
+                                        showingConnectSheet = false
+                                        if let text = items.first { GuestInviteRouter.shared.open(text) }
+                                    }
+                                }
+                                .labelStyle(.titleAndIcon)
+                                .tint(Palette.surfaceRaised)
+                                .buttonBorderShape(.capsule)
+                                .controlSize(.regular)
+                                .accessibilityLabel("Paste invite link")
+                            }
+                        }
+                        .padding(22)
+                        .readableColumn()
+                    }
+                }
+                .navigationTitle("Connect your computer")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Done") { showingConnectSheet = false }
+                    }
+                }
+            }
+            .preferredColorScheme(.dark)
         }
         // "Pair this device": what was chosen runs once the sheet is gone (the QR scanner is
         // the root's sheet).
@@ -1389,6 +1514,40 @@ struct ConnectView: View {
         Rectangle().fill(Palette.hairlineQuiet).frame(height: 1).padding(.leading, 54)
     }
 
+    private var connectComputerButton: some View {
+        Button { showingConnectSheet = true } label: {
+            Text("Connect your computer")
+                .font(connectFont(16, .semibold))
+                .foregroundStyle(Palette.ground)
+                .frame(maxWidth: .infinity, minHeight: 50)
+                .background(Palette.text, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("connect-your-computer")
+    }
+
+    private func tryDemoButton(action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text("Try the demo")
+                .font(connectFont(15, .semibold))
+                .foregroundStyle(Palette.text)
+                .frame(maxWidth: .infinity, minHeight: 50)
+                .background(Palette.surface, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("try-demo")
+    }
+
+    private var scanInviteButtonLabel: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "qrcode.viewfinder").font(.system(size: 15, weight: .semibold))
+            Text("Scan invite").font(connectFont(15, .semibold))
+        }
+        .foregroundStyle(Palette.text)
+        .frame(maxWidth: .infinity, minHeight: 50)
+        .background(Palette.surface, in: Capsule())
+    }
+
     /// Someone shared an agent: scan their invite QR, or paste the link. Scan is a
     /// full-width button like Add host so it is easy to find; Paste is the smaller
     /// fallback. The system PasteButton reads the clipboard only when tapped, so there
@@ -1396,13 +1555,7 @@ struct ConnectView: View {
     private var inviteButtons: some View {
         VStack(spacing: 10) {
             Button { showingInviteScan = true } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "qrcode.viewfinder").font(.system(size: 15, weight: .semibold))
-                    Text("Scan invite").font(connectFont(15, .semibold))
-                }
-                .foregroundStyle(Palette.text)
-                .frame(maxWidth: .infinity, minHeight: 50)
-                .background(Palette.surface, in: Capsule())
+                scanInviteButtonLabel
             }
             .buttonStyle(.plain)
             PasteButton(payloadType: String.self) { items in
@@ -1418,15 +1571,19 @@ struct ConnectView: View {
         }
     }
 
+    private var scanButtonLabel: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "qrcode.viewfinder").font(.system(size: 16, weight: .semibold))
+            Text("Scan pairing code").font(connectFont(16, .semibold))
+        }
+        .foregroundStyle(Palette.ground)
+        .frame(maxWidth: .infinity, minHeight: 50)
+        .background(Palette.text, in: Capsule())
+    }
+
     private var scanButton: some View {
         Button { PairingRouter.shared.scan() } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "qrcode.viewfinder").font(.system(size: 16, weight: .semibold))
-                Text("Scan pairing code").font(connectFont(16, .semibold))
-            }
-            .foregroundStyle(Palette.ground)
-            .frame(maxWidth: .infinity, minHeight: 50)
-            .background(Palette.text, in: Capsule())
+            scanButtonLabel
         }
         .buttonStyle(.plain)
     }
@@ -1531,15 +1688,19 @@ struct ConnectView: View {
         .accessibilityIdentifier(identifier)
     }
 
+    private var addHostButtonLabel: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "plus").font(.system(size: 15, weight: .semibold))
+            Text("Add host").font(connectFont(15, .semibold))
+        }
+        .foregroundStyle(Palette.text)
+        .frame(maxWidth: .infinity, minHeight: 50)
+        .background(Palette.surface, in: Capsule())
+    }
+
     private var addHostButton: some View {
         Button { editorTarget = .add } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "plus").font(.system(size: 15, weight: .semibold))
-                Text("Add host").font(connectFont(15, .semibold))
-            }
-            .foregroundStyle(Palette.text)
-            .frame(maxWidth: .infinity, minHeight: 50)
-            .background(Palette.surface, in: Capsule())
+            addHostButtonLabel
         }
         .buttonStyle(.plain)
     }
@@ -2169,6 +2330,10 @@ struct TerminalHomeView: View {
     /// treated as live, the only safe reading. The DEBUG mock passes one so the
     /// stopped section has something to show.
     var livePaneIDs: Set<String>? = nil
+    /// True when backed by the self-contained offline `DemoTransport`: shows the
+    /// demo banner with one-tap exit and skips persistence, Live Activities, fork
+    /// probes, push deep-links, and first-run tutorials.
+    var isDemo: Bool = false
 
     /// How often the connected agent list is re-fetched to stay live. Five seconds is
     /// the production default, and the cadence whenever no live status stream is open
@@ -2499,6 +2664,7 @@ struct TerminalHomeView: View {
     /// product sessions. Suppress the one-time tutorial for every current and future
     /// mock mode so a clean simulator cannot cover the surface a test is measuring.
     private var shouldShowFirstRunGesturesHelp: Bool {
+        if isDemo { return false }
         #if DEBUG
         ScreenshotMock.mode == nil
         #else
@@ -2747,6 +2913,7 @@ struct TerminalHomeView: View {
     /// loaded so the swipe roster + identity resolve. Opens best-effort even if the agent has since
     /// gone (the pane then shows its exited state). Consumes the target so it fires once.
     private func applyDeepLink(afterLoad: Bool = false) {
+        guard !isDemo else { return }
         guard let paneID = push.pendingPaneID else { return }
         // The load that just finished may be held in the coalescing window; the push
         // opens against it.
@@ -2777,6 +2944,7 @@ struct TerminalHomeView: View {
     /// the onChange path (app already up) AND post-load (a cold-launch tap set the flag
     /// before this view existed). Leaving it armed lets a later trigger re-invoke it.
     private func openGramIfPending() {
+        guard !isDemo else { return }
         guard push.pendingGram else { return }
         // The fork notice (a fullScreenCover) is up: don't switch under it; its
         // onDismiss re-invokes this once it's gone.
@@ -3841,6 +4009,7 @@ struct TerminalHomeView: View {
         // freshly-connected session reflects its agents right away. A no-op when the
         // user has Live Activities off — the controller guards that.
         .onChange(of: fullList, initial: true) { _, list in
+            guard !isDemo else { return }
             LiveActivityController.shared.update(LiveActivityController.state(from: list))
         }
         // If the daemon lacks the fork features, surface the advisory notice. Only a
@@ -3848,20 +4017,26 @@ struct TerminalHomeView: View {
         // probeFork). If a cover is already up (e.g. the first-run gestures sheet the
         // onAppear below opens), DEFER — the sheet's onDismiss drains it.
         .task {
+            guard !isDemo else { return }
             guard await client.probeFork() == .notFork else { return }
             if activeCover == nil { showForkNotice = true } else { pendingForkNotice = true }
         }
         .onAppear {
+            guard !isDemo else { return }
             sessionTerminals.attach(hostKey: hostKey, isDefaultSession: session == nil)
         }
         .onAppear {
+            guard !isDemo else { return }
             seedFromSessionCache()
             seedFromContentCache()
         }
-        .task { await watchSessions() }
+        .task {
+            guard !isDemo else { return }
+            await watchSessions()
+        }
         // Prompt history: initial fetch, live `prompt_log.changed` stream, and 30 s backstop poll.
         .task(id: scenePhase != .background) {
-            guard scenePhase != .background else { return }
+            guard !isDemo, scenePhase != .background else { return }
             if let saved = try? await client.machineStatuses() {
                 promptLogSavedMachines = saved
             }
@@ -4417,8 +4592,10 @@ struct TerminalHomeView: View {
                     toggleAgentSearch()
                 }
             }
-            SectionBarButton(icon: "plus", label: "New agent") { activeCover = .newAgent }
-            promptLogButton(identifier: "prompt-log-button")
+            if !isDemo {
+                SectionBarButton(icon: "plus", label: "New agent") { activeCover = .newAgent }
+                promptLogButton(identifier: "prompt-log-button")
+            }
         }
     }
 
@@ -4476,12 +4653,43 @@ struct TerminalHomeView: View {
                          identifier: "agents-back", action: onDisconnect)
     }
 
+    /// Neutral banner shown at the top of the offline demo workspace with a one-tap exit.
+    private var demoBanner: some View {
+        HStack(spacing: 12) {
+            Text("Demo mode · sample data")
+                .font(Typography.app(13, .medium))
+                .foregroundStyle(Palette.textDim)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            Button("Leave demo") { onDisconnect() }
+                .font(Typography.app(13, .semibold))
+                .foregroundStyle(Palette.brand)
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("demo-exit-button")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Palette.surface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
+                .stroke(Palette.hairline, lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("demo-banner")
+    }
+
     /// The top of the roster's scroll content: the collapsible search field (toggled from the
     /// floating top bar) and session pills, which scroll away with the list.
     private func rosterTitleBlock(searchFieldIsOpen: Bool) -> some View {
         let showsSessions = runningSessions.count >= 2
         let showsSearch = searchFieldIsOpen
         return VStack(alignment: .leading, spacing: 6) {
+            if isDemo {
+                demoBanner
+                    .padding(.horizontal, 16)
+                    .padding(.top, 6)
+                    .padding(.bottom, 6)
+            }
             VStack(spacing: 0) {
                 if showsSearch {
                     searchField
@@ -4771,6 +4979,7 @@ struct TerminalHomeView: View {
     /// prompts, until Star or × answers it. Only the owner's home draws it, so guests never
     /// see it (their home is `GuestHomeView`, and their sends never reach `submitPrompt`).
     private var showStarPrompt: Bool {
+        if isDemo { return false }
         // Screenshot mocks and UI tests keep their pixels unless they opt in.
         #if DEBUG
         if ScreenshotMock.mode != nil, !GitHubStarPrompt.mockShowsCard(UITestConfig.environment) {

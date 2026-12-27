@@ -88,8 +88,8 @@ final class GuestShellTests: XCTestCase {
 
         XCTAssertTrue(app.staticTexts["guest-home-title"].gone(within: 5),
                       "leaving should close guest home")
-        XCTAssertTrue(app.staticTexts["Scan pairing code"].exists(within: 5),
-                      "with no machines left the phone should be back on onboarding")
+        XCTAssertTrue(app.buttons["connect-your-computer"].exists(within: 5),
+                      "with no machines left the phone should be back on the first screen")
         XCTAssertFalse(app.buttons["shared-machine-row"].exists, "the share should be gone")
     }
 

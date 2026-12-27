@@ -10,12 +10,19 @@ final class OnboardingTests: XCTestCase {
     func testInstallAndPairCommandsAreCopyable() {
         let app = XCUIApplication.launched(mock: "onboarding")
 
+        let connect = app.buttons["connect-your-computer"]
+        XCTAssertTrue(connect.exists(within: 8),
+                      "the first screen should lead with Connect your computer")
+        XCTAssertTrue(app.buttons["try-demo"].exists(within: 3),
+                      "the first screen should offer Try the demo as the second action")
+        connect.tap()
+
         XCTAssertTrue(
             app.descendants(matching: .any)["pairing-prerequisite-tailscale"].exists(within: 8),
-            "the first screen should name the two-device Tailscale prerequisite")
+            "the connect sheet should name the two-device Tailscale prerequisite")
         XCTAssertTrue(
             app.descendants(matching: .any)["pairing-prerequisite-ssh"].exists(within: 3),
-            "the first screen should name SSH and macOS Remote Login")
+            "the connect sheet should name SSH and macOS Remote Login")
 
         let install = app.buttons[
             "Copy command: curl -fsSL https://herdrup.app/install.sh | sh"

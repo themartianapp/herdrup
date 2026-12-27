@@ -11,11 +11,12 @@ struct AccountOnboardingGate<Content: View>: View {
     @ObservedObject private var account = HerdrUpAccount.shared
     @ObservedObject private var hosts = SavedHostsStore.shared
     @ObservedObject private var shares = SharedMachinesStore.shared
+    var onTryDemo: (() -> Void)? = nil
     @ViewBuilder var content: () -> Content
 
     var body: some View {
         if account.shouldOnboard(hasMachines: !hosts.hosts.isEmpty, hasShares: !shares.isEmpty) {
-            AccountOnboardingView(account: account)
+            AccountOnboardingView(account: account, onTryDemo: onTryDemo)
         } else {
             content()
         }
@@ -27,6 +28,7 @@ struct AccountOnboardingGate<Content: View>: View {
 /// "Set up without an account", which opens today's machine list unchanged.
 struct AccountOnboardingView: View {
     @ObservedObject var account: HerdrUpAccount
+    var onTryDemo: (() -> Void)? = nil
 
     var body: some View {
         ZStack {
@@ -69,6 +71,18 @@ struct AccountOnboardingView: View {
                     .buttonStyle(.plain)
                     .disabled(account.busy != nil)
                     .accessibilityIdentifier("account-skip")
+                    if let onTryDemo {
+                        Button { onTryDemo() } label: {
+                            Text("Try the demo")
+                                .font(Typography.app(15, .medium))
+                                .foregroundStyle(Palette.brand)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(account.busy != nil)
+                        .accessibilityIdentifier("account-try-demo")
+                    }
                 }
                 .padding(.bottom, 22)
                 Text("Keys and pairing secrets stay on this \(HerdrUpAccount.deviceKind). You can sign in later in Settings.")
