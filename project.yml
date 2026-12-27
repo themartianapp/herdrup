@@ -560,6 +560,8 @@ targets:
         buildPhase: resources
       - path: App/SavedHosts.swift
       - path: App/GuestKeychain.swift
+      - path: App/AccountStores.swift
+      - path: App/AppKeychain.swift
       - path: App/KeychainHostKeyPolicy.swift
       - path: App/ShareStorage.swift
       - path: App/SessionChoice.swift
@@ -571,6 +573,8 @@ targets:
       properties:
         CFBundleDisplayName: Herdrup
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        # The app's group, where the HerdrUp account's session is (HerdrShare.entitlements).
+        HerdrKeychainAccessGroup: "$(AppIdentifierPrefix)com.jerryfane.herdr"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services
           NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).ShareViewController"

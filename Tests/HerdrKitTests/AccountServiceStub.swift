@@ -148,9 +148,10 @@ enum StubTokens {
 /// A signed-in session against the stub: the store holds `refresh(n)`, and the first call
 /// refreshes to get an access token unless `signIn` was used.
 func makeStubSession(store: InMemoryAccountTokenStore = InMemoryAccountTokenStore(refreshToken: StubTokens.refresh(0)),
-                     clock: AccountTestClock = AccountTestClock(),
+                     clock: AccountTestClock = AccountTestClock(), refreshLock: AccountRefreshLock? = nil,
                      onSignOut: (@Sendable (AccountSession.SignOutReason) -> Void)? = nil) -> AccountSession {
-    AccountSession(client: AccountServiceStub.client(), store: store, now: { clock.now }, onSignOut: onSignOut)
+    AccountSession(client: AccountServiceStub.client(), store: store, refreshLock: refreshLock,
+                   now: { clock.now }, onSignOut: onSignOut)
 }
 
 /// The service's session rules, as sessions.ts applies them: one current refresh token that

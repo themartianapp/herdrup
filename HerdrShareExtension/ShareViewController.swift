@@ -63,6 +63,15 @@ private final class ShareFeatures: @unchecked Sendable {
     var gram: Bool { lock.lock(); defer { lock.unlock() }; return value.gram }
 }
 
+/// The app's account session as the extension uses it. Only the app ends a session: when the
+/// service refuses the token here, it stays for the app, which finds out, says so and clears up.
+private struct ShareAccountTokens: AccountTokenStore {
+    private let keychain = KeychainAccountTokenStore()
+    func loadRefreshToken() throws -> String? { try keychain.loadRefreshToken() }
+    func saveRefreshToken(_ token: String) throws { try keychain.saveRefreshToken(token) }
+    func deleteRefreshToken() {}
+}
+
 @MainActor
 private final class ShareModel: ObservableObject {
     @Published var recipients: [ShareRecipient] = []
@@ -79,6 +88,7 @@ private final class ShareModel: ObservableObject {
     @Published var connectionErrors: [String] = []
     private var sharedText: [String] = []
     private var transports: [CitadelTransport] = []
+    private let statements = StatementCache(session: AccountSession(store: ShareAccountTokens(), refreshLock: AccountRefreshLock.appGroup))
     private let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     private var inputReady = false
     private var committedRecipient: String?
@@ -162,7 +172,8 @@ private final class ShareModel: ObservableObject {
         if Task.isCancelled { return }
         do {
             let features = ShareFeatures()
-            let client = HerdrClient(transport: access.transport(identity: identity, onFeatures: { features.set($0) }))
+            let client = HerdrClient(transport: access.transport(identity: identity, statements: statements,
+                                                                 onFeatures: { features.set($0) }))
             let agents = try await client.agentList()
             try Task.checkCancellation()
             guard let agent = agents.first(where: { access.isSharedAgent($0) || $0.name == access.agentName }),

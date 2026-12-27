@@ -215,7 +215,7 @@ final class GuestTargetRebindTests: XCTestCase {
 
         let heard = RecordedBindings()
         let transport = saved.transport(
-            identity: identity, connector: host.connector(),
+            identity: identity, statements: nil, connector: host.connector(),
             onAgentBinding: { heard.append($0) })
 
         for reply in invalidReplies {
@@ -266,7 +266,7 @@ final class GuestTargetRebindTests: XCTestCase {
         ]
         let heard = RecordedBindings()
         let transport = access.transport(
-            identity: identity, connector: host.connector(),
+            identity: identity, statements: nil, connector: host.connector(),
             onAgentBinding: { heard.append($0) })
 
         do {
@@ -401,7 +401,7 @@ final class GuestTargetRebindTests: XCTestCase {
         let shareID = initial.id
 
         let transport = initial.transport(
-            identity: identity, connector: connector,
+            identity: identity, statements: nil, connector: connector,
             onAgentBinding: { binding in
                 heard.append(binding)
                 scope.updateSharedAgent(target: binding.target, name: binding.name)
@@ -459,7 +459,7 @@ final class GuestTargetRebindTests: XCTestCase {
         let shareID = initial.id
 
         let transport = initial.transport(
-            identity: identity, connector: gate,
+            identity: identity, statements: nil, connector: gate,
             onAgentBinding: { binding in
                 heard.append(binding)
                 scope.updateSharedAgent(target: binding.target, name: binding.name)
@@ -555,7 +555,7 @@ final class GuestTargetRebindTests: XCTestCase {
         let shareID = initial.id
 
         let transport = initial.transport(
-            identity: identity, connector: connector,
+            identity: identity, statements: nil, connector: connector,
             onAgentBinding: { binding in
                 bindingState.record(binding)
                 store.rebind(id: shareID, to: binding)
@@ -636,7 +636,7 @@ final class GuestTargetRebindTests: XCTestCase {
         let bindingState = GuestAgentBindingState()
         let shareID = initial.id
         let transport = initial.transport(
-            identity: identity, connector: host.connector(),
+            identity: identity, statements: nil, connector: host.connector(),
             onAgentBinding: { binding in
                 bindingState.record(binding)
                 store.rebind(id: shareID, to: binding)
@@ -693,7 +693,7 @@ final class GuestTargetRebindTests: XCTestCase {
         let bindingState = GuestAgentBindingState()
         let shareID = initial.id
         let transport = initial.transport(
-            identity: identity, connector: host.connector(),
+            identity: identity, statements: nil, connector: host.connector(),
             onAgentBinding: { binding in
                 bindingState.record(binding)
                 store.rebind(id: shareID, to: binding)
@@ -843,7 +843,7 @@ final class GuestTargetRebindTests: XCTestCase {
         let bindingState = GuestAgentBindingState()
         let shareID = initial.id
         let transport = initial.transport(
-            identity: identity, connector: host.connector(),
+            identity: identity, statements: nil, connector: host.connector(),
             onAgentBinding: { binding in
                 bindingState.record(binding)
                 store.rebind(id: shareID, to: binding)
@@ -946,7 +946,7 @@ final class GuestTargetRebindTests: XCTestCase {
         let shareID = initial.id
 
         let transport = initial.transport(
-            identity: identity, connector: connector,
+            identity: identity, statements: nil, connector: connector,
             onAgentBinding: { binding in
                 bindingState.record(binding)
                 scope.updateSharedAgent(target: binding.target, name: binding.name)
@@ -1064,7 +1064,7 @@ final class GuestTargetRebindTests: XCTestCase {
         let shareID = initial.id
 
         let transport = initial.transport(
-            identity: identity, connector: connector,
+            identity: identity, statements: nil, connector: connector,
             onAgentBinding: { binding in
                 bindingState.record(binding)
                 store.rebind(id: shareID, to: binding)
@@ -1144,7 +1144,7 @@ final class GuestTargetRebindTests: XCTestCase {
         let shareID = initial.id
 
         let transport = initial.transport(
-            identity: identity, connector: connector,
+            identity: identity, statements: nil, connector: connector,
             onAgentBinding: { binding in
                 bindingState.record(binding)
                 store.rebind(id: shareID, to: binding)
@@ -1215,7 +1215,7 @@ final class GuestTargetRebindTests: XCTestCase {
             endpoint: host.endpoint, acceptedAt: Date(timeIntervalSince1970: 1))
 
         // 1. An earlier transport warms the shared ReusableSession on term_old.
-        let warmer = initial.transport(identity: identity, connector: connector)
+        let warmer = initial.transport(identity: identity, statements: nil, connector: connector)
         _ = try await warmer.roundTrip(#"{"id":"warm","method":"ping"}"#)
         XCTAssertEqual(host.hellos.count, 1)
 
@@ -1236,7 +1236,7 @@ final class GuestTargetRebindTests: XCTestCase {
         let bindingState = GuestAgentBindingState()
         let shareID = initial.id
         let transport = initial.transport(
-            identity: identity, connector: connector,
+            identity: identity, statements: nil, connector: connector,
             onAgentBinding: { binding in
                 bindingState.record(binding)
                 store.rebind(id: shareID, to: binding)
@@ -1285,7 +1285,7 @@ final class GuestTargetRebindTests: XCTestCase {
         let shareID = initial.id
 
         let transport = initial.transport(
-            identity: identity, connector: gate,
+            identity: identity, statements: nil, connector: gate,
             onAgentBinding: { binding in
                 heard.append(binding)
                 bindingState.record(binding)
@@ -1488,7 +1488,7 @@ final class GuestTargetRebindTests: XCTestCase {
         let shareID = initial.id
 
         let transport = initial.transport(
-            identity: identity, connector: host.connector(),
+            identity: identity, statements: nil, connector: host.connector(),
             onAgentBinding: { binding in
                 bindingState.record(binding)
                 store.rebind(id: shareID, to: binding)
@@ -1589,7 +1589,7 @@ final class GuestTargetRebindTests: XCTestCase {
         let shareID = initial.id
 
         let transport1 = initial.transport(
-            identity: identity, connector: connector,
+            identity: identity, statements: nil, connector: connector,
             onAgentBinding: { binding in
                 bindingState1.record(binding)
                 scope.updateSharedAgent(target: binding.target, name: binding.name)
@@ -1635,7 +1635,7 @@ final class GuestTargetRebindTests: XCTestCase {
         // 3. Reopening the share creates a second RelayTransport that inherits the parked socket.
         let heard2 = RecordedBindings()
         let transport2 = renamed.transport(
-            identity: identity, connector: connector,
+            identity: identity, statements: nil, connector: connector,
             onAgentBinding: { binding in
                 heard2.append(binding)
                 scope.updateSharedAgent(target: binding.target, name: binding.name)

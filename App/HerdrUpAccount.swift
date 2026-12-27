@@ -169,7 +169,7 @@ final class HerdrUpAccount: ObservableObject {
         providers = NativeProviderSignIn()
         defaults = .standard
         #endif
-        session = AccountSession(client: client, store: tokens) { reason in
+        session = AccountSession(client: client, store: tokens, refreshLock: AccountRefreshLock.appGroup) { reason in
             Task { @MainActor in HerdrUpAccount.shared.sessionEnded(reason) }
         }
         statements = StatementCache(session: session)

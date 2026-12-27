@@ -137,6 +137,80 @@ final class AccountSessionTests: XCTestCase {
         XCTAssertNil(try store.loadRefreshToken())
     }
 
+    // MARK: Two processes, one stored session (the app and its share extension)
+
+    func testTheShareExtensionOpensAnAccountShareAndTheAppStaysSignedIn() async throws {
+        let host = FakeHost()
+        host.serve = { line in [Data(GuestSessionReuseTests.reply(to: line).utf8 + [0x0a])] }
+        let access = GuestAccess(guestID: "g_1", guestName: "guest", machineLabel: "Mac", ownerName: "Owner",
+                                 agentName: "agent", agentTarget: "w1-3", endpoint: host.endpoint, acceptedAt: Date(),
+                                 accountBound: true)
+        let authority = StubAuthority()
+        serveAccount(authority)
+        AccountServiceStub.handler = { [handler = AccountServiceStub.handler!] request in
+            guard request.path == "/v1/statements" else { return handler(request) }
+            return authority.handle(request)
+                ?? .json(200, ["statements": [["host": host.hostID, "jws": "a.b.c"]], "exp": Int(Date().timeIntervalSince1970) + 600])
+        }
+        let store = InMemoryAccountTokenStore(refreshToken: StubTokens.refresh(0))
+        let signOuts = SignOuts()
+        let app = makeStubSession(store: store, onSignOut: { reason in signOuts.record(reason) })
+        _ = try await app.account()
+
+        let sheet = makeStubSession(store: store, onSignOut: { reason in signOuts.record(reason) })
+        let transport = access.transport(identity: GuestIdentity(privateKey: .init()), statements: StatementCache(session: sheet),
+                                         connector: host.connector())
+        _ = try await transport.roundTrip(GuestSessionReuseTests.request("1"))
+        XCTAssertEqual(host.hellos.first?["account"] as? String, "a.b.c")
+
+        _ = try await app.account()
+        XCTAssertEqual(signOuts.reasons, [])
+        XCTAssertEqual(try store.loadRefreshToken(), StubTokens.refresh(3))
+    }
+
+    func testTwoProcessesRefreshingAtOnceKeepTheSession() async throws {
+        let authority = StubAuthority()
+        authority.refreshDelay = 0.2
+        serveAccount(authority)
+        let store = InMemoryAccountTokenStore(refreshToken: StubTokens.refresh(0))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).lock")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let signOuts = SignOuts()
+        let sessions = (0..<2).map { _ in
+            makeStubSession(store: store, refreshLock: AccountRefreshLock(url: file),
+                            onSignOut: { reason in signOuts.record(reason) })
+        }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for session in sessions { group.addTask { _ = try await session.account() } }
+            try await group.waitForAll()
+        }
+        XCTAssertEqual(signOuts.reasons, [])
+    }
+
+    func testATokenTheOtherProcessReplacedRightAfterARefreshDoesNotEndTheSession() async throws {
+        let authority = StubAuthority()
+        serveAccount(authority)
+        let store = InMemoryAccountTokenStore(refreshToken: StubTokens.refresh(0))
+        AccountServiceStub.handler = { [handler = AccountServiceStub.handler!] request in
+            if request.path == "/v1/account", authority.refreshes == 2 {
+                // The other process refreshes between this one's refresh and its retry.
+                let body = try! JSONSerialization.data(withJSONObject: ["refresh_token": StubTokens.refresh(2)])
+                _ = authority.handle(.init(method: "POST", path: "/v1/auth/refresh", query: [:], authorization: nil, body: body))
+                try! store.saveRefreshToken(StubTokens.refresh(3))
+            }
+            return handler(request)
+        }
+        let signOuts = SignOuts()
+        let session = makeStubSession(store: store, onSignOut: { reason in signOuts.record(reason) })
+        _ = try await session.account()
+        authority.expireAccess()
+
+        _ = try await session.account()
+
+        XCTAssertEqual(signOuts.reasons, [])
+        XCTAssertEqual(try store.loadRefreshToken(), StubTokens.refresh(4))
+    }
+
     // MARK: 401 → re-auth
 
     func test401RefreshesAndRetriesOnce() async throws {

@@ -470,7 +470,7 @@ final class GuestSessionTests: XCTestCase {
         let identity = GuestIdentity(privateKey: .init())
         let access = try await GuestSession.accept(invite(for: host), identity: identity, connector: host.connector())
         host.serve = { _ in [Data("{}\n".utf8)] }
-        _ = try await access.transport(identity: identity, connector: host.connector()).roundTrip("{}")
+        _ = try await access.transport(identity: identity, statements: nil, connector: host.connector()).roundTrip("{}")
         XCTAssertEqual(host.guestStatics, [identity.publicKey, identity.publicKey])
     }
 }
