@@ -21,7 +21,20 @@ import SwiftUI
 final class SpeechDictator: ObservableObject {
     typealias State = SpeechDictationState
 
-    @Published private(set) var state: State = .idle
+    /// Whether any dictation is running, wherever it started: Listen is off meanwhile. Published
+    /// apart from the dictators, so a reply's Listen button does not follow every word.
+    final class Activity: ObservableObject {
+        @Published fileprivate var busyDictators = 0
+        var isBusy: Bool { busyDictators > 0 }
+    }
+    static let activity = Activity()
+
+    @Published private(set) var state: State = .idle {
+        didSet {
+            let wasBusy = Self.isBusy(oldValue)
+            if wasBusy != isBusy { Self.activity.busyDictators += wasBusy ? -1 : 1 }
+        }
+    }
     /// The live (on-device) or finalized (OpenRouter) transcript of the CURRENT dictation session.
     @Published private(set) var transcript: String = ""
     @Published private(set) var livePreview = ""
@@ -121,7 +134,11 @@ final class SpeechDictator: ObservableObject {
     /// Busy from the moment the mic is tapped (permission acquisition) through recording and
     /// cloud transcription. Callers gate Send on this so a rapid Send during acquisition or
     /// transcription can't clear the field before the transcript arrives.
-    var isBusy: Bool { state == .recording || state == .requesting || state == .transcribing }
+    var isBusy: Bool { Self.isBusy(state) }
+
+    private static func isBusy(_ state: State) -> Bool {
+        state == .recording || state == .requesting || state == .transcribing
+    }
 
     /// Start a dictation session, requesting permissions on first use.
     func start(context: VoiceContext = .empty) {

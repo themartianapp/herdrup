@@ -4294,22 +4294,7 @@ private struct ChatRowView: View, Equatable {
                 ChatMarkdownView(markdown: text, parseImages: replyImageContext != nil)
                     .environment(\.chatReplyImageContext, replyImageContext)
                 if showsListenButton {
-                    Button {
-                        actions.listen(replyID, text)
-                    } label: {
-                        HStack(spacing: DesignTokens.Space.stackTight) {
-                            Image(systemName: "speaker.wave.2")
-                                .font(Typography.app(DesignTokens.Text.PillDetail.size, .medium))
-                            Text("Listen")
-                                .font(Typography.app(DesignTokens.Text.PillDetail.size, .medium))
-                        }
-                        .foregroundStyle(Palette.textDim)
-                        .padding(.vertical, DesignTokens.Space.stackTight)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Listen to reply")
-                    .accessibilityIdentifier("chat-listen")
+                    ChatListenButton { actions.listen(replyID, text) }
                 }
             }
             .stableContextMenu { messageMenu(text, markdown: true, offersMarkdown: true, replyID: replyID) }
@@ -4457,8 +4442,12 @@ private struct ChatRowView: View, Equatable {
         replyID: String? = nil
     ) -> [StableMenuItem] {
         if let replyID {
-            StableMenuItem("Listen", systemImage: "speaker.wave.2") {
-                actions.listen(replyID, text)
+            if SpeechDictator.activity.isBusy {
+                StableMenuItem(disabled: "Listen", systemImage: "speaker.wave.2")
+            } else {
+                StableMenuItem("Listen", systemImage: "speaker.wave.2") {
+                    actions.listen(replyID, text)
+                }
             }
         }
         StableMenuItem("Copy", systemImage: "doc.on.doc") {
@@ -5511,6 +5500,31 @@ enum ChatDay {
 }
 
 // MARK: - Listen mini player
+
+/// Listen under a reply, off while a dictation runs. A view of its own so that a dictation
+/// starting or ending redraws this button and not the reply.
+private struct ChatListenButton: View {
+    let action: () -> Void
+    @ObservedObject private var dictation = SpeechDictator.activity
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: DesignTokens.Space.stackTight) {
+                Image(systemName: "speaker.wave.2")
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size, .medium))
+                Text("Listen")
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size, .medium))
+            }
+            .foregroundStyle(Palette.textDim)
+            .padding(.vertical, DesignTokens.Space.stackTight)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(dictation.isBusy)
+        .accessibilityLabel("Listen to reply")
+        .accessibilityIdentifier("chat-listen")
+    }
+}
 
 /// While a reply is being listened to in Chat, the composer card turns into its player (owner
 /// chose proposal D, 2026-12-18): same place and shape, so nothing floats over the chat. The

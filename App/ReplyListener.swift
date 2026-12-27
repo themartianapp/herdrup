@@ -84,7 +84,16 @@ final class ReplyListener: ObservableObject {
 
     private var audioPlayer: AVAudioPlayer?
     private var speechSynthesizer: AVSpeechSynthesizer?
-    private var speechUtteranceLength: Int = 0
+    /// What the device voice is reading, and how far it is.
+    private struct DeviceSpeech {
+        let text: NSString
+        let utterance: AVSpeechUtterance
+        /// Where `utterance` begins in `text`.
+        let start: Int
+        /// Where the word being spoken begins in `text`.
+        var word: Int
+    }
+    private var deviceSpeech: DeviceSpeech?
     private var progressTimer: Timer?
     private var ownsAudioSession = false
     private var pauseInfo: (source: ReplyListenPauseSource, pausedAt: TimeInterval)?
@@ -132,10 +141,12 @@ final class ReplyListener: ObservableObject {
 
     init(
         client: ReplySpeechClient = ReplySpeechClient(),
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        speechSynthesizer: AVSpeechSynthesizer? = nil
     ) {
         self.client = client
         self.defaults = defaults
+        self.speechSynthesizer = speechSynthesizer
         let storedSpeed = defaults.object(forKey: ReplySpeechSettingsKeys.speed) as? Double
         self.speed = ReplySpeechSpeed.resolved(storedSpeed ?? ReplySpeechSpeed.defaultRate)
         self.voiceID = ReplySpeechVoice.resolvedVoiceID(defaults.string(forKey: ReplySpeechSettingsKeys.voice))
@@ -150,14 +161,15 @@ final class ReplyListener: ObservableObject {
                 self?.handleAudioDecodeError()
             }
         }
-        delegateBridge.onSpeechProgress = { [weak self] spokenChars in
+        delegateBridge.onSpeechProgress = { [weak self] utterance, range in
             Task { @MainActor [weak self] in
-                self?.handleSpeechProgress(spokenChars: spokenChars)
+                self?.handleSpeechProgress(utterance, range: range)
             }
         }
-        delegateBridge.onSpeechFinished = { [weak self] in
+        delegateBridge.onSpeechFinished = { [weak self] utterance in
             Task { @MainActor [weak self] in
-                self?.handlePlaybackFinished()
+                guard let self, utterance === self.deviceSpeech?.utterance else { return }
+                self.handlePlaybackFinished()
             }
         }
 
@@ -169,6 +181,9 @@ final class ReplyListener: ObservableObject {
     func listen(id: String, text: String, agentName: String? = nil) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        // Playback takes the audio session from the microphone and covers the button that stops
+        // the dictation.
+        guard !SpeechDictator.activity.isBusy else { return }
 
         // Starting a new Listen always stops the current one cleanly.
         stopPlaybackOnly(deactivateSession: false)
@@ -290,7 +305,7 @@ final class ReplyListener: ObservableObject {
         } else if let synth = speechSynthesizer, synth.isPaused || synth.isSpeaking {
             // `isSpeaking` too: a quick Play can come before the pause is reported, and
             // stopping then would lose the place in the reply.
-            synth.continueSpeaking()
+            if !speakRestAtNewSpeed() { synth.continueSpeaking() }
             state = .playing
             syncRemoteControls()
         } else {
@@ -417,16 +432,10 @@ final class ReplyListener: ObservableObject {
         stopPlaybackOnly(deactivateSession: false)
         activatePlaybackSession()
 
-        let synthesizer = speechSynthesizer ?? {
-            let s = AVSpeechSynthesizer()
-            s.delegate = delegateBridge
-            return s
-        }()
+        let synthesizer = speechSynthesizer ?? AVSpeechSynthesizer()
+        synthesizer.delegate = delegateBridge
         speechSynthesizer = synthesizer
-        speechUtteranceLength = max(1, (spoken as NSString).length)
 
-        let utterance = AVSpeechUtterance(string: spoken)
-        utterance.rate = deviceSpeechRate(for: speed)
         usingDeviceVoice = true
         durationSeconds = 0
         elapsedSeconds = 0
@@ -434,7 +443,24 @@ final class ReplyListener: ObservableObject {
         pauseInfo = nil
         state = .playing
         syncRemoteControls()
+        speak(spoken as NSString, from: 0, with: synthesizer)
+    }
+
+    private func speak(_ text: NSString, from start: Int, with synthesizer: AVSpeechSynthesizer) {
+        let utterance = AVSpeechUtterance(string: text.substring(from: start))
+        utterance.rate = deviceSpeechRate(for: speed)
+        deviceSpeech = DeviceSpeech(text: text, utterance: utterance, start: start, word: start)
         synthesizer.speak(utterance)
+    }
+
+    /// An utterance keeps the rate it was queued with, so a new speed reads the rest of the
+    /// reply, from the word being spoken, as a new one. False when the rate is the same.
+    private func speakRestAtNewSpeed() -> Bool {
+        guard let synthesizer = speechSynthesizer, let speech = deviceSpeech,
+              speech.utterance.rate != deviceSpeechRate(for: speed) else { return false }
+        synthesizer.stopSpeaking(at: .immediate)
+        speak(speech.text, from: speech.word, with: synthesizer)
+        return true
     }
 
     private func deviceSpeechRate(for multiplier: Double) -> Float {
@@ -455,6 +481,8 @@ final class ReplyListener: ObservableObject {
             player.enableRate = true
             player.rate = Float(speed)
             updateNowPlayingInfo()
+        } else if state == .playing, speakRestAtNewSpeed() {
+            updateNowPlayingInfo()
         }
     }
 
@@ -471,7 +499,7 @@ final class ReplyListener: ObservableObject {
         if let synth = speechSynthesizer {
             synth.stopSpeaking(at: .immediate)
         }
-        speechUtteranceLength = 0
+        deviceSpeech = nil
         removeRemoteCommands()
         clearNowPlayingInfo()
         if deactivateSession {
@@ -490,9 +518,10 @@ final class ReplyListener: ObservableObject {
         state = .failed("Audio playback interrupted. Try again or use device voice.")
     }
 
-    private func handleSpeechProgress(spokenChars: Int) {
-        guard state == .playing, usingDeviceVoice, speechUtteranceLength > 0 else { return }
-        progress = min(1, max(0, Double(spokenChars) / Double(speechUtteranceLength)))
+    private func handleSpeechProgress(_ utterance: AVSpeechUtterance, range: NSRange) {
+        guard let speech = deviceSpeech, utterance === speech.utterance else { return }
+        deviceSpeech?.word = speech.start + range.location
+        progress = Double(speech.start + NSMaxRange(range)) / Double(speech.text.length)
     }
 
     // MARK: - Progress Timer
@@ -767,8 +796,8 @@ final class ReplyListener: ObservableObject {
     private final class DelegateBridge: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDelegate {
         var onAudioFinished: ((Bool) -> Void)?
         var onAudioDecodeError: (() -> Void)?
-        var onSpeechProgress: ((Int) -> Void)?
-        var onSpeechFinished: (() -> Void)?
+        var onSpeechProgress: ((AVSpeechUtterance, NSRange) -> Void)?
+        var onSpeechFinished: ((AVSpeechUtterance) -> Void)?
 
         func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
             onAudioFinished?(flag)
@@ -783,11 +812,11 @@ final class ReplyListener: ObservableObject {
             willSpeakRangeOfSpeechString characterRange: NSRange,
             utterance: AVSpeechUtterance
         ) {
-            onSpeechProgress?(characterRange.location + characterRange.length)
+            onSpeechProgress?(utterance, characterRange)
         }
 
         func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-            onSpeechFinished?()
+            onSpeechFinished?(utterance)
         }
     }
 }
