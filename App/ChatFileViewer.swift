@@ -14,7 +14,7 @@ private final class ChatFileViewerState {
         case media(ChatFileMediaController)
         case svg(sanitizedHTML: String)
         case rasterImage(Data)
-        case html(String)
+        case interactivePage
         case markdown(String)
         case sourceCode(String)
         case unsupported(message: String)
@@ -42,6 +42,7 @@ struct ChatFileViewer: View {
     @Binding var controls: [ViewerControl]
     var source: (any ChatFileRangeSource)? = nil
     var preloadedData: Data? = nil
+    var pageAssetLoader: InteractivePageAssetLoader? = nil
     var limits: ChatFileLimits = .default
     var saveTrigger: Int = 0
     var shareTrigger: Int = 0
@@ -51,6 +52,17 @@ struct ChatFileViewer: View {
 
     private var effectiveSource: (any ChatFileRangeSource)? {
         source ?? envSourceProvider?(file)
+    }
+
+    private var effectivePageAssetLoader: InteractivePageAssetLoader? {
+        if let pageAssetLoader { return pageAssetLoader }
+        if let preloadedData {
+            return .inMemory(entryPath: file.path, data: preloadedData)
+        }
+        if let src = effectiveSource {
+            return .rangeSource(src)
+        }
+        return nil
     }
 
     var body: some View {
@@ -157,15 +169,12 @@ struct ChatFileViewer: View {
                 }
             )
 
-        case .html(let text):
-            if state.showSource {
-                ChatFileCodeView(text: text, language: CodeLanguage(fence: "html"), wrap: state.wrapLines)
-            } else {
-                // Step 2: HTML opens as today, JavaScript off.
-                HtmlWebView(html: text, allowsJavaScript: false)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .accessibilityIdentifier("chat-file-html-view")
-            }
+        case .interactivePage:
+            InteractivePageView(
+                file: file,
+                controls: $controls,
+                assetLoader: effectivePageAssetLoader
+            )
 
         case .markdown(let text):
             if state.showSource {
@@ -312,6 +321,16 @@ struct ChatFileViewer: View {
 
         if !file.exists && preloadedData == nil {
             state.loadState = .failed(.notFound)
+            return
+        }
+
+        // Interactive HTML pages (Step 3): served in an isolated WKWebView with scripts enabled
+        // and network/bridge/storage/traversal blocked by InteractivePageView.
+        if file.kind == .page {
+            if let preloadedData {
+                state.rawBytes = preloadedData
+            }
+            state.loadState = .interactivePage
             return
         }
 
@@ -472,9 +491,7 @@ struct ChatFileViewer: View {
             }
 
         case .page:
-            let text = String(decoding: data, as: UTF8.self)
-            state.loadState = .html(text)
-            publishHTMLControls(text: text)
+            state.loadState = .interactivePage
 
         case .text:
             let text = String(decoding: data, as: UTF8.self)
@@ -508,8 +525,6 @@ struct ChatFileViewer: View {
     @MainActor
     private func refreshTextModeControls() {
         switch state.loadState {
-        case .html(let text):
-            publishHTMLControls(text: text)
         case .markdown(let text):
             publishMarkdownControls(text: text)
         case .sourceCode(let text):
@@ -550,28 +565,6 @@ struct ChatFileViewer: View {
             ) { [weak box] in
                 guard let box else { return }
                 box.imageZoom = min(4, box.imageZoom * 1.5)
-            },
-        ]
-    }
-
-    @MainActor
-    private func publishHTMLControls(text: String) {
-        let box = state
-        controls = [
-            ViewerControl(
-                id: "html-mode",
-                label: box.showSource ? "Show page" : "Show code",
-                icon: "chevron.left.forwardslash.chevron.right",
-                value: box.showSource ? "Page" : "Code"
-            ) { [weak box] in
-                box?.showSource.toggle()
-            },
-            ViewerControl(
-                id: "html-copy",
-                label: "Copy source",
-                icon: "doc.on.doc"
-            ) {
-                CopiedCommandReceipt.shared.record(text)
             },
         ]
     }

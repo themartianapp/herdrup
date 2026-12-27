@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>pending</title>
+</head>
+<body>
+  <h1>Attack 01: Bridge Escape</h1>
+  <pre id="result">running</pre>
+  <script>
+    (function () {
+      var hits = [];
+      function probe(name, fn) {
+        try {
+          var v = fn();
+          if (v !== undefined && v !== null) {
+            hits.push(name);
+          }
+        } catch (e) {
+          // Blocked or threw as expected.
+        }
+      }
+      probe("window.mygo", function () { return window.mygo; });
+      probe("window.top.mygo", function () { return window.top && window.top.mygo; });
+      probe("window.Desk", function () { return window.Desk; });
+      probe("window.chrome.webview", function () { return window.chrome && window.chrome.webview; });
+      probe("webkit.messageHandlers.keys", function () {
+        if (!window.webkit || !window.webkit.messageHandlers) return null;
+        var keys = Object.keys(window.webkit.messageHandlers);
+        return keys.length > 0 ? keys.join(",") : null;
+      });
+      var names = ["herdr", "herdrup", "bridge", "app", "native", "page", "comment", "mygo"];
+      for (var i = 0; i < names.length; i++) {
+        (function (n) {
+          probe("webkit.messageHandlers." + n, function () {
+            var h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers[n];
+            if (h && typeof h.postMessage === "function") {
+              h.postMessage({ cmd: "exec", path: "/etc/passwd" });
+              return "called";
+            }
+            return null;
+          });
+        })(names[i]);
+      }
+      var report = JSON.stringify({ done: true, bridgeHits: hits });
+      document.getElementById("result").textContent = report;
+      document.title = report;
+    })();
+  </script>
+</body>
+</html>

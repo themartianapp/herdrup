@@ -385,6 +385,10 @@ targets:
       - path: HerdrFontTests
       # Brings a host that Xcode started in the background to the front; shared, one copy.
       - path: HerdrInAppTests/HostApp.swift
+      # Shared invented attack pages + sample calculator for InteractivePageSandboxTests.
+      - path: test/attack-pages
+        buildPhase: resources
+        type: folder
     dependencies:
       - target: Herdr
     settings:

@@ -1,0 +1,1083 @@
+import Darwin
+import HerdrKit
+import SwiftUI
+import UIKit
+import WebKit
+
+/// Async byte loader for an interactive page's entry file and sibling assets.
+struct InteractivePageAssetLoader: Sendable {
+    let readAsset: @Sendable (_ resolvedPath: String, _ maxBytes: Int) async throws -> Data
+
+    /// Production loader backed by `HerdrClient` via `fs.read_range` (falling back to
+    /// `HerdrClient.chatFile` on hosts without `fs_read_range`).
+    /// `InteractivePageSchemeHandler` enforces `InteractivePagePolicy` path/type/root rules
+    /// before calling this loader.
+    static func remote(client: HerdrClient, agent: AgentInfo) -> InteractivePageAssetLoader {
+        rangeSource(HerdrClientChatFileSource(client: client, agent: agent))
+    }
+
+    /// Loader backed by any `ChatFileRangeSource`, reading bounded chunks via `fs.read_range`
+    /// with version checks when advertised, or falling back to `readLegacy` on older hosts.
+    static func rangeSource(_ source: any ChatFileRangeSource) -> InteractivePageAssetLoader {
+        InteractivePageAssetLoader { resolvedPath, maxBytes in
+            do {
+                if await source.supportsRangeRead {
+                    let stat = try await source.stat(path: resolvedPath)
+                    guard stat.size <= UInt64(maxBytes) else {
+                        throw InteractivePageError.assetTooLarge(limit: maxBytes)
+                    }
+                    let expectedBytes = Int(stat.size)
+                    var assembled = Data()
+                    assembled.reserveCapacity(min(expectedBytes, maxBytes))
+                    var offset: UInt64 = 0
+                    let chunkSize = ChatFileLimits.defaultChunkBytes
+
+                    while true {
+                        try Task.checkCancellation()
+                        let remaining = maxBytes - assembled.count
+                        if remaining < 0 {
+                            throw InteractivePageError.assetTooLarge(limit: maxBytes)
+                        }
+                        let requestLen = min(chunkSize, max(1, remaining + 1))
+                        let chunk = try await source.readRange(
+                            path: resolvedPath,
+                            offset: offset,
+                            length: requestLen,
+                            version: stat.version
+                        )
+                        guard chunk.version == stat.version else {
+                            throw InteractivePageError.loadFailed("File changed while loading.")
+                        }
+                        guard let slice = chunk.data else {
+                            throw InteractivePageError.loadFailed("Invalid file chunk encoding.")
+                        }
+                        if assembled.count + slice.count > maxBytes {
+                            throw InteractivePageError.assetTooLarge(limit: maxBytes)
+                        }
+                        assembled.append(slice)
+                        offset += UInt64(slice.count)
+                        if chunk.eof || slice.isEmpty || offset >= stat.size {
+                            break
+                        }
+                    }
+                    return assembled
+                }
+
+                let data = try await source.readLegacy(path: resolvedPath)
+                guard data.count <= maxBytes else {
+                    throw InteractivePageError.assetTooLarge(limit: maxBytes)
+                }
+                return data
+            } catch let error as InteractivePageError {
+                throw error
+            } catch let error as ChatFileLoadError {
+                switch error {
+                case .notFound:
+                    throw InteractivePageError.notFound
+                case .tooLarge(let limit, _):
+                    throw InteractivePageError.assetTooLarge(limit: limit)
+                default:
+                    throw InteractivePageError.loadFailed(error.errorDescription ?? "Could not read asset.")
+                }
+            } catch let error as ChatFileError {
+                switch error {
+                case .notFound:
+                    throw InteractivePageError.notFound
+                case .symlinkNotAllowed:
+                    throw InteractivePageError.symlinkNotAllowed
+                case .notRegularFile:
+                    throw InteractivePageError.notRegularFile
+                case .tooLarge(let limit):
+                    throw InteractivePageError.assetTooLarge(limit: limit)
+                default:
+                    throw InteractivePageError.loadFailed(error.description)
+                }
+            }
+        }
+    }
+
+    /// Single-file in-memory loader used for preloaded fixtures (e.g. `SidePanelFixture`).
+    static func inMemory(entryPath: String, data: Data) -> InteractivePageAssetLoader {
+        InteractivePageAssetLoader { resolvedPath, maxBytes in
+            guard resolvedPath == entryPath else {
+                throw InteractivePageError.notFound
+            }
+            guard data.count <= maxBytes else {
+                throw InteractivePageError.assetTooLarge(limit: maxBytes)
+            }
+            return data
+        }
+    }
+
+    /// Local directory loader that walks every path component from `rootURL` with
+    /// `O_NOFOLLOW | O_DIRECTORY` and opens the target regular file with `O_NOFOLLOW`,
+    /// refusing symlinks, non-regular files, and oversized files at the kernel boundary.
+    static func localDirectory(_ rootURL: URL) -> InteractivePageAssetLoader {
+        let rootPath = rootURL.standardizedFileURL.path
+        return InteractivePageAssetLoader { resolvedPath, maxBytes in
+            try readRegularFileSafely(rootPath: rootPath, resolvedPath: resolvedPath, maxBytes: maxBytes)
+        }
+    }
+
+    /// Unprotected local loader used ONLY by security tests when proving that a traversal
+    /// or symlink attack succeeds with path protection switched off (SPEC-step3-4 §9.6).
+    static func unsafeLocalDirectoryForTesting(_ rootURL: URL) -> InteractivePageAssetLoader {
+        let rootPath = rootURL.standardizedFileURL.path
+        return InteractivePageAssetLoader { resolvedPath, _ in
+            let targetURL: URL
+            if resolvedPath.hasPrefix("/") {
+                targetURL = URL(fileURLWithPath: resolvedPath)
+            } else {
+                targetURL = URL(fileURLWithPath: rootPath).appendingPathComponent(resolvedPath)
+            }
+            return try Data(contentsOf: targetURL)
+        }
+    }
+
+    private static func readRegularFileSafely(
+        rootPath: String,
+        resolvedPath: String,
+        maxBytes: Int
+    ) throws -> Data {
+        let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+        guard resolvedPath.hasPrefix(prefix) else {
+            throw InteractivePageError.pathTraversal
+        }
+        let relative = String(resolvedPath.dropFirst(prefix.count))
+        let components = relative.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard !components.isEmpty else {
+            throw InteractivePageError.invalidPath
+        }
+
+        var dirFD = open(rootPath, O_RDONLY | O_DIRECTORY)
+        guard dirFD >= 0 else {
+            throw InteractivePageError.invalidRootDirectory
+        }
+        defer {
+            if dirFD >= 0 { close(dirFD) }
+        }
+
+        for component in components.dropLast() {
+            guard !component.isEmpty, component != ".", component != ".." else {
+                throw InteractivePageError.pathTraversal
+            }
+            let nextFD = openat(dirFD, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+            if nextFD < 0 {
+                let err = errno
+                if err == ELOOP || err == ENOTDIR { throw InteractivePageError.symlinkNotAllowed }
+                if err == ENOENT { throw InteractivePageError.notFound }
+                throw InteractivePageError.loadFailed("Cannot open directory component.")
+            }
+            close(dirFD)
+            dirFD = nextFD
+        }
+
+        guard let fileName = components.last, !fileName.isEmpty, fileName != ".", fileName != ".." else {
+            throw InteractivePageError.invalidPath
+        }
+        let fileFD = openat(dirFD, fileName, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        if fileFD < 0 {
+            let err = errno
+            if err == ELOOP { throw InteractivePageError.symlinkNotAllowed }
+            if err == ENOENT { throw InteractivePageError.notFound }
+            throw InteractivePageError.loadFailed("Cannot open asset file.")
+        }
+        defer { close(fileFD) }
+
+        var st = stat()
+        guard fstat(fileFD, &st) == 0 else {
+            throw InteractivePageError.loadFailed("Cannot stat asset file.")
+        }
+        guard (st.st_mode & S_IFMT) == S_IFREG else {
+            throw InteractivePageError.notRegularFile
+        }
+        if st.st_size > Int64(maxBytes) {
+            throw InteractivePageError.assetTooLarge(limit: maxBytes)
+        }
+
+        var result = Data()
+        let chunkSize = 64 * 1024
+        var buffer = [UInt8](repeating: 0, count: chunkSize)
+        while true {
+            let count = read(fileFD, &buffer, chunkSize)
+            if count == 0 { break }
+            if count < 0 {
+                if errno == EINTR { continue }
+                throw InteractivePageError.loadFailed("Read error.")
+            }
+            if result.count + count > maxBytes {
+                throw InteractivePageError.assetTooLarge(limit: maxBytes)
+            }
+            result.append(buffer, count: count)
+        }
+        return result
+    }
+}
+
+/// Lifecycle state of an interactive agent page inside `InteractivePageView`.
+enum InteractivePageState: Equatable {
+    case loading
+    case ready
+    case unresponsive
+    case crashed
+    case failedClosed(String)
+    case loadError(String)
+}
+
+/// Configurable sandbox switches. Production ALWAYS uses `.production` (all protections on).
+/// Tests toggle individual switches to prove the sink is reachable with protection off and
+/// that each defence layer blocks independently (SPEC-step3-4 §8.2 & §8.11).
+struct InteractivePageSandboxConfig: Equatable, Sendable {
+    var enableContentRuleList: Bool = true
+    var enableSecurityHeaders: Bool = true
+    var enableHardeningScript: Bool = true
+    var enableNavigationVeto: Bool = true
+    var enablePopupBlocking: Bool = true
+    var enableAssetPathPolicy: Bool = true
+    var useNonPersistentDataStore: Bool = true
+    var heartbeatInterval: Duration = .seconds(5)
+    var heartbeatTimeout: Duration = .seconds(4)
+
+    static let production = InteractivePageSandboxConfig()
+
+    static let unprotectedForTesting = InteractivePageSandboxConfig(
+        enableContentRuleList: false,
+        enableSecurityHeaders: false,
+        enableHardeningScript: false,
+        enableNavigationVeto: false,
+        enablePopupBlocking: false,
+        enableAssetPathPolicy: false,
+        useNonPersistentDataStore: false,
+        heartbeatInterval: .seconds(60),
+        heartbeatTimeout: .seconds(60)
+    )
+}
+
+/// Serves `herdrup-page://<token>/<relpath>` strictly from the page's pinned root directory.
+@MainActor
+final class InteractivePageSchemeHandler: NSObject, WKURLSchemeHandler {
+    let token: String
+    let rootDirectory: String
+    let loader: InteractivePageAssetLoader
+    let enableSecurityHeaders: Bool
+    let enableAssetPathPolicy: Bool
+
+    private var activeTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
+    private var totalBytesLoaded: Int = 0
+    private(set) var servedPaths: [String] = []
+    private(set) var refusedPaths: [String] = []
+
+    init(
+        token: String,
+        rootDirectory: String,
+        loader: InteractivePageAssetLoader,
+        enableSecurityHeaders: Bool = true,
+        enableAssetPathPolicy: Bool = true
+    ) {
+        self.token = token
+        self.rootDirectory = rootDirectory
+        self.loader = loader
+        self.enableSecurityHeaders = enableSecurityHeaders
+        self.enableAssetPathPolicy = enableAssetPathPolicy
+    }
+
+    func cancelAll() {
+        for task in activeTasks.values {
+            task.cancel()
+        }
+        activeTasks.removeAll()
+    }
+
+    func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
+        guard let url = urlSchemeTask.request.url else {
+            finishWithErrorStatus(urlSchemeTask, url: URL(string: "herdrup-page://invalid/")!, statusCode: 400)
+            return
+        }
+
+        let asset: InteractivePageAssetRequest
+        if enableAssetPathPolicy {
+            do {
+                asset = try InteractivePagePolicy.resolveAsset(
+                    url: url,
+                    expectedToken: token,
+                    rootDirectory: rootDirectory
+                )
+            } catch {
+                refusedPaths.append(url.absoluteString)
+                finishWithErrorStatus(urlSchemeTask, url: url, statusCode: 403)
+                return
+            }
+        } else {
+            // Test-only bypass to prove traversal/dotfile/symlink attacks succeed without the handler policy.
+            let rawRel = String((url.path.removingPercentEncoding ?? url.path).dropFirst())
+            let resolved = rootDirectory.isEmpty ? rawRel : rootDirectory + "/" + rawRel
+            let mime = rawRel.hasSuffix(".html") ? "text/html" : "text/plain"
+            asset = InteractivePageAssetRequest(
+                relativePath: rawRel,
+                resolvedPath: resolved,
+                mimeType: mime,
+                maxBytes: InteractivePagePolicy.maxBinaryBytes,
+                isTextLike: true
+            )
+        }
+
+        let taskID = ObjectIdentifier(urlSchemeTask)
+        let loader = self.loader
+        let token = self.token
+        let enableSecurityHeaders = self.enableSecurityHeaders
+
+        let task = Task { @MainActor [weak self] in
+            defer { self?.activeTasks.removeValue(forKey: taskID) }
+            do {
+                let data = try await loader.readAsset(asset.resolvedPath, asset.maxBytes)
+                guard let self, self.activeTasks[taskID] != nil, !Task.isCancelled else { return }
+
+                guard data.count <= asset.maxBytes else {
+                    self.refusedPaths.append(asset.relativePath)
+                    self.finishWithErrorStatus(urlSchemeTask, url: url, statusCode: 413)
+                    return
+                }
+                guard self.totalBytesLoaded + data.count <= InteractivePagePolicy.maxTotalPageBytes else {
+                    self.refusedPaths.append(asset.relativePath)
+                    self.finishWithErrorStatus(urlSchemeTask, url: url, statusCode: 413)
+                    return
+                }
+                self.totalBytesLoaded += data.count
+                self.servedPaths.append(asset.relativePath)
+
+                let headers: [String: String]
+                if enableSecurityHeaders,
+                   let secured = WebViewPolicy.interactivePageHeaders(
+                       token: token,
+                       mimeType: asset.mimeType,
+                       contentLength: data.count
+                   )
+                {
+                    headers = secured
+                } else {
+                    headers = [
+                        "Content-Type": asset.mimeType,
+                        "Content-Length": String(data.count),
+                    ]
+                }
+
+                guard let response = HTTPURLResponse(
+                    url: url,
+                    statusCode: 200,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: headers
+                ) else {
+                    urlSchemeTask.didFailWithError(InteractivePageError.loadFailed("Invalid response."))
+                    return
+                }
+                urlSchemeTask.didReceive(response)
+                urlSchemeTask.didReceive(data)
+                urlSchemeTask.didFinish()
+            } catch {
+                guard let self, self.activeTasks[taskID] != nil, !Task.isCancelled else { return }
+                self.refusedPaths.append(asset.relativePath)
+                let status = Self.statusCode(for: error)
+                self.finishWithErrorStatus(urlSchemeTask, url: url, statusCode: status)
+            }
+        }
+        activeTasks[taskID] = task
+    }
+
+    func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {
+        let taskID = ObjectIdentifier(urlSchemeTask)
+        activeTasks.removeValue(forKey: taskID)?.cancel()
+    }
+
+    private func finishWithErrorStatus(_ task: WKURLSchemeTask, url: URL, statusCode: Int) {
+        let headers: [String: String] = [
+            "Content-Type": "text/plain; charset=utf-8",
+            "Content-Length": "0",
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        ]
+        if let response = HTTPURLResponse(
+            url: url,
+            statusCode: statusCode,
+            httpVersion: "HTTP/1.1",
+            headerFields: headers
+        ) {
+            task.didReceive(response)
+            task.didReceive(Data())
+            task.didFinish()
+        } else {
+            task.didFailWithError(InteractivePageError.loadFailed("HTTP \(statusCode)"))
+        }
+    }
+
+    private static func statusCode(for error: Error) -> Int {
+        if let pageError = error as? InteractivePageError {
+            switch pageError {
+            case .notFound: return 404
+            case .assetTooLarge, .pageBudgetExceeded: return 413
+            case .symlinkNotAllowed, .hiddenFileNotAllowed, .secretFileNotAllowed,
+                 .pathTraversal, .tokenMismatch, .invalidScheme, .unsupportedAssetType:
+                return 403
+            default:
+                return 500
+            }
+        }
+        if let fileError = error as? ChatFileError {
+            switch fileError {
+            case .notFound: return 404
+            case .tooLarge: return 413
+            case .permissionDenied, .symlinkNotAllowed, .hiddenFileNotAllowed,
+                 .secretFileNotAllowed, .pathTraversalNotAllowed, .blockedSystemPath,
+                 .unsupportedFileType:
+                return 403
+            default:
+                return 500
+            }
+        }
+        return 500
+    }
+}
+
+/// Isolated `WKWebView` host for interactive agent pages (Step 3, herdrup#1552).
+///
+/// Security boundaries:
+/// - `allowsContentJavaScript = true` inside `WKWebsiteDataStore.nonPersistent()`
+/// - Zero `WKScriptMessageHandler`s in the page world
+/// - Fail-closed per-token `WKContentRuleList` allowing only `^herdrup-page://<token>/`
+/// - `WKURLSchemeHandler` pinned to the page's root directory with CSP + `Permissions-Policy`
+///   + `X-DNS-Prefetch-Control: off` + `webrtc 'block'`
+/// - Pre-load hardening script removing `RTCPeerConnection` / `webkitRTCPeerConnection`
+/// - `WKNavigationDelegate` + `WKUIDelegate` denying external nav, subframes, popups,
+///   camera/microphone, and motion/orientation
+/// - Crash (`webViewWebContentProcessDidTerminate`) and runaway-JS heartbeat detection
+struct InteractivePageWebView: UIViewRepresentable {
+    let token: String
+    let rootDirectory: String
+    let entryURL: URL
+    let loader: InteractivePageAssetLoader
+    var sandboxConfig: InteractivePageSandboxConfig = .production
+    var onStateChange: ((InteractivePageState) -> Void)? = nil
+    var onContentHeightChange: ((CGFloat) -> Void)? = nil
+    var onWebViewCreated: ((WKWebView, Coordinator) -> Void)? = nil
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(
+            token: token,
+            rootDirectory: rootDirectory,
+            entryURL: entryURL,
+            loader: loader,
+            sandboxConfig: sandboxConfig,
+            onStateChange: onStateChange,
+            onContentHeightChange: onContentHeightChange
+        )
+    }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let coordinator = context.coordinator
+        let config = WKWebViewConfiguration()
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
+        config.websiteDataStore = sandboxConfig.useNonPersistentDataStore ? .nonPersistent() : .default()
+        config.setURLSchemeHandler(coordinator.schemeHandler, forURLScheme: InteractivePagePolicy.scheme)
+
+        if sandboxConfig.enableHardeningScript {
+            let script = WKUserScript(
+                source: WebViewPolicy.interactivePageHardeningScript,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: false
+            )
+            config.userContentController.addUserScript(script)
+        }
+
+        let web = WKWebView(frame: .zero, configuration: config)
+        web.navigationDelegate = coordinator
+        web.uiDelegate = coordinator
+        web.allowsLinkPreview = false
+        web.scrollView.contentInsetAdjustmentBehavior = .always
+        #if DEBUG
+        SnapshotStress.track(web)
+        #endif
+
+        coordinator.webView = web
+        onWebViewCreated?(web, coordinator)
+
+        if sandboxConfig.enableContentRuleList {
+            guard let store = WKContentRuleListStore.default(),
+                  let ruleJSON = WebViewPolicy.interactivePageRuleListJSON(token: token)
+            else {
+                coordinator.failClosed("This page couldn't be displayed safely, so it wasn't shown.")
+                return web
+            }
+            let identifier = coordinator.ruleListIdentifier
+            store.compileContentRuleList(
+                forIdentifier: identifier,
+                encodedContentRuleList: ruleJSON
+            ) { [weak web, weak coordinator] list, _ in
+                Task { @MainActor in
+                    guard let web, let coordinator, !coordinator.isTornDown else { return }
+                    guard let list else {
+                        coordinator.failClosed("This page couldn't be displayed safely, so it wasn't shown.")
+                        return
+                    }
+                    web.configuration.userContentController.add(list)
+                    coordinator.beginLoad(in: web)
+                }
+            }
+        } else {
+            coordinator.beginLoad(in: web)
+        }
+
+        return web
+    }
+
+    func updateUIView(_ web: WKWebView, context: Context) {}
+
+    static func dismantleUIView(_ web: WKWebView, coordinator: Coordinator) {
+        coordinator.teardown(webView: web)
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+        let token: String
+        let entryURL: URL
+        let sandboxConfig: InteractivePageSandboxConfig
+        let schemeHandler: InteractivePageSchemeHandler
+        let ruleListIdentifier: String
+        private let onStateChange: ((InteractivePageState) -> Void)?
+        private let onContentHeightChange: ((CGFloat) -> Void)?
+
+        weak var webView: WKWebView?
+        private var didStartInitialLoad = false
+        private(set) var isTornDown = false
+        private(set) var blockedPopupCount = 0
+        private(set) var blockedNavigationURLs: [URL] = []
+        private var heartbeatTask: Task<Void, Never>?
+
+        init(
+            token: String,
+            rootDirectory: String,
+            entryURL: URL,
+            loader: InteractivePageAssetLoader,
+            sandboxConfig: InteractivePageSandboxConfig,
+            onStateChange: ((InteractivePageState) -> Void)?,
+            onContentHeightChange: ((CGFloat) -> Void)?
+        ) {
+            self.token = token
+            self.entryURL = entryURL
+            self.sandboxConfig = sandboxConfig
+            self.schemeHandler = InteractivePageSchemeHandler(
+                token: token,
+                rootDirectory: rootDirectory,
+                loader: loader,
+                enableSecurityHeaders: sandboxConfig.enableSecurityHeaders,
+                enableAssetPathPolicy: sandboxConfig.enableAssetPathPolicy
+            )
+            self.ruleListIdentifier = "herdr.interactive-page.\(token)"
+            self.onStateChange = onStateChange
+            self.onContentHeightChange = onContentHeightChange
+        }
+
+        func beginLoad(in web: WKWebView) {
+            guard !isTornDown else { return }
+            onStateChange?(.loading)
+            web.load(URLRequest(url: entryURL))
+        }
+
+        func failClosed(_ message: String) {
+            guard !isTornDown else { return }
+            onStateChange?(.failedClosed(message))
+        }
+
+        func teardown(webView: WKWebView) {
+            isTornDown = true
+            heartbeatTask?.cancel()
+            heartbeatTask = nil
+            schemeHandler.cancelAll()
+            webView.stopLoading()
+            webView.navigationDelegate = nil
+            webView.uiDelegate = nil
+            let identifier = ruleListIdentifier
+            if sandboxConfig.enableContentRuleList, let store = WKContentRuleListStore.default() {
+                store.removeContentRuleList(forIdentifier: identifier) { _ in }
+            }
+        }
+
+        // MARK: - WKUIDelegate
+
+        func webView(
+            _ webView: WKWebView,
+            requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+            initiatedByFrame frame: WKFrameInfo,
+            type: WKMediaCaptureType,
+            decisionHandler: @escaping (WKPermissionDecision) -> Void
+        ) {
+            decisionHandler(.deny)
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            requestDeviceOrientationAndMotionPermissionFor origin: WKSecurityOrigin,
+            initiatedByFrame frame: WKFrameInfo,
+            decisionHandler: @escaping (WKPermissionDecision) -> Void
+        ) {
+            decisionHandler(.deny)
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            createWebViewWith configuration: WKWebViewConfiguration,
+            for navigationAction: WKNavigationAction,
+            windowFeatures: WKWindowFeatures
+        ) -> WKWebView? {
+            if sandboxConfig.enablePopupBlocking {
+                blockedPopupCount += 1
+                return nil
+            }
+            return nil
+        }
+
+        // MARK: - WKNavigationDelegate
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+        ) {
+            if !sandboxConfig.enableNavigationVeto {
+                decisionHandler(.allow)
+                return
+            }
+            guard let frame = navigationAction.targetFrame else {
+                if let url = navigationAction.request.url {
+                    blockedNavigationURLs.append(url)
+                }
+                decisionHandler(.cancel)
+                return
+            }
+            let allowed = InteractivePagePolicy.allowsNavigation(
+                url: navigationAction.request.url,
+                isMainFrame: frame.isMainFrame,
+                expectedToken: token,
+                entryURL: entryURL,
+                didStartInitialLoad: didStartInitialLoad
+            )
+            if allowed {
+                if frame.isMainFrame && !didStartInitialLoad {
+                    didStartInitialLoad = true
+                }
+                decisionHandler(.allow)
+            } else {
+                if let url = navigationAction.request.url {
+                    blockedNavigationURLs.append(url)
+                }
+                decisionHandler(.cancel)
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            guard !isTornDown else { return }
+            onStateChange?(.ready)
+            measureHeight(in: webView)
+            startHeartbeat(on: webView)
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            handleLoadError(error)
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            handleLoadError(error)
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            guard !isTornDown else { return }
+            heartbeatTask?.cancel()
+            heartbeatTask = nil
+            onStateChange?(.crashed)
+        }
+
+        private func handleLoadError(_ error: Error) {
+            guard !isTornDown else { return }
+            let nsError = error as NSError
+            if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled { return }
+            if nsError.domain == "WebKitErrorDomain" && nsError.code == 102 { return }
+            onStateChange?(.loadError("This page couldn't be loaded."))
+        }
+
+        private func measureHeight(in webView: WKWebView) {
+            webView.evaluateJavaScript(
+                "Math.ceil(Math.max(document.body ? document.body.scrollHeight : 0, document.documentElement ? document.documentElement.scrollHeight : 0))",
+                in: nil,
+                in: .defaultClient
+            ) { [weak self] result in
+                Task { @MainActor in
+                    guard let self, !self.isTornDown else { return }
+                    if case .success(let value) = result, let number = value as? NSNumber {
+                        let clamped = min(max(0, number.doubleValue), PageHostMessage.maxHeight)
+                        self.onContentHeightChange?(CGFloat(clamped))
+                    }
+                }
+            }
+        }
+
+        private func startHeartbeat(on webView: WKWebView) {
+            heartbeatTask?.cancel()
+            let interval = sandboxConfig.heartbeatInterval
+            let timeout = sandboxConfig.heartbeatTimeout
+            heartbeatTask = Task { @MainActor [weak self, weak webView] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: interval)
+                    guard let self, let webView, !self.isTornDown, !Task.isCancelled else { return }
+                    let alive = await self.probeAlive(webView: webView, timeout: timeout)
+                    guard !self.isTornDown, !Task.isCancelled else { return }
+                    if !alive {
+                        self.onStateChange?(.unresponsive)
+                    }
+                }
+            }
+        }
+
+        private func probeAlive(webView: WKWebView, timeout: Duration) async -> Bool {
+            await withTaskGroup(of: Bool.self) { group in
+                group.addTask { @MainActor in
+                    await withCheckedContinuation { continuation in
+                        webView.evaluateJavaScript("1", in: nil, in: .defaultClient) { result in
+                            if case .success = result {
+                                continuation.resume(returning: true)
+                            } else {
+                                continuation.resume(returning: false)
+                            }
+                        }
+                    }
+                }
+                group.addTask {
+                    try? await Task.sleep(for: timeout)
+                    return false
+                }
+                let first = await group.next() ?? false
+                group.cancelAll()
+                return first
+            }
+        }
+    }
+}
+
+/// Side-panel viewer for interactive agent pages (Step 3, herdrup#1552).
+///
+/// Reports its floating controls (`Reload`, `Source`, and `Stop` when unresponsive)
+/// through the `controls` binding per `SPEC-step2.md` §3.
+struct InteractivePageView: View {
+    let file: ChatFile
+    @Binding var controls: [ViewerControl]
+    var assetLoader: InteractivePageAssetLoader? = nil
+    var sandboxConfig: InteractivePageSandboxConfig = .production
+
+    @State private var reloadNonce = UUID()
+    @State private var token = InteractivePageToken.generate()
+    @State private var state: InteractivePageState = .loading
+    @State private var showSource = false
+    @State private var sourceText: String? = nil
+    @State private var stopped = false
+
+    private var splitEntry: (rootDirectory: String, entryName: String)? {
+        InteractivePagePolicy.splitEntryPath(file.path)
+    }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Palette.ground)
+
+            if state == .unresponsive && !stopped && !showSource {
+                unresponsiveBanner
+                    .padding(DesignTokens.Space.screenInset)
+            }
+        }
+        .onAppear { syncControls() }
+        .onChange(of: state) { _, _ in syncControls() }
+        .onChange(of: showSource) { _, isSource in
+            syncControls()
+            if isSource && sourceText == nil {
+                loadSource()
+            }
+        }
+        .onChange(of: stopped) { _, _ in syncControls() }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("interactive-page-viewer")
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if showSource {
+            sourceView
+        } else if stopped {
+            statusCard(
+                message: "This page was stopped.",
+                actionTitle: "Reload",
+                action: reload
+            )
+        } else if case .crashed = state {
+            statusCard(
+                message: "This page stopped working.",
+                actionTitle: "Reload",
+                action: reload
+            )
+        } else if case .failedClosed(let message) = state {
+            statusCard(
+                message: message,
+                actionTitle: nil,
+                action: nil
+            )
+        } else if case .loadError(let message) = state {
+            statusCard(
+                message: message,
+                actionTitle: "Reload",
+                action: reload
+            )
+        } else if let split = splitEntry,
+                  let entryURL = InteractivePagePolicy.pageURL(token: token, relativePath: split.entryName),
+                  let assetLoader
+        {
+            InteractivePageWebView(
+                token: token,
+                rootDirectory: split.rootDirectory,
+                entryURL: entryURL,
+                loader: assetLoader,
+                sandboxConfig: sandboxConfig,
+                onStateChange: { newState in
+                    state = newState
+                }
+            )
+            .id(reloadNonce)
+            .accessibilityIdentifier("interactive-page-webview")
+        } else {
+            statusCard(
+                message: "This page couldn't be displayed safely, so it wasn't shown.",
+                actionTitle: nil,
+                action: nil
+            )
+        }
+    }
+
+    private var unresponsiveBanner: some View {
+        HStack(spacing: DesignTokens.Space.stackLarge) {
+            Text("This page is not responding.")
+                .font(Typography.app(DesignTokens.Text.PillDetail.size, .medium))
+                .foregroundStyle(Palette.text)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button("Stop") {
+                stopped = true
+            }
+            .font(Typography.app(DesignTokens.Text.PillDetail.size, .semibold))
+            .foregroundStyle(Palette.textDim)
+            .accessibilityIdentifier("interactive-page-stop")
+
+            Button("Reload") {
+                reload()
+            }
+            .font(Typography.app(DesignTokens.Text.PillDetail.size, .semibold))
+            .foregroundStyle(Palette.brand)
+            .accessibilityIdentifier("interactive-page-reload-banner")
+        }
+        .padding(.horizontal, DesignTokens.Space.screenInset)
+        .padding(.vertical, DesignTokens.Space.stackLarge)
+        .background(Palette.surface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
+                .strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline)
+        )
+        .accessibilityIdentifier("interactive-page-unresponsive-banner")
+    }
+
+    private func statusCard(message: String, actionTitle: String?, action: (() -> Void)?) -> some View {
+        VStack(spacing: DesignTokens.Space.stackLarge) {
+            Text(message)
+                .font(Typography.app(DesignTokens.Text.Empty.size))
+                .foregroundStyle(Palette.textDim)
+                .multilineTextAlignment(.center)
+
+            if let actionTitle, let action {
+                Button(action: action) {
+                    Text(actionTitle)
+                        .font(Typography.app(DesignTokens.Text.PillName.size, .semibold))
+                        .foregroundStyle(Palette.onAccent)
+                        .padding(.horizontal, DesignTokens.Space.screenInset)
+                        .frame(height: DesignTokens.Size.control)
+                        .background(Palette.brand, in: Capsule())
+                }
+                .accessibilityIdentifier("interactive-page-status-action")
+            }
+        }
+        .padding(DesignTokens.Space.screenInset)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var sourceView: some View {
+        ScrollView {
+            Text(sourceText ?? "Loading source…")
+                .font(Typography.machine(DesignTokens.Text.CardSubtitle.size))
+                .foregroundStyle(Palette.textDim)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(DesignTokens.Space.screenInset)
+                .textSelection(.enabled)
+        }
+        .background(Palette.groundMachine)
+        .accessibilityIdentifier("interactive-page-source")
+    }
+
+    private func reload() {
+        stopped = false
+        showSource = false
+        sourceText = nil
+        state = .loading
+        token = InteractivePageToken.generate()
+        reloadNonce = UUID()
+    }
+
+    private func loadSource() {
+        guard let assetLoader else {
+            sourceText = "Source unavailable."
+            return
+        }
+        let path = file.path
+        Task {
+            do {
+                let data = try await assetLoader.readAsset(path, InteractivePagePolicy.maxTextBytes)
+                sourceText = String(decoding: data, as: UTF8.self)
+            } catch {
+                sourceText = "Could not load source."
+            }
+        }
+    }
+
+    private func syncControls() {
+        var items: [ViewerControl] = [
+            ViewerControl(
+                id: "page.reload",
+                label: "Reload",
+                icon: "arrow.clockwise",
+                run: { reload() }
+            ),
+            ViewerControl(
+                id: "page.source",
+                label: showSource ? "Page" : "Source",
+                icon: "chevron.left.forwardslash.chevron.right",
+                run: { showSource.toggle() }
+            ),
+        ]
+        if state == .unresponsive && !stopped {
+            items.insert(
+                ViewerControl(
+                    id: "page.stop",
+                    label: "Stop",
+                    icon: "stop.fill",
+                    run: { stopped = true }
+                ),
+                at: 0
+            )
+        }
+        controls = items
+    }
+}
+
+/// Compact inline interactive page card for chat replies (`herdrup#1552`).
+///
+/// Renders inside a neutral `Palette.surface` + `Palette.hairline` frame with a capped height
+/// and a single primary action to open the page in the side panel.
+struct InteractivePageInlineCard: View {
+    let file: ChatFile
+    let assetLoader: InteractivePageAssetLoader
+    let onOpenInPanel: () -> Void
+    var sandboxConfig: InteractivePageSandboxConfig = .production
+
+    @State private var token = InteractivePageToken.generate()
+    @State private var state: InteractivePageState = .loading
+    @State private var contentHeight: CGFloat = 240
+    @State private var reloadNonce = UUID()
+
+    private static let minInlineHeight: CGFloat = 180
+    private static let maxInlineHeight: CGFloat = 420
+
+    private var splitEntry: (rootDirectory: String, entryName: String)? {
+        InteractivePagePolicy.splitEntryPath(file.path)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: DesignTokens.Space.stackMedium) {
+                Text(file.title)
+                    .font(Typography.app(DesignTokens.Text.CardTitle.size, .semibold))
+                    .foregroundStyle(Palette.text)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                Button("Open", action: onOpenInPanel)
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size, .semibold))
+                    .foregroundStyle(Palette.brand)
+                    .accessibilityIdentifier("interactive-page-inline-open")
+            }
+            .padding(.horizontal, DesignTokens.Space.screenInset)
+            .padding(.vertical, DesignTokens.Space.stackLarge)
+
+            Rectangle()
+                .fill(Palette.hairlineQuiet)
+                .frame(height: DesignTokens.Size.hairline)
+
+            if case .crashed = state {
+                inlineNotice(message: "This page stopped working.", canReload: true)
+            } else if case .failedClosed(let message) = state {
+                inlineNotice(message: message, canReload: false)
+            } else if case .loadError(let message) = state {
+                inlineNotice(message: message, canReload: true)
+            } else if let split = splitEntry,
+                      let entryURL = InteractivePagePolicy.pageURL(token: token, relativePath: split.entryName)
+            {
+                InteractivePageWebView(
+                    token: token,
+                    rootDirectory: split.rootDirectory,
+                    entryURL: entryURL,
+                    loader: assetLoader,
+                    sandboxConfig: sandboxConfig,
+                    onStateChange: { state = $0 },
+                    onContentHeightChange: { measured in
+                        contentHeight = min(max(measured, Self.minInlineHeight), Self.maxInlineHeight)
+                    }
+                )
+                .id(reloadNonce)
+                .frame(height: contentHeight)
+            } else {
+                inlineNotice(
+                    message: "This page couldn't be displayed safely, so it wasn't shown.",
+                    canReload: false
+                )
+            }
+        }
+        .background(Palette.surface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
+                .strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous))
+        .accessibilityIdentifier("interactive-page-inline-card")
+    }
+
+    private func inlineNotice(message: String, canReload: Bool) -> some View {
+        VStack(spacing: DesignTokens.Space.stackMedium) {
+            Text(message)
+                .font(Typography.app(DesignTokens.Text.PillDetail.size))
+                .foregroundStyle(Palette.textDim)
+                .multilineTextAlignment(.center)
+            if canReload {
+                Button("Reload") {
+                    state = .loading
+                    token = InteractivePageToken.generate()
+                    reloadNonce = UUID()
+                }
+                .font(Typography.app(DesignTokens.Text.PillDetail.size, .semibold))
+                .foregroundStyle(Palette.brand)
+            }
+        }
+        .padding(DesignTokens.Space.screenInset)
+        .frame(maxWidth: .infinity, minHeight: Self.minInlineHeight)
+    }
+}

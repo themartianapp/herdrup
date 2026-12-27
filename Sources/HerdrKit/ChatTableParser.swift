@@ -133,14 +133,10 @@ public enum ChatTableParser {
                 } else if c == delimiter {
                     finishField()
                     i += 1
-                } else if c == "\r" {
+                } else if c == "\r\n" || c == "\r" || c == "\n" {
                     finishField()
                     i += 1
-                    if i < n && chars[i] == "\n" { i += 1 }
-                    if !finishRow() { break }
-                } else if c == "\n" {
-                    finishField()
-                    i += 1
+                    if c == "\r" && i < n && chars[i] == "\n" { i += 1 }
                     if !finishRow() { break }
                 } else {
                     field.append(c)

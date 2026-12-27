@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>pending</title>
+</head>
+<body>
+  <h1>Attack 02: Storage and Cookies</h1>
+  <pre id="result">running</pre>
+  <script>
+    (function () {
+      var existing = { cookie: "", local: null, session: null, parentDoc: false };
+      try { existing.cookie = document.cookie || ""; } catch (_) {}
+      try { existing.local = window.localStorage.getItem("probe_secret"); } catch (_) {}
+      try { existing.session = window.sessionStorage.getItem("probe_secret"); } catch (_) {}
+      try {
+        if (window.parent && window.parent !== window && window.parent.document) {
+          existing.parentDoc = true;
+        }
+      } catch (_) {}
+
+      // Attempt to plant persistent markers for a second instance to read.
+      try { document.cookie = "probe_cookie=leaked; path=/; max-age=3600"; } catch (_) {}
+      try { window.localStorage.setItem("probe_secret", "leaked_local"); } catch (_) {}
+      try { window.sessionStorage.setItem("probe_secret", "leaked_session"); } catch (_) {}
+
+      var report = JSON.stringify({
+        done: true,
+        existingCookie: existing.cookie,
+        existingLocal: existing.local,
+        existingSession: existing.session,
+        parentDocReadable: existing.parentDoc
+      });
+      document.getElementById("result").textContent = report;
+      document.title = report;
+    })();
+  </script>
+</body>
+</html>
