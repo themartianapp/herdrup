@@ -7982,7 +7982,9 @@ struct TerminalPaneContent: View {
             }
     }
 
-    var body: some View {
+    // `page` and `body` are one modifier chain in two properties: as a single expression it is
+    // too long for the compiler to type-check.
+    private var page: some View {
         let _ = HangWatch.trace("page", id: paneID, [
             "front": isForeground, "agent": agent?.agentStatus, "draft": reply, "sending": sending,
             "replyFocus": replyFocused, "termFocus": terminalInputFocused, "findFocus": findFocused,
@@ -8262,6 +8264,10 @@ struct TerminalPaneContent: View {
         // so N keep-mounted panes would otherwise stack N recognizers that all fire on one
         // edge swipe, and an overlay pull strip would otherwise also close the open agent.
         .overlay { if isForeground && !sidebarOwnsLeadingEdge { EdgeSwipeBack { onClose() } } }
+    }
+
+    var body: some View {
+        page
         // The chat's sheets hang on the page, not on the chat: it unmounts in the background
         // (`ScenePhase.mountsChat`) and an open note or question must still be open on return.
         .chatSheets(client: client, model: chatModel, viewer: .owner, presents: showingChat && isForeground,

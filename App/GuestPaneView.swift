@@ -320,7 +320,9 @@ struct GuestPaneView: View {
     /// The page's ground: the terminal's, as the owner's pages.
     private var pageGround: Color { Palette.groundMachine }
 
-    var body: some View {
+    // `page`, `connectedPage` and `body` are one modifier chain in three properties: as a single
+    // expression it is too long for the compiler to type-check.
+    private var page: some View {
         VStack(spacing: 0) {
             if !topicFullScreen {
                 VStack(spacing: 0) {
@@ -460,6 +462,10 @@ struct GuestPaneView: View {
         }
         .background(pageGround.ignoresSafeArea())
         .overlay { EdgeSwipeBack { onClose() } }
+    }
+
+    private var connectedPage: some View {
+        page
         // On the page, not the chat, which unmounts in the background (`chatSheets`).
         .chatSheets(client: client, model: chatModel,
                     viewer: .guest(name: access.guestName, ownerName: access.ownerName),
@@ -581,6 +587,10 @@ struct GuestPaneView: View {
                 tab = showsChat ? .chat : .terminal
             }
         }
+    }
+
+    var body: some View {
+        connectedPage
         .onChange(of: tab, initial: true) { _, newTab in
             if findOpen { toggleFind() }
             if newTab != .chat {
