@@ -101,25 +101,25 @@ final class VoiceAudioCaptureTests: XCTestCase {
 /// A synthesizer that says only what the test tells it to.
 private final class SilentVoice: AVSpeechSynthesizer {
     private(set) var queued: [AVSpeechUtterance] = []
-    private var paused = false
+    private var held = false
 
     override var isSpeaking: Bool { !queued.isEmpty }
-    override var isPaused: Bool { paused }
+    override var isPaused: Bool { held }
 
     override func speak(_ utterance: AVSpeechUtterance) {
         queued.append(utterance)
-        paused = false
+        held = false
     }
 
     override func stopSpeaking(at boundary: AVSpeechBoundary) -> Bool { true }
 
     override func pauseSpeaking(at boundary: AVSpeechBoundary) -> Bool {
-        paused = true
+        held = true
         return true
     }
 
     override func continueSpeaking() -> Bool {
-        paused = false
+        held = false
         return true
     }
 
