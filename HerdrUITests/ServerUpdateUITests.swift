@@ -173,6 +173,27 @@ final class ServerUpdateUITests: XCTestCase {
         record(app, "restart")
     }
 
+    /// herdr restarts into the downloaded update while the app stays connected: opening
+    /// Settings › Machines asks again, so no card is left behind (herdrup#717).
+    func testOpeningMachinesClearsTheCardOfARestartThatHappened() {
+        let app = launch("settled")
+        XCTAssertTrue(waitForBadge(app), "the waiting restart is badged")
+        Thread.sleep(forTimeInterval: 6)   // the mock restarts 5 s after the first check
+        openMachines(app)
+        XCTAssertTrue(card(app).gone(within: 10), "the restart is done: \(title(app).label)")
+        XCTAssertFalse(settingsTabHasBadge(app))
+    }
+
+    /// The same restart while the app is in the background: coming back clears the badge.
+    func testReturningToTheAppClearsTheBadgeOfARestartThatHappened() {
+        let app = launch("settled")
+        XCTAssertTrue(waitForBadge(app), "the waiting restart is badged")
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 6)   // the mock restarts 5 s after the first check
+        app.activate()
+        XCTAssertTrue(poll(15, every: 0.5) { !settingsTabHasBadge(app) }, "the restart is done")
+    }
+
     func testTooOldShowsTheCommandsToRunOnce() {
         let app = launch("old")
         openMachines(app)

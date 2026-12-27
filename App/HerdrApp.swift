@@ -3984,7 +3984,10 @@ struct TerminalHomeView: View {
         }
         .environment(avatars)
         .environment(wakeStore)
-        .task { attachServerUpdate() }
+        // Also on every return to the app: herdr may have been updated or restarted meanwhile.
+        .task(id: scenePhase == .active) {
+            if serverUpdate == nil || scenePhase == .active { attachServerUpdate() }
+        }
         // An update landed: the new server may support what the old one didn't (folders,
         // avatars, …). Ask it again instead of keeping the old answer for this home's life.
         .onChange(of: serverUpdate?.completedUpdates ?? 0) { _, _ in
@@ -4007,6 +4010,7 @@ struct TerminalHomeView: View {
             if serverUpdate == nil { ServerUpdateModel.reset(host: key) }
             let model = ServerUpdateModel.forHost(key, displayName: host)
             model.follower = ServerUpdateMock.follower
+            model.refreshInterval = ServerUpdateMock.refreshInterval
             serverUpdate = model
             model.attach(client: client)
             return
@@ -10540,7 +10544,10 @@ struct SettingsView: View {
         // Keep the notify section honest: the iOS permission and whether this machine can push,
         // on open and again when the app returns to the foreground (the user may have flipped
         // the permission in iOS Settings, or changed Herdr's push config meanwhile).
-        .onAppear { refreshNotifyAuth() }
+        .onAppear {
+            refreshNotifyAuth()
+            serverUpdate?.refreshIfStale()
+        }
         .task { await refreshPushAvailability() }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
@@ -10691,6 +10698,7 @@ struct SettingsView: View {
             federationSection
             federationFooter
         }
+        .onAppear { serverUpdate?.refreshIfStale() }
     }
 
     private func accountsDetail(showBack: Bool) -> some View {

@@ -59,6 +59,10 @@ final class ServerUpdateModel {
     @ObservationIgnored private var target: ServerUpdateTarget?
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored var follower = ServerUpdateFollower()
+    /// When the server was last asked; nil when it has to be asked again.
+    @ObservationIgnored private var checkedAt: ContinuousClock.Instant?
+    /// How long an answer counts as fresh (`refreshIfStale`).
+    @ObservationIgnored var refreshInterval: Duration = .seconds(30)
 
     private init(key: String, host: String, defaults: UserDefaults = .standard) {
         self.key = key
@@ -92,10 +96,25 @@ final class ServerUpdateModel {
     /// The connected home's client. Starts the first check, or hands a running follow the new
     /// connection after a reconnect.
     func attach(client: HerdrClient) {
-        let changed = self.client !== client
+        guard self.client !== client else { return refreshIfStale() }
         self.client = client
-        guard changed else { return }
-        Task { await refresh() }
+        startRefresh()
+    }
+
+    /// The app came back, or Settings opened: ask again what the server runs. It may have been
+    /// updated or restarted without this app, which leaves the client as it was. A running
+    /// update asks on its own.
+    func refreshIfStale() {
+        if case .running = flow { return }
+        if let checkedAt, checkedAt.duration(to: .now) < refreshInterval { return }
+        startRefresh()
+    }
+
+    private func startRefresh() {
+        checkedAt = .now
+        Task {
+            if await !refresh() { checkedAt = nil }
+        }
     }
 
     /// Asks the server what it runs and what it can update to. A server too old for
