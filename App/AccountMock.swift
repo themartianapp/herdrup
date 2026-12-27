@@ -29,6 +29,9 @@ import SwiftUI
 ///   macOS") waits for approval; it reveals as soon as this device claims. The sheet's
 ///   `fixture-browser-code` element reads the code the browser shows. The machines are
 ///   `OwnerAccessMock`'s.
+/// - `HERDR_MOCK_CLAIM`: claiming a browser's or device's request takes 6 s. `slow`: the claim is
+///   then taken; `unreachable`: it can't reach the service. The root's `fixture-request-state`
+///   reads the request's state on the service.
 /// - `HERDR_MOCK_ACCOUNT_PAIR`: the service offers `pair_v1`. `approver`: a new device ("MacBook
 ///   Air") asks to be paired; the sheet's `fixture-pair-code` reads the code it shows and
 ///   `fixture-pair-envelope` what it opens; the machines are `PairMachinesMock`'s. `new`: this
@@ -350,6 +353,15 @@ final class MockAccountServer: @unchecked Sendable {
     static let approvalID = "ReqMockAAAAAAAAAAAAAAA"
     static let browserKey = try! Curve25519.KeyAgreement.PrivateKey(rawRepresentation: Data(repeating: 9, count: 32))
     static let browserNonce = Data(repeating: 0x11, count: 32)
+    /// `HERDR_MOCK_CLAIM`.
+    var claimMode: String? { env["HERDR_MOCK_CLAIM"] }
+
+    /// The browser's or new device's request as the service holds it.
+    var requestState: String {
+        lock.lock(); defer { lock.unlock() }
+        return approvalMock ? approvalState : pairState
+    }
+
     private lazy var approvalMock = env["HERDR_MOCK_ACCOUNT_APPROVAL"] == "1"
     private var approvalState = "waiting"
     private var approvalNonceT: Data?
@@ -563,6 +575,13 @@ final class MockAccountURLProtocol: URLProtocol {
             client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
             return
         }
+        if let mode = MockAccountService.shared.server.claimMode, url.path.hasSuffix("/claim") {
+            Thread.sleep(forTimeInterval: 6)
+            if mode == "unreachable" {
+                client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+                return
+            }
+        }
         let body = request.httpBody ?? request.httpBodyStream.map(Self.read)
         let (status, object) = MockAccountService.shared.server.answer(
             method: request.httpMethod ?? "GET", path: components?.path ?? url.path,
@@ -640,6 +659,16 @@ struct AccountMockRoot: View {
                             .accessibilityIdentifier("fixture-pair-expected-code")
                             .accessibilityLabel(MockAccountService.shared.server.pairCode ?? "none")
                             .id("\(devicePairing.phase)")
+                    }
+                }
+                .overlay(alignment: .topTrailing) {
+                    if MockAccountService.shared.server.claimMode != nil {
+                        TimelineView(.periodic(from: .now, by: 1)) { _ in
+                            Color.clear.frame(width: 1, height: 1)
+                                .accessibilityElement()
+                                .accessibilityIdentifier("fixture-request-state")
+                                .accessibilityLabel(MockAccountService.shared.server.requestState)
+                        }
                     }
                 }
         }

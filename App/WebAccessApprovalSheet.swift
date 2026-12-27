@@ -375,7 +375,7 @@ struct WebAccessApprovalSheet: View {
                     Task { if await model.deny() { onClose() } }
                 }
                 .buttonStyle(.capsule(.secondary, .large, fullWidth: true))
-                .disabled(model.phase == .working)
+                .disabled(model.phase == .working || model.denying)
                 .accessibilityIdentifier("web-approve-deny")
             }
         }

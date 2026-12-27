@@ -247,6 +247,9 @@ final class PairApprovalModel: ObservableObject {
     /// The machine "Try ‹machine› again" is running on.
     @Published private(set) var retrying: String?
 
+    /// Deny was tapped and has no answer yet.
+    @Published private(set) var denying = false
+
     private var approval: PairApproval?
     private var links: [String: PairLink] = [:]
     private var untouched: Set<String>
@@ -254,6 +257,7 @@ final class PairApprovalModel: ObservableObject {
     private var sent: [String: PairEnvelope.Machine] = [:]
     /// The label herdr stored beside the key (its reply's, not the one sent), for the results.
     @Published private(set) var storedLabel: String?
+    private var claiming: Task<Void, Never>?
     private var waiting: Task<Void, Never>?
     private var checks: Task<Void, Never>?
     private var watch: Task<Void, Never>?
@@ -291,8 +295,13 @@ final class PairApprovalModel: ObservableObject {
         if ticked.contains(entry.id) { ticked.remove(entry.id) } else { ticked.insert(entry.id) }
     }
 
+    /// Claims the request, once; returns when the claim was taken or failed.
     func start() async {
-        guard phase == .starting else { return }
+        if claiming == nil { claiming = Task { await claim() } }
+        await claiming?.value
+    }
+
+    private func claim() async {
         startChecks()
         do {
             let identity = try GuestDevice.identity()
@@ -386,6 +395,7 @@ final class PairApprovalModel: ObservableObject {
 
     /// The sheet closed: stop waiting and close the connections.
     func stop() {
+        claiming?.cancel()
         waiting?.cancel()
         checks?.cancel()
         watch?.cancel()
@@ -493,9 +503,14 @@ final class PairApprovalModel: ObservableObject {
         PairEnvelope(machines: entries.compactMap { sent[$0.id] })
     }
 
-    /// Denies the request. True when the sheet may close.
+    /// Denies the request, after the claim when that is still under way. True when the sheet may
+    /// close.
     func deny() async -> Bool {
-        guard let approval else { return true }
+        denying = true
+        defer { denying = false }
+        await start()
+        // The claim failed: the sheet says why.
+        guard let approval else { return false }
         let before = phase
         phase = .working
         do {
