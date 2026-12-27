@@ -28,6 +28,7 @@ final class AccountSignInTests: XCTestCase {
         XCTAssertTrue(shown, "on screen: \(labels())")
         XCTAssertFalse(labels().contains { $0.contains("may have worked") || $0.contains("45s") },
                        "nothing was sent, so nothing can have worked: \(labels())")
+        try await shoot("failed")
     }
 
     /// Runs the sheet's real 45 second wait.
@@ -41,6 +42,7 @@ final class AccountSignInTests: XCTestCase {
         let overdue = await waitFor("Couldn't confirm the sign-in", timeout: 60)
         XCTAssertTrue(overdue, "on screen: \(labels())")
         XCTAssertEqual(box.update { $0.closed }, 0, "the login must keep running")
+        try await shoot("unconfirmed")
 
         box.update { $0.email = "someone@example.com" }
         let landed = await waitFor("Signed in to work", timeout: 12)
@@ -85,6 +87,27 @@ final class AccountSignInTests: XCTestCase {
         self.window = window
         // SwiftUI makes its accessibility elements only while the engine is on.
         _ = UIApplication.shared.accessibilityActivate()
+    }
+
+    private func shoot(_ name: String) async throws {
+        let window = try XCTUnwrap(window)
+        let phone = window.frame
+        for (width, frame) in [("phone", phone), ("wide", CGRect(x: 0, y: 0, width: 1024, height: 900))] {
+            for (look, style) in [("light", UIUserInterfaceStyle.light), ("dark", .dark)] {
+                window.frame = frame
+                window.overrideUserInterfaceStyle = style
+                try await Task.sleep(for: .milliseconds(700))
+                let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+                }
+                let shot = XCTAttachment(data: try XCTUnwrap(image.pngData()), uniformTypeIdentifier: "public.png")
+                shot.name = "\(name)-\(width)-\(look)"
+                shot.lifetime = .keepAlways
+                add(shot)
+            }
+        }
+        window.frame = phone
+        window.overrideUserInterfaceStyle = .unspecified
     }
 
     private func waitFor(_ label: String, timeout: TimeInterval = 15, also: () -> Bool = { true }) async -> Bool {
