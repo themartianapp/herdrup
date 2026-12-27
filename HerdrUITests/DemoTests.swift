@@ -26,7 +26,14 @@ final class DemoTests: XCTestCase {
         XCTAssertTrue(docsRow.exists(within: 10), "demo list should show docs-writer waiting for an answer")
         XCTAssertTrue(agentRow("api-server", in: app).exists(within: 5),
                       "demo list should show api-server working")
-        XCTAssertTrue(agentRow("mobile-ui", in: app).exists(within: 5),
+        // A finished agent rests in the "Idle" group, which starts folded.
+        let mobileRow = agentRow("mobile-ui", in: app)
+        if !mobileRow.exists {
+            let idle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch
+            XCTAssertTrue(idle.exists(within: 5), "demo list should offer the Idle group")
+            idle.tap()
+        }
+        XCTAssertTrue(mobileRow.exists(within: 5),
                       "demo list should show mobile-ui done")
         attach(app, "demo-02-agent-list")
 
