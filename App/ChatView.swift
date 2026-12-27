@@ -2161,7 +2161,8 @@ struct ChatView: View {
         if showDetails {
             return model.working?.intent
         }
-        guard let working = model.working else { return nil }
+        // A step above the last reply already shows this sentence: then only "Working".
+        guard let working = model.working, !(live && model.rows.contains(where: \.hasRunningStep)) else { return nil }
         return ActivityWords.liveStepLabel(tool: working.tool, hasThoughts: false, intent: working.intent)
     }
 
