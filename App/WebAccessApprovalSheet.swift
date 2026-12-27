@@ -53,7 +53,8 @@ struct WebAccessApprovalSheet: View {
             codeFocused = true
         }
         .onChange(of: model.phase) { old, new in
-            if old != .matched && new == .matched { AppHaptics.notification(.success) }
+            // A failed approval or denial comes back to `.matched` from `.working`: no success.
+            if old == .enterCode && new == .matched { AppHaptics.notification(.success) }
         }
         .onChange(of: model.codeError) { _, newError in
             guard newError != nil else { return }

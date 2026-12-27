@@ -66,7 +66,8 @@ struct PairApprovalSheet: View {
         }
         .onChange(of: model.phase) { old, phase in
             if phase == .enterCode { codeFocused = true }
-            if old != .matched && phase == .matched { AppHaptics.notification(.success) }
+            // A failed approval or denial comes back to `.matched` from `.working`: no success.
+            if old == .enterCode && phase == .matched { AppHaptics.notification(.success) }
         }
         .onChange(of: model.codeError) { _, newError in
             guard newError != nil else { return }
