@@ -620,9 +620,7 @@ final class AccountLocalSyncTests: XCTestCase {
         let key = SyncVoiceSettingKey.engine
         // What both sides agreed before the push: with this account, or with the one signed out of.
         for signedOut in [false, true] {
-            service = FakeSyncService()
-            let service = self.service!
-            AccountServiceStub.handler = { service.handle($0) }
+            useNewAccount()
             let store = FakeLocalStore(machines: [], settings: [key: .string("on_device")])
             var sync = try AccountLocalSync(engine: engine(), store: store, syncedSettingKeys: [key])
             _ = try await sync.run()
@@ -644,19 +642,234 @@ final class AccountLocalSyncTests: XCTestCase {
         }
     }
 
-    func testVoiceSettingSwitchedBackAfterAPushThatNeverWentTakesTheAccountsNewerValue() async throws {
+    func testVoiceSettingSwitchedBackAfterAPushThatWroteNothingTakesTheAccountsNewerValue() async throws {
+        let key = SyncVoiceSettingKey.dictionary
+        for refused in [false, true] {
+            useNewAccount()
+            let store = FakeLocalStore(machines: [], settings: [key: .string("agreed")])
+            let sync = try AccountLocalSync(engine: engine(), store: store, syncedSettingKeys: [key])
+            _ = try await sync.run()
+
+            store.setSetting(key, value: .string("edited"))
+            if refused {
+                service.pushRefusal = { _ in .error(409, "expired") }
+                do {
+                    _ = try await sync.run()
+                    XCTFail("expected the push to be refused")
+                } catch AccountError.refused(409, _, _, _, _) {}
+                service.pushRefusal = nil
+            } else {
+                await syncWithFailedPush(sync, .notConnectedToInternet, landing: false)
+            }
+            XCTAssertEqual(store.syncedSettingsBaseline[key], .string("agreed"), "refused: \(refused)")
+            store.setSetting(key, value: .string("agreed"))
+            service.write("settings", key, body: ["value": "from-other-device"])
+            _ = try await sync.run()
+            assertBothHold("from-other-device", key, store, "refused: \(refused)")
+        }
+    }
+
+    /// A state store whose saves can fail, as on a full disk.
+    private final class FailingStateStore: SyncStateStore, @unchecked Sendable {
+        private struct Full: Error {}
+        private let kept = InMemorySyncStateStore()
+        private var refusedSends: [UUID] = []
+        var failing = false
+
+        func loadSyncState() throws -> SyncState? { try kept.loadSyncState() }
+        func saveSyncState(_ state: SyncState) throws {
+            if failing { throw Full() }
+            try kept.saveSyncState(state)
+        }
+        func deleteSyncState() throws { try kept.deleteSyncState() }
+        func loadRefusedSends() -> [UUID] { refusedSends }
+        func saveRefusedSends(_ ids: [UUID]) { refusedSends = ids }
+    }
+
+    func testARefusalThatCouldNotBeSavedStillRestoresTheAgreedValueAfterARestart() async throws {
+        let key = SyncVoiceSettingKey.dictionary
+        let states = FailingStateStore()
+        let store = FakeLocalStore(machines: [], settings: [key: .string("agreed")])
+        let sync = try AccountLocalSync(engine: SyncEngine(session: makeStubSession(), store: states),
+                                        store: store, syncedSettingKeys: [key])
+        _ = try await sync.run()
+
+        store.setSetting(key, value: .string("edited"))
+        service.pushRefusal = { _ in
+            states.failing = true
+            return .error(409, "expired")
+        }
+        do {
+            _ = try await sync.run()
+            XCTFail("expected the push to be refused")
+        } catch AccountError.refused(409, _, _, _, _) {}
+        service.pushRefusal = nil
+        states.failing = false
+
+        let relaunched = try AccountLocalSync(engine: SyncEngine(session: makeStubSession(), store: states),
+                                              store: store, syncedSettingKeys: [key])
+        store.setSetting(key, value: .string("agreed"))
+        service.write("settings", key, body: ["value": "from-other-device"])
+        _ = try await relaunched.run()
+        assertBothHold("from-other-device", key, store)
+    }
+
+    private func useNewAccount() {
+        service = FakeSyncService()
+        let service = self.service!
+        AccountServiceStub.handler = { service.handle($0) }
+    }
+
+    /// The last push sent, for a test to deliver later: a request held up on the way.
+    private func lastPush() throws -> AccountServiceStub.Request {
+        try XCTUnwrap(AccountServiceStub.requests.last { $0.method == "POST" && $0.path == "/v1/sync" })
+    }
+
+    private func assertBothHold(_ value: String, _ key: String, _ store: FakeLocalStore, _ message: String = "",
+                                file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(store.settings[key], .string(value), "here. \(message)", file: file, line: line)
+        XCTAssertEqual(service.body("settings", key)?["value"] as? String, value, "on the account. \(message)",
+                       file: file, line: line)
+    }
+
+    func testVoiceSettingSwitchedBackSurvivesAPushThatLandsAfterALaterSync() async throws {
+        let key = SyncVoiceSettingKey.engine
+        // Switched back at once, or after the same value was sent again and answered.
+        for resent in [false, true] {
+            useNewAccount()
+            let store = FakeLocalStore(machines: [], settings: [key: .string("on_device")])
+            let sync = try AccountLocalSync(engine: engine(), store: store, syncedSettingKeys: [key])
+            _ = try await sync.run()
+
+            store.setSetting(key, value: .string("openrouter"))
+            await syncWithFailedPush(sync, .networkConnectionLost, landing: false)
+            let held = try lastPush()
+            if resent {
+                _ = try await sync.run()
+                assertBothHold("openrouter", key, store)
+            }
+            store.setSetting(key, value: .string("on_device"))
+            _ = try await sync.run()
+            assertBothHold("on_device", key, store, "before the landing, resent: \(resent)")
+
+            XCTAssertEqual(service.handle(held).status, 200)
+            XCTAssertEqual(service.body("settings", key)?["value"] as? String, "openrouter", "the held push landed")
+            _ = try await sync.run()
+            assertBothHold("on_device", key, store, "after the landing, resent: \(resent)")
+        }
+    }
+
+    func testVoiceSettingSwitchedBackSurvivesTheAppEndingMidPush() async throws {
+        final class Copy: @unchecked Sendable { var state: SyncState? }
+        let key = SyncVoiceSettingKey.engine
+        // The push lands before the next launch, or only after that launch has synced.
+        for late in [false, true] {
+            useNewAccount()
+            let service = self.service!
+            let states = InMemorySyncStateStore()
+            let store = FakeLocalStore(machines: [], settings: [key: .string("on_device")])
+            let sync = try AccountLocalSync(engine: SyncEngine(session: makeStubSession(), store: states),
+                                            store: store, syncedSettingKeys: [key])
+            _ = try await sync.run()
+            let baseline = store.syncedSettingsBaseline
+
+            store.setSetting(key, value: .string("openrouter"))
+            // What is saved while the push is out is all the next launch has.
+            let copy = Copy()
+            AccountServiceStub.handler = { request in
+                if request.method == "POST", request.path == "/v1/sync" {
+                    copy.state = try? JSONDecoder().decode(
+                        SyncState.self, from: JSONEncoder().encode(states.loadSyncState()))
+                    if late { return AccountServiceStub.Reply(status: 204, body: "", failure: .networkConnectionLost) }
+                }
+                return service.handle(request)
+            }
+            _ = try? await sync.run()
+            let held = try lastPush()
+            AccountServiceStub.handler = { service.handle($0) }
+
+            let relaunched = FakeLocalStore(machines: [], settings: [key: .string("openrouter")])
+            relaunched.syncedSettingsBaseline = baseline
+            let saved = InMemorySyncStateStore(state: try XCTUnwrap(copy.state))
+            let next = try AccountLocalSync(engine: SyncEngine(session: makeStubSession(), store: saved),
+                                            store: relaunched, syncedSettingKeys: [key])
+            relaunched.setSetting(key, value: .string("on_device"))
+            _ = try await next.run()
+            assertBothHold("on_device", key, relaunched, "first sync, late: \(late)")
+            if late {
+                XCTAssertEqual(service.handle(held).status, 200)
+                XCTAssertEqual(service.body("settings", key)?["value"] as? String, "openrouter", "the push landed")
+                _ = try await next.run()
+                assertBothHold("on_device", key, relaunched, "after the landing")
+            }
+        }
+    }
+
+    func testAnotherDevicesNewerValueWinsWhileAPushMayStillLand() async throws {
         let key = SyncVoiceSettingKey.dictionary
         let store = FakeLocalStore(machines: [], settings: [key: .string("agreed")])
         let sync = try AccountLocalSync(engine: engine(), store: store, syncedSettingKeys: [key])
         _ = try await sync.run()
-
         store.setSetting(key, value: .string("edited"))
-        await syncWithFailedPush(sync, .notConnectedToInternet, landing: false)
+        await syncWithFailedPush(sync, .networkConnectionLost, landing: false)
         store.setSetting(key, value: .string("agreed"))
+        _ = try await sync.run()
+
         service.write("settings", key, body: ["value": "from-other-device"])
         _ = try await sync.run()
-        XCTAssertEqual(store.settings[key], .string("from-other-device"))
-        XCTAssertEqual(service.body("settings", key)?["value"] as? String, "from-other-device")
+        assertBothHold("from-other-device", key, store)
+    }
+
+    func testAPushPastItsDeadlineIsRefusedAndTheSameValueFromAnotherDeviceIsTaken() async throws {
+        let key = SyncVoiceSettingKey.engine
+        let store = FakeLocalStore(machines: [], settings: [key: .string("on_device")])
+        let sync = try AccountLocalSync(engine: engine(), store: store, syncedSettingKeys: [key])
+        _ = try await sync.run()
+        store.setSetting(key, value: .string("openrouter"))
+        await syncWithFailedPush(sync, .networkConnectionLost, landing: false)
+        let held = try lastPush()
+        store.setSetting(key, value: .string("on_device"))
+        _ = try await sync.run()
+
+        service.advanceClock(byMs: 10 * 60_000)
+        XCTAssertEqual(service.handle(held).status, 409)
+        service.write("settings", key, body: ["value": "openrouter"])
+        _ = try await sync.run()
+        assertBothHold("openrouter", key, store)
+    }
+
+    func testAPushLostOnOneAccountDoesNotCountOnTheNext() async throws {
+        let key = SyncVoiceSettingKey.engine
+        let store = FakeLocalStore(machines: [], settings: [key: .string("on_device")])
+        let eng = try engine()
+        let sync = AccountLocalSync(engine: eng, store: store, syncedSettingKeys: [key])
+        _ = try await sync.run()
+        store.setSetting(key, value: .string("openrouter"))
+        await syncWithFailedPush(sync, .networkConnectionLost, landing: false)
+        store.setSetting(key, value: .string("on_device"))
+        _ = try await sync.run()
+
+        try await eng.clear()
+        store.simulateSignOut()
+        useNewAccount()
+        for value in ["a", "b", "c", "openrouter"] { service.write("settings", key, body: ["value": value]) }
+        _ = try await sync.run()
+        assertBothHold("openrouter", key, store)
+    }
+
+    func testStateSavedByTheReleasedAppStillLoadsAndSyncs() async throws {
+        let key = SyncVoiceSettingKey.engine
+        service.write("settings", key, body: ["value": "on_device"])
+        let saved = """
+        {"since":1,"items":[{"collection":"settings","id":"\(key)","rev":1,"updated_ms":1800000000000,\
+        "deleted":false,"body":{"value":"on_device"}}],"pending":[]}
+        """
+        let states = InMemorySyncStateStore(state: try JSONDecoder().decode(SyncState.self, from: Data(saved.utf8)))
+        let store = FakeLocalStore(machines: [], settings: [key: .string("openrouter")])
+        store.syncedSettingsBaseline = [key: .string("on_device")]
+        _ = try await AccountLocalSync(engine: SyncEngine(session: makeStubSession(), store: states),
+                                       store: store, syncedSettingKeys: [key]).run()
+        assertBothHold("openrouter", key, store)
     }
 
     func testFreshEngineHoldsBackVoiceSettingWritesUntilOptIn() async throws {

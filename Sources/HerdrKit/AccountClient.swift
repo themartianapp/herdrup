@@ -228,11 +228,13 @@ public struct AccountClient: Sendable {
 
     /// `POST /v1/sync`. Throws `SyncPushUnanswered` when the service may have written the changes
     /// although no answer says so. Any other error means it wrote none: it refused them (4xx), or
-    /// the request never had a connection.
-    public func push(_ changes: [SyncChange], accessToken: String) async throws -> SyncPushResult {
+    /// the request never had a connection. The service writes nothing once its clock (`now_ms`)
+    /// is past `notAfter`.
+    public func push(_ changes: [SyncChange], notAfter: Int?, accessToken: String) async throws -> SyncPushResult {
         var connected = true
         do {
-            return try await send("POST", "v1/sync", bearer: accessToken, body: SyncPushRequest(changes: changes),
+            return try await send("POST", "v1/sync", bearer: accessToken,
+                                  body: SyncPushRequest(changes: changes, notAfter: notAfter),
                                   onNoConnection: { connected = false })
         } catch {
             if !connected { throw error }
@@ -587,4 +589,10 @@ private struct DeviceList: Decodable {
 
 private struct SyncPushRequest: Encodable {
     let changes: [SyncChange]
+    let notAfter: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case changes
+        case notAfter = "not_after"
+    }
 }
