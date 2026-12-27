@@ -319,15 +319,19 @@ public struct LineChartLayout: Equatable, Sendable {
         let plotRect = ChartRect(x: leftPad, y: topPad, width: plotW, height: plotH)
 
         let allValues = model.series.flatMap { $0.values.compactMap(\.numberValue) }
-        let scale = ChatChartLayoutMath.axisScale(
-            values: allValues,
-            mustIncludeZero: false,
-            allowAboveZeroWhenNarrow: true,
-            targetTicks: 4
-        )
+        let isAllZero = model.isAllZero
+        let scale = isAllZero
+            ? (min: 0.0, max: 1.0, ticks: [0.0])
+            : ChatChartLayoutMath.axisScale(
+                values: allValues,
+                mustIncludeZero: false,
+                allowAboveZeroWhenNarrow: true,
+                targetTicks: 4
+            )
         let span = max(1e-9, scale.max - scale.min)
         func yFor(_ v: Double) -> Double {
-            plotRect.minY + plotRect.height * (1.0 - (v - scale.min) / span)
+            if isAllZero { return plotRect.maxY }
+            return plotRect.minY + plotRect.height * (1.0 - (v - scale.min) / span)
         }
         let xPositions: [Double] = (0..<count).map { i in
             if count <= 1 { return plotRect.midX }
@@ -481,6 +485,58 @@ public struct BarsChartLayout: Equatable, Sendable {
     public let xLabels: [XLabel]
     public let groupCenters: [Double]
 
+    /// SPEC-charts.md: `bars` with one series, no negative values, and at most 12 rows whose
+    /// labels cannot ALL be shown in full at the current width (up to two lines each) is drawn
+    /// with the `ranking` layout at that width. A layout decision; parsed type stays `.bars`.
+    public static func shouldUseRankingLayout(
+        model: ChatChartModel,
+        width: Double,
+        textScale: Double = 1.0
+    ) -> Bool {
+        guard model.type == .bars,
+              model.series.count == 1,
+              !model.labels.isEmpty,
+              model.labels.count <= 12 else {
+            return false
+        }
+        for val in model.series[0].values {
+            if let n = val.numberValue, n < 0 { return false }
+        }
+        let slotWidth = width / Double(model.labels.count)
+        let usableWidth = max(10.0, slotWidth - 6.0)
+        let charWidth = 7.4 * textScale
+        for label in model.labels {
+            if !fitsInTwoLines(label, maxWidth: usableWidth, charWidth: charWidth) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func fitsInTwoLines(_ text: String, maxWidth: Double, charWidth: Double) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        if Double(trimmed.count) * charWidth <= maxWidth { return true }
+        let words = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard words.count >= 2 else { return false }
+        var lineCount = 1
+        var currentLen = 0.0
+        for word in words {
+            let w = Double(word.count) * charWidth
+            if w > maxWidth { return false }
+            if currentLen == 0 {
+                currentLen = w
+            } else if currentLen + charWidth + w <= maxWidth {
+                currentLen += charWidth + w
+            } else {
+                lineCount += 1
+                if lineCount > 2 { return false }
+                currentLen = w
+            }
+        }
+        return true
+    }
+
     public static func compute(
         model: ChatChartModel,
         width: Double,
@@ -511,10 +567,14 @@ public struct BarsChartLayout: Equatable, Sendable {
             valuesForScale += model.series.flatMap { $0.values.compactMap(\.numberValue) }
         }
 
-        let scale = ChatChartLayoutMath.axisScale(values: valuesForScale, mustIncludeZero: true, targetTicks: 4)
+        let allZero = model.isAllZero
+        let scale = allZero
+            ? (min: 0.0, max: 1.0, ticks: [0.0])
+            : ChatChartLayoutMath.axisScale(values: valuesForScale, mustIncludeZero: true, targetTicks: 4)
         let span = max(1e-9, scale.max - scale.min)
         func yFor(_ v: Double) -> Double {
-            topPad + plotH * (1.0 - (v - scale.min) / span)
+            if allZero { return topPad + plotH }
+            return topPad + plotH * (1.0 - (v - scale.min) / span)
         }
         let baselineY = yFor(0)
 
@@ -584,12 +644,15 @@ public struct BarsChartLayout: Equatable, Sendable {
 
         let avgLabelChars = Double(model.labels.map(\.count).max() ?? 3)
         let minSpacing = max(36.0, (avgLabelChars * 8.0 + 10.0) * textScale)
-        let shownX = ChatChartLayoutMath.thinnedIndices(
-            count: count,
-            availableWidth: width,
-            minLabelSpacing: minSpacing,
-            pinnedIndex: highlightRow
-        )
+        let allowThinning = count > 12 || model.labels.allSatisfy(ChatChartParser.looksLikeDateOrMonth)
+        let shownX: Set<Int> = allowThinning
+            ? ChatChartLayoutMath.thinnedIndices(
+                count: count,
+                availableWidth: width,
+                minLabelSpacing: minSpacing,
+                pinnedIndex: highlightRow
+            )
+            : Set(0..<count)
         let xLabels = shownX.sorted().map { i in
             XLabel(index: i, centerX: groupCenters[i], text: model.labels[i], isHighlighted: i == highlightRow)
         }

@@ -160,6 +160,21 @@ public struct ChatChartModel: Equatable, Hashable, Sendable {
         return series.firstIndex(where: { $0.name.lowercased() == lower })
     }
 
+    /// True when this is a numeric chart whose non-gap values are all zero.
+    public var isAllZero: Bool {
+        guard type != .timeline else { return false }
+        var sawNumber = false
+        for s in series {
+            for v in s.values {
+                if let n = v.numberValue {
+                    sawNumber = true
+                    if n != 0 { return false }
+                }
+            }
+        }
+        return sawNumber
+    }
+
     /// Accessible title for VoiceOver.
     public var accessibilityTitle: String {
         if let title, !title.isEmpty { return title }

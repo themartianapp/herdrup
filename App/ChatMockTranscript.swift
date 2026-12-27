@@ -1137,6 +1137,8 @@ final class ChatMockConversation: @unchecked Sendable {
                 - €12,480 · Sales in December
                 - 312 · Orders
                 - 4.2s → 1.1s · Home load
+                - 98.4% · On-time dispatch
+                - 0 · Refund disputes
                 :::
 
                 :::chart Sunday is the busiest day
@@ -1229,12 +1231,22 @@ final class ChatMockConversation: @unchecked Sendable {
                 :::
 
                 :::chart Hostile long labels
-                type: ranking; unit: euros
+                type: bars; unit: euros
                 | Item | Revenue |
                 |---|---:|
                 | Handcrafted stoneware ceramic gift box with seasonal lavender candle | €4,320 |
                 | Small studio ceramic espresso cup set with handmade linen coasters | €1,775 |
                 | Winter solstice beeswax taper bundle | €980 |
+                :::
+
+                :::chart Hostile all zeros
+                type: bars; unit: errors
+                | Day | Errors |
+                |---|---:|
+                | Mon | 0 |
+                | Tue | 0 |
+                | Wed | 0 |
+                | Thu | 0 |
                 :::
 
                 :::chart Hostile single row

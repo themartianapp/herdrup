@@ -41,10 +41,10 @@ struct ChatStatsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             VStack(spacing: 0) {
-                Rectangle().fill(Palette.hairlineQuiet).frame(height: 1)
+                Rectangle().fill(Palette.hairlineQuiet).frame(maxWidth: .infinity).frame(height: 1)
                 ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, rowItems in
                     if rowIndex > 0 {
-                        Rectangle().fill(Palette.hairlineQuiet).frame(height: 1)
+                        Rectangle().fill(Palette.hairlineQuiet).frame(maxWidth: .infinity).frame(height: 1)
                     }
                     HStack(alignment: .top, spacing: 0) {
                         ForEach(Array(rowItems.enumerated()), id: \.offset) { colIndex, item in
@@ -58,9 +58,11 @@ struct ChatStatsView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Rectangle().fill(Palette.hairlineQuiet).frame(height: 1)
+                Rectangle().fill(Palette.hairlineQuiet).frame(maxWidth: .infinity).frame(height: 1)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { availableWidth = $0 }

@@ -234,4 +234,54 @@ final class ChatChartTests: XCTestCase {
         XCTAssertFalse(spoken.contains(":::"))
         XCTAssertFalse(spoken.contains("type: line"))
     }
+
+    func testBarsSwitchToRankingWhenLabelsDoNotFitAndAllZeroFlag() {
+        let longLabels = ChatMarkdown.blocks("""
+        :::chart Long bars
+        type: bars
+        | Product | Sales |
+        |---|---:|
+        | Handcrafted stoneware ceramic gift box | 120 |
+        | Seasonal lavender beeswax candle | 95 |
+        | Espresso cup and saucer set | 80 |
+        | Handwoven table runner | 60 |
+        :::
+        """)
+        guard let barsChart = firstChart(in: longLabels) else {
+            return XCTFail("expected bars chart")
+        }
+        XCTAssertEqual(barsChart.type, .bars)
+        XCTAssertTrue(BarsChartLayout.shouldUseRankingLayout(model: barsChart, width: 320, textScale: 1.0))
+
+        let shortLabels = ChatMarkdown.blocks("""
+        :::chart Short bars
+        type: bars
+        | Day | Orders |
+        |---|---:|
+        | Mon | 31 |
+        | Tue | 28 |
+        | Wed | 34 |
+        :::
+        """)
+        guard let shortChart = firstChart(in: shortLabels) else {
+            return XCTFail("expected short bars chart")
+        }
+        XCTAssertFalse(BarsChartLayout.shouldUseRankingLayout(model: shortChart, width: 360, textScale: 1.0))
+
+        let zeros = ChatMarkdown.blocks("""
+        :::chart All zeros
+        type: bars
+        | Day | Errors |
+        |---|---:|
+        | Mon | 0 |
+        | Tue | 0 |
+        | Wed | 0 |
+        :::
+        """)
+        guard let zeroChart = firstChart(in: zeros) else {
+            return XCTFail("expected zero chart")
+        }
+        XCTAssertTrue(zeroChart.isAllZero)
+        XCTAssertFalse(shortChart.isAllZero)
+    }
 }

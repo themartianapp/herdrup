@@ -230,7 +230,13 @@ struct ChatChartView: View {
         case .line:
             lineChartView
         case .bars:
-            barsChartView(stacked: false)
+            if BarsChartLayout.shouldUseRankingLayout(
+                model: chart, width: Double(effectiveWidth), textScale: Double(textScale)
+            ) {
+                rankingChartView
+            } else {
+                barsChartView(stacked: false)
+            }
         case .stacked:
             barsChartView(stacked: true)
         case .ranking:
@@ -251,11 +257,12 @@ struct ChatChartView: View {
     // MARK: - 1. Line Chart
 
     private var lineChartView: some View {
-        let h = max(180, 196 * min(textScale, 1.35))
-        let layout = LineChartLayout.compute(
-            model: chart, width: Double(effectiveWidth), height: Double(h), textScale: Double(textScale)
-        )
+        let normalH = max(180, 196 * min(textScale, 1.35))
+        let h = chart.isAllZero ? min(64, normalH / 3) : normalH
         return Canvas { context, size in
+            let layout = LineChartLayout.compute(
+                model: chart, width: Double(size.width), height: Double(size.height), textScale: Double(textScale)
+            )
             // Grid lines & y-axis tick labels.
             for grid in layout.gridLines {
                 var p = Path()
@@ -371,11 +378,17 @@ struct ChatChartView: View {
         .frame(height: h)
         .modifier(ChartScrubModifier(
             onTap: { pt in
+                let layout = LineChartLayout.compute(
+                    model: chart, width: Double(effectiveWidth), height: Double(h), textScale: Double(textScale)
+                )
                 if let idx = layout.nearestIndex(forX: Double(pt.x)) {
                     toggleInspection(row: idx)
                 }
             },
             onScrub: { pt in
+                let layout = LineChartLayout.compute(
+                    model: chart, width: Double(effectiveWidth), height: Double(h), textScale: Double(textScale)
+                )
                 if let idx = layout.nearestIndex(forX: Double(pt.x)) {
                     setInspection(row: idx)
                 }
@@ -386,14 +399,15 @@ struct ChatChartView: View {
     // MARK: - 2 & 3. Bars & Stacked Bars
 
     private func barsChartView(stacked: Bool) -> some View {
-        let h = max(180, 210 * min(textScale, 1.35))
-        let layout = BarsChartLayout.compute(
-            model: chart, width: Double(effectiveWidth), height: Double(h),
-            stacked: stacked, textScale: Double(textScale)
-        )
+        let normalH = max(180, 210 * min(textScale, 1.35))
+        let h = chart.isAllZero ? min(68, normalH / 3) : normalH
         let needsLegend = stacked || chart.series.count > 1
         return VStack(alignment: .leading, spacing: DesignTokens.Space.stackMedium) {
             Canvas { context, size in
+                let layout = BarsChartLayout.compute(
+                    model: chart, width: Double(size.width), height: Double(size.height),
+                    stacked: stacked, textScale: Double(textScale)
+                )
                 var base = Path()
                 let baseY = CGFloat(layout.baselineY)
                 base.move(to: CGPoint(x: 0, y: baseY))
@@ -443,11 +457,19 @@ struct ChatChartView: View {
             .frame(height: h)
             .modifier(ChartScrubModifier(
                 onTap: { pt in
+                    let layout = BarsChartLayout.compute(
+                        model: chart, width: Double(effectiveWidth), height: Double(h),
+                        stacked: stacked, textScale: Double(textScale)
+                    )
                     if let idx = layout.nearestIndex(forX: Double(pt.x)) {
                         toggleInspection(row: idx)
                     }
                 },
                 onScrub: { pt in
+                    let layout = BarsChartLayout.compute(
+                        model: chart, width: Double(effectiveWidth), height: Double(h),
+                        stacked: stacked, textScale: Double(textScale)
+                    )
                     if let idx = layout.nearestIndex(forX: Double(pt.x)) {
                         setInspection(row: idx)
                     }
@@ -667,10 +689,13 @@ struct ChatChartView: View {
     // MARK: - 7. Timeline (Gantt / Plan)
 
     private var timelineChartView: some View {
-        let layout = TimelineChartLayout.compute(
+        let initialLayout = TimelineChartLayout.compute(
             model: chart, width: Double(effectiveWidth), textScale: Double(textScale)
         )
         return Canvas { context, size in
+            let layout = TimelineChartLayout.compute(
+                model: chart, width: Double(size.width), textScale: Double(textScale)
+            )
             for tick in layout.weekTicks {
                 let tx = CGFloat(tick.x)
                 var line = Path()
@@ -734,14 +759,20 @@ struct ChatChartView: View {
                 }
             }
         }
-        .frame(height: CGFloat(layout.height))
+        .frame(height: CGFloat(initialLayout.height))
         .modifier(ChartScrubModifier(
             onTap: { pt in
+                let layout = TimelineChartLayout.compute(
+                    model: chart, width: Double(effectiveWidth), textScale: Double(textScale)
+                )
                 if let hit = layout.rows.min(by: { abs(($0.y + $0.height / 2) - Double(pt.y)) < abs(($1.y + $1.height / 2) - Double(pt.y)) }) {
                     toggleInspection(row: hit.rowIndex)
                 }
             },
             onScrub: { pt in
+                let layout = TimelineChartLayout.compute(
+                    model: chart, width: Double(effectiveWidth), textScale: Double(textScale)
+                )
                 if let hit = layout.rows.min(by: { abs(($0.y + $0.height / 2) - Double(pt.y)) < abs(($1.y + $1.height / 2) - Double(pt.y)) }) {
                     setInspection(row: hit.rowIndex)
                 }
@@ -758,19 +789,19 @@ struct ChatChartView: View {
         let maxVal = max(1e-9, allValues.max() ?? 1)
         let labelColW = min(max(44 * textScale, 40), effectiveWidth * 0.24)
         let gap: CGFloat = 4
-        let cellH = max(24, 30 * min(textScale, 1.25))
+        let normalCellH = max(24, 30 * min(textScale, 1.25))
+        let cellH = chart.isAllZero ? min(10, normalCellH / 3) : normalCellH
         let footerH = 26 * textScale
         let totalH = CGFloat(rowCount) * cellH + CGFloat(max(0, rowCount - 1)) * gap + footerH
         let highlightRow = chart.highlightedRowIndex
 
-        let gridW = max(40, effectiveWidth - labelColW)
-        let shownCols = ChatChartLayoutMath.thinnedIndices(
-            count: colCount,
-            availableWidth: Double(gridW),
-            minLabelSpacing: Double(44 * textScale)
-        )
-
         return Canvas { context, size in
+            let gridW = max(40, size.width - labelColW)
+            let shownCols = ChatChartLayoutMath.thinnedIndices(
+                count: colCount,
+                availableWidth: Double(gridW),
+                minLabelSpacing: Double(44 * textScale)
+            )
             let cellW = max(6, (size.width - labelColW - gap * CGFloat(max(0, colCount - 1))) / CGFloat(max(1, colCount)))
 
             for r in 0..<rowCount {
@@ -848,11 +879,12 @@ struct ChatChartView: View {
     // MARK: - 9. Scatter
 
     private var scatterChartView: some View {
-        let h = max(190, 210 * min(textScale, 1.35))
-        let layout = ScatterChartLayout.compute(
-            model: chart, width: Double(effectiveWidth), height: Double(h), textScale: Double(textScale)
-        )
+        let normalH = max(190, 210 * min(textScale, 1.35))
+        let h = chart.isAllZero ? min(68, normalH / 3) : normalH
         return Canvas { context, size in
+            let layout = ScatterChartLayout.compute(
+                model: chart, width: Double(size.width), height: Double(size.height), textScale: Double(textScale)
+            )
             for yt in layout.yTicks {
                 var p = Path()
                 p.move(to: CGPoint(x: layout.plotRect.minX, y: yt.y))
@@ -907,11 +939,17 @@ struct ChatChartView: View {
         .frame(height: h)
         .modifier(ChartScrubModifier(
             onTap: { pt in
+                let layout = ScatterChartLayout.compute(
+                    model: chart, width: Double(effectiveWidth), height: Double(h), textScale: Double(textScale)
+                )
                 if let idx = layout.nearestIndex(to: ChartPoint(x: Double(pt.x), y: Double(pt.y))) {
                     toggleInspection(row: idx)
                 }
             },
             onScrub: { pt in
+                let layout = ScatterChartLayout.compute(
+                    model: chart, width: Double(effectiveWidth), height: Double(h), textScale: Double(textScale)
+                )
                 if let idx = layout.nearestIndex(to: ChartPoint(x: Double(pt.x), y: Double(pt.y))) {
                     setInspection(row: idx)
                 }
