@@ -2704,9 +2704,9 @@ struct TerminalHomeView: View {
     private var shouldShowFirstRunGesturesHelp: Bool {
         if isDemo { return false }
         #if DEBUG
-        ScreenshotMock.mode == nil
+        return ScreenshotMock.mode == nil
         #else
-        true
+        return true
         #endif
     }
     /// Shown once per connect when the daemon lacks the fork features (probe ==
