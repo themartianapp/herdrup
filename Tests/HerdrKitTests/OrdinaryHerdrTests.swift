@@ -176,8 +176,12 @@ final class OrdinaryHerdrTests: XCTestCase {
         var backend: ExecBackend {
             ExecBackend(
                 execute: { command in
+                    let req = ScriptedHost.request(in: command)
+                    let isChannelProbe = req.contains("herdrkit:request-channel-probe:")
                     let upgraded = self.lock.withLock {
-                        self.apiBridgeCalls += 1
+                        if !isChannelProbe {
+                            self.apiBridgeCalls += 1
+                        }
                         return self.upgradedToFork
                     }
                     return AsyncThrowingStream { continuation in
@@ -186,7 +190,6 @@ final class OrdinaryHerdrTests: XCTestCase {
                             continuation.finish(throwing: FakeExitError(remoteExitCode: self.fixtures.apiBridgeExitCode))
                             return
                         }
-                        let req = ScriptedHost.request(in: command)
                         let reply = self.answer(req)
                         continuation.yield(.stdout(ByteBuffer(string: reply + "\n")))
                         continuation.finish()
