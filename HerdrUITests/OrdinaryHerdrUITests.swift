@@ -34,7 +34,15 @@ final class OrdinaryHerdrUITests: XCTestCase {
         let app = XCUIApplication.launched(mock: "ordinaryherdr")
 
         // 1. Agent list loads directly — no full-screen fork notice.
+        XCTAssertTrue(app.buttons["agent-row-w1:p2"].firstMatch.exists(within: 15),
+                      "the working agent should show")
+        // The resting agent is in the "Idle" group, which starts folded.
         let firstAgent = app.buttons["agent-row-w1:p1"].firstMatch
+        if !firstAgent.exists {
+            let idle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch
+            XCTAssertTrue(idle.exists(within: 5), "the list should offer the Idle group")
+            idle.tap()
+        }
         XCTAssertTrue(firstAgent.exists(within: 15), "ordinary herdr agent list should load")
         XCTAssertFalse(app.staticTexts["This daemon is missing the Herdr features"].exists,
                        "full-screen fork notice must not appear for ordinary herdr")
