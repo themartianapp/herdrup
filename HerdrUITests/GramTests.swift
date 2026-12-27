@@ -1309,6 +1309,9 @@ final class GramTests: XCTestCase {
         let status = app.staticTexts["gram-jump-status"]
         XCTAssertTrue(status.exists(within: 4))
         XCTAssertEqual(status.label, "Original message is no longer available")
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.lifetime = .keepAlways
+        add(shot)
     }
 
     /// clientloop's zip (g2): tapping anywhere on its card opens it, and the card carries no
