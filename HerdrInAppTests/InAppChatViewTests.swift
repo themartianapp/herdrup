@@ -223,8 +223,10 @@ final class InAppChatViewTests: InAppTestCase {
         try await openAgent("herdr-app")
 
         let chat = try require(await waitForID("chat-view", timeout: 10))
-        let name = "single-hud-capture.png"
-        for _ in 0..<12 where node(label: name)?.isVisible != true {
+        assertHolds(await waitUntilTrue(timeout: 8) { self.chatTurns() > 0 }, "the newest page should load")
+        // The sent files of the message with one picture: as wide as that picture's tile.
+        let files = "chat-attachment-bundle-att1u"
+        for _ in 0..<12 where node(id: files)?.isVisible != true {
             try await hammer.fingerSwipe(at: chat.frame, direction: .down, distance: 200, duration: 0.3)
             // At rest before the next look: swipes on a moving chat add up and fly past the picture.
             for _ in 0..<30 {
@@ -233,13 +235,13 @@ final class InAppChatViewTests: InAppTestCase {
                 if allNodes().map(\.frame) == before { break }
             }
         }
-        assertFound(node { $0.label == name && $0.isVisible }, "the message with one picture should be on screen")
+        assertFound(node { $0.identifier == files && $0.isVisible }, "the message with one picture should be on screen")
 
         assertHolds(await waitUntilTrue(timeout: 10) {
             ChatAttachmentThumbnailCache.image(for: "gram-att-single") != nil
         }, "the picture should load once the connection is back")
         assertHolds(await waitUntilTrue(timeout: 3) {
-            guard let tile = self.node(label: name) else { return false }
+            guard let tile = self.node(id: files) else { return false }
             return abs(tile.frame.width - tile.frame.height) < 1
         }, "the square picture should replace the wide file box")
     }
