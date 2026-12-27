@@ -226,9 +226,19 @@ public struct AccountClient: Sendable {
         try await send("GET", "v1/sync", query: [URLQueryItem(name: "cursor", value: cursor)], bearer: accessToken)
     }
 
-    /// `POST /v1/sync`.
+    /// `POST /v1/sync`. Throws `SyncPushUnanswered` when the service may have written the changes
+    /// although no answer says so. Any other error means it wrote none: it refused them (4xx), or
+    /// the request never had a connection.
     public func push(_ changes: [SyncChange], accessToken: String) async throws -> SyncPushResult {
-        try await send("POST", "v1/sync", bearer: accessToken, body: SyncPushRequest(changes: changes))
+        var connected = true
+        do {
+            return try await send("POST", "v1/sync", bearer: accessToken, body: SyncPushRequest(changes: changes),
+                                  onNoConnection: { connected = false })
+        } catch {
+            if !connected { throw error }
+            if case AccountError.refused(400..<500, _, _, _, _) = error { throw error }
+            throw SyncPushUnanswered(reason: error)
+        }
     }
 
     // MARK: Transport
@@ -250,7 +260,13 @@ public struct AccountClient: Sendable {
         return request
     }
 
-    private func data(for request: URLRequest) async throws -> (Data, Int) {
+    /// The `URLError`s of a request that never had a connection, so nothing of it was sent.
+    private static let noConnection: Set<URLError.Code> = [
+        .notConnectedToInternet, .dataNotAllowed, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost,
+        .secureConnectionFailed,
+    ]
+
+    private func data(for request: URLRequest, onNoConnection: () -> Void = {}) async throws -> (Data, Int) {
         let data: Data
         let response: URLResponse
         do {
@@ -260,6 +276,7 @@ public struct AccountClient: Sendable {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
+            if let error = error as? URLError, Self.noConnection.contains(error.code) { onNoConnection() }
             throw AccountError.unreachable
         }
         guard let http = response as? HTTPURLResponse else { throw AccountError.unreachable }
@@ -276,8 +293,10 @@ public struct AccountClient: Sendable {
     }
 
     private func send<Answer: Decodable>(_ method: String, _ path: String, query: [URLQueryItem] = [],
-                                         bearer: String? = nil, body: (any Encodable)? = nil) async throws -> Answer {
-        let (data, _) = try await data(for: request(method, path, query: query, bearer: bearer, body: body))
+                                         bearer: String? = nil, body: (any Encodable)? = nil,
+                                         onNoConnection: () -> Void = {}) async throws -> Answer {
+        let (data, _) = try await data(for: request(method, path, query: query, bearer: bearer, body: body),
+                                       onNoConnection: onNoConnection)
         do {
             return try JSONDecoder().decode(Answer.self, from: data)
         } catch {
@@ -295,6 +314,12 @@ public struct AccountClient: Sendable {
         let field: String?
         let index: Int?
     }
+}
+
+/// A push that failed for `reason` after it may have reached the service: whether the service
+/// wrote its changes is unknown.
+struct SyncPushUnanswered: Error {
+    let reason: Error
 }
 
 /// What an account call can fail with.

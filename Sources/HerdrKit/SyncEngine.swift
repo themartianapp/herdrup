@@ -8,6 +8,9 @@ public struct SyncState: Codable, Equatable, Sendable {
     public var since: Int
     public var items: [SyncItem]
     public var pending: [SyncChange]
+    /// The settings sent by a push that ended without an answer, so the service may hold the value
+    /// sent or the one before it. `AccountLocalSync` uses them up. Nil in a state from before it.
+    public var unansweredSettings: Set<String>?
 
     public init(since: Int = 0, items: [SyncItem] = [], pending: [SyncChange] = []) {
         self.since = since
@@ -157,6 +160,12 @@ public actor SyncEngine {
         try store.saveSyncState(state)
     }
 
+    /// Empties `SyncState.unansweredSettings`, once the caller has taken them into account.
+    public func clearUnansweredSettings() throws {
+        state.unansweredSettings = nil
+        try store.saveSyncState(state)
+    }
+
     /// Forgets everything: at sign-out and account deletion. The app's own copies stay. A sync
     /// in flight is cancelled and whatever it still receives is dropped; the next sync is a
     /// full pull from 0.
@@ -249,6 +258,14 @@ public actor SyncEngine {
                     try ensureCurrent(started)
                     report.overQuota = true
                     return
+                } catch let unanswered as SyncPushUnanswered {
+                    try ensureCurrent(started)
+                    let settings = changes.filter { $0.key.collection == .settings }.map(\.key.id)
+                    if !settings.isEmpty {
+                        state.unansweredSettings = (state.unansweredSettings ?? []).union(settings)
+                        try store.saveSyncState(state)
+                    }
+                    throw unanswered.reason
                 }
             }
             try store.saveSyncState(state)

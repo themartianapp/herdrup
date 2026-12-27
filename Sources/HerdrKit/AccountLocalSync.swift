@@ -213,6 +213,15 @@ public struct AccountLocalSync {
         let knownPrompts = Set(before.items.filter { $0.key.collection == .prompts }.map(\.key.id))
         let machinesBefore = store.machines
         let promptsBefore = store.prompts
+        if let unanswered = before.unansweredSettings {
+            // The account may hold the value sent or the one before it, so nothing is agreed:
+            // whatever the setting is here now counts as an edit, also when switched back.
+            for key in unanswered {
+                store.syncedSettingsBaseline.removeValue(forKey: key)
+                store.retainedSyncedSettings.removeValue(forKey: key)
+            }
+            try await engine.clearUnansweredSettings()
+        }
         let settingsBaseline = syncedSettingKeys.isEmpty
             ? [:]
             : store.syncedSettingsBaseline.filter { syncedSettingKeys.contains($0.key) }

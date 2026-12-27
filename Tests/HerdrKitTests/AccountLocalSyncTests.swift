@@ -596,6 +596,69 @@ final class AccountLocalSyncTests: XCTestCase {
         XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.engine)?["value"] as? String, "on_device")
     }
 
+    /// Runs `sync` with its push failing: `landing` applies it to the account first, as when only
+    /// the answer is lost.
+    private func syncWithFailedPush(_ sync: AccountLocalSync, _ failure: URLError.Code, landing: Bool) async {
+        let service = self.service!
+        let answering = AccountServiceStub.handler
+        AccountServiceStub.handler = { request in
+            guard request.method == "POST", request.path == "/v1/sync" else { return service.handle(request) }
+            var reply = landing ? service.handle(request) : .noContent
+            reply.failure = failure
+            return reply
+        }
+        do {
+            _ = try await sync.run()
+            XCTFail("expected the push to fail")
+        } catch {
+            XCTAssertEqual(error as? AccountError, .unreachable)
+        }
+        AccountServiceStub.handler = answering
+    }
+
+    func testVoiceSettingSwitchedBackAfterAnUnansweredPushKeepsTheChoice() async throws {
+        let key = SyncVoiceSettingKey.engine
+        // What both sides agreed before the push: with this account, or with the one signed out of.
+        for signedOut in [false, true] {
+            service = FakeSyncService()
+            let service = self.service!
+            AccountServiceStub.handler = { service.handle($0) }
+            let store = FakeLocalStore(machines: [], settings: [key: .string("on_device")])
+            var sync = try AccountLocalSync(engine: engine(), store: store, syncedSettingKeys: [key])
+            _ = try await sync.run()
+            if signedOut {
+                store.simulateSignOut()
+                service.write("settings", key, body: nil)
+                service.pruneTombstones()
+                sync = try AccountLocalSync(engine: engine(), store: store, syncedSettingKeys: [key])
+            }
+
+            store.setSetting(key, value: .string("openrouter"))
+            await syncWithFailedPush(sync, .networkConnectionLost, landing: true)
+            XCTAssertEqual(service.body("settings", key)?["value"] as? String, "openrouter", "the push landed")
+
+            store.setSetting(key, value: .string("on_device"))
+            _ = try await sync.run()
+            XCTAssertEqual(store.settings[key], .string("on_device"), "signed out before: \(signedOut)")
+            XCTAssertEqual(service.body("settings", key)?["value"] as? String, "on_device", "signed out before: \(signedOut)")
+        }
+    }
+
+    func testVoiceSettingSwitchedBackAfterAPushThatNeverWentTakesTheAccountsNewerValue() async throws {
+        let key = SyncVoiceSettingKey.dictionary
+        let store = FakeLocalStore(machines: [], settings: [key: .string("agreed")])
+        let sync = try AccountLocalSync(engine: engine(), store: store, syncedSettingKeys: [key])
+        _ = try await sync.run()
+
+        store.setSetting(key, value: .string("edited"))
+        await syncWithFailedPush(sync, .notConnectedToInternet, landing: false)
+        store.setSetting(key, value: .string("agreed"))
+        service.write("settings", key, body: ["value": "from-other-device"])
+        _ = try await sync.run()
+        XCTAssertEqual(store.settings[key], .string("from-other-device"))
+        XCTAssertEqual(service.body("settings", key)?["value"] as? String, "from-other-device")
+    }
+
     func testFreshEngineHoldsBackVoiceSettingWritesUntilOptIn() async throws {
         let eng = try engine()
         try await eng.stage(.upsert(.setting(SyncVoiceSettingKey.engine), .setting(.string("openrouter"))))
