@@ -129,10 +129,8 @@ struct PairApprovalSheet: View {
             return "\(model.deviceLine) wants to add its key to your machines.\nType the code it shows."
         case .ended:
             return "\(model.deviceLine) wants to add its key to your machines."
-        case .matched:
+        case .matched, .working:
             return nil
-        case .working:
-            return "Adding its key, one machine at a time."
         case .results:
             let added = model.resultEntries.filter { $0.isAdded(model) }.map(\.label)
             if added.isEmpty { return "No machine took its key." }
@@ -352,7 +350,7 @@ struct PairApprovalSheet: View {
     }
 
     private var footnote: some View {
-        Text("Approving adds \(name)’s key to each machine you tick (a herdr command there). Remove it with herdr pair --revoke.")
+        Text("Adds \(name)’s key to the ticked machines. Undo with herdr pair --revoke.")
             .font(Typography.app(13)).foregroundStyle(Palette.textFaint)
             .frame(maxWidth: .infinity, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)

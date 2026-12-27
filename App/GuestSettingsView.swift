@@ -54,7 +54,7 @@ struct SharedWithYouContent: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 16).padding(.vertical, 13)
             }
-            Text("\(access.ownerName) sees the same key next to your name, so you can compare them.")
+            Text("Compare with \(access.ownerName) to verify this device.")
                 .font(Typography.app(13)).foregroundStyle(Palette.textFaint)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 30).padding(.top, 8)
@@ -236,16 +236,14 @@ struct GuestNotificationsControl: View {
 
     private func detail(_ status: GuestPushPolicy.Status) -> String {
         let gram = push.hostFeatures[access.id]?.gram == true
-        let subject = access.isFolder ? "an agent in \(access.displayTitle)" : access.displayTitle
-        let kinds = gram ? "needs \(access.ownerName), finishes or stops, and when it sends a Gram"
-                         : "needs \(access.ownerName), finishes or stops"
+        let kinds = gram ? "waiting, finished, stopped, and Gram messages"
+                         : "waiting, finished, and stopped agents"
         switch status {
         case .unavailable:
             return push.hostFeatures[access.id] == nil
                 ? "Waiting for \(access.machineLabel)."
                 : "\(access.machineLabel) can't send notifications to guests yet."
-        case .on: return "You hear when \(subject) \(kinds)."
-        case .off: return "Turn on to hear when \(subject) \(kinds)."
+        case .on, .off: return "Alerts for \(kinds)."
         case .denied: return "iOS doesn't let HerdrUp notify you. Turn on Allow Notifications in Settings."
         case .failed(let reason): return reason
         }

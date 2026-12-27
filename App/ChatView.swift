@@ -5519,7 +5519,6 @@ enum ChatDay {
 /// pane does not re-evaluate on every progress tick; the player observes the rest.
 struct ChatListenComposerSwap<Composer: View>: View {
     private let enabled: Bool
-    private let hasDraft: Bool
     private let cardInsets: EdgeInsets
     private let onShow: () -> Void
     private let onOpenVoiceSettings: (() -> Void)?
@@ -5528,11 +5527,10 @@ struct ChatListenComposerSwap<Composer: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var cardHeight: CGFloat = 0
 
-    init(enabled: Bool, hasDraft: Bool, cardInsets: EdgeInsets, onShow: @escaping () -> Void,
+    init(enabled: Bool, cardInsets: EdgeInsets, onShow: @escaping () -> Void,
          onOpenVoiceSettings: (() -> Void)? = nil,
          @ViewBuilder composer: () -> Composer) {
         self.enabled = enabled
-        self.hasDraft = hasDraft
         self.cardInsets = cardInsets
         self.onShow = onShow
         self.onOpenVoiceSettings = onOpenVoiceSettings
@@ -5548,19 +5546,10 @@ struct ChatListenComposerSwap<Composer: View>: View {
             .accessibilityHidden(playing)
             .overlay(alignment: .bottom) {
                 if playing {
-                    VStack(spacing: DesignTokens.Space.stackTight) {
-                        if hasDraft {
-                            Text("Draft kept · tap × to keep typing")
-                                .font(Typography.app(DesignTokens.Text.AccountLabel.size))
-                                .foregroundStyle(Palette.textFaint)
-                                .lineLimit(1)
-                                .accessibilityIdentifier("listen-draft-kept")
-                        }
-                        ChatListenPlayerBar(
-                            minHeight: max(0, cardHeight - cardInsets.top - cardInsets.bottom),
-                            onOpenVoiceSettings: onOpenVoiceSettings
-                        )
-                    }
+                    ChatListenPlayerBar(
+                        minHeight: max(0, cardHeight - cardInsets.top - cardInsets.bottom),
+                        onOpenVoiceSettings: onOpenVoiceSettings
+                    )
                     .padding(cardInsets)
                     .transition(AppMotion.opacityTransition)
                 }

@@ -79,8 +79,7 @@ final class TopicSuggestionsTests: XCTestCase {
         turnOn.tap()
 
         XCTAssertTrue(app.staticTexts["Turn on topics for herdr-app?"].exists(within: 5), "it confirms first")
-        XCTAssertTrue(app.staticTexts["herdr restarts it on the omp build with topics. Its conversation and name stay."]
-            .exists)
+        XCTAssertTrue(app.staticTexts["Restarts the agent; conversation and topics stay."].exists)
         shot(app, "topics-switch-confirm")
         app.buttons["Restart with topics"].tap()
 

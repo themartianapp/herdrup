@@ -106,7 +106,7 @@ struct VoiceSettingsView: View {
                 engineRow(
                     .onDevice,
                     title: "On-device",
-                    subtitle: "Free and offline. Uses iOS dictation with your vocabulary."
+                    subtitle: "Free and offline."
                 )
                 rowDivider
                 engineRow(
@@ -134,7 +134,7 @@ struct VoiceSettingsView: View {
                 .settingsGroup()
                 .padding(.horizontal, DesignTokens.Space.screenInset)
 
-                Text("Your key syncs through iCloud Keychain and is never sent to HerdrUp servers. OpenRouter and its model providers process the upload under their data policies. Unfinished recordings stay in memory until you quit. Audio is only saved to Files when you choose Save audio.")
+                Text("Key stays on this device. OpenRouter processes audio under its own rules. HerdrUp saves no audio.")
                     .font(Typography.app(DesignTokens.Text.CardSubtitle.size))
                     .foregroundStyle(Palette.textFaint)
                     .fixedSize(horizontal: false, vertical: true)
@@ -153,7 +153,7 @@ struct VoiceSettingsView: View {
             .settingsGroup()
             .padding(.horizontal, DesignTokens.Space.screenInset)
 
-            Text("Uses your OpenRouter key: about $0.002 per reply with Kokoro. Without a key, you can choose the free device voice for a reply.")
+            Text("About $0.002 per reply via OpenRouter, or free device voice.")
                 .font(Typography.app(DesignTokens.Text.CardSubtitle.size))
                 .foregroundStyle(Palette.textFaint)
                 .fixedSize(horizontal: false, vertical: true)
@@ -182,7 +182,7 @@ struct VoiceSettingsView: View {
             .settingsGroup()
             .padding(.horizontal, DesignTokens.Space.screenInset)
 
-            Text("Comma or newline separated. Agent names, their aliases, and the active topic are added automatically for both engines.")
+            Text("Comma or newline separated. Agent names included.")
                 .font(Typography.app(DesignTokens.Text.CardSubtitle.size))
                 .foregroundStyle(Palette.textFaint)
                 .fixedSize(horizontal: false, vertical: true)
@@ -240,7 +240,7 @@ struct VoiceSettingsView: View {
             .settingsGroup()
             .padding(.horizontal, DesignTokens.Space.screenInset)
 
-            Text("With the DJI Mic button or the keyboard shortcut, on any screen: \u{201C}open jarvis\u{201D}, or \u{201C}tell jarvis to run the tests\u{201D}. End a dictation with \u{201C}press enter\u{201D} to send it; say \u{201C}cancel\u{201D} to discard it. Aliases are other ways you say an agent\u{2019}s name, kept on this device for this machine.")
+            Text("Say \u{201C}open <agent>\u{201D}, \u{201C}tell <agent>\u{2026}\u{201D}, \u{201C}press enter\u{201D}, or \u{201C}cancel\u{201D}.")
                 .font(Typography.app(DesignTokens.Text.CardSubtitle.size))
                 .foregroundStyle(Palette.textFaint)
                 .fixedSize(horizontal: false, vertical: true)
@@ -548,7 +548,7 @@ struct VoiceSettingsView: View {
                         Text("Keyboard shortcut")
                             .font(Typography.app(DesignTokens.Text.DisclosureTitle.size, DesignTokens.Text.DisclosureTitle.weight))
                             .foregroundStyle(Palette.text)
-                        Text("Press it to start a voice command or dictation, and again to finish.")
+                        Text("Press to start or stop a voice command.")
                             .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
                             .foregroundStyle(Palette.textDim)
                             .fixedSize(horizontal: false, vertical: true)
@@ -634,7 +634,7 @@ struct VoiceSettingsView: View {
                     .font(Typography.app(DesignTokens.Text.DisclosureTitle.size, DesignTokens.Text.DisclosureTitle.weight))
                     .foregroundStyle(Palette.text)
                 Text(speechStatus == .denied ? "Enable Speech Recognition in iOS Settings to see words as you speak."
-                     : "Preview on this device when supported. Use now keeps the words without uploading. Stop sends audio to OpenRouter for cleanup.")
+                     : "Use now skips upload; Stop sends to OpenRouter.")
                     .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
                     .foregroundStyle(Palette.textDim)
                     .fixedSize(horizontal: false, vertical: true)
@@ -654,15 +654,9 @@ struct VoiceSettingsView: View {
                 set: { djiMic.setEnabled($0) }
             )
         ) {
-            VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
-                Text("DJI Mic button")
-                    .font(Typography.app(DesignTokens.Text.DisclosureTitle.size, DesignTokens.Text.DisclosureTitle.weight))
-                    .foregroundStyle(Palette.text)
-                Text("Press the mic button to start or stop dictation, or to give a voice command.")
-                    .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
-                    .foregroundStyle(Palette.textDim)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            Text("DJI Mic button")
+                .font(Typography.app(DesignTokens.Text.DisclosureTitle.size, DesignTokens.Text.DisclosureTitle.weight))
+                .foregroundStyle(Palette.text)
         }
         .toggleStyle(.herdrSwitch)
         .padding(.horizontal, DesignTokens.Space.screenInset)
@@ -683,7 +677,7 @@ struct VoiceSettingsView: View {
                 Text("Keep listening in background")
                     .font(Typography.app(DesignTokens.Text.DisclosureTitle.size, DesignTokens.Text.DisclosureTitle.weight))
                     .foregroundStyle(Palette.text)
-                Text("Experimental. Reconnects to your DJI Mic while herdrup is in the background, so a press shows \u{201C}Tap to dictate\u{201D}. Uses more battery.")
+                Text("Experimental. Keeps DJI Mic ready; uses more battery.")
                     .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
                     .foregroundStyle(Palette.textDim)
                     .fixedSize(horizontal: false, vertical: true)
@@ -821,7 +815,7 @@ struct VoiceSettingsView: View {
 
     private var djiMicFooterText: String {
         guard djiMic.isEnabled else {
-            return "Optional. Bluetooth stays off until enabled, and works with DJI Mic transmitters without pairing."
+            return "Works with DJI Mic without Bluetooth pairing."
         }
         switch djiMic.effectiveConnectionState {
         case .unauthorized:
@@ -831,7 +825,7 @@ struct VoiceSettingsView: View {
         case .bluetoothUnavailable:
             return "Bluetooth LE isn't available on this device."
         case .idle, .scanning, .connecting, .connected, .reconnecting:
-            return "Optional. Bluetooth stays off when disabled, and works with DJI Mic transmitters without pairing."
+            return "Works with DJI Mic without Bluetooth pairing."
         }
     }
 
@@ -1012,7 +1006,7 @@ struct VoiceSettingsView: View {
                 } else {
                     loadedKeySnapshot = candidate
                     hasUserEditedWithoutSnapshot = false
-                    keyStatus = .savedEarlier("Previous key saved\(suffix). Tap Save & test to verify this edited key.")
+                    keyStatus = .savedEarlier("Save & test to verify the new key.")
                 }
             } catch let err as OpenRouterVoiceError {
                 guard !Task.isCancelled, keyOpGeneration == gen else { return }

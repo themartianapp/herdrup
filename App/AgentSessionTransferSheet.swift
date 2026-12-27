@@ -119,7 +119,7 @@ struct AgentSessionTransferSheet: View {
             Text(title)
                 .font(Typography.app(22, .bold))
                 .foregroundStyle(Palette.text)
-            Text("Continue the same agent, pane, name, folder, and visible conversation in \(target.displayName).")
+            Text("Keep this agent and chat in \(target.displayName).")
                 .font(Typography.app(14))
                 .foregroundStyle(Palette.textDim)
                 .fixedSize(horizontal: false, vertical: true)
@@ -165,8 +165,8 @@ struct AgentSessionTransferSheet: View {
 
             infoPanel(
                 icon: "shield.lefthalf.filled",
-                title: "Preparation does not stop \(source.displayName)",
-                text: "Herdr reads the source once, creates a native \(target.displayName) session, and rereads the destination file. You confirm only after the counts are ready."
+                title: "Doesn't stop \(source.displayName).",
+                text: "You confirm before switching."
             )
 
             if !sourceIsIdle {
@@ -186,14 +186,14 @@ struct AgentSessionTransferSheet: View {
             case .preparing:
                 progressPanel(
                     "Preparing \(target.displayName)",
-                    "Reading and verifying both native transcripts. \(source.displayName) is still live."
+                    "Preparing \(target.displayName) transcript…"
                 )
             case .ready:
                 readyReview(transfer)
             case .verifyingCutover:
                 progressPanel(
                     "Rechecking both transcripts",
-                    "\(source.displayName) is still live while Herdr verifies that the reviewed source and destination files are unchanged."
+                    "Checking transcripts before switching…"
                 )
             case .launchingTarget, .awaitingTarget:
                 progressPanel(
@@ -209,7 +209,7 @@ struct AgentSessionTransferSheet: View {
                 outcomePanel(
                     icon: "checkmark.circle.fill", color: Palette.done,
                     title: "Now running in \(target.displayName)",
-                    text: "The verified target owns the same pane. You can continue the conversation there."
+                    text: nil
                 )
             case .rolledBack:
                 outcomePanel(
@@ -238,7 +238,7 @@ struct AgentSessionTransferSheet: View {
             outcomePanel(
                 icon: "checkmark.shield.fill", color: Palette.done,
                 title: "Ready to switch",
-                text: "\(source.displayName) is still live. Confirming interrupts it only after Herdr rechecks that both verified files are unchanged."
+                text: "Confirming stops \(source.displayName) and switches to \(target.displayName)."
             )
 
             VStack(spacing: 0) {
@@ -268,7 +268,7 @@ struct AgentSessionTransferSheet: View {
             .background(RoundedRectangle(cornerRadius: 12).fill(Palette.surface))
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(Palette.hairline, lineWidth: 1))
 
-            Text("Only visible user and assistant text is translated. The source transcript is never modified.")
+            Text("Copies visible chat only; original stays intact.")
                 .font(Typography.app(12))
                 .foregroundStyle(Palette.textFaint)
                 .fixedSize(horizontal: false, vertical: true)
@@ -390,17 +390,19 @@ struct AgentSessionTransferSheet: View {
     }
 
     private func outcomePanel(
-        icon: String, color: Color, title: String, text: String
+        icon: String, color: Color, title: String, text: String?
     ) -> some View {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: text == nil ? .center : .top, spacing: 12) {
             Image(systemName: icon)
                 .font(.system(size: 19, weight: .semibold))
                 .foregroundStyle(color)
                 .frame(width: 24)
             VStack(alignment: .leading, spacing: 6) {
                 Text(title).font(Typography.app(16, .semibold)).foregroundStyle(Palette.text)
-                Text(text).font(Typography.app(13)).foregroundStyle(Palette.textDim)
-                    .fixedSize(horizontal: false, vertical: true)
+                if let text {
+                    Text(text).font(Typography.app(13)).foregroundStyle(Palette.textDim)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         .padding(16)
@@ -417,12 +419,8 @@ struct AgentSessionTransferSheet: View {
 
     private var targetReadinessText: String {
         switch target {
-        case .claude:
-            return "Herdr is waiting for Claude Code's official integration to report the exact staged session. A mismatch restores \(source.displayName)."
-        case .codex:
-            return "Herdr is binding the exact Codex resume session and PID, then rereading the native target JSONL. The JSONL is the proof; the short observation window is not. Codex's later official report must still match."
-        case .omp:
-            return "Herdr is binding the exact OMP session path, active leaf, and PID, then rereading the native target tree. The transcript is the proof; the short observation window is not."
+        case .claude, .codex, .omp:
+            return "Verifying \(target.displayName) handoff…"
         case .unrecognised(let harness):
             return "Herdr cannot verify the unrecognised target harness \(harness)."
         }
@@ -430,12 +428,8 @@ struct AgentSessionTransferSheet: View {
 
     private var rollbackReadinessText: String {
         switch source {
-        case .claude:
-            return "The target did not take verified ownership. Herdr is reopening the original Claude Code session and waiting for its official session report."
-        case .codex:
-            return "The target did not take verified ownership. Herdr is reopening the exact original Codex session and verifying its native JSONL against that session's PID."
-        case .omp:
-            return "The target did not take verified ownership. Herdr is reopening the exact original OMP session path and verifying its active leaf and native tree against that session's PID."
+        case .claude, .codex, .omp:
+            return "Switch failed. Reopening \(source.displayName)…"
         case .unrecognised(let harness):
             return "The target did not take verified ownership. Herdr cannot automatically verify rollback for the unrecognised source harness \(harness)."
         }

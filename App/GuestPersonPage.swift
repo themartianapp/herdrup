@@ -196,9 +196,9 @@ struct GuestPersonPage: View {
                     deviceRow(device, item: item)
                 }
             }
-            footnote(person.accountBound
-                     ? "A device is added when \(person.name) signs in to HerdrUp there and opens a share. It shows here and in the activity log."
-                     : "\(person.name) accepted on this device only. Another device needs a new invite.")
+            if !person.accountBound {
+                footnote("Single device only; others need a new invite.")
+            }
             Button("Remove \(person.name)") { confirming = .person }
                 .buttonStyle(.capsule(.secondary, .large, fullWidth: true))
                 .disabled(working)
@@ -441,12 +441,11 @@ struct GuestPersonPage: View {
 
     /// What "Remove <name>" takes away, under the button.
     private func removalLine(_ person: GuestPerson) -> String {
-        let agents = GuestPeopleText.agentList(person)
         if person.accountBound, person.devices.count > 1 {
-            return "Removes \(agents) from all \(person.devices.count) devices at once."
+            return "Removes access on all \(person.devices.count) devices."
         }
         let device = person.devices.first.map(GuestPeopleText.deviceName) ?? "device"
-        return "Removes \(agents) from \(person.name)'s \(device)."
+        return "Removes access on \(person.name)'s \(device)."
     }
 
     private func title(_ confirm: Confirmation, item: GuestAccessModel.Person) -> String {

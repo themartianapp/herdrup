@@ -327,9 +327,6 @@ struct AccountLoginSheet: View {
                     }
                     Spacer(minLength: 0)
                 }
-                Text("the field comes back either way — it never ends on a spinner")
-                    .font(Typography.machine(10))
-                    .foregroundStyle(Palette.textFaint)
             } else {
                 if phase == .rejected {
                     // Recoverable, so the recovery lives where it happens: a pill and a
@@ -351,8 +348,8 @@ struct AccountLoginSheet: View {
                 inkControl("Sign in") { Task { await sendCode() } }
                     .disabled(!ready)
                 Text(phase == .rejected
-                     ? "your code is kept · codes expire, so fetch a fresh one if this repeats"
-                     : "the code is a one-time grant · it expires in a few minutes")
+                     ? "Codes expire quickly. Fetch a new one if needed."
+                     : "Expires in a few minutes.")
                     .font(Typography.machine(10))
                     .foregroundStyle(Palette.textFaint)
             }
@@ -372,7 +369,7 @@ struct AccountLoginSheet: View {
                 .font(Typography.app(17, .semibold))
                 .foregroundStyle(Palette.text)
                 .multilineTextAlignment(.center)
-            Text("It may have worked. Accounts reads each identity off your box — if \(account.label) now has an email, you are in.")
+            Text("Check Accounts. If an email shows, you're in.")
                 .font(Typography.app(13))
                 .lineSpacing(3)
                 .foregroundStyle(Palette.textDim)
@@ -405,7 +402,7 @@ struct AccountLoginSheet: View {
                 .font(Typography.app(17, .semibold))
                 .foregroundStyle(Palette.text)
                 .multilineTextAlignment(.center)
-            Text("Nothing to retry from here. Log in on the box pointed at this account's folder and it turns up in Accounts by itself.")
+            Text("Sign in on your box; it appears in Accounts.")
                 .font(Typography.app(13))
                 .lineSpacing(3)
                 .foregroundStyle(Palette.textDim)
@@ -458,9 +455,6 @@ struct AccountLoginSheet: View {
             .padding(12)
             .background(RoundedRectangle(cornerRadius: 14).fill(Palette.surface))
             .overlay(RoundedRectangle(cornerRadius: 14).stroke(Palette.hairline, lineWidth: 1))
-            Text("read back from your box · returning to accounts")
-                .font(Typography.machine(11))
-                .foregroundStyle(Palette.textFaint)
         }
     }
 
@@ -555,17 +549,12 @@ struct AccountLoginSheet: View {
                 method = (method == .oauth) ? .setupToken : .oauth
                 Task { await start() }
             } label: {
-                VStack(spacing: 3) {
-                    Text(method == .oauth ? "Use a setup token instead" : "Use browser sign-in instead")
-                        .font(Typography.app(13.5, .medium))
-                        .foregroundStyle(Palette.textDim)
-                    Text(method == .oauth ? "swaps to setup-token · starts over" : "swaps to browser sign-in · starts over")
-                        .font(Typography.machine(10))
-                        .foregroundStyle(Palette.textFaint)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 11)
-                .overlay(RoundedRectangle(cornerRadius: 11).stroke(Palette.hairline, lineWidth: 1))
+                Text(method == .oauth ? "Use a setup token instead" : "Use browser sign-in instead")
+                    .font(Typography.app(13.5, .medium))
+                    .foregroundStyle(Palette.textDim)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 11)
+                    .overlay(RoundedRectangle(cornerRadius: 11).stroke(Palette.hairline, lineWidth: 1))
             }
             .buttonStyle(.plain)
         }

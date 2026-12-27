@@ -1464,10 +1464,6 @@ struct ConnectView: View {
     /// So it now says what the app is, and gives the one command that starts everything.
     private var emptyState: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("herdrup controls coding agents running on your computer.")
-                .font(connectFont(17, .semibold)).foregroundStyle(Palette.text)
-                .fixedSize(horizontal: false, vertical: true)
-
             VStack(alignment: .leading, spacing: 7) {
                 Text("BEFORE PAIRING")
                     .font(connectFont(12, .semibold)).tracking(1.1)
@@ -1499,7 +1495,7 @@ struct ConnectView: View {
 
             // Pairing only authorises this phone; it doesn't start herdr. Without a running
             // herdr the app connects to a machine with nothing to talk to.
-            Text("herdr keeps running after you close the terminal. No keys to copy.")
+            Text("herdr stays running after you close the terminal.")
                 .font(connectFont(13)).foregroundStyle(Palette.textDim)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -1583,7 +1579,7 @@ struct ConnectView: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("paired-by-section")
             if !away.isEmpty {
-                Text("\(PairApprovalSheet.list(away.map { $0.0.label })) \(away.count == 1 ? "is" : "are") on another network. Join it from this \(HerdrUpAccount.deviceKind) (same Wi-Fi or Tailscale), then open \(away.count == 1 ? "it" : "them"). Nothing to approve again.")
+                Text("\(PairApprovalSheet.list(away.map { $0.0.label })) \(away.count == 1 ? "is" : "are") on another network. Join it, then open the machine.")
                     .font(connectFont(12.5)).foregroundStyle(Palette.textFaint)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 18)
@@ -4121,10 +4117,8 @@ struct TerminalHomeView: View {
                     }
                 }
                 Button("Cancel", role: .cancel) {}
-            } message: { row in
-                Text(
-                    "Interrupts \(row.title)'s current turn. Its session is preserved and reopened with --resume."
-                )
+            } message: { _ in
+                Text("Interrupts current turn; session resumes.")
             }
             .coversChat(restartCandidate != nil)
             .confirmationDialog(
@@ -4136,7 +4130,7 @@ struct TerminalHomeView: View {
                 Button("Stop agent", role: .destructive) { menuAction = .stop(row) }
                 Button("Cancel", role: .cancel) {}
             } message: { _ in
-                Text("Closes its pane and ends the current turn. Start it again to resume.")
+                Text("Ends the current turn. Start again to resume.")
             }
             .coversChat(stopCandidate != nil)
             .confirmationDialog(
@@ -4148,7 +4142,7 @@ struct TerminalHomeView: View {
                 Button("Archive") { menuAction = .archive(row) }
                 Button("Cancel", role: .cancel) {}
             } message: { _ in
-                Text("Releases its pane and keeps the session. Unarchive it from the Archived list.")
+                Text("Closes pane; session stays in Archived.")
             }
             .coversChat(archiveCandidate != nil)
             .confirmationDialog(
@@ -4168,9 +4162,7 @@ struct TerminalHomeView: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: { cand in
-                Text(
-                    "Switches \(cand.row.title) to \(cand.account.label) and restarts it. This interrupts its current turn. The session is reopened with --resume on the new subscription."
-                )
+                Text("Restarts on \(cand.account.label), interrupting current turn.")
             }
             .coversChat(swapCandidate != nil)
             .sheet(item: $renameTarget) { target in
@@ -4347,7 +4339,7 @@ struct TerminalHomeView: View {
                 fieldLabel: "TERMINAL NAME",
                 placeholder: "e.g. build logs",
                 current: terminal.label,
-                footnote: "Shows in herdr pane list, so you can tell an agent to check this terminal by name.",
+                footnote: "Lets agents find this terminal by name.",
                 normalize: { $0 }
             ) { newLabel in
                 let paneID = terminal.paneID
@@ -5181,7 +5173,7 @@ struct TerminalHomeView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: { _ in
-            Text("It leaves the Archived list. Its transcript stays on the machine.")
+            Text("Removes from Archived; transcript stays.")
         }
         .coversChat(forgetCandidate != nil))
     }
@@ -8015,7 +8007,6 @@ struct TerminalPaneContent: View {
                             ComposerDraftScope {
                                 ChatListenComposerSwap(
                                     enabled: showingChat,
-                                    hasDraft: !reply.isEmpty,
                                     cardInsets: EdgeInsets(top: Self.replyBarTopPadding, leading: 12,
                                                            bottom: Self.replyBarBottomPadding, trailing: 12),
                                     onShow: { replyFocused = false },
@@ -8880,9 +8871,7 @@ struct TerminalPaneContent: View {
                 }
                 .accessibilityLabel(Text("Dismiss"))
             }
-            Text("Claude Code opens in fullscreen mode, which makes scrolling here laggy. "
-                 + "Switch to smooth (classic) scrolling? You can switch back to fullscreen "
-                 + "anytime with /tui fullscreen.")
+            Text("Switch Claude Code to smooth scrolling? Revert with /tui fullscreen.")
                 .font(Typography.app(12)).foregroundStyle(Palette.textDim)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
@@ -8930,7 +8919,7 @@ struct TerminalPaneContent: View {
                 withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
                     tuiClassicPrompted = true
                 }
-                setActionNote("Switched. Claude Code will open in smooth-scroll mode from now on")
+                setActionNote("Switched to smooth scrolling.")
             } catch let error as APIError {
                 if PromptRejection(error).mayHaveReachedAgent {
                     withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
@@ -10188,11 +10177,6 @@ struct ShortcutsSheet: View {
                         .padding(.horizontal, 16).padding(.vertical, 12)
                     }
                 }
-                Text("Arrow keys, Tab and control keys pass straight through to the focused terminal.")
-                    .font(Typography.app(13))
-                    .foregroundStyle(Palette.textFaint)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 16).padding(.top, 8)
                 Spacer(minLength: 0)
             }
         }
@@ -10514,9 +10498,7 @@ struct SettingsView: View {
             Button("Cancel", role: .cancel) {}
         } message: { account in
             let n = agents.filter { $0.agent == account.kind }.count
-            Text("Restarts \(n) \(account.kind.capitalized) agent\(n == 1 ? "" : "s") onto "
-                + "\(account.label). This interrupts each one's current turn. "
-                + "Sessions reopen with --resume.")
+            Text("Restarts \(n) agent\(n == 1 ? "" : "s") on \(account.label), interrupting turns.")
         }
         .alert(
             "Swap subscription",
@@ -10725,9 +10707,8 @@ struct SettingsView: View {
                     Button("Log out", role: .destructive) {
                         Task { await performLogout(account) }
                     }
-                } message: { account in
-                    Text("This clears \(account.label)'s saved credentials on your box. "
-                        + "You can sign back in from here anytime.")
+                } message: { _ in
+                    Text("Clears sign-in only; sign back in anytime.")
                 }
                 .confirmationDialog(
                     removeAccount.map { "Remove \($0.label)?" } ?? "",
@@ -10738,9 +10719,8 @@ struct SettingsView: View {
                     Button("Remove", role: .destructive) {
                         Task { await performRemove(account) }
                     }
-                } message: { account in
-                    Text("This removes \(account.label) from the accounts list. "
-                        + "Its saved credentials stay on your box, so you can add it back later.")
+                } message: { _ in
+                    Text("Removes from list; credentials stay on your box.")
                 }
         }
     }
@@ -10970,8 +10950,7 @@ struct SettingsView: View {
     private func ownMachineGroup(_ guest: GuestSettingsShare) -> some View {
         if let connect = guest.onConnectOwnMachine {
             rootGroup("YOUR OWN MACHINE") {
-                actionGlyphRow("Connect your own machine", systemImage: "plus.circle",
-                               subtitle: "Pair your computer or add an SSH host", connect)
+                actionGlyphRow("Connect your own machine", systemImage: "plus.circle", connect)
                     .accessibilityIdentifier("guest-settings-connect-own-machine")
             }
         }
@@ -11086,7 +11065,7 @@ struct SettingsView: View {
                 .accessibilityIdentifier("settings-voice")
             glyphDivider
             glyphRow("Instant typing", systemImage: "keyboard",
-                     subtitle: "Shows what you type at once and checks it against the server.") {
+                     subtitle: "Shows keystrokes before the server replies.") {
                 SettingsMenuPicker("Instant typing", identifier: "settings-instant-typing",
                                    selection: $predictiveEcho, fallback: PredictiveEchoSetting.defaultValue,
                                    choices: [(label: "Auto", value: PredictionEngine.Mode.auto.rawValue),
@@ -11114,7 +11093,7 @@ struct SettingsView: View {
     /// Help: the gestures tutorial, the typing-latency page and the issue tracker.
     private var helpGroup: some View {
         rootGroup("HELP") {
-            actionGlyphRow("Gestures", systemImage: "hand.draw", subtitle: "How to move around the app") {
+            actionGlyphRow("Gestures", systemImage: "hand.draw") {
                 showGestures = true
             }
             glyphDivider
@@ -11474,8 +11453,7 @@ struct SettingsView: View {
                     }
                 }
                 rowDivider
-                actionGlyphRow("How to add a machine", systemImage: "plus.circle",
-                               subtitle: "Connect another computer to your home box") {
+                actionGlyphRow("How to add a machine", systemImage: "plus.circle") {
                     showFederationSetup = true
                 }
             }
@@ -11659,31 +11637,23 @@ struct SettingsView: View {
                 .settingsGroup()
                 .padding(.horizontal, 16).padding(.top, 10)
             }
-            richActionRow("Add account", systemImage: "plus.circle",
-                          subtitle: "Register a new subscription, then sign in") {
+            richActionRow("Add account", systemImage: "plus.circle") {
                 showAddAccount = true
             }
-            richActionRow("How to set up accounts", systemImage: "questionmark.circle",
-                          subtitle: "Manual setup on your box") {
+            richActionRow("How to set up accounts", systemImage: "questionmark.circle") {
                 showAccountsSetup = true
             }
         }
     }
 
-    /// No accounts reported (an older daemon, or none configured). Explainer copy in
-    /// the section body rather than a bare empty card — mirrors `federationEmpty`.
+    /// No accounts reported (an older daemon, or none configured).
     private var accountsEmpty: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("No accounts configured.")
-                .font(Typography.app(13)).foregroundStyle(Palette.textDim)
-            Text("Subscriptions set up on your home box appear here.")
-                .font(Typography.app(13)).foregroundStyle(Palette.textFaint)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 18).padding(.vertical, 14)
-        .settingsGroup()
-        .padding(.horizontal, 16).padding(.top, 10)
+        Text("No accounts configured.")
+            .font(Typography.app(13)).foregroundStyle(Palette.textDim)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 18).padding(.vertical, 14)
+            .settingsGroup()
+            .padding(.horizontal, 16).padding(.top, 10)
     }
 
     /// One account: an identity chip keyed on the KIND (the same gradient+glyph the
@@ -11905,7 +11875,7 @@ struct SettingsView: View {
                                    choices: FinishNotifications.allCases.map { (label: $0.label, value: $0) })
             }
             if finishNotifications.wrappedValue == .mine, turnOriginSupported == false {
-                Text("Herdr on this machine can't tell your requests apart yet, so you'll hear about every agent that finishes.")
+                Text("Update Herdr to filter to your requests.")
                     .font(Typography.app(12)).foregroundStyle(Palette.textFaint)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("settings-notify-finishes-fallback")
@@ -11943,10 +11913,10 @@ struct SettingsView: View {
     /// One status callout in the notify card: an icon chip, a title, a short explanation, and
     /// an optional action. Shared by the iOS-permission row and the machine row.
     private func notifyCallout<Action: View>(
-        icon: String, tint: Color, title: String, body: String,
+        icon: String, tint: Color, title: String, body: String?,
         @ViewBuilder action: () -> Action
     ) -> some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: body == nil ? .center : .top, spacing: 10) {
             Image(systemName: icon)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(tint)
@@ -11955,9 +11925,11 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
                     .font(Typography.app(13, .semibold)).foregroundStyle(Palette.textDim)
-                Text(body)
-                    .font(Typography.app(12)).foregroundStyle(Palette.textFaint)
-                    .fixedSize(horizontal: false, vertical: true)
+                if let body {
+                    Text(body)
+                        .font(Typography.app(12)).foregroundStyle(Palette.textFaint)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 action()
             }
             Spacer(minLength: 0)
@@ -11975,7 +11947,7 @@ struct SettingsView: View {
         case .needAllow:
             notifyCallout(
                 icon: "bell", tint: Palette.textDim, title: "Turn on notifications",
-                body: "Allow notifications so these alerts can reach you when an agent needs you or a gram arrives."
+                body: nil
             ) {
                 Button("Allow notifications") { requestNotifications() }
                     .font(Typography.app(13, .semibold)).foregroundStyle(Palette.text)
@@ -12001,10 +11973,10 @@ struct SettingsView: View {
             .accessibilityIdentifier("settings-push-machine")
     }
 
-    private var pushMachineCopy: (String, Color, String, String) {
+    private var pushMachineCopy: (String, Color, String, String?) {
         switch pushAvailability {
         case nil:
-            return ("bell", Palette.textFaint, "Checking this machine…", "Asking Herdr whether it can send notifications.")
+            return ("bell", Palette.textFaint, "Checking…", nil)
         case .unreachable:
             return ("bell", Palette.textFaint, "Couldn't check this machine",
                     "Herdr didn't answer. Reopen Settings to check again.")
@@ -12013,12 +11985,8 @@ struct SettingsView: View {
                     "This version of Herdr can't send notifications to your iPhone.")
         case .status(let status):
             switch status.state {
-            case .relayReady:
-                return ("bell.badge", Palette.done, "Notifications are on",
-                        "This machine sends alerts through the HerdrUp push relay.")
-            case .directReady:
-                return ("bell.badge", Palette.done, "Notifications are on",
-                        "This machine sends alerts with its own Apple push key.")
+            case .relayReady, .directReady:
+                return ("bell.badge", Palette.done, "Notifications are on", nil)
             case .unconfigured where status.mode == "direct":
                 return ("bell.slash", Palette.waiting, "This machine can't send notifications yet",
                         "Herdr is set to push directly but has no Apple push key. Set push.mode to \"auto\" in Herdr's config to use the HerdrUp relay.")
@@ -12123,8 +12091,7 @@ struct SettingsView: View {
     private var includeGuestPromptsRow: some View {
         Button { includeGuestPrompts.toggle() } label: {
             glyphRow("Include guest prompts",
-                     systemImage: "person.2",
-                     subtitle: "Show prompts sent by guests in prompt history.") {
+                     systemImage: "person.2") {
                 SwitchTrack(isOn: includeGuestPrompts)
             }
         }
@@ -12145,7 +12112,7 @@ struct SettingsView: View {
                      systemImage: previewJavaScript ? "exclamationmark.triangle" : "chevron.left.forwardslash.chevron.right",
                      subtitle: previewJavaScript
                          ? "On: scripts in a previewed file will run. A file written to do so could signal that you opened it."
-                         : "Off: scripts in a previewed file are ignored.") {
+                         : nil) {
                 SwitchTrack(isOn: previewJavaScript)
             }
         }
@@ -12434,14 +12401,10 @@ struct SettingsView: View {
     private var versionFooter: some View {
         let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "-"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "-"
-        return VStack(spacing: 4) {
-            Text("herdrup mobile \(short) (\(build))")
-                .font(Typography.machine(12)).foregroundStyle(Palette.textFaint)
-            Text("dark only, on purpose")
-                .font(Typography.machine(11)).foregroundStyle(Palette.textFaint)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 28)
+        return Text("herdrup mobile \(short) (\(build))")
+            .font(Typography.machine(12)).foregroundStyle(Palette.textFaint)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 28)
     }
 
     /// A page's section header: `text.microLabel` caps at x = 32, 22 pt above and 8 below

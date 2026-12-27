@@ -1284,10 +1284,6 @@ struct GramView: View {
                         Text("No messages yet")
                             .font(Typography.app(15, .medium))
                             .foregroundStyle(Palette.textDim)
-                        Text("Agents you message, and their replies, appear here.")
-                            .font(Typography.app(13))
-                            .foregroundStyle(Palette.textFaint)
-                            .multilineTextAlignment(.center)
                     }
                     .padding(.horizontal, 32)
                 }
@@ -1898,7 +1894,7 @@ struct GramView: View {
                     .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
                     .accessibilityIdentifier("gram-mention-empty")
             }
-            Text("No @ and it goes to the shared queue.")
+            Text("Without @: shared queue.")
                 .font(Typography.app(13))
                 .foregroundStyle(Palette.textDim)
                 .padding(.horizontal, 16)

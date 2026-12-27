@@ -492,8 +492,7 @@ struct GuestHomeView: View {
                     folderContent(rows: rows, deleted: deleted)
                         .transition(AppMotion.opacityTransition)
                 case .offline:
-                    message(icon: "wifi.slash", title: "\(liveAccess.machineLabel) is offline",
-                            body: "\(targetName) will show here again when the machine is back.")
+                    message(icon: "wifi.slash", title: "\(liveAccess.machineLabel) is offline", body: nil)
                         .transition(AppMotion.opacityTransition)
                 case .signedOut:
                     GuestSignedOutNotice { showingSignIn = true }
@@ -578,8 +577,7 @@ struct GuestHomeView: View {
     @ViewBuilder
     private func folderMembers(_ rows: [AgentRow], indented: Bool) -> some View {
         if rows.isEmpty {
-            message(icon: "folder", title: "No agents in this folder yet",
-                    body: "Agents \(liveAccess.ownerName) moves into \(folderTitle) will appear here automatically.")
+            message(icon: "folder", title: "No agents in this folder yet", body: nil)
                 .accessibilityIdentifier("guest-folder-empty")
                 .transition(indented ? AgentFolderMotion.memberTransition(revealPosition: folderReveal ? 0 : nil,
                                                                           reduceMotion: reduceMotion)
@@ -695,7 +693,7 @@ struct GuestHomeView: View {
     }
 
     private func message<Extra: View>(
-        icon: String, title: String, body: String, @ViewBuilder extra: () -> Extra = { EmptyView() }
+        icon: String, title: String, body: String?, @ViewBuilder extra: () -> Extra = { EmptyView() }
     ) -> some View {
         GuestHomeMessage(icon: icon, title: title, bodyText: body, extra: extra)
     }
@@ -817,10 +815,10 @@ struct GuestHomeView: View {
 struct GuestHomeMessage<Extra: View>: View {
     let icon: String
     let title: String
-    let bodyText: String
+    let bodyText: String?
     let extra: Extra
 
-    init(icon: String, title: String, bodyText: String, @ViewBuilder extra: () -> Extra = { EmptyView() }) {
+    init(icon: String, title: String, bodyText: String?, @ViewBuilder extra: () -> Extra = { EmptyView() }) {
         self.icon = icon
         self.title = title
         self.bodyText = bodyText
@@ -836,9 +834,11 @@ struct GuestHomeMessage<Extra: View>: View {
                 .padding(.bottom, 12)
             Text(title)
                 .font(Typography.app(17, .semibold)).foregroundStyle(Palette.text)
-                .padding(.bottom, 6)
-            Text(bodyText)
-                .font(Typography.app(14)).foregroundStyle(Palette.textDim).lineSpacing(3.5)
+                .padding(.bottom, bodyText == nil ? 0 : 6)
+            if let bodyText {
+                Text(bodyText)
+                    .font(Typography.app(14)).foregroundStyle(Palette.textDim).lineSpacing(3.5)
+            }
             extra
         }
         .multilineTextAlignment(.center)

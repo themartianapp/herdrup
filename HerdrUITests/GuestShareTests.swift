@@ -113,7 +113,6 @@ final class GuestShareTests: XCTestCase {
         XCTAssertTrue(text(containing: "plotarmordev (via HerdrUp):").exists(within: Self.actionTimeout),
                       "the preview must show the exact label the agent will see")
         XCTAssertTrue(text(containing: "Type into the terminal").exists)
-        XCTAssertTrue(text(containing: "keystrokes can't carry a name").exists)
         XCTAssertTrue(create.isEnabled)
 
         create.tap()

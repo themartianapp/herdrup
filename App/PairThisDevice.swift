@@ -325,7 +325,6 @@ struct PairThisDeviceSheet: View {
     let onCancel: () -> Void
 
     var body: some View {
-        let kind = HerdrUpAccount.deviceKind
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("Pair this device").font(Typography.app(19, .semibold)).foregroundStyle(Palette.text)
@@ -334,7 +333,7 @@ struct PairThisDeviceSheet: View {
                     .buttonStyle(.capsule(.secondary))
                     .accessibilityIdentifier("pair-device-sheet-cancel")
             }
-            Text("This \(kind) has \(machineCount) \(machineCount == 1 ? "machine" : "machines") from your account, but no key for \(machineCount == 1 ? "it" : "them") yet. Choose how to add one.")
+            Text("Add a key here for your synced machines.")
                 .font(Typography.app(15)).foregroundStyle(Palette.textDim)
                 .fixedSize(horizontal: false, vertical: true)
             if approveAvailable {
@@ -342,7 +341,7 @@ struct PairThisDeviceSheet: View {
                     Button("Approve from another device", action: onApprove)
                         .buttonStyle(.capsule(.filled, .large, fullWidth: true))
                         .accessibilityIdentifier("pair-device-approve-option")
-                    caption("Your other iPhone, iPad or Mac adds this \(kind)’s key to the machines you tick. Nothing to type on the machines.")
+                    caption("Approve on another signed-in device.")
                 }
             }
             VStack(alignment: .leading, spacing: 6) {
@@ -351,9 +350,8 @@ struct PairThisDeviceSheet: View {
                 }
                 .buttonStyle(.capsule(approveAvailable ? .secondary : .filled, .large, fullWidth: true))
                 .accessibilityIdentifier("pair-device-qr-option")
-                caption("On each machine run herdr pair, then scan the code it prints.")
+                caption("Run herdr pair on each machine and scan.")
             }
-            caption("Machines that log in with a password switch to a key on this \(kind).")
             Spacer(minLength: 0)
         }
         .padding(20)
@@ -429,7 +427,6 @@ struct PairThisDeviceCard: View {
     @ViewBuilder
     private func waiting(_ code: String?) -> some View {
         let name = HerdrUpAccount.deviceName
-        let kind = HerdrUpAccount.deviceKind
         status("Waiting for your other device")
         Text("Approve on your iPhone, iPad or Mac").font(Typography.app(19, .semibold)).foregroundStyle(Palette.text)
         Text(code == nil
@@ -467,22 +464,21 @@ struct PairThisDeviceCard: View {
         }
         VStack(spacing: 0) {
             step(1, "Open HerdrUp", "On your iPhone, iPad or Mac, signed in to the same account.")
-            step(2, "Pair \(name)?", "Opens by itself and names this \(kind).")
+            step(2, "Pair \(name)?", nil)
             step(3, code.map { "Type \($0)" } ?? "Type the code", "Then tick the machines and Approve.")
         }
-        Text("This \(kind) made its own key. Your machines accept it only after you approve it.")
-            .font(Typography.app(12.5)).foregroundStyle(Palette.textFaint)
-            .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func step(_ number: Int, _ title: String, _ detail: String) -> some View {
+    private func step(_ number: Int, _ title: String, _ detail: String?) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 14) {
             Text("\(number)").font(Typography.app(14, .semibold)).foregroundStyle(Palette.textDim)
                 .frame(width: 14)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(Typography.app(16)).foregroundStyle(Palette.text)
-                Text(detail).font(Typography.app(13)).foregroundStyle(Palette.textDim)
-                    .fixedSize(horizontal: false, vertical: true)
+                if let detail {
+                    Text(detail).font(Typography.app(13)).foregroundStyle(Palette.textDim)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer(minLength: 0)
         }
