@@ -5,7 +5,8 @@ import XCTest
 @testable import Herdr
 
 /// Account sign-in: what the Claude sign-in sheet says and does when a sign-in can't start or is
-/// slow, and what HerdrUp's own sign-in does with an earlier account's leftover sync file.
+/// slow, that it leaves no login pane open on the box, and what HerdrUp's own sign-in does with an
+/// earlier account's leftover sync file.
 @MainActor
 final class AccountSignInTests: XCTestCase {
     private let box = LoginBox()
@@ -48,6 +49,74 @@ final class AccountSignInTests: XCTestCase {
         for _ in 0..<50 where !finished { try await Task.sleep(for: .milliseconds(100)) }
         XCTAssertTrue(finished, "the sheet hands back to Accounts")
         XCTAssertEqual(box.update { $0.closed }, 1, "a finished sign-in leaves no pane behind")
+    }
+
+    /// Runs the sheet's real 45 second wait.
+    func testTryAgainTappedTwiceLeavesNoLoginPaneOpen() async throws {
+        try await showSheet()
+        let ready = await waitFor("Paste the code you get back") { self.field() != nil }
+        XCTAssertTrue(ready, "on screen: \(labels())")
+        try XCTUnwrap(field()).insertText("code-1")
+        try await press("Sign in")
+        let overdue = await waitFor("Couldn't confirm the sign-in", timeout: 60)
+        XCTAssertTrue(overdue, "on screen: \(labels())")
+
+        box.update { $0.holdCloses = true }
+        try await press("Try again")
+        let closing = await waitForBox { $0.closed == 1 }
+        XCTAssertTrue(closing, "the retry closes the pane it replaces")
+        // The box hasn't answered that close yet: tap again, if the button is still there.
+        _ = enabledButton("Try again")?.accessibilityActivate()
+        box.update { $0.holdCloses = false }
+        let retried = await waitFor("Paste the code you get back") { self.field() != nil }
+        XCTAssertTrue(retried, "on screen: \(labels())")
+
+        try await press("Close")
+        let clean = await waitForBox { $0.panes.isEmpty }
+        XCTAssertTrue(clean, "still open on the box: \(box.update { $0.panes })")
+    }
+
+    func testChangingTheMethodWhileAPaneOpensLeavesNoLoginPaneOpen() async throws {
+        box.update { $0.holdOpens = true }
+        try await showSheet()
+        let first = await waitForBox { $0.panes.count == 1 }
+        XCTAssertTrue(first)
+        try await press("Use a setup token instead")
+        let second = await waitForBox { $0.panes.count == 2 }
+        XCTAssertTrue(second)
+        box.update { $0.holdOpens = false }
+        let ready = await waitFor("Paste the code you get back") { self.field() != nil }
+        XCTAssertTrue(ready, "on screen: \(labels())")
+
+        try await press("Close")
+        let clean = await waitForBox { $0.panes.isEmpty }
+        XCTAssertTrue(clean, "still open on the box: \(box.update { $0.panes })")
+    }
+
+    func testClosingTheSheetWhileItsPaneOpensLeavesNoLoginPaneOpen() async throws {
+        box.update { $0.holdOpens = true }
+        try await showSheet()
+        let opening = await waitForBox { $0.panes.count == 1 }
+        XCTAssertTrue(opening)
+        // A swipe down: the sheet goes without its Close button.
+        window?.rootViewController = UIViewController()
+        try await Task.sleep(for: .seconds(1))
+        box.update { $0.holdOpens = false }
+        let clean = await waitForBox { $0.panes.isEmpty }
+        XCTAssertTrue(clean, "still open on the box: \(box.update { $0.panes })")
+    }
+
+    func testSignInTappedTwiceSendsTheCodeOnce() async throws {
+        try await showSheet()
+        let ready = await waitFor("Paste the code you get back") { self.field() != nil }
+        XCTAssertTrue(ready, "on screen: \(labels())")
+        try XCTUnwrap(field()).insertText("code-1")
+        try await press("Sign in")
+        _ = enabledButton("Sign in")?.accessibilityActivate()
+        let sent = await waitFor("Signing you in…")
+        XCTAssertTrue(sent, "on screen: \(labels())")
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertEqual(box.update { $0.typed.filter { $0 == "code-1" }.count }, 1)
     }
 
     /// The launch couldn't delete the last account's file, so it syncs in memory. The next
@@ -96,14 +165,26 @@ final class AccountSignInTests: XCTestCase {
         return false
     }
 
+    private func waitForBox(_ condition: (LoginBox.State) -> Bool) async -> Bool {
+        for _ in 0..<50 {
+            if box.update({ condition($0) }) { return true }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return false
+    }
+
+    /// The enabled button whose label starts with `label`: one with a second line reads both.
+    private func enabledButton(_ label: String) -> NSObject? {
+        elements().first {
+            $0.accessibilityLabel?.hasPrefix(label) == true && $0.accessibilityTraits.contains(.button)
+                && !$0.accessibilityTraits.contains(.notEnabled)
+        }
+    }
+
     private func press(_ label: String) async throws {
         // The button is enabled one update after the code is in.
         for _ in 0..<25 {
-            let button = elements().first {
-                $0.accessibilityLabel == label && $0.accessibilityTraits.contains(.button)
-                    && !$0.accessibilityTraits.contains(.notEnabled)
-            }
-            if let button {
+            if let button = enabledButton(label) {
                 XCTAssertTrue(button.accessibilityActivate(), "\(label) did nothing")
                 return
             }
@@ -143,12 +224,20 @@ final class AccountSignInTests: XCTestCase {
     }
 }
 
-/// A box with one Claude account and its login pane.
+/// A box with one Claude account and its login panes.
 private final class LoginBox: HerdrTransport, @unchecked Sendable {
     struct State {
         var offline = false
         var email: String?
         var closed = 0
+        var opened = 0
+        /// The panes open now.
+        var panes: Set<String> = []
+        /// What was typed into them.
+        var typed: [String] = []
+        /// The box does what it is asked but its answer is still on the way.
+        var holdOpens = false
+        var holdCloses = false
     }
 
     private let lock = NSLock()
@@ -170,13 +259,29 @@ private final class LoginBox: HerdrTransport, @unchecked Sendable {
         if now.offline { throw URLError(.notConnectedToInternet) }
         let request = try JSONSerialization.jsonObject(with: Data(requestLine.utf8)) as? [String: Any]
         let id = request?["id"] as? String ?? ""
+        let params = request?["params"] as? [String: Any]
         let result: String
         switch request?["method"] as? String {
-        case "pane.split": result = #"{"type":"pane_info","pane":{"pane_id":"w1:p9"}}"#
+        case "pane.split":
+            let pane = update { state in
+                state.opened += 1
+                let pane = "w1:p\(state.opened)"
+                state.panes.insert(pane)
+                return pane
+            }
+            while update({ $0.holdOpens }) { try await Task.sleep(for: .milliseconds(20)) }
+            result = #"{"type":"pane_info","pane":{"pane_id":"\#(pane)"}}"#
+        case "pane.send_text":
+            update { $0.typed.append(params?["text"] as? String ?? "") }
+            result = #"{"type":"ok"}"#
         case "agent.read": result = #"{"type":"pane_read","read":{"pane_id":"w1:p9","text":"Open https://example.com/oauth to sign in"}}"#
         case "accounts.list": result = #"{"type":"accounts_list","accounts":[\#(Self.account(email: now.email))]}"#
         case "pane.close":
-            update { $0.closed += 1 }
+            update {
+                $0.closed += 1
+                $0.panes.remove(params?["pane_id"] as? String ?? "")
+            }
+            while update({ $0.holdCloses }) { try await Task.sleep(for: .milliseconds(20)) }
             result = #"{"type":"ok"}"#
         default: result = #"{"type":"ok"}"#
         }
