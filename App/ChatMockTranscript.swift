@@ -1612,7 +1612,8 @@ struct ChatMockTransport: HerdrTransport {
             // A host that keeps turn origins whenever the conversation carries them.
             let turnOrigin = ChatMockConversation.origins == nil ? "" : #","turn_origin":true"#
             let hibernation = Self.sleepingMode == nil ? "" : #","pane_hibernation":true"#
-            return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_transcript":true,"agent_answer":true,"agent_avatar":true,"agent_transcript_review":true\#(turnOrigin)\#(ChatMockAskForm.capability)\#(TopicsMock.capability)\#(ChatMockPromptLog.capability)\#(ChatMockConversation.imagesCapability)\#(ChatMockConversation.gitmootCapability)\#(ChatMockConversation.compactingCapability)\#(hibernation)}}}"#
+            let transcriptClaude = UITestConfig.environment["HERDR_MOCK_TRANSCRIPT_CLAUDE"] == "1" ? #","transcript_claude":true"# : ""
+            return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_transcript":true,"agent_answer":true,"agent_avatar":true,"agent_transcript_review":true\#(turnOrigin)\#(ChatMockAskForm.capability)\#(TopicsMock.capability)\#(ChatMockPromptLog.capability)\#(ChatMockConversation.imagesCapability)\#(ChatMockConversation.gitmootCapability)\#(ChatMockConversation.compactingCapability)\#(hibernation)\#(transcriptClaude)}}}"#
         case "prompt_log.list" where ChatMockPromptLog.enabled:
             return ChatMockPromptLog.shared.list(id: id)
         case "prompt_log.mark_read" where ChatMockPromptLog.enabled:
@@ -1631,8 +1632,10 @@ struct ChatMockTransport: HerdrTransport {
             // Under `HERDR_MOCK_CHAT_GROWTH` or `HERDR_CHAT_UX_TOOLS`, llm-opt (w9:p3) also
             // serves the conversation so tests can switch between two Chat-capable agents.
             let toolsMode = UITestConfig.environment["HERDR_CHAT_UX_TOOLS"] == "1"
+            let claudeMode = UITestConfig.environment["HERDR_MOCK_TRANSCRIPT_CLAUDE"] == "1"
             let served = target == Self.paneID || target == "herdr-app"
                 || ((ChatMockConversation.grows || toolsMode) && (target == "w9:p3" || target == "llm-opt"))
+                || (claudeMode && (target == "w9:p2" || target == "keephair"))
             guard served else {
                 return ChatMockConversation.error(id: id, code: "transcript_unsupported", message: "not an omp agent")
             }
