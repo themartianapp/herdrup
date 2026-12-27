@@ -616,6 +616,99 @@ public actor HerdrClient {
                        as: FileReadResult.self)
     }
 
+    struct FsStatFileParams: Encodable {
+        let path: String
+        let target: String?
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(path, forKey: .path)
+            try container.encodeIfPresent(target, forKey: .target)
+        }
+        enum CodingKeys: String, CodingKey {
+            case path, target
+        }
+    }
+
+    /// Fetch file metadata and opaque version token over JSON-RPC (`fs.stat_file`).
+    public func fsStatFile(
+        path: String,
+        target: String? = nil
+    ) async throws -> FileStatResult {
+        try await call("fs.stat_file",
+                       FsStatFileParams(path: path, target: target),
+                       as: FileStatResult.self)
+    }
+
+    struct FsReadRangeParams: Encodable {
+        let path: String
+        let target: String?
+        let offset: UInt64
+        let length: Int
+        let version: String?
+        enum CodingKeys: String, CodingKey {
+            case path, target, offset, length, version
+        }
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(path, forKey: .path)
+            try container.encodeIfPresent(target, forKey: .target)
+            try container.encode(offset, forKey: .offset)
+            try container.encode(length, forKey: .length)
+            try container.encodeIfPresent(version, forKey: .version)
+        }
+    }
+
+    /// Read one bounded byte range of a regular file over JSON-RPC (`fs.read_range`).
+    /// `length` is clamped to 1 MiB (1,048,576 bytes).
+    public func fsReadRange(
+        path: String,
+        target: String? = nil,
+        offset: UInt64,
+        length: Int,
+        version: String? = nil
+    ) async throws -> FileRangeResult {
+        let clampedLength = max(0, min(length, ChatFileLimits.maxRangeChunkBytes))
+        return try await call(
+            "fs.read_range",
+            FsReadRangeParams(
+                path: path,
+                target: target,
+                offset: offset,
+                length: clampedLength,
+                version: version
+            ),
+            as: FileRangeResult.self
+        )
+    }
+
+    struct AgentFilesParams: Encodable {
+        let target: String
+        let before: String?
+        let limit: Int?
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(target, forKey: .target)
+            try container.encodeIfPresent(before, forKey: .before)
+            try container.encodeIfPresent(limit, forKey: .limit)
+        }
+        enum CodingKeys: String, CodingKey {
+            case target, before, limit
+        }
+    }
+
+    /// List files named or sent by an agent (`agent.files`), newest first.
+    public func agentFiles(
+        target: String,
+        before: String? = nil,
+        limit: Int? = nil
+    ) async throws -> AgentFilesResult {
+        try await call(
+            "agent.files",
+            AgentFilesParams(target: target, before: before, limit: limit),
+            as: AgentFilesResult.self
+        )
+    }
+
     struct AgentKindsResult: Decodable {
         let kinds: [AgentKind]
     }
