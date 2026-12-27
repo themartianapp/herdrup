@@ -364,7 +364,7 @@ struct ChatFileViewerGallery: View {
         hostId: "fixture"
     )
 
-    private static let sampleCSV: String = {
+    static let sampleCSV: String = {
         var lines = ["Date,Product,Category,Quantity,Paid"]
         let products = [
             ("Gift box, large", "Bundles", "€45"),
@@ -420,7 +420,7 @@ struct ChatFileViewerGallery: View {
     """
 
     /// Generates a real 2-page PDF in memory so `PDFKit` renders pages and text search works.
-    private static func makeSamplePDF() -> Data {
+    static func makeSamplePDF() -> Data {
         let bounds = CGRect(x: 0, y: 0, width: 612, height: 792)
         let renderer = UIGraphicsPDFRenderer(bounds: bounds)
         return renderer.pdfData { ctx in

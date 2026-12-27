@@ -15,6 +15,12 @@ public enum ChatFileKind: String, Codable, CaseIterable, Equatable, Hashable, Se
     case archive
     case other
 
+    /// Decodes unknown future kinds to `.other` so older clients stay compatible.
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = ChatFileKind(rawValue: raw.lowercased()) ?? .other
+    }
+
     /// Short human-readable label used on reply cards and start-page tiles
     /// (e.g. "PDF, 2 pages", "Table, yesterday", "Video, 0:42, Thursday").
     public var displayLabel: String {
@@ -312,7 +318,10 @@ public struct ChatFile: Identifiable, Equatable, Hashable, Sendable {
     /// Builds a `ChatFile` from a server `agent.files` item.
     public init(item: AgentFileItem, paneId: String, hostId: String) {
         self.id = item.id
-        self.title = item.title
+        let trimmedTitle = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.title = trimmedTitle.isEmpty
+            ? Self.displayTitle(fromFilename: ChatFilePolicy.basename(of: item.path))
+            : trimmedTitle
         self.path = item.path
         self.kind = ChatFileKind.fromWire(item.kind, path: item.path, mime: item.mime)
         self.mime = item.mime.isEmpty ? ChatFileKind.defaultMime(for: item.path) : item.mime
@@ -525,6 +534,53 @@ public struct ChatFile: Identifiable, Equatable, Hashable, Sendable {
                 hostId: hostId
             )
         }
+    }
+
+    /// Extracts the "Made in this chat" file list from loaded transcript turns when the server
+    /// does not advertise `agent_files` (`SPEC-step2.md` §2–3).
+    ///
+    /// Only inspects agent `.reply` items — never user prompts, thinking, or tool steps.
+    /// Deduplicates by normalized path (newest mention wins) and returns newest first.
+    public static func extractFromTurns(
+        _ turns: [TranscriptTurn],
+        paneId: String,
+        hostId: String,
+        cwd: String = "",
+        limit: Int = 50
+    ) -> [ChatFile] {
+        guard limit > 0 else { return [] }
+        var byPath: [String: (file: ChatFile, order: Int)] = [:]
+        var seq = 0
+
+        for turn in turns {
+            let namedAt = Int64(clamping: turn.startMs)
+            for item in turn.items {
+                guard case .reply(_, let text, _) = item else { continue }
+                let replyFiles = extractFromReply(
+                    text: text,
+                    paneId: paneId,
+                    hostId: hostId,
+                    namedAt: namedAt,
+                    cwd: cwd
+                )
+                for file in replyFiles.reversed() {
+                    seq += 1
+                    byPath[file.path] = (file: file, order: seq)
+                }
+            }
+        }
+
+        return Array(
+            byPath.values
+                .sorted { lhs, rhs in
+                    if lhs.file.namedAt != rhs.file.namedAt {
+                        return lhs.file.namedAt > rhs.file.namedAt
+                    }
+                    return lhs.order > rhs.order
+                }
+                .prefix(limit)
+                .map(\.file)
+        )
     }
 
     private static let markdownLinkRegex: NSRegularExpression? = try? NSRegularExpression(

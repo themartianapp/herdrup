@@ -43,6 +43,8 @@ struct ChatFileViewer: View {
     var source: (any ChatFileRangeSource)? = nil
     var preloadedData: Data? = nil
     var limits: ChatFileLimits = .default
+    var saveTrigger: Int = 0
+    var shareTrigger: Int = 0
 
     @Environment(\.chatFileSourceProvider) private var envSourceProvider
     @State private var state = ChatFileViewerState()
@@ -70,6 +72,16 @@ struct ChatFileViewer: View {
         .onChange(of: state.imageZoom) { _, _ in
             if case .rasterImage = state.loadState {
                 publishImageControls()
+            }
+        }
+        .onChange(of: saveTrigger) { _, newValue in
+            if newValue > 0 {
+                triggerSave()
+            }
+        }
+        .onChange(of: shareTrigger) { _, newValue in
+            if newValue > 0 {
+                triggerShare()
             }
         }
         .onDisappear {

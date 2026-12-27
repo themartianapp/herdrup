@@ -4264,6 +4264,7 @@ private struct ChatRowView: View, Equatable {
     @Environment(\.chatTextScale) private var textScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.chatLinksFiles) private var chatLinksFiles
+    @Environment(\.openChatFile) private var openChatFile
 
     /// Every drawing input; an input missing here is drawn stale. The actions only write
     /// state, and the environment (text size, size class) updates the row on its own.
@@ -4346,6 +4347,17 @@ private struct ChatRowView: View, Equatable {
             VStack(alignment: .leading, spacing: DesignTokens.Space.stackSmall) {
                 ChatMarkdownView(markdown: text, parseImages: replyImageContext != nil)
                     .environment(\.chatReplyImageContext, replyImageContext)
+                if openChatFile != nil {
+                    let replyFiles = ChatFile.extractFromReply(
+                        text: text,
+                        paneId: replyImageContext?.paneID ?? "",
+                        hostId: ""
+                    )
+                    if !replyFiles.isEmpty {
+                        ChatFileCardsList(files: replyFiles)
+                            .padding(.top, DesignTokens.Space.stackTight)
+                    }
+                }
                 if showsListenButton {
                     Button {
                         actions.listen(replyID, text)

@@ -3369,6 +3369,31 @@ public actor HerdrClient {
     public func mcpGrantRevoke(grantID: String) async throws -> McpGrantRevoked {
         try await call("mcp.grant.revoke", McpGrantRevokeParams(grantID: grantID), as: McpGrantRevoked.self)
     }
+
+    // MARK: - Side panel (`agent.files_changed`, `pane.tool_requested`)
+
+    /// True when the daemon advertises `agent_files`.
+    public func agentFilesCapable() async -> Bool {
+        await supports(\.agentFiles)
+    }
+
+    /// Subscribes to `agent.files_changed` and/or `pane.tool_requested` for one pane.
+    public nonisolated func subscribeSidePanelEvents(
+        paneID: String,
+        includeAgentFiles: Bool
+    ) -> AsyncThrowingStream<SidePanelStreamLine, Error> {
+        var subs: [Subscription] = [Subscription(.paneToolRequested, paneID: paneID)]
+        if includeAgentFiles {
+            subs.append(Subscription(.agentFilesChanged, paneID: paneID))
+        }
+        return openLineStream(
+            id: "herdrkit:events.subscribe:side-panel:\(paneID)",
+            method: "events.subscribe",
+            params: SubscribeParams(subscriptions: subs)
+        ) {
+            { try SidePanelStreamLine.decode($0) }
+        }
+    }
 }
 
 /// Who the app reports as the actor when it archives an agent, and why.

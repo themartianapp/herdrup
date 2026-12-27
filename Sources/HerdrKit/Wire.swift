@@ -926,6 +926,10 @@ public enum SubscriptionType: String, Codable, Sendable {
     case paneWoke = "pane.woke"
     /// A hibernated pane failed to wake (servers advertising `pane_hibernation`).
     case paneWakeFailed = "pane.wake_failed"
+    /// An agent's "Made in this chat" file list changed (servers advertising `agent_files`).
+    case agentFilesChanged = "agent.files_changed"
+    /// An agent asked the app to open a tool or file in the side panel (`pane.show_tool`).
+    case paneToolRequested = "pane.tool_requested"
 }
 
 /// A single subscription entry. Pane-scoped kinds require `paneID`; the server
