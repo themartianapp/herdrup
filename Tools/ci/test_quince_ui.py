@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+import json
+import tempfile
+import unittest
+import unittest.mock
+from pathlib import Path
+
+import quince_ui as q
+
+HEAD = "a" * 40
+SOURCES = ["""
+class BaseCase: XCTestCase {
+    func testShared() {}
+    func helper() {}
+}
+final class ChatTests: BaseCase {
+    @MainActor func testSend() {}
+}
+""", """
+extension ChatTests {
+    func testScroll() async throws {}
+}
+class ChatTestsHelper: NSObject {
+    func testNothing() {}
+}
+final class ChatTestsWide: XCTestCase {
+    func testWide() {}
+}
+"""]
+TESTS = q.all_tests(SOURCES)
+SHARDS = {"iphone-terminal": ["HerdrUITests/ChatTests"], "iphone-app": ["HerdrUITests/ChatTestsWide"],
+          "ipad": ["HerdrUITests/ChatTests/testSend"]}
+ROWS = [("ChatTests/testSend", "iphone"), ("ChatTests/testSend", "ipadpro13"), ("ChatTests/testScroll", "iphone")]
+
+
+def answer(**fields):
+    return json.dumps({"head_sha": HEAD, "result": "list", "classes": ["ChatTests"], **fields}).encode()
+
+
+class Selection(unittest.TestCase):
+    def test_inherited_and_extension_tests_count(self):
+        self.assertEqual(TESTS, ["BaseCase/testShared", "ChatTests/testScroll", "ChatTests/testSend",
+                                 "ChatTests/testShared", "ChatTestsWide/testWide"])
+
+    def test_full_run_gives_each_shard_its_device(self):
+        self.assertEqual(q.full_run(SHARDS, TESTS), [
+            ("ChatTests/testScroll", "iphone"), ("ChatTests/testSend", "ipadpro13"), ("ChatTests/testSend", "iphone"),
+            ("ChatTests/testShared", "iphone"), ("ChatTestsWide/testWide", "iphone")])
+
+    def test_a_shard_entry_without_a_test_is_an_error(self):
+        with self.assertRaises(ValueError):
+            q.full_run({**SHARDS, "ipad": ["HerdrUITests/GoneTests"]}, TESTS)
+
+    def test_a_picked_class_does_not_pick_longer_names(self):
+        self.assertEqual({t for t, _ in q.picked_run(answer(), HEAD, TESTS)},
+                         {"ChatTests/testScroll", "ChatTests/testSend", "ChatTests/testShared"})
+
+    def test_none_and_everything_run_nothing(self):
+        for result in ("none", "everything"):
+            self.assertEqual(q.picked_run(answer(result=result, classes=[]), HEAD, TESTS), [])
+
+    def test_a_file_that_cannot_be_trusted_is_refused(self):
+        for raw in (answer(head_sha="b" * 40), answer(classes=[]), answer(classes=["x; rm"]), answer(classes=["GoneTests"]),
+                    answer(result="maybe"), b"[]", b"not json"):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                q.picked_run(raw, HEAD, TESTS)
+
+
+class Verdict(unittest.TestCase):
+    def test_all_passed(self):
+        self.assertEqual(q.verdict(ROWS, "T000-r1\tPASS\nT001-r1\tSKIP\nT002-r1\tPASS\n"), ("success", "2 passed, 1 skipped"))
+
+    def test_a_pass_on_the_retry_counts(self):
+        self.assertEqual(q.verdict(ROWS[:1], "T000-r1\tFAIL\nT000-r2\tPASS\n")[0], "success")
+
+    def test_failures_are_named(self):
+        self.assertEqual(q.verdict(ROWS, "T000-r1\tPASS\nT001-r1\tCRASH\nT001-r2\tFAIL\nT002-r1\tTIMEOUT\n"),
+                         ("failure", "2 of 3 failed: testSend, testScroll"))
+
+    def test_a_missing_result_is_never_a_success(self):
+        self.assertEqual(q.verdict(ROWS, "T000-r1\tPASS\n"), ("error", "2 of 3 tests have no result, 0 failed"))
+
+    def test_many_failures_fit_a_status(self):
+        for count in range(1, 60):
+            rows = [(f"ChatTests/testNumber{n}WithAName", "iphone") for n in range(count)]
+            state, text = q.verdict(rows, "".join(f"T{n:03}-r1\tFAIL\n" for n in range(count)))
+            self.assertEqual(state, "failure")
+            self.assertLessEqual(len(text), 140)
+            named = text.count("testNumber")
+            self.assertEqual(count - named, int(text.rsplit("+", 1)[1]) if "+" in text else 0)
+
+
+class Pass(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.calls, self.jobs, self.opened = [], [], []
+        self.enterContext(unittest.mock.patch.object(q, "run", self.run_command))
+        self.enterContext(unittest.mock.patch.object(q, "published", lambda: {HEAD: 1, "c" * 40: 2}))
+        self.enterContext(unittest.mock.patch("builtins.print"))
+
+    def run_command(self, *args, **_):
+        self.calls.append(args)
+        if args[:3] == ("gh", "pr", "list"):
+            return json.dumps(self.opened)
+        return json.dumps(self.jobs) if args[:2] == ("fleet-job", "status") else ""
+
+    def runner(self, live=True):
+        r = q.Runner(self.dir, self.dir, live)
+        r.rows_for = lambda *_: ROWS[:1]
+        r.submit = lambda head, _: ("job-" + head[:1], str(self.dir))
+        return r
+
+    def pull(self, number, head, branch="fix", fork=False):
+        return {"number": number, "headRefOid": head, "headRefName": branch, "isCrossRepository": fork}
+
+    def statuses(self):
+        return [(a[2].rsplit("/", 1)[1][:1], a[4].removeprefix("state=")) for a in self.calls if "/statuses/" in str(a[2:3])]
+
+    def test_a_run_from_start_to_verdict(self):
+        self.opened = [self.pull(1, HEAD)]
+        self.runner().pass_once()
+        self.assertEqual(self.statuses(), [("a", "pending")])
+        self.jobs = [{"id": "job-a", "state": "running"}]
+        self.runner().pass_once()
+        self.assertEqual(self.statuses(), [("a", "pending")])
+        (self.dir / "out").mkdir()
+        (self.dir / "out" / "summary.tsv").write_text("T000-r1\tPASS\n")
+        self.jobs = [{"id": "job-a", "state": "exited", "exit": 0}]
+        self.runner().pass_once()
+        self.runner().pass_once()
+        self.assertEqual(self.statuses(), [("a", "pending"), ("a", "success")])
+
+    def test_a_run_without_results_is_an_error(self):
+        self.opened = [self.pull(1, HEAD)]
+        self.runner().pass_once()
+        self.jobs = [{"id": "job-a", "state": "exited", "exit": 1}]
+        self.runner().pass_once()
+        self.assertEqual(self.statuses()[-1], ("a", "error"))
+
+    def test_a_newer_push_cancels_the_older_run(self):
+        self.opened = [self.pull(1, HEAD)]
+        self.runner().pass_once()
+        self.opened = [self.pull(1, "c" * 40)]
+        self.runner().pass_once()
+        self.assertIn(("fleet-job", "cancel", "job-a"), self.calls)
+        self.assertEqual(self.statuses(), [("a", "pending"), ("a", "error"), ("c", "pending")])
+
+    def test_one_run_at_a_time_and_a_train_first(self):
+        self.opened = [self.pull(1, HEAD), self.pull(2, "b" * 40, "train/x")]
+        self.runner().pass_once()
+        self.assertEqual(self.statuses(), [("b", "pending")])
+
+    def test_forks_and_heads_without_picked_tests_do_not_run(self):
+        self.opened = [self.pull(1, HEAD, fork=True), self.pull(2, "d" * 40)]
+        self.runner().pass_once()
+        self.assertEqual(self.statuses(), [])
+
+    def test_a_dry_pass_changes_nothing(self):
+        self.opened = [self.pull(1, HEAD)]
+        self.runner(live=False).pass_once()
+        self.assertEqual(self.statuses(), [])
+        self.assertFalse((self.dir / "state.json").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
