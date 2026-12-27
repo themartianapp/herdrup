@@ -857,6 +857,80 @@ final class AccountLocalSyncTests: XCTestCase {
         assertBothHold("openrouter", key, store)
     }
 
+    private func machine(_ nickname: String) -> LocalMachine {
+        LocalMachine(id: localID, address: "pi.local", username: "jerry", nickname: nickname, authKind: .key)
+    }
+
+    private var accountNickname: String? {
+        service.body("hosts", localID.uuidString.lowercased())?["nickname"] as? String
+    }
+
+    func testMachineRenamedBackSurvivesAPushThatLandsAfterALaterSync() async throws {
+        let store = FakeLocalStore(machines: [machine("pi")], keys: [localID])
+        let sync = try AccountLocalSync(engine: engine(), store: store)
+        _ = try await sync.run()
+
+        store.putMachine(machine("renamed"))
+        await syncWithFailedPush(sync, .networkConnectionLost, landing: false)
+        let held = try lastPush()
+        store.putMachine(machine("pi"))
+        _ = try await sync.run()
+        XCTAssertEqual(accountNickname, "pi")
+
+        XCTAssertEqual(service.handle(held).status, 200)
+        XCTAssertEqual(accountNickname, "renamed", "the held push landed")
+        _ = try await sync.run()
+        XCTAssertEqual(store.machines, [machine("pi")])
+        XCTAssertEqual(accountNickname, "pi")
+
+        // The landing is dealt with: another device's rename is taken as before.
+        accountHost(localID, host: "pi.local", nickname: "from the other phone", authKind: "key")
+        _ = try await sync.run()
+        XCTAssertEqual(store.machines, [machine("from the other phone")])
+    }
+
+    func testNewMachineAndPromptRemovedAfterAnUnansweredPushStayRemoved() async throws {
+        for landing in [false, true] {
+            useNewAccount()
+            let promptID = UUID()
+            let store = FakeLocalStore(machines: [machine("pi")], keys: [localID])
+            store.setPrompts([LocalPrompt(id: promptID, title: "", text: "status?")])
+            let sync = try AccountLocalSync(engine: engine(), store: store)
+            await syncWithFailedPush(sync, .networkConnectionLost, landing: landing)
+
+            XCTAssertTrue(store.removeMachine(localID))
+            store.setPrompts([])
+            _ = try await sync.run()
+            XCTAssertEqual(store.machines, [], "landed: \(landing)")
+            XCTAssertEqual(store.prompts, [], "landed: \(landing)")
+            XCTAssertNil(accountNickname, "landed: \(landing)")
+            XCTAssertNil(service.body("prompts", promptID.uuidString.lowercased()), "landed: \(landing)")
+        }
+    }
+
+    func testRemovedMachineStaysRemovedWhenAnEarlierPushLandsAfterwards() async throws {
+        for onAccount in [false, true] {
+            useNewAccount()
+            let store = FakeLocalStore(machines: [machine("pi")], keys: [localID])
+            let sync = try AccountLocalSync(engine: engine(), store: store)
+            if onAccount {
+                _ = try await sync.run()
+                store.putMachine(machine("renamed"))
+            }
+            await syncWithFailedPush(sync, .networkConnectionLost, landing: false)
+            let held = try lastPush()
+            XCTAssertTrue(store.removeMachine(localID))
+            _ = try await sync.run()
+            XCTAssertNil(accountNickname, "on the account before: \(onAccount)")
+
+            XCTAssertEqual(service.handle(held).status, 200)
+            XCTAssertNotNil(accountNickname, "the held push landed")
+            _ = try await sync.run()
+            XCTAssertEqual(store.machines, [], "on the account before: \(onAccount)")
+            XCTAssertNil(accountNickname, "on the account before: \(onAccount)")
+        }
+    }
+
     func testStateSavedByTheReleasedAppStillLoadsAndSyncs() async throws {
         let key = SyncVoiceSettingKey.engine
         service.write("settings", key, body: ["value": "on_device"])

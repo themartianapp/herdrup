@@ -8,12 +8,16 @@ public struct SyncState: Codable, Equatable, Sendable {
     public var since: Int
     public var items: [SyncItem]
     public var pending: [SyncChange]
-    /// The sends of settings that may still land, oldest first. Nil for none, and in a state from
-    /// before this field.
-    public var settingSends: [SettingSend]?
+    /// The sends of settings and machines that may still land, oldest first. Nil for none, and in
+    /// a state from before this field.
+    public var itemSends: [ItemSend]?
     /// What the engine learned about the settings agreed with the account, by key. It goes before
-    /// the baseline the app keeps, and `AccountLocalSync` moves it there. Nil as `settingSends`.
+    /// the baseline the app keeps, and `AccountLocalSync` moves it there. Nil as `itemSends`.
     public var agreedSettings: [String: AgreedSetting]?
+    /// The machines, by sync id, that a send without an answer turned out to have written, with
+    /// the revision it wrote. While the account holds that revision, what this device has, or no
+    /// longer has, is the newer value. Nil as `itemSends`.
+    public var landedMachines: [String: Int]?
 
     public init(since: Int = 0, items: [SyncItem] = [], pending: [SyncChange] = []) {
         self.since = since
@@ -22,29 +26,36 @@ public struct SyncState: Codable, Equatable, Sendable {
     }
 }
 
-/// One send of a setting, kept from before its request goes out until it is known how it ended.
-/// A send without an answer may still land later, so a sync that doesn't show it proves nothing.
-/// It ends when a newer revision of the setting holds its value, or when a pull is past `notAfter`,
-/// after which the service refuses it.
+/// One send of a setting or a machine, kept from before its request goes out until it is known how
+/// it ended. A send without an answer may still land later, so a sync that doesn't show it proves
+/// nothing. It ends when a newer revision of the item holds its body, or when a pull is past
+/// `notAfter`, after which the service refuses it.
 ///
-/// The service returns no id for a write. So another device choosing the same value before
+/// The service returns no id for a write. So another device writing the same body before
 /// `notAfter` is taken for this send landing, and what was set here since is pushed over it.
-public struct SettingSend: Codable, Equatable, Sendable {
+public struct ItemSend: Codable, Equatable, Sendable {
     public let id: UUID
-    public let key: String
-    public let value: SyncValue
-    /// The setting's revision here when it was sent, or a newer one seen since that this send
+    public let change: SyncChange
+    /// The item's revision here when it was sent, or a newer one seen since that this send
     /// didn't write: its write has a newer one.
     public internal(set) var baseRev: Int
     /// The push's `not_after` in the service's milliseconds, nil when the service told no time.
     public let notAfter: Int?
-    /// `SyncState.agreedSettings` of the key before the send, to put back when it wrote nothing.
+    /// `SyncState.agreedSettings` of a setting before the send, to put back when it wrote nothing.
     /// Nil when the baseline the app keeps still held; the app keeps it until the push has ended.
     public let agreedBefore: AgreedSetting?
 
-    /// Whether `item`, the account's copy of the setting, can be this send's write.
+    /// Whether `change` is written down before it goes.
+    static func covers(_ change: SyncChange) -> Bool {
+        switch change.body {
+        case .setting?, .host?: true
+        default: false
+        }
+    }
+
+    /// Whether `item`, the account's copy, can be this send's write.
     func mayHaveWritten(_ item: SyncItem) -> Bool {
-        guard item.rev > baseRev, item.body == .setting(value) else { return false }
+        guard item.rev > baseRev, item.body == change.body else { return false }
         return notAfter.map { item.updatedMs <= $0 } ?? true
     }
 }
@@ -65,17 +76,19 @@ extension SyncState {
 
     /// Takes an answered send out: `rev` is what the account holds its value at, nil when it
     /// wrote nothing, which puts back what was agreed before.
-    mutating func end(_ send: SettingSend, writtenAs rev: Int?) {
-        var sends = settingSends ?? []
+    mutating func end(_ send: ItemSend, writtenAs rev: Int?) {
+        var sends = itemSends ?? []
         sends.removeAll { $0.id == send.id }
         if let rev {
-            // That revision is taken: an older send of the setting would land after it.
-            for index in sends.indices where sends[index].key == send.key {
+            // That revision is taken: an older send of the item would land after it.
+            for index in sends.indices where sends[index].change.key == send.change.key {
                 sends[index].baseRev = max(sends[index].baseRev, rev)
             }
         }
-        settingSends = sends.isEmpty ? nil : sends
-        setAgreed(send.key, rev == nil ? send.agreedBefore : AgreedSetting(value: send.value))
+        itemSends = sends.isEmpty ? nil : sends
+        if case .setting(let value)? = send.change.body {
+            setAgreed(send.change.key.id, rev == nil ? send.agreedBefore : AgreedSetting(value: value))
+        }
     }
 }
 
@@ -166,8 +179,8 @@ public struct SyncRejection: Equatable, Sendable {
 ///   push), then pulls. A change with `baseRev` that the service refuses comes back in
 ///   `SyncReport.conflicts` with the service's copy.
 /// - **Lost answers.** A push without an answer may have been written, or may still be. Settings
-///   are written down before they go (`SettingSend`), with a time after which the service refuses
-///   them, so a landing seen later is known as this device's own and not as another's edit.
+///   and machines are written down before they go (`ItemSend`), with a time after which the service
+///   refuses them, so a landing seen later is known as this device's own and not as another's edit.
 /// - **Pull.** `GET /v1/sync?since=<rev>`, then `?cursor=<cursor>` while `more`, sending the
 ///   cursor back unchanged; the last page's `rev` is the next `since`. Pages are applied only
 ///   once the last one has arrived, so a pull cut short changes nothing.
@@ -180,7 +193,7 @@ public actor SyncEngine {
     public static let maxPushBytes = 256 * 1024
     /// Full pulls tried in a row when the service keeps answering `410 reset_required`.
     static let maxResets = 3
-    /// How long after it goes a push with settings may still be written.
+    /// How long after it goes a push with settings or machines may still be written.
     static let landingMs = 120_000
 
     private let session: AccountSession
@@ -202,7 +215,7 @@ public actor SyncEngine {
     /// The service's clock in its last answer, and when that arrived.
     private var serviceClock: (nowMs: Int, readAt: ContinuousClock.Instant)?
     /// The settings in the push that is out now.
-    private var sending: Set<String> = []
+    private var sending: Set<SyncKey> = []
 
     public init(session: AccountSession, store: SyncStateStore, now: @escaping @Sendable () -> Date = { Date() }) throws {
         self.session = session
@@ -211,7 +224,7 @@ public actor SyncEngine {
         var state = try store.loadSyncState() ?? SyncState()
         let refused = store.loadRefusedSends()
         if !refused.isEmpty {
-            for send in state.settingSends ?? [] where refused.contains(send.id) { state.end(send, writtenAs: nil) }
+            for send in state.itemSends ?? [] where refused.contains(send.id) { state.end(send, writtenAs: nil) }
             // When this fails too, they stay on record for the next launch.
             if (try? store.saveSyncState(state)) != nil { store.saveRefusedSends([]) }
         }
@@ -256,7 +269,12 @@ public actor SyncEngine {
     /// `SyncState.agreedSettings` without the settings in a push that is still out: a refusal
     /// would put those back.
     public func settledAgreedSettings() -> [String: AgreedSetting] {
-        (state.agreedSettings ?? [:]).filter { !sending.contains($0.key) }
+        (state.agreedSettings ?? [:]).filter { !sending.contains(.setting($0.key)) }
+    }
+
+    /// The machines whose copy on the account is still the one in `SyncState.landedMachines`.
+    public func landedMachines() -> Set<String> {
+        Set((state.landedMachines ?? [:]).filter { serverRev(SyncKey(.hosts, $0.key)) == $0.value }.keys)
     }
 
     /// Drops `taken` from `SyncState.agreedSettings`, once the caller has it in its baseline.
@@ -334,8 +352,8 @@ public actor SyncEngine {
                 dropPending(change)
             }
         }
-        if serviceClock == nil, eligible.contains(where: { $0.key.collection == .settings }) {
-            // A setting goes with a `not_after`, so the service's clock is read first.
+        if serviceClock == nil, eligible.contains(where: ItemSend.covers) {
+            // They go with a `not_after`, so the service's clock is read first.
             try await pull(into: &report, epoch: started)
         }
         var queue = eligible
@@ -366,29 +384,29 @@ public actor SyncEngine {
         }
     }
 
-    /// Pushes `changes` in one request. Its settings are saved as sent, and as not agreed, before
-    /// it goes, so that holds however the request or the app ends. A request that provably wrote
-    /// nothing takes exactly that back; one without an answer leaves it.
+    /// Pushes `changes` in one request. Its settings and machines are saved as sent, and the
+    /// settings as not agreed, before it goes, so that holds however the request or the app ends.
+    /// A request that provably wrote nothing takes exactly that back; one without an answer
+    /// leaves it.
     private func send(_ changes: [SyncChange], epoch started: Int) async throws -> SyncPushResult {
-        let settings = changes.compactMap { change -> (key: String, value: SyncValue)? in
-            guard case .setting(let value)? = change.body else { return nil }
-            return (change.key.id, value)
-        }
-        let notAfter = settings.isEmpty ? nil : serviceClock.map {
+        let covered = changes.filter(ItemSend.covers)
+        let notAfter = covered.isEmpty ? nil : serviceClock.map {
             $0.nowMs + Int($0.readAt.duration(to: .now) / Duration.milliseconds(1)) + Self.landingMs
         }
-        let sends = settings.map {
-            SettingSend(id: UUID(), key: $0.key, value: $0.value, baseRev: serverRev(.setting($0.key)),
-                        notAfter: notAfter, agreedBefore: state.agreedSettings?[$0.key])
+        let sends = covered.map {
+            ItemSend(id: UUID(), change: $0, baseRev: serverRev($0.key), notAfter: notAfter,
+                     agreedBefore: $0.key.collection == .settings ? state.agreedSettings?[$0.key.id] : nil)
         }
         if !sends.isEmpty {
             var journaled = state
-            journaled.settingSends = (state.settingSends ?? []) + sends
-            for send in sends { journaled.setAgreed(send.key, AgreedSetting(value: nil)) }
+            journaled.itemSends = (state.itemSends ?? []) + sends
+            for send in sends where send.change.key.collection == .settings {
+                journaled.setAgreed(send.change.key.id, AgreedSetting(value: nil))
+            }
             try store.saveSyncState(journaled)
             state = journaled
         }
-        sending = Set(sends.map(\.key))
+        sending = Set(sends.map(\.change.key))
         defer { sending = [] }
         let client = session.client
         do {
@@ -398,7 +416,7 @@ public actor SyncEngine {
             try ensureCurrent(started)
             read(clock: result.nowMs)
             for send in sends {
-                let applied = result.applied.first { $0.key == .setting(send.key) }
+                let applied = result.applied.first { $0.key == send.change.key }
                 state.end(send, writtenAs: applied?.rev)
             }
             return result
@@ -477,23 +495,27 @@ public actor SyncEngine {
 
     /// Ends the sends that the account's copy, complete up to `nowMs`, decides.
     private func settleSends(asOf nowMs: Int?) {
-        guard var sends = state.settingSends else { return }
-        for key in Set(sends.map(\.key)) {
-            guard let item = state.items.first(where: { $0.key == .setting(key) }) else { continue }
+        guard var sends = state.itemSends else { return }
+        for key in Set(sends.map(\.change.key)) {
+            guard let item = state.items.first(where: { $0.key == key }) else { continue }
             // One send wrote it. Of several that fit, the one that can land longest stays.
-            let fitting = sends.indices.filter { sends[$0].key == key && sends[$0].mayHaveWritten(item) }
+            let fitting = sends.indices.filter { sends[$0].change.key == key && sends[$0].mayHaveWritten(item) }
             if let landed = fitting.min(by: { sends[$0].notAfter ?? .max < sends[$1].notAfter ?? .max }) {
-                state.setAgreed(key, AgreedSetting(value: sends[landed].value))
+                if case .setting(let value)? = item.body {
+                    state.setAgreed(key.id, AgreedSetting(value: value))
+                } else {
+                    state.landedMachines = (state.landedMachines ?? [:]).merging([key.id: item.rev]) { $1 }
+                }
                 sends.remove(at: landed)
             }
-            for index in sends.indices where sends[index].key == key {
+            for index in sends.indices where sends[index].change.key == key {
                 sends[index].baseRev = max(sends[index].baseRev, item.rev)
             }
         }
         if let nowMs {
             sends.removeAll { send in send.notAfter.map { nowMs > $0 } ?? false }
         }
-        state.settingSends = sends.isEmpty ? nil : sends
+        state.itemSends = sends.isEmpty ? nil : sends
     }
 
     private func pull(into report: inout SyncReport, epoch started: Int) async throws {

@@ -225,7 +225,8 @@ public struct AccountLocalSync {
             ? [:]
             : store.settings.filter { syncedSettingKeys.contains($0.key) }
 
-        try await stageMachineEdits(machinesBefore, into: &summary)
+        try await stageMachineEdits(machinesBefore, held: store.heldMachineIDs.union(await engine.landedMachines()),
+                                    into: &summary)
         try await stagePromptEdits(promptsBefore, into: &summary)
         var refusedSettings = try await stageSettingEdits(
             settingsBefore,
@@ -238,6 +239,10 @@ public struct AccountLocalSync {
         for rejection in firstReport.rejected where rejection.change.key.collection == .settings {
             refusedSettings.insert(rejection.change.key.id)
         }
+        // An earlier push without an answer landed only now: what is here since is newer.
+        let landed = await engine.landedMachines()
+        var staged = try await stageMachineEdits(store.machines.filter { landed.contains(Self.id($0.id)) },
+                                                 held: landed, into: &summary)
 
         let hostMirror = await engine.items(in: .hosts)
         let promptMirror = await engine.items(in: .prompts)
@@ -278,18 +283,18 @@ public struct AccountLocalSync {
         let mergedMachineIDs = Set(store.machines.map { Self.id($0.id) })
         let mergedPromptIDs = Set(store.prompts.map { Self.id($0.id) })
 
-        var staged = false
         for (key, body) in changes {
             if try await stage(key, body, into: &summary) { staged = true }
         }
-        if staged { summary.absorb(try await syncEngine().report) }
 
-        // In step: what the merge left here and the account holds, plus what was deleted here
-        // during the sync (still to be deleted there by the next run).
+        // In step: what the merge left here and the account holds, or will once the changes just
+        // staged arrive, plus what was deleted here during the sync (still to be deleted there by
+        // the next run). Kept before the push: its answer can be lost.
         let accountHosts = Set(await engine.items(in: .hosts).map(\.key.id))
         let accountPrompts = Set(await engine.items(in: .prompts).map(\.key.id))
         store.heldMachineIDs = mergedMachineIDs.union(dirtyMachines.map(Self.id)).intersection(accountHosts)
         store.heldPromptIDs = mergedPromptIDs.union(dirtyPrompts.map(Self.id)).intersection(accountPrompts)
+        if staged { summary.absorb(try await syncEngine().report) }
         return summary
     }
 
@@ -326,7 +331,12 @@ public struct AccountLocalSync {
 
     // MARK: Machines
 
-    private func stageMachineEdits(_ machines: [LocalMachine], into summary: inout AccountSyncSummary) async throws {
+    /// Stages the `machines` that differ from the account's copy, and a delete of each one in
+    /// `held` that is not among them. Returns whether anything was staged.
+    @discardableResult
+    private func stageMachineEdits(_ machines: [LocalMachine], held: Set<String>,
+                                   into summary: inout AccountSyncSummary) async throws -> Bool {
+        var staged = false
         let mirror = Dictionary(await engine.items(in: .hosts).map { ($0.key.id, $0) }) { first, _ in first }
         var local: Set<String> = []
         for machine in machines {
@@ -334,11 +344,12 @@ public struct AccountLocalSync {
             local.insert(id)
             guard case .host(let remote)? = mirror[id]?.body, !Self.sameFields(machine, remote),
                   let body = Self.syncBody(machine, label: remote.label) else { continue }
-            try await stage(SyncKey(.hosts, id), .host(body), into: &summary)
+            if try await stage(SyncKey(.hosts, id), .host(body), into: &summary) { staged = true }
         }
-        for id in store.heldMachineIDs where !local.contains(id) && mirror[id] != nil {
-            try await stage(SyncKey(.hosts, id), nil, into: &summary)
+        for id in held where !local.contains(id) && mirror[id] != nil {
+            if try await stage(SyncKey(.hosts, id), nil, into: &summary) { staged = true }
         }
+        return staged
     }
 
     /// Writes the account's machines into the store; returns the changes to push.
