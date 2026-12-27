@@ -140,7 +140,16 @@ final class WebAccessApprovalTimeoutTests: XCTestCase {
         let result = try await web.approve(machines: [fast, slow], scope: .chat, length: .oneDay)
         XCTAssertEqual(result.granted, ["fast"])
         XCTAssertEqual(result.failed.map(\.label), ["slow"])
-        XCTAssertEqual(result.failed.map(\.reason), ["no answer to the grant; the browser may still have access"])
+        XCTAssertEqual(result.failed.map(\.reason), ["no answer to the grant (timed out); the browser may still have access"])
+    }
+
+    func testWithNoMachineGrantedNoRemovalIsClaimed() async throws {
+        let (slow, wire) = machine("slow", addDelay: 1.0, grantID: "BQUFBQUFBQUFBQUFBQUFBQ", removes: false)
+        let web = try await approval()
+        let result = try await web.approve(machines: [slow], scope: .chat, length: .oneDay)
+        XCTAssertEqual(result.granted, [])
+        XCTAssertFalse(removes(wire).contains { $0["device_pub"] as? String == browserKey }, "the request is still open")
+        XCTAssertEqual(result.failed.map(\.reason), ["no answer to the grant (timed out); the browser may still have access"])
     }
 
     func testAMachineLeftOverFromAnEarlierApproveIsReported() async throws {
