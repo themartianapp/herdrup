@@ -587,8 +587,8 @@ public final class DemoTransport: HerdrTransport, @unchecked Sendable {
 
     private func echoPTY(pane: String, text: String) {
         let echoed = text
-            .replacingOccurrences(of: "\r\n", with: "\r\n$ ")
-            .replacingOccurrences(of: "\r", with: "\r\n$ ")
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
             .replacingOccurrences(of: "\n", with: "\r\n$ ")
         let (frame, subs): (String, [AsyncThrowingStream<String, Error>.Continuation]) = withLock {
             let nextSeq = (state.ptySeq[pane] ?? 0) + UInt64(echoed.utf8.count)
