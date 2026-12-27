@@ -41,12 +41,12 @@ final class VoiceCommandCenter: ObservableObject {
     enum Feedback: Equatable, Identifiable {
         /// A short non-blocking line that expires by itself.
         case message(id: UUID, text: String)
-        /// Several agents fit: the reader picks one, or nothing happens.
-        case choose(id: UUID, picker: VoiceCommandPicker)
+        /// Several agents fit: the reader picks one, or nothing happens. `note` shows once they did.
+        case choose(id: UUID, picker: VoiceCommandPicker, note: String?)
 
         var id: UUID {
             switch self {
-            case .message(let id, _), .choose(let id, _): return id
+            case .message(let id, _), .choose(let id, _, _): return id
             }
         }
     }
@@ -457,7 +457,7 @@ final class VoiceCommandCenter: ObservableObject {
                     self.show(note)
                     return
                 }
-                self.decideCapture(transcript: outcome.transcript, isFinal: outcome.isFinal)
+                self.decideCapture(transcript: outcome.transcript, isFinal: outcome.isFinal, note: outcome.note)
             }
             .store(in: &cancellables)
         return dictator
@@ -483,7 +483,7 @@ final class VoiceCommandCenter: ObservableObject {
 
     /// A command capture ended: decide what it heard, in the scope it started in. One that ends
     /// under a presentation acts on nothing: its result would open a screen behind it.
-    private func decideCapture(transcript: String, isFinal: Bool) {
+    private func decideCapture(transcript: String, isFinal: Bool, note: String? = nil) {
         guard let capture else { return }
         self.capture = nil
         captureSource = nil
@@ -498,28 +498,31 @@ final class VoiceCommandCenter: ObservableObject {
             currentScope: scope,
             surface: .commandCapture,
             policy: .owner
-        ))
+        ), note: note)
     }
 
     // MARK: - Acting
 
     /// Carries out a decided command. Open, tell, the picker and notices act here; leaving text
-    /// in or sending it from a composer is that composer's (`MicButton`).
-    func execute(_ action: VoiceCommandAction) {
+    /// in or sending it from a composer is that composer's (`MicButton`). `note` is what the
+    /// finished session has to say besides (`SpeechDictator.limitNote`).
+    func execute(_ action: VoiceCommandAction, note: String? = nil) {
         switch action {
         case .open(let agent):
             dismissNotice()
             open(agent, draft: nil)
+            if let note { show(note) }
         case .tell(let agent, let message, let send):
             dismissNotice()
             open(agent, draft: ComposerDraft(text: message, submit: send, scope: scope, createdAt: Date()))
+            if let note { show(note) }
         case .picker(let picker):
             noticeTask?.cancel()
-            feedback = .choose(id: UUID(), picker: picker)
+            feedback = .choose(id: UUID(), picker: picker, note: note)
             AppHaptics.notification(.warning)
             expireNotice(after: 10)
         case .notice(let notice):
-            show(notice)
+            show(notice, note: note)
         case .submitToActive, .draft, .unsent:
             break
         }
@@ -527,8 +530,8 @@ final class VoiceCommandCenter: ObservableObject {
 
     /// The reader picked an agent from the picker: still the capture's scope, still connected.
     func choose(_ choice: VoiceCommandChoice) {
-        guard case .choose(_, let picker) = feedback else { return }
-        execute(VoiceCommandDecider.choose(choice, from: picker, matcher: matcher, currentScope: scope))
+        guard case .choose(_, let picker, let note) = feedback else { return }
+        execute(VoiceCommandDecider.choose(choice, from: picker, matcher: matcher, currentScope: scope), note: note)
     }
 
     func dismissNotice() {
@@ -564,11 +567,11 @@ final class VoiceCommandCenter: ObservableObject {
         paneHandoff.send(agent.id)
     }
 
-    func show(_ notice: VoiceCommandNotice) {
-        show(notice.text)
+    func show(_ notice: VoiceCommandNotice, note: String? = nil) {
+        show([notice.text, note].compactMap { $0 }.joined(separator: "\n"))
     }
 
-    private func show(_ text: String) {
+    func show(_ text: String) {
         noticeTask?.cancel()
         feedback = .message(id: UUID(), text: text)
         expireNotice(after: 2.5)
@@ -576,7 +579,7 @@ final class VoiceCommandCenter: ObservableObject {
 
     private func expireNotice(after seconds: Double) {
         #if DEBUG
-        if Self.mockTranscript != nil { return }
+        if Self.mockTranscript != nil || SpeechDictator.limitFixture != nil { return }
         #endif
         guard let id = feedback?.id else { return }
         noticeTask = Task { [weak self] in
@@ -604,7 +607,7 @@ struct VoiceCommandHUD: View {
         case .idle:
             switch center.feedback {
             case .message(_, let text): return .message(text)
-            case .choose(_, let picker): return .picker(picker)
+            case .choose(_, let picker, _): return .picker(picker)
             case nil: return nil
             }
         }
