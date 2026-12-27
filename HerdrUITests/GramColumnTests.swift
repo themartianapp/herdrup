@@ -287,6 +287,13 @@ final class GramColumnTests: XCTestCase {
         let app = XCUIApplication.launched(mock: "chatview", environment: [
             "HERDR_MOCK_STILL": "1", "HERDR_CHAT_UX_SMOKE": "1", "HERDR_CHAT_UX_LONG_SESSION": "1",
         ])
+        let agent = app.staticTexts["herdr-app"].firstMatch
+        if !agent.exists {
+            let idle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch
+            if idle.exists(within: 5) { idle.tap() }
+        }
+        XCTAssertTrue(agent.exists(within: 12), app.debugDescription)
+        agent.tap()
         let column = element(app, "chat-column")
         let handle = element(app, "chat-width-handle-right")
         XCTAssertTrue(handle.exists(within: 12), app.debugDescription)

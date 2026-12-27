@@ -166,6 +166,7 @@ final class InAppChatViewTests: InAppTestCase {
 
     /// Find showed a match at the bottom of the chat and was closed there: the next reply still
     /// scrolls into view (#520).
+    /// No UI original: it needs the app's insides.
     func testAChatAtItsBottomKeepsFollowingAfterSearchCloses() async throws {
         try await launchChat(["HERDR_MOCK_CHAT_ANSWERED": "Merge"], still: false)
         try await openAgent("herdr-app")
@@ -192,6 +193,7 @@ final class InAppChatViewTests: InAppTestCase {
 
     /// A run so long that whole older pages hold only its steps: those pages change no row, and
     /// loading goes on by itself to the turns before the run.
+    /// No UI original: it needs the app's insides.
     func testLoadingEarlierMessagesGoesOnPastALongRun() async throws {
         try await launchChat(["HERDR_MOCK_CHAT_LONG_RUN": "1"])
         try await openAgent("herdr-app")
@@ -214,6 +216,7 @@ final class InAppChatViewTests: InAppTestCase {
 
     /// The connection drops while a sent picture's preview loads: once it is back the picture
     /// shows, not the plain file box.
+    /// No UI original: it needs the app's insides.
     func testASentPictureShowsOnceTheConnectionIsBack() async throws {
         GramView.Downloads.invalidate()
         try await launchChat(["HERDR_MOCK_CHAT_ATTACHMENTS": "1", "HERDR_MOCK_CHAT_ATTACHMENTS_DROP": "1"])
@@ -223,8 +226,14 @@ final class InAppChatViewTests: InAppTestCase {
         let name = "single-hud-capture.png"
         for _ in 0..<12 where node(label: name)?.isVisible != true {
             try await hammer.fingerSwipe(at: chat.frame, direction: .down, distance: 200, duration: 0.3)
+            // At rest before the next look: swipes on a moving chat add up and fly past the picture.
+            for _ in 0..<30 {
+                let before = allNodes().map(\.frame)
+                try await Task.sleep(for: .milliseconds(100))
+                if allNodes().map(\.frame) == before { break }
+            }
         }
-        XCTAssertEqual(node(label: name)?.isVisible, true, "the message with one picture should be on screen")
+        assertFound(node { $0.label == name && $0.isVisible }, "the message with one picture should be on screen")
 
         assertHolds(await waitUntilTrue(timeout: 10) {
             ChatAttachmentThumbnailCache.image(for: "gram-att-single") != nil
@@ -236,6 +245,7 @@ final class InAppChatViewTests: InAppTestCase {
     }
 
     /// Midnight passes with the chat open: today's messages become yesterday's (#537).
+    /// No UI original: it needs the app's insides.
     func testDayLabelsMoveOnAtMidnight() async throws {
         try await launchChat()
         try await openAgent("herdr-app")
