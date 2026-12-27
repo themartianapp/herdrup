@@ -8479,6 +8479,23 @@ struct TerminalPaneContent: View {
                        isPlaybackAllowed: toolsVisible && isForeground && !replyDictating,
                        onToggleFullSize: togglePanelFullSize,
                        onSaveMemory: saveSidePanelMemory,
+                       onSendComment: { text, attachments in
+            if toolsCoverChat { dismissCoveringTools() }
+            var stagedFiles: [ComposerAttachment] = []
+            for att in attachments {
+                if let staged = GramStaging.stageData(att.pngData, named: att.name, in: ComposerStaging.session, maxBytes: ComposerStaging.maxFileBytes) {
+                    stagedFiles.append(ComposerAttachment(name: att.name, mime: "image/png", isImage: true, staged: staged))
+                }
+            }
+            if !stagedFiles.isEmpty {
+                let remaining = max(0, ComposerStaging.maxAttachments - replyAttachments.count)
+                let accepted = Array(stagedFiles.prefix(remaining))
+                replyAttachments.append(contentsOf: accepted)
+                startReplyUploads(accepted)
+            }
+            reply = reply.isEmpty ? text : reply + "\n\n" + text
+            replyFocused = true
+        },
                        select: showTool,
                        jump: { id in
             guard promptHistoryAvailability.permitsSelection else { return }

@@ -767,6 +767,11 @@ struct GuestPaneView: View {
                        isGuest: true,
                        onToggleFullSize: togglePanelFullSize,
                        onSaveMemory: saveSidePanelMemory,
+                       onSendComment: { text, _ in
+            if toolsCoverChat { dismissCoveringTools() }
+            reply = reply.isEmpty ? text : reply + "\n\n" + text
+            replyFocused = true
+        },
                        select: showTool,
                        jump: { id in
             guard promptHistoryAvailability.permitsSelection else { return }

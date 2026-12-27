@@ -930,6 +930,8 @@ public enum SubscriptionType: String, Codable, Sendable {
     case agentFilesChanged = "agent.files_changed"
     /// An agent asked the app to open a tool or file in the side panel (`pane.show_tool`).
     case paneToolRequested = "pane.tool_requested"
+    /// Live loopback sites owned by an agent pane changed (servers advertising `site_proxy`).
+    case siteListChanged = "site.list_changed"
 }
 
 /// A single subscription entry. Pane-scoped kinds require `paneID`; the server
@@ -1476,6 +1478,8 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
     public let agentFiles: Bool
     /// `fs.stat_file` and `fs.read_range`: chunked ranged file reads.
     public let fsReadRange: Bool
+    /// `site.*` live loopback site proxy and `site.list_changed` events (`herdr#1056`).
+    public let siteProxy: Bool
 
     enum CodingKeys: String, CodingKey {
         case liveHandoff = "live_handoff"
@@ -1520,6 +1524,7 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         case mcpGrants = "mcp_grants"
         case agentFiles = "agent_files"
         case fsReadRange = "fs_read_range"
+        case siteProxy = "site_proxy"
     }
 
     public init(from decoder: Decoder) throws {
@@ -1569,6 +1574,7 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         mcpGrants = try c.decodeIfPresent(Bool.self, forKey: .mcpGrants) ?? false
         agentFiles = try c.decodeIfPresent(Bool.self, forKey: .agentFiles) ?? false
         fsReadRange = try c.decodeIfPresent(Bool.self, forKey: .fsReadRange) ?? false
+        siteProxy = try c.decodeIfPresent(Bool.self, forKey: .siteProxy) ?? false
     }
 }
 

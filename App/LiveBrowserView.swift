@@ -1,0 +1,648 @@
+import HerdrKit
+import SwiftUI
+import UIKit
+
+private typealias Space = DesignTokens.Space
+private typealias Size = DesignTokens.Size
+private typealias Radius = DesignTokens.Radius
+private typealias TypeStyle = DesignTokens.Text
+
+/// Step 4 Live Browser tab inside the side panel (`herdrup#1554`, `herdrup#1555`, `v2-W.png`).
+///
+/// Supports:
+/// - Local agent dev servers discovered via `site.list` / `site.list_changed` and proxied through
+///   a per-tab `127.0.0.1:<ephemeral>` `SiteLoopbackBridge` (`SPEC-step3-4` §9.11).
+/// - Owner-entered `localhost:PORT` addresses via `site.open_port` (`SPEC-step3-4` §8.4).
+/// - Public websites in a clean `.nonPersistent()` `WKWebView` isolated from Safari and the app.
+/// - Visible "Opened by <agent>" banner whenever an agent opens a page (`pane.tool_requested`).
+/// - Automatic recovery after switching networks (`NWPathMonitor` + `dropReusedSessionForNetworkSwitch`).
+/// - Comment mode with touch and Apple Pencil (`CommentTouchCaptureView` + `CommentPopoverOverlay`).
+struct LiveBrowserView: View {
+    let client: HerdrClient
+    let paneID: String
+    let isGuest: Bool
+    @Binding var requestedURL: String?
+    @Binding var openedByAgent: String?
+    @Binding var shareURL: URL?
+    let onSendComment: ((_ text: String, _ attachments: [CommentAttachment]) -> Void)?
+
+    @State private var webController = LiveBrowserWebViewController()
+    @State private var sites: [SiteInfo] = []
+    @State private var activeSite: SiteInfo?
+    @State private var bridge: SiteLoopbackBridge?
+    @State private var addressText = ""
+    @State private var addressError: String?
+    @State private var externalRedirectURL: URL?
+    @State private var reconnectingNotice = false
+
+    // Comment mode state (`herdrup#1555`).
+    @State private var commentMode = false
+    @State private var nonceTracker = CommentPickNonce()
+    @State private var pendingTarget: PendingCommentTarget?
+    @State private var pendingNote = ""
+    @State private var draft = CommentDraft()
+    @State private var showBatchPreview = false
+    @State private var showingAddressEditor = false
+
+    @Environment(\.openURL) private var openURL
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let agentName = openedByAgent, !agentName.isEmpty {
+                agentOpenedBanner(agentName)
+            }
+
+            addressBar
+
+            if let err = addressError {
+                noticeRow(text: err, actionTitle: nil, action: nil)
+            } else if reconnectingNotice {
+                noticeRow(text: "Network switched — reconnecting to site…", actionTitle: "Reload") {
+                    reloadAfterNetworkSwitch()
+                }
+            } else if let ext = externalRedirectURL {
+                noticeRow(text: "Redirected to \(ext.host ?? ext.absoluteString)", actionTitle: "Open in Safari") {
+                    openURL(ext)
+                    externalRedirectURL = nil
+                }
+            }
+
+            Rectangle()
+                .fill(Palette.hairlineQuiet)
+                .frame(height: Size.hairline)
+
+            GeometryReader { geo in
+                ZStack(alignment: .bottom) {
+                    webStage(containerSize: geo.size)
+
+                    if commentMode {
+                        CommentTouchCaptureView { rect, tapPoint, _ in
+                            handleOverlaySelection(rect: rect, tapPoint: tapPoint, in: geo.size)
+                        }
+                        .accessibilityIdentifier("live-browser-comment-overlay")
+                    }
+
+                    if let target = pendingTarget {
+                        CommentPopoverOverlay(
+                            target: target,
+                            containerSize: geo.size,
+                            noteText: $pendingNote,
+                            stagedCount: draft.items.count,
+                            onAddToBatch: { commitPendingComment(openPreview: false) },
+                            onSendNow: { commitPendingComment(openPreview: true) },
+                            onCancel: {
+                                pendingTarget = nil
+                                pendingNote = ""
+                            }
+                        )
+                    }
+
+                    floatingBar
+                        .padding(.bottom, Space.screenInset)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Palette.ground)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("live-browser-view")
+        .sheet(isPresented: $showBatchPreview) {
+            CommentBatchPreviewSheet(
+                draft: $draft,
+                onSend: {
+                    let message = draft.formattedMessage()
+                    let attachments = draft.attachments
+                    showBatchPreview = false
+                    draft.clear()
+                    commentMode = false
+                    nonceTracker.clear()
+                    onSendComment?(message, attachments)
+                },
+                onDismiss: { showBatchPreview = false }
+            )
+        }
+        .task(id: paneID) {
+            await initializeBrowser()
+        }
+        .onChange(of: requestedURL) { _, next in
+            guard let next, !next.isEmpty else { return }
+            addressText = next
+            requestedURL = nil
+            Task { await navigateToAddress(next, userInitiated: false) }
+        }
+        .onChange(of: commentMode) { _, active in
+            if !active {
+                nonceTracker.clear()
+                pendingTarget = nil
+                pendingNote = ""
+            }
+        }
+        .onDisappear {
+            teardownBridge()
+            shareURL = nil
+        }
+    }
+
+    // MARK: - Subviews
+
+    private func agentOpenedBanner(_ agentName: String) -> some View {
+        HStack(spacing: Space.stackMedium) {
+            Image(systemName: "sparkles")
+                .font(.system(size: TypeStyle.CardSubtitle.size, weight: .medium))
+                .foregroundStyle(Palette.brand)
+            Text("Opened by \(agentName)")
+                .font(Typography.app(TypeStyle.CardSubtitle.size, .medium))
+                .foregroundStyle(Palette.text)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            Button {
+                openedByAgent = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: TypeStyle.MarkerPill.size, weight: .semibold))
+                    .foregroundStyle(Palette.textDim)
+                    .frame(width: Size.statusBadge, height: Size.statusBadge)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss banner")
+        }
+        .padding(.horizontal, Space.screenInset)
+        .padding(.vertical, Space.stackSmall)
+        .background(Palette.surface)
+        .accessibilityIdentifier("live-browser-agent-banner")
+    }
+
+    private var addressBar: some View {
+        HStack(spacing: Space.stackMedium) {
+            if !sites.isEmpty {
+                Menu {
+                    ForEach(sites) { site in
+                        Button {
+                            openedByAgent = nil
+                            Task { await connectToLocalSite(site, path: "/") }
+                        } label: {
+                            Label(site.hostLabel, systemImage: activeSite?.id == site.id ? "checkmark" : "globe")
+                        }
+                    }
+                } label: {
+                    HStack(spacing: Space.stackTight) {
+                        Circle()
+                            .fill(Palette.done)
+                            .frame(width: Size.statusDot, height: Size.statusDot)
+                        Text(activeSite?.hostLabel ?? "\(sites.count) local")
+                            .font(Typography.machine(TypeStyle.CardSubtitle.size))
+                            .foregroundStyle(Palette.text)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, Space.stackMedium)
+                    .padding(.vertical, Space.stackSmall)
+                    .background(Palette.surfaceRaised, in: Capsule())
+                }
+                .accessibilityIdentifier("live-browser-site-picker")
+            }
+
+            HStack(spacing: Space.stackSmall) {
+                Image(systemName: activeSite != nil ? "network" : "lock")
+                    .font(.system(size: TypeStyle.CardSubtitle.size, weight: .medium))
+                    .foregroundStyle(Palette.textDim)
+                TextField("Address or localhost:port", text: $addressText)
+                    .font(Typography.machine(TypeStyle.CardSubtitle.size))
+                    .foregroundStyle(Palette.text)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
+                    .keyboardType(.URL)
+                    .submitLabel(.go)
+                    .onSubmit {
+                        openedByAgent = nil
+                        Task { await navigateToAddress(addressText, userInitiated: true) }
+                    }
+                    .accessibilityIdentifier("live-browser-address-field")
+            }
+            .padding(.horizontal, Space.stackLarge)
+            .frame(minHeight: Size.control)
+            .background(Palette.surface, in: Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(Palette.hairline, lineWidth: Size.hairline)
+            )
+        }
+        .padding(.horizontal, Space.stackLarge)
+        .padding(.vertical, Space.stackSmall)
+    }
+
+    private func noticeRow(text: String, actionTitle: String?, action: (() -> Void)?) -> some View {
+        HStack(spacing: Space.stackMedium) {
+            Text(text)
+                .font(Typography.app(TypeStyle.CardSubtitle.size))
+                .foregroundStyle(Palette.textDim)
+                .lineLimit(2)
+            Spacer(minLength: 0)
+            if let actionTitle, let action {
+                Button(actionTitle, action: action)
+                    .font(Typography.app(TypeStyle.CardSubtitle.size, .semibold))
+                    .foregroundStyle(Palette.brand)
+                    .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, Space.screenInset)
+        .padding(.vertical, Space.stackSmall)
+        .background(Palette.surface)
+    }
+
+    @ViewBuilder
+    private func webStage(containerSize: CGSize) -> some View {
+        if webController.crashed || (webController.loadError != nil && webController.currentURL == nil) {
+            VStack(spacing: Space.stackLarge) {
+                Text(webController.loadError ?? "This page stopped responding.")
+                    .font(Typography.app(TypeStyle.Empty.size))
+                    .foregroundStyle(Palette.textDim)
+                    .multilineTextAlignment(.center)
+                Button("Reload") {
+                    webController.reload()
+                }
+                .font(Typography.app(TypeStyle.PillDetail.size, .semibold))
+                .foregroundStyle(Palette.brand)
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("live-browser-reload-error")
+            }
+            .padding(Space.screenInset)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if webController.currentURL == nil && activeSite == nil && !isFixtureMode {
+            VStack(spacing: Space.stackMedium) {
+                Image(systemName: "globe")
+                    .font(.system(size: Size.avatarGlyphPhone, weight: .medium))
+                    .foregroundStyle(Palette.textDim)
+                Text("Open a local site or web address.")
+                    .font(Typography.app(TypeStyle.Empty.size))
+                    .foregroundStyle(Palette.textDim)
+                Text("Clean profile — separate from Safari.")
+                    .font(Typography.app(TypeStyle.CardSubtitle.size))
+                    .foregroundStyle(Palette.textFaint)
+            }
+            .padding(Space.screenInset)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityIdentifier("live-browser-empty")
+        } else {
+            LiveBrowserWebView(
+                controller: webController,
+                pinnedLoopbackPort: activeSite != nil ? bridge?.boundPort : nil,
+                onExternalNavigationAttempt: { url in
+                    externalRedirectURL = url
+                }
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    /// Floating bottom capsule bar matching `v2-W.png`: Back, Reload, Open in Safari, Comment toggle.
+    private var floatingBar: some View {
+        HStack(spacing: Space.stackSmall) {
+            Button {
+                webController.goBack()
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: Size.icon - 2, weight: .medium))
+                    .foregroundStyle(webController.canGoBack ? Palette.text : Palette.textFaint)
+                    .frame(minWidth: Size.control, minHeight: Size.control)
+                    .contentShape(Rectangle())
+            }
+            .disabled(!webController.canGoBack)
+            .accessibilityLabel("Back")
+            .accessibilityIdentifier("live-browser-back")
+
+            Button {
+                webController.reload()
+            } label: {
+                Image(systemName: webController.isLoading ? "xmark" : "arrow.clockwise")
+                    .font(.system(size: Size.icon - 2, weight: .medium))
+                    .foregroundStyle(Palette.text)
+                    .frame(minWidth: Size.control, minHeight: Size.control)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Reload")
+            .accessibilityIdentifier("live-browser-reload")
+
+            Button {
+                if let url = externalSafariURL {
+                    openURL(url)
+                }
+            } label: {
+                Image(systemName: "safari")
+                    .font(.system(size: Size.icon - 2, weight: .medium))
+                    .foregroundStyle(externalSafariURL != nil ? Palette.text : Palette.textFaint)
+                    .frame(minWidth: Size.control, minHeight: Size.control)
+                    .contentShape(Rectangle())
+            }
+            .disabled(externalSafariURL == nil)
+            .accessibilityLabel("Open in Safari")
+            .accessibilityIdentifier("live-browser-safari")
+
+            if !draft.isEmpty {
+                Button {
+                    showBatchPreview = true
+                } label: {
+                    Text("\(draft.items.count)")
+                        .font(Typography.app(TypeStyle.CountPill.size, .bold))
+                        .foregroundStyle(Palette.onAccent)
+                        .monospacedDigit()
+                        .padding(.horizontal, Space.stackMedium)
+                        .frame(minHeight: Size.control - 6)
+                        .background(Palette.brand, in: Capsule())
+                }
+                .accessibilityLabel("Review \(draft.items.count) comments")
+                .accessibilityIdentifier("live-browser-review-batch")
+            }
+
+            Button {
+                commentMode.toggle()
+            } label: {
+                HStack(spacing: Space.stackSmall) {
+                    Image(systemName: "bubble.left.and.text.bubble.right")
+                        .font(.system(size: TypeStyle.PillDetail.size, weight: .semibold))
+                    Text("Comment")
+                        .font(Typography.app(TypeStyle.PillDetail.size, .semibold))
+                }
+                .foregroundStyle(commentMode ? Palette.ground : Palette.text)
+                .padding(.horizontal, Space.stackLarge)
+                .frame(minHeight: Size.control)
+                .background(commentMode ? Palette.text : Palette.surface, in: Capsule())
+            }
+            .accessibilityLabel(commentMode ? "Exit comment mode" : "Comment")
+            .accessibilityAddTraits(commentMode ? .isSelected : [])
+            .accessibilityIdentifier("live-browser-comment-toggle")
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, Space.stackMedium)
+        .padding(.vertical, Space.stackSmall)
+        .background(Palette.surfaceRaised, in: Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(Palette.hairline, lineWidth: Size.hairline)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("live-browser-floating-bar")
+    }
+
+    private var externalSafariURL: URL? {
+        if activeSite != nil { return nil }
+        return webController.currentURL
+    }
+
+    private var isFixtureMode: Bool {
+        #if DEBUG
+        return SidePanelFixture.current == .browser || SidePanelFixture.current == .browserComment
+        #else
+        return false
+        #endif
+    }
+
+    // MARK: - Lifecycle & Navigation
+
+    private func initializeBrowser() async {
+        #if DEBUG
+        if let fixture = SidePanelFixture.current, (fixture == .browser || fixture == .browserComment) {
+            addressText = "localhost:5173"
+            webController.loadFixtureHTML(SidePanelFixture.browserShopHTML)
+            if fixture == .browserComment {
+                commentMode = true
+                pendingNote = "Make this green and a bit bigger"
+                pendingTarget = PendingCommentTarget(
+                    kind: .page,
+                    highlightRect: CGRect(x: 24, y: 274, width: 132, height: 48),
+                    urlPath: "/",
+                    viewport: [390, 844],
+                    selector: "button.cta-order",
+                    role: "button",
+                    label: "Order button",
+                    textExcerpt: "Order now",
+                    page: nil,
+                    normalizedRect: nil,
+                    snapshotPNG: nil
+                )
+            }
+            return
+        }
+        #endif
+
+        webController.onNavigationStateChanged = { [weak webController] in
+            if activeSite == nil {
+                shareURL = webController?.currentURL
+                if let url = webController?.currentURL {
+                    addressText = url.absoluteString
+                }
+            }
+        }
+
+        if let initial = requestedURL, !initial.isEmpty {
+            addressText = initial
+            requestedURL = nil
+            await navigateToAddress(initial, userInitiated: false)
+        } else {
+            await refreshSitesAndAutoConnect()
+        }
+
+        await watchSiteListChanges()
+    }
+
+    private func refreshSitesAndAutoConnect() async {
+        guard await client.siteProxyCapable() else { return }
+        guard let result = try? await client.siteList(target: paneID) else { return }
+        sites = result.sites
+        if activeSite == nil, webController.currentURL == nil, let first = sites.first {
+            await connectToLocalSite(first, path: "/")
+        }
+    }
+
+    private func watchSiteListChanges() async {
+        guard !paneID.isEmpty, await client.siteProxyCapable() else { return }
+        let stream = client.subscribeSiteListChanged(paneID: paneID)
+        do {
+            for try await line in stream {
+                if Task.isCancelled { break }
+                if case .listChanged = line,
+                   let updated = try? await client.siteList(target: paneID) {
+                    sites = updated.sites
+                    if let current = activeSite,
+                       let replacement = updated.sites.first(where: { $0.port == current.port && $0.id != current.id }) {
+                        activeSite = replacement
+                        bridge?.updateSiteID(replacement.id)
+                    }
+                }
+            }
+        } catch {
+            // Older servers without `site.list_changed` fall back cleanly to manual refresh.
+        }
+    }
+
+    private func navigateToAddress(_ input: String, userInitiated: Bool) async {
+        addressError = nil
+        externalRedirectURL = nil
+
+        switch SiteAddressParser.parse(input) {
+        case .rejected(let reason):
+            addressError = reason
+
+        case .publicURL(let url):
+            teardownBridge()
+            activeSite = nil
+            shareURL = url
+            addressText = url.absoluteString
+            webController.load(url: url)
+
+        case .localPort(let port, let path):
+            guard await client.siteProxyCapable() else {
+                addressError = "Update herdr on the machine to open local sites."
+                return
+            }
+            // Prefer an already-discovered site on this port; otherwise owner may authorize via `site.open_port`.
+            if let existing = sites.first(where: { $0.port == port }) {
+                await connectToLocalSite(existing, path: path)
+                return
+            }
+            if isGuest || !userInitiated {
+                addressError = "No local site is running on port \(port)."
+                return
+            }
+            do {
+                let opened = try await client.siteOpenPort(paneID: paneID, port: port)
+                if !sites.contains(where: { $0.id == opened.site.id }) {
+                    sites.append(opened.site)
+                }
+                await connectToLocalSite(opened.site, path: path)
+            } catch {
+                addressError = error.localizedDescription
+            }
+        }
+    }
+
+    private func connectToLocalSite(_ site: SiteInfo, path: String) async {
+        teardownBridge()
+        activeSite = site
+        addressText = site.hostLabel + (path == "/" ? "" : path)
+        shareURL = URL(string: "http://\(site.hostLabel)\(path)")
+
+        let newBridge = SiteLoopbackBridge(client: client, paneID: paneID, siteID: site.id)
+        newBridge.onExternalRedirect = { url in
+            Task { @MainActor in
+                externalRedirectURL = url
+            }
+        }
+        newBridge.onNetworkSwitched = {
+            Task { @MainActor in
+                reconnectingNotice = true
+                await recoverAfterNetworkSwitch()
+            }
+        }
+        do {
+            let startURL = try newBridge.start(initialPath: path)
+            bridge = newBridge
+            webController.load(url: startURL)
+        } catch {
+            addressError = error.localizedDescription
+        }
+    }
+
+    private func reloadAfterNetworkSwitch() {
+        Task {
+            await client.dropReusedSessionForNetworkSwitch()
+            await recoverAfterNetworkSwitch()
+        }
+    }
+
+    private func recoverAfterNetworkSwitch() async {
+        defer { reconnectingNotice = false }
+        if let current = activeSite {
+            if let updated = try? await client.siteList(target: paneID) {
+                sites = updated.sites
+                if let match = updated.sites.first(where: { $0.port == current.port }) {
+                    activeSite = match
+                    bridge?.updateSiteID(match.id)
+                }
+            }
+        }
+        webController.reload()
+    }
+
+    private func teardownBridge() {
+        bridge?.stop(closeUpstream: true)
+        bridge = nil
+    }
+
+    // MARK: - Comment Mode Handling (`SPEC-step3-4` §9.8)
+
+    private func handleOverlaySelection(rect: CGRect, tapPoint: CGPoint, in containerSize: CGSize) {
+        let nonce = nonceTracker.issue(at: CommentPickNonce.Point(x: Double(tapPoint.x), y: Double(tapPoint.y)))
+        let viewport = webController.viewportSize
+        Task {
+            async let rawJSON = webController.lookupLocator(at: tapPoint, nonce: nonce)
+            async let cropData = webController.captureNativeCrop(rect: rect)
+
+            let json = await rawJSON
+            let png = await cropData
+
+            var payload: CommentPickPayload?
+            if let json {
+                var tracker = nonceTracker
+                if let accepted = CommentPickPayload.accept(rawJSON: json, commentModeActive: commentMode, nonceTracker: &tracker) {
+                    nonceTracker = tracker
+                    payload = accepted.payload
+                }
+            } else {
+                nonceTracker.clear()
+            }
+
+            pendingNote = ""
+            pendingTarget = PendingCommentTarget(
+                kind: .page,
+                highlightRect: rect,
+                urlPath: payload?.urlPath ?? webController.currentURL?.path ?? "/",
+                viewport: viewport,
+                selector: payload?.selector,
+                role: payload?.role,
+                label: payload?.label,
+                textExcerpt: payload?.textExcerpt,
+                page: nil,
+                normalizedRect: nil,
+                snapshotPNG: png
+            )
+        }
+    }
+
+    private func commitPendingComment(openPreview: Bool) {
+        guard let target = pendingTarget else { return }
+        let trimmed = pendingNote.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            let nextID = (draft.items.map(\.id).max() ?? 0) + 1
+            let attachmentName = "comment-\(nextID).png"
+            let rectInts = [
+                Int(target.highlightRect.minX.rounded()),
+                Int(target.highlightRect.minY.rounded()),
+                Int(target.highlightRect.width.rounded()),
+                Int(target.highlightRect.height.rounded()),
+            ]
+            let item = CommentItem(
+                id: nextID,
+                kind: target.kind,
+                note: trimmed,
+                urlPath: target.urlPath,
+                viewport: target.viewport,
+                selector: target.selector,
+                role: target.role,
+                label: target.label,
+                textExcerpt: target.textExcerpt,
+                rect: rectInts,
+                normalizedRect: target.normalizedRect,
+                page: target.page,
+                attachmentName: attachmentName
+            )
+            let attachment = target.snapshotPNG.map { CommentAttachment(name: attachmentName, pngData: $0) }
+            draft.append(item: item, attachment: attachment)
+        }
+        pendingTarget = nil
+        pendingNote = ""
+        if openPreview && !draft.isEmpty {
+            showBatchPreview = true
+        }
+    }
+}

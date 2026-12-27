@@ -3317,7 +3317,104 @@ public actor HerdrClient {
             { try SidePanelStreamLine.decode($0) }
         }
     }
+
+    // MARK: - Live Browser (`site.*`, `site.list_changed`, `herdr#1056`)
+
+    /// True when the daemon advertises `site_proxy`.
+    public func siteProxyCapable() async -> Bool {
+        (try? await knownCapabilities())?.siteProxy == true
+    }
+
+    /// Lists live loopback sites owned by `target` (or all local panes when `target` is nil).
+    public func siteList(target: String? = nil) async throws -> SiteListResult {
+        try await call("site.list", SiteListParams(target: target), as: SiteListResult.self)
+    }
+
+    /// Authorizes one loopback port (`127.0.0.1` / `::1`) for `paneID` (owner / terminal scope only).
+    public func siteOpenPort(paneID: String, port: Int) async throws -> SiteOpenedResult {
+        try await call("site.open_port", SiteOpenPortParams(paneID: paneID, port: port), as: SiteOpenedResult.self)
+    }
+
+    /// Single-response bounded HTTP/1.1 proxy call (`site.http`). Raw bytes are never decompressed.
+    public func siteHTTP(
+        paneID: String,
+        siteID: String,
+        method: String,
+        path: String,
+        headers: [SiteHeader] = [],
+        bodyBase64: String? = nil,
+        maxBodyBytes: Int? = nil
+    ) async throws -> SiteHTTPResponse {
+        try await call(
+            "site.http",
+            SiteHTTPParams(
+                paneID: paneID,
+                siteID: siteID,
+                method: method,
+                path: path,
+                headers: headers,
+                bodyBase64: bodyBase64,
+                maxBodyBytes: maxBodyBytes
+            ),
+            as: SiteHTTPResponse.self
+        )
+    }
+
+    /// Streaming HTTP/1.1 / SSE / download proxy (`site.http.stream`). Raw bytes are never decompressed.
+    public nonisolated func siteHTTPStream(
+        paneID: String,
+        siteID: String,
+        method: String,
+        path: String,
+        headers: [SiteHeader] = [],
+        bodyBase64: String? = nil,
+        maxBodyBytes: Int? = nil,
+        download: Bool = false
+    ) -> AsyncThrowingStream<SiteHTTPStreamEvent, Error> {
+        openLineStream(
+            id: "herdrkit:site.http.stream:\(UUID().uuidString)",
+            method: "site.http.stream",
+            params: SiteHTTPStreamParams(
+                paneID: paneID,
+                siteID: siteID,
+                method: method,
+                path: path,
+                headers: headers,
+                bodyBase64: bodyBase64,
+                streamBody: false,
+                maxBodyBytes: maxBodyBytes,
+                download: download
+            )
+        ) {
+            { try SiteHTTPStreamEvent.decode($0) }
+        }
+    }
+
+    /// Terminates active HTTP/WS tunnels for `siteID` and removes any `owner_port` entry.
+    public func siteClose(paneID: String, siteID: String) async throws -> SiteClosedResult {
+        try await call("site.close", SiteCloseParams(paneID: paneID, siteID: siteID), as: SiteClosedResult.self)
+    }
+
+    /// Subscribes to `site.list_changed` events for `paneID` (or all local panes when nil).
+    public nonisolated func subscribeSiteListChanged(paneID: String? = nil) -> AsyncThrowingStream<SiteListStreamLine, Error> {
+        openLineStream(
+            id: "herdrkit:events.subscribe:site-list:\(paneID ?? "all")",
+            method: "events.subscribe",
+            params: SubscribeParams(subscriptions: [Subscription(.siteListChanged, paneID: paneID)])
+        ) {
+            { try SiteListStreamLine.decode($0) }
+        }
+    }
+
+    /// Drops any pooled SSH/relay session after a device network switch so subsequent `site.*`
+    /// calls establish a fresh connection cleanly (`herdrup#1554`).
+    public func dropReusedSessionForNetworkSwitch() async {
+        transport.dropReusedSession()
+        await transport.retryNow()
+    }
 }
+
+extension HerdrClient: SiteProxyClient {}
 
 /// Who the app reports as the actor when it archives an agent, and why.
 ///

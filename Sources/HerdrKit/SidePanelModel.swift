@@ -80,18 +80,20 @@ public struct PaneToolRequestEvent: Decodable, Equatable, Sendable {
     public let paneID: String?
     public let tool: String?
     public let path: String?
+    public let url: String?
     public let title: String?
     public let mime: String?
 
     enum CodingKeys: String, CodingKey {
         case paneID = "pane_id"
-        case tool, path, title, mime
+        case tool, path, url, title, mime
     }
 
-    public init(paneID: String? = nil, tool: String? = nil, path: String? = nil, title: String? = nil, mime: String? = nil) {
+    public init(paneID: String? = nil, tool: String? = nil, path: String? = nil, url: String? = nil, title: String? = nil, mime: String? = nil) {
         self.paneID = paneID
         self.tool = tool
         self.path = path
+        self.url = url
         self.title = title
         self.mime = mime
     }
@@ -149,6 +151,7 @@ public enum SidePanelSheetDetent: String, Codable, Equatable, Hashable, Sendable
 /// One open item in the side panel's single tab row.
 public enum SidePanelTab: Identifiable, Equatable, Hashable, Sendable {
     case file(ChatFile)
+    case browser
     case files
     case prompts
     case terminal
@@ -156,6 +159,7 @@ public enum SidePanelTab: Identifiable, Equatable, Hashable, Sendable {
     public var id: String {
         switch self {
         case .file(let file): return "file:\(file.id)"
+        case .browser: return "tool:browser"
         case .files: return "tool:files"
         case .prompts: return "tool:prompts"
         case .terminal: return "tool:terminal"
@@ -167,6 +171,7 @@ public enum SidePanelTab: Identifiable, Equatable, Hashable, Sendable {
         case .file(let file):
             let trimmed = file.title.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? Self.fallbackTitle(for: file.path) : trimmed
+        case .browser: return "Browser"
         case .files: return "Files"
         case .prompts: return "Your messages"
         case .terminal: return "Terminal"
@@ -176,6 +181,7 @@ public enum SidePanelTab: Identifiable, Equatable, Hashable, Sendable {
     public var systemImage: String {
         switch self {
         case .file(let file): return file.kind.systemImage
+        case .browser: return "globe"
         case .files: return "folder"
         case .prompts: return "clock.arrow.circlepath"
         case .terminal: return "terminal"
@@ -190,7 +196,7 @@ public enum SidePanelTab: Identifiable, Equatable, Hashable, Sendable {
     /// Maps back to the legacy `ChatTool` category for compatibility with existing terminal/memory hooks.
     public var legacyTool: ChatTool {
         switch self {
-        case .file: return .preview
+        case .file, .browser: return .preview
         case .files: return .files
         case .prompts: return .prompts
         case .terminal: return .terminal
@@ -220,6 +226,10 @@ public struct SidePanelState: Equatable, Sendable {
     public var width: Double?
     public var phoneDetent: SidePanelSheetDetent
     public let maxTabs: Int
+    /// Pending URL requested for the Browser tab (e.g. from `pane.tool_requested`).
+    public var browserRequestedURL: String?
+    /// Non-nil when the Browser tab was opened by an agent so the user always sees it (`SPEC-step3-4` §3.3).
+    public var browserOpenedByAgent: String?
 
     public init(
         isOpen: Bool = false,
@@ -228,7 +238,9 @@ public struct SidePanelState: Equatable, Sendable {
         isFullSize: Bool = false,
         width: Double? = nil,
         phoneDetent: SidePanelSheetDetent = .half,
-        maxTabs: Int = defaultMaxTabs
+        maxTabs: Int = defaultMaxTabs,
+        browserRequestedURL: String? = nil,
+        browserOpenedByAgent: String? = nil
     ) {
         self.isOpen = isOpen
         self.tabs = tabs
@@ -237,6 +249,8 @@ public struct SidePanelState: Equatable, Sendable {
         self.width = width
         self.phoneDetent = phoneDetent
         self.maxTabs = max(1, maxTabs)
+        self.browserRequestedURL = browserRequestedURL
+        self.browserOpenedByAgent = browserOpenedByAgent
     }
 
     /// Currently active tab, or `nil` when on the start page.
@@ -355,8 +369,31 @@ public struct SidePanelState: Equatable, Sendable {
         isOpen = true
     }
 
+    /// Opens the live Browser tab (Step 4, herdrup#1554), optionally seeded with a URL and agent attribution.
+    public mutating func openBrowser(url: String? = nil, openedByAgent: String? = nil) {
+        if let trimmed = url?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+            browserRequestedURL = trimmed
+        }
+        browserOpenedByAgent = openedByAgent
+        openBuiltIn(.browser)
+    }
+
+    /// Clears the visible "Opened by <agent>" banner once dismissed or superseded by manual navigation.
+    public mutating func clearBrowserAgentBanner() {
+        browserOpenedByAgent = nil
+    }
+
     /// Applies an agent-initiated `pane.tool_requested` event.
-    public mutating func applyToolRequest(_ event: PaneToolRequestEvent, paneId: String, hostId: String, nowMs: UInt64 = UInt64(Date().timeIntervalSince1970 * 1000)) {
+    public mutating func applyToolRequest(_ event: PaneToolRequestEvent, paneId: String, hostId: String, agentName: String? = nil, nowMs: UInt64 = UInt64(Date().timeIntervalSince1970 * 1000)) {
+        if event.tool?.lowercased() == "browser" {
+            let requestedURL = event.url?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let displayAgent = agentName?.trimmingCharacters(in: .whitespacesAndNewlines)
+            openBrowser(
+                url: (requestedURL?.isEmpty == false) ? requestedURL : nil,
+                openedByAgent: (displayAgent?.isEmpty == false) ? displayAgent : "agent"
+            )
+            return
+        }
         if let rawPath = event.path?.trimmingCharacters(in: .whitespacesAndNewlines), !rawPath.isEmpty {
             let kind = ChatFileKind.infer(path: rawPath, mime: event.mime)
             let mime = event.mime ?? ChatFileKind.inferMime(path: rawPath)

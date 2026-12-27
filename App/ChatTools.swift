@@ -46,6 +46,8 @@ final class ChatTools {
     private(set) var filesRevision: UInt64 = 0
     /// Contextual controls reported by the active `ChatFileViewer` for the floating bottom bar.
     var viewerControls: [ViewerControl] = []
+    /// Current shareable URL when the Step 4 Browser tab is active.
+    var browserShareURL: URL?
     @ObservationIgnored private var fallbackFilesCache: (revision: Int, paneID: String, hostID: String, files: [ChatFile])?
 
     var selection: ChatTool? {
@@ -458,6 +460,7 @@ struct ChatToolsPanel<Terminal: View>: View {
     var isGuest: Bool = false
     var onToggleFullSize: (() -> Void)? = nil
     var onSaveMemory: (() -> Void)? = nil
+    var onSendComment: ((_ text: String, _ attachments: [CommentAttachment]) -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let select: (ChatTool?) -> Void
     @Environment(\.gramDownloads) private var downloads
@@ -544,6 +547,17 @@ struct ChatToolsPanel<Terminal: View>: View {
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel("Share \(activeFile.title)")
+                    .accessibilityIdentifier("side-panel-share")
+                    .help("Share")
+                } else if tools.panel.activeTab == .browser, let url = tools.browserShareURL {
+                    ShareLink(item: url) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: Size.icon - 2, weight: .medium))
+                            .foregroundStyle(Palette.textDim)
+                            .frame(width: Size.control, height: Size.control)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Share page")
                     .accessibilityIdentifier("side-panel-share")
                     .help("Share")
                 }
@@ -665,12 +679,26 @@ struct ChatToolsPanel<Terminal: View>: View {
                 onOpenTool: { tool in
                     tools.panel.openTool(tool)
                     onSaveMemory?()
+                },
+                onOpenBrowser: {
+                    tools.panel.openBrowser()
+                    onSaveMemory?()
                 }
             )
         } else if let activeTab = tools.panel.activeTab {
             switch activeTab {
             case .file(let file):
                 fileStage(file)
+            case .browser:
+                LiveBrowserView(
+                    client: client,
+                    paneID: paneID,
+                    isGuest: isGuest,
+                    requestedURL: $tools.panel.browserRequestedURL,
+                    openedByAgent: $tools.panel.browserOpenedByAgent,
+                    shareURL: $tools.browserShareURL,
+                    onSendComment: onSendComment
+                )
             case .terminal:
                 terminal().background(Palette.groundMachine)
             case .prompts:
@@ -694,14 +722,14 @@ struct ChatToolsPanel<Terminal: View>: View {
         if tools.hasLegacyPreview(for: file) {
             preview
         } else {
-            ZStack(alignment: .bottom) {
+            DocumentCommentStage(
+                file: file,
+                viewerControls: tools.viewerControls,
+                onSendComment: onSendComment
+            ) {
                 ChatFileViewer(file: file, controls: $tools.viewerControls)
                     .id(file.id)
-                SidePanelFloatingControls(controls: tools.viewerControls)
-                    .padding(.bottom, Space.screenInset)
-                    .animation(reduceMotion ? nil : AppMotion.fade(reduceMotion: false), value: tools.viewerControls.count)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -769,7 +797,7 @@ struct ChatToolsPanel<Terminal: View>: View {
                     }
                 case .toolRequested(let request):
                     if request.paneID == nil || request.paneID == paneID {
-                        tools.panel.applyToolRequest(request, paneId: paneID, hostId: hostID)
+                        tools.panel.applyToolRequest(request, paneId: paneID, hostId: hostID, agentName: agent?.name)
                         onSaveMemory?()
                     }
                 case .started, .other:

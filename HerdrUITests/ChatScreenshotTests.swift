@@ -58,4 +58,28 @@ final class ChatScreenshotTests: XCTestCase {
         startPage.waitForSettledFrame()
         attach(app, "shot-side-panel-start")
     }
+
+    /// Step 4 live browser inside the side panel (v2-W.png).
+    func testScreenshotSidePanelBrowser() {
+        let app = launch("chatview", ["HERDR_SIDE_PANEL_FIXTURE": "browser"])
+        let row = app.staticTexts["herdr-app"].firstMatch
+        XCTAssertTrue(row.exists(within: 12), "the home should list herdr-app")
+        row.tap()
+        let browser = app.descendants(matching: .any)["live-browser-view"].firstMatch
+        XCTAssertTrue(browser.exists(within: 10))
+        browser.waitForSettledFrame()
+        attach(app, "shot-side-panel-browser")
+    }
+
+    /// Step 4 live browser with Comment mode popover open (v2-W.png).
+    func testScreenshotSidePanelBrowserComment() {
+        let app = launch("chatview", ["HERDR_SIDE_PANEL_FIXTURE": "browser-comment"])
+        let row = app.staticTexts["herdr-app"].firstMatch
+        XCTAssertTrue(row.exists(within: 12), "the home should list herdr-app")
+        row.tap()
+        let popover = app.descendants(matching: .any)["comment-popover"].firstMatch
+        XCTAssertTrue(popover.exists(within: 10))
+        popover.waitForSettledFrame()
+        attach(app, "shot-side-panel-browser-comment")
+    }
 }

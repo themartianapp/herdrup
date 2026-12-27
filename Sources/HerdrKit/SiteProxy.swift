@@ -1,0 +1,750 @@
+import Foundation
+
+// MARK: - Wire models (`SITE-API.md`, `herdr#1056`)
+
+/// How the server discovered or authorized a loopback site for an agent pane.
+public enum SiteSource: String, Codable, Equatable, Hashable, Sendable {
+    case processTree = "process_tree"
+    case paneEnv = "pane_env"
+    case ownerPort = "owner_port"
+    case unknown
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = SiteSource(rawValue: raw) ?? .unknown
+    }
+}
+
+/// One live loopback site exposed by `site.list` / `site.open_port`.
+public struct SiteInfo: Codable, Identifiable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let paneID: String
+    public let port: Int
+    public let scheme: String
+    public let hostLabel: String
+    public let pid: Int?
+    public let process: String?
+    public let startedUnixMs: UInt64?
+    public let source: SiteSource
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case paneID = "pane_id"
+        case port
+        case scheme
+        case hostLabel = "host_label"
+        case pid
+        case process
+        case startedUnixMs = "started_unix_ms"
+        case source
+    }
+
+    public init(
+        id: String,
+        paneID: String,
+        port: Int,
+        scheme: String = "http",
+        hostLabel: String,
+        pid: Int? = nil,
+        process: String? = nil,
+        startedUnixMs: UInt64? = nil,
+        source: SiteSource = .processTree
+    ) {
+        self.id = id
+        self.paneID = paneID
+        self.port = port
+        self.scheme = scheme
+        self.hostLabel = hostLabel
+        self.pid = pid
+        self.process = process
+        self.startedUnixMs = startedUnixMs
+        self.source = source
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        paneID = try c.decode(String.self, forKey: .paneID)
+        port = try c.decode(Int.self, forKey: .port)
+        scheme = try c.decodeIfPresent(String.self, forKey: .scheme) ?? "http"
+        hostLabel = try c.decodeIfPresent(String.self, forKey: .hostLabel) ?? "localhost:\(port)"
+        pid = try c.decodeIfPresent(Int.self, forKey: .pid)
+        process = try c.decodeIfPresent(String.self, forKey: .process)
+        startedUnixMs = try c.decodeIfPresent(UInt64.self, forKey: .startedUnixMs)
+        source = try c.decodeIfPresent(SiteSource.self, forKey: .source) ?? .unknown
+    }
+}
+
+/// One HTTP header name/value pair on `site.http` / `site.http.stream` / `site.ws.open`.
+public struct SiteHeader: Codable, Equatable, Hashable, Sendable {
+    public let name: String
+    public let value: String
+
+    public init(name: String, value: String) {
+        self.name = name
+        self.value = value
+    }
+}
+
+/// Result of `site.list`.
+public struct SiteListResult: Decodable, Equatable, Sendable {
+    public let sites: [SiteInfo]
+    public let revision: UInt64
+
+    public init(sites: [SiteInfo], revision: UInt64) {
+        self.sites = sites
+        self.revision = revision
+    }
+}
+
+/// Result of `site.open_port`.
+public struct SiteOpenedResult: Decodable, Equatable, Sendable {
+    public let site: SiteInfo
+    public let revision: UInt64
+
+    public init(site: SiteInfo, revision: UInt64) {
+        self.site = site
+        self.revision = revision
+    }
+}
+
+/// Result of `site.http` (bounded HTTP/1.1 response; bytes are never decompressed).
+public struct SiteHTTPResponse: Decodable, Equatable, Sendable {
+    public let status: Int
+    public let headers: [SiteHeader]
+    public let bodyBase64: String
+    public let truncated: Bool
+    public let externalRedirect: String?
+
+    enum CodingKeys: String, CodingKey {
+        case status, headers
+        case bodyBase64 = "body_base64"
+        case truncated
+        case externalRedirect = "external_redirect"
+    }
+
+    public init(
+        status: Int,
+        headers: [SiteHeader],
+        bodyBase64: String,
+        truncated: Bool = false,
+        externalRedirect: String? = nil
+    ) {
+        self.status = status
+        self.headers = headers
+        self.bodyBase64 = bodyBase64
+        self.truncated = truncated
+        self.externalRedirect = externalRedirect
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        status = try c.decode(Int.self, forKey: .status)
+        headers = try c.decodeIfPresent([SiteHeader].self, forKey: .headers) ?? []
+        bodyBase64 = try c.decodeIfPresent(String.self, forKey: .bodyBase64) ?? ""
+        truncated = try c.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
+        externalRedirect = try c.decodeIfPresent(String.self, forKey: .externalRedirect)
+    }
+
+    public var bodyData: Data {
+        Data(base64Encoded: bodyBase64) ?? Data()
+    }
+}
+
+/// One NDJSON line decoded from `site.http.stream`.
+public enum SiteHTTPStreamEvent: Equatable, Sendable {
+    case opened(status: Int, headers: [SiteHeader], externalRedirect: String?)
+    case chunk(Data)
+    case end(bytesSent: UInt64, truncated: Bool)
+    case error(code: String, message: String)
+    case unknown
+
+    public static func decode(_ line: String) throws -> SiteHTTPStreamEvent {
+        let data = Data(line.utf8)
+        let decoder = JSONDecoder()
+        if let probe = try? decoder.decode(TypeProbe.self, from: data), let kind = probe.type {
+            switch kind {
+            case "chunk":
+                let payload = try decoder.decode(ChunkLine.self, from: data)
+                return .chunk(Data(base64Encoded: payload.dataBase64) ?? Data())
+            case "end":
+                let payload = try decoder.decode(EndLine.self, from: data)
+                return .end(bytesSent: payload.bytesSent ?? 0, truncated: payload.truncated ?? false)
+            case "error":
+                let payload = try decoder.decode(StreamErrorLine.self, from: data)
+                return .error(code: payload.error.code, message: payload.error.message)
+            default:
+                break
+            }
+        }
+        if let err = try? decoder.decode(ErrorEnvelope.self, from: data) {
+            throw err.error
+        }
+        if let envelope = try? decoder.decode(OpenedEnvelope.self, from: data),
+           envelope.result.type == "site_http_stream_opened" {
+            return .opened(
+                status: envelope.result.status,
+                headers: envelope.result.headers ?? [],
+                externalRedirect: envelope.result.externalRedirect
+            )
+        }
+        return .unknown
+    }
+
+    private struct OpenedEnvelope: Decodable {
+        struct Result: Decodable {
+            let type: String
+            let status: Int
+            let headers: [SiteHeader]?
+            let externalRedirect: String?
+            enum CodingKeys: String, CodingKey {
+                case type, status, headers
+                case externalRedirect = "external_redirect"
+            }
+        }
+        let result: Result
+    }
+
+    private struct TypeProbe: Decodable { let type: String? }
+
+    private struct ChunkLine: Decodable {
+        let dataBase64: String
+        enum CodingKeys: String, CodingKey { case dataBase64 = "data_base64" }
+    }
+
+    private struct EndLine: Decodable {
+        let bytesSent: UInt64?
+        let truncated: Bool?
+        enum CodingKeys: String, CodingKey {
+            case bytesSent = "bytes_sent"
+            case truncated
+        }
+    }
+
+    private struct StreamErrorLine: Decodable {
+        struct Body: Decodable { let code: String; let message: String }
+        let error: Body
+    }
+}
+
+/// Handshake result of `site.ws.open`.
+public struct SiteWSOpened: Decodable, Equatable, Sendable {
+    public let protocolName: String?
+    public let headers: [SiteHeader]
+
+    enum CodingKeys: String, CodingKey {
+        case protocolName = "protocol"
+        case headers
+    }
+
+    public init(protocolName: String? = nil, headers: [SiteHeader] = []) {
+        self.protocolName = protocolName
+        self.headers = headers
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        protocolName = try c.decodeIfPresent(String.self, forKey: .protocolName)
+        headers = try c.decodeIfPresent([SiteHeader].self, forKey: .headers) ?? []
+    }
+}
+
+/// Bidirectional NDJSON frame for `site.ws.open`.
+public enum SiteWSFrame: Equatable, Sendable {
+    case text(String)
+    case binary(Data)
+    case ping(Data?)
+    case pong(Data?)
+    case close(code: Int?, reason: String?)
+    case error(code: String, message: String)
+
+    public func encodeLine() throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        let payload: WireFrame
+        switch self {
+        case .text(let s):
+            payload = WireFrame(op: "text", data: s, dataBase64: nil, code: nil, reason: nil)
+        case .binary(let d):
+            payload = WireFrame(op: "binary", data: nil, dataBase64: d.base64EncodedString(), code: nil, reason: nil)
+        case .ping(let d):
+            payload = WireFrame(op: "ping", data: nil, dataBase64: d?.base64EncodedString(), code: nil, reason: nil)
+        case .pong(let d):
+            payload = WireFrame(op: "pong", data: nil, dataBase64: d?.base64EncodedString(), code: nil, reason: nil)
+        case .close(let code, let reason):
+            payload = WireFrame(op: "close", data: nil, dataBase64: nil, code: code, reason: reason)
+        case .error:
+            payload = WireFrame(op: "close", data: nil, dataBase64: nil, code: 1000, reason: nil)
+        }
+        return String(decoding: try encoder.encode(payload), as: UTF8.self)
+    }
+
+    public static func decodeLine(_ line: String) -> SiteWSFrame? {
+        guard let data = line.data(using: .utf8),
+              let wire = try? JSONDecoder().decode(WireDecode.self, from: data)
+        else { return nil }
+        switch wire.op {
+        case "text":
+            return .text(wire.data ?? "")
+        case "binary":
+            return .binary(wire.dataBase64.flatMap { Data(base64Encoded: $0) } ?? Data())
+        case "ping":
+            return .ping(wire.dataBase64.flatMap { Data(base64Encoded: $0) })
+        case "pong":
+            return .pong(wire.dataBase64.flatMap { Data(base64Encoded: $0) })
+        case "close":
+            return .close(code: wire.code, reason: wire.reason)
+        case "error":
+            if let err = wire.error {
+                return .error(code: err.code, message: err.message)
+            }
+            return .error(code: "site_closed", message: "site closed")
+        default:
+            return nil
+        }
+    }
+
+    private struct WireFrame: Encodable {
+        let op: String
+        let data: String?
+        let dataBase64: String?
+        let code: Int?
+        let reason: String?
+
+        enum CodingKeys: String, CodingKey {
+            case op, data, code, reason
+            case dataBase64 = "data_base64"
+        }
+    }
+
+    private struct WireDecode: Decodable {
+        struct Err: Decodable { let code: String; let message: String }
+        let op: String
+        let data: String?
+        let dataBase64: String?
+        let code: Int?
+        let reason: String?
+        let error: Err?
+
+        enum CodingKeys: String, CodingKey {
+            case op, data, code, reason, error
+            case dataBase64 = "data_base64"
+        }
+    }
+}
+
+/// Result of `site.close`.
+public struct SiteClosedResult: Decodable, Equatable, Sendable {
+    public let closedTunnels: Int
+
+    enum CodingKeys: String, CodingKey {
+        case closedTunnels = "closed_tunnels"
+    }
+
+    public init(closedTunnels: Int) {
+        self.closedTunnels = closedTunnels
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        closedTunnels = try c.decodeIfPresent(Int.self, forKey: .closedTunnels) ?? 0
+    }
+}
+
+/// Notification pushed on `site.list_changed`.
+public struct SiteListChangedEvent: Decodable, Equatable, Sendable {
+    public let paneID: String
+    public let revision: UInt64
+
+    enum CodingKeys: String, CodingKey {
+        case paneID = "pane_id"
+        case revision
+    }
+
+    public init(paneID: String, revision: UInt64) {
+        self.paneID = paneID
+        self.revision = revision
+    }
+}
+
+/// Decoded line on a `site.list_changed` subscription stream.
+public enum SiteListStreamLine: Equatable, Sendable {
+    case started
+    case listChanged(SiteListChangedEvent)
+    case other
+
+    public static func decode(_ line: String) throws -> SiteListStreamLine {
+        let data = Data(line.utf8)
+        let decoder = JSONDecoder()
+        if let err = try? decoder.decode(ErrorEnvelope.self, from: data) { throw err.error }
+        guard let probe = try? decoder.decode(Probe.self, from: data) else { return .other }
+        if probe.result?.type == "subscription_started" { return .started }
+        guard let rawEvent = probe.event else { return .other }
+        if rawEvent.replacingOccurrences(of: ".", with: "_") == "site_list_changed",
+           let payload = try? decoder.decode(Payload.self, from: data) {
+            return .listChanged(payload.data)
+        }
+        return .other
+    }
+
+    private struct Probe: Decodable {
+        struct Result: Decodable { let type: String? }
+        let event: String?
+        let result: Result?
+    }
+
+    private struct Payload: Decodable {
+        let data: SiteListChangedEvent
+    }
+}
+
+// MARK: - Internal wire request parameter structs
+
+struct SiteListParams: Encodable {
+    let target: String?
+}
+
+struct SiteOpenPortParams: Encodable {
+    let paneID: String
+    let port: Int
+    enum CodingKeys: String, CodingKey {
+        case paneID = "pane_id"
+        case port
+    }
+}
+
+struct SiteHTTPParams: Encodable {
+    let paneID: String
+    let siteID: String
+    let method: String
+    let path: String
+    let headers: [SiteHeader]
+    let bodyBase64: String?
+    let maxBodyBytes: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case paneID = "pane_id"
+        case siteID = "site_id"
+        case method, path, headers
+        case bodyBase64 = "body_base64"
+        case maxBodyBytes = "max_body_bytes"
+    }
+}
+
+struct SiteHTTPStreamParams: Encodable {
+    let paneID: String
+    let siteID: String
+    let method: String
+    let path: String
+    let headers: [SiteHeader]
+    let bodyBase64: String?
+    let streamBody: Bool
+    let maxBodyBytes: Int?
+    let download: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case paneID = "pane_id"
+        case siteID = "site_id"
+        case method, path, headers
+        case bodyBase64 = "body_base64"
+        case streamBody = "stream_body"
+        case maxBodyBytes = "max_body_bytes"
+        case download
+    }
+}
+
+struct SiteCloseParams: Encodable {
+    let paneID: String
+    let siteID: String
+    enum CodingKeys: String, CodingKey {
+        case paneID = "pane_id"
+        case siteID = "site_id"
+    }
+}
+
+// MARK: - T5 Seam (`SiteProxyClient`)
+
+/// Client seam for Step 4 Live Browser (`SPEC-step3-4` §6 T5).
+public protocol SiteProxyClient: Sendable {
+    func siteProxyCapable() async -> Bool
+    func siteList(target: String?) async throws -> SiteListResult
+    func siteOpenPort(paneID: String, port: Int) async throws -> SiteOpenedResult
+    func siteHTTP(
+        paneID: String,
+        siteID: String,
+        method: String,
+        path: String,
+        headers: [SiteHeader],
+        bodyBase64: String?,
+        maxBodyBytes: Int?
+    ) async throws -> SiteHTTPResponse
+    func siteHTTPStream(
+        paneID: String,
+        siteID: String,
+        method: String,
+        path: String,
+        headers: [SiteHeader],
+        bodyBase64: String?,
+        maxBodyBytes: Int?,
+        download: Bool
+    ) -> AsyncThrowingStream<SiteHTTPStreamEvent, Error>
+    func siteClose(paneID: String, siteID: String) async throws -> SiteClosedResult
+    func subscribeSiteListChanged(paneID: String?) -> AsyncThrowingStream<SiteListStreamLine, Error>
+    func dropReusedSessionForNetworkSwitch() async
+}
+
+// MARK: - Address Bar Parser
+
+/// Parsed result of a URL or `localhost:PORT` entered in the Live Browser address bar.
+public enum SiteAddressTarget: Equatable, Sendable {
+    /// Owner typed a loopback address (`localhost:8080`, `127.0.0.1:5173`, `[::1]:3000`).
+    case localPort(port: Int, path: String)
+    /// Public HTTP(S) web page rendered in the clean `.nonPersistent()` WKWebView.
+    case publicURL(URL)
+    /// Disallowed scheme or malformed address.
+    case rejected(reason: String)
+}
+
+public enum SiteAddressParser {
+    /// Schemes permitted in the live browser address bar. `file:`, `javascript:`, `data:`,
+    /// `blob:` and other non-web schemes are always refused.
+    private static let allowedSchemes: Set<String> = ["http", "https"]
+
+    public static func parse(_ rawInput: String) -> SiteAddressTarget {
+        let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .rejected(reason: "Enter a web address or localhost:port.")
+        }
+        // Reject embedded control characters or whitespace.
+        if trimmed.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F || CharacterSet.whitespacesAndNewlines.contains($0) }) {
+            return .rejected(reason: "Invalid address.")
+        }
+
+        // Check explicit scheme if present before any `/` or `?` or `#`, distinguishing `localhost:5173`.
+        let lower = trimmed.lowercased()
+        let candidate: String
+        if let colonIdx = trimmed.firstIndex(of: ":") {
+            let prefix = String(lower[..<colonIdx])
+            let afterColon = trimmed[trimmed.index(after: colonIdx)...]
+            if afterColon.hasPrefix("//") {
+                if !allowedSchemes.contains(prefix) {
+                    return .rejected(reason: "Only http and https addresses are supported.")
+                }
+                candidate = trimmed
+            } else if prefix == "localhost" || prefix == "127.0.0.1" {
+                candidate = "http://" + trimmed
+            } else if trimmed.hasPrefix("[::1]:") {
+                candidate = "http://" + trimmed
+            } else if ["javascript", "data", "file", "blob", "about", "ftp", "ftps", "ws", "wss", "tel", "mailto"].contains(prefix) {
+                return .rejected(reason: "Only http and https addresses are supported.")
+            } else {
+                candidate = "https://" + trimmed
+            }
+        } else if lower == "localhost" || lower.hasPrefix("localhost/") || lower == "127.0.0.1" || lower.hasPrefix("127.0.0.1/") {
+            return .rejected(reason: "Include a port number, like localhost:5173.")
+        } else {
+            candidate = "https://" + trimmed
+        }
+
+        guard let comps = URLComponents(string: candidate),
+              let scheme = comps.scheme?.lowercased(),
+              allowedSchemes.contains(scheme),
+              let host = comps.host?.lowercased(),
+              !host.isEmpty
+        else {
+            return .rejected(reason: "Enter a valid web address.")
+        }
+
+        if host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]" {
+            guard let port = comps.port, port >= 1 && port <= 65535 else {
+                return .rejected(reason: "Include a port number, like localhost:5173.")
+            }
+            var path = comps.percentEncodedPath
+            if path.isEmpty { path = "/" }
+            if let q = comps.percentEncodedQuery, !q.isEmpty { path += "?\(q)" }
+            return .localPort(port: port, path: path)
+        }
+
+        guard let url = comps.url else {
+            return .rejected(reason: "Enter a valid web address.")
+        }
+        return .publicURL(url)
+    }
+}
+
+// MARK: - Loopback Security Policy (`SPEC-step3-4` §9.11)
+
+/// Enforces all security invariants for the per-tab `127.0.0.1:<port>` loopback bridge on iOS/macOS
+/// (`SPEC-step3-4` §9.11):
+/// - Strictly `127.0.0.1:<port>` Host header (no `*.localhost` names).
+/// - Distinct port and distinct per-tab `HttpOnly; SameSite=Strict` cookie name per tab.
+/// - One-time start URL path (`/__herdr_start/<token>`) mints the cookie once and refuses replay.
+/// - Refuses `Sec-Fetch-Site: cross-site` and foreign `Origin` headers.
+/// - Always emits `Referrer-Policy: no-referrer` and `Content-Security-Policy` frame-ancestors guard.
+public struct SiteLoopbackPolicy: Sendable {
+    public let boundPort: UInt16
+    public let cookieName: String
+    public let cookieValue: String
+    public let startToken: String
+    private var startTokenConsumed: Bool = false
+
+    public enum Decision: Equatable, Sendable {
+        /// One-time start URL validated: reply `302` to `redirectPath` with `Set-Cookie`.
+        case issueCookieAndRedirect(setCookieHeader: String, location: String)
+        /// Authenticated normal HTTP or WebSocket request.
+        case allow
+        /// Rejected with HTTP status and plain reason.
+        case deny(status: Int, reason: String)
+    }
+
+    public init(
+        boundPort: UInt16,
+        cookieSuffix: String = SiteLoopbackPolicy.randomHex(bytes: 8),
+        cookieValue: String = SiteLoopbackPolicy.randomHex(bytes: 24),
+        startToken: String = SiteLoopbackPolicy.randomHex(bytes: 24)
+    ) {
+        self.boundPort = boundPort
+        self.cookieName = "__herdr_site_\(cookieSuffix)"
+        self.cookieValue = cookieValue
+        self.startToken = startToken
+    }
+
+    /// The one-time URL loaded into the tab's `WKWebView` to bootstrap its `HttpOnly; SameSite=Strict` cookie.
+    public func oneTimeStartURL(redirectTo path: String = "/") -> URL {
+        let safePath = Self.sanitizeRedirectPath(path)
+        var comps = URLComponents()
+        comps.scheme = "http"
+        comps.host = "127.0.0.1"
+        comps.port = Int(boundPort)
+        comps.path = "/__herdr_start/\(startToken)"
+        if safePath != "/" {
+            comps.queryItems = [URLQueryItem(name: "next", value: safePath)]
+        }
+        return comps.url!
+    }
+
+    /// Standard response security headers added to every loopback response (`SPEC-step3-4` §9.11).
+    public static let securityResponseHeaders: [(String, String)] = [
+        ("Referrer-Policy", "no-referrer"),
+        ("X-Content-Type-Options", "nosniff"),
+    ]
+
+    /// Evaluates an incoming loopback HTTP (or WebSocket upgrade) request.
+    public mutating func evaluate(
+        path: String,
+        headers: [(name: String, value: String)]
+    ) -> Decision {
+        let headerMap = Self.lowercasedHeaderMap(headers)
+
+        // 1. Strict Host check: MUST be `127.0.0.1:<boundPort>` (never `*.localhost`, never another host/port).
+        let expectedHost = "127.0.0.1:\(boundPort)"
+        guard let host = headerMap["host"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              host == expectedHost
+        else {
+            return .deny(status: 403, reason: "forbidden host")
+        }
+
+        // 2. Refuse `Sec-Fetch-Site: cross-site`.
+        if let sfs = headerMap["sec-fetch-site"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           sfs == "cross-site" {
+            return .deny(status: 403, reason: "cross-site request refused")
+        }
+
+        // 3. Refuse foreign `Origin` (allow absent, `null`, or exact `http://127.0.0.1:<boundPort>`).
+        let expectedOrigin = "http://127.0.0.1:\(boundPort)"
+        if let origin = headerMap["origin"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !origin.isEmpty,
+           origin != "null",
+           origin != expectedOrigin {
+            return .deny(status: 403, reason: "foreign origin refused")
+        }
+
+        // 4. One-time start URL handshake.
+        let pathOnly = path.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? path
+        if pathOnly.hasPrefix("/__herdr_start/") {
+            let supplied = String(pathOnly.dropFirst("/__herdr_start/".count))
+            guard !startTokenConsumed, Self.constantTimeEquals(supplied, startToken) else {
+                return .deny(status: 403, reason: "invalid or replayed start token")
+            }
+            startTokenConsumed = true
+            let nextPath = Self.extractNextPath(from: path)
+            let setCookie = "\(cookieName)=\(cookieValue); Path=/; HttpOnly; SameSite=Strict"
+            return .issueCookieAndRedirect(setCookieHeader: setCookie, location: nextPath)
+        }
+
+        // 5. All other requests require the exact per-tab `HttpOnly; SameSite=Strict` cookie.
+        guard let cookieHeader = headerMap["cookie"],
+              let value = Self.cookieValue(named: cookieName, in: cookieHeader),
+              Self.constantTimeEquals(value, cookieValue)
+        else {
+            return .deny(status: 403, reason: "missing or invalid site cookie")
+        }
+
+        return .allow
+    }
+
+    public static func randomHex(bytes count: Int) -> String {
+        var rng = SystemRandomNumberGenerator()
+        var out = ""
+        out.reserveCapacity(count * 2)
+        for _ in 0..<count {
+            let b = UInt8.random(in: 0...255, using: &rng)
+            out += String(format: "%02x", b)
+        }
+        return out
+    }
+
+    public static func constantTimeEquals(_ a: String, _ b: String) -> Bool {
+        let aBytes = Array(a.utf8)
+        let bBytes = Array(b.utf8)
+        guard aBytes.count == bBytes.count else { return false }
+        var diff: UInt8 = 0
+        for i in 0..<aBytes.count {
+            diff |= aBytes[i] ^ bBytes[i]
+        }
+        return diff == 0
+    }
+
+    private static func lowercasedHeaderMap(_ headers: [(name: String, value: String)]) -> [String: String] {
+        var map: [String: String] = [:]
+        for (k, v) in headers {
+            let lk = k.lowercased()
+            if lk == "cookie", let existing = map[lk] {
+                map[lk] = existing + "; " + v
+            } else {
+                map[lk] = v
+            }
+        }
+        return map
+    }
+
+    private static func cookieValue(named target: String, in header: String) -> String? {
+        for part in header.split(separator: ";") {
+            let trimmed = part.trimmingCharacters(in: .whitespaces)
+            guard let eq = trimmed.firstIndex(of: "=") else { continue }
+            let name = String(trimmed[..<eq]).trimmingCharacters(in: .whitespaces)
+            if name == target {
+                return String(trimmed[trimmed.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
+            }
+        }
+        return nil
+    }
+
+    private static func extractNextPath(from rawPath: String) -> String {
+        guard let comps = URLComponents(string: "http://127.0.0.1" + rawPath),
+              let next = comps.queryItems?.first(where: { $0.name == "next" })?.value
+        else { return "/" }
+        return sanitizeRedirectPath(next)
+    }
+
+    private static func sanitizeRedirectPath(_ path: String) -> String {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/"), !trimmed.hasPrefix("//"), !trimmed.hasPrefix("/\\") else {
+            return "/"
+        }
+        if trimmed.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
+            return "/"
+        }
+        return trimmed
+    }
+}

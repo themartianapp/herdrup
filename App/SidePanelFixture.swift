@@ -9,11 +9,15 @@ import HerdrKit
 enum SidePanelFixture {
     case report
     case start
+    case browser
+    case browserComment
 
     static var current: SidePanelFixture? {
         switch UITestConfig.environment["HERDR_SIDE_PANEL_FIXTURE"]?.lowercased() {
         case "report": return .report
         case "start": return .start
+        case "browser": return .browser
+        case "browser-comment": return .browserComment
         default: return nil
         }
     }
@@ -94,7 +98,52 @@ enum SidePanelFixture {
                 isFullSize: false,
                 phoneDetent: .half
             )
+        case .browser, .browserComment:
+            let sample = files
+            tools.panel = SidePanelState(
+                isOpen: true,
+                tabs: [.file(sample[0]), .browser],
+                selection: .tab(SidePanelTab.browser.id),
+                isFullSize: false,
+                phoneDetent: .full
+            )
         }
     }
+
+    /// Invented shop page matching `v2-W.png` for Mac evidence screenshots (`browser` & `browser-comment`).
+    static let browserShopHTML = """
+    <!doctype html>
+    <html lang="en">
+    <head>
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      <title>Lume &amp; Clay</title>
+      <style>
+        body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #FBF5EC; color: #241F1B; padding: 20px; }
+        header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 28px; font-size: 14px; }
+        header strong { font-weight: 600; }
+        nav { display: flex; gap: 16px; color: #6B6158; }
+        h1 { font-size: 36px; line-height: 1.08; margin: 0 0 12px; letter-spacing: -0.02em; }
+        p.lead { color: #6B6158; margin: 0 0 22px; font-size: 15px; line-height: 1.45; }
+        button.cta-order { background: #241F1B; color: #FBF5EC; border: 0; border-radius: 999px; padding: 12px 22px; font-size: 15px; font-weight: 600; }
+        .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 28px; }
+        .card { background: #EFE2D0; border-radius: 14px; padding: 14px; min-height: 110px; display: flex; flex-direction: column; justify-content: flex-end; }
+        .card strong { font-size: 13px; }
+        .card span { font-size: 12px; color: #6B6158; }
+      </style>
+    </head>
+    <body>
+      <header><strong>Lume &amp; Clay</strong><nav><span>Shop</span><span>Studio</span><span>Contact</span></nav></header>
+      <h1>Small gifts,<br>made by hand.</h1>
+      <p class="lead">Candles and ceramics from our little studio in Lisbon.</p>
+      <button class="cta-order" aria-label="Order button">Order now</button>
+      <div class="grid">
+        <div class="card"><strong>Gift box</strong><span>€45</span></div>
+        <div class="card"><strong>Candle set</strong><span>€25</span></div>
+        <div class="card"><strong>Ceramic mug</strong><span>€18</span></div>
+      </div>
+    </body>
+    </html>
+    """
 }
 #endif
