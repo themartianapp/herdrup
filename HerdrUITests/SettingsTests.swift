@@ -941,6 +941,23 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(listening.gone(within: 5), "the finished capture stops listening")
     }
 
+    /// A command capture that runs into the two-minute limit (`HERDR_DICTATION_LIMIT`) acts on
+    /// what it heard and says that recording stopped.
+    func testVoiceCommandStoppedAtTheLimitActsAndSaysSo() {
+        let app = XCUIApplication.launched(
+            mock: "chatview",
+            environment: ["HERDR_MOCK_STILL": "1", "HERDR_STEADY_CARET": "1",
+                          "HERDR_DICTATION_LIMIT": "open herdr app"]
+        )
+        XCTAssertTrue(app.staticTexts["llm-opt"].firstMatch.exists(within: 15), "the home should list its agents")
+        pressVoiceShortcut(app)
+        XCTAssertTrue(app.otherElements["chat-view"].firstMatch.exists(within: 15), "the command should still run")
+        let notice = app.staticTexts["voice-command-notice"].firstMatch
+        XCTAssertTrue(notice.exists(within: 5), "the island should say that recording stopped")
+        XCTAssertEqual(notice.label, "Recording stopped at the two-minute limit.")
+        attach(app, "voice-command-two-minute-limit")
+    }
+
     private func pressVoiceShortcut(_ app: XCUIApplication) {
         app.typeKey(XCUIKeyboardKey.space.rawValue, modifierFlags: [.command, .shift])
     }

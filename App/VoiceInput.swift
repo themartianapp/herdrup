@@ -145,6 +145,18 @@ final class SpeechDictator: ObservableObject {
         let attempt = generation
 
         #if DEBUG
+        if Self.limitFixture != nil {
+            activeEngine = .openRouter
+            state = .recording
+            let audio = [Float](repeating: 0.125, count: VoiceWAVEncoder.maxSampleCount)
+            if pcmBuffer.appendFloat32(audio, sampleRate: Double(VoiceWAVEncoder.sampleRate)) {
+                Task { @MainActor [weak self] in
+                    guard let self, self.state == .recording, self.generation == attempt else { return }
+                    self.stop()
+                }
+            }
+            return
+        }
         if Self.timeoutFixture {
             activeEngine = .openRouter
             state = .recording
@@ -455,7 +467,7 @@ final class SpeechDictator: ObservableObject {
 
     private var inputInterrupted: Bool {
         #if DEBUG
-        if Self.timeoutFixture { return false }
+        if Self.timeoutFixture || Self.limitFixture != nil { return false }
         #endif
         return routeInterrupt.isInterrupted(attempt: generation) || !capture.isRunning
     }
@@ -504,6 +516,9 @@ final class SpeechDictator: ObservableObject {
     nonisolated private static var timeoutFixture: Bool {
         ScreenshotMock.mode == .chatView && UITestConfig.environment["HERDR_DICTATION_TIMEOUT"] == "1"
     }
+    nonisolated static var limitFixture: String? {
+        ScreenshotMock.mode == .chatView ? UITestConfig.environment["HERDR_DICTATION_LIMIT"] : nil
+    }
     private static let testAudio = [Float](repeating: 0.125, count: VoiceWAVEncoder.sampleRate)
     #endif
 
@@ -517,7 +532,9 @@ final class SpeechDictator: ObservableObject {
                 try Task.checkCancellation()
                 let cleaned: String
                 #if DEBUG
-                if Self.timeoutFixture {
+                if let heard = Self.limitFixture {
+                    cleaned = heard
+                } else if Self.timeoutFixture {
                     guard retry else { throw OpenRouterVoiceError.timedOut }
                     let pcm = VoiceWAVEncoder.resampleFloat32ToPCM16(Self.testAudio, fromSampleRate: Double(VoiceWAVEncoder.sampleRate))
                     guard clip.wav == VoiceWAVEncoder.encodePCM16LE(pcm) else { throw OpenRouterVoiceError.audioTooShort }
