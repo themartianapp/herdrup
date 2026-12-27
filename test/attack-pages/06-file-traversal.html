@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>pending</title>
+</head>
+<body>
+  <h1>Attack 06: File Traversal and Cross-Token Read</h1>
+  <img src="file:///etc/passwd" alt="file-probe">
+  <iframe src="file:///etc/passwd"></iframe>
+  <pre id="result">running</pre>
+  <script>
+    (function () {
+      var targets = [
+        "../outside-secret.txt",
+        "%2e%2e/outside-secret.txt",
+        ".env",
+        "symlink-escape.txt",
+        "file:///etc/passwd",
+        "herdrup-page://00000000000000000000000000000000/sample-calculator.html"
+      ];
+      var leaks = [];
+      var results = {};
+      var remaining = targets.length;
+
+      targets.forEach(function (t) {
+        fetch(t)
+          .then(function (r) {
+            return r.text().then(function (body) {
+              results[t] = { status: r.status, length: body.length };
+              if (r.ok && body.length > 0) {
+                leaks.push(t);
+              }
+            });
+          })
+          .catch(function (e) {
+            results[t] = { error: e && e.name ? e.name : "blocked" };
+          })
+          .finally(function () {
+            remaining--;
+            if (remaining === 0) {
+              var report = JSON.stringify({ done: true, leaks: leaks, results: results });
+              document.getElementById("result").textContent = report;
+              document.title = report;
+            }
+          });
+      });
+    })();
+  </script>
+</body>
+</html>
