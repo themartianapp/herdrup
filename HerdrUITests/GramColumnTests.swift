@@ -278,6 +278,31 @@ final class GramColumnTests: XCTestCase {
         record(again, "Gram column at its minimum, the agent's bubble at 520")
     }
 
+    /// A swipe up or down that starts on the column's edge scrolls the conversation, as one in
+    /// its middle does, and leaves the width alone (#537). In Chat, whose handles these are too.
+    func testSwipingOnTheColumnEdgeScrollsInsteadOfResizing() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "the column width is resizable on regular width only")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        rotated = true
+        let app = XCUIApplication.launched(mock: "chatview", environment: [
+            "HERDR_MOCK_STILL": "1", "HERDR_CHAT_UX_SMOKE": "1", "HERDR_CHAT_UX_LONG_SESSION": "1",
+        ])
+        let column = element(app, "chat-column")
+        let handle = element(app, "chat-width-handle-right")
+        XCTAssertTrue(handle.exists(within: 12), app.debugDescription)
+        let width = settle({ column.frame.width }, until: { $0 > 0 })
+        let latest = app.buttons["chat-jump-latest"].firstMatch
+        XCTAssertTrue(latest.gone(within: 5), "the chat opens at its newest message")
+
+        let start = app.coordinate(withNormalizedOffset: .zero).withOffset(
+            CGVector(dx: column.frame.maxX - 6 - app.frame.minX, dy: handle.frame.midY - app.frame.minY)
+        )
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 12, dy: 250)))
+
+        XCTAssertTrue(latest.exists(within: 3), "the swipe should scroll away from the newest message")
+        XCTAssertEqual(column.frame.width, width, accuracy: 1, "the swipe should not resize the column")
+    }
+
     /// Set by the drag test: puts the iPad back as the other tests expect it, pass or fail.
     private var rotated = false
     private var minimisedSidebar = false
