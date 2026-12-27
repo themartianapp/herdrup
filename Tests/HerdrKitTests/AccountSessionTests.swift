@@ -211,6 +211,43 @@ final class AccountSessionTests: XCTestCase {
         XCTAssertEqual(try store.loadRefreshToken(), StubTokens.refresh(4))
     }
 
+    func testARotationInFlightInTheOtherProcessDoesNotEndTheSession() async throws {
+        let authority = StubAuthority()
+        serveAccount(authority)
+        let store = InMemoryAccountTokenStore(refreshToken: StubTokens.refresh(0))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).lock")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let signOuts = SignOuts()
+        let refreshLock = AccountRefreshLock(url: file)
+        let session = makeStubSession(store: store, refreshLock: refreshLock,
+                                      onSignOut: { reason in signOuts.record(reason) })
+        _ = try await session.account()
+        AccountServiceStub.handler = { [handler = AccountServiceStub.handler!] request in
+            if request.path == "/v1/account", authority.refreshes == 2 {
+                // The service rotates for the other process between this one's refresh and its
+                // retry; the answer is stored there a moment after the retry was refused.
+                let rotated = DispatchSemaphore(value: 0)
+                Task {
+                    try await refreshLock.hold {
+                        let body = try JSONSerialization.data(withJSONObject: ["refresh_token": StubTokens.refresh(2)])
+                        _ = authority.handle(.init(method: "POST", path: "/v1/auth/refresh", query: [:], authorization: nil, body: body))
+                        rotated.signal()
+                        try await Task.sleep(nanoseconds: 500_000_000)
+                        try store.saveRefreshToken(StubTokens.refresh(3))
+                    }
+                }
+                XCTAssertEqual(rotated.wait(timeout: .now() + 5), .success)
+            }
+            return handler(request)
+        }
+        authority.expireAccess()
+
+        _ = try await session.account()
+
+        XCTAssertEqual(signOuts.reasons, [])
+        XCTAssertEqual(try store.loadRefreshToken(), StubTokens.refresh(4))
+    }
+
     // MARK: 401 → re-auth
 
     func test401RefreshesAndRetriesOnce() async throws {
@@ -269,7 +306,10 @@ final class AccountSessionTests: XCTestCase {
             return .error(401, "invalid_token")
         }
         let store = InMemoryAccountTokenStore(refreshToken: StubTokens.refresh(0))
-        let session = makeStubSession(store: store, onSignOut: { reason in signOuts.record(reason) })
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).lock")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let session = makeStubSession(store: store, refreshLock: AccountRefreshLock(url: file),
+                                      onSignOut: { reason in signOuts.record(reason) })
         // Give it an access token first.
         _ = try? await session.requireAccountID()
 
@@ -426,7 +466,7 @@ final class AccountSessionTests: XCTestCase {
                 return .error(404, "not_found")
             }
         }
-        let session = AccountSession(client: AccountServiceStub.client(), store: store,
+        let session = AccountSession(client: AccountServiceStub.client(), store: store, refreshLock: nil,
                                      onSignOut: { reason in signOuts.record(reason) })
 
         do {

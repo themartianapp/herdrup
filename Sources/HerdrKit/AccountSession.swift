@@ -88,7 +88,7 @@ public actor AccountSession {
     /// actor yourself). The app clears `StatementCache` and the sync state there.
     /// `refreshLock` is nil when no other process uses `store`.
     public init(client: AccountClient = AccountClient(), store: AccountTokenStore,
-                refreshLock: AccountRefreshLock? = nil,
+                refreshLock: AccountRefreshLock?,
                 now: @escaping @Sendable () -> Date = { Date() },
                 onSignOut: (@Sendable (SignOutReason) -> Void)? = nil) {
         self.client = client
@@ -166,8 +166,7 @@ public actor AccountSession {
             do {
                 return try await call(token)
             } catch let error as AccountError where error.rejectsAccessToken {
-                if retried, token == accessToken, try store.loadRefreshToken() == refreshToken {
-                    end(.sessionEnded)
+                if retried, try await underRefreshLock({ [token] in try await self.endIfNewest(token) }) {
                     throw AccountError.signedOut
                 }
                 token = try await refreshed(replacing: token)
@@ -222,12 +221,25 @@ public actor AccountSession {
         guard refreshToken != nil else { throw AccountError.signedOut }
         let started = generation
         let task = Task {
-            guard let refreshLock else { return try await self.performRefresh(generation: started) }
-            return try await refreshLock.hold { try await self.performRefresh(generation: started) }
+            try await self.underRefreshLock { try await self.performRefresh(generation: started) }
         }
         refreshing = task
         defer { if refreshing == task { refreshing = nil } }
         return try await task.value
+    }
+
+    private func underRefreshLock<T: Sendable>(_ body: @escaping @Sendable () async throws -> T) async throws -> T {
+        guard let refreshLock else { return try await body() }
+        return try await refreshLock.hold(body)
+    }
+
+    /// Ends the session when `refused` is its newest access token; false when it was replaced
+    /// here or in the other process. Run under the refresh lock: a rotation under way in the
+    /// other process retires `refused` before the new refresh token is stored.
+    private func endIfNewest(_ refused: String) throws -> Bool {
+        guard refused == accessToken, try store.loadRefreshToken() == refreshToken else { return false }
+        end(.sessionEnded)
+        return true
     }
 
     private func performRefresh(generation started: Int) async throws -> String {

@@ -327,12 +327,24 @@ public actor WebAccessApproval {
         let grantID: String
     }
 
+    /// A machine whose `owner_access.add` got no answer, and why.
+    struct Unanswered: Sendable {
+        let machine: WebAccessMachine
+        let reason: String
+
+        func failure(_ outcome: String) -> WebAccessResult.Failure {
+            .init(id: machine.id, label: machine.label, reason: "no answer to the grant (\(reason)); \(outcome)")
+        }
+    }
+
     struct Pending: Sendable {
         let scope: String
         let expiresMs: Int64
         let seq: UInt64
         let envelope: Data
         var grants: [Grant]
+        /// This Approve's machines without an answer; `result` doesn't list them yet.
+        let unanswered: [Unanswered]
         let result: WebAccessResult
     }
 
@@ -415,7 +427,7 @@ public actor WebAccessApproval {
     private var pending: Pending?
     /// Machines whose `owner_access.add` got no answer, so any grant there for the browser is
     /// in no envelope: the browser's key is removed there, whatever the outcome.
-    private var uncertain: [WebAccessMachine] = []
+    private var uncertain: [Unanswered] = []
 
     /// `statement` is this device's account statement (JWS) for a host id (`StatementCache`).
     public init(approval: BrowserApproval, approverName: String,
@@ -464,6 +476,7 @@ public actor WebAccessApproval {
         let expires = now().addingTimeInterval(TimeInterval(length.seconds))
         var result = WebAccessResult()
         var grants: [Grant] = []
+        var unanswered: [Unanswered] = []
         let browser = approval.request.browser
         for machine in machines {
             let left = reportBy.timeIntervalSince(now())
@@ -481,9 +494,10 @@ public actor WebAccessApproval {
             case .failed(let reason):
                 result.failed.append(.init(id: machine.id, label: machine.label, reason: reason))
             case .uncertain(let reason):
-                result.failed.append(.init(id: machine.id, label: machine.label,
-                                           reason: "no answer to the grant (\(reason)); any access it added is removed"))
-                if !uncertain.contains(where: { $0.id == machine.id }) { uncertain.append(machine) }
+                let entry = Unanswered(machine: machine, reason: reason)
+                unanswered.append(entry)
+                uncertain.removeAll { $0.machine.id == machine.id }
+                uncertain.append(entry)
             case .skipped(let reason, let version):
                 result.skipped.append(.init(label: machine.label, reason: reason))
                 envelope.skipped.append(.init(hostItemID: machine.hostItemID, label: machine.label,
@@ -493,12 +507,16 @@ public actor WebAccessApproval {
                 envelope.machines.append(entry)
                 grants.append(Grant(machine: machine, grantID: entry.grantID))
                 // This grant replaced whatever an earlier unanswered add made here.
-                uncertain.removeAll { $0.id == machine.id }
+                uncertain.removeAll { $0.machine.id == machine.id }
             }
         }
-        guard !envelope.machines.isEmpty else { return result }
+        guard !envelope.machines.isEmpty else {
+            addUnanswered(unanswered, to: &result)
+            return result
+        }
         return try await report(Pending(scope: scope.rawValue, expiresMs: Int64(expires.timeIntervalSince1970 * 1000),
-                                        seq: seq, envelope: try envelope.json(), grants: grants, result: result))
+                                        seq: seq, envelope: try envelope.json(), grants: grants,
+                                        unanswered: unanswered, result: result))
     }
 
     /// Denies the request. Returns only once the service took the denial (or the request was
@@ -519,7 +537,7 @@ public actor WebAccessApproval {
         }
         await removeUncertain()
         guard var pending else {
-            if !uncertain.isEmpty { throw Self.leftAccess(uncertain.map(\.label)) }
+            if !uncertain.isEmpty { throw Self.leftAccess(uncertain.map(\.machine.label)) }
             return
         }
         // Taken by the service, the denial is the outcome. Otherwise the request was over
@@ -545,7 +563,7 @@ public actor WebAccessApproval {
         }
         // The ones that couldn't be removed stay pending for the next Deny.
         pending.grants = await removeGrants(pending.grants)
-        let left = pending.grants.map(\.machine.label) + uncertain.map(\.label)
+        let left = pending.grants.map(\.machine.label) + uncertain.map(\.machine.label)
         if pending.grants.isEmpty { self.pending = nil } else { self.pending = pending }
         guard left.isEmpty else { throw Self.leftAccess(left) }
     }
@@ -553,15 +571,28 @@ public actor WebAccessApproval {
     /// Removes the browser's key from machines whose add got no answer. Always safe: such a
     /// grant is in no envelope. Run when the request is over; returns the machines it couldn't
     /// reach.
-    public func cleanUp() async -> [String] {
-        guard !busy else { return uncertain.map(\.label) }
+    public func cleanUp() async -> [WebAccessResult.Failure] {
+        guard !busy else { return stillUncertain }
         busy = true
         defer { busy = false }
         await removeUncertain()
-        return uncertain.map(\.label)
+        return stillUncertain
     }
 
     // MARK: Steps
+
+    /// The uncertain machines as failures: nothing says the browser's key is gone there.
+    private var stillUncertain: [WebAccessResult.Failure] {
+        uncertain.map { $0.failure("the browser may still have access") }
+    }
+
+    /// Lists the machines without an answer in `result`: this Approve's (`unanswered`) and any
+    /// still uncertain from an earlier one. Runs after the removal, where one is due.
+    private func addUnanswered(_ unanswered: [Unanswered], to result: inout WebAccessResult) {
+        let left = stillUncertain
+        let removed = unanswered.map { $0.failure("any access it added is removed") }
+        result.failed = (result.failed + removed).filter { one in !left.contains { $0.id == one.id } } + left
+    }
 
     private func begin() throws {
         guard !busy else { throw Failure.busy }
@@ -577,26 +608,21 @@ public actor WebAccessApproval {
             try await approval.approve(scope: p.scope, expiresMs: p.expiresMs, seq: p.seq, envelope: p.envelope)
             pending = nil
             await removeUncertain()
-            // The removal the result promises didn't happen on these, some of them maybe from
-            // an earlier Approve.
-            for machine in uncertain {
-                result.failed.removeAll { $0.id == machine.id }
-                result.failed.append(.init(id: machine.id, label: machine.label,
-                                           reason: "no answer to the grant; the browser may still have access"))
-            }
+            addUnanswered(p.unanswered, to: &result)
             return result
         } catch let refused as BrowserApproval.NotRecorded {
             pending = nil
             let why = BrowserApproval.describe(refused)
             let failed = await removeGrants(p.grants).map(\.machine.label)
             await removeUncertain()
-            let left = failed + uncertain.map(\.label)
+            let left = failed + uncertain.map(\.machine.label)
             if !left.isEmpty {
                 throw Failure.problem("The browser wasn't approved (\(why)), and the access added on \(left.joined(separator: ", ")) couldn't be removed.")
             }
             throw Failure.problem("The browser wasn't approved: \(why)")
         } catch {
             pending = p
+            addUnanswered(p.unanswered, to: &result)
             result.unsure = true
             result.problem = BrowserApproval.describe(error)
             return result
@@ -725,12 +751,12 @@ public actor WebAccessApproval {
     /// idempotent); the ones that couldn't be reached stay uncertain.
     private func removeUncertain() async {
         let key = approval.request.browser.devicePub
-        var left: [WebAccessMachine] = []
-        for machine in uncertain {
+        var left: [Unanswered] = []
+        for entry in uncertain {
             do {
-                try await Self.onMachine(machine, within: grantTime) { _ = try await $0.ownerAccessRemove(devicePub: key) }
+                try await Self.onMachine(entry.machine, within: grantTime) { _ = try await $0.ownerAccessRemove(devicePub: key) }
             } catch {
-                left.append(machine)
+                left.append(entry)
             }
         }
         uncertain = left

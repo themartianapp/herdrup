@@ -302,7 +302,7 @@ final class WebAccessApprovalModel: ObservableObject {
             problem = Self.describe(error)
             if case BrowserApproval.Failure.ended = error {
                 // An earlier Approve may have left a machine without an answer.
-                let left = await web.cleanUp().map { "\($0): the browser may still have access." }
+                let left = await web.cleanUp().map { Self.line($0) }
                 phase = .ended(([Self.describe(error)] + left).joined(separator: "\n"))
             } else {
                 phase = before
@@ -337,8 +337,12 @@ final class WebAccessApprovalModel: ObservableObject {
             out.append("No machine took the access.")
         }
         out += result.skipped.map { "\($0.label) \($0.reason.description)." }
-        out += result.failed.map { "\($0.label): \($0.reason)." }
+        out += result.failed.map { line($0) }
         return out
+    }
+
+    private static func line(_ failure: WebAccessResult.Failure) -> String {
+        "\(failure.label): \(failure.reason)."
     }
 
     static func describe(_ error: Error) -> String {
