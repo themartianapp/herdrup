@@ -34,4 +34,28 @@ final class ChatScreenshotTests: XCTestCase {
         option.waitForSettledFrame()
         attach(app, "shot-guest")
     }
+
+    /// Step 2 side panel with a report open and floating bottom controls (v2-A.png).
+    func testScreenshotSidePanelReport() {
+        let app = launch("chatview", ["HERDR_SIDE_PANEL_FIXTURE": "report"])
+        let row = app.staticTexts["herdr-app"].firstMatch
+        XCTAssertTrue(row.exists(within: 12), "the home should list herdr-app")
+        row.tap()
+        let panel = app.descendants(matching: .any)["chat-tools-panel"].firstMatch
+        XCTAssertTrue(panel.exists(within: 10))
+        panel.waitForSettledFrame()
+        attach(app, "shot-side-panel-report")
+    }
+
+    /// Step 2 side panel "Made in this chat" start page (v2-H.png).
+    func testScreenshotSidePanelStartPage() {
+        let app = launch("chatview", ["HERDR_SIDE_PANEL_FIXTURE": "start"])
+        let row = app.staticTexts["herdr-app"].firstMatch
+        XCTAssertTrue(row.exists(within: 12), "the home should list herdr-app")
+        row.tap()
+        let startPage = app.descendants(matching: .any)["side-panel-start-page"].firstMatch
+        XCTAssertTrue(startPage.exists(within: 10))
+        startPage.waitForSettledFrame()
+        attach(app, "shot-side-panel-start")
+    }
 }

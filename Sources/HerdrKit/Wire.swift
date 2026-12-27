@@ -926,6 +926,10 @@ public enum SubscriptionType: String, Codable, Sendable {
     case paneWoke = "pane.woke"
     /// A hibernated pane failed to wake (servers advertising `pane_hibernation`).
     case paneWakeFailed = "pane.wake_failed"
+    /// An agent's "Made in this chat" file list changed (servers advertising `agent_files`).
+    case agentFilesChanged = "agent.files_changed"
+    /// An agent asked the app to open a tool or file in the side panel (`pane.show_tool`).
+    case paneToolRequested = "pane.tool_requested"
 }
 
 /// A single subscription entry. Pane-scoped kinds require `paneID`; the server
@@ -1468,6 +1472,10 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
     public let gitmootMessageShow: Bool
     /// `mcp.grant.{create,update,list,revoke}`: scoped multi-agent grants for AI apps.
     public let mcpGrants: Bool
+    /// `agent.files` and `agent.files_changed`: files made or named in a chat conversation.
+    public let agentFiles: Bool
+    /// `fs.stat_file` and `fs.read_range`: chunked ranged file reads.
+    public let fsReadRange: Bool
 
     enum CodingKeys: String, CodingKey {
         case liveHandoff = "live_handoff"
@@ -1510,6 +1518,8 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         case paneHibernation = "pane_hibernation"
         case gitmootMessageShow = "gitmoot_message_show"
         case mcpGrants = "mcp_grants"
+        case agentFiles = "agent_files"
+        case fsReadRange = "fs_read_range"
     }
 
     public init(from decoder: Decoder) throws {
@@ -1557,6 +1567,8 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         paneHibernation = try c.decodeIfPresent(Bool.self, forKey: .paneHibernation) ?? false
         gitmootMessageShow = try c.decodeIfPresent(Bool.self, forKey: .gitmootMessageShow) ?? false
         mcpGrants = try c.decodeIfPresent(Bool.self, forKey: .mcpGrants) ?? false
+        agentFiles = try c.decodeIfPresent(Bool.self, forKey: .agentFiles) ?? false
+        fsReadRange = try c.decodeIfPresent(Bool.self, forKey: .fsReadRange) ?? false
     }
 }
 

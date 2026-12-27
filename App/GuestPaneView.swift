@@ -166,10 +166,35 @@ struct GuestPaneView: View {
     private var canDockTools: Bool {
         paneWidth >= DesignTokens.Size.sidebarMin + TopicsPane.minimumConversationWidth + Self.toolsPanelInset
     }
-    private var toolsVisible: Bool { guestToolsCapable && showingChat && tools.selection != nil }
+    private var toolsVisible: Bool { guestToolsCapable && showingChat && tools.panel.isOpen }
     private var toolsWidth: CGFloat? {
-        guard toolsVisible, canDockTools else { return nil }
-        return resizingTools ?? boundedToolsWidth(CGFloat(preferredToolsWidth))
+        guard toolsVisible, canDockTools, !tools.panel.isFullSize else { return nil }
+        let remembered = tools.panel.width.map { CGFloat($0) } ?? CGFloat(preferredToolsWidth)
+        return resizingTools ?? boundedToolsWidth(remembered)
+    }
+    private var phoneToolsSheetPresented: Bool {
+        toolsVisible && !canDockTools && scenePhase.mountsChat
+    }
+    private var phoneToolsSheetBinding: Binding<Bool> {
+        Binding(
+            get: { phoneToolsSheetPresented },
+            set: { presented in
+                if !presented, tools.panel.isOpen {
+                    showTool(nil)
+                }
+            }
+        )
+    }
+    private var phoneSheetDetentBinding: Binding<PresentationDetent> {
+        Binding(
+            get: { tools.panel.phoneDetent == .full ? .large : .medium },
+            set: { detent in
+                let next: SidePanelSheetDetent = (detent == .large) ? .full : .half
+                tools.panel.phoneDetent = next
+                tools.panel.isFullSize = (next == .full)
+                saveSidePanelMemory()
+            }
+        )
     }
     private var dockedToolsTrailingInset: CGFloat {
         toolsWidth.map { $0 + Self.toolsPanelInset } ?? 0
@@ -401,7 +426,7 @@ struct GuestPaneView: View {
         .padding(.trailing, dockedToolsTrailingInset)
         .overlay {
             ZStack(alignment: .trailing) {
-                if toolsVisible, scenePhase.mountsChat {
+                if toolsVisible, canDockTools, scenePhase.mountsChat {
                     let docked = toolsWidth != nil
                     chatToolsPanel
                         .frame(width: toolsWidth)
@@ -411,13 +436,21 @@ struct GuestPaneView: View {
                         .padding(docked
                             ? EdgeInsets(top: DesignTokens.Space.stackTight, leading: 0,
                                          bottom: Self.toolsPanelInset, trailing: Self.toolsPanelInset)
-                            : EdgeInsets(top: topicFullScreen ? 0 : topChromeHeight, leading: 0, bottom: 0, trailing: 0))
-                        .ignoresSafeArea(.container, edges: docked ? .bottom : [])
+                            : EdgeInsets(top: DesignTokens.Space.stackTight, leading: Self.toolsPanelInset,
+                                         bottom: Self.toolsPanelInset, trailing: Self.toolsPanelInset))
+                        .ignoresSafeArea(.container, edges: .bottom)
                         .transition(reduceMotion ? .opacity : .move(edge: .trailing))
                 }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
             .clipped()
+        }
+        .sheet(isPresented: phoneToolsSheetBinding) {
+            chatToolsPanel
+                .presentationDetents([.medium, .large], selection: phoneSheetDetentBinding)
+                .presentationDragIndicator(.visible)
+                .presentationBackground(Palette.ground)
+                .presentationCornerRadius(DesignTokens.Radius.group)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
         .onChange(of: toolsCoverChat) { _, covered in
@@ -577,6 +610,7 @@ struct GuestPaneView: View {
         .onChange(of: availability) { _, state in
             if state == .lost || state == .removedFromFolder {
                 ChatToolsMemory.store.remove(toolsMemoryKey)
+                SidePanelMemory.store.remove(toolsMemoryKey)
             }
         }
         .composerAttachPicker(
@@ -604,10 +638,16 @@ struct GuestPaneView: View {
     }
 
     private var toolsDivider: some View {
-        let start = boundedToolsWidth(CGFloat(preferredToolsWidth))
+        let remembered = tools.panel.width.map { CGFloat($0) } ?? CGFloat(preferredToolsWidth)
+        let start = boundedToolsWidth(remembered)
         let onMac = ProcessInfo.processInfo.isiOSAppOnMac
         let hitWidth = onMac ? DesignTokens.Space.stackSmall : DesignTokens.Size.topBarRow / 2
-        let reset = { preferredToolsWidth = Double(DesignTokens.Size.sidebarDefault) }
+        let reset = {
+            let def = Double(DesignTokens.Size.sidebarDefault)
+            preferredToolsWidth = def
+            tools.panel.width = def
+            saveSidePanelMemory()
+        }
         return Capsule()
             .fill(toolsDividerHovered || resizingTools != nil ? Palette.textDim : Palette.hairline)
             .frame(width: DesignTokens.Size.focusRing, height: DesignTokens.Size.topBarRow)
@@ -622,7 +662,10 @@ struct GuestPaneView: View {
                         width = boundedToolsWidth(start - drag.translation.width)
                     }
                     .onEnded { drag in
-                        preferredToolsWidth = Double(boundedToolsWidth(start - drag.translation.width))
+                        let finalWidth = Double(boundedToolsWidth(start - drag.translation.width))
+                        preferredToolsWidth = finalWidth
+                        tools.panel.width = finalWidth
+                        saveSidePanelMemory()
                     }
             )
             .simultaneousGesture(TapGesture(count: 2).onEnded { reset() })
@@ -633,24 +676,60 @@ struct GuestPaneView: View {
             .accessibilityLabel("Resize chat tools")
             .accessibilityValue("\(Int(resizingTools ?? start)) points")
             .accessibilityAdjustableAction { direction in
-                preferredToolsWidth = Double(boundedToolsWidth(start + (direction == .increment ? 10 : -10)))
+                let finalWidth = Double(boundedToolsWidth(start + (direction == .increment ? 10 : -10)))
+                preferredToolsWidth = finalWidth
+                tools.panel.width = finalWidth
+                saveSidePanelMemory()
             }
             .accessibilityAction { reset() }
+    }
+
+    private func saveSidePanelMemory() {
+        SidePanelMemory.store.save(tools.panel, for: toolsMemoryKey)
+    }
+
+    private func toggleSidePanel() {
+        if toolsVisible {
+            showTool(nil)
+            return
+        }
+        if findOpen { toggleFind() }
+        replyFocused = false
+        withAnimation(AppMotion.sidebar(reduceMotion: reduceMotion)) {
+            tools.panel.reopenPanel()
+        }
+        ChatToolsMemory.store.setUserTab(tools.selection, for: toolsMemoryKey)
+        saveSidePanelMemory()
+    }
+
+    private func togglePanelFullSize() {
+        if canDockTools {
+            withAnimation(AppMotion.sidebar(reduceMotion: reduceMotion)) {
+                tools.panel.isFullSize.toggle()
+            }
+        } else {
+            let next: SidePanelSheetDetent = tools.panel.phoneDetent == .full ? .half : .full
+            tools.panel.phoneDetent = next
+            tools.panel.isFullSize = (next == .full)
+        }
+        saveSidePanelMemory()
     }
 
     private func showTool(_ tool: ChatTool?) {
         if findOpen { toggleFind() }
         if tool != nil { replyFocused = false }
         ChatToolsMemory.store.setUserTab(tool, for: toolsMemoryKey)
-        if (tools.selection == nil) != (tool == nil) {
+        if tools.panel.isOpen != (tool != nil) {
             withAnimation(AppMotion.sidebar(reduceMotion: reduceMotion)) { tools.selection = tool }
         } else {
             tools.selection = tool
         }
+        saveSidePanelMemory()
     }
 
     private func dismissCoveringTools() {
-        withAnimation(AppMotion.sidebar(reduceMotion: reduceMotion)) { tools.selection = nil }
+        withAnimation(AppMotion.sidebar(reduceMotion: reduceMotion)) { tools.panel.closePanel() }
+        saveSidePanelMemory()
     }
 
     private func restoreToolsIfNeeded() {
@@ -660,11 +739,16 @@ struct GuestPaneView: View {
             canDockSideBySide: canDockTools,
             hasPreviewContent: tools.hasPreviewContent
         )
-        if let lastTab = plan.lastTab, tools.selection == nil {
+        if let lastTab = plan.lastTab, !tools.panel.isOpen {
             tools.restoreLastSelection(lastTab)
         }
-        if tools.selection == nil, let visibleTab = plan.visibleTab {
-            tools.selection = visibleTab
+        if !tools.panel.isOpen {
+            let restored = SidePanelMemory.store.restore(for: toolsMemoryKey, canDockSideBySide: canDockTools)
+            if !restored.state.tabs.isEmpty || restored.state.width != nil || restored.shouldShow {
+                tools.panel = restored.state
+            } else if let visibleTab = plan.visibleTab {
+                tools.selection = visibleTab
+            }
         }
     }
 
@@ -677,9 +761,12 @@ struct GuestPaneView: View {
 
     private var chatToolsPanel: some View {
         ChatToolsPanel(tools: tools, model: chatModel, client: client, agent: matchedAgent,
+                       paneID: displayAccess.agentTarget, hostID: "guest:\(displayAccess.id)",
                        isDocked: toolsWidth != nil,
                        isPlaybackAllowed: toolsVisible && !dictating,
                        isGuest: true,
+                       onToggleFullSize: togglePanelFullSize,
+                       onSaveMemory: saveSidePanelMemory,
                        select: showTool,
                        jump: { id in
             guard promptHistoryAvailability.permitsSelection else { return }
@@ -725,7 +812,7 @@ struct GuestPaneView: View {
         return HStack(spacing: DesignTokens.Space.stackMedium) {
             capsule
             if guestToolsCapable && showingChat {
-                Button { showTool(toolsVisible ? nil : tools.lastSelection) } label: {
+                Button { toggleSidePanel() } label: {
                     Image(systemName: "sidebar.right")
                         .font(.system(size: DesignTokens.Size.icon, weight: .medium))
                         .foregroundStyle(toolsVisible ? Palette.brand : Palette.text)
