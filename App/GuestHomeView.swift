@@ -356,11 +356,7 @@ struct GuestHomeView: View {
                     VStack(spacing: 0) {
                         sharedBy
                         content
-                        GuestShellStyle.note {
-                            Text("You can see only the agents \(access.ownerName) shares with you.")
-                        }
-                        .padding(.top, 18)
-                        if access.accountBound { accountLine.padding(.top, 10) }
+                        if access.accountBound { accountLine.padding(.top, 18) }
                     }
                     .padding(.bottom, 24)
                 }
@@ -371,20 +367,21 @@ struct GuestHomeView: View {
         .toolbar(showingPane ? .hidden : .automatic, for: .tabBar)
     }
 
-    /// A share added to the HerdrUp account (#700) says so once, quietly: a dashed hairline,
-    /// dim text, nothing to tap.
+    /// A share added to the HerdrUp account (#700) also opens on a computer: how, and the download.
     private var accountLine: some View {
-        let account = HerdrUpAccount.shared.email.map { " (\($0))" } ?? ""
-        let target = liveAccess.isFolder ? "folder \(folderTitle)" : liveAccess.displayTitle
-        return Text("In your HerdrUp account\(account). Sign in on your other devices and \(target) is there, no new invite.")
-            .font(Typography.app(13)).foregroundStyle(Palette.textDim)
-            .lineSpacing(2.75)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 14).padding(.vertical, 13.5)
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Palette.hairline, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
-            .padding(.horizontal, 16)
-            .accessibilityIdentifier("guest-home-account-line")
+        let account = HerdrUpAccount.shared.email ?? "the same account"
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("To open this on your computer, sign in there with \(account).")
+                .font(Typography.app(13)).foregroundStyle(Palette.textDim)
+                .lineSpacing(2.75)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("guest-home-account-line")
+            Link("Download HerdrUp for your computer", destination: URL(string: "https://herdrup.app/desktop")!)
+                .font(Typography.app(14, .semibold)).foregroundStyle(Palette.brand)
+                .accessibilityIdentifier("guest-home-download")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 30)
     }
 
     /// The owner's Agents bar: a small centred title, Back in its capsule. In an iPad window

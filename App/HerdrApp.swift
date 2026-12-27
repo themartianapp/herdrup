@@ -1258,10 +1258,9 @@ struct ConnectView: View {
 
     /// Machines other people shared, one row per machine: each opens its guest home over the
     /// relay. Shares from the HerdrUp account that this device hasn't opened list the same
-    /// way, and open with nothing to accept (#700); the note under the rows says so once.
+    /// way, and open with nothing to accept (#700).
     private var sharedSection: some View {
         let groups = sharedMachines.groups
-        let fromAccount = groups.filter { $0.accesses.isEmpty }
         return VStack(alignment: .leading, spacing: 8) {
             connectSectionLabel("SHARED WITH YOU")
             VStack(spacing: 0) {
@@ -1281,15 +1280,6 @@ struct ConnectView: View {
                 }
             }
             .settingsGroup(outline: true)
-            if !fromAccount.isEmpty {
-                let owners = Set(fromAccount.map(\.ownerName))
-                let owner = owners.count == 1 ? owners.first! : "The owner"
-                Text("From your HerdrUp account: nothing to accept here. \(owner) sees each device you open it on.")
-                    .font(connectFont(13)).foregroundStyle(Palette.textFaint)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 18)
-                    .accessibilityIdentifier("shared-from-account-note")
-            }
         }
     }
 
