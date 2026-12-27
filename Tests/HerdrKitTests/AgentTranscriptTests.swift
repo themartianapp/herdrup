@@ -76,18 +76,22 @@ final class AgentTranscriptDecodingTests: XCTestCase {
     func testCapabilitiesDecodeTheChatFlagsAndDefaultFalse() throws {
         let on = try JSONDecoder().decode(
             ServerCapabilities.self,
-            from: Data(#"{"agent_transcript":true,"agent_answer":true,"transcript_agy":true,"guest_tools":true,"fs_read_file":true,"agent_transcript_ci":true}"#.utf8)
+            from: Data(#"{"agent_transcript":true,"agent_answer":true,"transcript_agy":true,"transcript_claude":true,"transcript_codex":true,"guest_tools":true,"fs_read_file":true,"agent_transcript_ci":true}"#.utf8)
         )
         XCTAssertTrue(on.agentTranscript)
         XCTAssertTrue(on.agentAnswer)
         XCTAssertTrue(on.transcriptAgy)
+        XCTAssertTrue(on.transcriptClaude)
+        XCTAssertTrue(on.transcriptCodex)
         XCTAssertTrue(on.guestTools)
         XCTAssertTrue(on.fsReadFile)
         XCTAssertTrue(on.agentTranscriptCi)
         let off = try JSONDecoder().decode(
             ServerCapabilities.self,
-            from: Data(#"{"guest_tools":false,"fs_read_file":false,"agent_transcript_ci":false}"#.utf8)
+            from: Data(#"{"transcript_claude":false,"transcript_codex":false,"guest_tools":false,"fs_read_file":false,"agent_transcript_ci":false}"#.utf8)
         )
+        XCTAssertFalse(off.transcriptClaude)
+        XCTAssertFalse(off.transcriptCodex)
         XCTAssertFalse(off.guestTools)
         XCTAssertFalse(off.fsReadFile)
         XCTAssertFalse(off.agentTranscriptCi)
@@ -95,6 +99,8 @@ final class AgentTranscriptDecodingTests: XCTestCase {
         XCTAssertFalse(old.agentTranscript)
         XCTAssertFalse(old.agentAnswer)
         XCTAssertFalse(old.transcriptAgy)
+        XCTAssertFalse(old.transcriptClaude)
+        XCTAssertFalse(old.transcriptCodex)
         XCTAssertFalse(old.guestTools)
         XCTAssertFalse(old.fsReadFile)
         XCTAssertFalse(old.agentTranscriptCi)
@@ -127,7 +133,79 @@ final class AgentTranscriptDecodingTests: XCTestCase {
         XCTAssertFalse(AgentChatSupport.isOmp("agy"))
         XCTAssertTrue(AgentChatSupport.isAgy("agy"))
         XCTAssertTrue(AgentChatSupport.maySupportChat("agy"))
-        XCTAssertFalse(AgentChatSupport.maySupportChat("claude"))
+        XCTAssertFalse(AgentChatSupport.maySupportChat("gemini"))
+    }
+
+    func testChatSupportGatesClaudeAndCodexOnCapabilities() throws {
+        let older = try JSONDecoder().decode(ServerCapabilities.self,
+                                             from: Data(#"{"agent_transcript":true,"transcript_agy":true}"#.utf8))
+        let withClaude = try JSONDecoder().decode(ServerCapabilities.self,
+                                                  from: Data(#"{"agent_transcript":true,"transcript_claude":true}"#.utf8))
+        let withCodex = try JSONDecoder().decode(ServerCapabilities.self,
+                                                 from: Data(#"{"agent_transcript":true,"transcript_codex":true}"#.utf8))
+        let withBoth = try JSONDecoder().decode(ServerCapabilities.self,
+                                                from: Data(#"{"agent_transcript":true,"transcript_claude":true,"transcript_codex":true}"#.utf8))
+        let withoutBaseTranscript = try JSONDecoder().decode(ServerCapabilities.self,
+                                                             from: Data(#"{"transcript_claude":true,"transcript_codex":true}"#.utf8))
+
+        // Older servers without transcript_claude / transcript_codex keep claude & codex on Terminal.
+        XCTAssertFalse(older.supportsChat(agentKind: "claude"))
+        XCTAssertFalse(older.supportsChat(agentKind: "codex"))
+        XCTAssertTrue(older.supportsChat(agentKind: "omp"))
+        XCTAssertTrue(older.supportsChat(agentKind: "agy"))
+
+        // transcript_claude enables Claude Code labels only.
+        XCTAssertTrue(withClaude.supportsChat(agentKind: "claude"))
+        XCTAssertTrue(withClaude.supportsChat(agentKind: "CLAUDE"))
+        XCTAssertTrue(withClaude.supportsChat(agentKind: "claude-code"))
+        XCTAssertTrue(withClaude.supportsChat(agentKind: "claude 2.1"))
+        XCTAssertFalse(withClaude.supportsChat(agentKind: "codex"))
+        XCTAssertFalse(withClaude.supportsChat(agentKind: "agy"))
+        XCTAssertTrue(withClaude.supportsChat(agentKind: "omp"))
+
+        // transcript_codex enables Codex labels only.
+        XCTAssertTrue(withCodex.supportsChat(agentKind: "codex"))
+        XCTAssertTrue(withCodex.supportsChat(agentKind: "CODEX"))
+        XCTAssertTrue(withCodex.supportsChat(agentKind: "codex-cli"))
+        XCTAssertTrue(withCodex.supportsChat(agentKind: "codex 0.5"))
+        XCTAssertFalse(withCodex.supportsChat(agentKind: "claude"))
+        XCTAssertFalse(withCodex.supportsChat(agentKind: "agy"))
+        XCTAssertTrue(withCodex.supportsChat(agentKind: "omp"))
+
+        // Both capabilities on.
+        XCTAssertTrue(withBoth.supportsChat(agentKind: "claude"))
+        XCTAssertTrue(withBoth.supportsChat(agentKind: "codex"))
+        XCTAssertFalse(withBoth.supportsChat(agentKind: "gemini"))
+        XCTAssertFalse(withBoth.supportsChat(agentKind: nil))
+
+        // Neither works without agent_transcript.
+        XCTAssertFalse(withoutBaseTranscript.supportsChat(agentKind: "claude"))
+        XCTAssertFalse(withoutBaseTranscript.supportsChat(agentKind: "codex"))
+
+        // Topics stay omp-only.
+        XCTAssertFalse(AgentChatSupport.isOmp("claude"))
+        XCTAssertFalse(AgentChatSupport.isOmp("codex"))
+        XCTAssertTrue(AgentChatSupport.isClaude("claude"))
+        XCTAssertTrue(AgentChatSupport.isCodex("codex"))
+        XCTAssertTrue(AgentChatSupport.maySupportChat("claude"))
+        XCTAssertTrue(AgentChatSupport.maySupportChat("codex"))
+
+        // Model line formats claude and codex harness labels.
+        let claudeModel = try JSONDecoder().decode(
+            TranscriptModel.self,
+            from: Data(#"{"provider":"anthropic","id":"claude-sonnet-4-6","harness":"claude","thinking_level":"high"}"#.utf8)
+        )
+        XCTAssertEqual(claudeModel.harness, "claude")
+        XCTAssertEqual(claudeModel.label(), "claude · claude-sonnet-4-6 · high")
+        XCTAssertEqual(claudeModel.accessibilityLabel(), "Model: claude, anthropic, claude-sonnet-4-6, effort high")
+
+        let codexModel = try JSONDecoder().decode(
+            TranscriptModel.self,
+            from: Data(#"{"provider":"openai","id":"gpt-5-codex","harness":"codex"}"#.utf8)
+        )
+        XCTAssertEqual(codexModel.harness, "codex")
+        XCTAssertEqual(codexModel.label(), "codex · gpt-5-codex")
+        XCTAssertEqual(codexModel.accessibilityLabel(), "Model: codex, openai, gpt-5-codex")
     }
 
     func testDecodesSubagentsWithMissingOptionalsAndUnknownStatus() throws {
@@ -2372,6 +2450,61 @@ final class TranscriptStoreTests: XCTestCase {
         XCTAssertFalse(recoverableAfterForbidden)
         XCTAssertFalse(AgentChatSupport.needsRecovery("agy", transcriptCapable: true, agyCapable: true,
                                                       unsupported: recoverableAfterForbidden))
+    }
+
+    func testChatRecoveryForClaudeAndCodexTracksUnsupportedFallbackAndGuestRefusal() async {
+        // Capability on vs off for both labels.
+        XCTAssertTrue(AgentChatSupport.needsRecovery("claude", transcriptCapable: true, agyCapable: false,
+                                                     claudeCapable: true, codexCapable: false, unsupported: true))
+        XCTAssertFalse(AgentChatSupport.needsRecovery("claude", transcriptCapable: true, agyCapable: false,
+                                                      claudeCapable: false, codexCapable: true, unsupported: true))
+        XCTAssertTrue(AgentChatSupport.needsRecovery("codex", transcriptCapable: true, agyCapable: false,
+                                                     claudeCapable: false, codexCapable: true, unsupported: true))
+        XCTAssertFalse(AgentChatSupport.needsRecovery("codex", transcriptCapable: true, agyCapable: false,
+                                                      claudeCapable: true, codexCapable: false, unsupported: true))
+        XCTAssertFalse(AgentChatSupport.needsRecovery("claude", transcriptCapable: true, agyCapable: false,
+                                                      claudeCapable: true, codexCapable: true, unsupported: false))
+
+        // transcript_unsupported puts the store in .unsupported (terminal fallback, no error card),
+        // then clears once the session file becomes readable on a later poll.
+        var calls = 0
+        let (client, _) = scripted { _ in
+            calls += 1
+            if calls == 1 {
+                return RecordingTransport.errorReply(code: "transcript_unsupported",
+                                                     message: "the agent has not reported a session")
+            }
+            return Self.page([
+                Self.entry("u1", "user", extra: #""text":"Check the build""#),
+                Self.entry("r1", extra: #""text":"Build is green.","final":true"#),
+            ], after: "a1")
+        }
+        let store = TranscriptStore(target: "w1:p4")
+        await store.refresh(client: client)
+        let refused = (store.lastError as? AgentTranscriptError) == .unsupported
+        XCTAssertTrue(refused)
+        XCTAssertTrue(AgentChatSupport.needsRecovery("claude", transcriptCapable: true, agyCapable: false,
+                                                     claudeCapable: true, codexCapable: false, unsupported: refused))
+
+        await store.refresh(client: client)
+        let stillRefused = (store.lastError as? AgentTranscriptError) == .unsupported
+        XCTAssertFalse(stillRefused)
+        XCTAssertFalse(AgentChatSupport.needsRecovery("claude", transcriptCapable: true, agyCapable: false,
+                                                      claudeCapable: true, codexCapable: false, unsupported: stillRefused))
+        XCTAssertEqual(store.entries.map(\.id), ["u1", "r1"])
+
+        // Guest: permanent guest_forbidden refusal stops recovery for codex/claude.
+        let (guestForbiddenClient, _) = scripted { _ in
+            RecordingTransport.errorReply(code: "guest_forbidden", message: "guests may not read transcripts")
+        }
+        let guestStore = TranscriptStore(target: "w1:p5")
+        await guestStore.refresh(client: guestForbiddenClient)
+        XCTAssertEqual((guestStore.lastError as? APIError)?.code, "guest_forbidden")
+        let recoverableAfterGuestForbidden = (guestStore.lastError as? AgentTranscriptError) == .unsupported
+        XCTAssertFalse(recoverableAfterGuestForbidden)
+        XCTAssertFalse(AgentChatSupport.needsRecovery("codex", transcriptCapable: true, agyCapable: false,
+                                                      claudeCapable: true, codexCapable: true,
+                                                      unsupported: recoverableAfterGuestForbidden))
     }
 
     // MARK: - Compaction decoding and store state

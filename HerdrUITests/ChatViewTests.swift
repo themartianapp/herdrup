@@ -1675,4 +1675,22 @@ final class ChatViewTests: XCTestCase {
         app.buttons["chat-note-done"].tap()
         XCTAssertTrue(sheet.gone(within: 5))
     }
+
+    /// When the server advertises `transcript_claude`, a Claude Code agent (`keephair`) opens
+    /// in Chat with the Chat | Terminal switch (no Topics) and switches to Terminal and back.
+    func testClaudeAgentOpensInChatWhenCapabilityEnabled() {
+        let app = launch("chatview", ["HERDR_MOCK_TRANSCRIPT_CLAUDE": "1"], still: false)
+        openAgent("keephair", in: app)
+        let chat = app.otherElements["chat-view"].firstMatch
+        XCTAssertTrue(chat.exists(within: 10), "Claude agent should open in Chat when transcript_claude is true")
+        XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the mock transcript should load")
+        XCTAssertTrue(app.buttons["chat-switch-chat"].exists, "Chat switch should be shown")
+        XCTAssertTrue(app.buttons["chat-switch-terminal"].exists, "Terminal switch should be shown")
+        XCTAssertFalse(app.buttons["chat-switch-topics"].exists, "Topics remain omp-only")
+
+        app.buttons["chat-switch-terminal"].tap()
+        XCTAssertTrue(app.terminalSurface.exists(within: 8), "switching to Terminal should show the terminal")
+        app.buttons["chat-switch-chat"].tap()
+        XCTAssertTrue(chat.exists(within: 8), "switching back to Chat should restore the chat")
+    }
 }

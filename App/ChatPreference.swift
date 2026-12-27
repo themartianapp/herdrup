@@ -63,23 +63,58 @@ enum ChatPreference {
         AgentChatSupport.isAgy(agentKind)
     }
 
+    /// Claude Code (`claude`) agents support Chat when the server advertises `transcript_claude`.
+    static func isClaude(_ agentKind: String?) -> Bool {
+        AgentChatSupport.isClaude(agentKind)
+    }
+
+    /// Codex (`codex`) agents support Chat when the server advertises `transcript_codex`.
+    static func isCodex(_ agentKind: String?) -> Bool {
+        AgentChatSupport.isCodex(agentKind)
+    }
+
     /// Whether an agent kind may open in Chat once server capabilities resolve.
     static func maySupportChat(_ agentKind: String?) -> Bool {
         AgentChatSupport.maySupportChat(agentKind)
     }
 
     /// Whether Chat is available for `agentKind` given the server's capabilities.
-    static func supportsChat(_ agentKind: String?, transcriptCapable: Bool, agyCapable: Bool) -> Bool {
-        AgentChatSupport.supportsChat(agentKind, transcriptCapable: transcriptCapable, agyCapable: agyCapable)
+    static func supportsChat(
+        _ agentKind: String?,
+        transcriptCapable: Bool,
+        agyCapable: Bool,
+        claudeCapable: Bool = false,
+        codexCapable: Bool = false
+    ) -> Bool {
+        AgentChatSupport.supportsChat(
+            agentKind,
+            transcriptCapable: transcriptCapable,
+            agyCapable: agyCapable,
+            claudeCapable: claudeCapable,
+            codexCapable: codexCapable
+        )
     }
 
     /// Gaps between transcript retries while Chat is refused, in seconds.
     static var recoveryDelays: [UInt64] { AgentChatSupport.recoveryDelays }
 
     /// Whether a pane should poll at pane scope to recover from a temporary `transcript_unsupported`.
-    static func needsRecovery(_ agentKind: String?, transcriptCapable: Bool, agyCapable: Bool, unsupported: Bool) -> Bool {
-        AgentChatSupport.needsRecovery(agentKind, transcriptCapable: transcriptCapable,
-                                       agyCapable: agyCapable, unsupported: unsupported)
+    static func needsRecovery(
+        _ agentKind: String?,
+        transcriptCapable: Bool,
+        agyCapable: Bool,
+        claudeCapable: Bool = false,
+        codexCapable: Bool = false,
+        unsupported: Bool
+    ) -> Bool {
+        AgentChatSupport.needsRecovery(
+            agentKind,
+            transcriptCapable: transcriptCapable,
+            agyCapable: agyCapable,
+            claudeCapable: claudeCapable,
+            codexCapable: codexCapable,
+            unsupported: unsupported
+        )
     }
 }
 

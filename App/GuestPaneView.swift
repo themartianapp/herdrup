@@ -78,6 +78,10 @@ struct GuestPaneView: View {
     @State private var transcriptCapable = false
     /// The host serves `agy` transcripts to guests (its pong's `transcript_agy`).
     @State private var transcriptAgyCapable = false
+    /// The host serves `claude` transcripts to guests (its pong's `transcript_claude`).
+    @State private var transcriptClaudeCapable = false
+    /// The host serves `codex` transcripts to guests (its pong's `transcript_codex`).
+    @State private var transcriptCodexCapable = false
     /// The Chat tab's first appearance in this mount has set the tab from Settings' "omp
     /// agents open in"; after that the guest's own pick stands.
     @State private var chatDefaulted = false
@@ -239,22 +243,27 @@ struct GuestPaneView: View {
     /// The owner shares this agent's Gram with the guest (the host's hello says so), and a
     /// Gram inbox is there to open.
     private var showsGram: Bool { features.current?.gram == true && onOpenGram != nil }
-    /// The Chat tab: a shared omp agent on a host with `agent_transcript`, or a shared agy agent
-    /// on a host that also advertises `transcript_agy`, until the host says it cannot. A
-    /// hibernated agent keeps Chat available across recoverable `transcript_unsupported` refusals
-    /// so older servers degrade to the Sleeping state instead of dropping to Terminal and waking it.
+    /// The Chat tab: a shared omp agent on a host with `agent_transcript`, or a shared agy,
+    /// claude or codex agent on a host that also advertises its transcript capability, until
+    /// the host says it cannot. A hibernated agent keeps Chat available across recoverable
+    /// `transcript_unsupported` refusals so older servers degrade to the Sleeping state instead
+    /// of dropping to Terminal and waking it.
     private var showsChat: Bool {
         ChatPreference.supportsChat(matchedAgent?.agent, transcriptCapable: transcriptCapable,
-                                    agyCapable: transcriptAgyCapable)
+                                    agyCapable: transcriptAgyCapable,
+                                    claudeCapable: transcriptClaudeCapable,
+                                    codexCapable: transcriptCodexCapable)
             && (!chatModel.unsupported || (!wakePhase.isAwake && chatModel.unsupportedRecoverable))
     }
     /// A chat-capable shared agent whose transcript was refused (`transcript_unsupported`). A
-    /// fresh omp/agy agent can be refused until its session file or conversation DB opens (#881);
-    /// because hiding the Chat tab unmounts `ChatView`, recovery polling lives at pane scope so
-    /// Chat reappears without closing and reopening the share.
+    /// fresh omp/agy/claude/codex agent can be refused until its session file or conversation
+    /// DB opens (#881); because hiding the Chat tab unmounts `ChatView`, recovery polling lives
+    /// at pane scope so Chat reappears without closing and reopening the share.
     private var chatRecoveryNeeded: Bool {
         ChatPreference.needsRecovery(matchedAgent?.agent, transcriptCapable: transcriptCapable,
                                      agyCapable: transcriptAgyCapable,
+                                     claudeCapable: transcriptClaudeCapable,
+                                     codexCapable: transcriptCodexCapable,
                                      unsupported: chatModel.unsupportedRecoverable)
     }
     private var showingChat: Bool { showsChat && tab == .chat }
@@ -432,6 +441,8 @@ struct GuestPaneView: View {
             let capabilities = try? await client.serverCapabilities()
             transcriptCapable = capabilities?.agentTranscript ?? false
             transcriptAgyCapable = capabilities?.transcriptAgy ?? false
+            transcriptClaudeCapable = capabilities?.transcriptClaude ?? false
+            transcriptCodexCapable = capabilities?.transcriptCodex ?? false
             topicsCapable = capabilities?.agentTopics ?? false
             guestToolsCapable = capabilities?.guestTools ?? false
         }
