@@ -429,7 +429,7 @@ struct PairApprovalSheet: View {
             Task { () async -> Void in if await model.deny() { onClose() } }
         }
         .buttonStyle(.capsule(.secondary, .large, fullWidth: true))
-        .disabled(model.phase == .working || model.denying)
+        .disabled(model.phase == .working)
         .accessibilityIdentifier("pair-approve-deny")
     }
 
