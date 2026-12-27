@@ -931,6 +931,101 @@ final class AccountLocalSyncTests: XCTestCase {
         }
     }
 
+    private func prompt(_ text: String) -> LocalPrompt {
+        LocalPrompt(id: localID, title: "", text: text)
+    }
+
+    private var accountPrompt: [String: Any]? {
+        service.body("prompts", localID.uuidString.lowercased())
+    }
+
+    func testPromptEditedAfterAnUnansweredPushSurvivesItsLandingLater() async throws {
+        for (newer, onDesktop) in [("old", false), ("newer", false), ("newer", true)] {
+            useNewAccount()
+            let store = FakeLocalStore(machines: [])
+            store.setPrompts([prompt("old")])
+            let sync = try AccountLocalSync(engine: engine(), store: store)
+            _ = try await sync.run()
+
+            store.setPrompts([prompt("sent")])
+            await syncWithFailedPush(sync, .networkConnectionLost, landing: false)
+            let held = try lastPush()
+            if onDesktop {
+                _ = try await sync.run()
+                service.write("prompts", localID.uuidString.lowercased(), body: ["text": newer, "order": 0])
+            } else {
+                store.setPrompts([prompt(newer)])
+            }
+            _ = try await sync.run()
+            XCTAssertEqual(accountPrompt?["text"] as? String, newer)
+
+            XCTAssertEqual(service.handle(held).status, 200)
+            XCTAssertEqual(accountPrompt?["text"] as? String, "sent", "the held push landed")
+            _ = try await sync.run()
+            XCTAssertEqual(store.prompts, [prompt(newer)], "on the desktop: \(onDesktop)")
+            XCTAssertEqual(accountPrompt?["text"] as? String, newer, "on the desktop: \(onDesktop)")
+
+            // The landing is dealt with: another device's edit is taken as before.
+            service.write("prompts", localID.uuidString.lowercased(), body: ["text": "from the desktop", "order": 0])
+            _ = try await sync.run()
+            XCTAssertEqual(store.prompts, [prompt("from the desktop")])
+        }
+    }
+
+    func testRemovedPromptStaysRemovedWhenAnEarlierPushLandsAfterwards() async throws {
+        for onAccount in [false, true] {
+            useNewAccount()
+            let store = FakeLocalStore(machines: [])
+            store.setPrompts([prompt("old")])
+            let sync = try AccountLocalSync(engine: engine(), store: store)
+            if onAccount {
+                _ = try await sync.run()
+                store.setPrompts([prompt("sent")])
+            }
+            await syncWithFailedPush(sync, .networkConnectionLost, landing: false)
+            let held = try lastPush()
+            store.setPrompts([])
+            _ = try await sync.run()
+            XCTAssertNil(accountPrompt, "on the account before: \(onAccount)")
+
+            XCTAssertEqual(service.handle(held).status, 200)
+            XCTAssertNotNil(accountPrompt, "the held push landed")
+            _ = try await sync.run()
+            XCTAssertEqual(store.prompts, [], "on the account before: \(onAccount)")
+            XCTAssertNil(accountPrompt, "on the account before: \(onAccount)")
+        }
+    }
+
+    func testAPromptsNewOrderSurvivesAnEarlierPushThatLandsAfterwards() async throws {
+        for text in ["sent", "newer"] {
+            useNewAccount()
+            let store = FakeLocalStore(machines: [])
+            store.setPrompts([prompt("old")])
+            let sync = try AccountLocalSync(engine: engine(), store: store)
+            _ = try await sync.run()
+
+            store.setPrompts([prompt("sent")])
+            await syncWithFailedPush(sync, .networkConnectionLost, landing: false)
+            let held = try lastPush()
+            store.setPrompts([prompt(text)])
+            _ = try await sync.run()
+            service.write("prompts", localID.uuidString.lowercased(), body: ["text": text, "order": 5])
+            _ = try await sync.run()
+            XCTAssertEqual(accountPrompt?["order"] as? Double, 5, "another device's order is taken, now: \(text)")
+
+            XCTAssertEqual(service.handle(held).status, 200)
+            XCTAssertEqual(accountPrompt?["order"] as? Double, 0, "the held push landed")
+            _ = try await sync.run()
+            XCTAssertEqual(store.prompts, [prompt(text)])
+            XCTAssertEqual(accountPrompt?["text"] as? String, text)
+            XCTAssertEqual(accountPrompt?["order"] as? Double, 5, "now: \(text)")
+
+            let pushes = AccountServiceStub.requests.count { $0.method == "POST" }
+            _ = try await sync.run()
+            XCTAssertEqual(AccountServiceStub.requests.count { $0.method == "POST" }, pushes, "nothing is sent again")
+        }
+    }
+
     func testStateSavedByTheReleasedAppStillLoadsAndSyncs() async throws {
         let key = SyncVoiceSettingKey.engine
         service.write("settings", key, body: ["value": "on_device"])
