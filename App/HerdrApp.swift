@@ -1177,10 +1177,12 @@ struct ConnectView: View {
     @State private var pairChoice: PairChoice?
     @State private var showingConnectSheet = false
     @State private var connectChoice: ConnectChoice?
+    @State private var showingInviteChoiceSheet = false
+    @State private var pendingInviteScanFromChoice = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private enum PairChoice { case approve, qr }
-    private enum ConnectChoice { case scan, addHost, scanInvite }
+    private enum ConnectChoice { case scan, addHost }
 
     private var isFirstRunEmpty: Bool {
         savedHosts.hosts.isEmpty
@@ -1202,6 +1204,7 @@ struct ConnectView: View {
                             if let onTryDemo {
                                 tryDemoButton(action: onTryDemo)
                             }
+                            haveInviteButton
                         }
                         .padding(.top, 12)
                     } else {
@@ -1282,7 +1285,6 @@ struct ConnectView: View {
             switch connectChoice {
             case .scan?: PairingRouter.shared.scan()
             case .addHost?: editorTarget = .add
-            case .scanInvite?: showingInviteScan = true
             case nil: break
             }
             connectChoice = nil
@@ -1307,26 +1309,6 @@ struct ConnectView: View {
                                 addHostButtonLabel
                             }
                             .buttonStyle(.plain)
-                            VStack(spacing: 10) {
-                                Button {
-                                    connectChoice = .scanInvite
-                                    showingConnectSheet = false
-                                } label: {
-                                    scanInviteButtonLabel
-                                }
-                                .buttonStyle(.plain)
-                                PasteButton(payloadType: String.self) { items in
-                                    Task { @MainActor in
-                                        showingConnectSheet = false
-                                        if let text = items.first { GuestInviteRouter.shared.open(text) }
-                                    }
-                                }
-                                .labelStyle(.titleAndIcon)
-                                .tint(Palette.surfaceRaised)
-                                .buttonBorderShape(.capsule)
-                                .controlSize(.regular)
-                                .accessibilityLabel("Paste invite link")
-                            }
                         }
                         .padding(22)
                         .readableColumn()
@@ -1340,6 +1322,50 @@ struct ConnectView: View {
                     }
                 }
             }
+            .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showingInviteChoiceSheet, onDismiss: {
+            guard pendingInviteScanFromChoice else { return }
+            pendingInviteScanFromChoice = false
+            showingInviteScan = true
+        }) {
+            NavigationStack {
+                ZStack {
+                    Palette.ground.ignoresSafeArea()
+                    VStack(spacing: 12) {
+                        Button {
+                            pendingInviteScanFromChoice = true
+                            showingInviteChoiceSheet = false
+                        } label: {
+                            scanInviteButtonLabel
+                        }
+                        .buttonStyle(.plain)
+                        PasteButton(payloadType: String.self) { items in
+                            Task { @MainActor in
+                                showingInviteChoiceSheet = false
+                                if let text = items.first { GuestInviteRouter.shared.open(text) }
+                            }
+                        }
+                        .labelStyle(.titleAndIcon)
+                        .tint(Palette.surfaceRaised)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(.regular)
+                        .accessibilityLabel("Paste invite link")
+                        Spacer(minLength: 0)
+                    }
+                    .padding(22)
+                    .readableColumn()
+                }
+                .navigationTitle("Open an invite")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Done") { showingInviteChoiceSheet = false }
+                    }
+                }
+            }
+            .presentationDetents([.medium])
+            .presentationDragIndicator(.visible)
             .preferredColorScheme(.dark)
         }
         // "Pair this device": what was chosen runs once the sheet is gone (the QR scanner is
@@ -1536,6 +1562,18 @@ struct ConnectView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("try-demo")
+    }
+
+    private var haveInviteButton: some View {
+        Button { showingInviteChoiceSheet = true } label: {
+            Text("I have an invite")
+                .font(connectFont(14, .medium))
+                .foregroundStyle(Palette.textDim)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("have-invite-link")
     }
 
     private var scanInviteButtonLabel: some View {

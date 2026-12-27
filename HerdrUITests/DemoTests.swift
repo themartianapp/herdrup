@@ -72,6 +72,32 @@ final class DemoTests: XCTestCase {
         XCTAssertTrue(tryDemo.exists(within: 3))
     }
 
+    func testInviteLinkOpensScanAndPasteChoice() {
+        let app = XCUIApplication.launched(mock: "onboarding")
+
+        let inviteLink = app.buttons["have-invite-link"]
+        XCTAssertTrue(inviteLink.exists(within: 10),
+                      "the first screen should offer a quiet I have an invite link under the two buttons")
+        inviteLink.tap()
+
+        XCTAssertTrue(app.buttons["Scan invite"].exists(within: 8),
+                      "I have an invite should open the scan/paste choice")
+        XCTAssertTrue(app.buttons["Paste invite link"].exists(within: 3)
+                      || app.buttons["Paste"].firstMatch.exists,
+                      "I have an invite should offer Paste invite link")
+
+        let done = app.buttons["Done"]
+        XCTAssertTrue(done.exists(within: 3))
+        done.tap()
+
+        let connect = app.buttons["connect-your-computer"]
+        XCTAssertTrue(connect.exists(within: 5))
+        connect.tap()
+        XCTAssertTrue(app.buttons["Scan pairing code"].exists(within: 8))
+        XCTAssertFalse(app.buttons["Scan invite"].exists,
+                       "invite entries must not be inside Connect your computer")
+    }
+
     private func agentRow(_ name: String, in app: XCUIApplication) -> XCUIElement {
         app.buttons.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
     }
