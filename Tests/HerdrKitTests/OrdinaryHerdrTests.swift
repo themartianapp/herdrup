@@ -296,7 +296,7 @@ final class OrdinaryHerdrTests: XCTestCase {
         let probe = await client.probeFork()
         XCTAssertEqual(probe, .notFork)
 
-        let agents = try await client.listAgents()
+        let agents = try await client.agentList()
         XCTAssertEqual(agents.count, 1)
         XCTAssertEqual(agents[0].paneID, "w1:p1")
         XCTAssertEqual(agents[0].name, "notes-helper")
