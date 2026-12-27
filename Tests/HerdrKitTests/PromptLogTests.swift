@@ -526,6 +526,33 @@ final class PromptLogTests: XCTestCase {
         XCTAssertNil(state.activeSourceID)
     }
 
+    /// herdrup#1544: "No recent prompts" only once every machine answered.
+    func testEmptyHistoryTellsNotReadYetAndFailedFromNoPrompts() {
+        let machines = [GuestMachine(alias: nil, label: "studio"), GuestMachine(alias: "pi", label: "pi"),
+                        GuestMachine(alias: "air", label: "air")]
+        var reads = PromptLogReads()
+        XCTAssertEqual(reads.emptyText(for: machines), "Loading…")
+        reads.record(alias: nil, answered: true)
+        reads.record(alias: "air", answered: true)
+        XCTAssertEqual(reads.emptyText(for: machines), "Loading…")
+        XCTAssertNil(reads.failureNote(for: machines))
+
+        reads.record(alias: "pi", answered: false)
+        XCTAssertEqual(reads.emptyText(for: machines), "Couldn't load prompts: pi")
+        reads.record(alias: nil, answered: false)
+        XCTAssertEqual(reads.failureNote(for: machines), "Couldn't load prompts: studio, pi")
+
+        reads.record(alias: nil, answered: true)
+        reads.record(alias: "pi", answered: true)
+        XCTAssertNil(reads.failureNote(for: machines))
+        XCTAssertEqual(reads.emptyText(for: machines), "No recent prompts")
+
+        // A removed machine no longer counts; added again it is not read yet.
+        reads.prune(keepingAliases: ["pi"])
+        XCTAssertEqual(reads.emptyText(for: Array(machines.prefix(2))), "No recent prompts")
+        XCTAssertEqual(reads.emptyText(for: machines), "Loading…")
+    }
+
     func testPeerFilterSkipsUnsupportedPeersAndLimitsLocalRefresh() {
         var filter = PromptLogPeerFilter(reprobeInterval: 600)
         let t0: TimeInterval = 10_000
