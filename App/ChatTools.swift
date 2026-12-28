@@ -95,6 +95,8 @@ final class ChatTools {
     var panel = SidePanelState()
     /// Server-provided "Made in this chat" list when `agent_files` is advertised; `nil` uses transcript fallback.
     private(set) var serverFiles: [ChatFile]?
+    /// Running local sites discovered for this agent pane via `site.list` / `site.list_changed`.
+    private(set) var runningSites: [SiteInfo] = []
     private(set) var loadingFiles = false
     private(set) var filesRevision: UInt64 = 0
     /// Contextual controls reported by the active `ChatFileViewer` for the floating bottom bar.
@@ -170,6 +172,28 @@ final class ChatTools {
                 .map { ChatFile(item: $0, paneId: paneID, hostId: hostID) }
                 .filter { !ChatFile.isBlockedSecretOrHiddenPath($0.path, cwd: cwd) }
             filesRevision = page.revision
+        }
+    }
+
+    func refreshRunningSites(client: HerdrClient, paneID: String, machineID: String?) async {
+        #if DEBUG
+        if SidePanelFixture.current != nil {
+            runningSites = []
+            return
+        }
+        #endif
+        guard !paneID.isEmpty,
+              SiteProxyAccess.canUseBrowser(
+                siteProxyCapable: await client.siteProxyCapable(),
+                paneID: paneID,
+                machineID: machineID
+              )
+        else {
+            runningSites = []
+            return
+        }
+        if let result = try? await client.siteList(target: paneID) {
+            runningSites = result.sites
         }
     }
 
@@ -597,9 +621,13 @@ struct ChatToolsPanel<Terminal: View>: View {
         .background { keyboardShortcuts }
         .task(id: paneID) {
             await tools.refreshAgentFiles(client: client, paneID: paneID, hostID: hostID, cwd: agent?.cwd)
+            await tools.refreshRunningSites(client: client, paneID: paneID, machineID: agent?.machineID)
         }
         .task(id: "\(hostID)|\(paneID)|side-panel-events") {
             await listenForSidePanelEvents()
+        }
+        .task(id: "\(hostID)|\(paneID)|start-sites|\(tools.panel.isStartPage)|\(siteProxyCapable)") {
+            await watchStartPageSites()
         }
     }
 
@@ -830,6 +858,11 @@ struct ChatToolsPanel<Terminal: View>: View {
                 onOpenBrowser: {
                     tools.panel.openBrowser()
                     onSaveMemory?()
+                },
+                sites: tools.runningSites,
+                onOpenSite: { site in
+                    tools.panel.openBrowser(site: site)
+                    onSaveMemory?()
                 }
             )
         } else if let activeTab = tools.panel.activeTab {
@@ -842,6 +875,7 @@ struct ChatToolsPanel<Terminal: View>: View {
                     paneID: paneID,
                     isGuest: isGuest,
                     requestedURL: $tools.panel.browserRequestedURL,
+                    requestedSite: $tools.panel.browserRequestedSite,
                     openedByAgent: $tools.panel.browserOpenedByAgent,
                     shareURL: $tools.browserShareURL,
                     onSendComment: onSendComment
@@ -1025,6 +1059,25 @@ struct ChatToolsPanel<Terminal: View>: View {
         }
     }
 
+    private func watchStartPageSites() async {
+        guard tools.panel.isStartPage, siteProxyCapable, !paneID.isEmpty else { return }
+        #if DEBUG
+        if SidePanelFixture.current != nil { return }
+        #endif
+        await tools.refreshRunningSites(client: client, paneID: paneID, machineID: agent?.machineID)
+        let stream = client.subscribeSiteListChanged(paneID: paneID)
+        do {
+            for try await line in stream {
+                if Task.isCancelled { break }
+                if case .listChanged = line {
+                    await tools.refreshRunningSites(client: client, paneID: paneID, machineID: agent?.machineID)
+                }
+            }
+        } catch {
+            // Older servers without `site.list_changed` keep the initial snapshot.
+        }
+    }
+
     @ViewBuilder private var preview: some View {
         if let media = tools.inlineMedia, let player = tools.mediaPlayer {
             ChatMediaPreview(media: media, controller: player, isPlaybackAllowed: isPlaybackAllowed) {
@@ -1073,6 +1126,11 @@ struct ChatToolsPanel<Terminal: View>: View {
                 showsBrowser: siteProxyCapable,
                 onOpenBrowser: {
                     tools.panel.openBrowser()
+                    onSaveMemory?()
+                },
+                sites: tools.runningSites,
+                onOpenSite: { site in
+                    tools.panel.openBrowser(site: site)
                     onSaveMemory?()
                 }
             )

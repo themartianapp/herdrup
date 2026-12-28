@@ -16,6 +16,8 @@ struct SidePanelStartPage: View {
     let onOpenTool: (ChatTool) -> Void
     var showsBrowser: Bool = false
     var onOpenBrowser: () -> Void = {}
+    var sites: [SiteInfo] = []
+    var onOpenSite: (SiteInfo) -> Void = { _ in }
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -64,30 +66,11 @@ struct SidePanelStartPage: View {
                     .accessibilityIdentifier("side-panel-files-grid")
                 }
 
-                VStack(alignment: .leading, spacing: Space.stackSmall) {
-                    Text("Open something else")
-                        .font(Typography.app(TypeStyle.PillDetail.size, .medium))
-                        .foregroundStyle(Palette.textDim)
-                        .padding(.top, Space.stackMedium)
-                        .accessibilityAddTraits(.isHeader)
-
-                    VStack(spacing: 0) {
-                        if showsBrowser {
-                            toolRow(title: "Browser", icon: "globe", id: "side-panel-open-browser") {
-                                onOpenBrowser()
-                            }
-                        }
-                        toolRow(title: "Files", icon: "folder", id: "side-panel-open-files") {
-                            onOpenTool(.files)
-                        }
-                        toolRow(title: "Your messages", icon: "clock.arrow.circlepath", id: "side-panel-open-prompts") {
-                            onOpenTool(.prompts)
-                        }
-                        toolRow(title: "Terminal", icon: "terminal", id: "side-panel-open-terminal", showDivider: false) {
-                            onOpenTool(.terminal)
-                        }
-                    }
+                if !sites.isEmpty {
+                    runningSitesSection
                 }
+
+                openSomethingElseSection
             }
             .padding(.horizontal, Space.screenInset)
             .padding(.top, Space.stackLarge)
@@ -129,6 +112,93 @@ struct SidePanelStartPage: View {
         .buttonStyle(.plain)
         .accessibilityLabel("\(file.title), \(subtitle)")
         .accessibilityIdentifier("side-panel-file-" + file.id)
+    }
+
+    private var runningSitesSection: some View {
+        VStack(alignment: .leading, spacing: Space.stackSmall) {
+            Text("Running on this machine")
+                .font(Typography.app(TypeStyle.PillDetail.size, .medium))
+                .foregroundStyle(Palette.textDim)
+                .padding(.top, Space.stackMedium)
+                .accessibilityAddTraits(.isHeader)
+
+            VStack(spacing: 0) {
+                ForEach(Array(sites.enumerated()), id: \.element.id) { index, site in
+                    siteRow(site, showDivider: index < sites.count - 1)
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("side-panel-running-sites")
+        }
+    }
+
+    private func siteRow(_ site: SiteInfo, showDivider: Bool) -> some View {
+        VStack(spacing: 0) {
+            Button {
+                onOpenSite(site)
+            } label: {
+                HStack(spacing: Space.avatarGap) {
+                    Circle()
+                        .fill(Palette.done)
+                        .frame(width: Size.statusDot, height: Size.statusDot)
+                        .frame(width: Size.icon + Space.stackSmall, alignment: .center)
+                    VStack(alignment: .leading, spacing: Space.stackTight) {
+                        Text(site.hostLabel)
+                            .font(Typography.machine(TypeStyle.CardTitle.size))
+                            .foregroundStyle(Palette.text)
+                            .lineLimit(1)
+                        if let process = site.process, !process.isEmpty {
+                            Text(process)
+                                .font(Typography.app(TypeStyle.PillDetail.size))
+                                .foregroundStyle(Palette.textDim)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: TypeStyle.PillDetail.size, weight: .medium))
+                        .foregroundStyle(Palette.textDim)
+                }
+                .frame(minHeight: Size.disclosureRow)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Open \(site.hostLabel)")
+            .accessibilityIdentifier("side-panel-site-\(site.port)")
+
+            if showDivider {
+                Rectangle()
+                    .fill(Palette.hairlineQuiet)
+                    .frame(height: Size.hairline)
+            }
+        }
+    }
+
+    private var openSomethingElseSection: some View {
+        VStack(alignment: .leading, spacing: Space.stackSmall) {
+            Text("Open something else")
+                .font(Typography.app(TypeStyle.PillDetail.size, .medium))
+                .foregroundStyle(Palette.textDim)
+                .padding(.top, Space.stackMedium)
+                .accessibilityAddTraits(.isHeader)
+
+            VStack(spacing: 0) {
+                if showsBrowser {
+                    toolRow(title: "Browser", icon: "globe", id: "side-panel-open-browser") {
+                        onOpenBrowser()
+                    }
+                }
+                toolRow(title: "Files", icon: "folder", id: "side-panel-open-files") {
+                    onOpenTool(.files)
+                }
+                toolRow(title: "Your messages", icon: "clock.arrow.circlepath", id: "side-panel-open-prompts") {
+                    onOpenTool(.prompts)
+                }
+                toolRow(title: "Terminal", icon: "terminal", id: "side-panel-open-terminal", showDivider: false) {
+                    onOpenTool(.terminal)
+                }
+            }
+        }
     }
 
     private func toolRow(

@@ -22,6 +22,7 @@ struct LiveBrowserView: View {
     let paneID: String
     let isGuest: Bool
     @Binding var requestedURL: String?
+    @Binding var requestedSite: SiteInfo?
     @Binding var openedByAgent: String?
     @Binding var shareURL: URL?
     let onSendComment: ((_ text: String, _ attachments: [CommentAttachment]) -> Void)?
@@ -149,6 +150,12 @@ struct LiveBrowserView: View {
             addressText = next
             requestedURL = nil
             Task { await navigateToAddress(next, userInitiated: false) }
+        }
+        .onChange(of: requestedSite) { _, next in
+            guard let next else { return }
+            requestedSite = nil
+            openedByAgent = nil
+            Task { await connectToLocalSite(next, path: "/") }
         }
         .onChange(of: commentMode) { _, active in
             if !active {
@@ -513,7 +520,14 @@ struct LiveBrowserView: View {
             refreshPendingHighlightRect()
         }
 
-        if let initial = requestedURL, !initial.isEmpty {
+        if let initialSite = requestedSite {
+            requestedSite = nil
+            if await client.siteProxyCapable(), let result = try? await client.siteList(target: paneID) {
+                sites = result.sites
+            }
+            let targetSite = sites.first(where: { $0.id == initialSite.id || $0.port == initialSite.port }) ?? initialSite
+            await connectToLocalSite(targetSite, path: "/")
+        } else if let initial = requestedURL, !initial.isEmpty {
             requestedURL = nil
             // Fetch current site list first so already-discovered sites open immediately,
             // while unlisted ports and public URLs require explicit user confirmation.

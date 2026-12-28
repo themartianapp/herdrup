@@ -171,6 +171,8 @@ public struct SidePanelState: Equatable, Sendable {
     public let maxTabs: Int
     /// Pending URL requested for the Browser tab (e.g. from `pane.tool_requested`).
     public var browserRequestedURL: String?
+    /// Pending local site selected by the user (e.g. from the start page's running sites list).
+    public var browserRequestedSite: SiteInfo?
     /// Non-nil when the Browser tab was opened by an agent so the user always sees it (`SPEC-step3-4` §3.3).
     public var browserOpenedByAgent: String?
     /// Monotonic reopen counter per file ID, bumped ONLY on explicit `openFile` calls (never on tab switch).
@@ -185,6 +187,7 @@ public struct SidePanelState: Equatable, Sendable {
         phoneDetent: SidePanelSheetDetent = .half,
         maxTabs: Int = defaultMaxTabs,
         browserRequestedURL: String? = nil,
+        browserRequestedSite: SiteInfo? = nil,
         browserOpenedByAgent: String? = nil
     ) {
         self.isOpen = isOpen
@@ -195,6 +198,7 @@ public struct SidePanelState: Equatable, Sendable {
         self.phoneDetent = phoneDetent
         self.maxTabs = max(1, maxTabs)
         self.browserRequestedURL = browserRequestedURL
+        self.browserRequestedSite = browserRequestedSite
         self.browserOpenedByAgent = browserOpenedByAgent
     }
 
@@ -332,8 +336,17 @@ public struct SidePanelState: Equatable, Sendable {
     public mutating func openBrowser(url: String? = nil, openedByAgent: String? = nil) {
         if let trimmed = url?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
             browserRequestedURL = trimmed
+            browserRequestedSite = nil
         }
         browserOpenedByAgent = openedByAgent
+        openBuiltIn(.browser)
+    }
+
+    /// Opens the live Browser tab directly to a discovered local site selected by the user.
+    public mutating func openBrowser(site: SiteInfo) {
+        browserRequestedSite = site
+        browserRequestedURL = nil
+        browserOpenedByAgent = nil
         openBuiltIn(.browser)
     }
 
