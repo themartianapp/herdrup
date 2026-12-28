@@ -117,6 +117,7 @@ struct LiveBrowserView: View {
                             containerSize: geo.size,
                             noteText: $pendingNote,
                             stagedCount: draft.items.count,
+                            autoFocus: !isFixtureMode,
                             onAddToBatch: { commitPendingComment(sendOrReview: false) },
                             onSendNow: { commitPendingComment(sendOrReview: true) },
                             onCancel: {
@@ -547,6 +548,9 @@ struct LiveBrowserView: View {
         #if DEBUG
         if let fixture = SidePanelFixture.current, (fixture == .browser || fixture == .browserComment) {
             addressText = "localhost:5173"
+            webController.onViewportChanged = {
+                refreshPendingHighlightRect()
+            }
             webController.loadFixtureHTML(SidePanelFixture.browserShopHTML)
             if fixture == .browserComment {
                 commentMode = true

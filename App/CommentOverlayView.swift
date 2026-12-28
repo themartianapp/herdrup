@@ -165,6 +165,7 @@ struct CommentPopoverOverlay: View {
     let containerSize: CGSize
     @Binding var noteText: String
     let stagedCount: Int
+    var autoFocus: Bool = true
     let onAddToBatch: () -> Void
     let onSendNow: () -> Void
     let onCancel: () -> Void
@@ -188,7 +189,11 @@ struct CommentPopoverOverlay: View {
                 .position(popoverCenter)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .onAppear { fieldFocused = true }
+        .onAppear {
+            if autoFocus {
+                fieldFocused = true
+            }
+        }
     }
 
     private var popoverCenter: CGPoint {

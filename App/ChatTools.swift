@@ -625,6 +625,8 @@ struct ChatToolsPanel<Terminal: View>: View {
         }
         .background { keyboardShortcuts }
         .task(id: paneID) {
+            // Guest tools use the granted conversation and files, not host-wide discovery.
+            guard !isGuest else { return }
             await tools.refreshAgentFiles(client: client, paneID: paneID, hostID: hostID, cwd: agent?.cwd)
             await tools.refreshRunningSites(client: client, paneID: paneID, machineID: agent?.machineID)
         }
@@ -1015,6 +1017,7 @@ struct ChatToolsPanel<Terminal: View>: View {
     // MARK: - Live server events (`agent.files_changed`, `pane.tool_requested`)
 
     private func listenForSidePanelEvents() async {
+        guard !isGuest else { return }
         #if DEBUG
         if SidePanelFixture.current != nil {
             siteProxyCapable = true
@@ -1065,7 +1068,7 @@ struct ChatToolsPanel<Terminal: View>: View {
     }
 
     private func watchStartPageSites() async {
-        guard tools.panel.isStartPage, siteProxyCapable, !paneID.isEmpty else { return }
+        guard !isGuest, tools.panel.isStartPage, siteProxyCapable, !paneID.isEmpty else { return }
         #if DEBUG
         if SidePanelFixture.current != nil { return }
         #endif

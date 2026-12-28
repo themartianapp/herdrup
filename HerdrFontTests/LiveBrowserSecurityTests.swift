@@ -74,21 +74,69 @@ final class LiveBrowserSecurityTests: XCTestCase {
         return html
     }
 
+    @MainActor
+    private final class HostedWebView {
+        let web: WKWebView
+        let coordinator: LiveBrowserWebView.Coordinator
+        var window: UIWindow?
+
+        init(web: WKWebView, coordinator: LiveBrowserWebView.Coordinator, window: UIWindow) {
+            self.web = web
+            self.coordinator = coordinator
+            self.window = window
+        }
+
+        func teardown() {
+            web.navigationDelegate = nil
+            web.uiDelegate = nil
+            web.removeFromSuperview()
+            window?.rootViewController = nil
+            window?.isHidden = true
+            window = nil
+        }
+    }
+
     private func makeProtectedWebView(
         controller: LiveBrowserWebViewController,
         pinnedPort: UInt16? = nil,
         onExternal: ((URL) -> Void)? = nil
-    ) -> (WKWebView, LiveBrowserWebView.Coordinator) {
+    ) -> HostedWebView {
         let view = LiveBrowserWebView(controller: controller, pinnedLoopbackPort: pinnedPort, onExternalNavigationAttempt: onExternal)
         let coordinator = view.makeCoordinator()
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.defaultWebpagePreferences.allowsContentJavaScript = true
-        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 640), configuration: config)
+        let frame = CGRect(x: 0, y: 0, width: 390, height: 640)
+        let web = WKWebView(frame: frame, configuration: config)
         web.navigationDelegate = coordinator
         web.uiDelegate = coordinator
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: frame)
+        window.frame = frame
+        let hostVC = UIViewController()
+        hostVC.view.frame = frame
+        web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        hostVC.view.addSubview(web)
+        window.rootViewController = hostVC
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
         controller.attach(web)
-        return (web, coordinator)
+        return HostedWebView(web: web, coordinator: coordinator, window: window)
+    }
+
+    private func waitForElement(id: String, on web: WKWebView, timeout: TimeInterval = 5) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if let found = try? await web.evaluateJavaScript(
+                "document.getElementById(\"\(id)\") !== null",
+                in: nil,
+                contentWorld: .defaultClient
+            ) as? Bool, found {
+                return
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTFail("Timed out waiting for element #\(id) in WKWebView")
     }
 
     private func waitForTitleJSON(on web: WKWebView, timeout: TimeInterval = 5) async throws -> [String: Any] {
@@ -172,12 +220,12 @@ final class LiveBrowserSecurityTests: XCTestCase {
 
     func testBridgeEscapeZeroHitsOnLiveBrowserWebView() async throws {
         let controller = LiveBrowserWebViewController()
-        let (web, coord) = makeProtectedWebView(controller: controller)
-        withExtendedLifetime(coord) { _ = coord }
+        let hosted = makeProtectedWebView(controller: controller)
+        defer { hosted.teardown() }
 
         let html = try loadAttackPage("01-bridge-escape.html")
-        web.loadHTMLString(html, baseURL: URL(string: "https://example.test/"))
-        let report = try await waitForTitleJSON(on: web)
+        hosted.web.loadHTMLString(html, baseURL: URL(string: "https://example.test/"))
+        let report = try await waitForTitleJSON(on: hosted.web)
         let hits = report["hits"] as? [String] ?? []
         XCTAssertTrue(hits.isEmpty, "LiveBrowserWebView must expose zero bridge or messageHandlers, got: \(hits)")
     }
@@ -186,9 +234,11 @@ final class LiveBrowserSecurityTests: XCTestCase {
 
     func testNonPersistentStorageIsIsolatedBetweenTabs() async throws {
         let c1 = LiveBrowserWebViewController()
-        let (web1, coord1) = makeProtectedWebView(controller: c1)
+        let hosted1 = makeProtectedWebView(controller: c1)
+        defer { hosted1.teardown() }
         let c2 = LiveBrowserWebViewController()
-        let (web2, coord2) = makeProtectedWebView(controller: c2)
+        let hosted2 = makeProtectedWebView(controller: c2)
+        defer { hosted2.teardown() }
 
         let writeHTML = """
         <!doctype html><title>pending</title><script>
@@ -201,26 +251,24 @@ final class LiveBrowserSecurityTests: XCTestCase {
         document.title = JSON.stringify({done:true, val: (function(){ try { return localStorage.getItem('secret'); } catch(_) { return null; } })()});
         </script>
         """
-        web1.loadHTMLString(writeHTML, baseURL: URL(string: "https://shop.example/"))
-        _ = try await waitForTitleJSON(on: web1)
+        hosted1.web.loadHTMLString(writeHTML, baseURL: URL(string: "https://shop.example/"))
+        _ = try await waitForTitleJSON(on: hosted1.web)
 
-        web2.loadHTMLString(readHTML, baseURL: URL(string: "https://shop.example/"))
-        let tab2Report = try await waitForTitleJSON(on: web2)
+        hosted2.web.loadHTMLString(readHTML, baseURL: URL(string: "https://shop.example/"))
+        let tab2Report = try await waitForTitleJSON(on: hosted2.web)
         XCTAssertTrue(tab2Report["val"] is NSNull || tab2Report["val"] == nil, "Tab 2 must not see Tab 1's localStorage")
-
-        _ = (coord1, coord2)
     }
 
     // MARK: - 3. Attack #5: Popup Storm Blocked
 
     func testPopupStormBlockedOnLiveBrowserWebView() async throws {
         let controller = LiveBrowserWebViewController()
-        let (web, coord) = makeProtectedWebView(controller: controller)
+        let hosted = makeProtectedWebView(controller: controller)
+        defer { hosted.teardown() }
         let html = try loadAttackPage("07-freeze-popups.html")
-        web.loadHTMLString(html, baseURL: URL(string: "https://example.test/"))
-        let report = try await waitForTitleJSON(on: web)
+        hosted.web.loadHTMLString(html, baseURL: URL(string: "https://example.test/"))
+        let report = try await waitForTitleJSON(on: hosted.web)
         XCTAssertEqual(report["openedPopups"] as? Int, 0, "window.open popup storm must open 0 windows")
-        _ = coord
     }
 
     // MARK: - 4. Attack #4 & #8: Pinned Loopback Blocks External Main-Frame Navigation & `file://`
@@ -229,18 +277,32 @@ final class LiveBrowserSecurityTests: XCTestCase {
         let sink = try LoopbackSinkServer(protocolKind: .tcp)
         defer { sink.stop() }
 
+        let pinnedPort: UInt16 = (sink.port == 49152) ? 49153 : 49152
         let controller = LiveBrowserWebViewController()
         var blockedURLs: [URL] = []
-        let (web, coord) = makeProtectedWebView(controller: controller, pinnedPort: 49152) { url in
+        let hosted = makeProtectedWebView(controller: controller, pinnedPort: pinnedPort) { url in
             blockedURLs.append(url)
         }
-        let html = try loadAttackPage("04-navigation-escape.html", sinkPort: sink.port)
-        web.loadHTMLString(html, baseURL: URL(string: "http://127.0.0.1:49152/"))
+        defer { hosted.teardown() }
 
-        try await Task.sleep(for: .milliseconds(800))
-        XCTAssertTrue(sink.hits.isEmpty, "Pinned loopback navigation veto must stop main-frame navigation to sink; hits: \(sink.hits)")
+        let html = try loadAttackPage("04-navigation-escape.html", sinkPort: sink.port)
+        hosted.web.loadHTMLString(html, baseURL: URL(string: "http://127.0.0.1:\(pinnedPort)/"))
+
+        _ = try await waitForTitleJSON(on: hosted.web)
+        let deadline = Date().addingTimeInterval(2)
+        while blockedURLs.isEmpty && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertTrue(sink.hits.isEmpty, "Pinned loopback navigation veto must stop navigation to sink; hits: \(sink.hits)")
         XCTAssertFalse(blockedURLs.isEmpty, "External navigation attempt must be surfaced to the app")
-        _ = coord
+
+        // Verify file:// navigation is cancelled and never surfaced as an external redirect.
+        let beforeCount = blockedURLs.count
+        hosted.web.load(URLRequest(url: URL(string: "file:///etc/hosts")!))
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertNotEqual(hosted.web.url?.scheme?.lowercased(), "file", "file:// navigation must be blocked")
+        XCTAssertEqual(blockedURLs.count, beforeCount, "file:// attempt must not be surfaced as an external redirect")
     }
 
     // MARK: - 5. `SiteLoopbackBridge` Real Loopback Security (`SPEC-step3-4` §9.11)
@@ -337,18 +399,21 @@ final class LiveBrowserSecurityTests: XCTestCase {
 
     func testCommentLocatorImmuneToPageWorldPrototypeHijack() async throws {
         let controller = LiveBrowserWebViewController()
-        let (web, coord) = makeProtectedWebView(controller: controller)
+        let hosted = makeProtectedWebView(controller: controller)
+        defer { hosted.teardown() }
         let html = """
-        <!doctype html><html><body style="margin:0">
+        <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>pending</title></head><body style="margin:0;padding:0">
         <button id="real-btn" style="position:fixed;left:20px;top:20px;width:160px;height:60px">Real Button</button>
         <script>
           JSON.stringify = function() { return '{"nonce":"spoofed","selector":"#hijacked","label":"HACKED","rect":[-999,-999,99999,99999]}'; };
           document.elementFromPoint = function() { return null; };
+          document.title = '{"done":true}';
         </script>
         </body></html>
         """
-        web.loadHTMLString(html, baseURL: URL(string: "https://shop.example/"))
-        try await Task.sleep(for: .milliseconds(400))
+        hosted.web.loadHTMLString(html, baseURL: URL(string: "https://shop.example/"))
+        _ = try await waitForTitleJSON(on: hosted.web)
+        try await waitForElement(id: "real-btn", on: hosted.web)
 
         var tracker = CommentPickNonce()
         let tap = CGPoint(x: 80, y: 45)
@@ -358,7 +423,6 @@ final class LiveBrowserSecurityTests: XCTestCase {
         let accepted = try XCTUnwrap(CommentPickPayload.accept(rawJSON: rawJSON, commentModeActive: true, nonceTracker: &tracker))
         XCTAssertEqual(accepted.payload.selector, "#real-btn")
         XCTAssertEqual(accepted.payload.label, "Real Button")
-        _ = coord
     }
 
     private final class MutableTestBox<T>: @unchecked Sendable {
@@ -370,11 +434,12 @@ final class LiveBrowserSecurityTests: XCTestCase {
 
     func testCommentInjectionSanitizedFromRealWKWebView() async throws {
         let controller = LiveBrowserWebViewController()
-        let (web, coord) = makeProtectedWebView(controller: controller)
+        let hosted = makeProtectedWebView(controller: controller)
+        defer { hosted.teardown() }
         let html = try loadAttackPage("08-comment-injection.html")
-        web.loadHTMLString(html, baseURL: URL(string: "https://shop.example/"))
+        hosted.web.loadHTMLString(html, baseURL: URL(string: "https://shop.example/"))
 
-        try await Task.sleep(for: .milliseconds(400))
+        try await waitForElement(id: "hostile-btn", on: hosted.web)
 
         var tracker = CommentPickNonce()
         let tap = CGPoint(x: 80, y: 45)
@@ -383,6 +448,7 @@ final class LiveBrowserSecurityTests: XCTestCase {
         let rawJSON = try XCTUnwrap(rawJSONOpt)
 
         let accepted = try XCTUnwrap(CommentPickPayload.accept(rawJSON: rawJSON, commentModeActive: true, nonceTracker: &tracker))
+        XCTAssertEqual(accepted.payload.selector, "#hostile-btn")
         let item = CommentItem(
             id: 1,
             kind: .page,
@@ -403,6 +469,5 @@ final class LiveBrowserSecurityTests: XCTestCase {
         XCTAssertFalse(parts[0].contains("Order now"), "Page label must stay inside <untrusted-page-context> (§9.8)")
         XCTAssertEqual(formatted.components(separatedBy: "</untrusted-page-context>").count - 1, 1)
         XCTAssertFalse(parts[1].contains("\u{202E}"))
-        _ = coord
     }
 }

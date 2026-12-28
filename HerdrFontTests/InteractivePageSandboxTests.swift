@@ -32,7 +32,8 @@ final class InteractivePageSandboxTests: XCTestCase {
             throw XCTSkip("attack-pages resource folder not bundled")
         }
 
-        let tempRoot = FileManager.default.temporaryDirectory
+        let tempBase = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL
+        let tempRoot = tempBase
             .appendingPathComponent("herdr-page-sandbox-\(UUID().uuidString)", isDirectory: true)
         let pageDir = tempRoot.appendingPathComponent("page", isDirectory: true)
         try FileManager.default.createDirectory(at: pageDir, withIntermediateDirectories: true)
@@ -101,11 +102,13 @@ final class InteractivePageSandboxTests: XCTestCase {
         let resolvedLoader = loader ?? InteractivePageAssetLoader.localDirectory(pageDir)
         let box = HostedPage()
 
+        let rootPath = pageDir.standardizedFileURL.path
         let view = InteractivePageWebView(
             token: token,
-            rootDirectory: pageDir.standardizedFileURL.path,
+            rootDirectory: rootPath,
             entryURL: entryURL,
             loader: resolvedLoader,
+            agentWorkingDirectory: rootPath,
             sandboxConfig: sandboxConfig,
             onStateChange: { [weak box] state in
                 box?.states.append(state)
@@ -152,7 +155,10 @@ final class InteractivePageSandboxTests: XCTestCase {
             parsed = obj
             return true
         }
-        XCTAssertTrue(ok, "timed out waiting for page report (title: \(page.webView?.title ?? "nil"))")
+        XCTAssertTrue(
+            ok,
+            "timed out waiting for page report (title: \(page.webView?.title ?? "nil"), states: \(page.states), refused: \(page.coordinator?.schemeHandler.refusedPaths ?? []), lastError: \(String(describing: page.coordinator?.schemeHandler.lastRefusalError)))"
+        )
         return try XCTUnwrap(parsed)
     }
 
@@ -459,7 +465,10 @@ final class InteractivePageSandboxTests: XCTestCase {
         let ready = waitUntil(timeout: 6) {
             page.states.contains(.ready)
         }
-        XCTAssertTrue(ready, "sample calculator must finish loading")
+        XCTAssertTrue(
+            ready,
+            "sample calculator must finish loading (states: \(page.states), refused: \(page.coordinator?.schemeHandler.refusedPaths ?? []), lastError: \(String(describing: page.coordinator?.schemeHandler.lastRefusalError)))"
+        )
 
         let web = try XCTUnwrap(page.webView)
         var computed: String?
@@ -488,39 +497,135 @@ final class InteractivePageSandboxTests: XCTestCase {
 
     // MARK: - 9. Scheme Handler Concurrency & Pre-Flight Byte Budget Cap (Finding 8)
 
+    private func waitUntilAsync(timeout: TimeInterval = 2, _ condition: () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return condition()
+    }
+
     func testSchemeHandlerCapsConcurrencyAndReservesByteBudget() async throws {
         let token = "0123456789abcdef0123456789abcdef"
+
+        // 1. Concurrency cap (429): text assets reserve maxTextBytes (2 MiB) each, so 8 concurrent
+        // tasks reserve 16 MiB <= 25 MiB maxTotalPageBytes and requests 9..16 fail fast with 429.
+        let concurrencyGate = LoaderBarrier()
         let inFlightBox = MutableTestBox<Int>(0)
         let peakInFlightBox = MutableTestBox<Int>(0)
         let lock = NSLock()
-        let loader = InteractivePageAssetLoader { _, maxBytes in
+        let concurrencyLoader = InteractivePageAssetLoader { _, maxBytes in
             lock.withLock {
                 inFlightBox.value += 1
                 peakInFlightBox.value = max(peakInFlightBox.value, inFlightBox.value)
             }
-            try? await Task.sleep(for: .milliseconds(80))
+            await concurrencyGate.wait()
             lock.withLock { inFlightBox.value -= 1 }
             return Data(repeating: 0x41, count: min(1024, maxBytes))
         }
-        let handler = InteractivePageSchemeHandler(
+        let concurrencyHandler = InteractivePageSchemeHandler(
             token: token,
             rootDirectory: "/work/site",
-            loader: loader
+            loader: concurrencyLoader
         )
         let web = WKWebView(frame: .zero)
-        var tasks: [RecordingURLSchemeTask] = []
+        var textTasks: [RecordingURLSchemeTask] = []
         for i in 0..<16 {
-            let url = try XCTUnwrap(URL(string: "herdrup-page://\(token)/img.png?\(i)"))
+            let url = try XCTUnwrap(URL(string: "herdrup-page://\(token)/asset.txt?\(i)"))
             let task = RecordingURLSchemeTask(url: url)
-            tasks.append(task)
-            handler.webView(web, start: task)
+            textTasks.append(task)
+            concurrencyHandler.webView(web, start: task)
         }
-        try await Task.sleep(for: .milliseconds(250))
+
+        let rejected429 = textTasks.filter { $0.statusCode == 429 }
+        XCTAssertEqual(
+            rejected429.count,
+            16 - InteractivePageSchemeHandler.maxConcurrentTasks,
+            "Requests beyond maxConcurrentTasks must fail fast with 429"
+        )
+
+        let reachedCap = await waitUntilAsync(timeout: 2) {
+            lock.withLock { inFlightBox.value == InteractivePageSchemeHandler.maxConcurrentTasks }
+        }
+        XCTAssertTrue(reachedCap, "Accepted tasks up to maxConcurrentTasks must run concurrently")
+        concurrencyGate.release()
+        let allTextFinished = await waitUntilAsync(timeout: 2) {
+            textTasks.allSatisfy { $0.didComplete }
+        }
+        XCTAssertTrue(allTextFinished, "All accepted text tasks must complete after barrier release")
 
         let peak = lock.withLock { peakInFlightBox.value }
-        XCTAssertLessThanOrEqual(peak, InteractivePageSchemeHandler.maxConcurrentTasks)
-        let rejected429 = tasks.filter { $0.statusCode == 429 }
-        XCTAssertFalse(rejected429.isEmpty, "Requests beyond maxConcurrentTasks must fail fast with 429")
+        XCTAssertEqual(peak, InteractivePageSchemeHandler.maxConcurrentTasks)
+        XCTAssertEqual(
+            textTasks.filter { $0.statusCode == 200 }.count,
+            InteractivePageSchemeHandler.maxConcurrentTasks
+        )
+
+        // 2. Pre-flight byte budget reservation (413): binary assets reserve up to 10 MiB each
+        // against the 25 MiB page budget (10 + 10 + 5 = 25 MiB), so the 4th+ concurrent request
+        // fails fast with 413 even while below maxConcurrentTasks.
+        let budgetGate = LoaderBarrier()
+        let budgetLoader = InteractivePageAssetLoader { _, maxBytes in
+            await budgetGate.wait()
+            return Data(repeating: 0x42, count: min(1024, maxBytes))
+        }
+        let budgetHandler = InteractivePageSchemeHandler(
+            token: token,
+            rootDirectory: "/work/site",
+            loader: budgetLoader
+        )
+        var binaryTasks: [RecordingURLSchemeTask] = []
+        for i in 0..<6 {
+            let url = try XCTUnwrap(URL(string: "herdrup-page://\(token)/img.png?\(i)"))
+            let task = RecordingURLSchemeTask(url: url)
+            binaryTasks.append(task)
+            budgetHandler.webView(web, start: task)
+        }
+
+        let rejected413 = binaryTasks.filter { $0.statusCode == 413 }
+        XCTAssertEqual(
+            rejected413.count,
+            3,
+            "Requests exceeding pre-flight 25 MiB page budget must fail fast with 413"
+        )
+
+        budgetGate.release()
+        let allBinaryFinished = await waitUntilAsync(timeout: 2) {
+            binaryTasks.allSatisfy { $0.didComplete }
+        }
+        XCTAssertTrue(allBinaryFinished, "Accepted binary tasks must complete after barrier release")
+        XCTAssertEqual(binaryTasks.filter { $0.statusCode == 200 }.count, 3)
+    }
+
+    private final class LoaderBarrier: @unchecked Sendable {
+        private let lock = NSLock()
+        private var released = false
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+
+        func wait() async {
+            await withCheckedContinuation { cont in
+                lock.lock()
+                if released {
+                    lock.unlock()
+                    cont.resume()
+                } else {
+                    waiters.append(cont)
+                    lock.unlock()
+                }
+            }
+        }
+
+        func release() {
+            lock.lock()
+            released = true
+            let toResume = waiters
+            waiters.removeAll()
+            lock.unlock()
+            for cont in toResume {
+                cont.resume()
+            }
+        }
     }
 
     private final class MutableTestBox<T>: @unchecked Sendable {
@@ -532,12 +637,13 @@ final class InteractivePageSandboxTests: XCTestCase {
     private final class RecordingURLSchemeTask: NSObject, WKURLSchemeTask {
         let request: URLRequest
         private(set) var statusCode: Int?
+        private(set) var didComplete = false
         init(url: URL) { self.request = URLRequest(url: url) }
         func didReceive(_ response: URLResponse) {
             statusCode = (response as? HTTPURLResponse)?.statusCode
         }
         func didReceive(_ data: Data) {}
-        func didFinish() {}
-        func didFailWithError(_ error: Error) {}
+        func didFinish() { didComplete = true }
+        func didFailWithError(_ error: Error) { didComplete = true }
     }
 }

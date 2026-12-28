@@ -47,6 +47,7 @@ struct ChatFileViewerGallery: View {
                 }
         }
         .background(Palette.ground.ignoresSafeArea())
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-file-viewer-gallery-\(selectedFixture.rawValue)")
     }
 
@@ -424,17 +425,18 @@ struct ChatFileViewerGallery: View {
         let bounds = CGRect(x: 0, y: 0, width: 612, height: 792)
         let renderer = UIGraphicsPDFRenderer(bounds: bounds)
         return renderer.pdfData { ctx in
+            // PDF paper stays white even when the surrounding app is in dark mode.
             let titleAttrs: [NSAttributedString.Key: Any] = [
                 .font: UIFont.systemFont(ofSize: 28, weight: .bold),
-                .foregroundColor: UIColor.label,
+                .foregroundColor: UIColor.black,
             ]
             let subtitleAttrs: [NSAttributedString.Key: Any] = [
                 .font: UIFont.systemFont(ofSize: 14, weight: .regular),
-                .foregroundColor: UIColor.secondaryLabel,
+                .foregroundColor: UIColor.darkGray,
             ]
             let bodyAttrs: [NSAttributedString.Key: Any] = [
                 .font: UIFont.systemFont(ofSize: 15, weight: .regular),
-                .foregroundColor: UIColor.label,
+                .foregroundColor: UIColor.black,
             ]
 
             ctx.beginPage()

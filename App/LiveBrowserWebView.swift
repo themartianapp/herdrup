@@ -80,12 +80,13 @@ final class LiveBrowserWebViewController {
     func loadFixtureHTML(_ html: String) {
         loadError = nil
         crashed = false
+        isLoading = true
         guard let webView else {
-            pendingHTML = (html, URL(string: "https://lume-clay.example/"))
+            pendingHTML = (html, nil)
             pendingURL = nil
             return
         }
-        webView.loadHTMLString(html, baseURL: URL(string: "https://lume-clay.example/"))
+        webView.loadHTMLString(html, baseURL: nil)
     }
     #endif
 
@@ -478,18 +479,24 @@ struct LiveBrowserWebView: UIViewRepresentable {
             }
 
             // If pinned to a local agent site's loopback port, do not silently follow main-frame
-            // navigation to a different origin (surface it to the user instead).
-            if let pinnedPort = pinnedLoopbackPort,
-               navigationAction.targetFrame?.isMainFrame == true {
+            // navigation to a different origin (surface it to the user instead), and cancel
+            // subframe navigations targeting any other loopback host/port.
+            if let pinnedPort = pinnedLoopbackPort {
                 let host = url.host?.lowercased() ?? ""
                 let port = url.port ?? (scheme == "https" ? 443 : 80)
-                if host != "127.0.0.1" || UInt16(exactly: port) != pinnedPort {
-                    decisionHandler(.cancel)
-                    let handler = onExternalNavigationAttempt
-                    Task { @MainActor in
-                        handler?(url)
+                let isPinnedOrigin = (host == "127.0.0.1" && UInt16(exactly: port) == pinnedPort)
+                if !isPinnedOrigin {
+                    if navigationAction.targetFrame?.isMainFrame == true {
+                        decisionHandler(.cancel)
+                        let handler = onExternalNavigationAttempt
+                        Task { @MainActor in
+                            handler?(url)
+                        }
+                        return
+                    } else if Self.isLoopbackHost(host) {
+                        decisionHandler(.cancel)
+                        return
                     }
-                    return
                 }
             }
             decisionHandler(.allow)
@@ -538,6 +545,15 @@ struct LiveBrowserWebView: UIViewRepresentable {
         static func isAllowedScheme(_ url: URL) -> Bool {
             guard let scheme = url.scheme?.lowercased() else { return false }
             return scheme == "http" || scheme == "https"
+        }
+
+        static func isLoopbackHost(_ host: String) -> Bool {
+            let normalized = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            return normalized == "127.0.0.1"
+                || normalized == "localhost"
+                || normalized.hasSuffix(".localhost")
+                || normalized == "::1"
+                || normalized == "0.0.0.0"
         }
     }
 }

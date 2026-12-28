@@ -277,6 +277,7 @@ final class InteractivePageSchemeHandler: NSObject, WKURLSchemeHandler {
     let token: String
     let rootDirectory: String
     let agentWorkingDirectory: String?
+    let entryURL: URL?
     let loader: InteractivePageAssetLoader
     let enableSecurityHeaders: Bool
     let enableAssetPathPolicy: Bool
@@ -289,18 +290,21 @@ final class InteractivePageSchemeHandler: NSObject, WKURLSchemeHandler {
     private var taskReservedBytes: [ObjectIdentifier: Int] = [:]
     private(set) var servedPaths: [String] = []
     private(set) var refusedPaths: [String] = []
+    private(set) var lastRefusalError: Error?
 
     init(
         token: String,
         rootDirectory: String,
         loader: InteractivePageAssetLoader,
         agentWorkingDirectory: String? = nil,
+        entryURL: URL? = nil,
         enableSecurityHeaders: Bool = true,
         enableAssetPathPolicy: Bool = true
     ) {
         self.token = token
         self.rootDirectory = rootDirectory
         self.agentWorkingDirectory = agentWorkingDirectory
+        self.entryURL = entryURL
         self.loader = loader
         self.enableSecurityHeaders = enableSecurityHeaders
         self.enableAssetPathPolicy = enableAssetPathPolicy
@@ -342,8 +346,14 @@ final class InteractivePageSchemeHandler: NSObject, WKURLSchemeHandler {
                     agentWorkingDirectory: agentWorkingDirectory
                 )
             } catch {
+                lastRefusalError = error
                 refusedPaths.append(url.absoluteString)
-                finishWithErrorStatus(urlSchemeTask, url: url, statusCode: 403)
+                interactivePageLog.warning("InteractivePage refused asset: \(String(describing: error), privacy: .public)")
+                if isEntryDocumentRequest(url) {
+                    urlSchemeTask.didFailWithError(error)
+                } else {
+                    finishWithErrorStatus(urlSchemeTask, url: url, statusCode: 403)
+                }
                 return
             }
         } else {
@@ -435,9 +445,14 @@ final class InteractivePageSchemeHandler: NSObject, WKURLSchemeHandler {
                 urlSchemeTask.didFinish()
             } catch {
                 guard let self, self.activeTasks[taskID] != nil, !Task.isCancelled else { return }
+                self.lastRefusalError = error
                 self.refusedPaths.append(asset.relativePath)
-                let status = Self.statusCode(for: error)
-                self.finishWithErrorStatus(urlSchemeTask, url: url, statusCode: status)
+                if self.isEntryDocumentRequest(url) {
+                    urlSchemeTask.didFailWithError(error)
+                } else {
+                    let status = Self.statusCode(for: error)
+                    self.finishWithErrorStatus(urlSchemeTask, url: url, statusCode: status)
+                }
             }
         }
         activeTasks[taskID] = task
@@ -447,6 +462,15 @@ final class InteractivePageSchemeHandler: NSObject, WKURLSchemeHandler {
         let taskID = ObjectIdentifier(urlSchemeTask)
         activeTasks.removeValue(forKey: taskID)?.cancel()
         releaseReservation(for: taskID)
+    }
+
+    private func isEntryDocumentRequest(_ url: URL) -> Bool {
+        guard let entryURL else { return false }
+        var a = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        a?.fragment = nil
+        var b = URLComponents(url: entryURL, resolvingAgainstBaseURL: false)
+        b?.fragment = nil
+        return a?.string == b?.string
     }
 
     private func finishWithErrorStatus(_ task: WKURLSchemeTask, url: URL, statusCode: Int) {
@@ -635,6 +659,7 @@ struct InteractivePageWebView: UIViewRepresentable {
                 rootDirectory: rootDirectory,
                 loader: loader,
                 agentWorkingDirectory: agentWorkingDirectory,
+                entryURL: entryURL,
                 enableSecurityHeaders: sandboxConfig.enableSecurityHeaders,
                 enableAssetPathPolicy: sandboxConfig.enableAssetPathPolicy
             )

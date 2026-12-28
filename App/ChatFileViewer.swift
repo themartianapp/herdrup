@@ -78,6 +78,7 @@ struct ChatFileViewer: View {
             contentView
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-file-viewer-\(file.kind.rawValue)")
         .task(id: "\(file.id)-\(reloadTrigger)-\(state.reloadNonce)") {
             await loadFile()
