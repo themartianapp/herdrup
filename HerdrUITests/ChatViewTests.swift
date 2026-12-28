@@ -354,7 +354,7 @@ final class ChatViewTests: XCTestCase {
         let settings = app.buttons["Settings"].firstMatch
         XCTAssertTrue(settings.exists(within: 10))
         settings.tap()
-        // Preferences › "omp agents open in" is an inline menu picker on the root list
+        // Preferences › "Agents open in" is an inline menu picker on the root list
         // (proposal B, #572): the iPhone root and the iPad sidebar alike.
         let picker = app.buttons["settings-omp-opens-in"]
         XCTAssertTrue(picker.exists(within: 6), "Settings should offer the omp default")

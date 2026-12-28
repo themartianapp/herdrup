@@ -581,8 +581,6 @@ struct RootView: View {
                 Palette.ground.ignoresSafeArea()
                 PairingCommandGuidance().padding(24)
             }
-        case .forkNotice:
-            ForkNoticeView(onDismiss: {})
         case .list:
             if mockDisconnected {
                 ConnectView { _ in mockDisconnected = false }
@@ -3719,7 +3717,8 @@ struct TerminalHomeView: View {
         let _ = HangWatch.trace("home", id: "", [
             "overlays": sidebarOverlays, "pinned": sidebarPinned, "overlayOpen": sidebarOverlayOpen,
             "minimized": sidebarMinimized, "width": sidebarWidth, "front": frontID,
-            "covered": panesCovered, "slots": slots.count])
+            "covered": panesCovered, "slots": slots.count,
+            "header": agentsHeaderHeight])
         #if DEBUG
         let _ = RosterRenderCounts.recordHome()
         #endif
@@ -3756,7 +3755,7 @@ struct TerminalHomeView: View {
         // TabView re-runs a tab's .task / .onAppear every time that tab re-appears, so
         // keeping these here fires load / fork-probe / first-run / deep-links ONCE per
         // connect (this view is .id(session)-scoped) rather than on every tab switch —
-        // which otherwise re-showed the fork notice and cancelled an in-flight load.
+        // which otherwise probed again and cancelled an in-flight load.
         //
         // Load the agent list on connect, then keep it LIVE with a periodic refresh.
         // Without the poll the list was fetched only once per connect (plus after a
@@ -5814,19 +5813,19 @@ struct TerminalHomeView: View {
     private static var herdrInstallCommand: String { HerdrSetup.installCommand }
 
     /// Shown in place of the raw stderr when the connect failed because herdr is not
-    /// installed (`herdrMissing`). Mirrors `ForkNoticeView`'s language and reuses the
+    /// installed (`herdrMissing`). Reuses the
     /// Gram setup card's command-box + Copy idiom, plus the shared install link.
     @ViewBuilder private var herdrInstallGuidance: some View {
         Image(systemName: "arrow.triangle.branch")
             .font(.system(size: 34, weight: .regular))
             .foregroundStyle(Palette.waiting)
         VStack(spacing: 8) {
-            Text(herdrIncompatibleBuild ? "herdr here is too old" : "herdr isn't installed here")
+            Text(herdrIncompatibleBuild ? "herdr here needs an update" : "herdr isn't installed here")
                 .font(Typography.app(20, .bold)).foregroundStyle(Palette.text)
                 .multilineTextAlignment(.center)
             Text(herdrIncompatibleBuild
-                 ? "herdrup runs the herdr daemon on your machine over SSH. The herdr on this host can't run the app bridge. It's too old, or isn't the jerryfane/herdr fork. Update or install the fork, then reconnect."
-                 : "herdrup runs the herdr daemon on your machine over SSH. It isn't installed yet. Install the jerryfane/herdr fork, then reconnect.")
+                 ? "The herdr on this computer can't talk to the app yet. Update it, then reconnect."
+                 : "The app needs herdr on this computer to show your agents. Install it, then reconnect.")
                 .font(Typography.app(14)).foregroundStyle(Palette.textDim)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
@@ -7949,10 +7948,10 @@ struct TerminalPaneContent: View {
                         // suggestion always wins over a local Start / Not now line.
                         .onAppear {
                             let chat = chatModel
-                            topicsModel.onListed = { open, requestedAt in
-                                chat.setListedSuggestions(open, requestedAt: requestedAt)
+                            topicsModel.onListed = { open, stale, requestedAt in
+                                chat.setListedSuggestions(open, stale: stale, requestedAt: requestedAt)
                             }
-                            chat.setListedSuggestions(topicsModel.suggestions, requestedAt: .distantPast)
+                            chat.setListedSuggestions(topicsModel.suggestions, stale: true, requestedAt: .distantPast)
                             // A started topic that ended before its first turn (`start_failed`,
                             // or gone from a list, which Topics' own follow keeps refreshing):
                             // back to the Inbox, where its suggestion shows open again.
@@ -7960,8 +7959,9 @@ struct TerminalPaneContent: View {
                                 if mode == .topics { setMode(.chat) }
                             }
                         }
-                        .task(id: topicsModel.suggestionsServed) {
-                            guard topicsModel.suggestionsServed else { return }
+                        // Topics beside or over the Inbox follows the same model itself.
+                        .task(id: topicsModel.suggestionsServed && !showingTopics) {
+                            guard topicsModel.suggestionsServed, !showingTopics else { return }
                             await topicsModel.follow(client: client, eventsPaneID: paneID)
                         }
                     }
@@ -11122,11 +11122,11 @@ struct SettingsView: View {
             }
             if !ordinaryHerdr {
                 glyphDivider
-                // "omp agents open in": Chat (default), Topics or Terminal (#481). The page's switch
+                // "Agents open in": Chat (default), Topics or Terminal (#481). The page's switch
                 // overrides it per agent for the session; an agent without topics opens Topics as Chat.
-                glyphRow("omp agents open in", systemImage: "bubble.left.and.bubble.right",
-                         subtitle: "Claude Code and Codex agents always open in the terminal.") {
-                    SettingsMenuPicker("omp agents open in", identifier: "settings-omp-opens-in",
+                glyphRow("Agents open in", systemImage: "bubble.left.and.bubble.right",
+                         subtitle: "For omp and Antigravity. Other agents always open in the terminal.") {
+                    SettingsMenuPicker("Agents open in", identifier: "settings-omp-opens-in",
                                        selection: $ompOpensIn, fallback: ChatPreference.defaultValue,
                                        choices: [(label: "Topics", value: ChatPreference.topics),
                                                  (label: "Chat", value: ChatPreference.chat),
@@ -12876,7 +12876,7 @@ struct HtmlPreviewHarness: View {
 /// env `HERDR_SCREENSHOT_MOCK=<mode>` (one of the names `mode` parses; anything else is
 /// `list`), or the `-herdrScreenshotMock` launch argument, which also gives `list`.
 enum ScreenshotMock {
-    case onboarding, pairingGuidance, forkNotice, list, rosterStress, pane, settings, scroll, ccscroll, busyScroll, paging, backfill, keyframeHistory, keyframeHistoryRead, historyPaging, gram, resize, control, htmlPreview, widgets, ordinaryHerdr
+    case onboarding, pairingGuidance, list, rosterStress, pane, settings, scroll, ccscroll, busyScroll, paging, backfill, keyframeHistory, keyframeHistoryRead, historyPaging, gram, resize, control, htmlPreview, widgets, ordinaryHerdr
     case guestAccept, guest, guestPane, guestPaused, guestBlocked, guestOldHost
     // A guest's machine with several shared agents, one of them unavailable.
     case guestMachine
@@ -12922,7 +12922,6 @@ enum ScreenshotMock {
         case "control": return .control
         case "onboarding": return .onboarding
         case "pairing-guidance": return .pairingGuidance
-        case "fork-notice": return .forkNotice
         case "rosterstress": return .rosterStress
         case "liveevents": return .liveEvents
         case "archivedclose": return .archivedClose
@@ -13033,6 +13032,9 @@ final class PromptLogMockTransport: HerdrTransport, @unchecked Sendable {
             return #"{"id":"mock","result":{"type":"pong","version":"0.9.9","protocol":22,"capabilities":{"prompt_log":true}}}"#
         }
         if requestLine.contains(#""method":"prompt_log.list""#) {
+            if UITestConfig.environment["HERDR_MOCK_PROMPT_LOG_FAIL"] == "1" {
+                return #"{"id":"mock","error":{"code":"internal","message":"mock prompt log read failed"}}"#
+            }
             let (marked, rev) = lock.withLock { (readIDs, revision) }
             if let machine = Self.stringParam("machine", in: requestLine), !machine.isEmpty {
                 return #"{"id":"mock","result":{"entries":[],"open":0,"unread":0,"revision":\#(rev)}}"#

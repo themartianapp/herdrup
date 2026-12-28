@@ -61,7 +61,7 @@ herdr's JSON API exposes both, so panes and agents become real UI objects instea
   your prompts as bubbles, its replies in rendered markdown, its thinking and tool steps folded
   into one expandable line, notes, the current checklist and questions you answer with a tap
   ("Answer in Terminal" when the server cannot). The Chat | Terminal switch under the header
-  flips to the live terminal; Settings → Preferences → omp agents open in sets which one opens first. Older turns load
+  flips to the live terminal; Settings → Preferences → Agents open in sets which one opens first. Older turns load
   as you scroll up. Needs a herdr that serves `agent.transcript`; other agents keep the terminal.
   Sending adds a local bubble immediately. Its receipt distinguishes sending, agent acceptance,
   uncertain delivery and definite refusal; a matching new transcript prompt replaces it once.
