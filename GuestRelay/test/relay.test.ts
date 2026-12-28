@@ -241,11 +241,30 @@ const inviteStub = (id: string) => env.INVITES.get(env.INVITES.idFromName(id));
 
 const newInstall = () => b64url(crypto.getRandomValues(new Uint8Array(16)));
 const validPing = (fields: Record<string, unknown> = {}) => ({ v: 1, install: newInstall(), app: "ios", version: "1.4.0", build: "212", ...fields });
+const validFirstStep = (fields: Record<string, unknown> = {}) => ({
+  v: 1,
+  install: newInstall(),
+  app: "ios",
+  version: "1.4.0",
+  build: "212",
+  step: "opened",
+  ...fields,
+});
 
 /** `POST /v1/ping` from a fresh IP by default, so the per-IP ping limit never trips. */
 function ping(body: unknown, ip = freshIp(), method = "POST"): Promise<Response> {
   const raw = typeof body === "string" || body instanceof Uint8Array ? body : JSON.stringify(body);
   return SELF.fetch(`${ORIGIN}/v1/ping`, {
+    method,
+    headers: { "CF-Connecting-IP": ip, "Content-Type": "application/json" },
+    body: method === "GET" ? undefined : raw,
+  });
+}
+
+/** `POST /v1/first-step` from a fresh IP by default, so the per-IP ping limit never trips. */
+function firstStep(body: unknown, ip = freshIp(), method = "POST"): Promise<Response> {
+  const raw = typeof body === "string" || body instanceof Uint8Array ? body : JSON.stringify(body);
+  return SELF.fetch(`${ORIGIN}/v1/first-step`, {
     method,
     headers: { "CF-Connecting-IP": ip, "Content-Type": "application/json" },
     body: method === "GET" ? undefined : raw,
@@ -1180,6 +1199,163 @@ describe("usage ping", () => {
   });
 });
 
+describe("first steps", () => {
+  let writes: MockInstance<AnalyticsEngineDataset["writeDataPoint"]>;
+  let usageWrites: MockInstance<AnalyticsEngineDataset["writeDataPoint"]>;
+
+  beforeEach(() => {
+    writes = vi.spyOn(env.FIRST_STEPS, "writeDataPoint");
+    usageWrites = vi.spyOn(env.USAGE, "writeDataPoint");
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("writes the exact contract data point for plain steps, connected and connect_failed", async () => {
+    const plain = validFirstStep({ app: "ipados", version: "2.10.1-beta_3", build: "4021", step: "agent_seen" });
+    const plainResp = await firstStep(plain);
+    expect(plainResp.status).toBe(204);
+    expect(await plainResp.text()).toBe("");
+
+    const connected = validFirstStep({ app: "desktop-macos", version: "0.9.0", build: "90", step: "connected", herdr: "ordinary" });
+    expect((await firstStep(connected)).status).toBe(204);
+
+    const failed = validFirstStep({ app: "android", version: "0.2.0", build: "20", step: "connect_failed", reason: "herdr_too_old" });
+    expect((await firstStep(failed)).status).toBe(204);
+
+    expect(writes.mock.calls).toEqual([
+      [{ indexes: [plain.install], blobs: ["ipados", "2.10.1-beta_3", "4021", "agent_seen", "", ""], doubles: [1] }],
+      [{ indexes: [connected.install], blobs: ["desktop-macos", "0.9.0", "90", "connected", "ordinary", ""], doubles: [1] }],
+      [{ indexes: [failed.install], blobs: ["android", "0.2.0", "20", "connect_failed", "", "herdr_too_old"], doubles: [1] }],
+    ]);
+    expect(usageWrites).not.toHaveBeenCalled();
+  });
+
+  it("accepts every allowed app, step, herdr and reason, and refuses web and unknown values", async () => {
+    const apps = ["ios", "ipados", "macos-catalyst", "desktop-macos", "desktop-linux", "desktop-windows", "android"];
+    for (const app of apps) expect((await firstStep(validFirstStep({ app }))).status).toBe(204);
+    expect(writes.mock.calls.map(([point]) => point?.blobs?.[0])).toEqual(apps);
+    writes.mockClear();
+
+    for (const step of ["opened", "connect_tried", "agent_seen", "message_sent", "push_allowed"]) {
+      expect((await firstStep(validFirstStep({ step }))).status).toBe(204);
+    }
+    for (const herdr of ["ordinary", "ours"]) {
+      expect((await firstStep(validFirstStep({ step: "connected", herdr }))).status).toBe(204);
+    }
+    for (const reason of ["no_answer", "login_refused", "host_key", "herdr_missing", "herdr_too_old", "other"]) {
+      expect((await firstStep(validFirstStep({ step: "connect_failed", reason }))).status).toBe(204);
+    }
+    expect(writes).toHaveBeenCalledTimes(13);
+    writes.mockClear();
+
+    for (const app of ["web", "Web", "browser", "freebsd", "iOS", "android "]) {
+      await expectError(await firstStep(validFirstStep({ app })), 400, "bad_request");
+    }
+    expect(writes).not.toHaveBeenCalled();
+  });
+
+  it("enforces required and forbidden herdr/reason combinations for every step", async () => {
+    const plainSteps = ["opened", "connect_tried", "agent_seen", "message_sent", "push_allowed"];
+    const invalid: unknown[] = [
+      // connected requires herdr and forbids reason
+      validFirstStep({ step: "connected" }),
+      validFirstStep({ step: "connected", herdr: "" }),
+      validFirstStep({ step: "connected", herdr: "custom" }),
+      validFirstStep({ step: "connected", herdr: null }),
+      validFirstStep({ step: "connected", herdr: "ordinary", reason: "other" }),
+      validFirstStep({ step: "connected", herdr: "ours", reason: "" }),
+      validFirstStep({ step: "connected", reason: "other" }),
+      // connect_failed requires reason and forbids herdr
+      validFirstStep({ step: "connect_failed" }),
+      validFirstStep({ step: "connect_failed", reason: "" }),
+      validFirstStep({ step: "connect_failed", reason: "timeout" }),
+      validFirstStep({ step: "connect_failed", reason: null }),
+      validFirstStep({ step: "connect_failed", reason: "no_answer", herdr: "ordinary" }),
+      validFirstStep({ step: "connect_failed", reason: "other", herdr: "" }),
+      validFirstStep({ step: "connect_failed", herdr: "ordinary" }),
+      // every other step forbids both herdr and reason
+      ...plainSteps.flatMap((step) => [
+        validFirstStep({ step, herdr: "ordinary" }),
+        validFirstStep({ step, herdr: "" }),
+        validFirstStep({ step, reason: "other" }),
+        validFirstStep({ step, reason: "" }),
+        validFirstStep({ step, herdr: "ours", reason: "host_key" }),
+      ]),
+    ];
+    for (const body of invalid) await expectError(await firstStep(body), 400, "bad_request");
+    expect(writes).not.toHaveBeenCalled();
+  });
+
+  it("refuses unknown keys, missing keys, invalid fields and non-object JSON with 400", async () => {
+    const { v: _v, ...noV } = validFirstStep();
+    const { step: _step, ...noStep } = validFirstStep();
+    const { install: _install, ...noInstall } = validFirstStep();
+    const bodies: unknown[] = [
+      validFirstStep({ v: 2 }),
+      validFirstStep({ v: "1" }),
+      noV,
+      noStep,
+      noInstall,
+      validFirstStep({ step: "launched" }),
+      validFirstStep({ step: "" }),
+      validFirstStep({ step: 1 }),
+      validFirstStep({ install: newInstall().slice(1) }),
+      validFirstStep({ install: `${newInstall()}A` }),
+      validFirstStep({ install: `${newInstall().slice(1)}+` }),
+      validFirstStep({ version: "" }),
+      validFirstStep({ version: "1".repeat(33) }),
+      validFirstStep({ build: "" }),
+      validFirstStep({ build: "2".repeat(33) }),
+      validFirstStep({ locale: "en_GB" }),
+      validFirstStep({ step: "connected", herdr: "ordinary", extra: true }),
+      validFirstStep({ step: "connect_failed", reason: "other", extra: true }),
+      [validFirstStep()],
+      "null",
+      "",
+      "not json",
+      `${JSON.stringify(validFirstStep())}x`,
+      new Uint8Array([0x7b, 0xff, 0x7d]),
+    ];
+    for (const body of bodies) await expectError(await firstStep(body), 400, "bad_request");
+    expect(writes).not.toHaveBeenCalled();
+  });
+
+  it("takes a body of 512 bytes and refuses 513 with 400", async () => {
+    const payload = JSON.stringify(validFirstStep({ step: "connected", herdr: "ours" }));
+    expect((await firstStep(payload.padEnd(512, " "))).status).toBe(204);
+    await expectError(await firstStep(payload.padEnd(513, " ")), 400, "bad_request");
+    expect(writes).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers method_not_allowed to any method but POST", async () => {
+    for (const method of ["GET", "PUT", "DELETE"]) {
+      const response = await firstStep(validFirstStep(), freshIp(), method);
+      expect(response.headers.get("Allow")).toBe("POST");
+      await expectError(response, 405, "method_not_allowed");
+    }
+    expect(writes).not.toHaveBeenCalled();
+  });
+
+  it("shares the 60/min per-IP ping limit and stays separate from connect limits", async () => {
+    const ip = freshIp();
+    // Spend 30 on /v1/ping and 30 on /v1/first-step from the same IP; the 61st is limited.
+    const pingStatuses = await Promise.all(Array.from({ length: 30 }, async () => (await ping(validPing(), ip)).status));
+    const stepStatuses = await Promise.all(Array.from({ length: 30 }, async () => (await firstStep(validFirstStep(), ip)).status));
+    expect(pingStatuses).toEqual(Array(30).fill(204));
+    expect(stepStatuses).toEqual(Array(30).fill(204));
+    await expectError(await firstStep(validFirstStep(), ip), 429, "rate_limited");
+    await expectError(await ping(validPing(), ip), 429, "rate_limited");
+    expect(writes).toHaveBeenCalledTimes(30);
+    // Another IP is unaffected.
+    expect((await firstStep(validFirstStep())).status).toBe(204);
+    // Connect limits for the spent IP are unaffected.
+    const hostId = newHostId();
+    await expectRefusal(await guestRequest(hostId, ip), 4503, "host_offline");
+  });
+});
+
 describe("landing page script", () => {
   it("takes the payload from the /i/<payload> path, else from the older /i#<payload> fragment", () => {
     expect(invitePayload("/i/eyJ2IjoxfQ", "")).toBe("eyJ2IjoxfQ");
@@ -1463,6 +1639,20 @@ describe("logging", () => {
     await ping(validPing({ install, app: "android" }));
     await ping(JSON.stringify(validPing({ install })).padEnd(600, " "));
     await ping(validPing({ install }), freshIp(), "GET");
+    expect(lines).toEqual([]);
+  });
+
+  it("never logs a first-step signal, accepted, refused or rate-limited", async () => {
+    const install = newInstall();
+    const ip = freshIp();
+    await firstStep(validFirstStep({ install, step: "opened" }), ip);
+    await firstStep(validFirstStep({ install, step: "connected", herdr: "ordinary" }), ip);
+    await firstStep(validFirstStep({ install, step: "connect_failed", reason: "no_answer" }), ip);
+    await firstStep(validFirstStep({ install, app: "web" }), ip);
+    await firstStep(validFirstStep({ install, step: "connected" }), ip);
+    await firstStep(JSON.stringify(validFirstStep({ install })).padEnd(600, " "), ip);
+    await firstStep(validFirstStep({ install }), ip, "GET");
+    for (let i = 0; i < 60; i++) await firstStep(validFirstStep({ install }), ip);
     expect(lines).toEqual([]);
   });
 });
