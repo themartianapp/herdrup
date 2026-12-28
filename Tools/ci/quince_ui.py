@@ -7,6 +7,7 @@ One pass over the open pull requests; a timer repeats it. Without --live it only
 would do. A pull request runs the classes CI picked for its head (the artifact `ui-tests-for-push`),
 a merge train every test of the full shards. A newer push cancels the older run. --job holds what
 runs on the build server: go.sh, which reads head.tar and order.tsv and writes out/summary.tsv.
+It exits zero for a complete run (even with failing tests), nonzero for an incomplete one.
 
 `quince/ui` is not required to merge. A run that did not happen is never shown as passed.
 """
@@ -21,11 +22,21 @@ import zipfile
 from pathlib import Path
 
 from changed_tests import IPHONE_SHARDS
+from train import PREFIX
 
 REPO = "themartianapp/herdrup"
 CONTEXT = "quince/ui"
 ARTIFACT = "ui-tests-for-push"
-TRAIN = "train/"
+OPEN_PULLS = """
+query($owner: String!, $name: String!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(states: OPEN, first: 100, after: $endCursor, orderBy: {field: CREATED_AT, direction: DESC}) {
+      nodes { headRefOid headRefName baseRefName isCrossRepository }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+}
+"""
 # The shards of a full run and the device each uses.
 FULL = {**dict.fromkeys(IPHONE_SHARDS, "iphone"), "ipad": "ipadpro13"}
 BUNDLE = "HerdrUITests/"
@@ -151,16 +162,22 @@ def run(*args, **kwargs):
     return subprocess.run(args, capture_output=True, check=True, timeout=300, **kwargs).stdout
 
 
-def gh_json(path):
-    return json.loads(run("gh", "api", f"repos/{REPO}/{path}"))
+def open_pulls():
+    owner, name = REPO.split("/")
+    pages = json.loads(run("gh", "api", "graphql", "--paginate", "--slurp", "-F", f"owner={owner}",
+                           "-F", f"name={name}", "-f", f"query={OPEN_PULLS}"))
+    for page in pages:
+        yield from page["data"]["repository"]["pullRequests"]["nodes"]
 
 
 def published():
     """{head: artifact id} of the picked-tests files, the newest per head."""
     found = {}
-    for item in gh_json(f"actions/artifacts?name={ARTIFACT}&per_page=100")["artifacts"]:
-        if not item["expired"] and item["size_in_bytes"] <= MAX_FILE:
-            found.setdefault(item["workflow_run"]["head_sha"], item["id"])
+    path = f"repos/{REPO}/actions/artifacts?name={ARTIFACT}&per_page=100"
+    for page in json.loads(run("gh", "api", path, "--paginate", "--slurp")):
+        for item in page["artifacts"]:
+            if not item["expired"] and item["size_in_bytes"] <= MAX_FILE:
+                found.setdefault(item["workflow_run"]["head_sha"], item["id"])
     return found
 
 
@@ -199,13 +216,17 @@ class Runner:
 
     def submit(self, head, rows):
         work = Path(tempfile.mkdtemp(prefix=head[:12] + "-", dir=self.dir))
-        shutil.copytree(self.job, work, dirs_exist_ok=True)
-        run("git", "archive", "--format=tar", "-o", str(work / "head.tar"), head)
-        (work / "order.tsv").write_text(order(rows))
-        run("git", "init", "-q", str(work))
-        done = run("fleet-job", "submit", "--role", "isim", "--name", "quince-ui-" + head[:8], "--cpu", "4", "--mem", "11",
-                   "--needs", "docker", "--wait-max", "8h", "--dir", str(work), "--out", "out", "--", "bash", "./go.sh", text=True)
-        return done.split()[-1], str(work)
+        try:
+            shutil.copytree(self.job, work, dirs_exist_ok=True)
+            run("git", "archive", "--format=tar", "-o", str(work / "head.tar"), head)
+            (work / "order.tsv").write_text(order(rows))
+            run("git", "init", "-q", str(work))
+            done = run("fleet-job", "submit", "--role", "isim", "--name", "quince-ui-" + head[:8], "--cpu", "4", "--mem", "11",
+                       "--needs", "docker", "--wait-max", "8h", "--dir", str(work), "--out", "out", "--", "bash", "./go.sh", text=True)
+            return done.split()[-1], str(work)
+        except (OSError, subprocess.SubprocessError, IndexError):
+            shutil.rmtree(work)
+            raise
 
     def start(self, head, train, artifact):
         try:
@@ -246,14 +267,12 @@ class Runner:
                 raise
 
     def pass_once(self):
-        opened = json.loads(run("gh", "pr", "list", "-R", REPO, "--state", "open", "--limit", "100", "--json",
-                                "headRefOid,headRefName,baseRefName,isCrossRepository"))
         # Statuses belong to commits, not PRs. A train sharing a head takes precedence.
         active = {}
-        for pr in opened:
+        for pr in open_pulls():
             if not pr["isCrossRepository"]:
                 head = pr["headRefOid"]
-                train = pr["baseRefName"] == "main" and pr["headRefName"].startswith(TRAIN)
+                train = pr["baseRefName"] == "main" and pr["headRefName"].startswith(PREFIX)
                 active[head] = active.get(head, False) or train
         jobs = {j["id"]: j for j in (json.loads(run("fleet-job", "status", "--json")) or [])}
         for head, item in list(self.heads.items()):
@@ -266,6 +285,11 @@ class Runner:
                 del self.heads[head]
             elif item["job"] and job["state"] != "running":
                 self.finish(head, item, job)
+            else:
+                continue
+            # The worker may still need the archive while waiting for a slot. Keep results for Mac comparisons.
+            if self.live and "work" in item:
+                (Path(item.pop("work")) / "head.tar").unlink(missing_ok=True)
             self.save()
         if any(item["job"] for item in self.heads.values()):
             return

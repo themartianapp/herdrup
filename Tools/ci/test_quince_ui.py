@@ -118,13 +118,22 @@ class Pass(unittest.TestCase):
         self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.calls, self.jobs, self.opened = [], [], []
         self.enterContext(unittest.mock.patch.object(q, "run", self.run_command))
-        self.enterContext(unittest.mock.patch.object(q, "published", lambda: {HEAD: 1, "c" * 40: 2}))
+        self.artifacts = [HEAD, "c" * 40]
         self.enterContext(unittest.mock.patch("builtins.print"))
 
     def run_command(self, *args, **_):
         self.calls.append(args)
         if args[:3] == ("gh", "pr", "list"):
-            return json.dumps(self.opened)
+            return json.dumps(self.opened[:int(args[args.index("--limit") + 1])])
+        if args[:2] == ("gh", "api") and "/statuses/" not in args[2]:
+            if args[2] == "graphql":
+                pages = [{"data": {"repository": {"pullRequests": {"nodes": self.opened[i:i + 100]}}}}
+                         for i in range(0, len(self.opened) or 1, 100)]
+            else:
+                items = [{"workflow_run": {"head_sha": h}, "id": n, "expired": False, "size_in_bytes": 100}
+                         for n, h in enumerate(self.artifacts, 1)]
+                pages = [{"artifacts": items[i:i + 100]} for i in range(0, len(items), 100)]
+            return json.dumps(pages if "--paginate" in args else pages[0])
         return json.dumps(self.jobs) if args[:2] == ("fleet-job", "status") else ""
 
     def runner(self, live=True):
@@ -138,6 +147,83 @@ class Pass(unittest.TestCase):
 
     def statuses(self):
         return [(a[2].rsplit("/", 1)[1][:1], a[4].removeprefix("state=")) for a in self.calls if "/statuses/" in str(a[2:3])]
+
+    def test_a_head_on_later_pages_starts_and_stays_running(self):
+        older = self.pull(101, HEAD)
+        self.opened = [self.pull(n, f"{n:040x}", fork=True) for n in range(100)] + [older]
+        self.artifacts = [pr["headRefOid"] for pr in self.opened]
+        self.runner().pass_once()
+        self.assertEqual(self.statuses(), [("a", "pending")])
+        self.jobs = [{"id": "job-a", "state": "running"}]
+        self.runner().pass_once()
+        self.assertNotIn(("fleet-job", "cancel", "job-a"), self.calls)
+        self.assertEqual(self.statuses(), [("a", "pending")])
+
+    def test_open_job_moving_past_first_page_is_not_cancelled(self):
+        self.opened = [self.pull(1, HEAD)]
+        self.runner().pass_once()
+        self.jobs = [{"id": "job-a", "state": "running"}]
+        self.opened[:0] = [self.pull(n, f"{n:040x}") for n in range(2, 102)]
+        self.runner().pass_once()
+        self.assertEqual(self.statuses(), [("a", "pending")])
+        self.assertNotIn(("fleet-job", "cancel", "job-a"), self.calls)
+
+    def test_refused_submission_leaves_no_work_directory(self):
+        job = self.dir / "template"
+        job.mkdir()
+        runner = q.Runner(self.dir, job, True)
+
+        def refuse(*args, **kwargs):
+            if args[:2] == ("git", "archive"):
+                Path(args[4]).write_bytes(b"source")
+            if args[:2] == ("fleet-job", "submit"):
+                raise q.subprocess.CalledProcessError(3, args)
+            return self.run_command(*args, **kwargs)
+
+        with unittest.mock.patch.object(q, "run", refuse):
+            with self.assertRaises(q.subprocess.CalledProcessError):
+                runner.submit(HEAD, ROWS)
+        self.assertEqual(list(self.dir.iterdir()), [job])
+
+    def test_completed_run_releases_source_but_keeps_results(self):
+        self.opened = [self.pull(1, HEAD)]
+        self.runner().pass_once()
+        archive = self.dir / "head.tar"
+        archive.write_bytes(b"source")
+        self.jobs = [{"id": "job-a", "state": "running"}]
+        self.runner().pass_once()
+        self.assertTrue(archive.exists())
+        summary = self.dir / "out" / "summary.tsv"
+        summary.parent.mkdir()
+        summary.write_text("T000-r1\tPASS\n")
+        self.jobs = [{"id": "job-a", "state": "exited", "exit": 0}]
+        self.runner(live=False).pass_once()
+        self.assertTrue(archive.exists())
+        self.runner().pass_once()
+        self.assertFalse(archive.exists())
+        self.assertEqual(summary.read_text(), "T000-r1\tPASS\n")
+        self.assertEqual(self.statuses()[-1], ("a", "success"))
+
+    def test_closing_pr_releases_archive_only_after_cancellation(self):
+        self.opened = [self.pull(1, HEAD)]
+        self.runner().pass_once()
+        archive = self.dir / "head.tar"
+        archive.write_bytes(b"source")
+        self.jobs = [{"id": "job-a", "state": "running"}]
+        self.opened = []
+
+        def timeout(*args, **kwargs):
+            if args[:2] == ("fleet-job", "cancel"):
+                raise q.subprocess.TimeoutExpired(args, 300)
+            return self.run_command(*args, **kwargs)
+
+        with unittest.mock.patch.object(q, "run", timeout):
+            with self.assertRaises(q.subprocess.TimeoutExpired):
+                self.runner().pass_once()
+        self.assertTrue(archive.exists())
+        self.runner().pass_once()
+        self.assertFalse(archive.exists())
+        self.assertEqual(self.statuses()[-1], ("a", "error"))
 
     def test_a_run_from_start_to_verdict(self):
         self.opened = [self.pull(1, HEAD)]
