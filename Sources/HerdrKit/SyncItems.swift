@@ -352,16 +352,21 @@ public struct SyncPage: Decodable, Sendable {
     public let changes: [SyncItem]
     public let more: Bool
     public let cursor: String?
+    /// The service's clock as of this page, in milliseconds: the page holds every write of its
+    /// range up to then. Nil from a service that doesn't send it.
+    public let nowMs: Int?
 
     enum CodingKeys: String, CodingKey {
         case rev, changes, more, cursor
+        case nowMs = "now_ms"
     }
 
-    public init(rev: Int, changes: [SyncItem], more: Bool, cursor: String?) {
+    public init(rev: Int, changes: [SyncItem], more: Bool, cursor: String?, nowMs: Int? = nil) {
         self.rev = rev
         self.changes = changes
         self.more = more
         self.cursor = cursor
+        self.nowMs = nowMs
     }
 
     public init(from decoder: Decoder) throws {
@@ -369,6 +374,7 @@ public struct SyncPage: Decodable, Sendable {
         rev = try container.decode(Int.self, forKey: .rev)
         more = try container.decode(Bool.self, forKey: .more)
         cursor = try container.decodeIfPresent(String.self, forKey: .cursor)
+        nowMs = try container.decodeIfPresent(Int.self, forKey: .nowMs)
         var list = try container.nestedUnkeyedContainer(forKey: .changes)
         var changes: [SyncItem] = []
         while !list.isAtEnd {
@@ -413,6 +419,13 @@ public struct SyncPushResult: Decodable, Sendable {
     public let rev: Int
     public let applied: [Applied]
     public let conflicts: [Conflict]
+    /// The service's clock as it answered, in milliseconds. Nil from a service that doesn't send it.
+    public let nowMs: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case rev, applied, conflicts
+        case nowMs = "now_ms"
+    }
 }
 
 // MARK: Validation (AccountService/src/sync.ts SCHEMAS, DESIGN §5.5)

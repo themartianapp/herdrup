@@ -104,6 +104,7 @@ final class InMemoryAccountHintStore: AccountHintStore {
 /// and protected until first unlock so a background sync can read it.
 struct FileSyncStateStore: SyncStateStore {
     let url: URL
+    private static let refusedSendsKey = "account.sync.refusedSettingSends"
 
     static func standard() throws -> FileSyncStateStore {
         let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
@@ -132,7 +133,16 @@ struct FileSyncStateStore: SyncStateStore {
         try excluded.setResourceValues(values)
     }
 
+    func loadRefusedSends() -> [UUID] {
+        (UserDefaults.standard.stringArray(forKey: Self.refusedSendsKey) ?? []).compactMap(UUID.init(uuidString:))
+    }
+
+    func saveRefusedSends(_ ids: [UUID]) {
+        UserDefaults.standard.set(ids.map(\.uuidString), forKey: Self.refusedSendsKey)
+    }
+
     func deleteSyncState() throws {
+        saveRefusedSends([])
         do {
             try FileManager.default.removeItem(at: url)
         } catch let error as CocoaError where error.code == .fileNoSuchFile {

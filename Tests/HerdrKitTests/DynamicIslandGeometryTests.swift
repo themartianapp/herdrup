@@ -38,6 +38,21 @@ final class DynamicIslandGeometryTests: XCTestCase {
         XCTAssertNil(island(.mac, top: 28, width: 1280))
     }
 
+    /// Pixels, as `UIScreen.nativeBounds` gives them. A phone whose card can sit on the status
+    /// bar's row must hide it: a bar over the card takes the taps meant for Cancel.
+    func testOpenCardLeavesTheStatusBarWhereItNeverCoversIt() {
+        for (width, height) in [(750.0, 1334.0), (1080, 1920)] {  // SE, 8 Plus
+            XCTAssertFalse(Geometry.openCardHidesStatusBar(idiom: .phone, screenWidth: width, screenHeight: height))
+        }
+        XCTAssertFalse(Geometry.openCardHidesStatusBar(idiom: .pad, screenWidth: 2064, screenHeight: 2752))
+        XCTAssertFalse(Geometry.openCardHidesStatusBar(idiom: .mac, screenWidth: 2560, screenHeight: 1440))
+        // 16e (notch), 18 Pro (island), iPhone Duo's outer and inner displays.
+        for (width, height) in [(1170.0, 2532.0), (1206, 2622), (1398, 2034), (2007, 2853), (2853, 2007)] {
+            XCTAssertTrue(Geometry.openCardHidesStatusBar(idiom: .phone, screenWidth: width, screenHeight: height),
+                          "\(width) × \(height)")
+        }
+    }
+
     /// On an island phone the pill wraps the island with a 30 pt ear each side and the card spans
     /// the screen less 10 pt each side, capped at 382 and centred, from y 9.
     func testLayoutGrowsOutOfTheIsland() {

@@ -46,9 +46,10 @@ final class PromptLogStore: ObservableObject {
 
     /// Last read per-machine batches keyed by `machine.alias ?? ""`.
     private var batchesByMachine: [String: PromptLogMachineBatch] = [:]
-    /// Which machines answered their last read. Every change is followed by a new `board`, which
-    /// redraws the sheet.
-    private var reads = PromptLogReads()
+    /// Which machines answered their last read.
+    @Published private var reads = PromptLogReads()
+    /// The connected herdr's saved machines, from its last answered `machine.status`.
+    private(set) var savedMachines: [SavedMachineStatus] = []
     /// Marks shown read over the batches: while being sent (a refused one goes at once, so its
     /// replies show unread again even when no read follows) and, once taken, until a successful
     /// read of their machine started after the ack (see `PromptLogPendingMark.settle`).
@@ -108,6 +109,22 @@ final class PromptLogStore: ObservableObject {
         let error: Error?
     }
 
+    /// Reads the saved machines (`machine.status`). A failed read keeps the last ones, shows as
+    /// a failure (a saved machine may be missing) and is tried again by `poll`.
+    func readSavedMachines(client: HerdrClient) async {
+        do {
+            savedMachines = try await client.machineStatuses()
+            reads.recordSavedMachines(answered: true)
+        } catch {
+            // A herdr that predates `machine.status` has none to name.
+            if Self.isMissingFeature(error) {
+                reads.recordSavedMachines(answered: true)
+            } else if !Task.isCancelled {
+                reads.recordSavedMachines(answered: false)
+            }
+        }
+    }
+
     func refresh(
         client: HerdrClient,
         machines: [GuestMachine],
@@ -132,7 +149,7 @@ final class PromptLogStore: ObservableObject {
         guard caps?.promptLog == true else {
             supported = false
             batchesByMachine = [:]
-            reads = PromptLogReads()
+            reads.reset()
             peerFilter.reset()
             lastPeerSummaries = []
             appliedGeneration = [:]
@@ -204,6 +221,7 @@ final class PromptLogStore: ObservableObject {
                     batchesByMachine.removeValue(forKey: key)
                     reads.record(alias: result.machine.alias, answered: true)
                 } else if !Task.isCancelled {
+                    peerFilter.recordFailed(alias: result.machine.alias)
                     reads.record(alias: result.machine.alias, answered: false)
                 }
                 // Transient error or cancellation: keep any stale batch and leave
@@ -414,30 +432,38 @@ final class PromptLogStore: ObservableObject {
     }
 
     /// Runs the `prompt_log.changed` subscription alongside a 30 s ambient backstop poll until
-    /// cancelled. Uses the latest machines and guest-inclusion preference passed to `refresh`.
+    /// cancelled. The poll reads the machines `machines` names then; the subscription, the
+    /// connected one. Both use the latest guest-inclusion preference passed to `refresh`.
     /// While a failed ping left support unknown, the backstop alone runs, asking again, and the
     /// subscription starts once support is confirmed.
-    func runLiveLoop(client: HerdrClient) async {
+    func runLiveLoop(client: HerdrClient, machines: @escaping @MainActor () -> [GuestMachine]) async {
         while !supported {
             guard supportUnknown, !Task.isCancelled else { return }
             try? await Task.sleep(nanoseconds: Self.backstopNanoseconds)
             if Task.isCancelled { return }
-            await refresh(client: client, machines: lastMachines, includeGuests: lastIncludeGuests)
+            await poll(client: client, machines: machines)
         }
         await withTaskGroup(of: Void.self) { group in
             group.addTask { await self.runEventStream(client: client) }
-            group.addTask { await self.runAmbientPoll(client: client) }
+            group.addTask { await self.runAmbientPoll(client: client, machines: machines) }
         }
+    }
+
+    /// One backstop poll: a failed read of the saved machines first, so the machines it names
+    /// are read at once (herdrup#1596).
+    func poll(client: HerdrClient, machines: @MainActor () -> [GuestMachine]) async {
+        if reads.savedMachinesFailed { await readSavedMachines(client: client) }
+        await refresh(client: client, machines: machines(), includeGuests: lastIncludeGuests)
     }
 
     /// The ambient backstop poll's interval (30 s).
     private static let backstopNanoseconds: UInt64 = 30_000_000_000
 
-    private func runAmbientPoll(client: HerdrClient) async {
+    private func runAmbientPoll(client: HerdrClient, machines: @MainActor () -> [GuestMachine]) async {
         while !Task.isCancelled {
             try? await Task.sleep(nanoseconds: Self.backstopNanoseconds)
             if Task.isCancelled { return }
-            await refresh(client: client, machines: lastMachines, includeGuests: lastIncludeGuests)
+            await poll(client: client, machines: machines)
         }
     }
 
