@@ -310,6 +310,37 @@ final class GuestShareTests: XCTestCase {
         XCTAssertTrue(failure.gone(within: Self.actionTimeout), "the note goes once the machines are read")
     }
 
+    func testFailedMachineListIsNotAnEmptyDirectory() {
+        launch("sharedaccess", environment: ["HERDR_MOCK_MACHINE_STATUS": "fail-once", "HERDR_MOCK_NO_PEERS": "1"])
+        let card = element("settings-machine-card")
+        XCTAssertTrue(card.exists(within: 20))
+        card.tap()
+        let failure = text(containing: "transport_error: connection refused")
+        XCTAssertTrue(failure.exists(within: Self.actionTimeout))
+        let empty = text(containing: "No saved machines yet.")
+        XCTAssertFalse(empty.exists)
+        shoot("federation-no-peers-failed")
+        pullToRefresh(from: element("settings-machine-hero"), until: empty)
+        XCTAssertTrue(empty.exists)
+        XCTAssertTrue(failure.gone(within: Self.actionTimeout))
+    }
+
+    func testGuestPermissionErrorKeepsTheDirectoryFailure() {
+        launch("sharedaccess", environment: ["HERDR_MOCK_MACHINE_STATUS": "fail-once",
+                                             "HERDR_MOCK_GUEST_LIST_FORBIDDEN": "1"])
+        openSharedAccess()
+        XCTAssertTrue(text(containing: "Only the machine's owner can manage guests.").exists(within: Self.actionTimeout))
+        XCTAssertTrue(text(containing: "transport_error: connection refused").exists(within: Self.actionTimeout))
+        shoot("shared-access-directory-and-guest-failures")
+    }
+
+    func testUnknownMethodCodeAlsoMeansAnOlderHerdr() {
+        launch("sharedaccess", environment: ["HERDR_MOCK_MACHINE_STATUS": "unknown-method"])
+        openSharedAccess()
+        XCTAssertTrue(element("guest-person-plotarmordev").exists(within: Self.actionTimeout))
+        XCTAssertFalse(text(containing: "unknown_method").exists)
+    }
+
     /// A herdr from before `machine.status` has no saved machines to name: that is no failure.
     func testAHerdrWithoutMachineStatusShowsNoFailure() {
         launch("sharedaccess", environment: ["HERDR_MOCK_MACHINE_STATUS": "unsupported"])

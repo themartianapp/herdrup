@@ -177,9 +177,17 @@ final class GuestAccessModel: ObservableObject {
                     device: guest.flatMap { Self.deviceName(entry.fingerprint, in: $0) }))
             }
         }
-        // One note per machine: its failed guest list already says it did not answer.
-        if let savedMachinesFailure, !failures.contains(where: { $0.id == savedMachinesFailure.id }) {
-            failures.append(savedMachinesFailure)
+        // Keep one row per machine without losing an independent directory failure.
+        if let directory = savedMachinesFailure {
+            if let index = failures.firstIndex(where: { $0.id == directory.id }) {
+                let guest = failures[index]
+                if guest.message != directory.message {
+                    failures[index] = Failure(machine: guest.machine,
+                                              message: "\(guest.message)\nSaved machines: \(directory.message)")
+                }
+            } else {
+                failures.append(directory)
+            }
         }
         self.people = people.sorted { ($0.person.lastSeenMs ?? 0) > ($1.person.lastSeenMs ?? 0) }
         self.invites = invites.sorted { ($0.invite.createdMs ?? 0) > ($1.invite.createdMs ?? 0) }
