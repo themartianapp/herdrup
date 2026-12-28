@@ -320,6 +320,124 @@ struct GuestPaneView: View {
     /// The page's ground: the terminal's, as the owner's pages.
     private var pageGround: Color { Palette.groundMachine }
 
+    /// Typed here, not inline: a method-or-nil choice inside the long view chain is more than
+    /// the compiler can resolve.
+    private var guestOpenChatFile: (@MainActor (ChatFile) -> Void)? {
+        guard guestToolsCapable else { return nil }
+        return { file in openChatFileItem(file) }
+    }
+    private var guestChatFileSource: (@Sendable (ChatFile) -> (any ChatFileRangeSource)?)? {
+        guestToolsCapable ? chatFileSourceProvider : nil
+    }
+    private var guestOpenPath: ((String) -> Void)? {
+        guard guestToolsCapable else { return nil }
+        return { path in openChatFile(path) }
+    }
+
+    private var chatLayer: some View {
+        ChatView(client: client, model: chatModel,
+                 viewer: .guest(name: access.guestName, ownerName: access.ownerName),
+                 eventsPaneID: nil, isActive: true, live: availability == .running,
+                 agentStatus: matchedAgent?.agentStatus,
+                 wakePhase: wakePhase, onWake: wakeSleepingAgent,
+                 agentKind: matchedAgent?.agent, ground: Palette.groundMachine,
+                 onOpenTerminal: { tab = .terminal },
+                 findRequest: findRequest,
+                 onFindResult: { index, total, capped in findMatches = (index, total, capped) },
+                 onOpenTopic: openStartedTopic,
+                 onOpenFile: guestOpenPath,
+                 guestTools: guestToolsCapable)
+        // Typing redraws this page; the chat skips it (`ChatView ==`).
+        .equatable()
+        .environment(\.openChatFile, guestOpenChatFile)
+        .environment(\.chatFileSourceProvider, guestChatFileSource)
+        .onAppear(perform: followListedSuggestions)
+        .task(id: topicsModel.suggestionsServed && availability == .running) {
+            guard topicsModel.suggestionsServed, availability == .running else { return }
+            await topicsModel.follow(client: client, eventsPaneID: nil)
+        }
+        .id(displayAccess.agentTarget)
+    }
+
+    private func openStartedTopic(_ topicID: String) {
+        Task {
+            if await topicsModel.openStarted(topicID: topicID, client: client) {
+                tab = .topics
+            }
+        }
+    }
+
+    /// Open suggestions show in the chat from the list, before the transcript has them.
+    /// Every list answer reaches the chat: the server's state wins over a local line.
+    private func followListedSuggestions() {
+        let chat = chatModel
+        topicsModel.onListed = { open, requestedAt in
+            chat.setListedSuggestions(open, requestedAt: requestedAt)
+        }
+        chat.setListedSuggestions(topicsModel.suggestions, requestedAt: .distantPast)
+        // A started topic that ended before its first turn (gone from the
+        // list: a guest has no events): back to the Inbox and its suggestion.
+        topicsModel.onStartFailed = { _ in
+            if tab == .topics { tab = showsChat ? .chat : .terminal }
+        }
+    }
+
+    private var topicsLayer: some View {
+        TopicsPane(client: client, model: topicsModel,
+                   viewer: .guest(name: access.guestName, ownerName: access.ownerName),
+                   eventsPaneID: nil, isActive: true, live: availability == .running,
+                   isHardwareCovered: isComposerCovered,
+                   inboxPreview: matchedAgent?.activityText,
+                   onOpenInbox: { tab = showsChat ? .chat : .terminal },
+                   onOpenTerminal: { tab = .terminal },
+                   onOpenVoiceSettings: onOpenVoiceSettings)
+            .id(displayAccess.agentTarget)
+            .padding(.bottom, -(bottomChromeHeight + ComposerStyle.restingHeight + 8))
+    }
+
+    private func pushPrompt(gram: Bool) -> some View {
+        GuestPushPrompt(
+            agentName: displayAccess.isFolder ? "folder \(displayAccess.displayTitle)" : displayAccess.agentName,
+            ownerName: displayAccess.ownerName, gram: gram,
+            onEnable: {
+                Task { await guestPush.turnOn(displayAccess, client: client) }
+            },
+            onDecline: { guestPush.decline(displayAccess) })
+        .padding(.horizontal, 12).padding(.bottom, 10)
+        .transition(.opacity)
+    }
+
+    private var toolsOverlayInsets: EdgeInsets {
+        EdgeInsets(top: DesignTokens.Space.stackTight,
+                   leading: toolsWidth != nil ? 0 : Self.toolsPanelInset,
+                   bottom: Self.toolsPanelInset, trailing: Self.toolsPanelInset)
+    }
+
+    private var toolsOverlay: some View {
+        ZStack(alignment: .trailing) {
+            if toolsVisible, canDockTools, scenePhase.mountsChat {
+                chatToolsPanel
+                    .frame(width: toolsWidth)
+                    .overlay(alignment: .leading) {
+                        if toolsWidth != nil { toolsDivider }
+                    }
+                    .padding(toolsOverlayInsets)
+                    .ignoresSafeArea(.container, edges: .bottom)
+                    .transition(reduceMotion ? .opacity : .move(edge: .trailing))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .clipped()
+    }
+
+    private var phoneToolsSheet: some View {
+        chatToolsPanel
+            .presentationDetents([.medium, .large], selection: phoneSheetDetentBinding)
+            .presentationDragIndicator(.visible)
+            .presentationBackground(Palette.ground)
+            .presentationCornerRadius(DesignTokens.Radius.group)
+    }
+
     // `page`, `connectedPage` and `body` are one modifier chain in three properties: as a single
     // expression it is too long for the compiler to type-check.
     private var page: some View {
@@ -345,73 +463,16 @@ struct GuestPaneView: View {
                     // Not in the background (`ScenePhase.mountsChat`): the snapshots iOS takes
                     // there would lay the whole chat out again.
                     if showingChat, scenePhase.mountsChat {
-                        ChatView(client: client, model: chatModel,
-                                 viewer: .guest(name: access.guestName, ownerName: access.ownerName),
-                                 eventsPaneID: nil, isActive: true, live: availability == .running,
-                                 agentStatus: matchedAgent?.agentStatus,
-                                 wakePhase: wakePhase, onWake: wakeSleepingAgent,
-                                 agentKind: matchedAgent?.agent, ground: Palette.groundMachine,
-                                 onOpenTerminal: { tab = .terminal },
-                                 findRequest: findRequest,
-                                 onFindResult: { index, total, capped in findMatches = (index, total, capped) },
-                                 onOpenTopic: { topicID in
-                                     Task {
-                                         if await topicsModel.openStarted(topicID: topicID, client: client) {
-                                             tab = .topics
-                                         }
-                                     }
-                                 },
-                                 onOpenFile: guestToolsCapable ? openChatFile : nil,
-                                 guestTools: guestToolsCapable)
-                        // Typing redraws this page; the chat skips it (`ChatView ==`).
-                        .equatable()
-                        .environment(\.openChatFile, guestToolsCapable ? openChatFileItem : nil)
-                        .environment(\.chatFileSourceProvider, guestToolsCapable ? chatFileSourceProvider : nil)
-                        // Open suggestions show in the chat from the list, before the transcript has them.
-                        // Every list answer reaches the chat: the server's state wins over a local line.
-                        .onAppear {
-                            let chat = chatModel
-                            topicsModel.onListed = { open, requestedAt in
-                                chat.setListedSuggestions(open, requestedAt: requestedAt)
-                            }
-                            chat.setListedSuggestions(topicsModel.suggestions, requestedAt: .distantPast)
-                            // A started topic that ended before its first turn (gone from the
-                            // list: a guest has no events): back to the Inbox and its suggestion.
-                            topicsModel.onStartFailed = { _ in
-                                if tab == .topics { tab = showsChat ? .chat : .terminal }
-                            }
-                        }
-                        .task(id: topicsModel.suggestionsServed && availability == .running) {
-                            guard topicsModel.suggestionsServed, availability == .running else { return }
-                            await topicsModel.follow(client: client, eventsPaneID: nil)
-                        }
-                        .id(displayAccess.agentTarget)
+                        chatLayer
                     }
                     // Topics brings its own composer (a topic's chat sends to that topic only), so
                     // it covers the page's composer too: drawn down over the bottom block, which
                     // keeps its height (so the terminal keeps its size) but hides.
                     if showingTopics, scenePhase.mountsChat {
-                        TopicsPane(client: client, model: topicsModel,
-                                   viewer: .guest(name: access.guestName, ownerName: access.ownerName),
-                                   eventsPaneID: nil, isActive: true, live: availability == .running,
-                                   isHardwareCovered: isComposerCovered,
-                                   inboxPreview: matchedAgent?.activityText,
-                                   onOpenInbox: { tab = showsChat ? .chat : .terminal },
-                                   onOpenTerminal: { tab = .terminal },
-                                   onOpenVoiceSettings: onOpenVoiceSettings)
-                            .id(displayAccess.agentTarget)
-                            .padding(.bottom, -(bottomChromeHeight + ComposerStyle.restingHeight + 8))
+                        topicsLayer
                     }
                     if guestPush.asking == displayAccess.id, let current = features.current {
-                        GuestPushPrompt(
-                            agentName: displayAccess.isFolder ? "folder \(displayAccess.displayTitle)" : displayAccess.agentName,
-                            ownerName: displayAccess.ownerName, gram: current.gram,
-                            onEnable: {
-                                Task { await guestPush.turnOn(displayAccess, client: client) }
-                            },
-                            onDecline: { guestPush.decline(displayAccess) })
-                        .padding(.horizontal, 12).padding(.bottom, 10)
-                        .transition(.opacity)
+                        pushPrompt(gram: current.gram)
                     }
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { terminalHeight = $0 }
@@ -428,34 +489,8 @@ struct GuestPaneView: View {
         }
         .countsPageRenders()
         .padding(.trailing, dockedToolsTrailingInset)
-        .overlay {
-            ZStack(alignment: .trailing) {
-                if toolsVisible, canDockTools, scenePhase.mountsChat {
-                    let docked = toolsWidth != nil
-                    chatToolsPanel
-                        .frame(width: toolsWidth)
-                        .overlay(alignment: .leading) {
-                            if docked { toolsDivider }
-                        }
-                        .padding(docked
-                            ? EdgeInsets(top: DesignTokens.Space.stackTight, leading: 0,
-                                         bottom: Self.toolsPanelInset, trailing: Self.toolsPanelInset)
-                            : EdgeInsets(top: DesignTokens.Space.stackTight, leading: Self.toolsPanelInset,
-                                         bottom: Self.toolsPanelInset, trailing: Self.toolsPanelInset))
-                        .ignoresSafeArea(.container, edges: .bottom)
-                        .transition(reduceMotion ? .opacity : .move(edge: .trailing))
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .clipped()
-        }
-        .sheet(isPresented: phoneToolsSheetBinding) {
-            chatToolsPanel
-                .presentationDetents([.medium, .large], selection: phoneSheetDetentBinding)
-                .presentationDragIndicator(.visible)
-                .presentationBackground(Palette.ground)
-                .presentationCornerRadius(DesignTokens.Radius.group)
-        }
+        .overlay { toolsOverlay }
+        .sheet(isPresented: phoneToolsSheetBinding) { phoneToolsSheet }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
         .onChange(of: toolsCoverChat) { _, covered in
             if covered { replyFocused = false }
